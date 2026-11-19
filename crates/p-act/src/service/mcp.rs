@@ -3,6 +3,11 @@
 //! transport that carries it (an HTTP server) is a separate piece
 //! (`proposals/agent-to-service.md`).
 //!
+//! **What a refusal says, and to whom.** Toward a model's client, `pact` names what is wrong (a member's path, the rule). Toward
+//! its caller, a service says only that the message was not accepted: a message that is not one JSON object, or has a key
+//! twice at any depth, is `-32700` "not a JSON object" with `id` null, naming no member and echoing nothing, so that nobody
+//! who is not yet trusted can sound out what the service understands (the client's message is read by `p_ermit::json`).
+//!
 //! Stateless: no session id, no `initialize` needed first. `tools/call`
 //! carries the signed call in `params._meta` (`procession/call`,
 //! `procession/call_sig`, each base64), and its arguments must equal the call.
@@ -20,12 +25,14 @@ use crate::service::{Actions, Event, Handled, Service, ToolCall};
 /// The only protocol revision this layer speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// A request body is at most this.
+#[doc(hidden)]
 pub const BODY_MAX: usize = 64 * 1024;
 const CALL_KEY: &str = "procession/call";
 const SIG_KEY: &str = "procession/call_sig";
 const PREFIX: &str = "procession/";
 
 /// One HTTP request, as the transport hands it over.
+#[doc(hidden)]
 #[derive(Debug, Default, Clone)]
 pub struct HttpRequest {
     pub method: String,
@@ -41,6 +48,7 @@ impl HttpRequest {
 }
 
 /// One HTTP response to send.
+#[doc(hidden)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -69,6 +77,7 @@ impl HttpResponse {
 
 /// Where a response is written, a piece at a time: what a transport provides.
 /// A failing write means the client is gone.
+#[doc(hidden)]
 pub trait ResponseWriter {
     /// The status line and headers. Called once, before any `body`.
     ///
@@ -85,6 +94,7 @@ pub trait ResponseWriter {
 }
 
 /// Collects a response whole, for callers that want an [`HttpResponse`].
+#[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Collect {
     pub status: u16,
@@ -113,26 +123,37 @@ fn send(out: &mut dyn ResponseWriter, response: &HttpResponse) {
 
 /// How often something is written while a call waits or runs: well inside the
 /// 45 seconds of idle time `pact` allows.
+#[doc(hidden)]
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 /// How often the wait looks at the clock and the cancel flag.
 const TICK: Duration = Duration::from_millis(50);
 /// What `pact` reads as one message at most (`pact.md`, section 7). A verb's
 /// answer is capped at the dispatcher's 1 MiB; wrapped in JSON every byte
 /// is at most doubled.
+#[doc(hidden)]
 pub const MESSAGE_MAX: usize = 4 << 20;
 const _: () = assert!(2 * crate::service::answer::ANSWER_CAP + 4096 < MESSAGE_MAX);
 
 /// The MCP server of one service.
 pub struct Mcp<'a, A: Actions> {
-    pub service: &'a Service<A>,
+    service: &'a Service<A>,
     /// The interval of the comment lines on a stream.
-    pub keepalive: Duration,
+    keepalive: Duration,
 }
 
 impl<'a, A: Actions> Mcp<'a, A> {
     #[must_use]
     pub fn new(service: &'a Service<A>) -> Self {
         Self { service, keepalive: KEEPALIVE }
+    }
+
+    /// The same layer with another interval between the comment lines of a stream: for tests with a short one. A service
+    /// does not set it (`http::Limits` explains why it stays under 45 seconds).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_keepalive(mut self, keepalive: Duration) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 }
 
@@ -348,10 +369,11 @@ impl<A: Actions> Mcp<'_, A> {
 }
 
 /// The result of a tool call: the outcome object first, then the verb's answer.
+#[doc(hidden)]
 pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
     // The records, as objects: what the structured result carries, and what the counts are made of.
     let records: Vec<Value> = match outcome {
-        Outcome::Done { answer, .. } => answer.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
+        Outcome::Done { answer, .. } => answer.lines().filter_map(|l| p_ermit::json::parse(l).ok()).collect(),
         _ => Vec::new(),
     };
     let counted = |member: &str| records.iter().filter(|r| r.get(member).is_some()).count() as u64;
@@ -393,11 +415,59 @@ pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
 /// Whether the records are also in the text blocks of a result. They are not: structured content carries them,
 /// and the text block only the outcome line with the counts. (`pact` reads `structuredContent`, and frames the
 /// records itself; the text shape would be escaped by it as a whole.)
+#[doc(hidden)]
 pub const RECORDS_IN_TEXT: bool = false;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_that_is_not_one_json_object_or_has_a_key_twice_is_only_not_accepted() {
+        // The answer is the same for every such message: a code, a fixed message, `id` null, nothing of the message.
+        let service = crate::service::tests::demo_rig();
+        let mcp = Mcp::new(&service);
+        let headers = vec![
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("Accept".to_owned(), "application/json, text/event-stream".to_owned()),
+        ];
+        for body in [
+            "",
+            "[]",
+            "not json",
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"a":1,"a":2}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"params":[],"params":[]}}}"#,
+        ] {
+            let request = HttpRequest {
+                method: "POST".into(),
+                path: "/mcp".into(),
+                headers: headers.clone(),
+                body: body.as_bytes().to_vec(),
+            };
+            let response = mcp.handle(&request, &AtomicBool::new(false));
+            assert_eq!(response.status, 200, "{body}");
+            let answer: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(
+                answer,
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "not a JSON object"}}),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_with_a_repeated_key_is_never_read_as_the_first_or_the_last() {
+        // The answer writer refuses such a record upstream; this is the second line of defence, one reader for outside JSON.
+        let answer = "{\"type\":\"a\",\"x\":1,\"x\":2}\n{\"type\":\"b\",\"n\":{\"k\":1,\"k\":1}}\n{\"type\":\"c\"}\n";
+        let done = tool_result(&Outcome::Done { rc: 0, answer: answer.into() }, "i");
+        assert_eq!(
+            done["structuredContent"]["records"],
+            json!([{"type": "c"}]),
+            "only the record that has no key twice"
+        );
+    }
 
     #[test]
     fn the_result_of_a_tool_call_starts_with_the_outcome_object() {

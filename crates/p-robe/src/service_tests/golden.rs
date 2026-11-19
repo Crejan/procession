@@ -586,8 +586,7 @@ fn golden_the_stream_of_a_call_that_waits() {
     let (mut service, _) = make_service(&pki, pledge.link(), &used, dummy, 16);
     service.actions.runner = Box::new(Canned(Mutex::new(ok(0))));
     let service = service.with_clock(clock_from_fixed());
-    let mut mcp = Mcp::new(&service);
-    mcp.keepalive = Duration::from_millis(100);
+    let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
     let mut out = Stream { parts: Vec::new() };
     mcp.serve(
         &post(&tool_call_body("sys_kit", &[], &fixture.call, &fixture.sig, Some("tok"))),

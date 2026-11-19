@@ -51,7 +51,7 @@ impl fmt::Display for SettingsError {
 
 impl std::error::Error for SettingsError {}
 
-fn refused(member: &'static str, why: &'static str) -> SettingsError {
+pub(crate) fn refused(member: &'static str, why: &'static str) -> SettingsError {
     SettingsError { member, why }
 }
 

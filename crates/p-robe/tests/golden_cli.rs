@@ -128,6 +128,30 @@ fn golden_the_settings_members_and_their_defaults() {
             "max_waiting 0",
             r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","max_waiting":0}"#,
         ),
+        (
+            "listen: a host name",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"localhost:8765"}"#,
+        ),
+        (
+            "listen: no port",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1"}"#,
+        ),
+        (
+            "listen: port 0",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1:0"}"#,
+        ),
+        (
+            "listen: every address",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"0.0.0.0:8765"}"#,
+        ),
+        (
+            "listen: an IPv4-mapped IPv6 address",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"[::ffff:127.0.0.1]:8765"}"#,
+        ),
+        (
+            "listen: another machine",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"10.0.0.1:8765"}"#,
+        ),
     ] {
         let _ = writeln!(out, "{what}: {}", p_robe::config::Config::parse(text).unwrap_err());
     }
