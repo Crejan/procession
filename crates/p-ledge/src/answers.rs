@@ -73,9 +73,9 @@ impl Answers {
         match fs::read_to_string(path) {
             Ok(text) => {
                 for (number, line) in text.lines().enumerate() {
-                    let entry: Line = serde_json::from_str(line).map_err(|e| Error::Corrupt {
+                    let entry: Line = p_ermit::json::from_str(line).map_err(|e| Error::Corrupt {
                         path: path.clone(),
-                        problem: format!("line {}: {}", number + 1, crate::outside::json_problem(&e)),
+                        problem: format!("line {}: {e}", number + 1),
                     })?;
                     match entry {
                         Line::Used { call, request, expires } if expires > now => {

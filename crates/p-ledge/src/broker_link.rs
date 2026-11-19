@@ -23,7 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use p_act::Document;
-use p_act::broker::{ConnectionDocument, FromPledge, NotRegisteredReason, Secret32, Signed, Standing, ToPledge};
+use p_act::broker::{
+    ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, ToPledge,
+};
 use p_act::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGTH};
 use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, LineBuffer, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
@@ -343,7 +345,8 @@ pub struct Session {
     generation: u64,
     responder_id: u64,
     carried_noted: bool,
-    not_ready_noted: bool,
+    /// Why the broker cannot clear right now, while it cannot (told and recorded once per entering).
+    not_ready: Option<NotReadyReason>,
     /// What the session sends first: the lines of the sign-in.
     pub signed_in: bool,
 }
@@ -370,7 +373,7 @@ impl Session {
             generation,
             responder_id,
             carried_noted: false,
-            not_ready_noted: false,
+            not_ready: None,
             signed_in: false,
         }
     }
@@ -422,16 +425,30 @@ impl Session {
                 out.extend(self.withdrawals());
             }
             (ToPledge::Notice(signed), Phase::Ready) => self.standing(&signed),
-            // The broker is signed in but cannot vouch just now (no valid certificate of its own): connected without a
-            // verified standing. Nothing is issued; the restrictions on disk stay; the connection stays open.
-            (ToPledge::NotReady, Phase::Ready) => {
+            // Connected, and the broker cannot clear right now (its certificate, or its directory data, or a reason this
+            // pledge does not know): connected without a standing. Nothing is issued; the restrictions on disk stay;
+            // withdrawals still go out; the connection stays open. A standing the broker sends by itself ends it.
+            (ToPledge::NotReady { reason }, Phase::Ready) => {
                 self.link.standing.store(false, Ordering::SeqCst);
-                if !self.not_ready_noted {
-                    self.not_ready_noted = true;
-                    self.shared.event("broker-not-ready", json!({}));
-                    self.shared.dialogs.tell(
-                        "the broker cannot vouch right now (its certificate is not valid): nothing can be issued until it can; restrictions already known stay in force",
-                    );
+                if self.not_ready != Some(reason) {
+                    self.not_ready = Some(reason);
+                    let (event, words) = match reason {
+                        NotReadyReason::Certificate => {
+                            ("broker-not-ready", "the broker cannot vouch right now (its certificate is not valid)")
+                        }
+                        NotReadyReason::Directory => (
+                            "broker-directory-stale",
+                            "the broker cannot say right now who is active (its directory data is not valid)",
+                        ),
+                        NotReadyReason::Unknown => (
+                            "broker-not-ready-unknown",
+                            "the broker cannot clear anything right now, for a reason this pledge does not know",
+                        ),
+                    };
+                    self.shared.event(event, json!({"why": words}));
+                    self.shared.dialogs.tell(&format!(
+                        "{words}: nothing can be issued until it can; restrictions already known stay in force"
+                    ));
                 }
             }
             (ToPledge::Registered(id), Phase::Ready) => self.registration(&id, Registration::Registered),
@@ -560,7 +577,7 @@ impl Session {
             Err(e) => return ignored(&format!("it could not be kept: {e}")),
         };
         self.link.standing.store(true, Ordering::SeqCst);
-        self.not_ready_noted = false;
+        self.not_ready = None;
         self.shared.event("standing-accepted", json!({"n": content.n}));
         // What is waiting is refused now, with the reason that fits.
         if changes.newly_blocked {
@@ -686,7 +703,7 @@ pub fn start(
     let (shared, thread_link, cfg) = (Arc::clone(shared), Arc::clone(&link), Arc::new(cfg));
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
-        let mut refused_before = false;
+        let mut paused_for: Option<&'static str> = None;
         while !thread_link.stop.load(Ordering::SeqCst) {
             let mut signed_in = false;
             match connect() {
@@ -699,20 +716,24 @@ pub fn start(
                                 Session::new(Arc::clone(&shared), Arc::clone(&thread_link), Arc::clone(&cfg), binding);
                             let result = session.run(&mut transport, &rx);
                             signed_in = session.signed_in;
-                            if matches!(result, Err(End::Blocked)) {
-                                // Told once to the person (record and stderr); asked again only rarely, never in a loop.
-                                if !refused_before {
-                                    shared.event(
-                                        "broker-signin-refused",
-                                        json!({"why": "the broker refused the sign-in: the connection key or the person is blocked"}),
-                                    );
-                                    eprintln!(
-                                        "pledge: the broker refused the sign-in: the connection key or the person is blocked; trying again every {} minutes",
-                                        BLOCKED_RETRY.as_secs() / 60
-                                    );
+                            let pause = match &result {
+                                Err(End::Blocked) => Some((
+                                    BLOCKED_RETRY,
+                                    "broker-signin-refused",
+                                    "the broker refused the sign-in: the connection key or the person is blocked",
+                                )),
+                                _ => None,
+                            };
+                            if let Some((retry, event, why)) = pause {
+                                // Told once to the person (record and stderr); asked again at a steady, slow pace:
+                                // not a wrong sign-in, and never a loop.
+                                if paused_for != Some(event) {
+                                    shared.event(event, json!({"why": why}));
+                                    shared.dialogs.tell(why);
+                                    eprintln!("pledge: {why}; trying again every {} seconds", retry.as_secs());
                                 }
-                                refused_before = true;
-                                delay = BLOCKED_RETRY;
+                                paused_for = Some(event);
+                                delay = retry;
                             } else if let Err(end) = result {
                                 shared.event(
                                     "broker-connection-ended",
@@ -726,7 +747,7 @@ pub fn start(
                 Err(e) => eprintln!("pledge: cannot reach the broker: {e}"),
             }
             if signed_in {
-                refused_before = false;
+                paused_for = None;
             }
             if delay != BLOCKED_RETRY || signed_in {
                 delay = backoff(delay, signed_in, jitter());

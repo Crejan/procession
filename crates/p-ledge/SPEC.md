@@ -432,3 +432,16 @@ form of `p-ermit` (visible, reversible, bounded): `pledge history`, the lists (t
 carries `"escaped": true`), the key comment on the SSH agent socket, the program path of a peer in the record (`escaped`,
 `clipped` at 200 characters), and errors (never the offending value, except escaped and bounded). `programs.json` is validated
 when read and refused whole if a name breaks the rule. ssh-keygen's stderr goes only to a log, escaped and bounded.
+
+**Repeated keys.** JSON that is decided on, or that is pledge's own state read back, is read by `p_ermit::json`, which
+refuses an object with a repeated key at any depth (never its first or its last value): a command on `control.sock`
+(`malformed-line`, the connection closed), a message on `service.sock` (p-act's exchange reader, as for any malformed
+line), `programs.json`, `answers.jsonl`, `delegations.json`, the record (a break, reported by `pledge history`; as for any
+unreadable line), the keys' metadata (read as none). A damaged state file stops the start, as before.
+
+**The broker cannot clear right now.** `not-ready` (with `reason`: `certificate`, `directory`, or any other word, read as
+unknown and not an error) puts pledge in one state: connected, no standing. It issues nothing, keeps the restrictions it has on
+disk, shows groups "as of" from disk, still sends and re-sends withdrawals; a standing the broker sends by itself ends the state
+(no new sign-in). It is recorded once per entering, with the word for the reason (`broker-not-ready` for the certificate,
+`broker-directory-stale` for the directory, `broker-not-ready-unknown` for any other), and the person is told once in the
+words that fit. Any `error` code pledge does not know ends the connection as a protocol error, with the ordinary backoff.

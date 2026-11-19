@@ -8,7 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use p_act::broker::{
-    ConnectionDocument, FromPledge, NotRegisteredReason, Secret32, Signed, Standing, StandingContent, ToPledge,
+    ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, StandingContent,
+    ToPledge,
 };
 use p_act::exchange::{ClearancePolicy, Message, PledgeReason};
 use p_act::rating::Rating;
@@ -695,8 +696,8 @@ fn not_ready_ends_the_right_to_issue_not_the_restrictions_and_is_told_once() {
     content.blocked = true;
     w.send_standing(&content);
     assert!(w.link.can_issue());
-    w.feed(&ToPledge::NotReady).expect("not ready");
-    w.feed(&ToPledge::NotReady).expect("again");
+    w.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("not ready");
+    w.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("again");
     assert!(!w.link.can_issue(), "no standing: nothing is issued");
     assert!(w.link.is_ready(), "the connection stays");
     assert!(w.lab.rig.shared.broker_state.is_blocked(), "the restrictions stay");
@@ -709,7 +710,7 @@ fn not_ready_ends_the_right_to_issue_not_the_restrictions_and_is_told_once() {
     // And a broker that is not ready from the start: connected, no standing, no issuing.
     let mut fresh = W::new();
     fresh.sign_in();
-    fresh.feed(&ToPledge::NotReady).expect("not ready");
+    fresh.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("not ready");
     assert!(fresh.link.is_ready() && !fresh.link.can_issue());
 }
 
@@ -758,4 +759,85 @@ fn a_request_whose_result_may_carry_text_of_others_shows_one_fixed_line_and_the_
         assert_eq!(entry["host_text"], host_text);
         assert_eq!(entry["result"], "approved", "it decides nothing: approved either way");
     }
+}
+
+/// `not-ready` as the broker sends it: a reason this pledge does not know exists only on the wire.
+fn say_not_ready(w: &mut W, reason: NotReadyReason) {
+    let line: &[u8] = match reason {
+        NotReadyReason::Certificate => br#"{"schema_version":1,"type":"not-ready","reason":"certificate"}"#,
+        NotReadyReason::Directory => br#"{"schema_version":1,"type":"not-ready","reason":"directory"}"#,
+        NotReadyReason::Unknown => br#"{"schema_version":1,"type":"not-ready","reason":"a-reason-from-later"}"#,
+    };
+    w.session.handle(line).expect("not ready is no protocol error");
+}
+
+#[test]
+fn not_ready_is_one_state_with_a_reason_at_sign_in_and_on_a_live_connection() {
+    for (reason, event) in [
+        (NotReadyReason::Certificate, "broker-not-ready"),
+        (NotReadyReason::Directory, "broker-directory-stale"),
+        (NotReadyReason::Unknown, "broker-not-ready-unknown"),
+    ] {
+        // At sign-in: let in (`ready`), no standing, the broker says it cannot clear.
+        let mut w = W::new();
+        let agent = w.agent();
+        w.sign_in();
+        let mut content = w.content();
+        content.blocked = true;
+        w.send_standing(&content);
+        w.disconnect();
+        w.sign_in();
+        say_not_ready(&mut w, reason);
+        say_not_ready(&mut w, reason);
+        assert!(w.link.is_ready() && !w.link.can_issue(), "{reason:?}: connected, no standing");
+        assert_eq!(w.events(event).len(), 1, "{reason:?}: recorded once per entering");
+        assert!(
+            w.lab.rig.shown().iter().filter(|s| s.contains("cannot")).count() == 1,
+            "{reason:?}: told once: {:?}",
+            w.lab.rig.shown()
+        );
+        // Nothing is issued meanwhile, the restrictions on disk stay.
+        w.lab.rig.dialogs.push(yes());
+        assert_eq!(
+            crate::agents::start(&w.lab.rig.shared, Lab::start_args(&[], None, None, None)).err(),
+            Some(Code::BrokerUnavailable)
+        );
+        assert!(w.lab.rig.shared.broker_state.is_blocked(), "{reason:?}: restrictions kept");
+        // A withdrawal made in the state reaches the broker.
+        let _ = w.written();
+        crate::agents::withdraw(&w.lab.rig.shared, &agent.id).expect("withdrawn");
+        let line = wait_for_line(&w);
+        assert!(
+            matches!(FromPledge::parse(line.strip_suffix(b"\n").expect("line")), Ok(FromPledge::Withdraw(f)) if f.as_str() == agent.id)
+        );
+        // A standing the broker sends by itself ends the state; entering it again is recorded again.
+        let mut next = w.content();
+        next.blocked = true;
+        w.send_standing(&next);
+        assert!(w.link.can_issue(), "{reason:?}: the standing ends it, with no new sign-in");
+        say_not_ready(&mut w, reason);
+        assert_eq!(w.events(event).len(), 2, "{reason:?}: a new entering");
+    }
+}
+
+#[test]
+fn a_not_ready_on_a_live_connection_ends_the_right_to_issue_and_a_changed_reason_is_a_new_word() {
+    let mut w = W::new();
+    w.ready();
+    assert!(w.link.can_issue());
+    say_not_ready(&mut w, NotReadyReason::Directory);
+    assert!(!w.link.can_issue() && w.link.is_ready());
+    say_not_ready(&mut w, NotReadyReason::Certificate);
+    assert_eq!(w.events("broker-directory-stale").len(), 1);
+    assert_eq!(w.events("broker-not-ready").len(), 1, "the reason changed: said again, in the right words");
+    // A word this pledge does not know on the wire reads as `unknown`: not an error.
+    let line = br#"{"schema_version":1,"type":"not-ready","reason":"some-new-reason"}"#;
+    w.session.handle(line).expect("not a protocol error");
+    assert_eq!(w.events("broker-not-ready-unknown").len(), 1);
+    // An unknown `error` code stays a protocol error, and `directory-stale` is no code any more.
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Unknown)), Err(End::Protocol(_))));
+}
+
+fn error_line(code: p_act::exchange::ErrorCode) -> ToPledge {
+    ToPledge::Exchange(Box::new(Message::Error(p_act::exchange::ErrorMessage { error: code })))
 }
