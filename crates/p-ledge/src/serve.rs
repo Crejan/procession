@@ -119,7 +119,7 @@ pub fn run(config: Config) -> Result<()> {
 
 /// Starts the connection to the broker, in stage 2 (a `broker` member in `config.json`).
 fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) -> Result<()> {
-    use crate::broker_link::{self, SessionConfig, TlsTransport};
+    use crate::broker_link::{self, SessionConfig, TlsLines};
     let person =
         shared.approvals.config.person.clone().ok_or_else(|| {
             Error::Refused("a broker is configured but no person is: set `person` in config.json".into())
@@ -129,7 +129,9 @@ fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) 
     }
     let site_ca = p_act::sign::PublicKey::parse(&broker.site_ca).map_err(|e| Error::Refused(e.to_string()))?;
     let tls = broker_link::client_config(&broker.tls_root).map_err(Error::Refused)?;
-    let name = rustls::pki_types::ServerName::try_from(broker.name().to_owned())
+    let name = broker.name().to_owned();
+    // A name a certificate cannot have is refused now, not at every attempt to connect.
+    rustls::pki_types::ServerName::try_from(name.clone())
         .map_err(|e| Error::Refused(format!("broker.server_name: {e}")))?;
     let address = broker.address.clone();
     let connect = Box::new(move || -> std::io::Result<Box<dyn broker_link::DynTransport>> {
@@ -139,12 +141,8 @@ fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) 
             match std::net::TcpStream::connect_timeout(&candidate, std::time::Duration::from_secs(10)) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
-                    let transport = TlsTransport::connect(
-                        Arc::clone(&tls),
-                        name.clone(),
-                        stream,
-                        std::time::Duration::from_secs(10),
-                    )?;
+                    let transport =
+                        TlsLines::connect(Arc::clone(&tls), &name, stream, std::time::Duration::from_secs(10))?;
                     return Ok(Box::new(transport));
                 }
                 Err(e) => last = e,
