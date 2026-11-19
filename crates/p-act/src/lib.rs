@@ -1,8 +1,10 @@
 //! The vocabulary the approval system's programs share, and nothing else.
 //!
 //! `doc/approval-formats.md` is the specification; `doc/approvals.md` section 1
-//! defines the terms. This crate has no policy, no sockets and no I/O beyond
-//! running `ssh-keygen`.
+//! defines the terms. **With its default features** this crate has no policy, no sockets and no I/O beyond running
+//! `ssh-keygen` (`keygen`); the features add what the programs share beyond the vocabulary: `pact` (the agent's signer,
+//! with its HTTP client and its socket), `service` (the core every service shares: pledge's `service.sock`, the used
+//! identifiers on disk, the audit line and the service's key set-up; blocking, no runtime) and the TLS and TOML options.
 //!
 //! - [`rating`]: how bad an action can be, and the ceilings that follow.
 //! - [`Call`], [`Request`], [`Clearance`]: documents that are parsed from bytes
@@ -12,6 +14,8 @@
 //! - [`sign`]: signing and verifying with `ssh-keygen -Y`, one function per
 //!   document type and direction, and reading the person out of a signature.
 //! - [`DocumentHash`]: `sha256:<hex>` of a document's bytes.
+//! - [`service`] (feature `service`): the core every service shares, given what is the service's own by the trait
+//!   `service::Actions`.
 //! - [`peer`] and [`settings`]: who is on the other end of a Unix socket, and the checks on a settings file; the crate
 //!   `p-ermit`, re-exported (they need nothing of the feature `formats`).
 
@@ -40,6 +44,9 @@ pub mod exchange;
 pub mod limits;
 #[cfg(feature = "pact")]
 pub mod pact;
+/// The service side: the core every service shares (feature `service`; blocking).
+#[cfg(feature = "service")]
+pub mod service;
 /// Who is on the other end of a Unix socket: `p_ermit::peer`, re-exported.
 #[cfg(unix)]
 pub use p_ermit::peer;

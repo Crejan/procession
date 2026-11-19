@@ -2913,6 +2913,10 @@ name = "p-act"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "p-ermit",
  "rcgen",
@@ -2923,6 +2927,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "ureq",
 ]
 
@@ -3033,10 +3038,6 @@ name = "p-robe"
 version = "0.0.0"
 dependencies = [
  "base64",
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
  "libc",
  "p-act",
  "p-ermit",

@@ -1,0 +1,64 @@
+# The image of the Linux test run: Debian 13 (trixie), arm64 under Apple's `container`, with what the workspace's tests and
+# its two root checks need. Built by run.sh:
+#   container build --tag <name> --file ci/linux/Containerfile --build-arg RUST_VERSION=<x.y.z> ci/linux
+# THIS HAS NEVER BEEN BUILT (written where the tool cannot run). The image holds the environment only: no source, no crates.
+# The steps' scripts (inside/) are NOT copied into it; run.sh brings them with the checkout, so changing a script does not
+# change the image.
+FROM docker.io/library/debian:trixie-slim
+
+# The toolchain is named by run.sh (default: the owner's, see README.md); there is no default here, so that an image cannot be
+# built without saying which.
+ARG RUST_VERSION
+RUN test -n "$RUST_VERSION" || { echo "STOP: give --build-arg RUST_VERSION=x.y.z"; exit 1; }
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# What each package is for:
+#   build-essential            a C compiler and linker (crates with C parts; rustc links through cc)
+#   ca-certificates curl       fetching rustup at build time and crates at run time
+#   git                        the clone of the checkout; the scripts read its commit
+#   openssh-client             ssh, ssh-keygen (the code wants 8.9 or later; trixie has 10.x)
+#   openssh-server             /usr/sbin/sshd for p-ledge's login test (PLEDGE_REQUIRE_SSHD); it is never started as a service
+#   openssl                    check-administrators.sh makes a TLS certificate with it
+#   sudo                       sudo and visudo (Stage A)
+#   util-linux bsdutils        su, flock; logger (the audit line of probe)
+#   procps                     pgrep, pkill
+#   passwd login               useradd, userdel, groupadd, groupdel, usermod
+#   hostname                   the scripts read the host's name
+#   rsyslog                    a syslog daemon: there is no journald here, and probe refuses a call whose audit line cannot be
+#                              written. inside/prepare.sh starts it and proves it before anything depends on it.
+#   restic                     p-reserve-core's engine tests (feature engine-rustic; not in the default run, see README.md)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git \
+      openssh-client openssh-server openssl \
+      sudo util-linux bsdutils procps passwd login hostname \
+      rsyslog restic \
+ && rm -rf /var/lib/apt/lists/*
+
+# Rust, one named version, for every account: rustup and the toolchain under /opt/rust (root's, readable by all).
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+ && RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
+      sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" --component clippy \
+ && rm -f /tmp/rustup-init.sh \
+ && chmod -R go+rX,go-w /opt/rust
+
+# The workspace's scripts build "as the checkout's owner in a login shell" (su - OWNER), which resets PATH: a login shell reads
+# /etc/profile.d, so cargo is put on the PATH there. CARGO_HOME (the registry the run fetches into) is on the work volume.
+RUN printf '%s\n' \
+      '# written by ci/linux/Containerfile' \
+      'export RUSTUP_HOME=/opt/rust/rustup' \
+      'export CARGO_HOME=/work/cargo-home' \
+      'PATH=/opt/rust/cargo/bin:$PATH' \
+      'export PATH' \
+      > /etc/profile.d/ci-rust.sh \
+ && chmod 0644 /etc/profile.d/ci-rust.sh
+
+# The account that builds and tests: not root, with a home and a shell (the root checks want the checkout to belong to such a user).
+RUN useradd --create-home --shell /bin/bash --uid 1000 --user-group builder
+
+# /ci: what run.sh copies in and the results it copies out (root's). /work: where the work volume is mounted.
+RUN install -d -o root -g root -m 0755 /ci /ci/out /work
+
+# The image says what it was built for; inside/prepare.sh compares this with the toolchain it finds.
+RUN printf '%s\n' "$RUST_VERSION" > /ci/rust-version && chmod 0644 /ci/rust-version

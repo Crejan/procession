@@ -1,0 +1,278 @@
+diff --git a/crates/p-robe/src/config.rs b/crates/p-robe/src/config.rs
+index cc960b2..0f80fda 100644
+--- a/crates/p-robe/src/config.rs
++++ b/crates/p-robe/src/config.rs
+@@ -89,11 +89,31 @@ impl Config {
+         }
+     }
+ 
+-    /// What the types do not say: a person's name.
++    /// The shared settings this file describes, checked by `p_act`'s constructor (the person's and the host's name, absolute
++    /// paths, two different approval keys, at least one call that may wait). `host` is the file's member or the system's
++    /// name and `pledge_uid` the file's member or the user of the socket's directory: the service resolves its own defaults.
++    ///
++    /// # Errors
++    /// The first member that breaks a rule, by name.
++    pub fn settings(&self, host: String, pledge_uid: u32) -> Result<p_act::service::Settings, String> {
++        p_act::service::Settings::local(p_act::service::LocalParts {
++            host,
++            service_key: self.service_key.clone(),
++            used_dir: self.used_dir.clone(),
++            max_waiting: self.max_waiting,
++            person: self.person.clone(),
++            confirmed_key: self.confirmed_key.clone(),
++            automatic_key: self.automatic_key.clone(),
++            pledge_socket: self.pledge_socket.clone(),
++            pledge_uid,
++        })
++        .map_err(|e| e.to_string())
++    }
++
++    /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
++    /// serving, so what is checked here is the rest, with stand-ins for those two.
+     fn checked(self) -> Result<Config, String> {
+-        if self.person.is_empty() || !self.person.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+-            return Err("person: not a person's name".into());
+-        }
++        self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
+         Ok(self)
+     }
+ }
+@@ -103,9 +123,7 @@ impl Config {
+ #[must_use]
+ pub fn certificate_path(config: Option<&Config>) -> PathBuf {
+     let key = config.map_or_else(|| PathBuf::from(DEFAULT_SERVICE_KEY), |c| c.service_key.clone());
+-    let mut cert = key.into_os_string();
+-    cert.push("-cert.pub");
+-    PathBuf::from(cert)
++    p_act::service::certificate_path(&key)
+ }
+ 
+ #[cfg(test)]
+@@ -119,6 +137,33 @@ mod tests {
+         format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))
+     }
+ 
++    #[test]
++    fn the_file_knows_exactly_the_shared_member_names_p_act_lists_and_has_its_own_besides() {
++        let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
++        for member in p_act::service::settings::SHARED_MEMBERS {
++            assert!(error.contains(&format!("`{member}`")), "{member} is not a member of the file: {error}");
++        }
++        // Its own, not shared.
++        for member in ["listen", "probe", "host_key"] {
++            assert!(!p_act::service::settings::SHARED_MEMBERS.contains(&member));
++            assert!(error.contains(&format!("`{member}`")), "{error}");
++        }
++    }
++
++    #[test]
++    fn the_shared_rules_are_p_acts_and_name_the_member() {
++        for (text, needle) in [
++            (r#"{"person":"j an","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c"}"#, "person: not a person's name"),
++            (r#"{"person":"jan","confirmed_key":"a","automatic_key":"/b","pledge_socket":"/c"}"#, "confirmed_key: not an absolute path"),
++            (r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/a","pledge_socket":"/c"}"#, "automatic_key: the same file as confirmed_key"),
++            (&with(r#""max_waiting":0"#), "max_waiting: at least 1"),
++            (&with(r#""host":"a b""#), "host: not a host's name"),
++        ] {
++            let error = Config::parse(text).unwrap_err();
++            assert!(error.contains(needle), "{text}: {error}");
++        }
++    }
++
+     #[test]
+     fn a_minimal_file_gets_the_defaults() {
+         let config = Config::parse(MINIMAL).unwrap();
+diff --git a/crates/p-robe/src/mcp.rs b/crates/p-robe/src/mcp.rs
+index 9aabcb9..afd9ef3 100644
+--- a/crates/p-robe/src/mcp.rs
++++ b/crates/p-robe/src/mcp.rs
+@@ -113,7 +113,7 @@ fn send(out: &mut dyn ResponseWriter, response: &HttpResponse) {
+ }
+ 
+ /// What `initialize` says in words to an agent.
+-const INSTRUCTIONS: &str = "Each tool is one action of this host's diagnostics service. A call may need your person's approval and then waits for it until its deadline. \
++pub(crate) const INSTRUCTIONS: &str = "Each tool is one action of this host's diagnostics service. A call may need your person's approval and then waits for it until its deadline. \
+ The first text content of a result is an outcome: declined and refused are decisions, do not repeat the call unchanged; refused with try-later may be asked again later; expired and unavailable mean nothing happened.";
+ 
+ /// How often something is written while a call waits or runs: well inside the
+@@ -401,7 +401,7 @@ pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
+ pub const RECORDS_IN_TEXT: bool = false;
+ 
+ /// One line of text, no control character, the worst-case rating first.
+-fn description(row: &Verb) -> String {
++pub(crate) fn description(row: &Verb) -> String {
+     let r = row.rating;
+     let text = format!(
+         "Rated (worst case): exposure {}, damage {}, disruption {}. {}. Your person may be asked; the call waits until its deadline.",
+@@ -455,6 +455,27 @@ pub fn tools() -> Vec<Value> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn the_tool_list_is_what_the_catalogue_of_the_actions_lists() {
++        use p_act::service::Actions as _;
++        struct NoRun;
++        impl crate::runner::Runner for NoRun {
++            fn run(
++                &self,
++                _: crate::table::Within,
++                _: &str,
++                _: i64,
++                _: &str,
++                _: &[String],
++            ) -> Result<crate::runner::RunOutput, crate::runner::RunError> {
++                Err(crate::runner::RunError::NotStarted("a test of the listing runs nothing".into()))
++            }
++        }
++        let actions = crate::service::ProbeActions::new(Box::new(NoRun));
++        assert_eq!(tools(), actions.listing(), "one source: the table's rows, listed by p_act");
++        assert!(actions.check_catalogue().is_ok());
++    }
++
+     #[test]
+     fn every_ready_row_has_one_tool_with_a_unique_short_name() {
+         let tools = tools();
+diff --git a/crates/p-robe/src/serve.rs b/crates/p-robe/src/serve.rs
+index 8870e89..08df7bc 100644
+--- a/crates/p-robe/src/serve.rs
++++ b/crates/p-robe/src/serve.rs
+@@ -9,14 +9,11 @@ use std::os::unix::fs::MetadataExt;
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ 
+-use p_act::sign::{PublicKey, Signer};
+ 
+ use crate::audit::{Audit, Syslog};
+ use crate::config::Config;
+-use crate::pledge::PledgeLink;
+ use crate::runner::SudoRunner;
+-use crate::service::{Service, Settings};
+-use crate::store::UsedStore;
++use crate::service::Service;
+ 
+ const DEFAULT_CONFIG: &str = crate::config::DEFAULT_FILE;
+ 
+@@ -31,9 +28,6 @@ fn shown(message: &str) -> String {
+ /// # Errors
+ /// What is missing or wrong, in words.
+ pub fn build(config: &Config) -> Result<Service, String> {
+-    let key = |path: &Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
+-    let signer =
+-        Signer::certified(&config.service_key).map_err(|e| format!("{}: {e}", config.service_key.display()))?;
+     let uid = match config.pledge_uid {
+         Some(uid) => uid,
+         None => config
+@@ -43,33 +37,21 @@ pub fn build(config: &Config) -> Result<Service, String> {
+             .map(|meta| meta.uid())
+             .ok_or("pledge_uid is not set and the socket's directory cannot be read")?,
+     };
+-    let store = UsedStore::new(&config.used_dir);
+-    store.ensure().map_err(|e| format!("{}: {e}", config.used_dir.display()))?;
+-    if let Some(now) = p_act::Timestamp::now() {
+-        store.purge(now);
+-    }
++    // The service resolves its own defaults (the host, the user of the socket); the shared rules are `p_act`'s.
++    let settings = config.settings(config.host.clone().unwrap_or_else(crate::kit::hostname), uid)?;
+     let syslog = Syslog::new();
+     let log = Box::new(move |line: &str| {
+         let _ = syslog.write(line);
+     });
+-    Ok(Service::new(
+-        Settings {
+-            host: config.host.clone().unwrap_or_else(crate::kit::hostname),
+-            person: config.person.clone(),
+-            confirmed: key(&config.confirmed_key)?,
+-            automatic: key(&config.automatic_key)?,
+-            max_waiting: config.max_waiting,
+-        },
+-        signer,
+-        store,
+-        PledgeLink { socket: config.pledge_socket.clone(), uid },
++    Service::open(
++        &settings,
+         crate::service::ProbeActions::new(Box::new(SudoRunner {
+             sudo: PathBuf::from("/usr/bin/sudo"),
+             probe: config.probe.clone(),
+             limit: crate::runner::RUN_LIMIT,
+         })),
+         log,
+-    ))
++    )
+ }
+ 
+ /// `probe serve [--config <file>]`. Returns the exit code.
+diff --git a/crates/p-robe/src/service.rs b/crates/p-robe/src/service.rs
+index 27ac04f..97f6898 100644
+--- a/crates/p-robe/src/service.rs
++++ b/crates/p-robe/src/service.rs
+@@ -7,14 +7,14 @@ use std::sync::Mutex;
+ 
+ use p_act::rating::Rating;
+ use p_act::service::outcome::Outcome;
+-use p_act::service::{Actions, Approved, Found};
++use p_act::service::{Actions, Approved, ToolSpec};
+ 
+ use crate::rate::{self, Mode};
+ use crate::rules::{ARG_MAX, check_argument};
+ use crate::runner::{RunError, Runner};
+ use crate::table::{self, Availability, Within};
+ 
+-pub use p_act::service::{Clock, Event, Handled, Settings, ToolCall};
++pub use p_act::service::{Clock, Event, Handled, ToolCall, Trust as Settings};
+ 
+ /// The service's own name in a call: the type's name in the catalogue.
+ pub const SERVICE_NAME: &str = "probe";
+@@ -29,15 +29,34 @@ pub struct ProbeActions {
+     /// The dispatcher's lock is per identity, and every call of the service has the service's: runs go one at a time
+     /// here instead of meeting "busy".
+     run_lock: Mutex<()>,
++    /// The tools, from the table: the one source of what probe offers (`Actions::catalogue`).
++    tools: Vec<ToolSpec>,
+ }
+ 
+ impl ProbeActions {
+     #[must_use]
+     pub fn new(runner: Box<dyn Runner>) -> Self {
+-        Self { runner, run_lock: Mutex::new(()) }
++        Self { runner, run_lock: Mutex::new(()), tools: tool_specs() }
+     }
+ }
+ 
++/// A tool for every row of the table that is ready.
++fn tool_specs() -> Vec<ToolSpec> {
++    table::verbs()
++        .filter(|row| matches!(row.availability, Availability::Ready(_)))
++        .map(|row| ToolSpec {
++            action: format!("{} {}", row.noun, row.verb),
++            title: row.label(),
++            description: crate::mcp::description(row),
++            rating: row.rating,
++            host_text: row.host_text,
++            max_params: if row.args.takes_any() { 64 } else { 0 },
++            param_max_len: 512,
++            param_pattern: Some(crate::rules::argument_pattern().to_string()),
++        })
++        .collect()
++}
++
+ /// The row of the table for `noun verb`, if the call's words are exactly those two.
+ fn row(action: &str) -> Option<&'static table::Verb> {
+     let mut words = action.split(' ');
+@@ -52,10 +71,12 @@ impl Actions for ProbeActions {
+         SERVICE_NAME
+     }
+ 
+-    fn find(&self, action: &str) -> Option<Found> {
+-        row(action)
+-            .filter(|verb| matches!(verb.availability, Availability::Ready(_)))
+-            .map(|verb| Found { takes_params: verb.args.takes_any(), host_text: verb.host_text })
++    fn catalogue(&self) -> &[ToolSpec] {
++        &self.tools
++    }
++
++    fn instructions(&self) -> &str {
++        crate::mcp::INSTRUCTIONS
+     }
+ 
+     fn arguments_ok(&self, params: &[String]) -> bool {

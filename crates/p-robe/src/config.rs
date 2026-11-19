@@ -89,11 +89,31 @@ impl Config {
         }
     }
 
-    /// What the types do not say: a person's name.
+    /// The shared settings this file describes, checked by `p_act`'s constructor (the person's and the host's name, absolute
+    /// paths, two different approval keys, at least one call that may wait). `host` is the file's member or the system's
+    /// name and `pledge_uid` the file's member or the user of the socket's directory: the service resolves its own defaults.
+    ///
+    /// # Errors
+    /// The first member that breaks a rule, by name.
+    pub fn settings(&self, host: String, pledge_uid: u32) -> Result<p_act::service::Settings, String> {
+        p_act::service::Settings::local(p_act::service::LocalParts {
+            host,
+            service_key: self.service_key.clone(),
+            used_dir: self.used_dir.clone(),
+            max_waiting: self.max_waiting,
+            person: self.person.clone(),
+            confirmed_key: self.confirmed_key.clone(),
+            automatic_key: self.automatic_key.clone(),
+            pledge_socket: self.pledge_socket.clone(),
+            pledge_uid,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
+    /// serving, so what is checked here is the rest, with stand-ins for those two.
     fn checked(self) -> Result<Config, String> {
-        if self.person.is_empty() || !self.person.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            return Err("person: not a person's name".into());
-        }
+        self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
         Ok(self)
     }
 }
@@ -103,9 +123,7 @@ impl Config {
 #[must_use]
 pub fn certificate_path(config: Option<&Config>) -> PathBuf {
     let key = config.map_or_else(|| PathBuf::from(DEFAULT_SERVICE_KEY), |c| c.service_key.clone());
-    let mut cert = key.into_os_string();
-    cert.push("-cert.pub");
-    PathBuf::from(cert)
+    p_act::service::certificate_path(&key)
 }
 
 #[cfg(test)]
@@ -117,6 +135,42 @@ mod tests {
 
     fn with(extra: &str) -> String {
         format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))
+    }
+
+    #[test]
+    fn the_file_knows_exactly_the_shared_member_names_p_act_lists_and_has_its_own_besides() {
+        let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
+        for member in p_act::service::settings::SHARED_MEMBERS {
+            assert!(error.contains(&format!("`{member}`")), "{member} is not a member of the file: {error}");
+        }
+        // Its own, not shared.
+        for member in ["listen", "probe", "host_key"] {
+            assert!(!p_act::service::settings::SHARED_MEMBERS.contains(&member));
+            assert!(error.contains(&format!("`{member}`")), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_shared_rules_are_p_acts_and_name_the_member() {
+        for (text, needle) in [
+            (
+                r#"{"person":"j an","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c"}"#,
+                "person: not a person's name",
+            ),
+            (
+                r#"{"person":"jan","confirmed_key":"a","automatic_key":"/b","pledge_socket":"/c"}"#,
+                "confirmed_key: not an absolute path",
+            ),
+            (
+                r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/a","pledge_socket":"/c"}"#,
+                "automatic_key: the same file as confirmed_key",
+            ),
+            (&with(r#""max_waiting":0"#), "max_waiting: at least 1"),
+            (&with(r#""host":"a b""#), "host: not a host's name"),
+        ] {
+            let error = Config::parse(text).unwrap_err();
+            assert!(error.contains(needle), "{text}: {error}");
+        }
     }
 
     #[test]

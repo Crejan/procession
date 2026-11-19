@@ -1,0 +1,41 @@
+minimal: Config {
+    host: None,
+    person: "jan",
+    confirmed_key: "/k/c.pub",
+    automatic_key: "/k/a.pub",
+    service_key: "/etc/probe/service-key",
+    pledge_socket: "/run/p/service.sock",
+    pledge_uid: None,
+    used_dir: "/var/lib/probe/used",
+    listen: "127.0.0.1:8765",
+    max_waiting: 16,
+    probe: "/usr/local/bin/probe",
+    host_key: "/etc/ssh/ssh_host_ed25519_key",
+}
+every member: Config {
+    host: Some(
+        "h",
+    ),
+    person: "jan",
+    confirmed_key: "/k/c.pub",
+    automatic_key: "/k/a.pub",
+    service_key: "/sk",
+    pledge_socket: "/run/p/service.sock",
+    pledge_uid: Some(
+        1000,
+    ),
+    used_dir: "/u",
+    listen: "127.0.0.1:1",
+    max_waiting: 3,
+    probe: "/p",
+    host_key: "/hk",
+}
+an unknown member: unknown field `nonsense`, expected one of `host`, `person`, `confirmed_key`, `automatic_key`, `service_key`, `pledge_socket`, `pledge_uid`, `used_dir`, `listen`, `max_waiting`, `probe`, `host_key` at line 1 column 86
+a member given twice: not one JSON object: member `person` appears twice
+a member missing: missing field `confirmed_key` at line 1 column 16
+not an object: not one JSON object: document is not one JSON object: invalid type: sequence, expected an object at line 1 column 0
+a host name that is not a name: host: not a host's name
+a person's name over 64 characters: person: not a person's name
+a relative path: confirmed_key: not an absolute path
+the two approval keys the same file: automatic_key: the same file as confirmed_key
+max_waiting 0: max_waiting: at least 1

@@ -1,19 +1,20 @@
 //! The service's end of `service.sock`: submit one request, wait for its
 //! answer. One request per connection, as the connections document asks of a
-//! service. The messages are `p_act::exchange`'s; this is only the transport.
+//! service. The messages are `crate::exchange`'s; this is only the transport.
 //!
 //! Stage 1: `ClearancePolicy::Refused` in both directions. A stage-2 service
 //! has the other policy, set at its start and never read from what arrives.
 
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use p_act::Timestamp;
-use p_act::exchange::{Answer, Cancel, ClearancePolicy, LineReader, Message, Outcome, Submit, write_message};
+use crate::Timestamp;
+use crate::exchange::{
+    Answer, Cancel, ClearancePolicy, ExchangeError, LineBuffer, Message, Outcome, Submit, write_message,
+};
 
 /// Stage 1: pledge never sends a clearance.
 pub const POLICY: ClearancePolicy = ClearancePolicy::Refused;
@@ -90,6 +91,7 @@ impl PledgeLink {
         deadline: Timestamp,
         cancel: &AtomicBool,
         note: &dyn Fn(&str),
+        now: &dyn Fn() -> i64,
     ) -> Waited {
         let mut stream = match self.connect() {
             Ok(stream) => stream,
@@ -99,72 +101,93 @@ impl PledgeLink {
         if let Err(e) = write_message(&mut stream, &Message::Submit(submit.clone()), POLICY) {
             return Waited::Broken(format!("cannot submit: {e}"));
         }
-        let mut reader = LineReader::new(&stream);
+        let mut incoming = Incoming { stream: &stream, lines: LineBuffer::new() };
         loop {
             // At the deadline the call is over: nothing is waited for after it. Whether pledge then
             // records `expired` or `cancelled` for a submitter that goes away is pledge's to settle
             // (`record.md` section 9: at or after the deadline, or within 2 seconds before it, `expired`).
-            if now_unix() >= deadline.unix() {
+            if now() >= deadline.unix() {
                 return Waited::Deadline;
             }
             if cancel.load(Ordering::SeqCst) {
                 let _ = write_message(&mut &stream, &Message::Cancel(Cancel { request: hash }), POLICY);
                 return Waited::Cancelled;
             }
-            if !readable(&stream, TICK) {
-                continue;
-            }
-            match reader.read_message(POLICY) {
-                Ok(Some(Message::Answer(Answer { request, outcome }))) if request == hash => match outcome {
+            match incoming.tick(TICK).map(|tick| match tick {
+                Tick::Message(message) => Some(Some(*message)),
+                Tick::Quiet => None,
+                Tick::Closed => Some(None),
+            }) {
+                Ok(None) => continue,
+                Ok(Some(Some(Message::Answer(Answer { request, outcome })))) if request == hash => match outcome {
                     Outcome::Unknown => note("an answer with a result this program does not know is no answer"),
                     outcome => return Waited::Answer(outcome),
                 },
-                Ok(Some(Message::Answer(_) | Message::Cancel(_))) => note("a message for a request not held: ignored"),
+                Ok(Some(Some(Message::Answer(_) | Message::Cancel(_)))) => {
+                    note("a message for a request not held: ignored")
+                }
                 // What a service does not expect from pledge ends the exchange, as any other breach of it.
-                Ok(Some(Message::Submit(_))) => return Waited::Broken("pledge sent a submit".into()),
-                Ok(Some(Message::Hello)) => return Waited::Broken("pledge sent a hello".into()),
-                Ok(Some(Message::Error(e))) => return Waited::Broken(format!("pledge sent error {}", e.error.wire())),
-                Ok(None) => return Waited::Broken("pledge closed the connection".into()),
+                Ok(Some(Some(Message::Submit(_)))) => return Waited::Broken("pledge sent a submit".into()),
+                Ok(Some(Some(Message::Hello))) => return Waited::Broken("pledge sent a hello".into()),
+                Ok(Some(Some(Message::Error(e)))) => {
+                    return Waited::Broken(format!("pledge sent error {}", e.error.wire()));
+                }
+                Ok(Some(None)) => return Waited::Broken("pledge closed the connection".into()),
                 Err(e) => return Waited::Broken(format!("bad line from pledge: {e}")),
             }
         }
     }
 }
 
-fn now_unix() -> i64 {
-    Timestamp::now().map_or(0, Timestamp::unix)
+/// Pledge's lines, read with a read timeout of one tick so that the deadline and the cancel are looked at between ticks.
+struct Incoming<'a> {
+    stream: &'a UnixStream,
+    lines: LineBuffer,
 }
 
-/// Whether there is something to read within `wait` (or the peer has closed).
-fn readable(stream: &UnixStream, wait: Duration) -> bool {
-    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    let millis = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
-    // SAFETY: one valid pollfd, count 1.
-    let ready = unsafe { libc::poll(&raw mut fd, 1, millis) };
-    ready > 0
+/// What a tick of waiting came to.
+enum Tick {
+    /// A message from pledge.
+    Message(Box<Message>),
+    /// Nothing complete yet: look at the deadline and the cancel, and wait again.
+    Quiet,
+    /// Pledge closed the connection between lines.
+    Closed,
 }
 
-#[cfg(target_os = "linux")]
+impl Incoming<'_> {
+    /// The next message, waiting at most about `wait` for bytes; a line that is not complete when the time is up stays in
+    /// the buffer for the next tick.
+    fn tick(&mut self, wait: Duration) -> Result<Tick, ExchangeError> {
+        use std::io::Read as _;
+        loop {
+            if let Some(line) = self.lines.next_line()? {
+                return Message::parse(&line, POLICY).map(|message| Tick::Message(Box::new(message)));
+            }
+            // If the timeout cannot be set because the peer has already gone (macOS says `EINVAL`), the read below shows it.
+            let _ = self.stream.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
+            let mut chunk = [0_u8; 8192];
+            let n = match (&mut &*self.stream).read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    return Ok(Tick::Quiet);
+                }
+                Err(e) => return Err(ExchangeError::Io(e.kind().to_string())),
+            };
+            if n == 0 {
+                self.lines.finish()?;
+                return Ok(Tick::Closed);
+            }
+            self.lines.push(&chunk[..n]);
+        }
+    }
+}
+
+/// The user of the process on the other end, as the kernel says (`p_ermit::peer`): `None` if it cannot be read, which
+/// refuses the connection.
 fn peer_uid(stream: &UnixStream) -> Option<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = u32::try_from(std::mem::size_of::<libc::ucred>()).ok()?;
-    // SAFETY: SO_PEERCRED writes a `ucred` of `len` bytes into `cred`.
-    let done = unsafe {
-        libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len)
-    };
-    (done == 0).then_some(cred.uid)
-}
-
-#[cfg(target_os = "macos")]
-fn peer_uid(stream: &UnixStream) -> Option<u32> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: `getpeereid` writes two integers.
-    (unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0).then_some(uid)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn peer_uid(_: &UnixStream) -> Option<u32> {
-    None
+    p_ermit::peer::Peer::read_credentials(stream).ok().map(|peer| peer.uid())
 }
 
 /// Whether anything listens on `socket`: a connect and an immediate close.

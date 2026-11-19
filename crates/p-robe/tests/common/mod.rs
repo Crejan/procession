@@ -157,7 +157,43 @@ pub fn resolve_binary(given: Option<std::ffi::OsString>, classic: PathBuf, varia
 pub fn workspace_binary(variable: &str, name: &str) -> PathBuf {
     let probe = Path::new(env!("CARGO_BIN_EXE_probe"));
     let classic = probe.parent().expect("probe has a directory").join(name);
+    // Not named by the run: the one in the profile's directory is **built from this checkout first**, once per test
+    // process (cargo does nothing when it is fresh), so that a binary left from an earlier commit is never the one that
+    // runs (the owner's machine, and a false `pledge:malformed` from a pledge older than the request's form, were both this).
+    if std::env::var_os(variable).is_none() {
+        build_fresh(name);
+    }
     resolve_binary(std::env::var_os(variable), classic, variable).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// Builds `name` (`pledge` of `p-ledge`, `pact` of `p-act` with its feature) in the profile this test runs in.
+fn build_fresh(name: &str) {
+    use std::sync::{Mutex, OnceLock};
+    static BUILT: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| Mutex::new(Vec::new()));
+    let mut done = built.lock().unwrap();
+    if done.iter().any(|n| n == name) {
+        return;
+    }
+    let (package, extra): (&str, &[&str]) = match name {
+        "pledge" => ("p-ledge", &[]),
+        "pact" => ("p-act", &["--features", "pact"]),
+        other => panic!("no package is known for the program {other}"),
+    };
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let probe = Path::new(env!("CARGO_BIN_EXE_probe"));
+    let release = probe.parent().and_then(Path::file_name).is_some_and(|n| n == "release");
+    let mut build = Command::new(cargo);
+    build
+        .args(["build", "-p", package, "--bin", name, "--offline"])
+        .args(extra)
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    if release {
+        build.arg("--release");
+    }
+    let status = build.status().unwrap_or_else(|e| panic!("cannot run cargo to build {name}: {e}"));
+    assert!(status.success(), "cargo build -p {package} --bin {name} failed");
+    done.push(name.to_string());
 }
 
 /// `pledge`: `PROBE_PLEDGE_BIN`, or `target/debug/pledge` next to this test's `deps` directory.

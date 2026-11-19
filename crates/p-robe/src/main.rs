@@ -19,7 +19,7 @@ const USAGE: &str =
     "usage: sudo -n probe <noun> <verb> [args]   run one verb (arguments are words or key=value, never -flags)
        probe <noun>                        the verbs of one noun
        probe catalog [--format json]       every verb with its rating and whether it can run here
-       probe serve [--config <file>]       the service for agents (the HTTP transport is not built yet)
+       probe serve [--config <file>]       the service for agents (HTTP, one request per connection)
        probe setup [--if-due] [--host-key <file>]   the service's key and its certificate: first run and renewal (--if-due: only when due, as the timer runs it)
 ";
 

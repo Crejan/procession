@@ -1,0 +1,485 @@
+//! The core against a service that is not probe: a small [`Actions`] of its own, a fake pledge on a Unix socket, and calls
+//! made here (an agent key certified by a delegation key, as pledge issues it). The service's own tests (its table, its
+//! dispatcher) are with the service; these are for what is the same for every service. Needs `ssh-keygen`, and a directory where
+//! Unix sockets can be bound.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+
+use crate::exchange::{
+    Answer, By, ClearancePolicy, LineReader, Message, Outcome as Answered, PledgeReason, Refused, write_message,
+};
+use crate::rating::Rating;
+use crate::service::outcome::{Outcome, Why};
+use crate::service::pledge::POLICY;
+use crate::service::{Actions, Approved, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
+use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
+use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
+
+const HOST: &str = "demohost";
+
+fn keygen(args: &[&str]) {
+    let out = Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("these tests need ssh-keygen");
+    assert!(out.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn key(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path.to_str().unwrap()]);
+    path
+}
+
+/// A service that is not probe: one action, `do it` (no parameters, rated harmless, output with outside text), and one that
+/// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
+struct Demo {
+    performed: Mutex<Vec<String>>,
+    tools: Vec<ToolSpec>,
+}
+
+impl Demo {
+    fn new() -> Demo {
+        let tool = |action: &str, max_params: usize, host_text: bool| ToolSpec {
+            action: action.into(),
+            title: action.into(),
+            description: format!("Rated (worst case): exposure secret, damage lasting, disruption outage. {action}."),
+            rating: Rating::WORST,
+            host_text,
+            max_params,
+            param_max_len: 64,
+            param_pattern: Some("^[a-z]+$".into()),
+        };
+        Demo { performed: Mutex::new(Vec::new()), tools: vec![tool("do it", 0, true), tool("look", 2, false)] }
+    }
+}
+
+impl Actions for Demo {
+    fn name(&self) -> &str {
+        "demo"
+    }
+
+    fn catalogue(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
+    fn instructions(&self) -> &str {
+        "Each tool is one action of the demo service."
+    }
+
+    fn arguments_ok(&self, params: &[String]) -> bool {
+        params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+    }
+
+    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String> {
+        match (action, params.first().map(String::as_str)) {
+            ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
+            ("look", Some("bad")) => Err("bad is not a thing to look at".into()),
+            _ => Ok(Rating::WORST),
+        }
+    }
+
+    fn perform(
+        &self,
+        approved: Approved,
+        call_id: &str,
+        _until: i64,
+        action: &str,
+        _params: &[String],
+    ) -> (Outcome, String) {
+        self.performed.lock().unwrap().push(format!("{call_id} {action} host_text={}", approved.host_text));
+        (Outcome::Done { rc: 0, answer: "ok\n".into() }, "ran".into())
+    }
+}
+
+struct Pki {
+    dir: tempfile::TempDir,
+    agent: Signer,
+    confirmed: PathBuf,
+    automatic: PathBuf,
+    service: PathBuf,
+    host_pub: PublicKey,
+}
+
+impl Pki {
+    fn new() -> Pki {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let host = key(p, "host");
+        crate::service::setup::run(&host, HOST, &p.join("svc"), "demo").expect("setup");
+        let ca = key(p, "jan-delegation");
+        let agent_key = key(p, "agent");
+        keygen(&[
+            "-q",
+            "-s",
+            ca.to_str().unwrap(),
+            "-I",
+            "jan",
+            "-n",
+            "jan",
+            "-V",
+            "20200101Z:20990101Z",
+            "-O",
+            "clear",
+            &format!("{}.pub", agent_key.display()),
+        ]);
+        Pki {
+            host_pub: PublicKey::read(&p.join("host.pub")).unwrap(),
+            service: p.join("svc/service-key"),
+            agent: Signer::certified(agent_key).unwrap(),
+            confirmed: key(p, "confirmed"),
+            automatic: key(p, "automatic"),
+            dir,
+        }
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+enum Plan {
+    Approve(PathBuf),
+    Decline,
+    Refuse(PledgeReason),
+    Expire,
+    Close,
+}
+
+struct FakePledge {
+    dir: PathBuf,
+    socket: PathBuf,
+    submitted: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl FakePledge {
+    fn start(plan: Plan) -> FakePledge {
+        let base = if Path::new("/tmp/claude").is_dir() { PathBuf::from("/tmp/claude") } else { std::env::temp_dir() };
+        let dir = base.join(format!("pa{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
+        listener.set_nonblocking(true).unwrap();
+        let (submitted, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let (s, st) = (submitted.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let (plan, s) = (plan.clone(), s.clone());
+                        std::thread::spawn(move || connection(&stream, &plan, &s));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        FakePledge { dir, socket, submitted, stop }
+    }
+}
+
+impl Drop for FakePledge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn connection(stream: &UnixStream, plan: &Plan, submitted: &Mutex<Vec<String>>) {
+    stream.set_nonblocking(false).unwrap();
+    let mut reader = LineReader::new(stream);
+    let Ok(Some(Message::Submit(submit))) = reader.read_message(POLICY) else { return };
+    submitted.lock().unwrap().push(String::from_utf8_lossy(submit.request().as_bytes()).into_owned());
+    let hash = submit.hash();
+    let say = |outcome| {
+        let _ =
+            write_message(&mut &*stream, &Message::Answer(Answer { request: hash, outcome }), ClearancePolicy::Refused);
+    };
+    match plan {
+        Plan::Approve(path) => {
+            let signed = sign_approval(&Signer::plain(path), submit.request()).unwrap();
+            say(Answered::Approved(crate::exchange::Approved::new(&signed, None).unwrap()));
+        }
+        Plan::Decline => say(Answered::Declined),
+        Plan::Refuse(reason) => say(Answered::Refused(Refused::Pledge(*reason))),
+        Plan::Expire => say(Answered::Expired(By::Pledge)),
+        Plan::Close => {}
+    }
+}
+
+struct Rig {
+    pki: Pki,
+    pledge: FakePledge,
+    service: Service<Demo>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Rig {
+    fn new(plan: impl FnOnce(&Pki) -> Plan) -> Rig {
+        let pki = Pki::new();
+        let pledge = FakePledge::start(plan(&pki));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
+        let public = |path: &Path| PathBuf::from(format!("{}.pub", path.display()));
+        let used = pki.dir.path().join("used");
+        let settings = Settings::local(LocalParts {
+            host: HOST.into(),
+            service_key: pki.service.clone(),
+            used_dir: used.clone(),
+            max_waiting: 4,
+            person: "jan".into(),
+            confirmed_key: public(&pki.confirmed),
+            automatic_key: public(&pki.automatic),
+            pledge_socket: pledge.socket.clone(),
+            pledge_uid: p_ermit::peer::own_uid(),
+        })
+        .unwrap();
+        // The directory of identifiers is made by `open`, mode 0700.
+        let service =
+            Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
+                .unwrap();
+        assert_eq!(std::fs::metadata(&used).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(pki.host_pub.to_string().starts_with("ssh-ed25519"));
+        Rig { pki, pledge, service, log }
+    }
+
+    /// A signed call for `action` with `params`, for this service (or `service_name`), with a fresh identifier.
+    fn call(&self, action: &str, params: &[&str], service_name: &str) -> (String, Vec<String>, String, String, String) {
+        let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
+        let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+        let deadline = Timestamp::from_unix(Timestamp::now().unwrap().unix() + 30).unwrap();
+        let call = Call::compose(&CallContent {
+            id: CallId::parse(&id).unwrap(),
+            deadline,
+            service: ServiceId { host: HOST.into(), name: service_name.into() },
+            action: action.into(),
+            params: params.clone(),
+            claim: None,
+        })
+        .unwrap();
+        let sig = sign_call(&self.pki.agent, &call).unwrap();
+        (
+            action.replace(' ', "_"),
+            params,
+            base64::engine::general_purpose::STANDARD.encode(call.as_bytes()),
+            signature_to_base64(&sig),
+            id,
+        )
+    }
+
+    fn handle(&self, call: &(String, Vec<String>, String, String, String)) -> (Outcome, String) {
+        let tool = ToolCall { name: &call.0, params: &call.1, claim: None, call: &call.2, call_sig: &call.3 };
+        match self.service.handle(&tool, &AtomicBool::new(false)) {
+            Handled::Outcome { outcome, id } => {
+                assert_eq!(id, call.4);
+                let exact = self.log.lock().unwrap().last().cloned().unwrap_or_default();
+                (outcome, exact)
+            }
+            other => panic!("not an outcome: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_approved_call_is_performed_by_the_service_with_what_was_approved_and_logged_in_the_documented_words() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("do it", &[], "demo");
+    let (outcome, line) = rig.handle(&call);
+    assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() });
+    // The log line: the words every service shares, and the words a script greps.
+    assert!(line.starts_with(&format!("call id={} hash=sha256:", call.4)), "{line}");
+    assert!(line.contains(" person=jan action='do it' outcome=done exact='ran approval=automatic'"), "{line}");
+    // What was approved reaches the service's action: the rating and the mark the request carried (signed with the rating).
+    let performed = rig.service.actions.performed.lock().unwrap().clone();
+    assert_eq!(performed, [format!("{} do it host_text=true", call.4)]);
+    let request = rig.pledge.submitted.lock().unwrap()[0].clone();
+    assert!(request.contains("\"host_text\":true") && request.contains("\"exposure\":\"open\""), "{request}");
+}
+
+#[test]
+fn what_pledge_answers_is_told_to_the_agent_in_the_closed_list_and_nothing_is_performed() {
+    for (plan, expected, exact) in [
+        (Plan::Decline, Outcome::Declined, "declined"),
+        (Plan::Expire, Outcome::Expired, "expired-by-pledge"),
+        (Plan::Refuse(PledgeReason::Ceiling), Outcome::Refused(Why::NotAllowed), "pledge:ceiling"),
+        (Plan::Refuse(PledgeReason::Limit), Outcome::Refused(Why::TryLater), "pledge:limit"),
+        (Plan::Refuse(PledgeReason::Malformed), Outcome::Refused(Why::Invalid), "pledge:malformed"),
+        (Plan::Refuse(PledgeReason::ServiceMismatch), Outcome::Unavailable, "pledge:service-mismatch"),
+        (Plan::Close, Outcome::Unavailable, "no-route:pledge closed the connection"),
+    ] {
+        let rig = Rig::new(move |_| plan);
+        let (outcome, line) = rig.handle(&rig.call("do it", &[], "demo"));
+        assert_eq!(outcome, expected, "{exact}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+        assert!(rig.service.actions.performed.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn what_the_service_refuses_before_anybody_is_asked_is_refused_as_invalid_with_its_exact_code() {
+    let rig = Rig::new(|_| Plan::Close);
+    for (call, exact) in [
+        (rig.call("do it", &[], "other"), "wrong-service"),
+        (rig.call("nothing", &[], "demo"), "unknown-action"),
+        (rig.call("do it", &["x"], "demo"), "params-not-accepted"),
+        (rig.call("look", &["UPPER"], "demo"), "params-not-accepted"),
+        (rig.call("look", &["bad"], "demo"), "params-not-accepted:bad is not a thing to look at"),
+    ] {
+        let (outcome, line) = rig.handle(&call);
+        assert_eq!(outcome, Outcome::Refused(Why::Invalid), "{exact}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+    }
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
+    // The tool call must say what the call says.
+    let mut call = rig.call("do it", &[], "demo");
+    call.0 = "look".into();
+    assert_eq!(rig.handle(&call).0, Outcome::Refused(Why::Invalid));
+    assert!(rig.log.lock().unwrap().last().unwrap().contains("exact=mismatch"));
+}
+
+#[test]
+fn an_identifier_is_taken_once_and_the_service_name_is_the_actions() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("look", &["x"], "demo");
+    assert!(matches!(rig.handle(&call).0, Outcome::Done { .. }));
+    let (again, line) = rig.handle(&call);
+    assert_eq!(again, Outcome::Refused(Why::Invalid));
+    assert!(line.contains("exact=call-used"), "{line}");
+    // A rating above what the automatic key may approve is not performed: the approval does not verify.
+    let top = rig.call("look", &["y"], "demo");
+    let (outcome, line) = rig.handle(&top);
+    assert_eq!(outcome, Outcome::Unavailable, "{line}");
+    assert!(line.contains("exact=") && line.contains("approval-invalid"), "{line}");
+    assert_eq!(rig.service.actions.performed.lock().unwrap().len(), 1);
+}
+
+// ---- the catalogue: one source ---------------------------------------------------------------
+
+#[test]
+fn what_the_core_knows_of_an_action_and_the_listing_are_derived_from_the_one_catalogue() {
+    let demo = Demo::new();
+    assert!(demo.check_catalogue().is_ok());
+    // `find` is derived: it cannot say what the catalogue does not.
+    let found = demo.find("do it").unwrap();
+    assert!(!found.takes_params && found.host_text);
+    let found = demo.find("look").unwrap();
+    assert!(found.takes_params && !found.host_text);
+    assert_eq!(demo.find("look at"), None);
+    assert_eq!(demo.find(""), None);
+    // The listing is the catalogue's, tool by tool.
+    let listing = demo.listing();
+    assert_eq!(listing.len(), 2);
+    let tool = &listing[0];
+    assert_eq!(tool["name"], "do_it");
+    assert_eq!(tool["title"], "do it");
+    assert_eq!(tool["_meta"]["procession/host_text"], true);
+    assert_eq!(
+        tool["_meta"]["procession/rating"],
+        serde_json::json!({"exposure": "secret", "damage": "lasting", "disruption": "outage"})
+    );
+    assert_eq!(tool["inputSchema"]["properties"]["params"]["maxItems"], 0);
+    assert_eq!(tool["inputSchema"]["properties"]["params"]["items"]["pattern"], "^[a-z]+$");
+    assert_eq!(tool["inputSchema"]["properties"]["claim"]["maxLength"], 200);
+    assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["params"]));
+    assert!(tool["inputSchema"]["properties"].get("wait_seconds").is_none(), "wait_seconds is pact's");
+    assert_eq!(
+        tool["annotations"],
+        serde_json::json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false})
+    );
+    assert_eq!(listing[1]["inputSchema"]["properties"]["params"]["maxItems"], 2);
+    assert_eq!(listing[1]["_meta"]["procession/host_text"], false);
+}
+
+#[test]
+fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
+    let good = Demo::new().tools[0].clone();
+    let with = |change: &dyn Fn(&mut ToolSpec)| {
+        let mut tool = good.clone();
+        change(&mut tool);
+        tool.check()
+    };
+    assert!(with(&|_| {}).is_ok());
+    for (what, change) in [
+        ("an action that is not words", (&|t: &mut ToolSpec| t.action = "Do It".into()) as &dyn Fn(&mut ToolSpec)),
+        ("an empty action", &|t| t.action = String::new()),
+        ("two spaces", &|t| t.action = "do  it".into()),
+        ("a name over 64", &|t| t.action = "a".repeat(65)),
+        ("a description over 600", &|t| t.description = "d".repeat(601)),
+        ("a line break in the description", &|t| t.description = "a\nb".into()),
+        ("a bidi mark in the title", &|t| t.title = "a\u{202e}b".into()),
+        ("a title over 100", &|t| t.title = "t".repeat(101)),
+        ("too many parameters", &|t| t.max_params = 65),
+        ("a parameter length of 0", &|t| t.param_max_len = 0),
+        ("a parameter length over 512", &|t| t.param_max_len = 513),
+        ("a pattern that is not printable ASCII", &|t| t.param_pattern = Some("\u{e9}".into())),
+        ("a pattern over 512", &|t| t.param_pattern = Some("a".repeat(513))),
+    ] {
+        let e = with(change).unwrap_err();
+        assert!(e.starts_with("the tool `"), "{what}: {e}");
+        assert!(p_ermit::text::check(&e).is_ok(), "{what}: {e:?}");
+    }
+    assert!(with(&|t| t.description = "d".repeat(600)).is_ok(), "600 is the limit");
+    assert!(with(&|t| t.action = "a".repeat(64)).is_ok());
+    // Two tools with one action.
+    let twice = [good.clone(), good];
+    assert!(crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("twice"));
+}
+
+/// The listing of every tool of a catalogue passes `pact`'s own reading of it with nothing dropped: the model's signer takes
+/// exactly the tools the service means.
+#[cfg(feature = "pact")]
+#[test]
+fn every_tool_of_the_catalogue_passes_pacts_catalogue_with_nothing_dropped() {
+    use crate::pact::catalogue::{Catalogue, HOST_TEXT_SENTENCE};
+    use crate::pact::transport::Memory;
+    use crate::pact::{Service as PactService, Settings as PactSettings};
+
+    let demo = Demo::new();
+    let listing = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": demo.listing()}});
+    let transport = Memory::new(move |_, _, _| Ok(listing.clone()));
+    let service = PactService { host: "a.example".into(), name: "demo".into(), url: "http://127.0.0.1:1/mcp".into() };
+    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport).unwrap();
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(catalogue.tools.len(), demo.catalogue().len(), "nothing dropped");
+    for spec in demo.catalogue() {
+        let tool = catalogue.find(&spec.tool_name()).unwrap_or_else(|| panic!("{} dropped", spec.action));
+        assert_eq!((tool.host_text, tool.action.as_str()), (spec.host_text, spec.action.as_str()));
+        assert_eq!(tool.description, spec.description, "the service's words, as it wrote them");
+        // pact's own sentence is only on the tool that is marked, after the service's text.
+        assert_eq!(tool.shown_description().ends_with(HOST_TEXT_SENTENCE), spec.host_text);
+        assert_eq!(tool.bounds.max_items, spec.max_params);
+        assert_eq!(tool.bounds.item_max_len, spec.param_max_len);
+    }
+}
+
+#[test]
+fn opening_settings_names_the_path_that_cannot_be_read_and_never_half_builds_a_service() {
+    let pki = Pki::new();
+    let good = |used: PathBuf| LocalParts {
+        host: HOST.into(),
+        service_key: pki.service.clone(),
+        used_dir: used,
+        max_waiting: 4,
+        person: "jan".into(),
+        confirmed_key: PathBuf::from(format!("{}.pub", pki.confirmed.display())),
+        automatic_key: PathBuf::from(format!("{}.pub", pki.automatic.display())),
+        pledge_socket: pki.dir.path().join("none.sock"),
+        pledge_uid: p_ermit::peer::own_uid(),
+    };
+    let open =
+        |parts: LocalParts| Service::open(&Settings::local(parts).unwrap(), Demo::new(), Box::new(|_| ())).map(|_| ());
+    assert!(open(good(pki.dir.path().join("used-a"))).is_ok());
+    let missing = pki.dir.path().join("no-such-key");
+    for (what, parts) in [
+        ("service key", LocalParts { service_key: missing.clone(), ..good(pki.dir.path().join("used-b")) }),
+        ("confirmed key", LocalParts { confirmed_key: missing.clone(), ..good(pki.dir.path().join("used-c")) }),
+        ("automatic key", LocalParts { automatic_key: missing.clone(), ..good(pki.dir.path().join("used-d")) }),
+    ] {
+        let error = open(parts).unwrap_err();
+        assert!(error.starts_with(&missing.display().to_string()), "{what}: {error}");
+    }
+}
