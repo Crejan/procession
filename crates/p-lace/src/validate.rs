@@ -149,6 +149,9 @@ pub fn resource_def(def: &ResourceDef, adapters: &dyn Fn(&str) -> bool) -> Resul
             return Err(Refusal::invalid("capabilities", "settings are not an object"));
         }
         value(settings, "capabilities", 1)?;
+        if name == "notice" {
+            notice_settings(settings)?;
+        }
     }
     Ok(())
 }
@@ -158,6 +161,25 @@ pub fn import_source(s: &str) -> Result<(), Refusal> {
     word(s, "source")?;
     if s == SOURCE_UI {
         return Err(Refusal::invalid("source", "is reserved"));
+    }
+    Ok(())
+}
+
+/// The settings of the built-in `notice` capability: `mode` (`warn` or `enforce`, default `warn`) and `exempt_groups`
+/// (group names). Unknown keys are refused. (The SPEC gives no schema; this is the assumed one.)
+pub fn notice_settings(settings: &Value) -> Result<(), Refusal> {
+    let Some(o) = settings.as_object() else { return Err(Refusal::invalid("capabilities", "notice settings are not an object")) };
+    for (k, v) in o {
+        match (k.as_str(), v) {
+            ("mode", Value::String(m)) if m == "warn" || m == "enforce" => {}
+            ("exempt_groups", Value::Array(a)) if a.len() <= MAX_ITEMS => {
+                for g in a {
+                    let Some(g) = g.as_str() else { return Err(Refusal::invalid("capabilities", "notice exempt_groups holds a non-text entry")) };
+                    account(g, "capabilities")?;
+                }
+            }
+            _ => return Err(Refusal::invalid("capabilities", "notice settings: unknown key, or a value that is not allowed")),
+        }
     }
     Ok(())
 }

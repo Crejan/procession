@@ -2961,10 +2961,17 @@ dependencies = [
 name = "p-lace"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.3.4",
+ "ipnet",
  "jiff",
+ "libc",
+ "nix 0.30.1",
  "p-ermit",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
  "uuid",
 ]
 

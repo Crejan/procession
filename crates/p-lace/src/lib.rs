@@ -1,11 +1,17 @@
 //! p-lace: resources and who holds them. This crate so far is the core of SPEC section 3: the records, the operations
-//! and who may do them, the events, behind a [`store::Store`]. No surface, no persistence yet.
+//! and who may do them, the events, behind a [`store::Store`]; the import; the configuration; the decisions of the
+//! entrances (identity headers, local socket, tokens) as functions; and the pure side of a host (notice, gate, busy).
+//! No transport, no persistence yet.
 
+pub mod config;
 pub mod error;
+pub mod host;
+pub mod identity;
 pub mod import;
 pub mod model;
 pub mod ops;
 pub mod store;
+pub mod token;
 pub mod validate;
 
 pub use error::{Code, Error, Refusal, Result};
