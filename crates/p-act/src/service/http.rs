@@ -233,14 +233,48 @@ pub async fn accept_loop<L: Incoming, A: Actions + 'static>(
     }
 }
 
-/// What the listener needs: where to listen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the listener needs: where to listen. **Loopback only, with no way to widen it.**
+///
+/// An IP literal in `127.0.0.0/8` or `::1` with a port from 1 to 65535. Refused when it is built (a start that names the
+/// member `listen` and never the value): a host name (`localhost` too), a missing port, port 0, `0.0.0.0`, `::`, an IPv4
+/// address written as an IPv6 one (`::ffff:127.0.0.1`), and every other address.
+///
+/// **Why:** this transport has no TLS and will not get one in the shared code. A service that must be reached from another
+/// machine is reached through something that ends on the same host (an SSH forward, a proxy that ends TLS). And so that
+/// nobody reads the reverse: **a loopback peer is not trusted for anything**: the listener takes identity only from the
+/// signed call, and the peer's address gives none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpSettings {
-    /// An address like `127.0.0.1:8765`.
-    pub listen: String,
+    listen: std::net::SocketAddr,
 }
 
-/// Listens on `settings.listen` and serves `service` until the process ends. `announce` is called with the address once
+impl HttpSettings {
+    /// The settings for `listen` (the service's own member, as text such as `127.0.0.1:8765` or `[::1]:8765`).
+    ///
+    /// # Errors
+    /// `listen: ...` and what rule it breaks, never the value.
+    pub fn new(listen: &str) -> Result<HttpSettings, crate::service::SettingsError> {
+        use crate::service::settings::refused;
+        let address: std::net::SocketAddr =
+            listen.parse().map_err(|_| refused("listen", "not an IP address and a port"))?;
+        if address.port() == 0 {
+            return Err(refused("listen", "port 0 is not a port to listen on"));
+        }
+        // `is_loopback` is `127.0.0.0/8` for IPv4 and only `::1` for IPv6: an IPv4-mapped address is not loopback.
+        if !address.ip().is_loopback() {
+            return Err(refused("listen", "not a loopback address (127.0.0.0/8 or ::1)"));
+        }
+        Ok(HttpSettings { listen: address })
+    }
+
+    /// The address that will be listened on.
+    #[must_use]
+    pub fn listen(&self) -> std::net::SocketAddr {
+        self.listen
+    }
+}
+
+/// Listens on the address of `settings` and serves `service` until the process ends. `announce` is called with the address once
 /// it is bound, before the first connection is accepted (a service says so on its own terminal).
 ///
 /// # Errors
@@ -252,13 +286,64 @@ pub fn serve<A: Actions + 'static>(
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     runtime.block_on(async {
-        let listen = &settings.listen;
+        let listen = settings.listen();
         let listener =
             tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
-        announce(listen);
+        announce(&listen.to_string());
         // The sender is kept for as long as the process runs: dropping it would stop the loop.
         let (_keep, shutdown) = tokio::sync::oneshot::channel();
         accept_loop(listener, service, Limits::default(), shutdown).await;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_loopback_ip_literal_with_a_port_is_accepted() {
+        for good in
+            ["127.0.0.1:8765", "127.0.0.1:1", "127.0.0.1:65535", "127.1.2.3:80", "[::1]:8765", "127.255.255.254:9"]
+        {
+            let settings = HttpSettings::new(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+            assert_eq!(settings.listen().to_string(), good);
+        }
+        for (bad, why) in [
+            ("localhost:8765", "not an IP address and a port"),
+            ("example.org:80", "not an IP address and a port"),
+            ("127.0.0.1", "not an IP address and a port"),
+            ("", "not an IP address and a port"),
+            (":8765", "not an IP address and a port"),
+            ("127.0.0.1:", "not an IP address and a port"),
+            ("127.0.0.1:65536", "not an IP address and a port"),
+            ("127.0.0.1:-1", "not an IP address and a port"),
+            ("::1:8765", "not an IP address and a port"),
+            ("[::1]", "not an IP address and a port"),
+            ("127.0.0.1:0", "port 0"),
+            ("[::1]:0", "port 0"),
+            ("0.0.0.0:8765", "not a loopback"),
+            ("[::]:8765", "not a loopback"),
+            ("[::ffff:127.0.0.1]:8765", "not a loopback"),
+            ("[::ffff:7f00:1]:8765", "not a loopback"),
+            ("10.0.0.1:8765", "not a loopback"),
+            ("192.168.1.2:8765", "not a loopback"),
+            ("8.8.8.8:53", "not a loopback"),
+            ("[fe80::1]:8765", "not a loopback"),
+            ("[2001:db8::1]:8765", "not a loopback"),
+            ("128.0.0.1:8765", "not a loopback"),
+            ("126.255.255.255:8765", "not a loopback"),
+            ("127.0.0.1:8765 ", "not an IP address and a port"),
+            (" 127.0.0.1:8765", "not an IP address and a port"),
+            ("127.0.0.1:8765\n", "not an IP address and a port"),
+        ] {
+            let error = HttpSettings::new(bad).unwrap_err();
+            assert_eq!(error.member(), "listen", "{bad:?}");
+            assert!(error.to_string().starts_with("listen: ") && error.to_string().contains(why), "{bad:?}: {error}");
+            // The value is never in the message.
+            assert!(bad.len() < 3 || !error.to_string().contains(bad.trim()), "{bad:?}: {error}");
+        }
+        let error = HttpSettings::new("secret-host.example:8765").unwrap_err();
+        assert!(!error.to_string().contains("secret"), "{error}");
+    }
 }
