@@ -168,53 +168,6 @@ impl Broker {
     }
 }
 
-/// The DER of every certificate in `pem`, or `None` if a block does not read. (Only what the checks need: the blocks are
-/// parsed again, by a TLS library, where a connection is made.)
-fn pem_certificates(pem: &str) -> Option<Vec<Vec<u8>>> {
-    use base64::Engine as _;
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    let mut found = Vec::new();
-    let mut rest = pem;
-    while let Some(start) = rest.find(BEGIN) {
-        let after = &rest[start + BEGIN.len()..];
-        let end = after.find(END)?;
-        let body: String = after[..end].split_whitespace().collect();
-        let der = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-        if der.is_empty() {
-            return None;
-        }
-        found.push(der);
-        rest = &after[end + END.len()..];
-    }
-    // Anything else between or after the blocks that is not whitespace is not a certificate bundle: a key must not ride along.
-    let leftover = pem.replace(BEGIN, "").replace(END, "");
-    (!leftover.contains("-----")).then_some(found)
-}
-
-/// The raw public key bytes inside an SSH public key line: the 32 bytes of an Ed25519 key, or the uncompressed point of a
-/// P-256 key; `None` for any other kind.
-fn raw_key_bytes(key: &crate::sign::PublicKey) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    let blob = base64::engine::general_purpose::STANDARD.decode(key.to_string().split_whitespace().nth(1)?).ok()?;
-    let mut rest = blob.as_slice();
-    let mut string = || -> Option<&[u8]> {
-        let (len, tail) = rest.split_first_chunk::<4>()?;
-        let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
-        let (value, tail) = (tail.len() >= len).then(|| tail.split_at(len))?;
-        rest = tail;
-        Some(value)
-    };
-    match string()? {
-        b"ssh-ed25519" => string().map(<[u8]>::to_vec),
-        b"ecdsa-sha2-nistp256" => {
-            string()?;
-            string().map(<[u8]>::to_vec)
-        }
-        _ => None,
-    }
-}
-
 /// Who approves for a service: exactly one way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approver {
@@ -313,19 +266,10 @@ impl Settings {
         if named.is_empty() || named.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(refused("server_name", "not a name"));
         }
-        let roots = pem_certificates(&tls_root).ok_or_else(|| refused("tls_root", "not a PEM certificate"))?;
-        if roots.is_empty() {
-            return Err(refused("tls_root", "holds no certificate"));
-        }
+        // The one rule for the two anchors (also pledge's): what is wrong is said by member and rule, never by value.
+        crate::anchors::anchors_distinct(&tls_root, &site_ca).map_err(|e| refused(e.member(), e.why()))?;
         let site_ca =
             crate::sign::PublicKey::parse(&site_ca).map_err(|_| refused("site_ca", "not a public key line"))?;
-        let raw = raw_key_bytes(&site_ca).ok_or_else(|| refused("site_ca", "not an Ed25519 or ECDSA P-256 key"))?;
-        if roots.iter().any(|der| der.windows(raw.len()).any(|window| window == raw.as_slice())) {
-            return Err(refused(
-                "site_ca",
-                "the same key material as tls_root: the two anchors never stand in for each other",
-            ));
-        }
         Ok(Settings {
             host,
             service_key,

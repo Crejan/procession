@@ -68,6 +68,17 @@ impl fmt::Debug for UnixTransport {
     }
 }
 
+/// Setting a timeout on a socket whose peer has already closed fails with `EINVAL` on macOS, although what the peer sent is still
+/// there to read (the fake server answers and drops the connection; under load the client is still configuring the stream).
+/// `ureq`'s own TCP transport ignores exactly this error on exactly this system (`update_timeout` in its `tcp.rs`), and so does
+/// this one: the read or write that follows shows a real failure. Any other error is returned.
+fn set_timeout(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(e) if cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 fn limit(timeout: NextTimeout) -> Option<Duration> {
     // A test is never meant to wait long: whatever is left, at most five seconds.
     Some(timeout.not_zero().map_or(Duration::from_secs(5), |t| (*t).min(Duration::from_secs(5))))
@@ -79,7 +90,7 @@ impl Transport for UnixTransport {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
-        self.stream.set_write_timeout(limit(timeout))?;
+        set_timeout(self.stream.set_write_timeout(limit(timeout)))?;
         let output = &self.buffers.output()[..amount];
         match self.stream.write_all(output) {
             Ok(()) => Ok(()),
@@ -91,7 +102,7 @@ impl Transport for UnixTransport {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
-        self.stream.set_read_timeout(limit(timeout))?;
+        set_timeout(self.stream.set_read_timeout(limit(timeout)))?;
         let input = self.buffers.input_append_buf();
         let amount = loop {
             match self.stream.read(input) {

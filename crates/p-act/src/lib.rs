@@ -32,6 +32,8 @@ mod text;
 #[cfg(feature = "formats")]
 mod time;
 
+#[cfg(any(feature = "service", feature = "broker-tls"))]
+mod anchors;
 #[cfg(feature = "formats")]
 pub mod broker;
 #[cfg(feature = "broker-tls")]
