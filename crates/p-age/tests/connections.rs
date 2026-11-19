@@ -895,23 +895,31 @@ async fn a_slow_check_does_not_leave_a_request_held_past_its_deadline() {
 }
 
 #[tokio::test]
-async fn without_a_valid_directory_a_sign_in_is_told_directory_stale_and_the_connection_closes() {
+async fn without_a_valid_directory_a_pledge_is_let_in_without_a_standing_and_only_restricting_is_served() {
     let w = World::without_directory();
-    // the right key, a document made for this connection: told exactly why, and closed
+    // the sign-in needs only the person's row and key: ready, then `not-ready` with the reason in place of a standing;
+    // no `error`, the connection stays
     let mut c = open_pledge(&w).await;
-    let nonce = c.recv().await["nonce"].as_str().unwrap().to_owned();
-    c.send_json(signin_message("jan", &w.jan_connection, &nonce, BINDING)).await;
-    assert_eq!(c.recv().await["error"], "directory-stale");
-    c.expect_closed().await;
-    // a document that is not for this connection (another nonce) is told nothing of the broker's state
-    let mut c = open_pledge(&w).await;
-    let _ = c.recv().await;
-    c.send_json(signin_message("jan", &w.jan_connection, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", BINDING))
-        .await;
-    assert_eq!(c.recv().await["error"], "signin");
-    c.expect_closed().await;
-    // and with a directory, the same sign-in works (the control)
+    c.sign_in("jan", &w.jan_connection).await;
+    assert_eq!(c.recv_type().await, "ready");
+    assert_eq!(c.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"directory"}));
+    // a registration permits: refused (`unavailable`: p-act has no `directory-stale` for a registration)
+    c.send_json(serde_json::json!({"schema_version":1,"type":"delegation","cert":w.keys.cert_line(&w.agent)})).await;
+    let v = c.recv().await;
+    assert_eq!((v["type"].as_str(), v["reason"].as_str()), (Some("not-registered"), Some("unavailable")));
+    // a withdrawal is taken and answered, as always
+    let fp = agent_fingerprint(&w);
+    c.send_json(serde_json::json!({"schema_version":1,"type":"withdraw","delegation":fp})).await;
+    let v = c.recv().await;
+    assert_eq!((v["type"].as_str(), v["stored"].as_bool()), (Some("withdrawn"), Some(true)));
+    // a person the site file does not have is still not let in, whatever the key
+    let mut other = open_pledge(&w).await;
+    let nonce = other.recv().await["nonce"].as_str().unwrap().to_owned();
+    other.send_json(signin_message("nobody", &w.jan_connection, &nonce, BINDING)).await;
+    assert_eq!(other.recv().await["error"], "signin");
+    other.expect_closed().await;
+    // and with a directory (a restart with a good file), the same sign-in is given its standing
     let w = World::new();
     let mut c = open_pledge(&w).await;
-    assert!(!c.sign_in("jan", &w.jan_connection).await.is_empty());
+    assert_eq!(c.connect_as("jan", &w.jan_connection).await["n"], 0);
 }
