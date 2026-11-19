@@ -21,8 +21,8 @@ use crate::service::outcome::{self, Outcome, Why};
 use crate::service::pledge::{PledgeLink, Waited};
 use crate::service::store::{StoreError, UsedStore};
 use crate::sign::{
-    ApprovalKind, ApprovalTrust, PublicKey, SignError, Signer, sign_request, signature_from_base64, signature_person,
-    verify_approval,
+    ApprovalKind, ApprovalTrust, PublicKey, SignError, Signer, sign_request, signature_agent, signature_from_base64,
+    signature_person, verify_approval,
 };
 use crate::{Call, Document, Request, Timestamp};
 
@@ -43,6 +43,64 @@ pub struct Found {
 pub struct Approved {
     pub rating: Rating,
     pub host_text: bool,
+}
+
+/// Who a call is for, as the agent's certificate says: the person it was made for and the groups of its delegation.
+/// Built by the core from the certificate inside the call's signature, with `sign::signature_agent` (the one reader of an
+/// agent's certificate); if that cannot be read the call ends before anybody is asked (`refused`/`invalid`, exact
+/// `agent-certificate:<why>`).
+///
+/// **What a service may believe of it:**
+/// - at [`Actions::rate`] both are **a claim**: nothing about the call's signature has been verified yet. A service may still
+///   rate by them, because the request it signs carries the same certificate, the approval is over that request, and
+///   [`Actions::perform`] runs only after the approval is verified.
+/// - at [`Actions::perform`] **the person is verified**: the approval is over the request, by the person's own approval
+///   keys, and the request names this call.
+/// - **the groups are the delegation's own word.** They are true membership only under a verified clearance of stage 3.
+///   Under `Approver::Local` and in stage 2 they are what the person's own pledge wrote into the delegation, and **a service
+///   must not grant anything by them**: they say what the person narrowed the agent to, not what the person may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    person: String,
+    groups: Vec<String>,
+}
+
+impl Caller {
+    /// A caller (for the core, and for a service's tests that call its rules directly).
+    #[must_use]
+    pub fn new(person: impl Into<String>, groups: Vec<String>) -> Caller {
+        Caller { person: person.into(), groups }
+    }
+
+    /// The person the agent acts for: a claim at `rate`, verified at `perform`.
+    #[must_use]
+    pub fn person(&self) -> &str {
+        &self.person
+    }
+
+    /// The groups of the agent's delegation, sorted, without duplicates: a claim, and never a ground to grant anything.
+    #[must_use]
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+}
+
+/// Why a service's rule refuses a call at [`Actions::rate`]: the class the agent is told, and the words for the log. The core
+/// maps them to `refused` with that class: [`Rejected::Invalid`] is `invalid`, exact `params-not-accepted:<words>`;
+/// [`Rejected::NotAllowed`] is `not-allowed` and [`Rejected::TryLater`] is `try-later`, exact `service-rule:<words>`.
+///
+/// **The rule for a refusal's words:** `rate` runs for a caller nobody has verified (the call's signature is checked by
+/// pledge, not by the service, and the approval has not been asked yet), so **what a refusal reveals must be information that
+/// the service rates `open`**: the words go to the service's log and no further, but a rule that refuses by a secret is a
+/// service that tells a stranger the secret by whether it refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rejected {
+    /// The call itself is wrong: its parameters are not ones this action takes.
+    Invalid(String),
+    /// The service's own rule does not allow it for this caller.
+    NotAllowed(String),
+    /// Not now: ask again later.
+    TryLater(String),
 }
 
 /// What a service is, and what it does for an approved call. Blocking: no runtime.
@@ -85,21 +143,27 @@ pub trait Actions: Send + Sync {
         crate::service::catalogue::check_catalogue(self.catalogue())
     }
 
-    /// Whether these parameters are of the class the service accepts (their number, their characters): said once for
-    /// all of them, before any is looked at.
-    fn arguments_ok(&self, params: &[String]) -> bool;
+    /// Whether these parameters are of the class the service accepts **for this action** (their number, their characters):
+    /// said once for all of them, before any is looked at. A service whose actions all take the same class ignores `action`.
+    fn arguments_ok(&self, action: &str, params: &[String]) -> bool;
 
     /// How the call's parameters rate (the rating the request is signed with, which only the person's approval may
-    /// let through). `Err` is why the parameters are not accepted, in words for the log.
+    /// let through). `Err` is why the call is refused: the class and the words ([`Rejected`]).
+    ///
+    /// **A rule for every service: `rate` waits on nothing outside the process**: no subprocess, no network, no adapter; memory
+    /// or a bounded local read. It runs for every call before anybody is asked and again before anything is performed, for a
+    /// caller nobody has verified: a `rate` that waits is a way for a stranger to hold the service. What it does not know it
+    /// rates as the tool's worst case ([`ToolSpec::rating`]), never as something milder.
     ///
     /// # Errors
-    /// The words.
-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String>;
+    /// The class and the words.
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected>;
 
     /// What an approved and verified call does: how it ended for the agent, and the exact code for the log. `call_id` is the
     /// call's identifier and `until` its deadline (seconds since the epoch).
     fn perform(
         &self,
+        caller: &Caller,
         approved: Approved,
         call_id: &str,
         until: i64,
@@ -189,6 +253,15 @@ type Ended = (Outcome, String);
 
 fn invalid(exact: impl Into<String>) -> Ended {
     (Outcome::Refused(Why::Invalid), exact.into())
+}
+
+/// The end of a call that a service's rule refused.
+fn rejected(why: Rejected) -> Ended {
+    match why {
+        Rejected::Invalid(words) => invalid(format!("params-not-accepted:{words}")),
+        Rejected::NotAllowed(words) => (Outcome::Refused(Why::NotAllowed), format!("service-rule:{words}")),
+        Rejected::TryLater(words) => (Outcome::Refused(Why::TryLater), format!("service-rule:{words}")),
+    }
 }
 
 fn unavailable(exact: impl Into<String>) -> Ended {
@@ -343,7 +416,9 @@ impl<A: Actions> Service<A> {
         let Some(found) = self.actions.find(call.action()) else {
             return Err(early(invalid("unknown-action")));
         };
-        if !self.actions.arguments_ok(call.params()) || (!found.takes_params && !call.params().is_empty()) {
+        if !self.actions.arguments_ok(call.action(), call.params())
+            || (!found.takes_params && !call.params().is_empty())
+        {
             return Err(early(invalid("params-not-accepted")));
         }
         if tool.name != call.action().replace(' ', "_") || tool.params != call.params() || tool.claim != call.claim() {
@@ -352,11 +427,11 @@ impl<A: Actions> Service<A> {
         // Whether it can be shown (every field whole, all parameters together at most 2000 characters) is
         // decided here, before anybody is asked; pledge checks again and is the authority.
         call.showable().map_err(|e| early(invalid(format!("not-showable:{e}"))))?;
-        // 2. Rate the call, and sign a request with the service's own key.
-        let rating = self
-            .actions
-            .rate(call.action(), call.params())
-            .map_err(|e| early(invalid(format!("params-not-accepted:{e}"))))?;
+        // 2. Who the call is for, as the agent's certificate says (the one reader of it); if it cannot be read, nobody is asked.
+        let agent = signature_agent(armoured).map_err(|e| early(invalid(format!("agent-certificate:{e}"))))?;
+        let caller = Caller::new(agent.person, agent.groups);
+        // Rate the call, and sign a request with the service's own key.
+        let rating = self.actions.rate(&caller, call.action(), call.params()).map_err(|e| early(rejected(e)))?;
         // The request says whether the verb's output can carry text that is not the service's, signed with the rating.
         let request = Request::compose(call, armoured, rating, found.host_text)
             .map_err(|e| early(unavailable(format!("compose:{e}"))))?;
@@ -411,11 +486,19 @@ impl<A: Actions> Service<A> {
         if cancel.load(Ordering::SeqCst) {
             return Err(Stop::Cancelled(hash.clone()));
         }
-        // 5. Run the dispatcher, refusing above what was approved.
+        // 5. Rate again **immediately before** performing, with the same caller: what the service knows may have changed while
+        //    a person was being asked (a table, a limit, the state of the host). If it rates above what was approved, or its
+        //    rule now rejects, nothing is performed: `refused`/`try-later`, exact `rating-rose` or the rejection's own code.
+        match self.actions.rate(&caller, call.action(), call.params()) {
+            Ok(now) if now.within(request.rating()) => {}
+            Ok(_) => return Err(ended((Outcome::Refused(Why::TryLater), "rating-rose".into()))),
+            Err(why) => return Err(ended((Outcome::Refused(Why::TryLater), rejected(why).1))),
+        }
+        // Run the dispatcher, refusing above what was approved.
         // What was approved is what the request said: the rating and whether the output may carry host text.
         let approved = Approved { rating: request.rating(), host_text: request.host_text() };
         let (outcome, exact) =
-            self.actions.perform(approved, call.id().as_str(), deadline.unix(), call.action(), call.params());
+            self.actions.perform(&caller, approved, call.id().as_str(), deadline.unix(), call.action(), call.params());
         Ok((outcome, format!("{exact} approval={}", ApprovalKindWord(kind)), hash.clone()))
     }
 

@@ -36,5 +36,5 @@ mod tests;
 pub mod text_rule;
 
 pub use catalogue::ToolSpec;
-pub use core::{Actions, Approved, Clock, Event, Found, Handled, Service, ToolCall, Trust};
+pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
 pub use settings::{Approver, Local, LocalParts, Settings, SettingsError, certificate_path};
