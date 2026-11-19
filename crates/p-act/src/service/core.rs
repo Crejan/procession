@@ -13,7 +13,8 @@ use base64::engine::general_purpose::STANDARD;
 
 use crate::exchange::{Outcome as Answered, Submit};
 use crate::limits::{
-    CLOCK_TOLERANCE_SECONDS as SKEW_SECS, MAX_CALL_BYTES as CALL_MAX, MAX_DEADLINE_AHEAD_SECONDS as MAX_AHEAD_SECS,
+    CLEARANCE_VALID_SECONDS, CLOCK_TOLERANCE_SECONDS as SKEW_SECS, MAX_CALL_BYTES as CALL_MAX,
+    MAX_DEADLINE_AHEAD_SECONDS as MAX_AHEAD_SECS,
 };
 use crate::rating::Rating;
 use crate::service::catalogue::ToolSpec;
@@ -22,7 +23,7 @@ use crate::service::pledge::{PledgeLink, Waited};
 use crate::service::store::{StoreError, UsedStore};
 use crate::sign::{
     ApprovalKind, ApprovalTrust, PublicKey, SignError, Signer, sign_request, signature_agent, signature_from_base64,
-    signature_person, verify_approval,
+    signature_person, verify_approval, verify_clearance,
 };
 use crate::{Call, Document, Request, Timestamp};
 
@@ -230,13 +231,48 @@ pub enum Event {
 /// What the service reads the time by.
 pub type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
 
+/// Whose approvals count, and what must stand behind them: one service is set up for exactly one.
+enum Verifier {
+    /// Stage 1: one person's two approval keys, listed directly. No clearance.
+    Local { person: String, confirmed: PublicKey, automatic: PublicKey },
+    /// Stage 2: the site CA's key stands behind the approval key (certified for `<person>:confirmed` or `:automatic`, the
+    /// person the call's certificate names) and behind the broker's clearance.
+    #[cfg_attr(not(feature = "service-broker"), allow(dead_code))]
+    Site(PublicKey),
+}
+
+/// Where a request goes and an answer comes from: one way, by configuration.
+enum Door {
+    Pledge(PledgeLink),
+    #[cfg(feature = "service-broker")]
+    Broker(crate::service::broker_link::BrokerLink),
+}
+
+impl Door {
+    fn submit_and_wait(
+        &self,
+        submit: &Submit,
+        deadline: Timestamp,
+        cancel: &AtomicBool,
+        note: &dyn Fn(&str),
+        now: &dyn Fn() -> i64,
+    ) -> Waited {
+        match self {
+            Door::Pledge(link) => link.submit_and_wait(submit, deadline, cancel, note, now),
+            #[cfg(feature = "service-broker")]
+            Door::Broker(link) => link.submit_and_wait(submit, deadline, cancel, note, now),
+        }
+    }
+}
+
 /// The service.
 pub struct Service<A: Actions> {
-    settings: Trust,
+    host: String,
+    max_waiting: usize,
+    verifier: Verifier,
     signer: Signer,
     store: UsedStore,
-    /// The door to pledge: its socket and the person's uid (the service's own listen loop checks it is there).
-    pub pledge: PledgeLink,
+    door: Door,
     /// What the service is and what an approved call does (its own). Public because it is the service's own part: a
     /// service reads and (in its tests) replaces what it keeps there.
     pub actions: A,
@@ -289,7 +325,63 @@ impl<A: Actions> Service<A> {
         actions: A,
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
-        Self { settings, signer, store, pledge, actions, log, waiting: AtomicUsize::new(0), clock: Box::new(real_now) }
+        let Trust { host, person, confirmed, automatic, max_waiting } = settings;
+        Self::assemble(
+            host,
+            max_waiting,
+            Verifier::Local { person, confirmed, automatic },
+            signer,
+            store,
+            Door::Pledge(pledge),
+            actions,
+            log,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        host: String,
+        max_waiting: usize,
+        verifier: Verifier,
+        signer: Signer,
+        store: UsedStore,
+        door: Door,
+        actions: A,
+        log: Box<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self {
+            host,
+            max_waiting,
+            verifier,
+            signer,
+            store,
+            door,
+            actions,
+            log,
+            waiting: AtomicUsize::new(0),
+            clock: Box::new(real_now),
+        }
+    }
+
+    /// The same service sending through `link` (tests: a link over another wire and other times). Only a service set up for
+    /// the broker has one.
+    #[cfg(feature = "service-broker")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_broker_link(mut self, link: crate::service::broker_link::BrokerLink) -> Self {
+        assert!(matches!(self.door, Door::Broker(_)), "only a service set up for the broker has a broker link");
+        self.door = Door::Broker(link);
+        self
+    }
+
+    /// The door to pledge, for a service set up for one person on this machine; `None` for one set up for the broker.
+    #[must_use]
+    pub fn pledge(&self) -> Option<&PledgeLink> {
+        match &self.door {
+            Door::Pledge(link) => Some(link),
+            #[cfg(feature = "service-broker")]
+            Door::Broker(_) => None,
+        }
     }
 
     /// The service the checked `settings` describe: the service's key and certificate, the two approval keys read, the
@@ -302,9 +394,6 @@ impl<A: Actions> Service<A> {
         actions: A,
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Self, String> {
-        let crate::service::Approver::Local(local) = settings.approver() else {
-            return Err("the broker as approver is not built yet".into());
-        };
         let key = |path: &std::path::Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
         let signer = Signer::certified(settings.service_key())
             .map_err(|e| format!("{}: {e}", settings.service_key().display()))?;
@@ -313,15 +402,37 @@ impl<A: Actions> Service<A> {
         if let Some(now) = Timestamp::now() {
             store.purge(now);
         }
-        let trust = Trust {
-            host: settings.host().to_owned(),
-            person: local.person().to_owned(),
-            confirmed: key(local.confirmed_key())?,
-            automatic: key(local.automatic_key())?,
-            max_waiting: settings.max_waiting(),
+        let (verifier, door) = match settings.approver() {
+            crate::service::Approver::Local(local) => (
+                Verifier::Local {
+                    person: local.person().to_owned(),
+                    confirmed: key(local.confirmed_key())?,
+                    automatic: key(local.automatic_key())?,
+                },
+                Door::Pledge(PledgeLink { socket: local.pledge_socket().to_path_buf(), uid: local.pledge_uid() }),
+            ),
+            #[cfg(feature = "service-broker")]
+            crate::service::Approver::Broker(broker) => (
+                Verifier::Site(broker.site_ca().clone()),
+                Door::Broker(
+                    crate::service::broker_link::BrokerLink::new(broker).map_err(|e| format!("tls_root: {e}"))?,
+                ),
+            ),
+            #[cfg(not(feature = "service-broker"))]
+            crate::service::Approver::Broker(_) => {
+                return Err("the broker as approver needs the feature service-broker".into());
+            }
         };
-        let pledge = PledgeLink { socket: local.pledge_socket().to_path_buf(), uid: local.pledge_uid() };
-        Ok(Service::new(trust, signer, store, pledge, actions, log))
+        Ok(Self::assemble(
+            settings.host().to_owned(),
+            settings.max_waiting(),
+            verifier,
+            signer,
+            store,
+            door,
+            actions,
+            log,
+        ))
     }
 
     /// The same service reading the time from `clock` (tests: a fixed or an injected one; nothing else sets it).
@@ -335,10 +446,10 @@ impl<A: Actions> Service<A> {
         (self.clock)()
     }
 
-    /// What the service is, and whose approval it accepts.
+    /// `service.host` of the calls this service takes.
     #[must_use]
-    pub fn settings(&self) -> &Trust {
-        &self.settings
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// How many calls wait now.
@@ -412,7 +523,7 @@ impl<A: Actions> Service<A> {
         let early = |(outcome, exact): Ended| Stop::Ended(outcome, exact, String::new());
         // 1. The call names this host and this service, has not ended, names a verb of the table
         //    with arguments the verb accepts, and the tool call says what the call says.
-        if call.service().host != self.settings.host || call.service().name != self.actions.name() {
+        if call.service().host != self.host || call.service().name != self.actions.name() {
             return Err(early(invalid("wrong-service")));
         }
         let (at, deadline) = (self.now(), call.deadline());
@@ -443,7 +554,7 @@ impl<A: Actions> Service<A> {
         // the re-rate, perform) happens inside a slot, so that the core bounds the threads and a service's good behaviour is
         // not the bound. Past `max_waiting` the answer is busy, before anything is rated. A thread stuck in `rate` keeps its
         // slot.
-        if self.waiting.fetch_add(1, Ordering::SeqCst) >= self.settings.max_waiting {
+        if self.waiting.fetch_add(1, Ordering::SeqCst) >= self.max_waiting {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
             return Err(Stop::Busy);
         }
@@ -473,10 +584,11 @@ impl<A: Actions> Service<A> {
                 crate::service::audit::quote(text)
             ))
         };
-        let approval = match self.pledge.submit_and_wait(&submit, deadline, cancel, &note, &|| self.now().unix()) {
+        let approval = match self.door.submit_and_wait(&submit, deadline, cancel, &note, &|| self.now().unix()) {
             Waited::Cancelled => return Err(Stop::Cancelled(hash.clone())),
             Waited::Deadline => return Err(ended((Outcome::Expired, "deadline".into()))),
             Waited::Broken(why) => return Err(ended(unavailable(format!("no-route:{why}")))),
+            Waited::Ended(outcome, exact) => return Err(ended((outcome, exact))),
             Waited::Answer(Answered::Declined) => return Err(ended((Outcome::Declined, "declined".into()))),
             Waited::Answer(Answered::Expired(by)) => {
                 return Err(ended((Outcome::Expired, format!("expired-by-{}", by.wire()))));
@@ -485,7 +597,7 @@ impl<A: Actions> Service<A> {
                 let (outcome, exact) = outcome::refusal(refused);
                 return Err(ended((outcome, exact)));
             }
-            Waited::Answer(Answered::Approved(approved)) => approved.approval().to_string(),
+            Waited::Answer(Answered::Approved(approved)) => approved,
             Waited::Answer(Answered::Unknown) => unreachable!("an unknown result is not an answer"),
         };
         // 4. Before it runs: the approval is over exactly this request, by the person the call's
@@ -515,18 +627,43 @@ impl<A: Actions> Service<A> {
         Ok((outcome, format!("{exact} approval={}", ApprovalKindWord(kind)), hash.clone()))
     }
 
-    fn verify(&self, request: &Request, approval: &str) -> Result<ApprovalKind, Ended> {
-        // The person is passed to p-act, which refuses a request whose call belongs to another.
-        let trust = ApprovalTrust::PersonKeys {
-            person: &self.settings.person,
-            confirmed: &self.settings.confirmed,
-            automatic: &self.settings.automatic,
-        };
-        verify_approval(request, approval, trust).map_err(|e| match e {
+    fn verify(&self, request: &Request, approved: &crate::exchange::Approved) -> Result<ApprovalKind, Ended> {
+        let approval = approved.approval();
+        let refused = |e: SignError| match e {
             SignError::AutomaticNotAcceptable => unavailable("approval-invalid:automatic-at-the-top"),
             SignError::ApprovalForAnotherPerson => unavailable("approval-invalid:person-mismatch"),
             other => unavailable(format!("approval-invalid:{other}")),
-        })
+        };
+        match &self.verifier {
+            Verifier::Local { person, confirmed, automatic } => {
+                // The person is passed to p-act, which refuses a request whose call belongs to another.
+                let trust = ApprovalTrust::PersonKeys { person, confirmed, automatic };
+                verify_approval(request, approval, trust).map_err(refused)
+            }
+            Verifier::Site(site_ca) => {
+                // The key is the site CA's for `<person>:confirmed` or `:automatic`, the person the call's certificate names.
+                let kind = verify_approval(request, approval, ApprovalTrust::SiteCa(site_ca)).map_err(refused)?;
+                // And the broker's clearance over exactly this request and this approval, fresh.
+                let Some(cleared) = &approved.clearance else {
+                    return Err(unavailable("approval-invalid:clearance-missing"));
+                };
+                let clearance = &cleared.clearance;
+                verify_clearance(clearance, cleared.clearance_sig(), site_ca, approval)
+                    .map_err(|e| unavailable(format!("approval-invalid:clearance:{e}")))?;
+                if !clearance.covers(request) {
+                    return Err(unavailable("approval-invalid:clearance-for-another-request"));
+                }
+                // Accepted while it is at most 60 s old; one dated up to 60 s ahead is the tolerated clock difference.
+                let age = self.now().unix() - clearance.at().unix();
+                if age > CLEARANCE_VALID_SECONDS {
+                    return Err(unavailable("approval-invalid:clearance-stale"));
+                }
+                if -age > SKEW_SECS {
+                    return Err(unavailable("approval-invalid:clearance-ahead"));
+                }
+                Ok(kind)
+            }
+        }
     }
 }
 

@@ -34,6 +34,8 @@ mod time;
 
 #[cfg(feature = "formats")]
 pub mod broker;
+#[cfg(feature = "broker-tls")]
+pub mod broker_tls;
 #[cfg(feature = "formats")]
 pub mod call;
 #[cfg(feature = "formats")]
