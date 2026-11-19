@@ -10,6 +10,13 @@ use p_reserve_core::textfile::{DEFAULT_PREFIX, Textfile};
 use p_reserve_core::{Ledger, Outcome, Pair, Run};
 use std::time::{Duration, SystemTime};
 
+/// Files and directories of a test get their modes explicitly, never from the umask.
+fn put(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path.as_ref(), bytes)?;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o644))
+}
+
 const HOUR: u64 = 3600;
 const START: u64 = 1_700_000_000;
 
@@ -93,7 +100,7 @@ fn a_declared_pair_without_a_record_is_critical_and_without_a_ledger_file_too() 
 fn an_unreadable_or_corrupt_ledger_exits_3_never_reads_as_healthy() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.prom");
-    fs::write(&path, "preserve_backup_last_added_bytes{source=\"a\"} 1\n").unwrap();
+    put(&path, "preserve_backup_last_added_bytes{source=\"a\"} 1\n").unwrap();
     let out = run_at(&path, 0, &[]);
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("line 1"));
@@ -159,7 +166,7 @@ fn a_ledger_with_a_control_character_or_bidi_mark_in_a_name_is_refused_with_the_
     let dir = tempfile::tempdir().unwrap();
     for bad in ["a\u{85}b", "a\u{9b}b", "a\u{202e}b", "a\x1bb"] {
         let path = dir.path().join("ledger.prom");
-        fs::write(&path, format!("preserve_backup_last_added_bytes{{source=\"{bad}\",target=\"t\"}} 1\n")).unwrap();
+        put(&path, format!("preserve_backup_last_added_bytes{{source=\"{bad}\",target=\"t\"}} 1\n")).unwrap();
         for format in ["text", "json"] {
             let out = run_at(&path, 0, &["--format", format]);
             assert_eq!(out.status.code(), Some(3), "{bad:?}");

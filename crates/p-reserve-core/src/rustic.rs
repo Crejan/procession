@@ -209,6 +209,29 @@ mod tests {
     use super::*;
     use crate::testing::make_repository;
 
+    /// Files and directories of a test get their modes explicitly, never from the umask.
+    fn put(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path.as_ref(), bytes)?;
+        fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o644))
+    }
+
+    fn mkdir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir(path.as_ref())?;
+        fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o755))
+    }
+
+    fn mkdir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = Some(path.as_ref());
+        while let Some(p) = at.filter(|p| !p.exists()) {
+            missing.push(p.to_path_buf());
+            at = p.parent();
+        }
+        missing.into_iter().rev().try_for_each(mkdir)
+    }
+
     const PASSWORD: &str = "test-password";
 
     /// The fixture is made and opened once for all read-only tests: in a debug build, deriving the key
@@ -226,7 +249,7 @@ mod tests {
         /// A fresh empty directory of this test's own.
         fn scratch(&self, name: &str) -> PathBuf {
             let dir = self.scratch_root.join(name);
-            fs::create_dir(&dir).unwrap();
+            mkdir(&dir).unwrap();
             dir
         }
     }
@@ -238,9 +261,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let source = root.join("src");
-            fs::create_dir_all(source.join("d/e")).unwrap();
-            fs::write(source.join("a.txt"), "hello\n").unwrap();
-            fs::write(source.join("d/b.txt"), "b").unwrap();
+            mkdir_all(source.join("d/e")).unwrap();
+            put(source.join("a.txt"), "hello\n").unwrap();
+            put(source.join("d/b.txt"), "b").unwrap();
             // not compressible, several chunks: a simple xorshift stream
             let mut x: u64 = 0x2545_f491_4f6c_dd1d;
             let big: Vec<u8> = (0..2 * 1024 * 1024)
@@ -251,13 +274,13 @@ mod tests {
                     (x >> 24) as u8
                 })
                 .collect();
-            fs::write(source.join("d/e/big.bin"), &big).unwrap();
+            put(source.join("d/e/big.bin"), &big).unwrap();
             let repo = root.join("repo");
             let t = std::time::Instant::now();
             make_repository(&repo, PASSWORD, &source);
             eprintln!("fixture: init and backup took {:?}", t.elapsed());
             let scratch_root = root.join("scratch");
-            fs::create_dir(&scratch_root).unwrap();
+            mkdir(&scratch_root).unwrap();
             let t = std::time::Instant::now();
             let engine = RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
             eprintln!("fixture: open and index took {:?}", t.elapsed());
@@ -355,12 +378,12 @@ mod tests {
         let scratch = f.scratch("restore_never_overwrites_and_wants_an_ab");
         let engine = &f.engine;
         let existing = scratch.join("exists.txt");
-        fs::write(&existing, "mine").unwrap();
+        put(&existing, "mine").unwrap();
         assert_eq!(engine.restore("latest", &inside(f, "a.txt"), &existing).unwrap_err().outcome, Outcome::Failed);
         assert_eq!(fs::read(&existing).unwrap(), b"mine");
         let full = scratch.join("full");
-        fs::create_dir(&full).unwrap();
-        fs::write(full.join("x"), "mine").unwrap();
+        mkdir(&full).unwrap();
+        put(full.join("x"), "mine").unwrap();
         assert!(engine.restore("latest", &inside(f, ""), &full).is_err());
         assert_eq!(fs::read(full.join("x")).unwrap(), b"mine");
         assert!(!full.join("a.txt").exists());
@@ -369,7 +392,7 @@ mod tests {
         }
         // an empty directory is fine
         let empty = scratch.join("empty");
-        fs::create_dir(&empty).unwrap();
+        mkdir(&empty).unwrap();
         engine.restore("latest", &inside(f, ""), &empty).unwrap();
         assert!(empty.join("a.txt").exists());
     }
@@ -381,7 +404,7 @@ mod tests {
         let err = RusticEngine::open(&Location::local(f.repo.to_str().unwrap()), "not the password").unwrap_err();
         assert_eq!(err.outcome, Outcome::WrongPassword, "{err}");
         let empty = scratch.join("empty-dir");
-        fs::create_dir(&empty).unwrap();
+        mkdir(&empty).unwrap();
         let err = RusticEngine::open(&Location::local(empty.to_str().unwrap()), PASSWORD).unwrap_err();
         assert_eq!(err.outcome, Outcome::NoRepository, "{err}");
         let err =
