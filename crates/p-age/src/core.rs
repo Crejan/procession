@@ -265,6 +265,15 @@ fn at(secs: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).unwrap_or(0))
 }
 
+/// The refusal a service is given for a broker that is not ready: `not-ready` for the certificate (and for both),
+/// `directory-stale` for the directory.
+fn reason_for_service(reason: NotReadyReason) -> BrokerReason {
+    match reason {
+        NotReadyReason::Directory => BrokerReason::DirectoryStale,
+        NotReadyReason::Certificate | NotReadyReason::Unknown => BrokerReason::NotReady,
+    }
+}
+
 pub(crate) fn stamp(t: SystemTime) -> Timestamp {
     // Clamped into the years `Timestamp` supports (0000 to 9999), so the conversion cannot fail.
     Timestamp::from_unix(unix(t).clamp(0, 253_402_300_799)).expect("clamped into the supported years")
@@ -745,9 +754,11 @@ impl Core {
         if self.register.is_key_blocked(fingerprint.as_str()) || self.delegation_key_blocked(&person) {
             return deny(self, Some(person), BrokerReason::Delegation);
         }
-        // No valid directory.json: nobody is active, and the service is told the exact reason.
-        if self.site.directory().is_none() {
-            return deny(self, Some(person), BrokerReason::DirectoryStale);
+        // 2a. While the broker is not ready (no valid certificate of its own, or no usable directory data) the request
+        // is refused with that state's code and **not held**: `not-ready` for the certificate, `directory-stale` for the
+        // directory, and `not-ready` if both hold. (A request already held stays held to its deadline.)
+        if let Some(reason) = self.not_ready(now) {
+            return deny(self, Some(person), reason_for_service(reason));
         }
         if !self.site.person(&person).is_some_and(|p| p.enabled) {
             return deny(self, Some(person), BrokerReason::Person);
@@ -961,8 +972,8 @@ impl Core {
                     // An approval that comes late is worthless.
                     return self.finish(hash, Outcome::Expired(By::Broker), "expired", now);
                 }
-                if !self.may_sign(now) {
-                    return self.approval_lost(hash, person, now);
+                if let Some(reason) = self.not_ready(now) {
+                    return self.approval_lost(hash, person, reason, now);
                 }
                 match self.clearance_for(hash, approved.approval(), now) {
                     Ok(outcome) => self.finish(hash, outcome, "approval-returned", now),
@@ -987,10 +998,17 @@ impl Core {
 
     /// An approval came back while the broker cannot vouch for anything: the service is answered `refused`
     /// `not-ready`, there is no clearance, and the broker logs that a person's approval was lost to its own state.
-    fn approval_lost(&mut self, hash: DocumentHash, person: &str, now: SystemTime) -> Vec<Effect> {
-        eprintln!("page: an approval by {person} was lost: the broker has no valid certificate and is not ready");
+    fn approval_lost(
+        &mut self,
+        hash: DocumentHash,
+        person: &str,
+        reason: NotReadyReason,
+        now: SystemTime,
+    ) -> Vec<Effect> {
+        let code = reason_for_service(reason);
+        eprintln!("page: an approval by {person} was lost: the broker is not ready ({})", code.wire());
         // The answer is held, and given again to a service that comes back, like any other.
-        self.finish(hash, Outcome::Refused(Refused::Broker(BrokerReason::NotReady)), "approval-lost:not-ready", now)
+        self.finish(hash, Outcome::Refused(Refused::Broker(code)), &format!("approval-lost:{}", code.wire()), now)
     }
 
     fn clearance_for(&self, hash: DocumentHash, approval: &str, now: SystemTime) -> Result<Outcome, ()> {
@@ -1639,6 +1657,31 @@ mod tests {
         let fx = f.core.withdraw("jan", PLEDGE, &AGENT_A.parse().unwrap(), now(1));
         assert!(fx.iter().any(|e| matches!(e, Effect::Pledge(_, PledgeOut::Withdrawn(_, true)))));
         assert_eq!(f.core.register.person_for(AGENT_A, now(2)), Err(Stopped::Withdrawn));
+    }
+
+    #[test]
+    fn while_not_ready_a_new_request_is_refused_with_the_states_code_and_not_held_and_a_held_one_stays() {
+        let mut f = fixture(5);
+        f.core.submit(SVC, vetted("jan", AGENT_A, 1, 120), now(0));
+        assert_eq!(f.core.held_count(), 1);
+        // the directory goes: a new request is `directory-stale`, not held; the held one stays held to its deadline
+        f.core.site = Arc::new(Site::combine(&crate::site::SiteBase::from_text(&site_json()).unwrap(), None));
+        let fx = f.core.submit(SVC, vetted("jan", AGENT_B, 2, 120), now(1));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::DirectoryStale));
+        assert_eq!(f.core.held_count(), 1);
+        // an approval that comes back for the held one is refused with the same code, and logged `approval-lost:<code>`
+        let hash = *f.core.held.keys().next().unwrap();
+        let approved =
+            Approved::new("-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n", None).unwrap();
+        let fx = f.core.pledge_answer("jan", Answer { request: hash, outcome: Outcome::Approved(approved) }, now(2));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::DirectoryStale));
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:directory-stale"));
+    }
+
+    #[test]
+    fn the_code_toward_a_service_is_not_ready_for_the_certificate_and_for_both() {
+        assert_eq!(reason_for_service(NotReadyReason::Certificate), BrokerReason::NotReady);
+        assert_eq!(reason_for_service(NotReadyReason::Directory), BrokerReason::DirectoryStale);
     }
 
     #[test]
