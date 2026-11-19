@@ -135,7 +135,7 @@ fn one_line(what: &str, text: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Every tool passes [`ToolSpec::check`] and no two have one action.
+/// Every tool passes [`ToolSpec::check`] and no two have one action or one tool name.
 ///
 /// # Errors
 /// The first problem.
@@ -144,6 +144,11 @@ pub fn check_catalogue(tools: &[ToolSpec]) -> Result<(), String> {
         tool.check()?;
         if tools[..i].iter().any(|earlier| earlier.action == tool.action) {
             return Err(format!("the action `{}` is offered twice", crate::error::shown(&tool.action, 64)));
+        }
+        // The name the model uses is the action's words joined by `_` and nothing else (a `-` stays), so two actions could
+        // in principle share one: `pact` drops a name that is not unique, with all of its holders.
+        if tools[..i].iter().any(|earlier| earlier.tool_name() == tool.tool_name()) {
+            return Err(format!("the tool name `{}` is offered twice", crate::error::shown(&tool.tool_name(), 64)));
         }
     }
     Ok(())

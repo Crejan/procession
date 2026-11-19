@@ -459,7 +459,16 @@ fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
     assert!(with(&|t| t.action = "a".repeat(64)).is_ok());
     // Two tools with one action.
     let twice = [good.clone(), good];
-    assert!(crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("twice"));
+    assert!(
+        crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("action `do it` is offered twice")
+    );
+    // The name is the action's words joined by `_` and nothing else: a `-` stays, so these two differ and both are offered.
+    let mut dashed = twice[0].clone();
+    dashed.action = "a-b c".into();
+    let mut other = twice[0].clone();
+    other.action = "a b-c".into();
+    assert_eq!((dashed.tool_name(), other.tool_name()), ("a-b_c".to_owned(), "a_b-c".to_owned()));
+    assert!(crate::service::catalogue::check_catalogue(&[dashed, other]).is_ok());
 }
 
 /// The listing of every tool of a catalogue passes `pact`'s own reading of it with nothing dropped: the model's signer takes
