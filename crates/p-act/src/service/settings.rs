@@ -7,26 +7,22 @@
 //!   and who approves ([`Approver`]). Private fields; made only by [`Settings::local`].
 //! - [`Approver::Local`]: one person on this machine, their two approval keys listed directly, pledge's `service.sock`
 //!   (stage 1). The broker's form joins with the transport that uses it: nothing that cannot be built is constructible.
-//! - [`SHARED_MEMBERS`]: the names of the members a service's file has for the shared part; each service tests that its
-//!   file knows exactly these (and may have more of its own).
+//! - [`COMMON_MEMBERS`] and one list per approver form ([`LOCAL_MEMBERS`]): the names of the members a service's file has for
+//!   the shared part; each service tests that its file knows exactly the common ones and those of its approver's form (and
+//!   may have more of its own).
 //!
 //! Errors name the member and say what is wrong, never the value.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// The members of a service's settings file that are the shared part, in the order the documents list them.
-pub const SHARED_MEMBERS: [&str; 9] = [
-    "host",
-    "person",
-    "confirmed_key",
-    "automatic_key",
-    "service_key",
-    "pledge_socket",
-    "pledge_uid",
-    "used_dir",
-    "max_waiting",
-];
+/// The members of a service's settings file that every service has, whoever approves: where it is, its key, the directory
+/// of the identifiers it has taken, where it listens and how many calls may wait.
+pub const COMMON_MEMBERS: [&str; 5] = ["host", "service_key", "used_dir", "listen", "max_waiting"];
+
+/// The members of a service's file for [`Approver::Local`]: one person on this machine, their two approval keys, and pledge's
+/// `service.sock`. The broker's form will have a list of its own beside this one when it exists.
+pub const LOCAL_MEMBERS: [&str; 5] = ["person", "confirmed_key", "automatic_key", "pledge_socket", "pledge_uid"];
 
 /// What is wrong with a member: its name and the rule it breaks. Never the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +32,7 @@ pub struct SettingsError {
 }
 
 impl SettingsError {
-    /// The member's name, as in [`SHARED_MEMBERS`].
+    /// The member's name, as in [`COMMON_MEMBERS`] and [`LOCAL_MEMBERS`].
     #[must_use]
     pub fn member(&self) -> &'static str {
         self.member
@@ -294,23 +290,12 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_member_names_are_the_documents_and_each_is_in_a_checked_part_or_a_default() {
-        assert_eq!(
-            SHARED_MEMBERS,
-            [
-                "host",
-                "person",
-                "confirmed_key",
-                "automatic_key",
-                "service_key",
-                "pledge_socket",
-                "pledge_uid",
-                "used_dir",
-                "max_waiting"
-            ]
-        );
-        let mut sorted = SHARED_MEMBERS;
-        sorted.sort_unstable();
-        assert!(sorted.windows(2).all(|w| w[0] != w[1]), "no name twice");
+    fn the_member_names_are_the_documents_the_common_ones_and_one_list_per_approver() {
+        assert_eq!(COMMON_MEMBERS, ["host", "service_key", "used_dir", "listen", "max_waiting"]);
+        assert_eq!(LOCAL_MEMBERS, ["person", "confirmed_key", "automatic_key", "pledge_socket", "pledge_uid"]);
+        let mut all: Vec<&str> = COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
+        all.sort_unstable();
+        assert!(all.windows(2).all(|w| w[0] != w[1]), "no name in two lists");
+        assert_eq!(all.len(), 10);
     }
 }
