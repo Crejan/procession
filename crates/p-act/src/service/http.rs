@@ -73,7 +73,7 @@ impl Default for Limits {
 }
 
 /// The body of a response: what the blocking thread sends. Dropped before its end, it says the client is gone.
-pub struct ChannelBody {
+struct ChannelBody {
     receiver: mpsc::Receiver<Bytes>,
     cancel: Arc<AtomicBool>,
     ended: bool,
@@ -158,8 +158,7 @@ async fn handle<A: Actions + 'static>(
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
-        let mut mcp = Mcp::new(&service);
-        mcp.keepalive = limits.keepalive;
+        let mcp = Mcp::new(&service).with_keepalive(limits.keepalive);
         let mut writer = ChannelWriter { head: Some(head_tx), body: body_tx };
         mcp.serve(&http, &worker_cancel, &mut writer);
         // `writer` is dropped here: the body ends.
@@ -184,6 +183,7 @@ async fn handle<A: Actions + 'static>(
 ///
 /// # Errors
 /// What `hyper` says when the connection breaks or the client sends what is not HTTP.
+#[doc(hidden)]
 pub async fn serve_connection<Io, A>(io: Io, service: Arc<Service<A>>, limits: Limits) -> Result<(), hyper::Error>
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -198,6 +198,7 @@ where
 }
 
 /// Where connections come from: a listener of any kind.
+#[doc(hidden)]
 pub trait Incoming: Send + Sync + 'static {
     type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;
 
@@ -222,6 +223,7 @@ impl Incoming for tokio::net::UnixListener {
 
 /// Accepts connections until `shutdown` fires (or its sender is dropped), each on its own task, at most
 /// [`MAX_CONNECTIONS`] at once.
+#[doc(hidden)]
 pub async fn accept_loop<L: Incoming, A: Actions + 'static>(
     listener: L,
     service: Arc<Service<A>>,

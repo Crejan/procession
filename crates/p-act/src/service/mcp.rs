@@ -20,12 +20,14 @@ use crate::service::{Actions, Event, Handled, Service, ToolCall};
 /// The only protocol revision this layer speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// A request body is at most this.
+#[doc(hidden)]
 pub const BODY_MAX: usize = 64 * 1024;
 const CALL_KEY: &str = "procession/call";
 const SIG_KEY: &str = "procession/call_sig";
 const PREFIX: &str = "procession/";
 
 /// One HTTP request, as the transport hands it over.
+#[doc(hidden)]
 #[derive(Debug, Default, Clone)]
 pub struct HttpRequest {
     pub method: String,
@@ -41,6 +43,7 @@ impl HttpRequest {
 }
 
 /// One HTTP response to send.
+#[doc(hidden)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -69,6 +72,7 @@ impl HttpResponse {
 
 /// Where a response is written, a piece at a time: what a transport provides.
 /// A failing write means the client is gone.
+#[doc(hidden)]
 pub trait ResponseWriter {
     /// The status line and headers. Called once, before any `body`.
     ///
@@ -85,6 +89,7 @@ pub trait ResponseWriter {
 }
 
 /// Collects a response whole, for callers that want an [`HttpResponse`].
+#[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Collect {
     pub status: u16,
@@ -113,26 +118,37 @@ fn send(out: &mut dyn ResponseWriter, response: &HttpResponse) {
 
 /// How often something is written while a call waits or runs: well inside the
 /// 45 seconds of idle time `pact` allows.
+#[doc(hidden)]
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 /// How often the wait looks at the clock and the cancel flag.
 const TICK: Duration = Duration::from_millis(50);
 /// What `pact` reads as one message at most (`pact.md`, section 7). A verb's
 /// answer is capped at the dispatcher's 1 MiB; wrapped in JSON every byte
 /// is at most doubled.
+#[doc(hidden)]
 pub const MESSAGE_MAX: usize = 4 << 20;
 const _: () = assert!(2 * crate::service::answer::ANSWER_CAP + 4096 < MESSAGE_MAX);
 
 /// The MCP server of one service.
 pub struct Mcp<'a, A: Actions> {
-    pub service: &'a Service<A>,
+    service: &'a Service<A>,
     /// The interval of the comment lines on a stream.
-    pub keepalive: Duration,
+    keepalive: Duration,
 }
 
 impl<'a, A: Actions> Mcp<'a, A> {
     #[must_use]
     pub fn new(service: &'a Service<A>) -> Self {
         Self { service, keepalive: KEEPALIVE }
+    }
+
+    /// The same layer with another interval between the comment lines of a stream: for tests with a short one. A service
+    /// does not set it (`http::Limits` explains why it stays under 45 seconds).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_keepalive(mut self, keepalive: Duration) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 }
 
@@ -348,6 +364,7 @@ impl<A: Actions> Mcp<'_, A> {
 }
 
 /// The result of a tool call: the outcome object first, then the verb's answer.
+#[doc(hidden)]
 pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
     // The records, as objects: what the structured result carries, and what the counts are made of.
     let records: Vec<Value> = match outcome {
@@ -393,6 +410,7 @@ pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
 /// Whether the records are also in the text blocks of a result. They are not: structured content carries them,
 /// and the text block only the outcome line with the counts. (`pact` reads `structuredContent`, and frames the
 /// records itself; the text shape would be escaped by it as a whole.)
+#[doc(hidden)]
 pub const RECORDS_IN_TEXT: bool = false;
 
 #[cfg(test)]
