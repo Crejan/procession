@@ -1,4 +1,4 @@
-# p-lace: report on steps S1 (the core) and S2 (the import)
+# p-lace: report on steps S1 (core), S2 (import), S3 (config, identity, tokens) and S6a (the pure host side)
 
 ## What is built
 
@@ -44,24 +44,60 @@ changes. Questions are numbered as in the first report to the team-lead.
 |---|---|---|---|
 | 1 | An administrator (resource's, server's, root) may reserve without being in `reserve_groups`; capacity and `max_until` apply to them | `Core::may_reserve` (ops.rs) | drop `|| self.is_admin(..)` |
 | 2 | `held` = exclusive resource taken, or the person already holds one; `full` = capacity above 1 and no place; added codes `unknown-reservation`, `unknown-person` | `Core::place`, `error::Code` | change the code chosen in `place`; the closed list is the `Code` enum |
-| 3 | Hand-over target: seen, in `reserve_groups` by cached groups, holds none; the old holder holds nothing; the new holder leaves the sharees | `Core::hand_over` | delete the group check (option b); or keep the old holder as sharee |
+| 3 | **Decided (age bound added):** hand-over target: seen, groups asserted through the proxy/socket at most `token_groups_max_age` ago, in `reserve_groups`, holds none; the old holder holds nothing; the new holder leaves the sharees | `Core::hand_over`, `Person::fresh_groups` | the group check is decided; keeping the old holder as sharee is still an assumption |
 | 4 | Adopt creates a person row for the vouched login | `Core::adopt` | require `tx.person(holder)` to exist |
 | 5 | Retire keeps open reservations; reason `retired` unused; `ui` resources can be un-retired | `Core::set_retired`, `ReleaseReason::Retired` | release in `set_retired`; refuse `retire == false` |
 | 6 | Every operation first runs `expire(now)` in its own transaction; `until == now` is over | `Core::expire` and the first line of each operation | call it only from the sweep (then a held-but-over reservation blocks until the sweep) |
 | 7 | `until` after now and at most `max_until` ahead, for everyone and for extend; `None` always allowed | `Core::check_until` | skip for administrators; forbid `None` |
-| 8 | A host actor (`only_resource`) reserves/releases its resource only and is never an administrator | `Core::scope`, `is_admin`, `is_server_admin` | allow admin groups named by a host (security question 9, with the designer) |
+| 8 | **Decided:** a host actor (`Credential::Host`) reserves/releases its resource only and is never an administrator; a person token never satisfies admin_groups | `Core::scope`, `Actor::can_administer` | n/a |
 | 9 | Share/unshare idempotent, no event if nothing changed; share all-or-nothing | `Core::share`, `unshare` | n/a (behaviour, not a SPEC rule) |
 | 11 | Bounds (labels 32, key 63, value 200, links 32, capacity 1..=1000, JSON depth 8, sharees 32, purpose/note 200 as SPEC) and the login/group charset: 1-64 chars, no control/bidi, no whitespace, none of `, : /`. No guess at real logins: strictest | constants and `account` in `validate.rs` | change the constants / `account` |
 | 12 | Strings validated at entry with `p_ermit::text::check` | `validate::plain` | (confirmed by team-lead as README's rule) |
 | 20 | A note edit and every resource change append an event; `see` writes none | `Core::edit_note` etc. | remove the `log` call |
 | 15 | `notice` settings are only checked to be an object with clean strings; no schema | `validate::resource_def` | add the schema when specified |
+| 21 | Only the proxy (`Web`) and the local socket (`Cli`) assert groups into the cache | `Core::see` | add surfaces (e.g. `Api`) or drop `Cli` |
+| 22 | Exit-code table, notice settings schema, stale-copy wording, config keys, repeated-header handling: see `spec-changes.md` B1-B6 | `host.rs`, `validate::notice_settings`, `config.rs`, `identity.rs` | change the constants / functions named there |
 | 16 | Only a server administrator (root, or a person in the server's `admin_groups`) imports; a host token never | `Core::import` -> `require_server_admin` | name another who (the SPEC says "provisioning runs `place import`" without saying as whom: a token scope?) |
 | 17 | Import limits: 4 MiB, 10 000 resources | `import::MAX_IMPORT_BYTES`, `MAX_IMPORT_RESOURCES` | change the constants |
 | 18 | `note` is never touched by an import (kept on update, empty on create); an import of an already retired-and-still-absent resource does not move its retirement time; un-retire keeps the reservations | `import::apply`, `plan_steps` | n/a |
 | 19 | One event per created/changed/retired/un-retired resource, by the importing actor; unchanged resources write none | `import::apply` | n/a |
 | 14 | No outbox; adapter events not in S1 | (absent) | phase 3 |
 
-## What was run, and passed
+## S3 and S6a (owner decisions 1-3 built; MCP not)
+
+- Core: `Actor.credential` (`Full`, `Host{resource}`, `PersonToken`; the last two never administrators);
+  `Person.groups_at` and `Person::fresh_groups`; `Core::see` takes the surface, and only `Web` and `Cli` assert groups
+  into the cache; `Policy.groups_max_age` (default 7 days); hand-over refuses a target whose groups are older or never
+  asserted, with "the person must visit once".
+- `config.rs`: `/etc/p-lace.toml` through `p_ermit::settings` (file checks, unknown/repeated key refused), then every
+  member checked, errors name file and member and never the value; durations `<digits>s|m|h|d`; `Config::policy()`.
+- `identity.rs`: `ProxyTrust::identify(peer, headers)` (the TCP peer decides, never `X-Forwarded-For`; identity header
+  from another peer is `UntrustedPeer`, not anonymous; repeated or malformed headers refused; whole values are
+  checked before trimming, because `trim` would swallow U+0085); `socket_identity` / `socket_actor` over a
+  `LocalAccounts` trait with `SystemAccounts` (`p_ermit::peer::account_of`, `getgrouplist`).
+- `token.rs`: `generate` (32 random bytes, `place_` + hex, SHA-256 stored), `verify` (every record compared in
+  constant time, expiry), `Scope::permits(Need)` (the table of 5.3), `host_actor`, `person_actor`, `view` ("groups as
+  of").
+- `host.rs`: the server read model (`Core::notice`, `holders`, `NoticeBody::etag`), `NoticeFile` read (owner and mode
+  checked, strict JSON, validated, refused whole) and written atomically (0644 explicit), and the host's pure
+  decisions `state`, `notice_text`, `gate`, `busy`, `busy_from_holders` with the exit codes as constants. All text
+  from the file is escaped when printed. The clock is a parameter.
+- `proposals/spec-changes.md`: decided changes (A1-A5) and undecided ones (B1-B6) as old/new sentences.
+
+Run: `cargo test -p p-lace --offline`: 97 tests (core 42, import 14, config 6, identity 10, tokens 7, host 18) pass
+under umask 022, 002 and 077; `cargo clippy -p p-lace --offline --all-targets -- -D warnings` clean.
+
+Not verified in S3/S6a: no listener of any kind (the header decision is tested on `IpAddr` values and header lists,
+not on a connection; TCP is blocked here); the real `SO_PEERCRED` test runs on a `UnixStream` pair and checks my own
+uid, account and primary group only (other users and root cannot be tested here; on a system where peer credentials
+are unsupported it says SKIPPED and fails under `PLACE_TESTS_STRICT`); `getgrouplist` through `libc` is exercised for
+my own account only; `place host sync`, `claim`, `unclaim`, `install`, PAM (`pam_exec`), the desktop notification and
+the systemd units do not exist; `gate` is a function, not yet a PAM program; `notice` and `gate` read the file with
+the owner check of `p_ermit` (root or the running user), which I have not run as root. The token store (persistence of
+`TokenRecord`) needs the database. `Core::notice` does not write: reservations that are over are left out of the
+body, the sweep still has to run.
+
+## What was run in S1 and S2, and passed
 
 `cargo test -p p-lace --offline` (39 tests in `tests/core.rs`, 14 in `tests/import.rs`), under umask 022, 002 and 077; `cargo clippy --all-targets
 -- -D warnings` clean. The tests cover: every row of the table in 3.3 (who may reserve: person in group, outside
