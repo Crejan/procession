@@ -931,11 +931,13 @@ everything a person is asked about (1-7), because an escaped action is still not
 
 An error from `p_ermit::json` names the key path (escaped, bounded), which for `programs.json` includes the program name.
 
-**`directory-stale`.** Before: the only sign-in refusal with its own handling was `blocked`; any other `error` code (and an
-unknown one, which p-act reads as `unknown`) ended the connection as a protocol error, with the 1 s doubling backoff and an
-event `broker-connection-ended`. Now `directory-stale` answering a sign-in ends it as `End::DirectoryStale`: event
-`broker-directory-stale` and one line to the person (dialog notice and stderr) per streak, nothing issued (no standing), the
-restrictions kept, and a retry every 60 s. An unknown code stays a protocol error (no meaning invented), and `directory-stale` on a
-connection that is already up is also a protocol error (the contract only has it answering a sign-in). Design question for the
-designer, not decided in code: whether a broker that loses its directory data on a connection that is up should say `not-ready`
-(as for its certificate) rather than `error`: today pledge would reconnect with the ordinary backoff.
+**The broker cannot clear (replaces my first `directory-stale` handling).** The designer's answer: the broker says `not-ready` with a
+`reason`, for a missing certificate and for missing directory data alike. pledge has one state, "connected, no standing": no
+issuing, restrictions kept, groups "as of" from disk, withdrawals still sent and re-sent; a standing ends it. Recorded once per
+entering (a changed reason is a new entering): `broker-not-ready` (certificate, the word that already existed),
+`broker-directory-stale` (directory), `broker-not-ready-unknown` (a reason pledge does not know; read from the wire as unknown,
+not an error); the person is told once, in words that fit. Removed: the `error directory-stale` ending, `End::DirectoryStale` and
+the 60 s asking again. Tests: each reason at sign-in and on a live connection, unknown reason, a withdrawal made in the state
+reaches the broker, a standing ends it (and a new entering is recorded again), nothing is issued meanwhile. Run with p-age's
+dev-dependency and `broker_tls_tests` taken out for the time p-age does not compile against p-act (its `net.rs` and `core.rs` still
+use `ErrorCode::DirectoryStale` and the unit `NotReady`); the two real-p-age `not-ready` tests are therefore not run in this state.

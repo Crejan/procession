@@ -23,7 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use p_act::Document;
-use p_act::broker::{ConnectionDocument, FromPledge, NotRegisteredReason, Secret32, Signed, Standing, ToPledge};
+use p_act::broker::{
+    ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, ToPledge,
+};
 use p_act::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGTH};
 use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, LineBuffer, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
@@ -320,9 +322,6 @@ pub enum End {
     /// The broker refused the sign-in because the connection key or the person is blocked (`error blocked`
     /// before `ready`): not a fault to retry in a loop.
     Blocked,
-    /// The broker answered the sign-in with `error directory-stale`: it has no valid directory data and cannot say
-    /// who is active right now. Not a wrong sign-in; asked again at a steady pace, never in a fast loop.
-    DirectoryStale,
     /// The link was stopped.
     Stopped,
 }
@@ -346,7 +345,8 @@ pub struct Session {
     generation: u64,
     responder_id: u64,
     carried_noted: bool,
-    not_ready_noted: bool,
+    /// Why the broker cannot clear right now, while it cannot (told and recorded once per entering).
+    not_ready: Option<NotReadyReason>,
     /// What the session sends first: the lines of the sign-in.
     pub signed_in: bool,
 }
@@ -373,7 +373,7 @@ impl Session {
             generation,
             responder_id,
             carried_noted: false,
-            not_ready_noted: false,
+            not_ready: None,
             signed_in: false,
         }
     }
@@ -425,16 +425,30 @@ impl Session {
                 out.extend(self.withdrawals());
             }
             (ToPledge::Notice(signed), Phase::Ready) => self.standing(&signed),
-            // The broker is signed in but cannot vouch just now (no valid certificate of its own): connected without a
-            // verified standing. Nothing is issued; the restrictions on disk stay; the connection stays open.
-            (ToPledge::NotReady, Phase::Ready) => {
+            // Connected, and the broker cannot clear right now (its certificate, or its directory data, or a reason this
+            // pledge does not know): connected without a standing. Nothing is issued; the restrictions on disk stay;
+            // withdrawals still go out; the connection stays open. A standing the broker sends by itself ends it.
+            (ToPledge::NotReady { reason }, Phase::Ready) => {
                 self.link.standing.store(false, Ordering::SeqCst);
-                if !self.not_ready_noted {
-                    self.not_ready_noted = true;
-                    self.shared.event("broker-not-ready", json!({}));
-                    self.shared.dialogs.tell(
-                        "the broker cannot vouch right now (its certificate is not valid): nothing can be issued until it can; restrictions already known stay in force",
-                    );
+                if self.not_ready != Some(reason) {
+                    self.not_ready = Some(reason);
+                    let (event, words) = match reason {
+                        NotReadyReason::Certificate => {
+                            ("broker-not-ready", "the broker cannot vouch right now (its certificate is not valid)")
+                        }
+                        NotReadyReason::Directory => (
+                            "broker-directory-stale",
+                            "the broker cannot say right now who is active (its directory data is not valid)",
+                        ),
+                        NotReadyReason::Unknown => (
+                            "broker-not-ready-unknown",
+                            "the broker cannot clear anything right now, for a reason this pledge does not know",
+                        ),
+                    };
+                    self.shared.event(event, json!({"why": words}));
+                    self.shared.dialogs.tell(&format!(
+                        "{words}: nothing can be issued until it can; restrictions already known stay in force"
+                    ));
                 }
             }
             (ToPledge::Registered(id), Phase::Ready) => self.registration(&id, Registration::Registered),
@@ -446,11 +460,6 @@ impl Session {
             (ToPledge::Exchange(message), Phase::AwaitReady) if matches!(&*message, Message::Error(e) if e.error == p_act::exchange::ErrorCode::Blocked) =>
             {
                 return Err(End::Blocked);
-            }
-            // `error directory-stale` answering the sign-in: the broker cannot say who is active right now.
-            (ToPledge::Exchange(message), Phase::AwaitReady) if matches!(&*message, Message::Error(e) if e.error == p_act::exchange::ErrorCode::DirectoryStale) =>
-            {
-                return Err(End::DirectoryStale);
             }
             // `carried` is ignored in this step (hosts come from config.json); noted once.
             (ToPledge::Carried { .. }, Phase::Ready) => {
@@ -568,7 +577,7 @@ impl Session {
             Err(e) => return ignored(&format!("it could not be kept: {e}")),
         };
         self.link.standing.store(true, Ordering::SeqCst);
-        self.not_ready_noted = false;
+        self.not_ready = None;
         self.shared.event("standing-accepted", json!({"n": content.n}));
         // What is waiting is refused now, with the reason that fits.
         if changes.newly_blocked {
@@ -681,8 +690,6 @@ impl Transport for Box<dyn DynTransport> {
 
 /// How long after a refused sign-in (blocked) pledge waits before it tries again.
 const BLOCKED_RETRY: Duration = Duration::from_secs(600);
-/// How long after `directory-stale` pledge waits before it tries again: steady, the longest of the ordinary backoff.
-const STALE_RETRY: Duration = Duration::from_secs(60);
 
 /// Starts the link: a supervisor thread that connects with `connect` (which returns a ready transport, the
 /// handshake done), runs a session, and reconnects with [`backoff`]. Returns the handle.
@@ -715,11 +722,6 @@ pub fn start(
                                     "broker-signin-refused",
                                     "the broker refused the sign-in: the connection key or the person is blocked",
                                 )),
-                                Err(End::DirectoryStale) => Some((
-                                    STALE_RETRY,
-                                    "broker-directory-stale",
-                                    "the broker cannot say right now who is active (its directory data is not valid): nothing can be issued until it can",
-                                )),
                                 _ => None,
                             };
                             if let Some((retry, event, why)) = pause {
@@ -747,7 +749,7 @@ pub fn start(
             if signed_in {
                 paused_for = None;
             }
-            if (delay != BLOCKED_RETRY && delay != STALE_RETRY) || signed_in {
+            if delay != BLOCKED_RETRY || signed_in {
                 delay = backoff(delay, signed_in, jitter());
             }
             let until = Instant::now() + delay;

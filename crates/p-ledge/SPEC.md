@@ -439,7 +439,9 @@ refuses an object with a repeated key at any depth (never its first or its last 
 line), `programs.json`, `answers.jsonl`, `delegations.json`, the record (a break, reported by `pledge history`; as for any
 unreadable line), the keys' metadata (read as none). A damaged state file stops the start, as before.
 
-**`directory-stale`.** A sign-in answered with `error directory-stale` means the broker cannot say right now who is
-active. It is not a wrong sign-in and not a block: pledge records `broker-directory-stale` and tells the person once, issues
-nothing (no standing), keeps its restrictions, and asks again every 60 seconds (not the 1 s doubling of a fault). Any other
-code it does not know reads as `unknown` and ends the connection as a protocol error, with the ordinary backoff.
+**The broker cannot clear right now.** `not-ready` (with `reason`: `certificate`, `directory`, or any other word, read as
+unknown and not an error) puts pledge in one state: connected, no standing. It issues nothing, keeps the restrictions it has on
+disk, shows groups "as of" from disk, still sends and re-sends withdrawals; a standing the broker sends by itself ends the state
+(no new sign-in). It is recorded once per entering, with the word for the reason (`broker-not-ready` for the certificate,
+`broker-directory-stale` for the directory, `broker-not-ready-unknown` for any other), and the person is told once in the
+words that fit. Any `error` code pledge does not know ends the connection as a protocol error, with the ordinary backoff.
