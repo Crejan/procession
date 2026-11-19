@@ -1041,6 +1041,15 @@ fn a_connection_may_have_sixteen_requests_open_and_the_seventeenth_ends_it() {
         }
     }
     assert!(saw_error, "too-many-open");
+    // The connection is gone: its sixteen open requests are cancelled. Wait for that to be written, so that no thread
+    // of this test is still running (and re-making the test's directory) when the lab is dropped.
+    drop(svc);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while lab.results().iter().filter(|(result, _)| result == "cancelled").count() < 16
+        && std::time::Instant::now() < end
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

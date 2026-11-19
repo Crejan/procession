@@ -38,6 +38,14 @@ struct Site2 {
     clock: Arc<MovableClock>,
 }
 
+impl Drop for Site2 {
+    /// The socket is a file in a shared directory: removed when the test ends.
+    fn drop(&mut self) {
+        self.cut();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
 impl Site2 {
     /// `delegation_key` is what the site says jan's delegations are certified by.
     fn new(lab: &Lab, delegation_key: &str) -> Self {
