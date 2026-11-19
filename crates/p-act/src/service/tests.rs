@@ -264,9 +264,21 @@ fn signed_call(
     service_name: &str,
     seconds: i64,
 ) -> (String, Vec<String>, String, String, String) {
+    signed_call_at(pki, action, params, service_name, Timestamp::now().unwrap().unix(), seconds)
+}
+
+/// As [`signed_call`], the deadline `seconds` after `now` (a test's own clock).
+fn signed_call_at(
+    pki: &Pki,
+    action: &str,
+    params: &[&str],
+    service_name: &str,
+    now: i64,
+    seconds: i64,
+) -> (String, Vec<String>, String, String, String) {
     let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
     let params: Vec<String> = params.iter().map(ToString::to_string).collect();
-    let deadline = Timestamp::from_unix(Timestamp::now().unwrap().unix() + seconds).unwrap();
+    let deadline = Timestamp::from_unix(now + seconds).unwrap();
     let call = Call::compose(&CallContent {
         id: CallId::parse(&id).unwrap(),
         deadline,
