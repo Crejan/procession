@@ -14,8 +14,6 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -30,8 +28,8 @@ use p_act::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGT
 use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, LineBuffer, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
 use p_act::sign::{Fingerprint, Namespace, PublicKey};
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::json;
 
 use crate::approvals::Responder;
@@ -49,31 +47,9 @@ pub const RESEND_WITHDRAWALS: Duration = Duration::from_secs(60);
 // The transport
 // ---------------------------------------------------------------------------
 
-/// A stream with timeouts: what the link needs of a TCP or Unix socket.
-pub trait Wire: Read + Write + Send + 'static {
-    /// Reads wait at most this long (`None`: for ever).
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    /// Writes wait at most this long.
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-}
-
-impl Wire for TcpStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_read_timeout(self, timeout)
-    }
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_write_timeout(self, timeout)
-    }
-}
-
-impl Wire for UnixStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_read_timeout(self, timeout)
-    }
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_write_timeout(self, timeout)
-    }
-}
+// The stream with its two timeouts and the TLS client configuration are the shared ones of `p_act::broker_tls` (TLS 1.3 only,
+// the `ring` provider, the site's TLS root as the only anchor, no client certificate).
+pub use p_act::broker_tls::{Wire, client_config};
 
 /// What the session needs of a connection.
 pub trait Transport {
@@ -103,29 +79,7 @@ pub struct TlsTransport<W: Wire> {
     lines: LineBuffer,
 }
 
-/// The TLS client configuration: TLS 1.3 only, the `ring` provider, the roots in `root_pem` and nothing else.
-/// (A small copy of what p-age builds for its own use; what both ends must agree on, the exporter's label, its
-/// 32 bytes and the version, comes from `p_act`.)
-///
-/// # Errors
-///
-/// A sentence if the roots do not read.
-pub fn client_config(root_pem: &str) -> Result<Arc<ClientConfig>, String> {
-    use rustls::pki_types::pem::PemObject as _;
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(root_pem.as_bytes()) {
-        roots.add(cert.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
-}
-
-impl<W: Wire> TlsTransport<W> {
+impl<W: Wire + 'static> TlsTransport<W> {
     /// Runs the handshake on `wire`, within `handshake`.
     ///
     /// # Errors
@@ -147,7 +101,7 @@ impl<W: Wire> TlsTransport<W> {
     }
 }
 
-impl<W: Wire> Transport for TlsTransport<W> {
+impl<W: Wire + 'static> Transport for TlsTransport<W> {
     fn binding(&mut self) -> io::Result<Secret32> {
         let mut out = [0_u8; TLS_EXPORTER_LENGTH];
         self.stream

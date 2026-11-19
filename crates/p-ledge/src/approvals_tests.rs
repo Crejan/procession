@@ -1208,7 +1208,7 @@ pub(crate) fn own_uid_for_tests() -> u32 {
 
 #[test]
 fn agents_start_refuses_a_service_url_that_breaks_the_rules_before_anything_is_asked_or_issued() {
-    let mut lab = Lab::new();
+    let lab = Lab::new();
     for url in ["http://localhost:8443/mcp", "http://127.1/mcp", "https://10.0.0.1/mcp", "http://example.org/mcp"] {
         lab.rig.dialogs.push(yes());
         let mut args = Lab::start_args(&[], None, None, None);
