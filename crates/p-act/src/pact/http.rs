@@ -733,8 +733,9 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             );
             let chunk = |t: &str| format!("{:x}\r\n{t}\r\n", t.len());
-            // The head at once, then silence broken every 200 ms for 2 seconds: more than three idle timeouts.
-            for _ in 0..10 {
+            // The head at once, then silence broken every 200 ms for 3 seconds: longer than the idle timeout (2 s) in all, while each
+            // gap is a tenth of it, so a loaded machine cannot make a gap look like silence.
+            for _ in 0..15 {
                 send(s, &chunk(": keepalive\n\n"));
                 thread::sleep(Duration::from_millis(200));
             }
@@ -744,9 +745,14 @@ mod tests {
             return;
         };
         let started = std::time::Instant::now();
-        let r = quick().post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
+        // The idle timeout is `ureq`'s own and runs on the real clock: it cannot be frozen, so the margin is wide instead.
+        let wide = HttpTransport::new(None).with_timeouts(Duration::from_millis(2000), Duration::from_secs(5));
+        let r = wide.post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
         assert_eq!(r["id"], 7);
-        assert!(started.elapsed() > Duration::from_millis(1500), "it waited for the verb");
+        assert!(
+            started.elapsed() > Duration::from_millis(2500),
+            "it waited for the verb, longer than the idle timeout"
+        );
     }
 
     #[test]

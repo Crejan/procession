@@ -24,10 +24,14 @@ use crate::service::{Approver, BrokerLink, BrokerParts, Timing};
 use crate::sign::sign_clearance;
 
 /// The times, scaled so that a test does not wait ninety seconds.
+/// The times of the two tests that are about silence itself (3 s, not 90): the only ones that wait for it.
+const SHORT: Timing = Timing { silence: Duration::from_secs(3), ..TIMING };
+
 const TIMING: Timing = Timing {
     ping: Duration::from_millis(100),
-    // Long enough that a busy machine (the script signs with `ssh-keygen` before it answers) is not taken for a dead broker.
-    silence: Duration::from_secs(4),
+    // Long enough that a busy machine (a script signs with `ssh-keygen` before it answers) is never taken for a dead broker:
+    // the tests of silence itself use `SHORT`.
+    silence: Duration::from_secs(60),
     tick: Duration::from_millis(10),
     io: Duration::from_secs(2),
     pause: Duration::from_millis(50),
@@ -105,7 +109,7 @@ impl Conn {
 
     /// The service's first line, which is its `submit`.
     fn submit(&mut self) -> Submit {
-        let Got::Line(line) = self.read(Duration::from_secs(5)) else { panic!("no submit") };
+        let Got::Line(line) = self.read(Duration::from_secs(30)) else { panic!("no submit") };
         match FromService::parse(line.as_bytes()) {
             Ok(FromService::Exchange(message)) => match *message {
                 Message::Submit(submit) => submit,
@@ -215,7 +219,7 @@ impl Scripted {
     /// service wrote a moment after the service has gone on.
     fn count_soon(&self, kind: &str, at_least: usize) -> usize {
         let started = Instant::now();
-        while self.count(kind) < at_least && started.elapsed() < Duration::from_secs(2) {
+        while self.count(kind) < at_least && started.elapsed() < Duration::from_secs(15) {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.count(kind)
@@ -246,6 +250,17 @@ struct Keys {
     /// A key of the person that the site CA never certified.
     uncertified: PathBuf,
     site_ca_line: String,
+    /// **The one clock**: the scripted broker dates a clearance by it and the service reads it (`Service::with_clock`), so
+    /// that no real time passes between the two and a boundary (60 s ahead, 60 s behind) is exact on any machine. It is
+    /// frozen at the time the rig was made; a test that needs time to pass moves it.
+    clock: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl Keys {
+    /// What time it is for the site, in seconds.
+    fn now(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
 }
 
 impl Keys {
@@ -277,6 +292,7 @@ impl Keys {
             broker: certified("broker-key", "broker"),
             uncertified: key(dir, "uncertified"),
             site_ca_line: std::fs::read_to_string(dir.join("site-ca.pub")).unwrap().trim().to_owned(),
+            clock: Arc::new(std::sync::atomic::AtomicI64::new(Timestamp::now().unwrap().unix())),
         }
     }
 }
@@ -284,6 +300,8 @@ impl Keys {
 /// What a scripted broker says for an `approved`: the defaults are a good approval by the confirmed key and a good, fresh
 /// clearance by the broker's key over exactly that request and approval; a test changes one thing.
 struct Offer {
+    /// The site's time when the offer was made (`Keys::now`).
+    now: i64,
     approval: String,
     clearer: Signer,
     /// Seconds from now.
@@ -296,6 +314,7 @@ impl Offer {
     fn new(keys: &Keys, submit: &Submit) -> Offer {
         let approval = sign_approval(&Signer::certified(&keys.confirmed).unwrap(), submit.request()).unwrap();
         Offer {
+            now: keys.now(),
             clearer: Signer::certified(&keys.broker).unwrap(),
             at: 0,
             request: submit.hash(),
@@ -305,7 +324,7 @@ impl Offer {
     }
 
     fn line(&self, submit: &Submit) -> Vec<u8> {
-        let at = Timestamp::from_unix(Timestamp::now().unwrap().unix() + self.at).unwrap();
+        let at = Timestamp::from_unix(self.now + self.at).unwrap();
         let clearance = Clearance::compose(self.request, approval_hash(&self.names), at).unwrap();
         let sig = sign_clearance(&self.clearer, &clearance).unwrap();
         let approved =
@@ -331,6 +350,7 @@ const DECLINED: &str = "\"result\":\"declined\"";
 // ---------------------------------------------------------------------------
 
 struct BrokerRig {
+    keys: Keys,
     pki: Pki,
     broker: Scripted,
     service: Service<Demo>,
@@ -342,8 +362,15 @@ impl BrokerRig {
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
+        BrokerRig::timed(script, TIMING)
+    }
+
+    fn timed<S>(script: impl FnOnce(&Keys) -> S, timing: Timing) -> BrokerRig
+    where
+        S: Fn(&mut Conn) + Send + Sync + 'static,
+    {
         let tls = Tls::new("broker.test");
-        BrokerRig::with(script, &tls.root_pem.clone(), tls.server, TIMING, "broker.test")
+        BrokerRig::with(script, &tls.root_pem.clone(), tls.server, timing, "broker.test")
     }
 
     /// `root` is what the service trusts, `server` what the broker presents, `name` what the service checks it for.
@@ -381,13 +408,17 @@ impl BrokerRig {
         let service =
             Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
                 .unwrap()
-                .with_broker_link(link);
-        BrokerRig { pki, broker, service, log }
+                .with_broker_link(link)
+                .with_clock({
+                    let clock = Arc::clone(&keys.clock);
+                    Box::new(move || Timestamp::from_unix(clock.load(Ordering::SeqCst)).expect("a time"))
+                });
+        BrokerRig { keys, pki, broker, service, log }
     }
 
     /// One `do it` call with `seconds` to its deadline: what the agent is told, and the service's log line.
     fn run(&self, seconds: i64) -> (Outcome, String) {
-        let call = signed_call(&self.pki, "do it", &[], "demo", seconds);
+        let call = signed_call_at(&self.pki, "do it", &[], "demo", self.keys.now(), seconds);
         let tool = ToolCall { name: &call.0, params: &call.1, claim: None, call: &call.2, call_sig: &call.3 };
         match self.service.handle(&tool, &AtomicBool::new(false)) {
             Handled::Outcome { outcome, id } => {
@@ -442,9 +473,7 @@ fn a_good_approval_and_a_fresh_clearance_are_performed_and_acknowledged_after_on
 #[test]
 fn what_is_wrong_with_the_approval_or_the_clearance_ends_the_call_unavailable_with_the_exact_reason_and_no_retry() {
     type Change = fn(&Keys, &mut Offer);
-    let cases: [(&str, i64, Change, &str); 6] = [
-        ("stale by a second", -61, |_, _| {}, "approval-invalid:clearance-stale"),
-        ("ahead by more than the tolerated difference", 61, |_, _| {}, "approval-invalid:clearance-ahead"),
+    let cases: [(&str, i64, Change, &str); 4] = [
         (
             "signed by the person's key, not the broker's",
             0,
@@ -498,9 +527,23 @@ fn what_is_wrong_with_the_approval_or_the_clearance_ends_the_call_unavailable_wi
     }
 }
 
+/// The boundaries, **exact**: the scripted broker and the service read one frozen clock (`Keys::clock`), so nothing depends on
+/// how fast the machine is. A clearance is good while -60 <= now - at <= 60; 60 s ahead is the tolerated clock difference.
 #[test]
-fn a_clearance_dated_within_the_tolerated_difference_either_way_is_accepted() {
-    for at in [-59, -30, 30, 59] {
+fn a_clearance_is_good_from_sixty_seconds_behind_to_sixty_ahead_and_not_a_second_beyond() {
+    for (at, accepted) in [
+        (-3600, "clearance-stale"),
+        (-61, "clearance-stale"),
+        (-60, ""),
+        (-59, ""),
+        (-1, ""),
+        (0, ""),
+        (1, ""),
+        (59, ""),
+        (60, ""),
+        (61, "clearance-ahead"),
+        (3600, "clearance-ahead"),
+    ] {
         let rig = BrokerRig::new(|keys| {
             let keys = keys.clone();
             move |conn: &mut Conn| {
@@ -508,11 +551,16 @@ fn a_clearance_dated_within_the_tolerated_difference_either_way_is_accepted() {
                 let mut offer = Offer::new(&keys, &submit);
                 offer.at = at;
                 say(conn, &offer.line(&submit));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(30));
             }
         });
         let (outcome, line) = rig.run(30);
-        assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() }, "at {at}: {line}");
+        if accepted.is_empty() {
+            assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() }, "at {at}: {line}");
+        } else {
+            assert_eq!(outcome, Outcome::Unavailable, "at {at}: {line}");
+            assert!(exact_is(&line, &format!("approval-invalid:{accepted}")), "at {at}: {line}");
+        }
     }
 }
 
@@ -756,39 +804,45 @@ fn a_cut_connection_submits_the_same_bytes_again_and_the_answer_to_the_second_is
 
 #[test]
 fn the_service_pings_while_it_waits_and_a_broker_that_pongs_is_never_cut() {
-    let rig = BrokerRig::new(|_| {
-        move |conn: &mut Conn| {
-            let submit = conn.submit();
-            // Longer than the silence: only the pongs keep the connection.
-            conn.pong_for(TIMING.silence + Duration::from_millis(500));
-            say(conn, &raw(&submit, DECLINED));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
-        }
-    });
+    let rig = BrokerRig::timed(
+        |_| {
+            move |conn: &mut Conn| {
+                let submit = conn.submit();
+                // Longer than the silence: only the pongs keep the connection.
+                conn.pong_for(SHORT.silence + Duration::from_millis(500));
+                say(conn, &raw(&submit, DECLINED));
+                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
+            }
+        },
+        SHORT,
+    );
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Declined, "{line}");
     assert_eq!(rig.broker.connections(), 1, "pongs counted as hearing from the broker");
-    assert!(rig.broker.count("ping") >= 5, "a ping every {:?}: {}", TIMING.ping, rig.broker.count("ping"));
+    assert!(rig.broker.count("ping") >= 5, "a ping every {:?}: {}", SHORT.ping, rig.broker.count("ping"));
 }
 
 #[test]
 fn silence_closes_the_connection_and_the_same_bytes_are_submitted_again() {
-    let rig = BrokerRig::new(|_| {
-        move |conn: &mut Conn| {
-            let submit = conn.submit();
-            if conn.index == 0 {
-                // Says nothing at all: no pong, no answer, until the service gives up on this connection.
-                while !matches!(conn.read(Duration::from_millis(50)), Got::Closed) {}
-                return;
+    let rig = BrokerRig::timed(
+        |_| {
+            move |conn: &mut Conn| {
+                let submit = conn.submit();
+                if conn.index == 0 {
+                    // Says nothing at all: no pong, no answer, until the service gives up on this connection.
+                    while !matches!(conn.read(Duration::from_millis(50)), Got::Closed) {}
+                    return;
+                }
+                say(conn, &raw(&submit, DECLINED));
+                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
             }
-            say(conn, &raw(&submit, DECLINED));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
-        }
-    });
+        },
+        SHORT,
+    );
     let started = Instant::now();
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Declined, "{line}");
-    assert!(started.elapsed() >= TIMING.silence, "not before the silence: {:?}", started.elapsed());
+    assert!(started.elapsed() >= SHORT.silence, "not before the silence: {:?}", started.elapsed());
     assert_eq!(rig.broker.connections(), 2);
     assert_eq!(rig.broker.lines(0)[0], rig.broker.lines(1)[0], "the same bytes");
 }
@@ -801,7 +855,20 @@ fn a_broker_that_only_pongs_until_the_deadline_ends_the_call_expired_at_it() {
             conn.pong_for(Duration::from_secs(6));
         }
     });
-    let (outcome, line) = rig.run(2);
+    // The site's clock is frozen, so the deadline (2 s after it) passes only when the test moves the clock past it: no race
+    // between the call's start and a real second.
+    let (outcome, line) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = Instant::now();
+            while rig.broker.count("submit") == 0 {
+                assert!(started.elapsed() < Duration::from_secs(30), "the submit never arrived");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            rig.keys.clock.fetch_add(10, Ordering::SeqCst);
+        });
+        rig.run(2)
+    });
     assert_eq!(outcome.word(), "expired", "{line}");
     assert!(exact_is(&line, "deadline"), "{line}");
     assert_eq!(rig.broker.connections(), 1);
@@ -847,7 +914,8 @@ fn a_broker_that_cannot_be_reached_is_tried_for_the_window_and_then_unavailable_
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
     assert!(exact_starts(&line, "no-route:broker-connect:connect:"), "{line}");
     assert!(started.elapsed() >= TIMING.window, "tried for the whole window: {:?}", started.elapsed());
-    assert!(started.elapsed() < TIMING.window + Duration::from_secs(2), "and not much longer");
+    // Not much longer: a generous bound, since a loaded machine oversleeps (the lower bound is the exact one).
+    assert!(started.elapsed() < TIMING.window + Duration::from_secs(30), "and not for ever");
 }
 
 #[test]
