@@ -20,7 +20,10 @@ use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
+use crate::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGTH};
 use crate::exchange::LineBuffer;
+
+pub use crate::anchors::{AnchorError, anchors_distinct};
 
 /// A byte stream with the two timeouts a connection to the broker needs.
 pub trait Wire: Read + Write + Send {
@@ -120,6 +123,21 @@ impl<W: Wire> TlsLines<W> {
             conn.complete_io(&mut wire)?;
         }
         Ok(Self { stream: StreamOwned::new(conn, wire), lines: LineBuffer::new() })
+    }
+
+    /// The 32 bytes this connection exports (RFC 5705; the label, the empty context and the length that
+    /// [`crate::broker`] names, which the broker's side derives the same way): what the sign-in's `tls` member carries, so
+    /// that a signature made for one connection is of no use on another.
+    ///
+    /// # Errors
+    /// The handshake is not complete, or the connection cannot export.
+    pub fn export_binding(&self) -> io::Result<[u8; TLS_EXPORTER_LENGTH]> {
+        let mut out = [0_u8; TLS_EXPORTER_LENGTH];
+        self.stream
+            .conn
+            .export_keying_material(&mut out, TLS_EXPORTER_LABEL, TLS_EXPORTER_CONTEXT)
+            .map_err(io::Error::other)?;
+        Ok(out)
     }
 
     /// Writes `line` (which carries its `\n`) whole, waiting at most `within`.

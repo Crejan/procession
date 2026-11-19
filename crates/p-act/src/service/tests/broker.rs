@@ -115,6 +115,16 @@ impl Conn {
         }
     }
 
+    /// What the broker's side exports from this connection: the same label, no context, the same length as `p-age` derives.
+    fn binding(&self) -> [u8; crate::broker::TLS_EXPORTER_LENGTH] {
+        let mut out = [0_u8; crate::broker::TLS_EXPORTER_LENGTH];
+        self.tls
+            .conn
+            .export_keying_material(&mut out, crate::broker::TLS_EXPORTER_LABEL, crate::broker::TLS_EXPORTER_CONTEXT)
+            .expect("the handshake is complete");
+        out
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         let _ = self.tls.write_all(bytes);
         let _ = self.tls.flush();
@@ -943,4 +953,42 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
         Handled::Outcome { outcome, .. } => assert_eq!(outcome, Outcome::Declined, "{:?}", log.lock().unwrap()),
         other => panic!("{other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// What pledge needs of the same TLS client: the binding for its sign-in
+// ---------------------------------------------------------------------------
+
+#[test]
+fn both_ends_of_one_connection_export_the_same_32_bytes_and_two_connections_export_different_ones() {
+    use crate::broker_tls::{TlsLines, Wire, client_config};
+    let tls = Tls::new("broker.test");
+    let exported = Arc::new(Mutex::new(Vec::new()));
+    let sink = exported.clone();
+    let broker = Scripted::start(
+        tls.server.clone(),
+        Arc::new(move |conn: &mut Conn| {
+            // Reading drives the handshake; the client sends a line once it is through.
+            if matches!(conn.read(Duration::from_secs(5)), Got::Line(_)) {
+                sink.lock().unwrap().push(conn.binding());
+            }
+        }),
+    );
+    let config = client_config(&tls.root_pem).unwrap();
+    let mut client_side = Vec::new();
+    for _ in 0..2 {
+        let wire: Box<dyn Wire> = Box::new(UnixStream::connect(&broker.socket).unwrap());
+        let mut lines = TlsLines::connect(config.clone(), "broker.test", wire, Duration::from_secs(5)).unwrap();
+        client_side.push(lines.export_binding().unwrap());
+        lines.write_line(b"x\n", Duration::from_secs(5)).unwrap();
+        let started = Instant::now();
+        while exported.lock().unwrap().len() < client_side.len() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the broker's side never exported");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let server_side = exported.lock().unwrap().clone();
+    assert_eq!(client_side, server_side, "one connection, one value at both ends");
+    assert_ne!(client_side[0], client_side[1], "two connections, two values");
+    assert_ne!(client_side[0], [0_u8; 32], "and it is not nothing");
 }
