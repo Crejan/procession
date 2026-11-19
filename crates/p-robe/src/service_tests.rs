@@ -204,6 +204,9 @@ impl Seen {
 enum Plan {
     Approve(PathBuf),
     ApproveAfter(Duration, PathBuf),
+    /// Runs this (the world changes while the person decides), then approves.
+    #[cfg(feature = "test-verbs")]
+    ApproveAfterDoing(Arc<dyn Fn() + Send + Sync>, PathBuf),
     /// Approves once `seen` has counted that many keepalive comments: what a test shows about the
     /// stream is then not a matter of how fast the machine is (it waits at most a minute).
     ApproveWhen(Seen, usize, PathBuf),
@@ -328,6 +331,11 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
         Plan::Approve(path) => answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY),
         Plan::ApproveAfter(wait, path) => {
             std::thread::sleep(*wait);
+            answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY);
+        }
+        #[cfg(feature = "test-verbs")]
+        Plan::ApproveAfterDoing(change, path) => {
+            change();
             answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY);
         }
         Plan::ApproveWhen(seen, at_least, path) => {
@@ -1116,6 +1124,32 @@ mod with_test_verbs {
         });
         let rig = Rig::with(rig_plan, 16, Some(before));
         (rig, link)
+    }
+
+    #[test]
+    fn a_link_retargeted_while_the_person_decides_is_rated_again_before_anything_runs_and_the_core_refuses_it() {
+        // The rating is a function of the parameters and of the files: the service rates at the submit (a link to the open
+        // file: harmless) and the core rates again, with the same caller, right before it performs. The link was retargeted to
+        // a secret file in between: it rates above what was approved, so nothing is performed (not even the dispatcher is
+        // started), and the agent is told to try later. The refusal is the core's own (`rating-rose`), not the dispatcher's.
+        let rig = Rig::new(Plan::Silent);
+        let sandbox = sandbox().clone();
+        let tag = new_id();
+        let link = sandbox.join("open").join(&tag);
+        let (harmless, secret) = (sandbox.join("open").join(format!("{tag}-a")), sandbox.join("private").join(&tag));
+        std::fs::write(&harmless, "hello").unwrap();
+        std::fs::write(&secret, "secret").unwrap();
+        std::os::unix::fs::symlink(&harmless, &link).unwrap();
+        let (l, s) = (link.clone(), secret.clone());
+        let change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = std::fs::remove_file(&l);
+            std::os::unix::fs::symlink(&s, &l).unwrap();
+        });
+        rig.pledge.set(Plan::ApproveAfterDoing(change, rig.pki.automatic.clone())); // harmless: automatic is enough
+        let sent = rig.jan("test read", &[link.to_str().unwrap()]);
+        assert_eq!(word(&rig.outcome(&sent)), "refused/try-later");
+        assert!(rig.log_has("exact=rating-rose"), "{:?}", rig.log);
+        assert!(rig.ran().is_empty(), "nothing was performed: {:?}", rig.ran());
     }
 
     #[test]

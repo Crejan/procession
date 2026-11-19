@@ -149,16 +149,19 @@ mod tests {
     }
 
     #[test]
-    fn the_file_knows_exactly_the_shared_member_names_p_act_lists_and_has_its_own_besides() {
+    fn the_file_knows_exactly_the_common_members_and_those_of_its_approver_and_has_its_own_besides() {
+        use p_act::service::settings::{COMMON_MEMBERS, LOCAL_MEMBERS};
         let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
-        for member in p_act::service::settings::SHARED_MEMBERS {
-            assert!(error.contains(&format!("`{member}`")), "{member} is not a member of the file: {error}");
-        }
-        // Its own, not shared.
-        for member in ["listen", "probe", "host_key"] {
-            assert!(!p_act::service::settings::SHARED_MEMBERS.contains(&member));
-            assert!(error.contains(&format!("`{member}`")), "{error}");
-        }
+        // "unknown field `nonsense`, expected one of `host`, `person`, ..." : the members the file has.
+        let known: std::collections::BTreeSet<&str> =
+            error.split("expected one of").nth(1).unwrap().split('`').skip(1).step_by(2).collect();
+        // probe is set up for one person on this machine: the common members and `Approver::Local`'s, and its own.
+        let mut expected: std::collections::BTreeSet<&str> =
+            COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
+        let own = ["probe", "host_key"];
+        assert!(own.iter().all(|m| !expected.contains(m)), "its own are not shared");
+        expected.extend(own);
+        assert_eq!(known, expected);
     }
 
     #[test]

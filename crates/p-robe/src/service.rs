@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use p_act::rating::Rating;
 use p_act::service::outcome::Outcome;
-use p_act::service::{Actions, Approved, ToolSpec};
+use p_act::service::{Actions, Approved, Caller, Rejected, ToolSpec};
 
 use crate::rate::{self, Mode};
 use crate::rules::{ARG_MAX, check_argument};
@@ -79,17 +79,18 @@ impl Actions for ProbeActions {
         crate::mcp::INSTRUCTIONS
     }
 
-    fn arguments_ok(&self, params: &[String]) -> bool {
+    fn arguments_ok(&self, _action: &str, params: &[String]) -> bool {
         params.len() <= ARG_MAX && params.iter().all(|param| check_argument(param).is_ok())
     }
 
-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String> {
-        let verb = row(action).ok_or_else(|| "unknown action".to_string())?;
-        rate::rate(verb, params, Mode::Name).map(|rated| rated.rating).map_err(|e| e.0)
+    fn rate(&self, _caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
+        let verb = row(action).ok_or_else(|| Rejected::Invalid("unknown action".to_string()))?;
+        rate::rate(verb, params, Mode::Name).map(|rated| rated.rating).map_err(|e| Rejected::Invalid(e.0))
     }
 
     fn perform(
         &self,
+        _caller: &Caller,
         approved: Approved,
         call_id: &str,
         until: i64,
