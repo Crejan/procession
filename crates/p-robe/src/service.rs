@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use p_act::rating::Rating;
 use p_act::service::outcome::Outcome;
-use p_act::service::{Actions, Approved, Found};
+use p_act::service::{Actions, Approved, ToolSpec};
 
 use crate::rate::{self, Mode};
 use crate::rules::{ARG_MAX, check_argument};
@@ -29,13 +29,32 @@ pub struct ProbeActions {
     /// The dispatcher's lock is per identity, and every call of the service has the service's: runs go one at a time
     /// here instead of meeting "busy".
     run_lock: Mutex<()>,
+    /// The tools, from the table: the one source of what probe offers (`Actions::catalogue`).
+    tools: Vec<ToolSpec>,
 }
 
 impl ProbeActions {
     #[must_use]
     pub fn new(runner: Box<dyn Runner>) -> Self {
-        Self { runner, run_lock: Mutex::new(()) }
+        Self { runner, run_lock: Mutex::new(()), tools: tool_specs() }
     }
+}
+
+/// A tool for every row of the table that is ready.
+fn tool_specs() -> Vec<ToolSpec> {
+    table::verbs()
+        .filter(|row| matches!(row.availability, Availability::Ready(_)))
+        .map(|row| ToolSpec {
+            action: format!("{} {}", row.noun, row.verb),
+            title: row.label(),
+            description: crate::mcp::description(row),
+            rating: row.rating,
+            host_text: row.host_text,
+            max_params: if row.args.takes_any() { 64 } else { 0 },
+            param_max_len: 512,
+            param_pattern: Some(crate::rules::argument_pattern().to_string()),
+        })
+        .collect()
 }
 
 /// The row of the table for `noun verb`, if the call's words are exactly those two.
@@ -52,10 +71,12 @@ impl Actions for ProbeActions {
         SERVICE_NAME
     }
 
-    fn find(&self, action: &str) -> Option<Found> {
-        row(action)
-            .filter(|verb| matches!(verb.availability, Availability::Ready(_)))
-            .map(|verb| Found { takes_params: verb.args.takes_any(), host_text: verb.host_text })
+    fn catalogue(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
+    fn instructions(&self) -> &str {
+        crate::mcp::INSTRUCTIONS
     }
 
     fn arguments_ok(&self, params: &[String]) -> bool {

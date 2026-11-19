@@ -113,7 +113,7 @@ fn send(out: &mut dyn ResponseWriter, response: &HttpResponse) {
 }
 
 /// What `initialize` says in words to an agent.
-const INSTRUCTIONS: &str = "Each tool is one action of this host's diagnostics service. A call may need your person's approval and then waits for it until its deadline. \
+pub(crate) const INSTRUCTIONS: &str = "Each tool is one action of this host's diagnostics service. A call may need your person's approval and then waits for it until its deadline. \
 The first text content of a result is an outcome: declined and refused are decisions, do not repeat the call unchanged; refused with try-later may be asked again later; expired and unavailable mean nothing happened.";
 
 /// How often something is written while a call waits or runs: well inside the
@@ -401,7 +401,7 @@ pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
 pub const RECORDS_IN_TEXT: bool = false;
 
 /// One line of text, no control character, the worst-case rating first.
-fn description(row: &Verb) -> String {
+pub(crate) fn description(row: &Verb) -> String {
     let r = row.rating;
     let text = format!(
         "Rated (worst case): exposure {}, damage {}, disruption {}. {}. Your person may be asked; the call waits until its deadline.",
@@ -454,6 +454,27 @@ pub fn tools() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tool_list_is_what_the_catalogue_of_the_actions_lists() {
+        use p_act::service::Actions as _;
+        struct NoRun;
+        impl crate::runner::Runner for NoRun {
+            fn run(
+                &self,
+                _: crate::table::Within,
+                _: &str,
+                _: i64,
+                _: &str,
+                _: &[String],
+            ) -> Result<crate::runner::RunOutput, crate::runner::RunError> {
+                Err(crate::runner::RunError::NotStarted("a test of the listing runs nothing".into()))
+            }
+        }
+        let actions = crate::service::ProbeActions::new(Box::new(NoRun));
+        assert_eq!(tools(), actions.listing(), "one source: the table's rows, listed by p_act");
+        assert!(actions.check_catalogue().is_ok());
+    }
 
     #[test]
     fn every_ready_row_has_one_tool_with_a_unique_short_name() {
