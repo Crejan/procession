@@ -320,6 +320,9 @@ pub enum End {
     /// The broker refused the sign-in because the connection key or the person is blocked (`error blocked`
     /// before `ready`): not a fault to retry in a loop.
     Blocked,
+    /// The broker answered the sign-in with `error directory-stale`: it has no valid directory data and cannot say
+    /// who is active right now. Not a wrong sign-in; asked again at a steady pace, never in a fast loop.
+    DirectoryStale,
     /// The link was stopped.
     Stopped,
 }
@@ -443,6 +446,11 @@ impl Session {
             (ToPledge::Exchange(message), Phase::AwaitReady) if matches!(&*message, Message::Error(e) if e.error == p_act::exchange::ErrorCode::Blocked) =>
             {
                 return Err(End::Blocked);
+            }
+            // `error directory-stale` answering the sign-in: the broker cannot say who is active right now.
+            (ToPledge::Exchange(message), Phase::AwaitReady) if matches!(&*message, Message::Error(e) if e.error == p_act::exchange::ErrorCode::DirectoryStale) =>
+            {
+                return Err(End::DirectoryStale);
             }
             // `carried` is ignored in this step (hosts come from config.json); noted once.
             (ToPledge::Carried { .. }, Phase::Ready) => {
@@ -673,6 +681,8 @@ impl Transport for Box<dyn DynTransport> {
 
 /// How long after a refused sign-in (blocked) pledge waits before it tries again.
 const BLOCKED_RETRY: Duration = Duration::from_secs(600);
+/// How long after `directory-stale` pledge waits before it tries again: steady, the longest of the ordinary backoff.
+const STALE_RETRY: Duration = Duration::from_secs(60);
 
 /// Starts the link: a supervisor thread that connects with `connect` (which returns a ready transport, the
 /// handshake done), runs a session, and reconnects with [`backoff`]. Returns the handle.
@@ -686,7 +696,7 @@ pub fn start(
     let (shared, thread_link, cfg) = (Arc::clone(shared), Arc::clone(&link), Arc::new(cfg));
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
-        let mut refused_before = false;
+        let mut paused_for: Option<&'static str> = None;
         while !thread_link.stop.load(Ordering::SeqCst) {
             let mut signed_in = false;
             match connect() {
@@ -699,20 +709,29 @@ pub fn start(
                                 Session::new(Arc::clone(&shared), Arc::clone(&thread_link), Arc::clone(&cfg), binding);
                             let result = session.run(&mut transport, &rx);
                             signed_in = session.signed_in;
-                            if matches!(result, Err(End::Blocked)) {
-                                // Told once to the person (record and stderr); asked again only rarely, never in a loop.
-                                if !refused_before {
-                                    shared.event(
-                                        "broker-signin-refused",
-                                        json!({"why": "the broker refused the sign-in: the connection key or the person is blocked"}),
-                                    );
-                                    eprintln!(
-                                        "pledge: the broker refused the sign-in: the connection key or the person is blocked; trying again every {} minutes",
-                                        BLOCKED_RETRY.as_secs() / 60
-                                    );
+                            let pause = match &result {
+                                Err(End::Blocked) => Some((
+                                    BLOCKED_RETRY,
+                                    "broker-signin-refused",
+                                    "the broker refused the sign-in: the connection key or the person is blocked",
+                                )),
+                                Err(End::DirectoryStale) => Some((
+                                    STALE_RETRY,
+                                    "broker-directory-stale",
+                                    "the broker cannot say right now who is active (its directory data is not valid): nothing can be issued until it can",
+                                )),
+                                _ => None,
+                            };
+                            if let Some((retry, event, why)) = pause {
+                                // Told once to the person (record and stderr); asked again at a steady, slow pace:
+                                // not a wrong sign-in, and never a loop.
+                                if paused_for != Some(event) {
+                                    shared.event(event, json!({"why": why}));
+                                    shared.dialogs.tell(why);
+                                    eprintln!("pledge: {why}; trying again every {} seconds", retry.as_secs());
                                 }
-                                refused_before = true;
-                                delay = BLOCKED_RETRY;
+                                paused_for = Some(event);
+                                delay = retry;
                             } else if let Err(end) = result {
                                 shared.event(
                                     "broker-connection-ended",
@@ -726,9 +745,9 @@ pub fn start(
                 Err(e) => eprintln!("pledge: cannot reach the broker: {e}"),
             }
             if signed_in {
-                refused_before = false;
+                paused_for = None;
             }
-            if delay != BLOCKED_RETRY || signed_in {
+            if (delay != BLOCKED_RETRY && delay != STALE_RETRY) || signed_in {
                 delay = backoff(delay, signed_in, jitter());
             }
             let until = Instant::now() + delay;

@@ -432,3 +432,14 @@ form of `p-ermit` (visible, reversible, bounded): `pledge history`, the lists (t
 carries `"escaped": true`), the key comment on the SSH agent socket, the program path of a peer in the record (`escaped`,
 `clipped` at 200 characters), and errors (never the offending value, except escaped and bounded). `programs.json` is validated
 when read and refused whole if a name breaks the rule. ssh-keygen's stderr goes only to a log, escaped and bounded.
+
+**Repeated keys.** JSON that is decided on, or that is pledge's own state read back, is read by `p_ermit::json`, which
+refuses an object with a repeated key at any depth (never its first or its last value): a command on `control.sock`
+(`malformed-line`, the connection closed), a message on `service.sock` (p-act's exchange reader, as for any malformed
+line), `programs.json`, `answers.jsonl`, `delegations.json`, the record (a break, reported by `pledge history`; as for any
+unreadable line), the keys' metadata (read as none). A damaged state file stops the start, as before.
+
+**`directory-stale`.** A sign-in answered with `error directory-stale` means the broker cannot say right now who is
+active. It is not a wrong sign-in and not a block: pledge records `broker-directory-stale` and tells the person once, issues
+nothing (no standing), keeps its restrictions, and asks again every 60 seconds (not the 1 s doubling of a fault). Any other
+code it does not know reads as `unknown` and ends the connection as a protocol error, with the ordinary backoff.

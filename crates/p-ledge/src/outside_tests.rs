@@ -137,3 +137,117 @@ fn a_json_problem_names_the_place_and_never_repeats_what_the_file_said() {
         assert!(!problem.contains("programs"), "{problem}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Repeated keys: JSON that is decided on, or read back as pledge's own state, is read by `p_ermit::json`, which
+// refuses an object with a repeated key (never its first or its last value).
+
+/// `line`, an object, with its first member written again with another value.
+fn with_repeated_first_key(line: &str) -> String {
+    let value: Value = serde_json::from_str(line).expect("an object");
+    let (name, _) = value.as_object().and_then(|o| o.iter().next()).expect("a member");
+    format!("{},{}:\"again\"}}", line.trim_end().trim_end_matches('}'), serde_json::to_string(name).expect("name"))
+}
+
+#[test]
+fn a_command_on_control_sock_with_a_repeated_key_is_malformed_and_the_connection_ends() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let rig = Rig::new([]);
+    for text in [
+        // In the envelope, and inside `args` (a free-form object that serde would read last-wins).
+        r#"{"schema_version":1,"type":"command","ref":"1","name":"status","name":"keys.list"}"#,
+        r#"{"schema_version":1,"type":"command","ref":"1","name":"programs.block","args":{"program":"/bin/a","program":"/bin/b"}}"#,
+    ] {
+        let (client, server) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let shared = std::sync::Arc::clone(&rig.shared);
+        std::thread::spawn(move || crate::control::serve(&shared, server));
+        let mut writer = client.try_clone().expect("clone");
+        writer.write_all(format!("{text}\n").as_bytes()).expect("write");
+        let mut reader = BufReader::new(client);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).expect("reply");
+        let reply: Value = serde_json::from_str(&reply).expect("json");
+        assert_eq!(
+            (reply["type"].as_str(), reply["error"].as_str()),
+            (Some("error"), Some("malformed-line")),
+            "{text}"
+        );
+        let mut rest = String::new();
+        assert_eq!(
+            reader.read_line(&mut rest).expect("eof"),
+            0,
+            "closed: neither the first nor the last value was used"
+        );
+    }
+    assert!(rig.shared.policy.lock().expect("policy").programs().next().is_none(), "nothing was blocked");
+}
+
+#[test]
+fn a_message_on_service_sock_with_a_repeated_key_is_not_taken_as_either_value() {
+    // What p-act's exchange reader does with it is what the service gets: not a request carried out.
+    let mut lab = crate::approvals_tests::Lab::new();
+    let agent = lab.default_agent();
+    let (request, sig) = lab.make(&agent, &["r"], p_act::rating::Rating::HARMLESS);
+    let submit = p_act::exchange::Submit::new(request, &sig).expect("submit");
+    let line = String::from_utf8(
+        p_act::exchange::Message::Submit(submit).encode(p_act::exchange::ClearancePolicy::Refused).expect("encodes"),
+    )
+    .expect("text");
+    let mut svc = lab.connect();
+    // The same member twice with the same value: a reader that took the first or the last would carry it out.
+    let first = line.trim_end().split_once(',').expect("a member").0.trim_start_matches('{').to_owned();
+    svc.raw(&format!("{{{first},{}\n", line.trim_start().trim_start_matches('{')));
+    // The service gets nothing carried out: the connection is ended or the message ignored; no request was run.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(lab.entries().iter().all(|e| e["type"] != "request" || e["result"] != "approved"), "nothing was approved");
+}
+
+#[test]
+fn a_state_file_with_a_repeated_key_is_refused_whole_like_any_other_damaged_one() {
+    let dir = crate::testing::TestDir::new("repeated");
+    // programs.json: two entries of one program, which a map would read last-wins.
+    let rig = Rig::new([]);
+    let file = rig.dir.path().join("programs.json");
+    std::fs::write(&file, r#"{"programs":{"/bin/a":"admitted","/bin/a":"blocked"}}"#).expect("write");
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("chmod");
+    let error = rig.shared.load_programs().expect_err("refused").to_string();
+    assert!(error.contains("appears twice"), "{error}");
+    assert_clean(&error, "error");
+    assert!(rig.shared.policy.lock().expect("policy").programs().next().is_none(), "neither value counts");
+
+    // answers.jsonl: an entry with a repeated member; `Answers::open` refuses (the start is refused, as for any corrupt
+    // answer store).
+    let path = dir.path().join("answers.jsonl");
+    let store = crate::answers::Answers::open(&path, 100).expect("open");
+    store.mark_used("call-1", "sha256:a", 200).expect("used");
+    drop(store);
+    let text = std::fs::read_to_string(&path).expect("read");
+    let broken = text.lines().map(with_repeated_first_key).collect::<Vec<_>>().join("\n") + "\n";
+    std::fs::write(&path, broken).expect("write");
+    assert!(crate::answers::Answers::open(&path, 100).is_err(), "answers.jsonl");
+
+    // delegations.json: a repeated top-level member.
+    let path = dir.path().join("delegations.json");
+    std::fs::write(&path, r#"{"delegations":[],"delegations":[]}"#).expect("write");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("chmod");
+    assert!(crate::delegations::Delegations::open(path).is_err(), "delegations.json");
+}
+
+#[test]
+fn a_record_line_with_a_repeated_key_is_a_break_and_never_read_as_either_value() {
+    let rig = Rig::new([]);
+    rig.shared.event("something", json!({}));
+    let path = rig.dir.path().join("record.jsonl");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let line = text.lines().last().expect("line").to_owned();
+    let broken = text.replacen(&line, &with_repeated_first_key(&line), 1);
+    std::fs::write(&path, broken).expect("write");
+    let report = crate::record::read_and_verify(&path).expect("read back");
+    assert!(report.breaks.iter().any(|b| b.problem.contains("appears twice")), "{:?}", report.breaks);
+    assert!(report.entries.iter().all(|e| e["event"] != "something"), "the line is not taken as an entry");
+}
+
+#[test]
+fn key_metadata_with_a_repeated_key_is_no_metadata() {
+    assert!(p_ermit::json::from_slice::<Value>(br#"{"purpose":"shared","purpose":"bound"}"#).is_err());
+}

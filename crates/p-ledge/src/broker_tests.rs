@@ -759,3 +759,69 @@ fn a_request_whose_result_may_carry_text_of_others_shows_one_fixed_line_and_the_
         assert_eq!(entry["result"], "approved", "it decides nothing: approved either way");
     }
 }
+
+fn error_line(code: p_act::exchange::ErrorCode) -> ToPledge {
+    ToPledge::Exchange(Box::new(Message::Error(p_act::exchange::ErrorMessage { error: code })))
+}
+
+#[test]
+fn directory_stale_answering_the_sign_in_is_its_own_ending_and_an_unknown_code_is_a_protocol_one() {
+    let mut w = W::new();
+    w.challenge();
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::DirectoryStale)), Err(End::DirectoryStale)));
+    // A code this pledge does not know (it reads as `unknown`) is not given a meaning: the connection ends as a
+    // protocol error, whichever phase it comes in.
+    let mut w = W::new();
+    w.challenge();
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Unknown)), Err(End::Protocol(_))));
+    let mut up = W::new();
+    up.sign_in();
+    assert!(matches!(up.feed(&error_line(p_act::exchange::ErrorCode::Unknown)), Err(End::Protocol(_))));
+    // directory-stale on a connection that is up is not a sign-in answer: the same protocol ending as any other.
+    assert!(matches!(up.feed(&error_line(p_act::exchange::ErrorCode::DirectoryStale)), Err(End::Protocol(_))));
+}
+
+/// A broker that answers the sign-in with `error directory-stale`, over and over.
+struct StaleBroker {
+    script: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl crate::broker_link::Transport for StaleBroker {
+    fn binding(&mut self) -> std::io::Result<Secret32> {
+        Ok(BINDING)
+    }
+    fn write_line(&mut self, _line: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn read_line(&mut self, _wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        self.script.pop_front().map(Some).ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+#[test]
+fn a_broker_without_directory_data_is_told_once_recorded_once_and_asked_again_slowly() {
+    let lab = Lab::stage2();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let connect = Box::new(move || -> std::io::Result<Box<dyn crate::broker_link::DynTransport>> {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let lines = [ToPledge::Challenge(NONCE), error_line(p_act::exchange::ErrorCode::DirectoryStale)]
+            .iter()
+            .map(|m| m.encode().expect("encodes").trim_ascii_end().to_vec())
+            .collect();
+        Ok(Box::new(StaleBroker { script: lines }))
+    });
+    let cfg = SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
+    let link = crate::broker_link::start(&lab.rig.shared, cfg, connect);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while lab.rig.record().iter().all(|e| e["event"] != "broker-directory-stale") && std::time::Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+    }
+    // Not a fast loop: no second attempt in the seconds that follow (the pause is a minute, not 1 s doubling).
+    thread::sleep(Duration::from_millis(2500));
+    link.stop();
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "one attempt, then a steady pause");
+    assert_eq!(lab.rig.record().iter().filter(|e| e["event"] == "broker-directory-stale").count(), 1, "recorded once");
+    assert!(!link.can_issue() && !link.is_ready(), "nothing can be issued: no standing, not signed in");
+    assert!(lab.rig.shown().iter().any(|s| s.contains("cannot say right now who is active")), "the person is told");
+}

@@ -911,3 +911,31 @@ value read back from a file (they are data to be shown, not asked about); (b) si
 200 characters) instead of leaving it out, so the record still says which program; (c) site 19/20: pass ssh-keygen's stderr and file
 paths in messages through it; (d) replace `escape_unshowable` in the text forms by it, for the reversible form. Where pledge keeps refusing:
 everything a person is asked about (1-7), because an escaped action is still not what was signed.
+
+## Repeated JSON keys, place by place (`p_ermit::json`), and `directory-stale`
+
+| Place | What it reads | Kind | Now |
+|---|---|---|---|
+| `control.rs` `serve_commands` (command line) | a command from a client | outside, decided on | `from_slice::<Command>`: repeated key in the envelope or in `args` -> `error malformed-line`, connection closed |
+| `control.rs` `arguments` (`from_value`) | `args` already read | n/a | the object came from the strict reader above; left |
+| `control.rs` client `call` | pledge's own server's reply | own server, shown | `parse_slice`; refused as a protocol error |
+| service.sock messages | a service's line | outside, decided on | p-act's exchange reader (not pledge's); test: a `submit` with its first member repeated is carried out as neither; nothing approved |
+| `answers.rs` | `answers.jsonl` | own state | `from_str`: repeated key -> `Error::Corrupt`, start refused (as for any corrupt answer store) |
+| `delegations.rs` | `delegations.json` | own state | `from_slice`: -> `Error::Corrupt`, start refused |
+| `shared.rs` `load_programs` | `programs.json` | own state | refused whole, nothing counts (an error names the file and the repeated key, escaped) |
+| `shared.rs` key metadata | the holder's key meta | own state | `from_slice`; a repeated key reads as no metadata (as for unreadable meta) |
+| `record.rs` `read_and_verify` | the record | own state | a repeated key is a *break* ("the key ... appears twice"), the line is not an entry; `Record::open` / `pledge history` handle a break as any other |
+| `record.rs` `field` | the last line's members | own state | `from_slice` -> `None` as for an unreadable line |
+| `broker_state.rs`, `config.rs` | `p_act::settings` | already strict | unchanged |
+| writers (`json!`, `to_vec`) | own values | write only | left |
+
+An error from `p_ermit::json` names the key path (escaped, bounded), which for `programs.json` includes the program name.
+
+**`directory-stale`.** Before: the only sign-in refusal with its own handling was `blocked`; any other `error` code (and an
+unknown one, which p-act reads as `unknown`) ended the connection as a protocol error, with the 1 s doubling backoff and an
+event `broker-connection-ended`. Now `directory-stale` answering a sign-in ends it as `End::DirectoryStale`: event
+`broker-directory-stale` and one line to the person (dialog notice and stderr) per streak, nothing issued (no standing), the
+restrictions kept, and a retry every 60 s. An unknown code stays a protocol error (no meaning invented), and `directory-stale` on a
+connection that is already up is also a protocol error (the contract only has it answering a sign-in). Design question for the
+designer, not decided in code: whether a broker that loses its directory data on a connection that is up should say `not-ready`
+(as for its certificate) rather than `error`: today pledge would reconnect with the ordinary backoff.
