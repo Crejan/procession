@@ -400,6 +400,17 @@ pub enum FromPledge {
 pub enum FromService {
     /// The service has the answer and the broker may drop what it held.
     Ack(DocumentHash),
+    /// A keep-alive: the broker answers [`ToService::Pong`]. `{"schema_version":1,"type":"ping"}`, no other member.
+    Ping,
+    Exchange(Box<Message>),
+}
+
+/// What the broker sends to a service besides the exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToService {
+    /// The answer to every [`FromService::Ping`]: `{"schema_version":1,"type":"pong"}`, unsigned, no other member.
+    Pong,
+    /// `answer`, `error` and the rest of the shared exchange.
     Exchange(Box<Message>),
 }
 
@@ -408,6 +419,8 @@ pub enum FromService {
 pub enum ToPledge {
     Challenge(Secret32),
     Ready,
+    /// The answer to every [`FromPledge::Ping`]: `{"schema_version":1,"type":"pong"}`, unsigned, no other member.
+    Pong,
     /// The broker is up and cannot clear right now, for `reason`. Sent in place of the standing (connections document 3.7
     /// and 5); a pledge treats it as connected without a standing, whatever the reason, including one it does not know.
     NotReady {
@@ -581,19 +594,43 @@ impl FromPledge {
 impl FromService {
     /// Parse a line from a service.
     pub fn parse(line: &[u8]) -> Result<FromService, ExchangeError> {
-        let Some((_, mut o)) = broker_object(line, &["ack"])? else {
+        let Some((kind, mut o)) = broker_object(line, &["ack", "ping"])? else {
             return Ok(FromService::Exchange(Box::new(Message::parse(line, ClearancePolicy::Refused)?)));
         };
-        let request = o.take_string("request")?.parse().map_err(ExchangeError::Malformed)?;
+        let message = match kind.as_str() {
+            "ping" => FromService::Ping,
+            _ => FromService::Ack(o.take_string("request")?.parse().map_err(ExchangeError::Malformed)?),
+        };
         o.finish()?;
-        Ok(FromService::Ack(request))
+        Ok(message)
     }
 
     /// The line to write, with its `\n`.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         match self {
             FromService::Ack(h) => line(&WithText { request: Some(h.to_string()), ..text_message("ack") }),
+            FromService::Ping => line(&head("ping")),
             FromService::Exchange(m) => m.encode(ClearancePolicy::Refused),
+        }
+    }
+}
+
+impl ToService {
+    /// Parse a line from the broker, as a service reads it.
+    pub fn parse(line: &[u8]) -> Result<ToService, ExchangeError> {
+        let Some((_, o)) = broker_object(line, &["pong"])? else {
+            return Ok(ToService::Exchange(Box::new(Message::parse(line, ClearancePolicy::Refused)?)));
+        };
+        o.finish()?;
+        Ok(ToService::Pong)
+    }
+
+    /// The line to write, with its `\n`. The exchange's messages are written under the policy of a broker's answer to a
+    /// service: `ClearancePolicy::Required` for an approved answer, as `Message::encode` is told.
+    pub fn encode(&self, policy: ClearancePolicy) -> Result<Vec<u8>, EncodeError> {
+        match self {
+            ToService::Pong => line(&head("pong")),
+            ToService::Exchange(m) => m.encode(policy),
         }
     }
 }
@@ -603,7 +640,17 @@ impl ToPledge {
     pub fn parse(line: &[u8]) -> Result<ToPledge, ExchangeError> {
         let Some((kind, mut o)) = broker_object(
             line,
-            &["challenge", "ready", "not-ready", "notice", "registered", "not-registered", "withdrawn", "carried"],
+            &[
+                "challenge",
+                "ready",
+                "pong",
+                "not-ready",
+                "notice",
+                "registered",
+                "not-registered",
+                "withdrawn",
+                "carried",
+            ],
         )?
         else {
             return Ok(ToPledge::Exchange(Box::new(Message::parse(line, ClearancePolicy::Refused)?)));
@@ -611,6 +658,7 @@ impl ToPledge {
         let message = match kind.as_str() {
             "challenge" => ToPledge::Challenge(decode32("nonce", &o.take_string("nonce")?)?),
             "ready" => ToPledge::Ready,
+            "pong" => ToPledge::Pong,
             // Required; a word that is not one of the two is `Unknown`, not an error.
             "not-ready" => ToPledge::NotReady { reason: NotReadyReason::from_wire(&o.take_string("reason")?) },
             "notice" => ToPledge::Notice(take_signed(&mut o)?),
@@ -645,6 +693,7 @@ impl ToPledge {
         match self {
             ToPledge::Challenge(n) => line(&WithText { nonce: Some(STANDARD.encode(n)), ..text_message("challenge") }),
             ToPledge::Ready => line(&head("ready")),
+            ToPledge::Pong => line(&head("pong")),
             ToPledge::NotReady { reason } => {
                 if *reason == NotReadyReason::Unknown {
                     return Err(EncodeError::UnknownReason);
@@ -1102,6 +1151,59 @@ mod tests {
     }
 
     #[test]
+    fn ping_and_pong_are_bare_unsigned_messages_in_every_direction_that_has_them() {
+        let ping = br#"{"schema_version":1,"type":"ping"}"#;
+        let pong = br#"{"schema_version":1,"type":"pong"}"#;
+        // The wire forms, in the documents' order.
+        assert_eq!(ToPledge::Pong.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"pong\"}\n");
+        assert_eq!(
+            ToService::Pong.encode(ClearancePolicy::Required).unwrap(),
+            b"{\"schema_version\":1,\"type\":\"pong\"}\n"
+        );
+        assert_eq!(FromService::Ping.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"ping\"}\n");
+        // Read back, each in its own direction.
+        assert_eq!(ToPledge::parse(pong).unwrap(), ToPledge::Pong);
+        assert_eq!(ToService::parse(pong).unwrap(), ToService::Pong);
+        assert_eq!(FromService::parse(ping).unwrap(), FromService::Ping);
+        assert_eq!(FromPledge::parse(ping).unwrap(), FromPledge::Ping);
+        let line = ToPledge::Pong.encode().unwrap();
+        assert_eq!(ToPledge::parse(&line[..line.len() - 1]).unwrap(), ToPledge::Pong);
+        // An exchange message still comes through `ToService`, and `ToService` writes it.
+        let hello = ToService::parse(br#"{"schema_version":1,"type":"hello"}"#).unwrap();
+        assert_eq!(hello, ToService::Exchange(Box::new(Message::Hello)));
+        assert!(hello.encode(ClearancePolicy::Required).is_ok());
+        // Nothing else in them: an extra member, a repeated one, a missing or wrong version, the wrong case.
+        for kind in ["pong", "ping"] {
+            let with = |tail: &str| format!(r#"{{"schema_version":1,"type":"{kind}"{tail}}}"#);
+            for bad in [
+                with(r#","x":1"#),
+                with(r#","reason":"certificate""#),
+                with(r#","type":"{kind}""#),
+                with(r#","schema_version":1"#),
+            ] {
+                for result in [
+                    ToPledge::parse(bad.as_bytes()).map(drop),
+                    ToService::parse(bad.as_bytes()).map(drop),
+                    FromService::parse(bad.as_bytes()).map(drop),
+                    FromPledge::parse(bad.as_bytes()).map(drop),
+                ] {
+                    assert!(result.is_err(), "{bad}");
+                }
+            }
+            let twice = with(r#","type":"x""#);
+            let e = ToPledge::parse(twice.as_bytes()).unwrap_err().to_string();
+            assert!(e.contains("twice"), "{e}");
+        }
+        assert!(ToPledge::parse(br#"{"schema_version":2,"type":"pong"}"#).is_err());
+        assert!(ToService::parse(br#"{"schema_version":1,"type":"Pong"}"#).is_err());
+        // Direction: a pong is not something a pledge or a service sends, and a ping is not something the broker sends.
+        assert!(FromPledge::parse(pong).is_err() && FromService::parse(pong).is_err());
+        assert!(ToPledge::parse(ping).is_err() && ToService::parse(ping).is_err());
+        // Not a first line either: it is neither a `hello` nor a `submit`.
+        assert!(matches!(first_kind(ping), First::Refuse(_)) && matches!(first_kind(pong), First::Refuse(_)));
+    }
+
+    #[test]
     fn the_wire_forms_are_the_documents() {
         let doc = STANDARD.encode(b"{\"v\":1}");
         let sig = signature_to_base64(SIG);
@@ -1158,7 +1260,8 @@ mod tests {
         let ready = br#"{"schema_version":1,"type":"ready"}"#;
         let signin =
             format!(r#"{{"schema_version":1,"type":"signin","doc":"e30=","doc_sig":"{}"}}"#, signature_to_base64(SIG));
-        assert_eq!(FromService::parse(ping), Err(ExchangeError::UnknownType));
+        // (`ping` is a service's message too, since the keep-alive; `pong` is the broker's.)
+        assert_eq!(FromService::parse(br#"{"schema_version":1,"type":"pong"}"#), Err(ExchangeError::UnknownType));
         assert_eq!(FromService::parse(signin.as_bytes()), Err(ExchangeError::UnknownType));
         assert_eq!(ToPledge::parse(ping), Err(ExchangeError::UnknownType));
         assert_eq!(FromPledge::parse(ready), Err(ExchangeError::UnknownType));

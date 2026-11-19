@@ -383,7 +383,18 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
     // socket's directory is warned about; the socket's mode is 0600 whatever the umask.
     let socket = wide.join("stage1.sock");
     let server = start(&[], &socket);
-    assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+    // The socket exists from `bind`, with the mode `umask 077` gives (0700: never wider than the end); `pact` then sets
+    // 0600 explicitly. Wait for that, never for a fixed time, and never see anything wider than 0700 on the way.
+    let mode_of = || std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+    for _ in 0..400 {
+        let mode = mode_of();
+        assert_eq!(mode & 0o077, 0, "never visible to group or others: {mode:o}");
+        if mode == 0o600 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(mode_of(), 0o600);
     assert!(ping(&socket).contains(r#""result":{}"#));
     let stderr = finish(server);
     assert!(stderr.contains("same user as pact"), "{stderr}");
