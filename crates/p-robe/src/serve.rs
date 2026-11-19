@@ -74,7 +74,7 @@ pub fn serve(args: &[&str]) -> u8 {
     eprintln!(
         "probe serve: for {}, pledge {}",
         config.person,
-        if crate::pledge::reachable(&service.pledge) {
+        if service.pledge().is_some_and(crate::pledge::reachable) {
             "reachable"
         } else {
             "not reachable (calls will be unavailable until it is)"
