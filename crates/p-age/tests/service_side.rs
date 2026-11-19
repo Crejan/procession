@@ -50,6 +50,8 @@ impl Probe {
                 max_params: 1,
                 param_max_len: 64,
                 param_pattern: Some("^pid=[0-9]+$".into()),
+                positions: Vec::new(),
+                min_params: 0,
             }],
             performed: Mutex::new(Vec::new()),
         }

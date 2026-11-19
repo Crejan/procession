@@ -19,7 +19,9 @@ use crate::exchange::{
 use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
 use crate::service::pledge::POLICY;
-use crate::service::{Actions, Approved, Caller, Handled, LocalParts, Rejected, Service, Settings, ToolCall, ToolSpec};
+use crate::service::{
+    Actions, Approved, Caller, Handled, LocalParts, ParamSpec, Rejected, Service, Settings, ToolCall, ToolSpec,
+};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -60,6 +62,8 @@ impl Demo {
             max_params,
             param_max_len: 64,
             param_pattern: Some("^[a-z]+$".into()),
+            positions: Vec::new(),
+            min_params: 0,
         };
         Demo {
             performed: Mutex::new(Vec::new()),
@@ -759,3 +763,141 @@ fn the_slot_is_taken_before_the_service_rates_so_a_service_stuck_in_rate_is_boun
 
 #[cfg(feature = "service-broker")]
 mod broker;
+
+// ---- parameters described by position (for the model only) ------------------------------------------------------------
+
+fn positional() -> ToolSpec {
+    ToolSpec {
+        action: "rt procs".into(),
+        title: "rt procs".into(),
+        description: "Rated (worst case): exposure internal, damage none, disruption none. Lists processes.".into(),
+        rating: Rating::HARMLESS,
+        host_text: false,
+        max_params: 2,
+        param_max_len: 64,
+        param_pattern: None,
+        positions: vec![
+            ParamSpec { name: "pid".into(), max_len: 10, pattern: Some("^[0-9]+$".into()) },
+            ParamSpec { name: "user".into(), max_len: 32, pattern: None },
+        ],
+        min_params: 1,
+    }
+}
+
+#[test]
+fn a_tool_without_positions_has_the_listing_it_always_had_and_one_with_has_prefix_items_with_the_names_as_titles() {
+    let plain = Demo::new().catalogue()[1].listing_entry();
+    assert_eq!(
+        plain["inputSchema"]["properties"]["params"],
+        serde_json::json!({"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 64, "pattern": "^[a-z]+$"}})
+    );
+    assert_eq!(plain["inputSchema"]["properties"].as_object().unwrap().len(), 2, "params and claim, as before");
+    let listed = positional().listing_entry();
+    assert_eq!(
+        listed["inputSchema"]["properties"]["params"],
+        serde_json::json!({
+            "type": "array",
+            "prefixItems": [
+                {"type": "string", "title": "pid", "maxLength": 10, "pattern": "^[0-9]+$"},
+                {"type": "string", "title": "user", "maxLength": 32},
+            ],
+            "items": false,
+            "minItems": 1,
+            "maxItems": 2,
+        })
+    );
+    // Nothing else about the tool changes: the description is the service's words, the claim and the rest are as before.
+    assert_eq!(listed["description"], positional().description);
+    assert_eq!(listed["inputSchema"]["required"], serde_json::json!(["params"]));
+    assert!(positional().check().is_ok());
+}
+
+#[test]
+fn every_rule_of_positions_is_checked_when_the_catalogue_is_checked() {
+    let position = |name: &str| ParamSpec { name: name.into(), max_len: 8, pattern: None };
+    let with = |change: &dyn Fn(&mut ToolSpec)| {
+        let mut tool = positional();
+        change(&mut tool);
+        tool.check().unwrap_err()
+    };
+    for (what, error) in [
+        (
+            "min_params without positions",
+            with(&|t| {
+                t.positions.clear();
+                t.max_params = 2;
+            }),
+        ),
+        ("positions and one pattern for all", with(&|t| t.param_pattern = Some("^a$".into()))),
+        ("max_params is not their number", with(&|t| t.max_params = 3)),
+        ("min_params above their number", with(&|t| t.min_params = 3)),
+        ("a name with a capital", with(&|t| t.positions[0].name = "Pid".into())),
+        ("a name that starts with a digit", with(&|t| t.positions[0].name = "1pid".into())),
+        ("an empty name", with(&|t| t.positions[0].name = String::new())),
+        ("a name of 33 characters", with(&|t| t.positions[0].name = "a".repeat(33))),
+        ("a name with a hyphen", with(&|t| t.positions[0].name = "p-id".into())),
+        ("a name twice", with(&|t| t.positions[1].name = "pid".into())),
+        ("a length of 0", with(&|t| t.positions[0].max_len = 0)),
+        ("a length over 512", with(&|t| t.positions[0].max_len = 513)),
+        ("a pattern that is not ASCII", with(&|t| t.positions[0].pattern = Some("\u{e9}".into()))),
+        ("a pattern over 512", with(&|t| t.positions[0].pattern = Some("a".repeat(513)))),
+        (
+            "more positions than a call has parameters",
+            with(&|t| {
+                t.positions = (0..65).map(|i| position(&format!("p{i}"))).collect();
+                t.max_params = 65;
+                t.min_params = 0;
+            }),
+        ),
+    ] {
+        assert!(error.starts_with("the tool `rt procs`: "), "{what}: {error}");
+    }
+    let mut none = positional();
+    none.positions.clear();
+    none.max_params = 2;
+    none.min_params = 0;
+    assert!(none.check().is_ok(), "no positions and no minimum is a tool as before");
+    let mut name_32 = positional();
+    name_32.positions[0].name = format!("a{}", "9".repeat(31));
+    assert!(name_32.check().is_ok(), "32 characters is the longest");
+}
+
+/// A tool with positions passes `pact`'s own reading of the listing with nothing dropped, and its names are in what a client gets.
+#[cfg(feature = "pact")]
+#[test]
+fn a_tool_with_positions_passes_pacts_catalogue_and_the_names_reach_what_the_client_gets() {
+    use crate::pact::catalogue::{Catalogue, HOST_TEXT_SENTENCE};
+    use crate::pact::transport::Memory;
+    use crate::pact::{Service as PactService, Settings as PactSettings};
+
+    let mut marked = positional();
+    marked.action = "rt marked".into();
+    marked.title = "rt marked".into();
+    marked.host_text = true;
+    let tools = vec![positional(), marked];
+    crate::service::catalogue::check_catalogue(&tools).unwrap();
+    let listing =
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": crate::service::catalogue::listing(&tools)}});
+    let transport = Memory::new(move |_, _, _| Ok(listing.clone()));
+    let service = PactService { host: "a.example".into(), name: "demo".into(), url: "http://127.0.0.1:1/mcp".into() };
+    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport).unwrap();
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(catalogue.tools.len(), 2, "nothing dropped");
+    let tool = catalogue.find("rt_procs").unwrap();
+    // What the client gets (`tools/list`): the names as the titles of the positions, the rest as the service said.
+    let offered = catalogue.to_mcp();
+    let params = &offered.as_array().unwrap().iter().find(|t| t["name"] == "rt_procs").unwrap()["inputSchema"]["properties"]
+        ["params"];
+    assert_eq!(params["prefixItems"][0]["title"], "pid");
+    assert_eq!(params["prefixItems"][1]["title"], "user");
+    assert_eq!(
+        (params["items"].clone(), params["minItems"].clone(), params["maxItems"].clone()),
+        (false.into(), 1.into(), 2.into())
+    );
+    // pact enforces nothing new: the bounds are the number of positions and the longest of them.
+    assert_eq!((tool.bounds.max_items, tool.bounds.item_max_len), (2, 32));
+    // The description and pact's sentence are as ever.
+    assert_eq!(tool.description, positional().description);
+    assert!(!tool.shown_description().ends_with(HOST_TEXT_SENTENCE));
+    assert!(catalogue.find("rt_marked").unwrap().shown_description().ends_with(HOST_TEXT_SENTENCE));
+}

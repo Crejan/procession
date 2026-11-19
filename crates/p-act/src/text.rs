@@ -18,6 +18,21 @@ pub(crate) fn is_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The longest a position's name is, in characters.
+#[cfg(any(feature = "service", feature = "pact"))]
+pub const MAX_POSITION_NAME_CHARS: usize = 32;
+
+/// Whether `name` is a name for a position of a tool's parameters (`ToolSpec::positions`, `prefixItems` in a listing):
+/// `[a-z][a-z0-9_]{0,31}`.
+#[cfg(any(feature = "service", feature = "pact"))]
+#[must_use]
+pub fn is_position_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && name.len() <= MAX_POSITION_NAME_CHARS
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// `[a-z][a-z0-9-]*`
 pub(crate) fn is_service_name(s: &str) -> bool {
     let mut bytes = s.bytes();

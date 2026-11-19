@@ -273,6 +273,27 @@ builds its own list.
      (`maxItems`, `maxLength`), because a refusal there costs nothing and a
      refusal by the service after signing is a spent call.
 
+  5. **Parameters described by position** (optional, `ToolSpec::positions` on the
+     service's side). A `params` with `prefixItems` is read in place of `items`:
+     1 to 64 entries, each with exactly `type` (`string`), `title`, `maxLength`
+     (1 to 512) and optionally `pattern` (as 4); `items` is `false`; `maxItems` is
+     the number of entries and `minItems` (0 to `maxItems`) is given. A `title` is
+     the position's name, `[a-z][a-z0-9_]{0,31}`, and no two are the same. Anything
+     else in an entry, or any of these wrong, makes **that tool** dropped, with the
+     reason in the log; the service's other tools stay. `pact` passes it on to the
+     model's client as the tool's input schema (so the names reach the model as the
+     `title` of each position, with `minItems` saying how many it must give) and
+     **enforces nothing that it did not**: the bounds are `maxItems` (the number of
+     entries) and the largest `maxLength`; a call with fewer than `minItems` items
+     is not refused here, the service refuses it. Without `prefixItems` nothing is
+     as before changed, and `minItems` is still removed. A position's name, length,
+     pattern and the minimum are **description for the model, not a check that
+     anyone may rely on**: the call stays a list of strings, the dialog shows the
+     strings, and the service enforces everything itself. `pact`'s own sentence for
+     a tool marked `host_text` and the 600-character rule for the description are
+     untouched. A parameter that is optional in the middle is the service's own
+     convention (the empty string, say), not the schema's.
+
   What a schema of `pact`'s own would add beyond this is only (2) and (3), and
   those are done on the service's schema in place.
 - `listChanged` is `false`. A service that cannot be reached at refresh time
