@@ -13,6 +13,7 @@
 #![allow(unused_imports)]
 
 mod common;
+mod scratch;
 
 use std::fs;
 use std::io::Write;

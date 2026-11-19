@@ -229,25 +229,17 @@ enum Plan {
 }
 
 struct FakePledge {
-    dir: PathBuf,
+    /// Removed with the fake (its guard), after its listener thread is told to stop.
+    dir: crate::testdir::Dir,
     socket: PathBuf,
     plan: Arc<Mutex<Plan>>,
     events: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
 }
 
-/// A directory where a Unix socket can be bound: `/tmp/claude` when it is there.
-fn socket_dir() -> PathBuf {
-    let base = if Path::new("/tmp/claude").is_dir() { PathBuf::from("/tmp/claude") } else { std::env::temp_dir() };
-    let dir = base.join(format!("pr{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    dir
-}
-
 impl FakePledge {
     fn start(host_key: &PublicKey, plan: Plan) -> FakePledge {
-        let dir = socket_dir();
+        let dir = crate::testdir::for_sockets("pr");
         let socket = dir.join("service.sock");
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
         listener.set_nonblocking(true).unwrap();
@@ -303,7 +295,6 @@ impl FakePledge {
 impl Drop for FakePledge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -414,13 +405,35 @@ struct Rig {
 }
 
 #[cfg(feature = "test-verbs")]
+static AT_EXIT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Has `dir` removed when the test process exits (`atexit`: it runs when the harness ends the process, after a failure too).
+#[cfg(feature = "test-verbs")]
+fn remove_at_exit(dir: &Path) {
+    extern "C" fn remove() {
+        if let Ok(mut path) = AT_EXIT.lock()
+            && let Some(path) = path.take()
+        {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+    *AT_EXIT.lock().unwrap() = Some(dir.to_path_buf());
+    // SAFETY: registers a plain function that touches only a static.
+    unsafe { libc::atexit(remove) };
+}
+
+#[cfg(feature = "test-verbs")]
 fn sandbox() -> &'static PathBuf {
     crate::rate::SANDBOX.get_or_init(|| {
         use std::os::unix::fs::PermissionsExt;
         // Modes written out: under a umask of 0002 (an account with a group of its own name) `create_dir` would make
         // `open/` group-writable, and the rule that nothing is rated lower under a directory others can write would
         // then rightly keep the worst rating.
-        let dir = std::fs::canonicalize(crate::testdir::new("sandbox")).unwrap();
+        // One for the whole process (`rate` reads it), so no test's guard owns it: it is removed when the process exits.
+        let guard = crate::testdir::new("sandbox");
+        let dir = std::fs::canonicalize(&*guard).unwrap();
+        remove_at_exit(&guard);
+        std::mem::forget(guard);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         for sub in ["open", "private"] {
             std::fs::create_dir(dir.join(sub)).unwrap();
@@ -1770,7 +1783,8 @@ mod http_tests {
         let rig = Rig::new(Plan::Silent);
         rig.pledge.set(Plan::Approve(rig.pki.automatic.clone()));
         let service = service_of(&rig);
-        let socket = socket_dir().join("probe.sock");
+        let socket_dir = crate::testdir::for_sockets("pr");
+        let socket = socket_dir.join("probe.sock");
         runtime().block_on(async {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             let (stop, shutdown) = tokio::sync::oneshot::channel();

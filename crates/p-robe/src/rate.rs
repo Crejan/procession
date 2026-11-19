@@ -421,10 +421,12 @@ mod tests {
         })
     }
 
-    fn dir(mode: u32) -> PathBuf {
-        let path = std::fs::canonicalize(crate::testdir::new("rate")).unwrap();
+    /// The directory (its guard removes it when the test ends) and its canonical path.
+    fn dir(mode: u32) -> (crate::testdir::Dir, PathBuf) {
+        let guard = crate::testdir::new("rate");
+        let path = std::fs::canonicalize(&*guard).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        path
+        (guard, path)
     }
 
     fn sub(parent: &Path, name: &str, mode: u32) -> PathBuf {
@@ -445,8 +447,8 @@ mod tests {
     }
 
     /// `<root>/open/` rated open, `<root>/etc/` internal; `root` is closed (0755).
-    fn site() -> (PathBuf, &'static Verb) {
-        let root = dir(0o755);
+    fn site() -> (crate::testdir::Dir, PathBuf, &'static Verb) {
+        let (guard, root) = dir(0o755);
         let verb = path_verb(vec![
             (format!("{}/open/", root.display()), OPEN),
             (format!("{}/etc/", root.display()), INTERNAL),
@@ -454,12 +456,12 @@ mod tests {
         sub(&root, "open", 0o755);
         sub(&root, "etc", 0o755);
         sub(&root, "private", 0o755);
-        (root, verb)
+        (guard, root, verb)
     }
 
     #[test]
     fn a_path_is_rated_by_its_prefix_by_the_open_file_and_by_the_name() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         let (a, b, c) = (file(&root.join("open"), "a"), file(&root.join("etc"), "b"), file(&root.join("private"), "c"));
         for mode in [Mode::Open, Mode::Name] {
             assert_eq!(rated(verb, &a, mode), OPEN, "{mode:?}");
@@ -470,7 +472,7 @@ mod tests {
 
     #[test]
     fn the_open_file_is_kept_and_named_as_the_kernel_resolves_it() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         let a = file(&root.join("open"), "a");
         let link = root.join("open/link");
         symlink(&a, &link).unwrap();
@@ -482,7 +484,7 @@ mod tests {
 
     #[test]
     fn prefixes_match_whole_components() {
-        let root = dir(0o755);
+        let (_guard, root) = dir(0o755);
         let verb = path_verb(vec![(format!("{}/ssh/", root.display()), OPEN)]);
         sub(&root, "ssh", 0o755);
         sub(&root, "sshd_evil", 0o755);
@@ -493,7 +495,7 @@ mod tests {
 
     #[test]
     fn the_longest_entry_wins_and_may_raise_or_lower() {
-        let root = dir(0o755);
+        let (_guard, root) = dir(0o755);
         let verb = path_verb(vec![
             (format!("{}/etc/", root.display()), INTERNAL),
             (format!("{}/etc/certs/", root.display()), OPEN),
@@ -508,7 +510,7 @@ mod tests {
 
     #[test]
     fn a_link_is_rated_by_where_it_leads() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         let open_file = file(&root.join("open"), "a");
         let secret = file(&root.join("private"), "s");
         symlink(&secret, root.join("open/to-secret")).unwrap();
@@ -520,7 +522,7 @@ mod tests {
 
     #[test]
     fn dot_dot_cannot_leave_a_prefix_unnoticed() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         file(&root.join("private"), "s");
         assert_eq!(rated(verb, &root.join("open/../private/s"), Mode::Open), SECRET);
         assert_eq!(rated(verb, &root.join("open/../private/s"), Mode::Name), SECRET);
@@ -529,7 +531,7 @@ mod tests {
     #[test]
     fn nothing_is_rated_lower_under_a_directory_others_can_write() {
         for mode_bits in [0o777, 0o775, 0o757, 0o1777] {
-            let (root, verb) = site();
+            let (_guard, root, verb) = site();
             let loose = sub(&root.join("open"), "loose", mode_bits);
             let f = file(&loose, "f");
             for mode in [Mode::Open, Mode::Name] {
@@ -544,7 +546,7 @@ mod tests {
 
     #[test]
     fn the_entry_directory_itself_must_be_closed() {
-        let root = dir(0o755);
+        let (_guard, root) = dir(0o755);
         let verb = path_verb(vec![(format!("{}/open/", root.display()), OPEN)]);
         let open = sub(&root, "open", 0o777);
         assert_eq!(rated(verb, &file(&open, "f"), Mode::Open), SECRET);
@@ -556,7 +558,7 @@ mod tests {
 
     #[test]
     fn an_exact_entry_needs_its_parent_closed() {
-        let root = dir(0o755);
+        let (_guard, root) = dir(0o755);
         let verb = path_verb(vec![(format!("{}/d/f", root.display()), OPEN)]);
         let d = sub(&root, "d", 0o755);
         file(&d, "f");
@@ -567,7 +569,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_looked_at_is_rated_at_the_rows_worst() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         assert_eq!(rated(verb, &root.join("open/absent"), Mode::Open), SECRET);
         assert_eq!(rated(verb, &root.join("open/absent"), Mode::Name), SECRET);
         let unreadable = file(&root.join("open"), "locked");
@@ -579,7 +581,7 @@ mod tests {
 
     #[test]
     fn only_regular_files_and_directories_are_accepted() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         let fifo = root.join("open/fifo");
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         // SAFETY: a valid NUL-terminated path.
@@ -593,14 +595,14 @@ mod tests {
 
     #[test]
     fn a_path_must_be_absolute() {
-        let (_, verb) = site();
+        let (_guard, _, verb) = site();
         assert!(rate(verb, &["relative/p".into()], Mode::Open).is_err());
         assert!(rate(verb, &["~/x".into()], Mode::Open).is_err());
     }
 
     #[test]
     fn a_link_planted_between_rating_and_opening_is_seen_by_the_second_rating() {
-        let (root, verb) = site();
+        let (_guard, root, verb) = site();
         let harmless = file(&root.join("open"), "a");
         let secret = file(&root.join("private"), "s");
         let path = root.join("open/link");
