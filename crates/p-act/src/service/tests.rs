@@ -19,7 +19,7 @@ use crate::exchange::{
 use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
 use crate::service::pledge::POLICY;
-use crate::service::{Actions, Approved, Caller, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
+use crate::service::{Actions, Approved, Caller, Handled, LocalParts, Rejected, Service, Settings, ToolCall, ToolSpec};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -82,11 +82,13 @@ impl Actions for Demo {
         params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
     }
 
-    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, String> {
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
         self.rated_for.lock().unwrap().push(format!("{}:{}", caller.person(), caller.groups().join(",")));
         match (action, params.first().map(String::as_str)) {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
-            ("look", Some("bad")) => Err("bad is not a thing to look at".into()),
+            ("look", Some("bad")) => Err(Rejected::Invalid("bad is not a thing to look at".into())),
+            ("look", Some("denied")) => Err(Rejected::NotAllowed("denied by a rule".into())),
+            ("look", Some("later")) => Err(Rejected::TryLater("busy with something else".into())),
             _ => Ok(Rating::WORST),
         }
     }
@@ -353,6 +355,21 @@ fn what_the_service_refuses_before_anybody_is_asked_is_refused_as_invalid_with_i
     call.0 = "look".into();
     assert_eq!(rig.handle(&call).0, Outcome::Refused(Why::Invalid));
     assert!(rig.log.lock().unwrap().last().unwrap().contains("exact=mismatch"));
+}
+
+#[test]
+fn a_services_own_refusal_is_refused_with_the_class_it_gave_and_its_exact_code_and_nobody_is_asked() {
+    let rig = Rig::new(|_| Plan::Close);
+    for (call, class, exact) in [
+        (rig.call("look", &["bad"], "demo"), Why::Invalid, "params-not-accepted:bad is not a thing to look at"),
+        (rig.call("look", &["denied"], "demo"), Why::NotAllowed, "service-rule:denied by a rule"),
+        (rig.call("look", &["later"], "demo"), Why::TryLater, "service-rule:busy with something else"),
+    ] {
+        let (outcome, line) = rig.handle(&call);
+        assert_eq!(outcome, Outcome::Refused(class), "{exact}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+    }
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
 }
 
 #[test]

@@ -85,6 +85,24 @@ impl Caller {
     }
 }
 
+/// Why a service's rule refuses a call at [`Actions::rate`]: the class the agent is told, and the words for the log. The core
+/// maps them to `refused` with that class: [`Rejected::Invalid`] is `invalid`, exact `params-not-accepted:<words>`;
+/// [`Rejected::NotAllowed`] is `not-allowed` and [`Rejected::TryLater`] is `try-later`, exact `service-rule:<words>`.
+///
+/// **The rule for a refusal's words:** `rate` runs for a caller nobody has verified (the call's signature is checked by
+/// pledge, not by the service, and the approval has not been asked yet), so **what a refusal reveals must be information that
+/// the service rates `open`**: the words go to the service's log and no further, but a rule that refuses by a secret is a
+/// service that tells a stranger the secret by whether it refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rejected {
+    /// The call itself is wrong: its parameters are not ones this action takes.
+    Invalid(String),
+    /// The service's own rule does not allow it for this caller.
+    NotAllowed(String),
+    /// Not now: ask again later.
+    TryLater(String),
+}
+
 /// What a service is, and what it does for an approved call. Blocking: no runtime.
 ///
 /// **One trait holds the catalogue and the actions**, so that they cannot disagree: [`Actions::catalogue`] is the only
@@ -130,11 +148,11 @@ pub trait Actions: Send + Sync {
     fn arguments_ok(&self, params: &[String]) -> bool;
 
     /// How the call's parameters rate (the rating the request is signed with, which only the person's approval may
-    /// let through). `Err` is why the parameters are not accepted, in words for the log.
+    /// let through). `Err` is why the call is refused: the class and the words ([`Rejected`]).
     ///
     /// # Errors
-    /// The words.
-    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, String>;
+    /// The class and the words.
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected>;
 
     /// What an approved and verified call does: how it ended for the agent, and the exact code for the log. `call_id` is the
     /// call's identifier and `until` its deadline (seconds since the epoch).
@@ -230,6 +248,15 @@ type Ended = (Outcome, String);
 
 fn invalid(exact: impl Into<String>) -> Ended {
     (Outcome::Refused(Why::Invalid), exact.into())
+}
+
+/// The end of a call that a service's rule refused.
+fn rejected(why: Rejected) -> Ended {
+    match why {
+        Rejected::Invalid(words) => invalid(format!("params-not-accepted:{words}")),
+        Rejected::NotAllowed(words) => (Outcome::Refused(Why::NotAllowed), format!("service-rule:{words}")),
+        Rejected::TryLater(words) => (Outcome::Refused(Why::TryLater), format!("service-rule:{words}")),
+    }
 }
 
 fn unavailable(exact: impl Into<String>) -> Ended {
@@ -397,10 +424,7 @@ impl<A: Actions> Service<A> {
         let agent = signature_agent(armoured).map_err(|e| early(invalid(format!("agent-certificate:{e}"))))?;
         let caller = Caller::new(agent.person, agent.groups);
         // Rate the call, and sign a request with the service's own key.
-        let rating = self
-            .actions
-            .rate(&caller, call.action(), call.params())
-            .map_err(|e| early(invalid(format!("params-not-accepted:{e}"))))?;
+        let rating = self.actions.rate(&caller, call.action(), call.params()).map_err(|e| early(rejected(e)))?;
         // The request says whether the verb's output can carry text that is not the service's, signed with the rating.
         let request = Request::compose(call, armoured, rating, found.host_text)
             .map_err(|e| early(unavailable(format!("compose:{e}"))))?;
