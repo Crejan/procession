@@ -138,6 +138,29 @@ print this table:
 
 When more than one of 5, 6 and 7 holds, `status` returns the gravest, 7, then 5, then 6 (nothing is vouched for at all; the register cannot be stored; some person cannot be approved), and prints a line for each; the exit code is the gravest condition and the lines are the complete list. Each code has one meaning.
 
+**Silence, `ping` and the limits.** Every `ping` is answered with a `pong`
+(`{"schema_version":1,"type":"pong"}`), on a pledge's connection and on a
+service's. A connection of either kind on which the broker has **received
+nothing** for 90 seconds (a `ping` counts, what the broker sends does not) is
+closed with `error` `timeout`; the setting is one, `silence`. A pledge pings
+every 30 seconds; a waiting service pings every 30 seconds and resubmits the
+same bytes after 90 seconds of silence; a request whose service connection broke
+(or was cut) stays held and is answered on the resubmission. A line that is begun
+must be finished within 10 seconds, a service sends its `submit` within 10
+seconds of connecting, a pledge answers the challenge within 10 seconds.
+- **Connections:** `max_connections` (512) in total and
+  `max_connections_per_address` (**64**) from one source address; both are
+  settings. A source address is not a machine: an office behind one NAT address
+  has every person's pledge on it, and one host's services hold one connection per
+  waiting request.
+- **Signature work:** at most 8 `ssh-keygen` runs at once, hard-coded (a property of
+  the program, not of a site); a check that finds none free is refused `busy`.
+- **Requests held:** `waiting_per_agent` (5) per delegation, a setting. There is
+  no limit per person and none in total, because a request is held only after
+  checks 0 to 2, so only under a registered delegation, which exists only by the
+  person's own issuing with a presence check, and each holds at most five: a
+  stranger adds nothing to the held set.
+
 **The broker's own certificate** is not in that directory and has no member in
 the configuration: its path is derived, `<broker_key>-cert.pub` beside the key
 (`ssh-keygen` finds the key by the certificate's name), and `page status` names

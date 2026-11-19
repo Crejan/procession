@@ -148,6 +148,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     assert_eq!(eva.recv_type().await, "ready");
     assert_eq!(eva.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
     eva.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(eva.recv_type().await, "pong");
     nothing_for(&mut eva).await;
     // an administrator's block is in force and nothing is sent that could not be vouched for
     w.broker.block_person("eva".into(), p_age::register::Actor::Administrator { uid: 0, account: None }).await;

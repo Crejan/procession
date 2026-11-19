@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use p_act::broker::{ConnectionDocument, First, FromPledge, FromService, Secret32, ToPledge, first_kind};
+use p_act::broker::{ConnectionDocument, First, FromPledge, FromService, Secret32, ToPledge, ToService, first_kind};
 use p_act::exchange::{ClearancePolicy, ErrorCode, ErrorMessage, ExchangeError, LineBuffer, Message};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -34,11 +34,18 @@ fn pledge_line(out: &PledgeOut) -> Option<Vec<u8>> {
 /// The line for a message to a service. `None` for `Close`, or if the answer cannot be written.
 fn service_line(out: &ServiceOut) -> Option<Vec<u8>> {
     let policy = ClearancePolicy::Required;
-    match out {
-        ServiceOut::Answer(a) => Message::Answer(a.clone()).encode(policy).ok(),
-        ServiceOut::Error(code) => Message::Error(ErrorMessage { error: *code }).encode(policy).ok(),
-        ServiceOut::Close => None,
-    }
+    let message = match out {
+        ServiceOut::Answer(a) => Message::Answer(a.clone()),
+        ServiceOut::Error(code) => Message::Error(ErrorMessage { error: *code }),
+        ServiceOut::Close => return None,
+    };
+    // Every write to a service goes through p-act's `ToService`.
+    ToService::Exchange(Box::new(message)).encode(policy).ok()
+}
+
+/// The answer to a `ping`, on either kind of connection: `{"schema_version":1,"type":"pong"}`.
+fn pong_line_for_service() -> Option<Vec<u8>> {
+    ToService::Pong.encode(ClearancePolicy::Required).ok()
 }
 
 /// The waits of the connections. The defaults are the document's; tests shorten them.
@@ -50,8 +57,10 @@ pub struct Timeouts {
     pub first_line: Duration,
     /// A pledge answers the challenge within this long (10 s).
     pub signin: Duration,
-    /// A pledge connection silent for this long is closed; pledge pings every 30 s (90 s).
-    pub pledge_silence: Duration,
+    /// A connection, of a pledge or of a service, on which the broker has **received nothing** for this long is
+    /// closed with `error` `timeout` (90 s). A pledge pings every 30 s, and a waiting service pings every 30 s. What the
+    /// broker sends does not count; what it receives does, a `ping` included. One name for both: silence.
+    pub silence: Duration,
 }
 
 impl Default for Timeouts {
@@ -60,7 +69,7 @@ impl Default for Timeouts {
             line: Duration::from_secs(10),
             first_line: Duration::from_secs(10),
             signin: Duration::from_secs(10),
-            pledge_silence: Duration::from_secs(90),
+            silence: Duration::from_secs(90),
         }
     }
 }
@@ -390,14 +399,23 @@ where
     let mut rx = broker.attach(conn);
     let mut pending = Some(first);
     let mut submitted = false;
+    // Silence is measured from the last thing **received**, not from the last time round the loop: what the broker
+    // sends does not keep a connection alive.
+    let mut last_received = tokio::time::Instant::now();
     loop {
+        let silent_at = last_received + broker.timeouts.silence;
         tokio::select! {
+            () = tokio::time::sleep_until(silent_at) => {
+                send_service_error(&mut wr, ErrorCode::Timeout).await;
+                break;
+            }
             read = async {
                 match pending.take() {
                     Some(line) => Ok(Some(line)),
                     None => lines.read(None).await,
                 }
             } => {
+                last_received = tokio::time::Instant::now();
                 let line = match read {
                     Ok(Some(line)) => line,
                     Ok(None) => break,
@@ -417,6 +435,14 @@ where
                     }
                     Ok(FromService::Ack(request)) => {
                         broker.with_core(move |c, now| ((), c.ack(conn, request, now))).await;
+                    }
+                    // Every `ping` is answered with a `pong`.
+                    Ok(FromService::Ping) => {
+                        if let Some(line) = pong_line_for_service()
+                            && !write_line(&mut wr, &line).await
+                        {
+                            break;
+                        }
                     }
                     Ok(FromService::Exchange(message)) => match *message {
                         Message::Cancel(c) => {
@@ -532,9 +558,16 @@ where
     let mut rx = broker.attach(conn);
     let p = person.clone();
     broker.with_core(move |c, now| ((), c.pledge_signed_in(&p, conn, &nonce, now))).await;
+    let mut last_received = tokio::time::Instant::now();
     loop {
+        let silent_at = last_received + broker.timeouts.silence;
         tokio::select! {
-            read = lines.read(Some(broker.timeouts.pledge_silence)) => {
+            () = tokio::time::sleep_until(silent_at) => {
+                send_pledge_error(&mut wr, ErrorCode::Timeout).await;
+                break;
+            }
+            read = lines.read(None) => {
+                last_received = tokio::time::Instant::now();
                 let line = match read {
                     Ok(Some(line)) => line,
                     Ok(None) => break,
@@ -548,7 +581,14 @@ where
                         if let Some(code) = e.code() { send_pledge_error(&mut wr, code).await; }
                         break;
                     }
-                    Ok(FromPledge::Ping) => {}
+                    // Every `ping` is answered with a `pong`.
+                    Ok(FromPledge::Ping) => {
+                        if let Ok(line) = ToPledge::Pong.encode()
+                            && !write_line(&mut wr, &line).await
+                        {
+                            break;
+                        }
+                    }
                     Ok(FromPledge::Delegation(message)) => {
                         let p = person.clone();
                         broker.with_core(move |c, now| ((), c.register_delegation(&p, conn, &message, now))).await;
