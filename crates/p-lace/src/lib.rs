@@ -2,6 +2,7 @@
 //! and who may do them, the events, behind a [`store::Store`]. No surface, no persistence yet.
 
 pub mod error;
+pub mod import;
 pub mod model;
 pub mod ops;
 pub mod store;

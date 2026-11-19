@@ -33,12 +33,12 @@ impl Default for Policy {
 /// The core: a store and a policy.
 #[derive(Debug)]
 pub struct Core<S> {
-    store: S,
-    policy: Policy,
+    pub(crate) store: S,
+    pub(crate) policy: Policy,
 }
 
 /// An event under construction.
-struct Ev<'a> {
+pub(crate) struct Ev<'a> {
     kind: EventKind,
     resource: &'a str,
     reservation: Option<Uuid>,
@@ -47,7 +47,7 @@ struct Ev<'a> {
 }
 
 impl<'a> Ev<'a> {
-    fn new(kind: EventKind, resource: &'a str) -> Self {
+    pub(crate) fn new(kind: EventKind, resource: &'a str) -> Self {
         Self { kind, resource, reservation: None, reason: None, detail: None }
     }
     fn rsv(mut self, id: Uuid) -> Self {
@@ -58,7 +58,7 @@ impl<'a> Ev<'a> {
         self.reason = Some(r);
         self
     }
-    fn detail(mut self, d: String) -> Self {
+    pub(crate) fn detail(mut self, d: String) -> Self {
         self.detail = Some(d);
         self
     }
@@ -78,7 +78,7 @@ impl<'a> Ev<'a> {
     }
 }
 
-fn log(tx: &mut dyn Tx, actor: &Actor, now: Timestamp, ev: Ev<'_>) -> Result<()> {
+pub(crate) fn log(tx: &mut dyn Tx, actor: &Actor, now: Timestamp, ev: Ev<'_>) -> Result<()> {
     ev.write(tx, &actor.login, actor.surface, actor.call_id.as_ref(), now)
 }
 
@@ -452,7 +452,7 @@ impl<S: Store> Core<S> {
 
     // --- resources of source ui --------------------------------------------------------------------------------
 
-    fn require_server_admin(&self, actor: &Actor) -> Result<()> {
+    pub(crate) fn require_server_admin(&self, actor: &Actor) -> Result<()> {
         if self.is_server_admin(actor) {
             Ok(())
         } else {
