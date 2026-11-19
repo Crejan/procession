@@ -35,14 +35,30 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use crate::service::mcp::{BODY_MAX, HttpRequest, KEEPALIVE, Mcp, ResponseWriter};
 use crate::service::{Actions, Service};
 
-/// How long a client has to send a request's head.
+/// How long a client has to send a request's head (against a client that holds a connection and sends nothing).
+#[doc(hidden)]
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Connections served at once; the next waits to be accepted.
+/// Connections served at once; the next waits to be accepted (against a client that opens connections without end).
+/// Fixed: nothing a service says changes it.
+#[doc(hidden)]
 pub const MAX_CONNECTIONS: usize = 64;
 /// How many pieces of a response may wait for a slow reader.
 const CHANNEL: usize = 16;
 
-/// The settings of a connection.
+/// The settings of a connection: **fixed for every service**. [`serve`] and [`serve_async`] use [`Limits::default`] and
+/// take nothing else, so a service cannot change them; the five that bound a connection (the header time, the number of
+/// connections, the pieces waiting, the request body of the MCP layer and its keep-alive interval) are constants of this
+/// crate.
+///
+/// The type is public, hidden from the documentation, **only because p-robe's tests build a connection with short times**;
+/// it is not API. If a later service needs the two times, they become a checked constructor, with a keep-alive of 1 to 30
+/// seconds and a header time of 1 to 60.
+///
+/// **Why the keep-alive must stay under 45 seconds:** `pact` ends a call when its stream is silent for 45 seconds (its idle
+/// timeout, `proposals/pact.md` section 7), and the keep-alive comment is the only thing a stream carries while a call waits
+/// for a person's answer; a keep-alive of 45 seconds or more would have `pact` read a live, waiting call as a dead
+/// connection and answer the model `unknown`.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// The interval of the keepalive comments on a stream.
