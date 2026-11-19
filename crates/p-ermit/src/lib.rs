@@ -13,6 +13,9 @@ pub mod peer;
 /// Probe strings and `assert_clean` for the tests of programs that show text from elsewhere.
 #[cfg(feature = "test-support")]
 pub mod probe;
+/// A pseudo-terminal for tests: spawn a program on a pty, type into it, wait for what it shows.
+#[cfg(all(feature = "test-support", unix))]
+pub mod pty;
 #[cfg(unix)]
 pub mod settings;
 pub mod text;
