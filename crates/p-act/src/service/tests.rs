@@ -3,6 +3,7 @@
 //! dispatcher) are with the service; these are for what is the same for every service. Needs `ssh-keygen`, and a directory where
 //! Unix sockets can be bound.
 
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,9 +18,8 @@ use crate::exchange::{
 };
 use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
-use crate::service::pledge::{POLICY, PledgeLink};
-use crate::service::store::UsedStore;
-use crate::service::{Actions, Approved, Handled, Service, Settings, ToolCall, ToolSpec};
+use crate::service::pledge::POLICY;
+use crate::service::{Actions, Approved, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -180,10 +180,6 @@ impl FakePledge {
         });
         FakePledge { dir, socket, submitted, stop }
     }
-
-    fn link(&self) -> PledgeLink {
-        PledgeLink { socket: self.socket.clone(), uid: p_ermit::peer::own_uid() }
-    }
 }
 
 impl Drop for FakePledge {
@@ -228,23 +224,25 @@ impl Rig {
         let pledge = FakePledge::start(plan(&pki));
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
-        let public = |path: &Path| PublicKey::read(&PathBuf::from(format!("{}.pub", path.display()))).unwrap();
+        let public = |path: &Path| PathBuf::from(format!("{}.pub", path.display()));
         let used = pki.dir.path().join("used");
-        std::fs::create_dir(&used).unwrap();
-        let service = Service::new(
-            Settings {
-                host: HOST.into(),
-                person: "jan".into(),
-                confirmed: public(&pki.confirmed),
-                automatic: public(&pki.automatic),
-                max_waiting: 4,
-            },
-            Signer::certified(&pki.service).unwrap(),
-            UsedStore::new(used),
-            pledge.link(),
-            Demo::new(),
-            Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
-        );
+        let settings = Settings::local(LocalParts {
+            host: HOST.into(),
+            service_key: pki.service.clone(),
+            used_dir: used.clone(),
+            max_waiting: 4,
+            person: "jan".into(),
+            confirmed_key: public(&pki.confirmed),
+            automatic_key: public(&pki.automatic),
+            pledge_socket: pledge.socket.clone(),
+            pledge_uid: p_ermit::peer::own_uid(),
+        })
+        .unwrap();
+        // The directory of identifiers is made by `open`, mode 0700.
+        let service =
+            Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
+                .unwrap();
+        assert_eq!(std::fs::metadata(&used).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(pki.host_pub.to_string().starts_with("ssh-ed25519"));
         Rig { pki, pledge, service, log }
     }
@@ -455,5 +453,33 @@ fn every_tool_of_the_catalogue_passes_pacts_catalogue_with_nothing_dropped() {
         assert_eq!(tool.shown_description().ends_with(HOST_TEXT_SENTENCE), spec.host_text);
         assert_eq!(tool.bounds.max_items, spec.max_params);
         assert_eq!(tool.bounds.item_max_len, spec.param_max_len);
+    }
+}
+
+#[test]
+fn opening_settings_names_the_path_that_cannot_be_read_and_never_half_builds_a_service() {
+    let pki = Pki::new();
+    let good = |used: PathBuf| LocalParts {
+        host: HOST.into(),
+        service_key: pki.service.clone(),
+        used_dir: used,
+        max_waiting: 4,
+        person: "jan".into(),
+        confirmed_key: PathBuf::from(format!("{}.pub", pki.confirmed.display())),
+        automatic_key: PathBuf::from(format!("{}.pub", pki.automatic.display())),
+        pledge_socket: pki.dir.path().join("none.sock"),
+        pledge_uid: p_ermit::peer::own_uid(),
+    };
+    let open =
+        |parts: LocalParts| Service::open(&Settings::local(parts).unwrap(), Demo::new(), Box::new(|_| ())).map(|_| ());
+    assert!(open(good(pki.dir.path().join("used-a"))).is_ok());
+    let missing = pki.dir.path().join("no-such-key");
+    for (what, parts) in [
+        ("service key", LocalParts { service_key: missing.clone(), ..good(pki.dir.path().join("used-b")) }),
+        ("confirmed key", LocalParts { confirmed_key: missing.clone(), ..good(pki.dir.path().join("used-c")) }),
+        ("automatic key", LocalParts { automatic_key: missing.clone(), ..good(pki.dir.path().join("used-d")) }),
+    ] {
+        let error = open(parts).unwrap_err();
+        assert!(error.starts_with(&missing.display().to_string()), "{what}: {error}");
     }
 }

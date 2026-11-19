@@ -23,6 +23,7 @@ pub mod outcome;
 pub mod pledge;
 #[doc(hidden)]
 pub mod record;
+pub mod settings;
 pub mod setup;
 #[doc(hidden)]
 pub mod store;
@@ -31,4 +32,5 @@ mod tests;
 pub mod text_rule;
 
 pub use catalogue::ToolSpec;
-pub use core::{Actions, Approved, Clock, Event, Found, Handled, Service, Settings, ToolCall};
+pub use core::{Actions, Approved, Clock, Event, Found, Handled, Service, ToolCall, Trust};
+pub use settings::{Approver, Local, LocalParts, Settings, SettingsError, certificate_path};
