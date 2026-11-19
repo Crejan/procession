@@ -51,6 +51,7 @@ pub struct Config {
     pub used_dir: PathBuf,
     #[serde(default = "default_listen")]
     pub listen: String,
+    /// Calls being rated, waiting or performed at once; the next is answered busy before it is rated.
     #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
     #[serde(default = "default_probe")]

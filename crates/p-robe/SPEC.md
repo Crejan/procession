@@ -246,6 +246,8 @@ nothing else.
 
 ## What the service does with a call
 
+`max_waiting` (settings, default 16) is how many calls are being rated, waiting for an approval or performed at once. A call takes its slot before anything of the service's own is run for it (its `rate`), and the next call is answered busy (503, `Retry-After`) before it is rated.
+
 1. It checks that the call names this host and this service, has not ended,
    and names a verb of the table with arguments the verb accepts. Otherwise
    it answers the agent with a refusal and asks nobody.
@@ -287,25 +289,17 @@ them.
 
 - **A path under a network mount that hangs.** `rate` rates a path by where a link leads and by the directory's mode
   (`canonicalize`, `stat`: the metadata of the local file system, which the trait's rule allows). Under a network mount that
-  hangs, one of those calls can hold one of the service's threads in `rate` for as long as the mount hangs. The fix, if a
-  host with network mounts ever needs it, is a time limit around the lookup that rates the tool's worst case when it expires.
-  Nothing is built for it.
-  **What bounds the number of threads that can be stuck so, from the code** (`p_act::service::{http, core}`; the two tests
-  in `service_tests::http_tests::stuck_in_rate` show the first two points):
-  1. The waiting slot (`max_waiting`, `Handled::Busy`) is taken **after** `rate`: the first `rate` of a call runs at
-     `core.rs` 434, the slot is taken at 442. It does not bound them. Nor does the first `rate` follow any check of the agent's
-     signature: it runs for a caller nobody has verified.
-  2. While the clients stay connected, the connection permit bounds them: 64 (`MAX_CONNECTIONS`, `http.rs` 236), a permit
-     for each connection until its handler ends. Shown: the 65th connection is not accepted while 64 are held.
-  3. **Once a client has gone, nothing in the service bounds them.** The handler ends and its permit is released
-     (`http.rs` 244), but the thread is a `spawn_blocking` one (`http.rs` 160) that is not cancelled: a stuck stat cannot be
-     interrupted, and the cancel flag is only set when the response body is dropped, which is after the head, which comes
-     after `rate` (`http.rs` 98). The next connection takes the permit and starts the next one. Shown: with each client
-     gone once its call was in `rate`, 100 calls were stuck at once, more than the 64 connections. The bound that is left is
-     tokio's blocking pool (its default: 512 threads, the runtime of `http::serve` sets none) and past that a queue that
-     grows with memory; each stuck call holds two threads (the pool's and the one `Mcp::run` scopes).
-  So the answer to the designer is: not bounded once the clients are gone. Moving the waiting slot before `rate` (a change in
-  `p_act::service::core`, p-act's) would bound them by `max_waiting`, with a call past it answered busy before it is rated.
+  hangs, one of those calls can hold one of the service's threads in `rate` for as long as the mount hangs. **Up to
+  `max_waiting` calls can be held so at once; then the service answers busy** (a 503 with `Retry-After`) until the mount
+  returns or the service is restarted, which an operator sees. The fix, if a host with network mounts ever needs it, is a
+  time limit around the lookup that rates the tool's worst case when it expires. Nothing is built for it.
+  **Why the number is `max_waiting`, from the code** (`p_act::service::{http, core}`; `service_tests::http_tests::stuck_in_rate`
+  shows it): a call takes its slot before the core runs `rate` (`core.rs` 446, before 452) and holds it for as long as the call
+  lives, so a thread stuck in `rate` holds its slot even when its client has gone (the `spawn_blocking` thread of `http.rs` is
+  not cancelled and a stuck `stat` cannot be interrupted). The connection permit (64, `http.rs` 236) is released when the client
+  goes, so it bounds the calls only while clients stay; the slot is what bounds them after. The first `rate` runs for a caller
+  nobody has verified, which is why it is inside a slot. What a model is told differs only when the service is full: a call
+  that `rate` would have refused is then answered busy.
 
 ## Order of work
 

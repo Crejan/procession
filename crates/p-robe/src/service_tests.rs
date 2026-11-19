@@ -879,6 +879,24 @@ fn a_store_that_cannot_be_written_means_no_call() {
     assert_eq!(rig.pledge.count("submit"), 0);
 }
 
+#[cfg(feature = "test-verbs")]
+#[test]
+fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_service_unrated() {
+    // Everything the service's own code does for a call happens inside a slot: a full service answers busy before it rates, so
+    // a call that `rate` would have refused as invalid is told busy while the service is full (and the refusal when it is not).
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
+    let first = Arc::new(sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let waiting = {
+        let (rig, first) = (rig.clone(), first.clone());
+        std::thread::spawn(move || rig.outcome(&first))
+    };
+    rig.pledge.wait_for("submit");
+    let bad = rig.jan("test read", &["not-absolute"]);
+    assert_eq!(rig.handle(&bad), Handled::Busy, "full: busy, not refused");
+    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
+    assert_eq!(word(&rig.outcome(&bad)), "refused/invalid", "not full: the refusal it always was");
+}
+
 #[test]
 fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() {
     let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
@@ -1847,9 +1865,9 @@ mod http_tests {
         assert_eq!(rig.pledge.count("submit"), 2);
     }
 
-    /// What bounds the threads stuck in `rate` (a stat on a hung mount): follows calls from the listener to `rate`, which the
-    /// core runs **before** it takes a waiting slot (`max_waiting`) and for a caller nobody has verified. The answer, as shown here
-    /// and written in the SPEC under the known limits.
+    /// What bounds the threads stuck in `rate` (a stat on a hung mount): a call takes its waiting slot (`max_waiting`) **before**
+    /// the core runs `rate`, for a caller nobody has verified, and holds it for as long as the call lives. As written in the SPEC
+    /// under the known limits.
     mod stuck_in_rate {
         use super::*;
         use p_act::rating::Rating;
@@ -1903,7 +1921,7 @@ mod http_tests {
         }
 
         /// How many calls get into `rate` when `clients` connect, each with its own call, and stay (or go at once).
-        fn reached(clients: usize, stay: bool) -> usize {
+        fn reached(clients: usize, stay: bool, max_waiting: usize) -> (usize, Option<(u16, Option<String>)>) {
             let rig = Rig::new(Plan::Silent);
             let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
             let runner = InProcess {
@@ -1923,7 +1941,7 @@ mod http_tests {
                     person: "jan".into(),
                     confirmed: rig.pki.public(&rig.pki.confirmed),
                     automatic: rig.pki.public(&rig.pki.automatic),
-                    max_waiting: 16,
+                    max_waiting,
                 },
                 Signer::certified(&rig.pki.service).unwrap(),
                 UsedStore::new(&rig.used),
@@ -1939,6 +1957,7 @@ mod http_tests {
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
                 let mut kept = Vec::new();
+                let mut refused = None;
                 for sent in &calls {
                     let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
                     stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
@@ -1949,7 +1968,10 @@ mod http_tests {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                     if entered.load(Ordering::SeqCst) < want {
-                        break; // no more get in
+                        // No more get in: this one is answered at once (busy), without being rated.
+                        let reply = tokio::time::timeout(Duration::from_secs(3), read_reply(&mut stream)).await;
+                        refused = reply.ok().map(|r| (r.status, r.header("retry-after").map(str::to_string)));
+                        break;
                     }
                     if stay {
                         kept.push(stream);
@@ -1960,28 +1982,24 @@ mod http_tests {
                 drop(kept);
                 let _ = stop.send(());
                 let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
-                count
+                (count, refused)
             })
         }
 
         #[test]
-        fn while_the_clients_stay_the_connection_limit_bounds_the_calls_stuck_in_rate() {
-            let count = reached(crate::http::MAX_CONNECTIONS + 6, true);
-            assert_eq!(
-                count,
-                crate::http::MAX_CONNECTIONS,
-                "the 65th connection is not even accepted while 64 are held"
-            );
+        fn while_the_clients_stay_and_the_service_allows_more_the_connection_limit_bounds_the_calls_in_rate() {
+            let (count, _) = reached(crate::http::MAX_CONNECTIONS + 6, true, 1000);
+            assert_eq!(count, crate::http::MAX_CONNECTIONS, "the 65th connection is not accepted while 64 are held");
         }
 
         #[test]
-        fn when_the_clients_have_gone_nothing_but_the_runtime_bounds_them() {
-            let count = reached(crate::http::MAX_CONNECTIONS + 36, false);
-            println!(
-                "calls in rate with their clients gone: {count} (limit of connections: {})",
-                crate::http::MAX_CONNECTIONS
-            );
-            assert!(count > crate::http::MAX_CONNECTIONS, "{count}");
+        fn clients_that_have_gone_cannot_add_calls_in_rate_beyond_max_waiting_and_the_next_is_answered_busy_unrated() {
+            let max_waiting = 16;
+            let (count, refused) = reached(max_waiting + 20, false, max_waiting);
+            // Every call that is rated holds a slot while it is in `rate`: the clients go, the threads stay stuck, and the slots
+            // with them. Before the slot moved ahead of `rate`, 100 calls got in here (more than the 64 connections).
+            assert_eq!(count, max_waiting, "calls in rate at once");
+            assert_eq!(refused, Some((503, Some("5".to_string()))), "the next one: busy, Retry-After, never rated");
         }
     }
 }
