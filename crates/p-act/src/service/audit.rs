@@ -225,7 +225,8 @@ mod tests {
 
     #[test]
     fn a_file_sink_appends_and_a_broken_one_refuses() {
-        let dir = crate::service::testdir::new("audit");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let sink = FileAudit(dir.join("audit.log"));
         sink.write("one").unwrap();
         sink.write("two").unwrap();

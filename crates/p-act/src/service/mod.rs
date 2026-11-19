@@ -26,8 +26,6 @@ pub mod setup;
 #[doc(hidden)]
 pub mod store;
 #[cfg(test)]
-mod testdir;
-#[cfg(test)]
 mod tests;
 pub mod text_rule;
 

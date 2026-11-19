@@ -283,7 +283,8 @@ mod tests {
 
     #[test]
     fn the_first_run_makes_a_key_and_a_certificate_of_thirty_days_for_the_service_principal() {
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         assert_eq!(run(&host, "a.example", &out, "probe"), Ok(Done::Made));
@@ -297,7 +298,8 @@ mod tests {
 
     #[test]
     fn the_second_run_keeps_the_key_and_replaces_the_certificate() {
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         run(&host, "a.example", &out, "probe").unwrap();
@@ -321,7 +323,8 @@ mod tests {
     fn a_signer_made_before_the_renewal_signs_with_the_new_certificate_and_no_restart() {
         use crate::sign::{Signer, sign_call, signature_certificate};
         use crate::{Call, CallContent, CallId, ServiceId, Timestamp};
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         run(&host, "a.example", &out, "probe").unwrap();
@@ -364,7 +367,8 @@ mod tests {
 
     #[test]
     fn a_renewal_that_fails_leaves_the_old_certificate_and_a_first_run_that_fails_leaves_no_key() {
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         run(&host, "a.example", &out, "probe").unwrap();
@@ -466,7 +470,8 @@ mod tests {
 
     #[test]
     fn if_due_on_files_does_nothing_when_not_due_and_renews_when_due() {
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         // Nothing there: made.
@@ -526,7 +531,8 @@ mod tests {
 
     #[test]
     fn if_due_renews_at_once_when_the_key_changed_and_a_failed_renewal_is_an_error_that_keeps_the_old_certificate() {
-        let dir = crate::service::testdir::new("setup");
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
         let host = host_key(&dir);
         let out = dir.join("probe");
         run(&host, "a.example", &out, "probe").unwrap();
