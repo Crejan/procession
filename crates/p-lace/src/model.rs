@@ -124,10 +124,22 @@ pub struct Person {
     pub name: String,
     /// Mail.
     pub mail: String,
-    /// Groups as last asserted.
+    /// Groups as last asserted through the proxy (or the local socket).
     pub groups: Vec<String>,
+    /// When `groups` were last asserted that way; `None` if never (a person only a host or an adoption named).
+    pub groups_at: Option<Timestamp>,
     /// Last seen.
     pub last_seen: Timestamp,
+}
+
+impl Person {
+    /// The cached groups, if they were asserted at most `max_age` ago. This is one of the two places where the cache
+    /// stands in for a request's own groups (person tokens, hand-over target); a `None` means "no group".
+    #[must_use]
+    pub fn fresh_groups(&self, now: Timestamp, max_age: jiff::SignedDuration) -> Option<&[String]> {
+        let at = self.groups_at?;
+        (now.duration_since(at) <= max_age).then_some(self.groups.as_slice())
+    }
 }
 
 /// Through which surface a call came (SPEC 3.3).
@@ -147,6 +159,20 @@ pub enum Surface {
     Server,
 }
 
+/// What the caller presented, which bounds what it may do whatever groups it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// The proxy, the local socket or an approved agent call: the person's own rights.
+    Full,
+    /// A host token: this one resource, reserve and release only, never an administrator (SPEC 5.3).
+    Host {
+        /// The resource of the token.
+        resource: String,
+    },
+    /// A person token: the API as that person, but never an administrator (SPEC 5.3).
+    PersonToken,
+}
+
 /// Who is calling and with which rights. Built by an entrance (SPEC 5); the core trusts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
@@ -160,9 +186,8 @@ pub struct Actor {
     pub call_id: Option<String>,
     /// Root on the server's socket: an administrator everywhere.
     pub is_root: bool,
-    /// A host token: this actor may only reserve and release this one resource, and is never an administrator
-    /// (SPEC 5.3; see the question in `proposals/REPORT.md`).
-    pub only_resource: Option<String>,
+    /// What was presented.
+    pub credential: Credential,
 }
 
 impl Actor {
@@ -175,8 +200,14 @@ impl Actor {
             surface,
             call_id: None,
             is_root: false,
-            only_resource: None,
+            credential: Credential::Full,
         }
+    }
+
+    /// Whether this credential may ever carry an administrator's rights.
+    #[must_use]
+    pub fn can_administer(&self) -> bool {
+        self.credential == Credential::Full
     }
 
     pub(crate) fn in_any(&self, groups: &[String]) -> bool {

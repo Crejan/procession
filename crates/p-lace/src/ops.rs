@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::{Code, Refusal, Result};
 use crate::model::{
-    Actor, Event, EventKind, Person, ReleaseReason, Reservation, Resource, ResourceDef, Surface, SOURCE_UI,
+    Actor, Credential, Event, EventKind, Person, ReleaseReason, Reservation, Resource, ResourceDef, Surface, SOURCE_UI,
 };
 use crate::store::{Store, Tx};
 use crate::validate;
@@ -22,23 +22,26 @@ pub struct Policy {
     pub max_until: SignedDuration,
     /// Names of configured adapters; `notice` is always known.
     pub adapters: BTreeSet<String>,
+    /// How old asserted groups may be where the cache stands in for a request's groups (`token_groups_max_age`,
+    /// default 7 days): person tokens and the target of a hand-over.
+    pub groups_max_age: SignedDuration,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new() }
+        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24) }
     }
 }
 
 /// The core: a store and a policy.
 #[derive(Debug)]
 pub struct Core<S> {
-    store: S,
-    policy: Policy,
+    pub(crate) store: S,
+    pub(crate) policy: Policy,
 }
 
 /// An event under construction.
-struct Ev<'a> {
+pub(crate) struct Ev<'a> {
     kind: EventKind,
     resource: &'a str,
     reservation: Option<Uuid>,
@@ -47,7 +50,7 @@ struct Ev<'a> {
 }
 
 impl<'a> Ev<'a> {
-    fn new(kind: EventKind, resource: &'a str) -> Self {
+    pub(crate) fn new(kind: EventKind, resource: &'a str) -> Self {
         Self { kind, resource, reservation: None, reason: None, detail: None }
     }
     fn rsv(mut self, id: Uuid) -> Self {
@@ -58,7 +61,7 @@ impl<'a> Ev<'a> {
         self.reason = Some(r);
         self
     }
-    fn detail(mut self, d: String) -> Self {
+    pub(crate) fn detail(mut self, d: String) -> Self {
         self.detail = Some(d);
         self
     }
@@ -78,7 +81,7 @@ impl<'a> Ev<'a> {
     }
 }
 
-fn log(tx: &mut dyn Tx, actor: &Actor, now: Timestamp, ev: Ev<'_>) -> Result<()> {
+pub(crate) fn log(tx: &mut dyn Tx, actor: &Actor, now: Timestamp, ev: Ev<'_>) -> Result<()> {
     ev.write(tx, &actor.login, actor.surface, actor.call_id.as_ref(), now)
 }
 
@@ -117,21 +120,22 @@ impl<S: Store> Core<S> {
     // --- who may ---------------------------------------------------------------------------------------------
 
     fn is_server_admin(&self, a: &Actor) -> bool {
-        a.only_resource.is_none() && (a.is_root || a.in_any(&self.policy.admin_groups))
+        a.can_administer() && (a.is_root || a.in_any(&self.policy.admin_groups))
     }
 
     fn is_admin(&self, a: &Actor, r: &Resource) -> bool {
-        self.is_server_admin(a) || (a.only_resource.is_none() && a.in_any(&r.def.admin_groups))
+        self.is_server_admin(a) || (a.can_administer() && a.in_any(&r.def.admin_groups))
     }
 
     fn may_reserve(&self, a: &Actor, r: &Resource) -> bool {
         a.in_any(&r.def.reserve_groups) || self.is_admin(a, r)
     }
 
-    /// A host token reaches its own resource only, and only reserve and release (`limited_ok`).
+    /// A host token reaches its own resource only, and only reserve and release (`limited_ok`). (A person token is
+    /// bounded by `can_administer`, not here.)
     fn scope(a: &Actor, resource: &str, limited_ok: bool) -> Result<()> {
-        match &a.only_resource {
-            Some(only) if !limited_ok || only != resource => {
+        match &a.credential {
+            Credential::Host { resource: only } if !limited_ok || only != resource => {
                 Err(Refusal::not_allowed("this credential does not reach this resource or operation").into())
             }
             _ => Ok(()),
@@ -152,24 +156,44 @@ impl<S: Store> Core<S> {
 
     // --- persons ---------------------------------------------------------------------------------------------
 
-    /// Record that a person was seen (SPEC 5.4), with the groups asserted now. Called by the entrances, not by the
-    /// operations: a refused operation must still leave the person known.
+    /// Record that a person was seen (SPEC 5.4). Only the proxy and the local socket (`Web`, `Cli`) assert groups
+    /// trustworthily enough to be cached: from those the groups, name, mail and `groups_at` are replaced; from any
+    /// other surface a new person is recorded with no groups, and a known one only gets `last_seen`. Called by the
+    /// entrances, not by the operations: a refused operation must still leave the person known.
     ///
     /// # Errors
     /// `invalid` for a login, name, mail or group that fails the rule for strings from outside.
-    pub fn see(&self, login: &str, name: &str, mail: &str, groups: &[String], now: Timestamp) -> Result<()> {
+    pub fn see(&self, login: &str, name: &str, mail: &str, groups: &[String], surface: Surface, now: Timestamp) -> Result<()> {
         validate::account(login, "login")?;
         validate::plain(name, "name", validate::MAX_NAME)?;
         validate::plain(mail, "mail", validate::MAX_LABEL_VALUE)?;
         groups.iter().try_for_each(|g| validate::account(g, "groups"))?;
+        let asserts = matches!(surface, Surface::Web | Surface::Cli);
         self.store.transaction(|tx| {
-            tx.put_person(Person {
-                login: login.to_owned(),
-                name: name.to_owned(),
-                mail: mail.to_owned(),
-                groups: groups.to_vec(),
-                last_seen: now,
-            })
+            let person = match tx.person(login)? {
+                Some(mut p) if asserts => {
+                    name.clone_into(&mut p.name);
+                    mail.clone_into(&mut p.mail);
+                    p.groups = groups.to_vec();
+                    p.groups_at = Some(now);
+                    p.last_seen = now;
+                    p
+                }
+                Some(mut p) => {
+                    p.last_seen = now;
+                    p
+                }
+                None if asserts => Person {
+                    login: login.to_owned(),
+                    name: name.to_owned(),
+                    mail: mail.to_owned(),
+                    groups: groups.to_vec(),
+                    groups_at: Some(now),
+                    last_seen: now,
+                },
+                None => Person { login: login.to_owned(), name: String::new(), mail: String::new(), groups: Vec::new(), groups_at: None, last_seen: now },
+            };
+            tx.put_person(person)
         })
     }
 
@@ -258,6 +282,7 @@ impl<S: Store> Core<S> {
                     name: String::new(),
                     mail: String::new(),
                     groups: Vec::new(),
+                    groups_at: None,
                     last_seen: now,
                 })?;
             }
@@ -379,7 +404,7 @@ impl<S: Store> Core<S> {
     }
 
     /// Make `to` the holder of the same reservation. The new holder must have been seen, be in `reserve_groups` by
-    /// the groups last asserted for them (open question 3), and hold none of the resource. The old holder holds
+    /// the groups asserted for them at most `groups_max_age` ago (owner decision), and hold none of the resource. The old holder holds
     /// nothing afterwards; `to` is removed from the sharees.
     ///
     /// # Errors
@@ -396,7 +421,10 @@ impl<S: Store> Core<S> {
             let person = tx
                 .person(to)?
                 .ok_or(Refusal::new(Code::UnknownPerson, "to", "is a person never seen"))?;
-            if !person.groups.iter().any(|g| res.def.reserve_groups.contains(g)) {
+            let Some(groups) = person.fresh_groups(now, self.policy.groups_max_age) else {
+                return Err(Refusal::new(Code::NotAllowed, "to", "groups are not known or too old: the person must visit once").into());
+            };
+            if !groups.iter().any(|g| res.def.reserve_groups.contains(g)) {
                 return Err(Refusal::new(Code::NotAllowed, "to", "is not in a group that may reserve this resource").into());
             }
             if tx.reservations_of(&rsv.resource)?.iter().any(|o| o.holder == to) {
@@ -452,7 +480,7 @@ impl<S: Store> Core<S> {
 
     // --- resources of source ui --------------------------------------------------------------------------------
 
-    fn require_server_admin(&self, actor: &Actor) -> Result<()> {
+    pub(crate) fn require_server_admin(&self, actor: &Actor) -> Result<()> {
         if self.is_server_admin(actor) {
             Ok(())
         } else {

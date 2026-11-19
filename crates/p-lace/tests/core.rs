@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
-use p_lace::model::{Actor, EventKind, ReleaseReason, Resource, ResourceDef, Surface};
+use p_lace::model::{Actor, Credential, EventKind, ReleaseReason, Resource, ResourceDef, Surface};
 use p_lace::{Code, Core, Error, MemStore, Policy, Store};
 use serde_json::json;
 
@@ -62,7 +62,7 @@ fn setup(cap: u32) -> Core<MemStore> {
     let core = Core::new(MemStore::new(), policy());
     core.create_resource(&site_admin(), def("ws01", cap), t(0)).unwrap();
     for (l, g) in [("alice", "users"), ("bob", "users"), ("carol", "users"), ("dave", "other")] {
-        core.see(l, l, &format!("{l}@example.org"), &[g.to_owned()], t(0)).unwrap();
+        core.see(l, l, &format!("{l}@example.org"), &[g.to_owned()], Surface::Web, t(0)).unwrap();
     }
     core
 }
@@ -268,7 +268,7 @@ fn share_limit() {
     let r = core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
     let many: Vec<String> = (0..33).map(|i| format!("p{i}")).collect();
     for m in &many {
-        core.see(m, m, "", &[], t(0)).unwrap();
+        core.see(m, m, "", &[], Surface::Web, t(0)).unwrap();
     }
     assert_eq!(code(core.share(&alice(), r.id, &many, t(2))), Code::Invalid);
 }
@@ -486,7 +486,7 @@ fn import_sources_may_not_be_ui() {
 
 fn host(login: &str, groups: &[&str], resource: &str) -> Actor {
     let mut a = Actor::new(login, groups, Surface::Host);
-    a.only_resource = Some(resource.into());
+    a.credential = Credential::Host { resource: resource.into() };
     a
 }
 
@@ -532,10 +532,10 @@ fn control_characters_and_bidirectional_marks_are_refused_everywhere_and_never_e
         let msg = r.unwrap_err().to_string();
         assert!(!msg.contains(bad) && !msg.contains("xy"), "{msg}");
         assert_eq!(code(core.edit_note(&alice(), "ws01", &s, t(1))), Code::Invalid);
-        assert_eq!(code(core.see(&s, "n", "m", &[], t(1)).map(|()| 0)), Code::Invalid);
-        assert_eq!(code(core.see("l", &s, "m", &[], t(1)).map(|()| 0)), Code::Invalid);
-        assert_eq!(code(core.see("l", "n", &s, &[], t(1)).map(|()| 0)), Code::Invalid);
-        assert_eq!(code(core.see("l", "n", "m", std::slice::from_ref(&s), t(1)).map(|()| 0)), Code::Invalid);
+        assert_eq!(code(core.see(&s, "n", "m", &[], Surface::Web, t(1)).map(|()| 0)), Code::Invalid);
+        assert_eq!(code(core.see("l", &s, "m", &[], Surface::Web, t(1)).map(|()| 0)), Code::Invalid);
+        assert_eq!(code(core.see("l", "n", &s, &[], Surface::Web, t(1)).map(|()| 0)), Code::Invalid);
+        assert_eq!(code(core.see("l", "n", "m", std::slice::from_ref(&s), Surface::Web, t(1)).map(|()| 0)), Code::Invalid);
         let mut d = def("zz", 1);
         d.name = Some(s.clone());
         assert_eq!(code(core.create_resource(&site_admin(), d, t(1))), Code::Invalid);
@@ -658,4 +658,75 @@ fn event_sequence_numbers_run_from_one_without_gaps() {
     let seqs: Vec<u64> = core.history("ws01").unwrap().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![1, 2, 3, 4]); // created, reserved, extended, released
     assert!(core.history("ws01").unwrap().windows(2).all(|w| w[0].at <= w[1].at));
+}
+
+// --- owner's decisions: person tokens, age of cached groups -------------------------------------------------------
+
+fn person_token(login: &str, groups: &[&str]) -> Actor {
+    let mut a = Actor::new(login, groups, Surface::Api);
+    a.credential = Credential::PersonToken;
+    a
+}
+
+#[test]
+fn a_person_token_never_satisfies_admin_groups() {
+    let core = setup(2);
+    let r = core.reserve(&bob(), "ws01", "", None, t(1)).unwrap();
+    let tok = person_token("alice", &["users", "ws-admins", "site-admins"]);
+    assert_eq!(code(core.release(&tok, r.id, t(2))), Code::NotAllowed, "no release of another's");
+    assert_eq!(code(core.extend(&tok, r.id, None, t(2))), Code::NotAllowed);
+    assert_eq!(code(core.share(&tok, r.id, &["carol".into()], t(2))), Code::NotAllowed);
+    assert_eq!(code(core.hand_over(&tok, r.id, "carol", t(2))), Code::NotAllowed);
+    assert_eq!(code(core.adopt(&tok, "ws01", "carol", "", None, t(2))), Code::NotAllowed);
+    assert_eq!(code(core.create_resource(&tok, def("zz", 1), t(2))), Code::NotAllowed);
+    // it is not even an administrator for reserve_groups: only the group `users` counts
+    let admin_only = person_token("dave", &["ws-admins", "site-admins"]);
+    assert_eq!(code(core.reserve(&admin_only, "ws01", "", None, t(2))), Code::NotAllowed);
+    // but for what a person may do with the groups that count, it is the person
+    let mine = core.reserve(&tok, "ws01", "via token", None, t(3)).unwrap();
+    core.extend(&tok, mine.id, Some(t(900)), t(4)).unwrap();
+    core.share(&tok, mine.id, &["carol".into()], t(5)).unwrap();
+    assert_eq!(core.release(&tok, mine.id, t(6)).unwrap(), ReleaseReason::Holder);
+    core.edit_note(&tok, "ws01", "note", t(7)).unwrap();
+}
+
+#[test]
+fn hand_over_needs_groups_asserted_at_most_the_max_age_ago() {
+    let week = 7 * 24 * 3600;
+    let core = setup(1); // everyone seen through the proxy at t(0)
+    let r = core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    // exactly the age bound is still fine
+    assert!(core.hand_over(&alice(), r.id, "bob", t(week)).is_ok());
+    let r = core.reservations("ws01").unwrap().pop().unwrap();
+    // one second more: refused, with a message that says what to do
+    let e = core.hand_over(&bob(), r.id, "carol", t(week + 1)).unwrap_err();
+    assert_eq!(e.code(), Some(Code::NotAllowed));
+    assert!(e.to_string().contains("visit once"), "{e}");
+    // the administrator's path: release, then adopt (adopt does not look at groups)
+    core.release(&site_admin(), r.id, t(week + 2)).unwrap();
+    assert!(core.adopt(&site_admin(), "ws01", "carol", "", None, t(week + 3)).is_ok());
+    // after a visit through the proxy the person qualifies again
+    let core = setup(1);
+    let r = core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    assert!(core.hand_over(&alice(), r.id, "bob", t(week + 100)).is_err());
+    core.see("bob", "bob", "", &["users".to_owned()], Surface::Web, t(week + 100)).unwrap();
+    assert!(core.hand_over(&alice(), r.id, "bob", t(week + 101)).is_ok());
+}
+
+#[test]
+fn only_the_proxy_and_the_socket_assert_groups_into_the_cache() {
+    let core = setup(1);
+    // a host names a person it never saw: recorded, but with no groups and no assertion time
+    core.see("newcomer", "", "", &["users".to_owned()], Surface::Host, t(1)).unwrap();
+    let r = core.reserve(&alice(), "ws01", "", None, t(2)).unwrap();
+    assert_eq!(code(core.hand_over(&alice(), r.id, "newcomer", t(3))), Code::NotAllowed, "groups never asserted by the proxy");
+    // a host's assertion about a known person does not refresh their groups
+    let week = 7 * 24 * 3600;
+    core.see("bob", "", "", &["users".to_owned()], Surface::Host, t(week + 50)).unwrap();
+    assert_eq!(code(core.hand_over(&alice(), r.id, "bob", t(week + 60))), Code::NotAllowed);
+    // an agent's delegation groups do not either; the local socket does
+    core.see("bob", "", "", &["users".to_owned()], Surface::Mcp, t(week + 70)).unwrap();
+    assert_eq!(code(core.hand_over(&alice(), r.id, "bob", t(week + 80))), Code::NotAllowed);
+    core.see("bob", "bob", "", &["users".to_owned()], Surface::Cli, t(week + 90)).unwrap();
+    assert!(core.hand_over(&alice(), r.id, "bob", t(week + 95)).is_ok());
 }

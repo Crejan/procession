@@ -86,6 +86,14 @@ impl std::error::Error for Refusal {}
 pub enum Error {
     /// The rules say no.
     Refused(Refusal),
+    /// The rules say no, about one item of a larger request (an import): `at` says where, as `resources[3]` and the
+    /// item's id escaped and cut by `p_ermit::text`, never a value that was not checked first.
+    RefusedAt {
+        /// Where.
+        at: String,
+        /// What.
+        refusal: Refusal,
+    },
     /// The store failed (the database); the register is unchanged.
     Storage(String),
 }
@@ -95,7 +103,7 @@ impl Error {
     #[must_use]
     pub fn code(&self) -> Option<Code> {
         match self {
-            Error::Refused(r) => Some(r.code),
+            Error::Refused(r) | Error::RefusedAt { refusal: r, .. } => Some(r.code),
             Error::Storage(_) => None,
         }
     }
@@ -111,6 +119,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Refused(r) => r.fmt(f),
+            Error::RefusedAt { at, refusal } => write!(f, "{refusal} (at {at})"),
             Error::Storage(m) => write!(f, "storage: {m}"),
         }
     }

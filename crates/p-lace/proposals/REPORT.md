@@ -1,4 +1,4 @@
-# p-lace: report on step S1 (the core)
+# p-lace: report on steps S1 (the core) and S2 (the import)
 
 ## What is built
 
@@ -18,6 +18,22 @@ surface (HTTP, CLI, socket, MCP, hosts, adapters).
   bidirectional marks refused; errors name the member, never the value: `Refusal` holds only fixed text), lengths in
   characters, id/kind charset, login/group charset (proposal), limits, nesting depth of JSON values.
 - `error`: `Refusal` with `Code` (the SPEC list plus `unknown-reservation`, `unknown-person`), `Error::Storage`.
+
+## S2: the import (SPEC 4)
+
+`import.rs`: `parse(bytes)` (size, strict JSON through `p_ermit::json` so a repeated key is refused at every depth
+including `attributes` and capability settings, `deny_unknown_fields` on the file, resources and links, schema
+version 1, source a word and not `ui`, count) and `Core::import(actor, file, check_only, now) -> Plan`: everything is
+validated first (each resource as `create_resource` does, duplicate ids), then one transaction reads, plans and applies.
+The plan lists created, changed (with the member names), un-retired, retired and the count unchanged. `check_only`
+returns the same plan and writes nothing. An id that belongs to another source (another import or `ui`) refuses the
+whole import. The error names the place as `resources[N] id=<escaped, cut at 64>` and the member, never a value.
+`Error::RefusedAt` carries the place.
+
+**Stated gaps (not stubs):** link templates are not checked (needs `minijinja`): a link's `url` is only text-checked,
+and the "must be http/https, else dropped and reported" rule of 3.4 is not implemented. Capability settings are checked
+to be an object of clean strings, not against an adapter's JSON Schema (phase 3). There is no `PUT` route or
+`place import` command (no surface yet).
 
 ## Assumed, for the owner to confirm
 
@@ -39,11 +55,15 @@ changes. Questions are numbered as in the first report to the team-lead.
 | 12 | Strings validated at entry with `p_ermit::text::check` | `validate::plain` | (confirmed by team-lead as README's rule) |
 | 20 | A note edit and every resource change append an event; `see` writes none | `Core::edit_note` etc. | remove the `log` call |
 | 15 | `notice` settings are only checked to be an object with clean strings; no schema | `validate::resource_def` | add the schema when specified |
+| 16 | Only a server administrator (root, or a person in the server's `admin_groups`) imports; a host token never | `Core::import` -> `require_server_admin` | name another who (the SPEC says "provisioning runs `place import`" without saying as whom: a token scope?) |
+| 17 | Import limits: 4 MiB, 10 000 resources | `import::MAX_IMPORT_BYTES`, `MAX_IMPORT_RESOURCES` | change the constants |
+| 18 | `note` is never touched by an import (kept on update, empty on create); an import of an already retired-and-still-absent resource does not move its retirement time; un-retire keeps the reservations | `import::apply`, `plan_steps` | n/a |
+| 19 | One event per created/changed/retired/un-retired resource, by the importing actor; unchanged resources write none | `import::apply` | n/a |
 | 14 | No outbox; adapter events not in S1 | (absent) | phase 3 |
 
 ## What was run, and passed
 
-`cargo test` in the crate (39 tests, `tests/core.rs`), under umask 022, 002 and 077; `cargo clippy --all-targets
+`cargo test -p p-lace --offline` (39 tests in `tests/core.rs`, 14 in `tests/import.rs`), under umask 022, 002 and 077; `cargo clippy --all-targets
 -- -D warnings` clean. The tests cover: every row of the table in 3.3 (who may reserve: person in group, outside
 group, resource administrator, server administrator, root; empty `reserve_groups`; extend, share/unshare, hand-over,
 release by holder and by administrator and the event with who; adopt; note; create/edit/retire of `ui` resources,
@@ -55,6 +75,17 @@ that errors do not echo the value; sequence numbers; two many-thread tests: 24 t
 capacity 1 and of 3 get exactly 1 and 3 reservations and one event each, and one person pressing 16 times at once
 gets one.
 
+S2 tests (`tests/import.rs`): the SPEC's example file imports; unknown field (top level, resource, link) and a typo
+in `reserve_groups` refused; repeated key at the top, in a resource, in `attributes`, in capability settings, in
+`labels` (error says where, not what); wrong version, bad or `ui` source, trailing text, non-UTF-8, oversize; same file
+twice changes nothing and writes no event; changed fields named, note and reservations kept; retire, open reservation
+kept, un-retire (with the event sequence); other sources and `ui` untouched; foreign id (another source and `ui`)
+refuses the whole import with nothing applied, naming `resources[1]` and the id; eight kinds of invalid resource each
+refuse everything and name `resources[2]`, a C1/bidi/bell character in a label, an attribute or a link title is
+refused and not echoed; `dcv` accepted as a configured adapter, an unknown capability refused; non-administrators and a
+host token refused; `--check` returns exactly the plan of the real run and changes neither resources nor history, and
+also reports refusals; a hostile or 5000-character id appears escaped and cut.
+
 ## What was not verified
 
 - **Persistence and real concurrency.** The only store is in memory. "Two people at once" is proven for the rules and
@@ -62,8 +93,8 @@ gets one.
   which is not in the local registry.
 - No time passes in any test (time is a parameter); the 30-second sweep task does not exist yet.
 - Link templates are not validated (needs `minijinja`); capability settings are only checked to be objects with clean
-  strings (no `jsonschema`, no `notice` settings schema: undefined in the SPEC).
+  strings (no `jsonschema`, no `notice` settings schema: undefined in the SPEC). See "S2" above.
 - The outbox (adapter events in the same transaction) is not built: it needs `describe` (phase 3).
-- Surfaces, identity (proxy headers, socket, tokens), import, CLI, hosts, adapters, MCP: not started.
-- The crate is a workspace member only on this branch (authorised exception, one token in the root Cargo.toml, plus the Cargo.lock cargo wrote offline).
+- Surfaces, identity (proxy headers, socket, tokens), the `place import` command and `PUT import/<source>`, CLI, hosts, adapters, MCP: not started.
+- The crate is not a workspace member in the commits of this branch (the team-lead adds the member line in the merge); I build with that one line as an uncommitted change to the root `Cargo.toml` and do not commit it or `Cargo.lock`.
 - Not run: workspace-wide tests, `cargo fmt` (not asked, not run).

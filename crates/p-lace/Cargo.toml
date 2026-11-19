@@ -11,7 +11,7 @@ publish = false
 name = "p_lace"
 
 [dependencies]
-p-ermit = { path = "../p-ermit", version = "0.1.0" }
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
