@@ -60,7 +60,8 @@ fn the_configuration_with_a_group_that_is_not_there_does_not_build() {
     let w = World::new();
     let text = std::fs::read_to_string(config_file(&w)).unwrap();
     let with = text.replacen('{', r#"{"administrators_group":"no-such-group-for-page-tests","#, 1);
-    let path = std::env::temp_dir().join(format!("page-admins-{}.json", std::process::id()));
+    // in the world's own directory: removed with it, also when the test fails
+    let path = w.keys.path("page-admins.json");
     std::fs::write(&path, with).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let config = p_age::config::Config::read(&path).unwrap();
