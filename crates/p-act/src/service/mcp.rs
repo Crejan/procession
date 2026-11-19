@@ -351,7 +351,7 @@ impl<A: Actions> Mcp<'_, A> {
 pub fn tool_result(outcome: &Outcome, call_id: &str) -> Value {
     // The records, as objects: what the structured result carries, and what the counts are made of.
     let records: Vec<Value> = match outcome {
-        Outcome::Done { answer, .. } => answer.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
+        Outcome::Done { answer, .. } => answer.lines().filter_map(|l| p_ermit::json::parse(l).ok()).collect(),
         _ => Vec::new(),
     };
     let counted = |member: &str| records.iter().filter(|r| r.get(member).is_some()).count() as u64;
@@ -398,6 +398,18 @@ pub const RECORDS_IN_TEXT: bool = false;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_with_a_repeated_key_is_never_read_as_the_first_or_the_last() {
+        // The answer writer refuses such a record upstream; this is the second line of defence, one reader for outside JSON.
+        let answer = "{\"type\":\"a\",\"x\":1,\"x\":2}\n{\"type\":\"b\",\"n\":{\"k\":1,\"k\":1}}\n{\"type\":\"c\"}\n";
+        let done = tool_result(&Outcome::Done { rc: 0, answer: answer.into() }, "i");
+        assert_eq!(
+            done["structuredContent"]["records"],
+            json!([{"type": "c"}]),
+            "only the record that has no key twice"
+        );
+    }
 
     #[test]
     fn the_result_of_a_tool_call_starts_with_the_outcome_object() {
