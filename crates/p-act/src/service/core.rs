@@ -481,7 +481,15 @@ impl<A: Actions> Service<A> {
         if cancel.load(Ordering::SeqCst) {
             return Err(Stop::Cancelled(hash.clone()));
         }
-        // 5. Run the dispatcher, refusing above what was approved.
+        // 5. Rate again **immediately before** performing, with the same caller: what the service knows may have changed while
+        //    a person was being asked (a table, a limit, the state of the host). If it rates above what was approved, or its
+        //    rule now rejects, nothing is performed: `refused`/`try-later`, exact `rating-rose` or the rejection's own code.
+        match self.actions.rate(&caller, call.action(), call.params()) {
+            Ok(now) if now.within(request.rating()) => {}
+            Ok(_) => return Err(ended((Outcome::Refused(Why::TryLater), "rating-rose".into()))),
+            Err(why) => return Err(ended((Outcome::Refused(Why::TryLater), rejected(why).1))),
+        }
+        // Run the dispatcher, refusing above what was approved.
         // What was approved is what the request said: the rating and whether the output may carry host text.
         let approved = Approved { rating: request.rating(), host_text: request.host_text() };
         let (outcome, exact) =

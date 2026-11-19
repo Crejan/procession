@@ -42,6 +42,8 @@ pub(crate) struct Demo {
     performed: Mutex<Vec<String>>,
     /// Who each rated call was for, as `person:groups`.
     rated_for: Mutex<Vec<String>>,
+    /// How many times each `look` parameter was rated: what rates differently the second time (below).
+    rated_times: Mutex<std::collections::HashMap<String, usize>>,
     tools: Vec<ToolSpec>,
 }
 
@@ -60,6 +62,7 @@ impl Demo {
         Demo {
             performed: Mutex::new(Vec::new()),
             rated_for: Mutex::new(Vec::new()),
+            rated_times: Mutex::new(std::collections::HashMap::new()),
             tools: vec![tool("do it", 0, true), tool("look", 2, false)],
         }
     }
@@ -89,6 +92,17 @@ impl Actions for Demo {
         match (action, params.first().map(String::as_str)) {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
             ("look", Some("bad")) => Err(Rejected::Invalid("bad is not a thing to look at".into())),
+            // Rated differently the second time a call is rated (before the approval, and again before it runs).
+            ("look", Some(word @ ("rise" | "reject"))) => {
+                let mut times = self.rated_times.lock().unwrap();
+                let n = times.entry(word.to_owned()).or_insert(0);
+                *n += 1;
+                match (word, *n) {
+                    (_, 1) => Ok(Rating::HARMLESS),
+                    ("rise", _) => Ok(Rating::WORST),
+                    _ => Err(Rejected::NotAllowed("changed while asking".into())),
+                }
+            }
             ("look", Some("denied")) => Err(Rejected::NotAllowed("denied by a rule".into())),
             ("look", Some("later")) => Err(Rejected::TryLater("busy with something else".into())),
             _ => Ok(Rating::WORST),
@@ -375,6 +389,33 @@ fn a_services_own_refusal_is_refused_with_the_class_it_gave_and_its_exact_code_a
 }
 
 #[test]
+fn the_core_rates_again_before_it_performs_and_performs_nothing_if_the_rating_rose_or_the_rule_now_rejects() {
+    for (word, exact) in [("rise", "rating-rose"), ("reject", "service-rule:changed while asking")] {
+        let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+        let call = rig.call("look", &[word], "demo");
+        let (outcome, line) = rig.handle(&call);
+        assert_eq!(outcome, Outcome::Refused(Why::TryLater), "{word}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+        assert!(rig.service.actions.performed.lock().unwrap().is_empty(), "{word}: nothing was performed");
+        assert_eq!(
+            rig.pledge.submitted.lock().unwrap().len(),
+            1,
+            "{word}: the person was asked once, with the first rating"
+        );
+        assert_eq!(
+            rig.service.actions.rated_times.lock().unwrap()[word],
+            2,
+            "rated before it was asked and again before it ran"
+        );
+    }
+    // A rule that rates the same both times performs: the case for every service whose rating is a function of the parameters.
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("look", &["x"], "demo");
+    assert!(matches!(rig.handle(&call).0, Outcome::Done { .. }));
+    assert_eq!(rig.service.actions.performed.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn an_identifier_is_taken_once_and_the_service_name_is_the_actions() {
     let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
     let call = rig.call("look", &["x"], "demo");
@@ -613,8 +654,9 @@ fn the_caller_is_read_from_the_agents_certificate_and_goes_to_rate_and_to_perfor
     let call = rig.call("do it", &[], "demo");
     let (outcome, _) = rig.handle(&call);
     assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() });
-    // At `rate`: the person and the delegation's groups (sorted, as the certificate carries them).
-    assert_eq!(rig.service.actions.rated_for.lock().unwrap().clone(), ["jan:ops,rt"]);
+    // At `rate` (before the person is asked, and again before it runs): the person and the delegation's groups (sorted, as
+    // the certificate carries them), the same both times.
+    assert_eq!(rig.service.actions.rated_for.lock().unwrap().clone(), ["jan:ops,rt", "jan:ops,rt"]);
     // At `perform`: the person, verified by the approval.
     assert!(rig.service.actions.performed.lock().unwrap()[0].ends_with(" for=jan"));
 }
