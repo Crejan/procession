@@ -18,6 +18,10 @@ pub mod certificate;
 #[doc(hidden)]
 pub mod clock;
 mod core;
+#[cfg(feature = "service-http")]
+pub mod http;
+#[cfg(feature = "service-http")]
+pub mod mcp;
 pub mod outcome;
 #[doc(hidden)]
 pub mod pledge;

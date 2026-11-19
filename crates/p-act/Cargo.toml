@@ -26,6 +26,8 @@ guard-preserve-order = ["formats", "serde_json/preserve_order"]
 toml = ["p-ermit/toml"]
 # The service side (`p_act::service`): the core every service shares, blocking, no runtime. Uses what `formats` has.
 service = ["formats"]
+# The service's HTTP listener and the MCP protocol half (`p_act::service::http`, `mcp`): `hyper` on `tokio`. Depends on `service`.
+service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
 # TLS for `pact`'s HTTP client (stage 2). Without it `pact` speaks plain http only.
 pact-tls = ["pact", "ureq/rustls", "dep:rustls"]
 
@@ -47,6 +49,12 @@ serde_json = { version = "1", features = ["raw_value"], optional = true }
 ring = { version = "0.17", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
 thiserror = { version = "2", optional = true }
+# The service-http feature: the versions the service already has.
+hyper = { version = "1.11", default-features = false, features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1.20", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1.5", optional = true }
+bytes = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"], optional = true }
 
 [[test]]
 name = "ssh"

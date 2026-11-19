@@ -94,15 +94,9 @@ pub fn serve(args: &[&str]) -> u8 {
 /// # Errors
 /// The address cannot be used.
 pub fn run(listen: &str, service: Arc<Service>) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let listener =
-            tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
-        eprintln!("probe serve: listening on {}", shown(listen));
-        // The sender is kept for as long as the process runs: dropping it would stop the loop.
-        let (_keep, shutdown) = tokio::sync::oneshot::channel();
-        crate::http::accept_loop(listener, service, crate::http::Limits::default(), shutdown).await;
-        Ok(())
+    // The listener is the shared one (`p_act::service::http`); what it says on the terminal when it is bound is probe's.
+    crate::http::serve(&crate::http::HttpSettings { listen: listen.to_string() }, service, |bound| {
+        eprintln!("probe serve: listening on {}", shown(bound));
     })
 }
 
