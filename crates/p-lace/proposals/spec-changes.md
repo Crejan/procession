@@ -103,3 +103,15 @@ description; built in `[server]`. Durations are written `<digits>` and one of `s
 A repeated login, groups, name or mail header, or a value with a control character or bidirectional mark, is refused
 with 400 like an identity header from an untrusted peer; an empty login header from a trusted peer is "no identity"
 (401). Built in `identity::ProxyTrust::identify`.
+
+### B7. 5.2, a group lookup that fails
+
+- **Old:** "the login is its passwd name, the groups `nix::unistd::getgrouplist`" (and `nix` is no longer used:
+  `p_ermit::peer::account_groups`).
+- **New (added):** "If the groups of the calling account cannot be read (the account database or the directory
+  service does not answer), the request is refused as unavailable to decide, with a message saying so; it is never
+  answered as if the person were in no group. A group whose name the register cannot carry (see the group charset) is
+  left out."
+- **Reason:** an empty list would silently remove what the person's groups allow, and be indistinguishable from "no
+  groups". Built: `SocketError::GroupsUnavailable`. The listener (not built) answers it with HTTP 503 or, on the
+  command line, exit 1 with the message; that status mapping is for the owner to confirm.

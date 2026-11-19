@@ -150,11 +150,16 @@ impl ProxyTrust {
 pub trait LocalAccounts {
     /// The login of `uid`, if it has one.
     fn login(&self, uid: u32) -> Option<String>;
-    /// The names of the groups of `login` (with primary group `gid`), from NSS.
-    fn groups(&self, login: &str, gid: u32) -> Vec<String>;
+    /// The names of the groups of `login` (with primary group `gid`), from NSS. `Err` if the database could not be
+    /// asked or answered something unusable: never an empty list in its place.
+    ///
+    /// # Errors
+    /// The lookup failed; the caller must not decide as if the account were in no group.
+    fn groups(&self, login: &str, gid: u32) -> Result<Vec<String>, std::io::Error>;
 }
 
-/// The system's account database: `getpwuid` through p-ermit, `getgrouplist` and group names through `nix`.
+/// The system's account database, through `p_ermit::peer` (`account_of`, `account_groups`). May block on a directory
+/// service.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemAccounts;
 
@@ -163,35 +168,8 @@ impl LocalAccounts for SystemAccounts {
         p_ermit::peer::account_of(uid)
     }
 
-    fn groups(&self, login: &str, gid: u32) -> Vec<String> {
-        use nix::unistd::{Gid, Group};
-        let Ok(c) = std::ffi::CString::new(login) else { return Vec::new() };
-        let mut names: Vec<String> =
-            group_ids(&c, gid).into_iter().filter_map(|g| Group::from_gid(Gid::from_raw(g)).ok().flatten().map(|g| g.name)).collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-}
-
-/// The group ids of `login` with primary group `gid`, from `getgrouplist` (nix does not offer it on macOS).
-fn group_ids(login: &std::ffi::CStr, gid: u32) -> Vec<u32> {
-    let mut size: libc::c_int = 64;
-    loop {
-        let mut buffer = vec![0_u32; usize::try_from(size).unwrap_or(64)];
-        let mut count = size;
-        // SAFETY: `login` is NUL-terminated; `buffer` holds `count` entries of 4 bytes, which is the size
-        // `getgrouplist` is told, and it writes at most that many and sets `count` to the number it wanted or wrote.
-        let status = unsafe { libc::getgrouplist(login.as_ptr(), gid as _, buffer.as_mut_ptr().cast(), &raw mut count) };
-        if status >= 0 {
-            buffer.truncate(usize::try_from(count).unwrap_or(0));
-            return buffer;
-        }
-        // Too small: it says how many it needs. Give up on an answer that does not grow, or is absurd.
-        if count <= size || count > 65_536 {
-            return Vec::new();
-        }
-        size = count;
+    fn groups(&self, login: &str, gid: u32) -> Result<Vec<String>, std::io::Error> {
+        p_ermit::peer::account_groups(login, gid).map_err(|e| std::io::Error::new(e.source_error().kind(), "the account database could not give the groups"))
     }
 }
 
@@ -202,17 +180,27 @@ pub enum SocketError {
     NoAccount,
     /// The login is not one the register can carry (see `validate::account`).
     BadLogin,
+    /// The groups of the account could not be read. The request is refused as "unavailable to decide": answering it
+    /// with no groups would silently take away what the person's groups allow, and for a rule that denies by group
+    /// it would not be safe either. The caller says so and the person may try again.
+    GroupsUnavailable,
 }
 
 /// Identity of a caller on the local socket: the kernel's uid, the passwd name, the groups from NSS. Root is an
-/// administrator (`is_root`). Every local account may connect.
+/// administrator (`is_root`). Every local account may connect. A group whose name the register cannot carry is left
+/// out (no `reserve_groups` can name it either).
 ///
 /// # Errors
 /// [`SocketError`].
 pub fn socket_identity(uid: u32, gid: u32, accounts: &dyn LocalAccounts) -> Result<(Identity, bool), SocketError> {
     let login = accounts.login(uid).ok_or(SocketError::NoAccount)?;
     validate::account(&login, "login").map_err(|_| SocketError::BadLogin)?;
-    let groups: Vec<String> = accounts.groups(&login, gid).into_iter().filter(|g| validate::account(g, "groups").is_ok()).collect();
+    let groups: Vec<String> = accounts
+        .groups(&login, gid)
+        .map_err(|_| SocketError::GroupsUnavailable)?
+        .into_iter()
+        .filter(|g| validate::account(g, "groups").is_ok())
+        .collect();
     Ok((Identity { login, groups, name: String::new(), mail: String::new() }, uid == 0))
 }
 

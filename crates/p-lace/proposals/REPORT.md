@@ -97,10 +97,10 @@ the owner check of `p_ermit` (root or the running user), which I have not run as
 `TokenRecord`) needs the database. `Core::notice` does not write: reservations that are over are left out of the
 body, the sweep still has to run.
 
-**To be moved:** `identity::SystemAccounts::groups` calls `libc::getgrouplist` (unsafe) and `nix` for group names.
-Both belong in `p_ermit::peer` (requested from the team-lead: `account_groups(login, gid) -> Result<Vec<String>,
-PeerError>`, names, bounded, sorted, lookup failure as `Err`). Once it exists, p-lace drops `libc` and `nix`, and gets
-`#![forbid(unsafe_code)]`. Until then a failed lookup yields no groups (fail-safe for rights, but silent).
+**Moved:** `identity::SystemAccounts` now uses `p_ermit::peer::account_of` and `account_groups`; `libc` and `nix` are
+gone from the manifest and the crate has `#![forbid(unsafe_code)]`. `LocalAccounts::groups` returns a `Result`; an
+`Err` makes `socket_identity` fail with `SocketError::GroupsUnavailable` (see `spec-changes.md` B7). `account_groups`
+is tested here only through my own account (its Linux typing is uncompiled and unrun on this machine).
 
 ## What was run in S1 and S2, and passed
 

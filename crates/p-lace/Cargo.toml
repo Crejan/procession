@@ -14,14 +14,10 @@ name = "p_lace"
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "toml"] }
 # Which source networks may assert identity headers (server.trusted_proxies).
 ipnet = "2"
-# The groups of a local account for the Unix-socket entrance (getgrouplist, group names).
-nix = { version = "0.30", default-features = false, features = ["user"] }
 # Tokens: SHA-256 of 32 random bytes, compared in constant time; the notice's ETag.
 sha2 = "0.10"
 subtle = "2"
 getrandom = "0.3"
-# getgrouplist for the Unix-socket entrance (nix has none on macOS).
-libc = "0.2"
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
