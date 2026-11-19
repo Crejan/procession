@@ -889,7 +889,7 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
     let (_tx, rx) = mpsc::channel();
     // The broker answers the sign-in, then says something every 100 ms for half a second (not `pong`: anything counts),
     // then nothing. The limit is 300 ms here (90 s in the product).
-    let mut script = vec![(0, ToPledge::Challenge(NONCE)), (10, ToPledge::Ready)];
+    let mut script = vec![(0, ToPledge::Challenge(NONCE)), (10, ToPledge::Ready), (50, ToPledge::Pong)];
     for i in 1..=5 {
         let content = StandingContent {
             at: p_act::Timestamp::now().expect("clock"),
@@ -1050,4 +1050,16 @@ fn a_refused_sign_in_is_recorded_once_told_once_and_asked_again_at_the_ceiling_n
         // `blocked` heard at the sign-in is kept like a block in a standing; the others change nothing kept.
         assert_eq!(lab.rig.shared.broker_state.is_blocked(), event == "broker-signin-blocked", "{event}");
     }
+}
+
+#[test]
+fn a_pong_is_the_keep_alive_and_nothing_else() {
+    let mut w = W::new();
+    w.sign_in();
+    assert!(w.feed(&ToPledge::Pong).expect("pong").is_empty(), "nothing is answered");
+    assert!(w.link.is_ready());
+    // Before the sign-in it is not allowed.
+    let mut early = W::new();
+    early.challenge();
+    assert!(matches!(early.feed(&ToPledge::Pong), Err(End::Protocol(_))));
 }

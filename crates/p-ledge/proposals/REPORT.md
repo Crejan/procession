@@ -945,8 +945,8 @@ use `ErrorCode::DirectoryStale` and the unit `NotReady`); the two real-p-age `no
 ## The package on the broker connection (item by item)
 
 - **A1, silence (90 s):** new code, built now: any received line resets the timer; nothing for 90 s closes and reconnects
-  (`End::Silent`, event `broker-connection-ended`, ordinary backoff). The 30 s ping stays. **Not built yet:** reading `pong`
-  (waits for p-act's type; until then a `pong` line would end the connection as unreadable). Test: a scripted broker that says
+  (`End::Silent`, event `broker-connection-ended`, ordinary backoff). The 30 s ping stays. `ToPledge::Pong` (p-act e11c6e6) is
+  matched as the keep-alive: nothing answered, allowed only once signed in; anything received, not only it, resets the limit. Test: a scripted broker that says
   something every 100 ms for half a second and then nothing, with the limit set to 300 ms through `Session::set_silence` (no
   clock injected; the run's own length is measured against the script).
 - **B2, dialogs on not-ready:** new code. `Approvals::release_broker_waiting`: requests whose submitters are all the broker's are
@@ -962,3 +962,8 @@ use `ErrorCode::DirectoryStale` and the unit `NotReady`); the two real-p-age `no
   `broker-signin-refused` (nothing kept changes); once per entering, told once.
 - **SPEC:** the not-ready paragraph moved from the end to section 4 (what stage 2 has built) with B2, B5, B6 and the silence rule;
   "against the site's certificate authority" became the TLS root (the site CA's key is the anchor for signatures only).
+
+Which tests ran against what: every test of this package (`broker_tests.rs`) runs against a scripted fake broker played by the test
+(real signatures, real approvals). None ran against real p-age: p-age on `integration` does not answer pings yet and does not compile
+against p-act's `pong`, so these lib tests ran with p-age's dev-dependency and `broker_tls_tests` taken out; the real-p-age tests
+have not been run on these types.

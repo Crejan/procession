@@ -488,6 +488,8 @@ impl Session {
                 self.registration(&delegation, Registration::NotRegistered(reason))
             }
             (ToPledge::Withdrawn { delegation, stored }, Phase::Ready) => self.withdrawn(delegation.as_str(), stored),
+            // The keep-alive: nothing to do; that anything was received is what resets the silence limit.
+            (ToPledge::Pong, Phase::Ready) => {}
             // `carried` is ignored in this step (hosts come from config.json); noted once.
             (ToPledge::Carried { .. }, Phase::Ready) => {
                 if !self.carried_noted {
