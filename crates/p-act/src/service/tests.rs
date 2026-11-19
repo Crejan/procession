@@ -19,7 +19,7 @@ use crate::exchange::{
 use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
 use crate::service::pledge::POLICY;
-use crate::service::{Actions, Approved, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
+use crate::service::{Actions, Approved, Caller, Handled, LocalParts, Rejected, Service, Settings, ToolCall, ToolSpec};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -40,6 +40,10 @@ fn key(dir: &Path, name: &str) -> PathBuf {
 /// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
 pub(crate) struct Demo {
     performed: Mutex<Vec<String>>,
+    /// Who each rated call was for, as `person:groups`.
+    rated_for: Mutex<Vec<String>>,
+    /// How many times each `look` parameter was rated: what rates differently the second time (below).
+    rated_times: Mutex<std::collections::HashMap<String, usize>>,
     tools: Vec<ToolSpec>,
 }
 
@@ -55,7 +59,12 @@ impl Demo {
             param_max_len: 64,
             param_pattern: Some("^[a-z]+$".into()),
         };
-        Demo { performed: Mutex::new(Vec::new()), tools: vec![tool("do it", 0, true), tool("look", 2, false)] }
+        Demo {
+            performed: Mutex::new(Vec::new()),
+            rated_for: Mutex::new(Vec::new()),
+            rated_times: Mutex::new(std::collections::HashMap::new()),
+            tools: vec![tool("do it", 0, true), tool("look", 2, false)],
+        }
     }
 }
 
@@ -72,27 +81,48 @@ impl Actions for Demo {
         "Each tool is one action of the demo service."
     }
 
-    fn arguments_ok(&self, params: &[String]) -> bool {
-        params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+    fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+        // `look` takes lower-case words; `do it` takes none, whatever they are.
+        action == "look" && params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+            || action == "do it" && params.is_empty()
     }
 
-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String> {
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
+        self.rated_for.lock().unwrap().push(format!("{}:{}", caller.person(), caller.groups().join(",")));
         match (action, params.first().map(String::as_str)) {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
-            ("look", Some("bad")) => Err("bad is not a thing to look at".into()),
+            ("look", Some("bad")) => Err(Rejected::Invalid("bad is not a thing to look at".into())),
+            // Rated differently the second time a call is rated (before the approval, and again before it runs).
+            ("look", Some(word @ ("rise" | "reject"))) => {
+                let mut times = self.rated_times.lock().unwrap();
+                let n = times.entry(word.to_owned()).or_insert(0);
+                *n += 1;
+                match (word, *n) {
+                    (_, 1) => Ok(Rating::HARMLESS),
+                    ("rise", _) => Ok(Rating::WORST),
+                    _ => Err(Rejected::NotAllowed("changed while asking".into())),
+                }
+            }
+            ("look", Some("denied")) => Err(Rejected::NotAllowed("denied by a rule".into())),
+            ("look", Some("later")) => Err(Rejected::TryLater("busy with something else".into())),
             _ => Ok(Rating::WORST),
         }
     }
 
     fn perform(
         &self,
+        caller: &Caller,
         approved: Approved,
         call_id: &str,
         _until: i64,
         action: &str,
         _params: &[String],
     ) -> (Outcome, String) {
-        self.performed.lock().unwrap().push(format!("{call_id} {action} host_text={}", approved.host_text));
+        self.performed.lock().unwrap().push(format!(
+            "{call_id} {action} host_text={} for={}",
+            approved.host_text,
+            caller.person()
+        ));
         (Outcome::Done { rc: 0, answer: "ok\n".into() }, "ran".into())
     }
 }
@@ -126,6 +156,8 @@ impl Pki {
             "20200101Z:20990101Z",
             "-O",
             "clear",
+            "-O",
+            "extension:groups@procession=ops,rt",
             &format!("{}.pub", agent_key.display()),
         ]);
         Pki {
@@ -295,7 +327,7 @@ fn an_approved_call_is_performed_by_the_service_with_what_was_approved_and_logge
     assert!(line.contains(" person=jan action='do it' outcome=done exact='ran approval=automatic'"), "{line}");
     // What was approved reaches the service's action: the rating and the mark the request carried (signed with the rating).
     let performed = rig.service.actions.performed.lock().unwrap().clone();
-    assert_eq!(performed, [format!("{} do it host_text=true", call.4)]);
+    assert_eq!(performed, [format!("{} do it host_text=true for=jan", call.4)]);
     let request = rig.pledge.submitted.lock().unwrap()[0].clone();
     assert!(request.contains("\"host_text\":true") && request.contains("\"exposure\":\"open\""), "{request}");
 }
@@ -339,6 +371,48 @@ fn what_the_service_refuses_before_anybody_is_asked_is_refused_as_invalid_with_i
     call.0 = "look".into();
     assert_eq!(rig.handle(&call).0, Outcome::Refused(Why::Invalid));
     assert!(rig.log.lock().unwrap().last().unwrap().contains("exact=mismatch"));
+}
+
+#[test]
+fn a_services_own_refusal_is_refused_with_the_class_it_gave_and_its_exact_code_and_nobody_is_asked() {
+    let rig = Rig::new(|_| Plan::Close);
+    for (call, class, exact) in [
+        (rig.call("look", &["bad"], "demo"), Why::Invalid, "params-not-accepted:bad is not a thing to look at"),
+        (rig.call("look", &["denied"], "demo"), Why::NotAllowed, "service-rule:denied by a rule"),
+        (rig.call("look", &["later"], "demo"), Why::TryLater, "service-rule:busy with something else"),
+    ] {
+        let (outcome, line) = rig.handle(&call);
+        assert_eq!(outcome, Outcome::Refused(class), "{exact}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+    }
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
+}
+
+#[test]
+fn the_core_rates_again_before_it_performs_and_performs_nothing_if_the_rating_rose_or_the_rule_now_rejects() {
+    for (word, exact) in [("rise", "rating-rose"), ("reject", "service-rule:changed while asking")] {
+        let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+        let call = rig.call("look", &[word], "demo");
+        let (outcome, line) = rig.handle(&call);
+        assert_eq!(outcome, Outcome::Refused(Why::TryLater), "{word}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote(exact))), "{line}");
+        assert!(rig.service.actions.performed.lock().unwrap().is_empty(), "{word}: nothing was performed");
+        assert_eq!(
+            rig.pledge.submitted.lock().unwrap().len(),
+            1,
+            "{word}: the person was asked once, with the first rating"
+        );
+        assert_eq!(
+            rig.service.actions.rated_times.lock().unwrap()[word],
+            2,
+            "rated before it was asked and again before it ran"
+        );
+    }
+    // A rule that rates the same both times performs: the case for every service whose rating is a function of the parameters.
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("look", &["x"], "demo");
+    assert!(matches!(rig.handle(&call).0, Outcome::Done { .. }));
+    assert_eq!(rig.service.actions.performed.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -426,7 +500,16 @@ fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
     assert!(with(&|t| t.action = "a".repeat(64)).is_ok());
     // Two tools with one action.
     let twice = [good.clone(), good];
-    assert!(crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("twice"));
+    assert!(
+        crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("action `do it` is offered twice")
+    );
+    // The name is the action's words joined by `_` and nothing else: a `-` stays, so these two differ and both are offered.
+    let mut dashed = twice[0].clone();
+    dashed.action = "a-b c".into();
+    let mut other = twice[0].clone();
+    other.action = "a b-c".into();
+    assert_eq!((dashed.tool_name(), other.tool_name()), ("a-b_c".to_owned(), "a_b-c".to_owned()));
+    assert!(crate::service::catalogue::check_catalogue(&[dashed, other]).is_ok());
 }
 
 /// The listing of every tool of a catalogue passes `pact`'s own reading of it with nothing dropped: the model's signer takes
@@ -563,4 +646,48 @@ fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
 #[cfg(feature = "service-http")]
 pub(crate) fn demo_rig() -> Service<Demo> {
     Rig::new(|_| Plan::Close).service
+}
+
+#[test]
+fn the_caller_is_read_from_the_agents_certificate_and_goes_to_rate_and_to_perform() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("do it", &[], "demo");
+    let (outcome, _) = rig.handle(&call);
+    assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() });
+    // At `rate` (before the person is asked, and again before it runs): the person and the delegation's groups (sorted, as
+    // the certificate carries them), the same both times.
+    assert_eq!(rig.service.actions.rated_for.lock().unwrap().clone(), ["jan:ops,rt", "jan:ops,rt"]);
+    // At `perform`: the person, verified by the approval.
+    assert!(rig.service.actions.performed.lock().unwrap()[0].ends_with(" for=jan"));
+}
+
+#[test]
+fn a_call_whose_agent_certificate_cannot_be_read_ends_before_anyone_is_asked() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    // The call is signed with a plain key: no certificate in the signature to read the person from.
+    let plain = key(rig.pki.dir.path(), "plain-agent");
+    let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
+    let call = Call::compose(&CallContent {
+        id: CallId::parse(&id).unwrap(),
+        deadline: Timestamp::from_unix(Timestamp::now().unwrap().unix() + 30).unwrap(),
+        service: ServiceId { host: HOST.into(), name: "demo".into() },
+        action: "do it".into(),
+        params: vec![],
+        claim: None,
+    })
+    .unwrap();
+    let sig = sign_call(&Signer::plain(plain), &call).unwrap();
+    let tool = ToolCall {
+        name: "do_it",
+        params: &[],
+        claim: None,
+        call: &base64::engine::general_purpose::STANDARD.encode(call.as_bytes()),
+        call_sig: &signature_to_base64(&sig),
+    };
+    let Handled::Outcome { outcome, .. } = rig.service.handle(&tool, &AtomicBool::new(false)) else { panic!() };
+    assert_eq!(outcome, Outcome::Refused(Why::Invalid));
+    let line = rig.log.lock().unwrap().last().cloned().unwrap();
+    assert!(line.contains("outcome=refused/invalid exact='agent-certificate:"), "{line}");
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
+    assert!(rig.service.actions.rated_for.lock().unwrap().is_empty(), "nothing was rated");
 }

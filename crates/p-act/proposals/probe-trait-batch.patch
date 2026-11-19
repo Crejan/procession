@@ -1,0 +1,228 @@
+diff --git a/crates/p-robe/src/config.rs b/crates/p-robe/src/config.rs
+index 1222570..a1b783e 100644
+--- a/crates/p-robe/src/config.rs
++++ b/crates/p-robe/src/config.rs
+@@ -110,10 +110,21 @@ impl Config {
+         .map_err(|e| e.to_string())
+     }
+ 
++    /// Where the listener listens, checked by `p_act`'s constructor: **loopback only** (an IP literal in 127.0.0.0/8 or `::1`
++    /// with a port from 1 to 65535: no host name, no port 0, no `0.0.0.0`), with no way to widen it. This transport has no
++    /// TLS; a host that must be reached from elsewhere is reached through an SSH forward or a proxy that ends TLS.
++    ///
++    /// # Errors
++    /// `listen: ...` and the rule it breaks, never the value.
++    pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
++        p_act::service::http::HttpSettings::new(&self.listen).map_err(|e| e.to_string())
++    }
++
+     /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
+     /// serving, so what is checked here is the rest, with stand-ins for those two.
+     fn checked(self) -> Result<Config, String> {
+         self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
++        self.http_settings()?;
+         Ok(self)
+     }
+ }
+@@ -138,16 +149,18 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_file_knows_exactly_the_shared_member_names_p_act_lists_and_has_its_own_besides() {
++    fn the_file_knows_exactly_the_common_members_and_those_of_its_approver_and_has_its_own_besides() {
++        use p_act::service::settings::{COMMON_MEMBERS, LOCAL_MEMBERS};
+         let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
+-        for member in p_act::service::settings::SHARED_MEMBERS {
+-            assert!(error.contains(&format!("`{member}`")), "{member} is not a member of the file: {error}");
+-        }
+-        // Its own, not shared.
+-        for member in ["listen", "probe", "host_key"] {
+-            assert!(!p_act::service::settings::SHARED_MEMBERS.contains(&member));
+-            assert!(error.contains(&format!("`{member}`")), "{error}");
+-        }
++        // "unknown field `nonsense`, expected one of `host`, `person`, ..." : the members the file has.
++        let known: std::collections::BTreeSet<&str> =
++            error.split("expected one of").nth(1).unwrap().split('`').skip(1).step_by(2).collect();
++        // probe is set up for one person on this machine: the common members and `Approver::Local`'s, and its own.
++        let mut expected: std::collections::BTreeSet<&str> = COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
++        let own = ["probe", "host_key"];
++        assert!(own.iter().all(|m| !expected.contains(m)), "its own are not shared");
++        expected.extend(own);
++        assert_eq!(known, expected);
+     }
+ 
+     #[test]
+diff --git a/crates/p-robe/src/http.rs b/crates/p-robe/src/http.rs
+index c88dec7..53e843c 100644
+--- a/crates/p-robe/src/http.rs
++++ b/crates/p-robe/src/http.rs
+@@ -2,5 +2,5 @@
+ //! layer): the same for every service.
+ 
+ pub use p_act::service::http::{
+-    ChannelBody, HEADER_TIMEOUT, HttpSettings, Incoming, Limits, MAX_CONNECTIONS, accept_loop, serve, serve_connection,
++    HEADER_TIMEOUT, HttpSettings, Incoming, Limits, MAX_CONNECTIONS, accept_loop, serve, serve_async, serve_connection,
+ };
+diff --git a/crates/p-robe/src/serve.rs b/crates/p-robe/src/serve.rs
+index bb4a0f7..e2f4118 100644
+--- a/crates/p-robe/src/serve.rs
++++ b/crates/p-robe/src/serve.rs
+@@ -80,7 +80,14 @@ pub fn serve(args: &[&str]) -> u8 {
+             "not reachable (calls will be unavailable until it is)"
+         }
+     );
+-    match run(&config.listen, Arc::new(service)) {
++    let listener = match config.http_settings() {
++        Ok(settings) => settings,
++        Err(why) => {
++            eprintln!("probe serve: {}", shown(&why));
++            return 64;
++        }
++    };
++    match run(&listener, Arc::new(service)) {
+         Ok(()) => 0,
+         Err(why) => {
+             eprintln!("probe serve: {}", shown(&why));
+@@ -89,13 +96,14 @@ pub fn serve(args: &[&str]) -> u8 {
+     }
+ }
+ 
+-/// Listens on `listen` (an address like `127.0.0.1:8765`) and serves until the process ends.
++/// Listens where `settings` say (loopback only) and serves until the process ends. `probe` has no runtime of its own, so it
++/// uses `serve`, which makes one.
+ ///
+ /// # Errors
+ /// The address cannot be used.
+-pub fn run(listen: &str, service: Arc<Service>) -> Result<(), String> {
++pub fn run(settings: &crate::http::HttpSettings, service: Arc<Service>) -> Result<(), String> {
+     // The listener is the shared one (`p_act::service::http`); what it says on the terminal when it is bound is probe's.
+-    crate::http::serve(&crate::http::HttpSettings { listen: listen.to_string() }, service, |bound| {
++    crate::http::serve(settings, service, |bound| {
+         eprintln!("probe serve: listening on {}", shown(bound));
+     })
+ }
+diff --git a/crates/p-robe/src/service.rs b/crates/p-robe/src/service.rs
+index 97f6898..8a3814e 100644
+--- a/crates/p-robe/src/service.rs
++++ b/crates/p-robe/src/service.rs
+@@ -7,7 +7,7 @@ use std::sync::Mutex;
+ 
+ use p_act::rating::Rating;
+ use p_act::service::outcome::Outcome;
+-use p_act::service::{Actions, Approved, ToolSpec};
++use p_act::service::{Actions, Approved, Caller, Rejected, ToolSpec};
+ 
+ use crate::rate::{self, Mode};
+ use crate::rules::{ARG_MAX, check_argument};
+@@ -79,17 +79,18 @@ impl Actions for ProbeActions {
+         crate::mcp::INSTRUCTIONS
+     }
+ 
+-    fn arguments_ok(&self, params: &[String]) -> bool {
++    fn arguments_ok(&self, _action: &str, params: &[String]) -> bool {
+         params.len() <= ARG_MAX && params.iter().all(|param| check_argument(param).is_ok())
+     }
+ 
+-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String> {
+-        let verb = row(action).ok_or_else(|| "unknown action".to_string())?;
+-        rate::rate(verb, params, Mode::Name).map(|rated| rated.rating).map_err(|e| e.0)
++    fn rate(&self, _caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
++        let verb = row(action).ok_or_else(|| Rejected::Invalid("unknown action".to_string()))?;
++        rate::rate(verb, params, Mode::Name).map(|rated| rated.rating).map_err(|e| Rejected::Invalid(e.0))
+     }
+ 
+     fn perform(
+         &self,
++        _caller: &Caller,
+         approved: Approved,
+         call_id: &str,
+         until: i64,
+diff --git a/crates/p-robe/src/service_tests.rs b/crates/p-robe/src/service_tests.rs
+index 0ad248e..7642f90 100644
+--- a/crates/p-robe/src/service_tests.rs
++++ b/crates/p-robe/src/service_tests.rs
+@@ -1402,8 +1402,7 @@ mod streaming {
+         // The person answers only after five comments have been seen: the order is what is shown, not
+         // how many fit in a stretch of wall time.
+         rig.pledge.set(Plan::ApproveWhen(out.seen.clone(), 5, rig.pki.confirmed.clone()));
+-        let mut mcp = Mcp::new(&rig.service);
+-        mcp.keepalive = Duration::from_millis(100);
++        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(100));
+         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!("tok"))), &AtomicBool::new(false), &mut out);
+ 
+         let (_, status, _) = out.head.clone().unwrap();
+@@ -1439,8 +1438,7 @@ mod streaming {
+             before: Some(Box::new(move || seen.wait_for(5))),
+         };
+         let (service, _) = make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16);
+-        let mut mcp = Mcp::new(&service);
+-        mcp.keepalive = Duration::from_millis(100);
++        let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
+         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!(1))), &AtomicBool::new(false), &mut out);
+         let after_running = out.comments();
+         assert!(after_running >= 5, "{after_running} comments while the person was asked and the verb ran");
+@@ -1477,8 +1475,7 @@ mod streaming {
+     fn without_a_progress_token_the_answer_is_plain_json_when_it_is_decided() {
+         let rig = Rig::new(Plan::Silent);
+         rig.pledge.set(Plan::ApproveAfter(Duration::from_millis(400), rig.pki.confirmed.clone()));
+-        let mut mcp = Mcp::new(&rig.service);
+-        mcp.keepalive = Duration::from_millis(50);
++        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
+         let mut out = Recorder::new();
+         mcp.serve(&request(&rig.jan("sys kit", &[]), None), &AtomicBool::new(false), &mut out);
+         assert_eq!(content_type(&out), "application/json");
+@@ -1490,8 +1487,7 @@ mod streaming {
+     #[test]
+     fn a_client_that_is_gone_when_a_write_fails_cancels_the_call_and_nothing_runs() {
+         let rig = Rig::new(Plan::Silent);
+-        let mut mcp = Mcp::new(&rig.service);
+-        mcp.keepalive = Duration::from_millis(50);
++        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
+         let mut out = Recorder::new();
+         out.fail_after_head = true;
+         let sent = rig.jan("sys kit", &[]);
+diff --git a/crates/p-robe/src/service_tests/golden.rs b/crates/p-robe/src/service_tests/golden.rs
+index 45285e6..51a5493 100644
+--- a/crates/p-robe/src/service_tests/golden.rs
++++ b/crates/p-robe/src/service_tests/golden.rs
+@@ -586,8 +586,7 @@ fn golden_the_stream_of_a_call_that_waits() {
+     let (mut service, _) = make_service(&pki, pledge.link(), &used, dummy, 16);
+     service.actions.runner = Box::new(Canned(Mutex::new(ok(0))));
+     let service = service.with_clock(clock_from_fixed());
+-    let mut mcp = Mcp::new(&service);
+-    mcp.keepalive = Duration::from_millis(100);
++    let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
+     let mut out = Stream { parts: Vec::new() };
+     mcp.serve(
+         &post(&tool_call_body("sys_kit", &[], &fixture.call, &fixture.sig, Some("tok"))),
+diff --git a/crates/p-robe/tests/golden/settings.txt b/crates/p-robe/tests/golden/settings.txt
+index 9430c9a..ea507b1 100644
+--- a/crates/p-robe/tests/golden/settings.txt
++++ b/crates/p-robe/tests/golden/settings.txt
+@@ -39,3 +39,9 @@ a person's name over 64 characters: person: not a person's name
+ a relative path: confirmed_key: not an absolute path
+ the two approval keys the same file: automatic_key: the same file as confirmed_key
+ max_waiting 0: max_waiting: at least 1
++listen: a host name: listen: not an IP address and a port
++listen: no port: listen: not an IP address and a port
++listen: port 0: listen: port 0 is not a port to listen on
++listen: every address: listen: not a loopback address (127.0.0.0/8 or ::1)
++listen: an IPv4-mapped IPv6 address: listen: not a loopback address (127.0.0.0/8 or ::1)
++listen: another machine: listen: not a loopback address (127.0.0.0/8 or ::1)
+diff --git a/crates/p-robe/tests/golden_cli.rs b/crates/p-robe/tests/golden_cli.rs
+index bd1fb43..a9a5a12 100644
+--- a/crates/p-robe/tests/golden_cli.rs
++++ b/crates/p-robe/tests/golden_cli.rs
+@@ -128,6 +128,12 @@ fn golden_the_settings_members_and_their_defaults() {
+             "max_waiting 0",
+             r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","max_waiting":0}"#,
+         ),
++        ("listen: a host name", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"localhost:8765"}"#),
++        ("listen: no port", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1"}"#),
++        ("listen: port 0", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1:0"}"#),
++        ("listen: every address", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"0.0.0.0:8765"}"#),
++        ("listen: an IPv4-mapped IPv6 address", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"[::ffff:127.0.0.1]:8765"}"#),
++        ("listen: another machine", r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"10.0.0.1:8765"}"#),
+     ] {
+         let _ = writeln!(out, "{what}: {}", p_robe::config::Config::parse(text).unwrap_err());
+     }
