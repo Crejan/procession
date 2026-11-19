@@ -19,7 +19,7 @@ use crate::exchange::{
 use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
 use crate::service::pledge::POLICY;
-use crate::service::{Actions, Approved, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
+use crate::service::{Actions, Approved, Caller, Handled, LocalParts, Service, Settings, ToolCall, ToolSpec};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -40,6 +40,8 @@ fn key(dir: &Path, name: &str) -> PathBuf {
 /// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
 pub(crate) struct Demo {
     performed: Mutex<Vec<String>>,
+    /// Who each rated call was for, as `person:groups`.
+    rated_for: Mutex<Vec<String>>,
     tools: Vec<ToolSpec>,
 }
 
@@ -55,7 +57,11 @@ impl Demo {
             param_max_len: 64,
             param_pattern: Some("^[a-z]+$".into()),
         };
-        Demo { performed: Mutex::new(Vec::new()), tools: vec![tool("do it", 0, true), tool("look", 2, false)] }
+        Demo {
+            performed: Mutex::new(Vec::new()),
+            rated_for: Mutex::new(Vec::new()),
+            tools: vec![tool("do it", 0, true), tool("look", 2, false)],
+        }
     }
 }
 
@@ -76,7 +82,8 @@ impl Actions for Demo {
         params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
     }
 
-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String> {
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, String> {
+        self.rated_for.lock().unwrap().push(format!("{}:{}", caller.person(), caller.groups().join(",")));
         match (action, params.first().map(String::as_str)) {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
             ("look", Some("bad")) => Err("bad is not a thing to look at".into()),
@@ -86,13 +93,18 @@ impl Actions for Demo {
 
     fn perform(
         &self,
+        caller: &Caller,
         approved: Approved,
         call_id: &str,
         _until: i64,
         action: &str,
         _params: &[String],
     ) -> (Outcome, String) {
-        self.performed.lock().unwrap().push(format!("{call_id} {action} host_text={}", approved.host_text));
+        self.performed.lock().unwrap().push(format!(
+            "{call_id} {action} host_text={} for={}",
+            approved.host_text,
+            caller.person()
+        ));
         (Outcome::Done { rc: 0, answer: "ok\n".into() }, "ran".into())
     }
 }
@@ -126,6 +138,8 @@ impl Pki {
             "20200101Z:20990101Z",
             "-O",
             "clear",
+            "-O",
+            "extension:groups@procession=ops,rt",
             &format!("{}.pub", agent_key.display()),
         ]);
         Pki {
@@ -295,7 +309,7 @@ fn an_approved_call_is_performed_by_the_service_with_what_was_approved_and_logge
     assert!(line.contains(" person=jan action='do it' outcome=done exact='ran approval=automatic'"), "{line}");
     // What was approved reaches the service's action: the rating and the mark the request carried (signed with the rating).
     let performed = rig.service.actions.performed.lock().unwrap().clone();
-    assert_eq!(performed, [format!("{} do it host_text=true", call.4)]);
+    assert_eq!(performed, [format!("{} do it host_text=true for=jan", call.4)]);
     let request = rig.pledge.submitted.lock().unwrap()[0].clone();
     assert!(request.contains("\"host_text\":true") && request.contains("\"exposure\":\"open\""), "{request}");
 }
@@ -563,4 +577,47 @@ fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
 #[cfg(feature = "service-http")]
 pub(crate) fn demo_rig() -> Service<Demo> {
     Rig::new(|_| Plan::Close).service
+}
+
+#[test]
+fn the_caller_is_read_from_the_agents_certificate_and_goes_to_rate_and_to_perform() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    let call = rig.call("do it", &[], "demo");
+    let (outcome, _) = rig.handle(&call);
+    assert_eq!(outcome, Outcome::Done { rc: 0, answer: "ok\n".into() });
+    // At `rate`: the person and the delegation's groups (sorted, as the certificate carries them).
+    assert_eq!(rig.service.actions.rated_for.lock().unwrap().clone(), ["jan:ops,rt"]);
+    // At `perform`: the person, verified by the approval.
+    assert!(rig.service.actions.performed.lock().unwrap()[0].ends_with(" for=jan"));
+}
+
+#[test]
+fn a_call_whose_agent_certificate_cannot_be_read_ends_before_anyone_is_asked() {
+    let rig = Rig::new(|pki| Plan::Approve(pki.automatic.clone()));
+    // The call is signed with a plain key: no certificate in the signature to read the person from.
+    let plain = key(rig.pki.dir.path(), "plain-agent");
+    let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
+    let call = Call::compose(&CallContent {
+        id: CallId::parse(&id).unwrap(),
+        deadline: Timestamp::from_unix(Timestamp::now().unwrap().unix() + 30).unwrap(),
+        service: ServiceId { host: HOST.into(), name: "demo".into() },
+        action: "do it".into(),
+        params: vec![],
+        claim: None,
+    })
+    .unwrap();
+    let sig = sign_call(&Signer::plain(plain), &call).unwrap();
+    let tool = ToolCall {
+        name: "do_it",
+        params: &[],
+        claim: None,
+        call: &base64::engine::general_purpose::STANDARD.encode(call.as_bytes()),
+        call_sig: &signature_to_base64(&sig),
+    };
+    let Handled::Outcome { outcome, .. } = rig.service.handle(&tool, &AtomicBool::new(false)) else { panic!() };
+    assert_eq!(outcome, Outcome::Refused(Why::Invalid));
+    let line = rig.log.lock().unwrap().last().cloned().unwrap();
+    assert!(line.contains("outcome=refused/invalid exact='agent-certificate:"), "{line}");
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
+    assert!(rig.service.actions.rated_for.lock().unwrap().is_empty(), "nothing was rated");
 }

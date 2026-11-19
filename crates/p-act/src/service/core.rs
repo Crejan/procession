@@ -21,8 +21,8 @@ use crate::service::outcome::{self, Outcome, Why};
 use crate::service::pledge::{PledgeLink, Waited};
 use crate::service::store::{StoreError, UsedStore};
 use crate::sign::{
-    ApprovalKind, ApprovalTrust, PublicKey, SignError, Signer, sign_request, signature_from_base64, signature_person,
-    verify_approval,
+    ApprovalKind, ApprovalTrust, PublicKey, SignError, Signer, sign_request, signature_agent, signature_from_base64,
+    signature_person, verify_approval,
 };
 use crate::{Call, Document, Request, Timestamp};
 
@@ -43,6 +43,46 @@ pub struct Found {
 pub struct Approved {
     pub rating: Rating,
     pub host_text: bool,
+}
+
+/// Who a call is for, as the agent's certificate says: the person it was made for and the groups of its delegation.
+/// Built by the core from the certificate inside the call's signature, with `sign::signature_agent` (the one reader of an
+/// agent's certificate); if that cannot be read the call ends before anybody is asked (`refused`/`invalid`, exact
+/// `agent-certificate:<why>`).
+///
+/// **What a service may believe of it:**
+/// - at [`Actions::rate`] both are **a claim**: nothing about the call's signature has been verified yet. A service may still
+///   rate by them, because the request it signs carries the same certificate, the approval is over that request, and
+///   [`Actions::perform`] runs only after the approval is verified.
+/// - at [`Actions::perform`] **the person is verified**: the approval is over the request, by the person's own approval
+///   keys, and the request names this call.
+/// - **the groups are the delegation's own word.** They are true membership only under a verified clearance of stage 3.
+///   Under `Approver::Local` and in stage 2 they are what the person's own pledge wrote into the delegation, and **a service
+///   must not grant anything by them**: they say what the person narrowed the agent to, not what the person may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    person: String,
+    groups: Vec<String>,
+}
+
+impl Caller {
+    /// A caller (for the core, and for a service's tests that call its rules directly).
+    #[must_use]
+    pub fn new(person: impl Into<String>, groups: Vec<String>) -> Caller {
+        Caller { person: person.into(), groups }
+    }
+
+    /// The person the agent acts for: a claim at `rate`, verified at `perform`.
+    #[must_use]
+    pub fn person(&self) -> &str {
+        &self.person
+    }
+
+    /// The groups of the agent's delegation, sorted, without duplicates: a claim, and never a ground to grant anything.
+    #[must_use]
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
 }
 
 /// What a service is, and what it does for an approved call. Blocking: no runtime.
@@ -94,12 +134,13 @@ pub trait Actions: Send + Sync {
     ///
     /// # Errors
     /// The words.
-    fn rate(&self, action: &str, params: &[String]) -> Result<Rating, String>;
+    fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, String>;
 
     /// What an approved and verified call does: how it ended for the agent, and the exact code for the log. `call_id` is the
     /// call's identifier and `until` its deadline (seconds since the epoch).
     fn perform(
         &self,
+        caller: &Caller,
         approved: Approved,
         call_id: &str,
         until: i64,
@@ -352,10 +393,13 @@ impl<A: Actions> Service<A> {
         // Whether it can be shown (every field whole, all parameters together at most 2000 characters) is
         // decided here, before anybody is asked; pledge checks again and is the authority.
         call.showable().map_err(|e| early(invalid(format!("not-showable:{e}"))))?;
-        // 2. Rate the call, and sign a request with the service's own key.
+        // 2. Who the call is for, as the agent's certificate says (the one reader of it); if it cannot be read, nobody is asked.
+        let agent = signature_agent(armoured).map_err(|e| early(invalid(format!("agent-certificate:{e}"))))?;
+        let caller = Caller::new(agent.person, agent.groups);
+        // Rate the call, and sign a request with the service's own key.
         let rating = self
             .actions
-            .rate(call.action(), call.params())
+            .rate(&caller, call.action(), call.params())
             .map_err(|e| early(invalid(format!("params-not-accepted:{e}"))))?;
         // The request says whether the verb's output can carry text that is not the service's, signed with the rating.
         let request = Request::compose(call, armoured, rating, found.host_text)
@@ -415,7 +459,7 @@ impl<A: Actions> Service<A> {
         // What was approved is what the request said: the rating and whether the output may carry host text.
         let approved = Approved { rating: request.rating(), host_text: request.host_text() };
         let (outcome, exact) =
-            self.actions.perform(approved, call.id().as_str(), deadline.unix(), call.action(), call.params());
+            self.actions.perform(&caller, approved, call.id().as_str(), deadline.unix(), call.action(), call.params());
         Ok((outcome, format!("{exact} approval={}", ApprovalKindWord(kind)), hash.clone()))
     }
 
