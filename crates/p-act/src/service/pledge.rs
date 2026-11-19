@@ -33,6 +33,9 @@ pub enum Waited {
     Deadline,
     /// The agent went away: `cancel` was sent and the connection closed.
     Cancelled,
+    /// Over, and said in the service's own words (the outcome the agent is told, the exact code): what the transport
+    /// knows better than the core how to name (the broker's `busy`, a connection that could not be opened).
+    Ended(crate::service::outcome::Outcome, String),
     /// Pledge could not be reached, or the connection broke or broke the rules.
     Broken(String),
 }

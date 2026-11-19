@@ -28,6 +28,10 @@ toml = ["p-ermit/toml"]
 service = ["formats"]
 # The service's HTTP listener and the MCP protocol half (`p_act::service::http`, `mcp`): `hyper` on `tokio`. Depends on `service`.
 service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+# The client end of a TLS 1.3 connection to the site's broker (`p_act::broker_tls`): blocking `rustls`, no runtime.
+broker-tls = ["formats", "dep:rustls", "dep:rustls-pki-types"]
+# The service's side of the broker transport (`p_act::service` with `Approver::Broker`): `service` and `broker-tls`.
+service-broker = ["service", "broker-tls"]
 # TLS for `pact`'s HTTP client (stage 2). Without it `pact` speaks plain http only.
 pact-tls = ["pact", "ureq/rustls", "dep:rustls"]
 
@@ -42,7 +46,8 @@ libc = "0.2"
 p-ermit = { path = "../p-ermit", version = "0.1.0" }
 ureq = { version = "3", default-features = false, optional = true }
 # Only to recognise a refused certificate in an error of the TLS handshake (feature pact-tls).
-rustls = { version = "0.23", default-features = false, optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
+rustls-pki-types = { version = "1.15", features = ["std"], optional = true }
 base64 = { version = "0.23", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["raw_value"], optional = true }
