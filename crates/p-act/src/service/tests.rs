@@ -483,3 +483,78 @@ fn opening_settings_names_the_path_that_cannot_be_read_and_never_half_builds_a_s
         assert!(error.starts_with(&missing.display().to_string()), "{what}: {error}");
     }
 }
+
+// ---- the listener: on a runtime the service has, or on one made for it -------------------------
+
+/// A free loopback port, found by binding one and letting it go; `None` (and SKIPPED said) where a port cannot be bound.
+#[cfg(feature = "service-http")]
+fn free_port() -> Option<u16> {
+    match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => Some(listener.local_addr().unwrap().port()),
+        Err(e) => {
+            assert!(
+                std::env::var_os("PACT_REQUIRE_TCP").is_none_or(|v| v.is_empty() || v == "0"),
+                "PACT_REQUIRE_TCP is set and this environment does not allow binding a TCP port: {e}"
+            );
+            eprintln!("SKIPPED: this environment does not allow binding a TCP port: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(feature = "service-http")]
+#[test]
+fn serve_async_runs_on_the_runtime_it_is_given_and_serves_the_mcp_layer() {
+    use crate::service::http::{HttpSettings, serve_async};
+    use std::io::{Read, Write};
+
+    let Some(port) = free_port() else { return };
+    let rig = Rig::new(|_| Plan::Close);
+    let service = Arc::new(rig.service);
+    let settings = HttpSettings::new(&format!("127.0.0.1:{port}")).unwrap();
+    // A runtime the service already has: a current-thread one. `serve_async` makes none of its own.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = serve_async(&settings, service, move |address| {
+                let _ = bound_tx.send(address.to_owned());
+            })
+            .await;
+        });
+        assert_eq!(bound_rx.await.unwrap(), format!("127.0.0.1:{port}"), "announced once it is bound");
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: x\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        // The client is plain blocking I/O on a thread of its own, so that the runtime under test only serves.
+        let reply = tokio::task::spawn_blocking(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        })
+        .await
+        .unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        // The service's name and words come from the actions, not from the transport.
+        assert!(reply.contains(r#""name":"demo""#) && reply.contains("Each tool is one action of the demo service."), "{reply}");
+        task.abort();
+    });
+}
+
+#[cfg(feature = "service-http")]
+#[test]
+fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
+    use crate::service::http::{HttpSettings, serve};
+
+    let Some(port) = free_port() else { return };
+    let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let rig = Rig::new(|_| Plan::Close);
+    let settings = HttpSettings::new(&format!("127.0.0.1:{port}")).unwrap();
+    let error = serve(&settings, Arc::new(rig.service), |_| panic!("not bound: not announced")).unwrap_err();
+    assert!(error.starts_with(&format!("cannot listen on 127.0.0.1:{port}: ")), "{error}");
+    drop(taken);
+}

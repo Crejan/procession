@@ -274,8 +274,30 @@ impl HttpSettings {
     }
 }
 
-/// Listens on the address of `settings` and serves `service` until the process ends. `announce` is called with the address once
-/// it is bound, before the first connection is accepted (a service says so on its own terminal).
+/// Listens on the address of `settings` and serves `service` until the future is dropped, **on the runtime it is awaited
+/// on**: it makes none of its own, so a service that already has one (a daemon with its own tokio) runs this on it, and
+/// the connections' blocking work goes to that runtime's blocking pool. `announce` is called with the address once it is
+/// bound, before the first connection is accepted (a service says so on its own terminal).
+///
+/// # Errors
+/// The address cannot be used (`cannot listen on ...`).
+pub async fn serve_async<A: Actions + 'static>(
+    settings: &HttpSettings,
+    service: Arc<Service<A>>,
+    announce: impl FnOnce(&str),
+) -> Result<(), String> {
+    let listen = settings.listen();
+    let listener =
+        tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+    announce(&listen.to_string());
+    // The sender is kept for as long as this future runs: dropping it would stop the loop.
+    let (_keep, shutdown) = tokio::sync::oneshot::channel();
+    accept_loop(listener, service, Limits::default(), shutdown).await;
+    Ok(())
+}
+
+/// [`serve_async`] on a runtime this makes (multi-threaded), until the process ends: **for a service that has no runtime
+/// of its own**. A service that has one calls [`serve_async`] on it and must not call this.
 ///
 /// # Errors
 /// The runtime cannot be made, or the address cannot be used (`cannot listen on ...`).
@@ -285,16 +307,7 @@ pub fn serve<A: Actions + 'static>(
     announce: impl FnOnce(&str),
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let listen = settings.listen();
-        let listener =
-            tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
-        announce(&listen.to_string());
-        // The sender is kept for as long as the process runs: dropping it would stop the loop.
-        let (_keep, shutdown) = tokio::sync::oneshot::channel();
-        accept_loop(listener, service, Limits::default(), shutdown).await;
-        Ok(())
-    })
+    runtime.block_on(serve_async(settings, service, announce))
 }
 
 #[cfg(test)]
