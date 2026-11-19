@@ -216,13 +216,16 @@ fn a_delegation_the_site_does_not_certify_is_refused_by_the_broker_and_nothing_i
 }
 
 #[test]
-fn a_person_the_broker_does_not_know_by_this_key_never_gets_in_and_pledge_tries_again_later() {
+fn a_person_the_broker_does_not_know_by_this_key_never_gets_in_is_told_once_and_not_retried_from_one_second() {
     let lab = Lab::stage2();
     let site = Site2::new(&lab, &delegation_key(&lab));
     let attempts = Arc::new(AtomicUsize::new(0));
     // Signs in as a person whose connection key is another one: the broker refuses the sign-in.
     let link = site.link(&lab, "eva", Arc::clone(&attempts));
-    eventually("a second attempt after the pause", || attempts.load(Ordering::SeqCst) >= 2);
+    eventually("the refusal is recorded", || lab.rig.record().iter().any(|e| e["event"] == "broker-signin-refused"));
+    // Asked again about every minute, not from 1 s.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(!link.can_issue());
     assert!(!lab.rig.shared.broker_state.is_blocked());
 }

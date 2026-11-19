@@ -203,6 +203,23 @@ impl BrokerState {
         self.get().blocked
     }
 
+    /// The broker said `blocked` when it refused a sign-in: kept as a restriction like one from a standing, until a
+    /// standing says otherwise. Whether it is new.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if it cannot be saved.
+    pub fn note_blocked(&self) -> Result<bool> {
+        let newly = {
+            let mut p = self.inner.lock().map_err(|_| Error::Refused("poisoned".into()))?;
+            let newly = !p.blocked;
+            p.blocked = true;
+            newly
+        };
+        self.save()?;
+        Ok(newly)
+    }
+
     /// Whether the key with this fingerprint is blocked.
     #[must_use]
     pub fn is_key_blocked(&self, fingerprint: &str) -> bool {
