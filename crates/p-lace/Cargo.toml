@@ -23,18 +23,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 
-# --- Not yet in the local registry; the owner fetches them (`cargo fetch`). Versions are the newest I know to fit MSRV
-# --- 1.91; I could not check that offline. Nothing in src/ uses them yet.
-# The register: SQLite, WAL, one writer, `BEGIN IMMEDIATE` per operation (SPEC 12). `bundled` compiles SQLite in (needs
-# a C compiler). Migrations are written by hand: no rusqlite_migration.
-rusqlite = { version = "0.37", features = ["bundled"] }
-# Link templates over id, kind, name, labels, attributes with a URL-encoding formatter (SPEC 3.4).
-minijinja = "2"
-# Server-rendered web UI (SPEC 11.2).
-askama = "0.14"
-# The templates and assets embedded into the binary (SPEC 11.2).
-rust-embed = "8"
-
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 tempfile = "3"
