@@ -143,9 +143,9 @@ pub trait Actions: Send + Sync {
         crate::service::catalogue::check_catalogue(self.catalogue())
     }
 
-    /// Whether these parameters are of the class the service accepts (their number, their characters): said once for
-    /// all of them, before any is looked at.
-    fn arguments_ok(&self, params: &[String]) -> bool;
+    /// Whether these parameters are of the class the service accepts **for this action** (their number, their characters):
+    /// said once for all of them, before any is looked at. A service whose actions all take the same class ignores `action`.
+    fn arguments_ok(&self, action: &str, params: &[String]) -> bool;
 
     /// How the call's parameters rate (the rating the request is signed with, which only the person's approval may
     /// let through). `Err` is why the call is refused: the class and the words ([`Rejected`]).
@@ -411,7 +411,9 @@ impl<A: Actions> Service<A> {
         let Some(found) = self.actions.find(call.action()) else {
             return Err(early(invalid("unknown-action")));
         };
-        if !self.actions.arguments_ok(call.params()) || (!found.takes_params && !call.params().is_empty()) {
+        if !self.actions.arguments_ok(call.action(), call.params())
+            || (!found.takes_params && !call.params().is_empty())
+        {
             return Err(early(invalid("params-not-accepted")));
         }
         if tool.name != call.action().replace(' ', "_") || tool.params != call.params() || tool.claim != call.claim() {

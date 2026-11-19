@@ -78,8 +78,10 @@ impl Actions for Demo {
         "Each tool is one action of the demo service."
     }
 
-    fn arguments_ok(&self, params: &[String]) -> bool {
-        params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+    fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+        // `look` takes lower-case words; `do it` takes none, whatever they are.
+        action == "look" && params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+            || action == "do it" && params.is_empty()
     }
 
     fn rate(&self, caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
