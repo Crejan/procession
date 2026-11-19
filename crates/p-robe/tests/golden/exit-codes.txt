@@ -1,0 +1,25 @@
+$ probe  -> exit 64
+  (no arguments: the usage)
+  stderr: usage: sudo -n probe <noun> <verb> [args]   run one verb (arguments are words or key=value, never -flags)
+  stderr:        probe <noun>                        the verbs of one noun
+  stderr:        probe catalog [--format json]       every verb with its rating and whether it can run here
+  stderr:        probe serve [--config <file>]       the service for agents (the HTTP transport is not built yet)
+  stderr:        probe setup [--if-due] [--host-key <file>]   the service's key and its certificate: first run and renewal (--if-due: only when due, as the timer runs it)
+$ probe sys kit -> exit 64
+  (a verb outside sudo)
+  stderr: probe: refused: no entrance: not running as root
+$ probe serve --bogus -> exit 64
+  (the usage of serve)
+  stderr: usage: probe serve [--config <file>]
+$ probe serve --config /nonexistent/probe.json -> exit 64
+  (serve with a settings file that is not there)
+  stderr: probe serve: /nonexistent/probe.json: no such file
+$ probe setup --bogus -> exit 64
+  (the usage of setup)
+  stderr: usage: probe setup [--if-due] [--host-key <file>] [--host <name>] [--out <dir>]   (no arguments: renew now, from /etc/probe.json)
+$ probe setup --host-key /nonexistent/hostkey --out /nonexistent/out -> exit 1
+  (setup with a host key that is not there fails after the check of ssh-keygen (the words of ssh-keygen are the platform's and are masked))
+  stderr: probe setup: <masked: the words of ssh-keygen and of the path>
+$ probe catalog -> exit 0 (the catalogue as text)
+$ probe catalog --format json -> exit 0 (the catalogue as records)
+$ probe rt -> exit 0 (one noun's catalogue)

@@ -84,6 +84,9 @@ pub enum Event {
     Accepted,
 }
 
+/// What the service reads the time by.
+pub type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
+
 /// The service.
 pub struct Service {
     pub settings: Settings,
@@ -94,6 +97,8 @@ pub struct Service {
     /// One line per call, with the exact code. Never shown to an agent.
     pub log: Box<dyn Fn(&str) + Send + Sync>,
     waiting: AtomicUsize,
+    /// The clock the deadlines are read by: the real one, unless a test sets another (`with_clock`).
+    clock: Clock,
     /// The dispatcher's lock is per identity, and every call of the service has
     /// the service's: runs go one at a time here instead of meeting "busy".
     run_lock: Mutex<()>,
@@ -118,7 +123,7 @@ fn unavailable(exact: impl Into<String>) -> Ended {
     (Outcome::Unavailable, exact.into())
 }
 
-fn now() -> Timestamp {
+fn real_now() -> Timestamp {
     Timestamp::now().unwrap_or_else(|| Timestamp::from_unix(0).expect("the epoch"))
 }
 
@@ -132,7 +137,28 @@ impl Service {
         runner: Box<dyn Runner>,
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
-        Self { settings, signer, store, pledge, runner, log, waiting: AtomicUsize::new(0), run_lock: Mutex::new(()) }
+        Self {
+            settings,
+            signer,
+            store,
+            pledge,
+            runner,
+            log,
+            waiting: AtomicUsize::new(0),
+            clock: Box::new(real_now),
+            run_lock: Mutex::new(()),
+        }
+    }
+
+    /// The same service reading the time from `clock` (tests: a fixed or an injected one; nothing else sets it).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn now(&self) -> Timestamp {
+        (self.clock)()
     }
 
     /// How many calls wait now.
@@ -206,7 +232,7 @@ impl Service {
         if call.service().host != self.settings.host || call.service().name != SERVICE_NAME {
             return Err(early(invalid("wrong-service")));
         }
-        let (at, deadline) = (now(), call.deadline());
+        let (at, deadline) = (self.now(), call.deadline());
         if deadline.unix() <= at.unix() {
             return Err(early(invalid("deadline-past")));
         }
@@ -263,7 +289,7 @@ impl Service {
         let note = |text: &str| {
             (self.log)(&format!("call id={} hash={hash} note={}", call.id().as_str(), crate::audit::quote(text)))
         };
-        let approval = match self.pledge.submit_and_wait(&submit, deadline, cancel, &note) {
+        let approval = match self.pledge.submit_and_wait(&submit, deadline, cancel, &note, &|| self.now().unix()) {
             Waited::Cancelled => return Err(Stop::Cancelled(hash.clone())),
             Waited::Deadline => return Err(ended((Outcome::Expired, "deadline".into()))),
             Waited::Broken(why) => return Err(ended(unavailable(format!("no-route:{why}")))),
@@ -283,7 +309,7 @@ impl Service {
         let kind = self.verify(&request, &approval).map_err(&ended)?;
         // ... the deadline has not passed by our own clock, and nothing was run for this identifier
         //     (it was taken at submit: this handler is the only one that got this far).
-        if now().unix() >= deadline.unix() {
+        if self.now().unix() >= deadline.unix() {
             return Err(ended((Outcome::Expired, "approval-after-deadline".into())));
         }
         if cancel.load(Ordering::SeqCst) {

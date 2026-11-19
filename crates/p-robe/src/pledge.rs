@@ -90,6 +90,7 @@ impl PledgeLink {
         deadline: Timestamp,
         cancel: &AtomicBool,
         note: &dyn Fn(&str),
+        now: &dyn Fn() -> i64,
     ) -> Waited {
         let mut stream = match self.connect() {
             Ok(stream) => stream,
@@ -104,7 +105,7 @@ impl PledgeLink {
             // At the deadline the call is over: nothing is waited for after it. Whether pledge then
             // records `expired` or `cancelled` for a submitter that goes away is pledge's to settle
             // (`record.md` section 9: at or after the deadline, or within 2 seconds before it, `expired`).
-            if now_unix() >= deadline.unix() {
+            if now() >= deadline.unix() {
                 return Waited::Deadline;
             }
             if cancel.load(Ordering::SeqCst) {
@@ -129,10 +130,6 @@ impl PledgeLink {
             }
         }
     }
-}
-
-fn now_unix() -> i64 {
-    Timestamp::now().map_or(0, Timestamp::unix)
 }
 
 /// Whether there is something to read within `wait` (or the peer has closed).

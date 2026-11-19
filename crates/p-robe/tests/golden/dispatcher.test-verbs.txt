@@ -1,0 +1,92 @@
+$ probe sys kit -> exit 0   (a verb that runs)
+  record header: type,schema_version,noun,verb,host,ts
+  record installation: type,version,built_from,executable,os,arch,test_verbs,identity,euid,audit,lock_dir,lock_dir_problem,ssh_keygen,ssh_keygen_version,ssh_keygen_usable,ssh_keygen_problem,prover,prover_problem,service_certificate,service_certificate_days_left
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record summary: type,usable,verbs_ready,verbs_unavailable,problems,warnings,escaped_records,clipped_records
+  audit: event=start noun=sys verb=kit args='' identity=jan from=-
+  audit: event=done noun=sys verb=kit args='' identity=jan from=- rc=0 duration=<masked> bytes=<masked>
+$ probe test echo a=1 b -> exit 0   (a harmless test verb)
+  record header: type,schema_version,noun,verb,host,ts
+  record echo: type,identity,args
+  audit: event=start noun=test verb=echo args='a=1 b' identity=jan from=-
+  audit: event=done noun=test verb=echo args='a=1 b' identity=jan from=- rc=0 duration=<masked> bytes=<masked>
+$ probe test fail 2 -> exit 70   (a verb that was started and gave no usable result)
+  record header: type,schema_version,noun,verb,host,ts
+  audit: event=start noun=test verb=fail args=2 identity=jan from=-
+  audit: event=done noun=test verb=fail args=2 identity=jan from=- rc=70 duration=<masked> bytes=<masked> cause=verb-code:2
+$ probe test fail 0 -> exit 0   (a verb that exits 0 by itself)
+  record header: type,schema_version,noun,verb,host,ts
+  audit: event=start noun=test verb=fail args=0 identity=jan from=-
+  audit: event=done noun=test verb=fail args=0 identity=jan from=- rc=0 duration=<masked> bytes=<masked>
+$ probe rt jitter -> exit 3   (a verb that cannot run here)
+  stderr: probe: unavailable: rt jitter: needs prover jitter, which is specified and not built
+  record error: type,message
+  audit: event=unavailable reason='rt jitter: needs prover jitter, which is specified and not built' identity=jan from=- cmd='rt jitter'
+$ probe sys nope -> exit 64   (an unknown verb)
+  stderr: probe: refused: unknown verb sys nope
+  audit: event=refused reason='unknown verb sys nope' identity=jan from=- cmd='sys nope'
+$ probe nope x -> exit 64   (an unknown noun)
+  stderr: probe: refused: unknown noun nope
+  audit: event=refused reason='unknown noun nope' identity=jan from=- cmd='nope x'
+$ probe run command -> exit 64   (the fallback command)
+  stderr: probe: refused: run command is offered by the service only
+  audit: event=refused reason='run command is offered by the service only' identity=jan from=- cmd='run command'
+$ probe test echo a b -> exit 64   (an argument that is not allowed)
+  stderr: probe: refused: bad argument 'a b'
+  audit: event=refused reason='bad argument '\''a b'\''' identity=jan from=- cmd='test echo a b'
+$ probe sys kit x -> exit 64   (a verb that takes no arguments, given one)
+  stderr: probe: refused: sys kit takes no arguments
+  audit: event=refused reason='sys kit takes no arguments' identity=jan from=- cmd='sys kit x'
+$ probe --within secret,lasting,outage,text sys kit -> exit 0   (with the approved rating (four tokens))
+  record header: type,schema_version,noun,verb,host,ts
+  record installation: type,version,built_from,executable,os,arch,test_verbs,identity,euid,audit,lock_dir,lock_dir_problem,ssh_keygen,ssh_keygen_version,ssh_keygen_usable,ssh_keygen_problem,prover,prover_problem,service_certificate,service_certificate_days_left
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record verb: type,noun,verb,status,reason
+  record summary: type,usable,verbs_ready,verbs_unavailable,problems,warnings,escaped_records,clipped_records
+  audit: event=start noun=sys verb=kit args='' identity=jan from=-
+  audit: event=done noun=sys verb=kit args='' identity=jan from=- rc=0 duration=<masked> bytes=<masked>
+$ probe --within secret,lasting,outage sys kit -> exit 64   (three tokens)
+  stderr: probe: refused: bad --within: expected exposure,damage,disruption,text|plain (four tokens)
+  audit: event=refused reason='bad --within: expected exposure,damage,disruption,text|plain (four tokens)' identity=jan from=- cmd='--within secret,lasting,outage sys kit'
+$ probe --within secret,lasting,outage,plain sys kit -> exit 64   (a marked verb approved as plain)
+  stderr: probe: refused: above-approved: the verb's output can carry text from the host, approved as plain
+  audit: event=refused reason='above-approved: the verb'\''s output can carry text from the host, approved as plain' identity=jan from=- cmd='--within secret,lasting,outage,plain sys kit'
+$ probe --within open,none,none,plain test peak -> exit 64   (above the approved rating)
+  stderr: probe: refused: above-approved: rated open,none,outage against approved open,none,none
+  audit: event=refused reason='above-approved: rated open,none,outage against approved open,none,none' identity=jan from=- cmd='--within open,none,none,plain test peak'
+$ probe --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 9999999999 sys kit -> exit 64   (the waiting form)
+  stderr: probe: refused: --until is more than ten minutes ahead
+  audit: event=refused reason='--until is more than ten minutes ahead' identity=jan from=- cmd='--call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 9999999999 sys kit' call=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11
+$ probe --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 9999999999999 sys kit -> exit 64   (a deadline more than ten minutes ahead)
+  stderr: probe: refused: bad --until: expected the call's deadline in seconds
+  audit: event=refused reason='bad --until: expected the call'\''s deadline in seconds' identity=jan from=- cmd='--call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 9999999999999 sys kit' call=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11
+$ probe --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 1 sys kit -> exit 76   (a deadline already past)
+  stderr: probe: expired (the deadline had passed before the call reached the dispatcher): the verb was not started
+  audit: event=expired reason='the deadline had passed before the call reached the dispatcher' identity=jan from=- cmd='--call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --until 1 sys kit' call=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11
+$ probe --until 1 sys kit -> exit 64   (--until without --call)
+  stderr: probe: refused: --until is only for a call that has --call
+  audit: event=refused reason='--until is only for a call that has --call' identity=jan from=- cmd='--until 1 sys kit'
+$ probe --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 sys kit -> exit 64   (a flag twice)
+  stderr: probe: refused: bad --call: a value is needed, and each once
+  audit: event=refused reason='bad --call: a value is needed, and each once' identity=jan from=- cmd='--call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 sys kit' call=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11
+$ probe sys kit --within open,none,none,text -> exit 64   (a flag after the noun)
+  stderr: probe: refused: argument starts with -; options are key=value --within
+  audit: event=refused reason='argument starts with -; options are key=value --within' identity=jan from=- cmd='sys kit --within open,none,none,text'
+$ probe sys kit, the identity's lock held by another -> exit 75
+  stderr: probe: busy (identity-busy): another call is running
+  audit: event=busy reason=identity-busy identity=jan from=- cmd='sys kit'
