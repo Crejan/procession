@@ -270,6 +270,15 @@ nothing else.
 At the deadline without an approval it answers the agent's call with
 "expired". A refusal or a decline it passes on as that.
 
+**The service's connection to the broker (stage 2: not built).** Today p-robe has only `service.sock` to a local pledge (stage 1: a Unix socket on the same machine,
+`src/pledge.rs`, one request per connection, waiting until the deadline); the transport of `doc/approval-connections.md` section 4 (TLS to the broker, `submit`, `answer`,
+`cancel`, `ack`, resubmission) is **not built**, and the keep-alive below is **noted here for when it is, not built now.** The rule (A1): a service that is waiting on the broker for an
+answer **sends `{"schema_version":1,"type":"ping"}` every 30 seconds**; the broker answers each with `{"schema_version":1,"type":"pong"}`; **when the service has received nothing for 90 seconds it closes the
+connection and submits the same bytes again** (section 4 already makes a resubmission safe: a request the broker still holds is not checked or put to the pledge again, and the new connection takes the old one's place). Anything received
+(a `pong`, the `answer`) counts as "received something". The same bytes: the request as it was signed, never a new request. Tests to write with the transport: a fake broker that never answers (the service resubmits the same bytes after
+the silence, not before 90 s) and one that answers every `ping` with a `pong` (no resubmission while the answer is awaited, however long). The messages are p-act's (`ping`, `pong`); the clock is the service's own, read as it reads
+deadlines. Nothing of this touches stage 1: a local pledge on a Unix socket is dropped by the service when the connection breaks (`service_tests`: `a_connection_pledge_drops…`).
+
 All signatures are checked with `ssh-keygen -Y verify`. Used identifiers are
 kept on disk until their call's deadline, so that a restart does not forget
 them.

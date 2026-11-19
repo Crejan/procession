@@ -52,7 +52,7 @@ fn a_configuration_builds_a_broker_with_defaults_for_what_is_left_out() {
     );
     let path = write(dir.path(), "page.json", &config_text(dir.path(), ""));
     let config = Config::read(&path).unwrap();
-    assert_eq!((config.waiting_per_agent, config.max_connections, config.max_connections_per_address), (5, 512, 16));
+    assert_eq!((config.waiting_per_agent, config.max_connections, config.max_connections_per_address), (5, 512, 64));
     // the first start is explicit: without a register the broker is not built
     assert!(matches!(config.build(), Err(ConfigError::State(_))));
     p_age::core::Core::init_state(&dir.path().join("register.json")).unwrap();

@@ -250,6 +250,32 @@ async fn an_approval_by_a_blocked_key_is_given_no_clearance_and_the_pledge_is_to
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_approval_key_does_not_stop_a_sign_in_and_a_blocked_person_stays_connected_to_be_told() {
+    let (w, _socket, config) = world!();
+    // an approval key that is blocked: the sign-in is not stopped, and the key is in the standing's `blocked_keys`
+    let fp = fingerprint(&w, &w.jan_confirmed);
+    assert_eq!(page(&config, &["block", "--key", &fp]).await.0, 0);
+    let mut pledge = open_pledge(&w).await;
+    let standing = pledge.connect_as("jan", &w.jan_connection).await;
+    assert_eq!(
+        (standing["blocked"].clone(), standing["blocked_keys"].clone()),
+        (false.into(), serde_json::json!([fp]))
+    );
+    // the person becomes blocked while connected: a standing with `blocked: true` arrives (signed), and the connection stays
+    assert_eq!(page(&config, &["block", "jan"]).await.0, 0);
+    let standing = next_standing(&mut pledge).await;
+    assert_eq!(standing["blocked"], true);
+    let delegation = fingerprint(&w, &w.jan_delegation);
+    pledge.send_json(serde_json::json!({"schema_version":1,"type":"withdraw","delegation":delegation})).await;
+    assert_eq!(pledge.recv_type().await, "withdrawn", "still connected, and restricting is taken");
+    // and the next sign-in is refused `blocked`
+    let mut again = open_pledge(&w).await;
+    again.sign_in("jan", &w.jan_connection).await;
+    assert_eq!(again.recv().await["error"], "blocked");
+    again.expect_closed().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_a_delegation_key_or_an_agent_key_stops_the_calls_under_it() {
     let (w, _socket, config) = world!();
     let mut pledge = open_pledge(&w).await;

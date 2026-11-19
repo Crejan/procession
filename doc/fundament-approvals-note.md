@@ -49,7 +49,7 @@ hosts' keys. `access` and grants play no part (R10).
 |---|---|---|
 | `approval_keys` on a person row | `persons.yml` | a field |
 | `approval-broker`, with the approvals CA's slot | product `service-types.yml` | a type with a flag |
-| `agents: true`; the first type that carries it | product or site `service-types.yml` | a flag, a type |
+| `agents: true`; the first type that carries it, `probe` | product `service-types.yml` | a flag, a type |
 | `groups` on a binding of such a type | `services.yml` `params` | a typed parameter, required |
 | `approval-<host>-<service>` | derived flows | a row of the table |
 | `approval_view(site)`, `approval_directory(site)`, smaller queries | a module `approvals.py` | queries |
@@ -71,9 +71,9 @@ placeholders: the software defines its own.
 | an administrator may prolong a stale `directory.json` with `page directory extend` | decided by the owner |
 | on `hosted-ldap`, an account that is only suspended and keeps its groups keeps approving until its groups are removed or it is blocked | decided: the owner accepts the limit (point 7) |
 | C1, J3 (the name `probe`), J4, J6, J7 | decided as recommended |
-| J2, whether `probe` is a product type from the start or a site type first | open with the owner; both positions under [Open](#open-for-the-owner) |
+| J2: `probe` is a product type from the start | decided by the owner |
 | verbs marked `host_text` are not excluded from the automatic mode | decided; not a model matter |
-| whether, on a hosted site, `approval_keys` go on the person's `persons.yml` row | open with the owner (E, under [Open](#open-for-the-owner)) |
+| E: on a hosted site the approval keys go on the person's row in `persons.yml`, the row onboarding already uses; no loader change | decided by the owner |
 | J9, the sync job's bind account on a FreeIPA site | deferred until a FreeIPA site is ported |
 | the first sandboxes do not separate model and signer in stage 1 and do from stage 2 | decided by the owner; not a model question |
 
@@ -532,7 +532,7 @@ A type says it with a flag, and the site says whose agents may use it on the
 binding (decided: the binding's `groups` is the one home):
 
 ```yaml
-# service-types.yml
+# product service-types.yml
 probe:
   description: A host's diagnostics as rated verbs, offered to agents; acts only on a person's approval.
   tier: client
@@ -844,56 +844,46 @@ the dispatcher is the role's own file and is not in `grants_on`.
 
 ## Open, for the owner
 
-**E. Whether, on a hosted site, `approval_keys` go on the person's
-`persons.yml` row. Open.** The designer recommends yes: the operator
-certifies the keys at the converge, so they must be where the converge
-reads; the repository gives them a reviewed history; and the provider's
-`sshPublicKeys` is a list of login keys, which must never be the same list.
+Nothing is open but **J9**, deferred until a FreeIPA site is ported (last in
+the list below).
 
-No loader change is needed. An approver's row has what any row needs
-(`given`, `family`, and `profile` or the site's `default_profile`) plus
-`approval_keys`; `groups` is refused as on any directory site, and the row
-says nothing of `enabled` that the broker reads. Re-read on `develop`
-(3d0c177): the person row requires `given` and `family`
-(`load_identity.py:408`), and the profile is the row's or the site's
-default (`people.py:448`). A hosted site's `persons.yml` "may be empty", and
-a row the site keeps "is a directory site's: `groups` refused, `uid` a pin
-inside the range" (`doc/model/people.md:36-37`).
+**E. On a hosted site the approval keys go on the person's row in
+`persons.yml`. Decided by the owner;** no loader change. The reasons: the
+operator certifies the keys at the converge, so they must be where the
+converge reads; the repository gives them a reviewed history; and the
+provider's `sshPublicKeys` is a list of login keys, which must never be the
+same list.
 
-The question is smaller than it looks, because `onboard` takes its person
-from a `persons.yml` row: `hosted.onboard_inputs` (`hosted.py`, from line
-168) refuses a login with no row, refuses a row that is not enabled ("has
-left; onboarding is for an active person"), and reads the row's `given`,
-`family`, `uid`, `keys` and the profile's groups. So a site that onboards
-through the playbook has the rows anyway, and E shrinks to "`approval_keys`
-go on that row". `offboard` needs no row (`hosted.offboard_inputs`). The
-first hosted site's file is `{}` today, so nobody there has been onboarded
-through the playbook yet. *This note's recommendation:* yes, on the row;
-the alternative is a second home for approval keys, which the model has no
-shape for.
+An approver's row has what any row needs (`given`, `family`, and `profile`
+or the site's `default_profile`) plus `approval_keys`; `groups` is refused
+as on any directory site, and the row says nothing of `enabled` that the
+broker reads. Read on `develop` (3d0c177): the person row requires `given`
+and `family` (`load_identity.py:408`), and the profile is the row's or the
+site's default (`people.py:448`). A hosted site's `persons.yml` "may be
+empty", and a row the site keeps "is a directory site's: `groups` refused,
+`uid` a pin inside the range" (`doc/model/people.md:36-37`).
 
-**J2. Whether `probe` is a product type from the start. Open:** what the
-owner accepted is not clear, so both positions stand.
+It is the row onboarding already uses: `hosted.onboard_inputs` (`hosted.py`,
+from line 168) refuses a login with no row, refuses a row that is not
+enabled ("has left; onboarding is for an active person"), and reads the
+row's `given`, `family`, `uid`, `keys` and the profile's groups. So a site
+that onboards through the playbook has the rows anyway. `offboard` needs no
+row (`hosted.offboard_inputs`). The first hosted site's file is `{}` today,
+so nobody there has been onboarded through the playbook yet.
 
-- *The designer's:* `probe` aims at the product type from the start.
-- *This note's earlier one:* the flags, the field, the flow and
-  `approval-broker` in the product; `probe` as a site type on the first
-  site, and a product row once a second site binds it. Its basis was "a
-  fact only one site has is site data" (the port workspace's `CLAUDE.md`)
-  and "never designed ahead" (fundament's).
-
-fundament's rules do not forbid the designer's way, and this is no conflict
-for the owner. The rule about one site's facts is about a site's names and
-values, not about mechanism; a type is "added when a ported role or a
-site's inventory needs it", and the first site needs it. Two facts of the
-model speak for the product from the start. "A site row named like a
-product row is refused" (`doc/model/catalogue.md`, Two layers), so a site
-type `probe` would stop the load at the upgrade that ships the product's,
-with the row to delete and the role to move. And the type's name is on the
-wire and in every service certificate (J3), so the product could not take
-another name to avoid that. A second site is already planned. Against it:
-the product then ships a type, a role and a kit program before a second
-site has shown it fits two. *This note now leans to the designer's way.*
+**J2. `probe` is a product type from the start. Decided by the owner.** The
+basis: a type is "added when a ported role or a site's inventory needs it",
+and the first site needs it; the rule that "a fact only one site has is
+site data" is about a site's names and values, not about mechanism. "A site
+row named like a product row is refused" (`doc/model/catalogue.md`, Two
+layers), so a site type `probe` would have stopped the load at the upgrade
+that ships the product's, with the row to delete and the role to move; and
+the type's name is on the wire and in every service certificate (J3), so
+the product could not have taken another name to avoid that. A second site
+is already planned. What it costs: the product ships a type, a role and a
+kit program before a second site has shown they fit two. Not chosen: `probe`
+as a site type on the first site and a product row once a second site binds
+it, this note's earlier recommendation.
 
 **Decided, with what each rested on:**
 

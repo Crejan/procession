@@ -322,6 +322,12 @@ pub enum End {
     /// The broker refused the sign-in because the connection key or the person is blocked (`error blocked`
     /// before `ready`): not a fault to retry in a loop.
     Blocked,
+    /// The broker answered the sign-in with `error signin`: it did not accept it. Nothing kept changes.
+    SignIn,
+    /// The broker told this pledge `superseded`: another program signed in with its key. Not an ordinary loss.
+    Superseded,
+    /// Nothing was received for [`SILENCE`]: the connection is closed and made again.
+    Silent,
     /// The link was stopped.
     Stopped,
 }
@@ -347,6 +353,8 @@ pub struct Session {
     carried_noted: bool,
     /// Why the broker cannot clear right now, while it cannot (told and recorded once per entering).
     not_ready: Option<NotReadyReason>,
+    /// How long nothing may be received before the connection is closed.
+    silence: Duration,
     /// What the session sends first: the lines of the sign-in.
     pub signed_in: bool,
 }
@@ -357,6 +365,12 @@ fn sign_connection_document(shared: &Shared, document: &[u8]) -> Option<String> 
 }
 
 impl Session {
+    /// For tests: how long nothing may be received before the connection is closed.
+    #[cfg(test)]
+    pub(crate) fn set_silence(&mut self, silence: Duration) {
+        self.silence = silence;
+    }
+
     /// A session for a connection whose binding is `binding`.
     #[must_use]
     pub fn new(shared: Arc<Shared>, link: Arc<BrokerLink>, cfg: Arc<SessionConfig>, binding: Secret32) -> Self {
@@ -374,6 +388,7 @@ impl Session {
             responder_id,
             carried_noted: false,
             not_ready: None,
+            silence: SILENCE,
             signed_in: false,
         }
     }
@@ -402,6 +417,18 @@ impl Session {
             Ok(message) => message,
             Err(error) => return self.unreadable(&error),
         };
+        // What the broker says with `error` about this connection's own sign-in and standing, before anything else.
+        if let ToPledge::Exchange(exchange) = &message
+            && let Message::Error(error) = &**exchange
+        {
+            use p_act::exchange::ErrorCode;
+            match error.error {
+                ErrorCode::Superseded => return Err(End::Superseded),
+                ErrorCode::Blocked if self.phase != Phase::Ready => return Err(End::Blocked),
+                ErrorCode::Signin if self.phase != Phase::Ready => return Err(End::SignIn),
+                _ => {}
+            }
+        }
         let mut out = Vec::new();
         match (message, &self.phase) {
             (ToPledge::Challenge(nonce), Phase::AwaitChallenge) => {
@@ -446,6 +473,11 @@ impl Session {
                         ),
                     };
                     self.shared.event(event, json!({"why": words}));
+                    // The dialogs of what came through the broker close: no answer, nothing stored; the broker sends
+                    // them again with its standing, if their deadline allows. One record entry per closed request.
+                    self.shared
+                        .approvals
+                        .release_broker_waiting("the broker cannot clear right now: closed, to come again");
                     self.shared.dialogs.tell(&format!(
                         "{words}: nothing can be issued until it can; restrictions already known stay in force"
                     ));
@@ -456,11 +488,8 @@ impl Session {
                 self.registration(&delegation, Registration::NotRegistered(reason))
             }
             (ToPledge::Withdrawn { delegation, stored }, Phase::Ready) => self.withdrawn(delegation.as_str(), stored),
-            // `error blocked` before `ready` is the broker refusing the sign-in.
-            (ToPledge::Exchange(message), Phase::AwaitReady) if matches!(&*message, Message::Error(e) if e.error == p_act::exchange::ErrorCode::Blocked) =>
-            {
-                return Err(End::Blocked);
-            }
+            // The keep-alive: nothing to do; that anything was received is what resets the silence limit.
+            (ToPledge::Pong, Phase::Ready) => {}
             // `carried` is ignored in this step (hosts come from config.json); noted once.
             (ToPledge::Carried { .. }, Phase::Ready) => {
                 if !self.carried_noted {
@@ -497,9 +526,6 @@ impl Session {
             }
             Message::Cancel(cancel) => self.shared.approvals.cancel(&cancel.request, self.responder_id, self.now()),
             Message::Error(error) => {
-                if error.error == p_act::exchange::ErrorCode::Blocked && self.phase != Phase::Ready {
-                    return Err(End::Blocked);
-                }
                 return Err(End::Protocol(format!("the broker sent error {}", error.error.wire())));
             }
             Message::Answer(_) | Message::Hello => {
@@ -605,6 +631,7 @@ impl Session {
         let hello = Self::hello();
         transport.write_line(&hello).map_err(End::Io)?;
         let started = Instant::now();
+        let mut last_received = Instant::now();
         let mut last_sent = Instant::now();
         let mut last_resend = Instant::now();
         loop {
@@ -616,10 +643,16 @@ impl Session {
                 last_sent = Instant::now();
             }
             if let Some(line) = transport.read_line(TICK).map_err(End::Io)? {
+                last_received = Instant::now();
                 for reply in self.handle(&line)? {
                     transport.write_line(&reply).map_err(End::Io)?;
                     last_sent = Instant::now();
                 }
+            }
+            // Anything received counts. Nothing for the silence limit: the connection is dead or the broker is; close
+            // it and make it again (the 30 s ping is answered by the broker, so a live one is never this quiet).
+            if last_received.elapsed() >= self.silence {
+                return Err(End::Silent);
             }
             if self.phase != Phase::Ready && started.elapsed() > Duration::from_secs(SIGNIN_SECONDS) {
                 return Err(End::Protocol("the sign-in did not finish in time".into()));
@@ -688,8 +721,30 @@ impl Transport for Box<dyn DynTransport> {
     }
 }
 
-/// How long after a refused sign-in (blocked) pledge waits before it tries again.
-const BLOCKED_RETRY: Duration = Duration::from_secs(600);
+/// The ceiling of the ordinary backoff, and the pace of a connection the broker refused (`blocked`, `signin`,
+/// `superseded`): asked again about every minute, not from 1 s.
+pub const PAUSE_RETRY: Duration = Duration::from_secs(60);
+/// Nothing received for this long: the connection is closed and made again.
+pub const SILENCE: Duration = Duration::from_secs(90);
+
+/// What a refusal of the broker is called in the record, and said to the person, if the connection ended as one.
+fn pause_of<T>(result: &Result<T, End>) -> Option<(&'static str, &'static str)> {
+    match result {
+        Err(End::Blocked) => Some((
+            "broker-signin-blocked",
+            "the broker refused the sign-in: the connection key or the person is blocked (kept as a restriction)",
+        )),
+        Err(End::SignIn) => Some((
+            "broker-signin-refused",
+            "the broker did not accept the sign-in: ask an administrator whether the connection key is the one the site holds",
+        )),
+        Err(End::Superseded) => Some((
+            "broker-superseded",
+            "the broker says another program signed in with this key and replaced this connection: is a second pledge running with the same keys?",
+        )),
+        _ => None,
+    }
+}
 
 /// Starts the link: a supervisor thread that connects with `connect` (which returns a ready transport, the
 /// handshake done), runs a session, and reconnects with [`backoff`]. Returns the handle.
@@ -706,6 +761,7 @@ pub fn start(
         let mut paused_for: Option<&'static str> = None;
         while !thread_link.stop.load(Ordering::SeqCst) {
             let mut signed_in = false;
+            let mut paused = false;
             match connect() {
                 Ok(mut transport) => {
                     // What was queued for an older connection is not for this one.
@@ -716,24 +772,24 @@ pub fn start(
                                 Session::new(Arc::clone(&shared), Arc::clone(&thread_link), Arc::clone(&cfg), binding);
                             let result = session.run(&mut transport, &rx);
                             signed_in = session.signed_in;
-                            let pause = match &result {
-                                Err(End::Blocked) => Some((
-                                    BLOCKED_RETRY,
-                                    "broker-signin-refused",
-                                    "the broker refused the sign-in: the connection key or the person is blocked",
-                                )),
-                                _ => None,
-                            };
-                            if let Some((retry, event, why)) = pause {
-                                // Told once to the person (record and stderr); asked again at a steady, slow pace:
-                                // not a wrong sign-in, and never a loop.
+                            let pause = pause_of(&result);
+                            paused = pause.is_some();
+                            if let Some((event, why)) = pause {
+                                // Told once per entering (record and the person); asked again at the ceiling, never
+                                // from the 1 s start: a refusal is not a fault to loop on.
                                 if paused_for != Some(event) {
                                     shared.event(event, json!({"why": why}));
                                     shared.dialogs.tell(why);
-                                    eprintln!("pledge: {why}; trying again every {} seconds", retry.as_secs());
+                                    eprintln!("pledge: {why}; trying again in about {} seconds", PAUSE_RETRY.as_secs());
+                                    if matches!(result, Err(End::Blocked)) {
+                                        // Heard at the sign-in, kept like a block in a standing.
+                                        if shared.broker_state.note_blocked().unwrap_or(false) {
+                                            shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
+                                        }
+                                    }
                                 }
                                 paused_for = Some(event);
-                                delay = retry;
+                                delay = PAUSE_RETRY;
                             } else if let Err(end) = result {
                                 shared.event(
                                     "broker-connection-ended",
@@ -746,12 +802,11 @@ pub fn start(
                 }
                 Err(e) => eprintln!("pledge: cannot reach the broker: {e}"),
             }
-            if signed_in {
+            if signed_in && !paused {
                 paused_for = None;
             }
-            if delay != BLOCKED_RETRY || signed_in {
-                delay = backoff(delay, signed_in, jitter());
-            }
+            delay =
+                if paused { PAUSE_RETRY.mul_f64(1.0 + 0.25 * jitter()) } else { backoff(delay, signed_in, jitter()) };
             let until = Instant::now() + delay;
             while Instant::now() < until && !thread_link.stop.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(100));

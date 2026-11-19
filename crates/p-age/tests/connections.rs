@@ -172,7 +172,7 @@ async fn a_connection_that_says_nothing_is_closed() {
         line: Duration::from_millis(300),
         first_line: Duration::from_millis(300),
         signin: Duration::from_millis(300),
-        pledge_silence: Duration::from_millis(500),
+        silence: Duration::from_millis(500),
     };
     let w = World::with(Settings::default(), quick);
     let mut c = open_raw_on(&w.broker, BINDING, quick);
@@ -308,6 +308,7 @@ async fn a_service_that_lost_its_connection_submits_the_same_bytes_and_gets_the_
     assert_eq!(service_answer(&mut again).await.outcome, Outcome::Declined);
     // pledge was not asked a second time
     pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(pledge.recv_type().await, "pong");
     assert!(tokio::time::timeout(Duration::from_millis(200), pledge.lines.read(None)).await.is_err());
 }
 
@@ -623,7 +624,7 @@ async fn a_line_that_is_not_finished_in_time_and_a_silent_pledge_are_told_so() {
         line: Duration::from_millis(300),
         first_line: Duration::from_millis(300),
         signin: Duration::from_millis(300),
-        pledge_silence: Duration::from_millis(500),
+        silence: Duration::from_millis(500),
     };
     let w = World::with(Settings::default(), quick);
     // a connection that sends nothing, or begins a first line and does not finish it, is closed without a word
@@ -749,6 +750,7 @@ async fn registering_is_refused_while_the_register_cannot_be_written_and_works_a
     assert_eq!((reply["type"].as_str(), reply["reason"].as_str()), (Some("not-registered"), Some("unavailable")));
     assert!(reply["delegation"].as_str().unwrap().starts_with("SHA256:"));
     pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(pledge.recv_type().await, "pong");
     assert!(tokio::time::timeout(Duration::from_millis(300), pledge.lines.read(None)).await.is_err());
     assert!(w.broker.degraded().is_some());
     // nothing was permitted: a request under that delegation is refused
@@ -789,6 +791,7 @@ async fn restricting_goes_on_while_the_register_cannot_be_written_and_the_withdr
     pledge.send_json(withdraw.clone()).await;
     assert_eq!(pledge.recv().await["stored"], false);
     pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(pledge.recv_type().await, "pong");
     assert!(tokio::time::timeout(Duration::from_millis(300), pledge.lines.read(None)).await.is_err(), "nothing else");
     assert!(w.broker.degraded().is_some());
     // an administrator's block: in force, and the answer says it is not stored
@@ -922,4 +925,70 @@ async fn without_a_valid_directory_a_pledge_is_let_in_without_a_standing_and_onl
     let w = World::new();
     let mut c = open_pledge(&w).await;
     assert_eq!(c.connect_as("jan", &w.jan_connection).await["n"], 0);
+}
+
+#[tokio::test]
+async fn every_ping_is_answered_with_a_pong_on_both_kinds_of_connection() {
+    let w = World::new();
+    let pong = serde_json::json!({"schema_version":1,"type":"pong"});
+    // a pledge's connection, after sign-in
+    let mut pledge = open_pledge(&w).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+    for _ in 0..2 {
+        pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+        assert_eq!(pledge.recv().await, pong);
+    }
+    // a service's connection, after its `submit` (it pings while it waits)
+    register(&w, &mut pledge).await;
+    let submit = w.submit(1, 120);
+    let mut service = open_service(&w);
+    service.send(&submit_line(&submit)).await;
+    assert_eq!(pledge.recv_type().await, "submit");
+    for _ in 0..2 {
+        service.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+        assert_eq!(service.recv().await, pong);
+    }
+}
+
+#[tokio::test]
+async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and_a_pinging_one_is_not_cut() {
+    let quick = Timeouts {
+        line: Duration::from_millis(300),
+        first_line: Duration::from_millis(300),
+        signin: Duration::from_millis(300),
+        silence: Duration::from_millis(600),
+    };
+    let w = World::with(Settings::default(), quick);
+    let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+    register(&w, &mut pledge).await;
+    let submit = w.submit(1, 120);
+    let mut silent = open_service_on(&w.broker, quick);
+    silent.send(&submit_line(&submit)).await;
+    wait_held(&w, 1).await;
+    // a service that says nothing more is closed after the silence, told `timeout`, as a pledge is
+    assert_eq!(silent.recv().await["error"], "timeout");
+    silent.expect_closed().await;
+    // a broken connection does not cancel: the request is still held
+    assert_eq!(w.broker.held_count(), 1);
+    // the same bytes again attach to it; a service that pings is never cut, though what the broker sends does not count
+    let mut waiting = open_service_on(&w.broker, quick);
+    waiting.send(&submit_line(&submit)).await;
+    let pong = serde_json::json!({"schema_version":1,"type":"pong"});
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+        assert_eq!(waiting.recv().await, pong);
+    }
+    assert_eq!(w.broker.held_count(), 1, "past the silence, and still connected: it pinged");
+    // and it is answered when the approval comes (the pledge's own connection was cut by the same rule: sign in again)
+    let mut again = open_pledge_on(&w.broker, BINDING, quick).await;
+    again.sign_in("jan", &w.jan_connection).await;
+    assert_eq!(again.recv_type().await, "ready");
+    assert_eq!(again.recv_type().await, "notice");
+    assert_eq!(again.recv_type().await, "submit");
+    let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
+    again.send(&approval_line(hash_of(&submit), &approval)).await;
+    let answer = service_answer(&mut waiting).await;
+    assert!(matches!(answer.outcome, Outcome::Approved(_)), "{answer:?}");
 }

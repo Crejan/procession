@@ -2958,6 +2958,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "p-lace"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "p-ermit",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "p-ledge"
 version = "0.0.0"
 dependencies = [

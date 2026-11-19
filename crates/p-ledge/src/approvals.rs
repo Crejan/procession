@@ -73,6 +73,9 @@ struct Inflight {
     /// Set with `cancelled` when the request is refused for a reason that arrived while it waited (a block, a
     /// withdrawal): the dialog closes and the answer is `refused` with it.
     refused: Arc<Mutex<Option<PledgeReason>>>,
+    /// Set with `cancelled` when the broker cannot clear right now: the dialog closes, nothing is answered or stored, the
+    /// broker sends the request again with its next standing. The words say why.
+    released: Arc<Mutex<Option<&'static str>>>,
     agent: Option<String>,
 }
 
@@ -153,6 +156,23 @@ impl Approvals {
         }
     }
 
+    /// The broker cannot clear right now: the dialogs of the requests that came only through the broker close, with no
+    /// answer and nothing stored (the broker sends them again with its next standing, if their deadline allows). A
+    /// request `service.sock` also holds is not the broker's and is left alone. How many were closed.
+    pub fn release_broker_waiting(&self, why: &'static str) -> usize {
+        let Ok(open) = self.inflight.lock() else { return 0 };
+        let now = Timestamp::now().map_or(1, Timestamp::unix);
+        let mut closed = 0;
+        for entry in open.values().filter(|e| !e.responders.is_empty() && e.responders.iter().all(|r| r.via_broker)) {
+            if let Ok(mut released) = entry.released.lock() {
+                released.get_or_insert(why);
+            }
+            entry.cancelled.store(now.max(1), Ordering::SeqCst);
+            closed += 1;
+        }
+        closed
+    }
+
     /// Every connection that has these requests open is gone.
     pub fn cancel_all(&self, hashes: &[DocumentHash], responder: u64, now: i64) {
         for hash in hashes {
@@ -168,6 +188,8 @@ enum Ending {
     Refused(PledgeReason),
     Expired,
     Cancelled,
+    /// Closed because the broker cannot clear right now (not answered, not stored).
+    Released,
 }
 
 /// What the record says about a request, as far as it was found out.
@@ -246,6 +268,7 @@ pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
         return;
     }
     let refused = Arc::new(Mutex::new(None));
+    let released = Arc::new(Mutex::new(None));
     let cancelled = {
         let Ok(mut open) = approvals.inflight.lock() else { return };
         if let Some(entry) = open.get_mut(&key) {
@@ -262,13 +285,14 @@ pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
                 responders: vec![responder.clone()],
                 cancelled: Arc::clone(&cancelled),
                 refused: Arc::clone(&refused),
+                released: Arc::clone(&released),
                 agent: None,
             },
         );
         cancelled
     };
     let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
-    let ending = process(shared, submit, &key, &cancelled, &refused, &mut facts);
+    let ending = process(shared, submit, &key, &cancelled, &refused, &released, &mut facts);
     finish(shared, hash, ending, facts);
 }
 
@@ -288,6 +312,7 @@ pub fn refuse_malformed(shared: &Shared, hash: DocumentHash, responder: &Respond
             responders: vec![responder.clone()],
             cancelled: Arc::new(AtomicI64::new(0)),
             refused: Arc::new(Mutex::new(None)),
+            released: Arc::new(Mutex::new(None)),
             agent: None,
         });
     }
@@ -347,6 +372,7 @@ fn process(
     hash: &str,
     cancelled: &Arc<AtomicI64>,
     refused: &Arc<Mutex<Option<PledgeReason>>>,
+    released: &Arc<Mutex<Option<&'static str>>>,
     facts: &mut Facts,
 ) -> Ending {
     let approvals = &shared.approvals;
@@ -521,6 +547,11 @@ fn process(
                     Ending::Declined
                 }
                 Dialog::Timeout => Ending::Expired,
+                Dialog::Cancelled if released.lock().is_ok_and(|r| r.is_some()) => {
+                    // The broker cannot clear right now: closed, not answered, not stored; it comes again with the standing.
+                    facts.why = released.lock().ok().and_then(|r| *r);
+                    Ending::Released
+                }
                 Dialog::Cancelled if refused.lock().is_ok_and(|r| r.is_some()) => {
                     // A block or a withdrawal arrived while it waited.
                     refuse(refused.lock().ok().and_then(|r| *r).unwrap_or(PledgeReason::Blocked))
@@ -597,6 +628,7 @@ fn entry(hash: &str, ending: &Ending, facts: &Facts) -> Value {
         Ending::Refused(reason) => ("refused", Some(reason.wire())),
         Ending::Expired => ("expired", None),
         Ending::Cancelled => ("cancelled", None),
+        Ending::Released => ("closed", None),
     };
     entry.insert("result".into(), result.into());
     if let Some(reason) = reason {
@@ -676,7 +708,7 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
         Ending::Declined => Outcome::Declined,
         Ending::Refused(reason) => Outcome::Refused(Refused::Pledge(reason)),
         Ending::Expired => Outcome::Expired(By::Pledge),
-        Ending::Cancelled => return,
+        Ending::Cancelled | Ending::Released => return,
     };
     let answer = answer_for(hash, outcome);
     for responder in responders {

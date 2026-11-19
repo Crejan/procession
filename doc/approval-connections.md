@@ -8,7 +8,7 @@ three transports:
 
 | Stage | Hop | Sends `submit` | Sends `answer` | Who connects | Specified in |
 |---|---|---|---|---|---|
-| 1 | service to pledge, `service.sock` | the service | pledge | the service | `crates/p-ledge/proposals/service-sock.md`, until it is a section here |
+| 1 | service to pledge, `service.sock` | the service | pledge | the service | `crates/p-ledge/proposals/service-sock.md`. It stays there: stage 1 is frozen (`approval-formats.md`, section 1) |
 | 2 | service to broker | the service | the broker | the service | section 4 |
 | 2 | broker to pledge | the broker | pledge | pledge | section 5 |
 
@@ -20,9 +20,13 @@ Not here: agent to service (MCP over HTTP; `approval-formats.md` section 9) and
 the Unix-socket transport of stage 1.
 
 Status: a draft, written by the p-age agent, reconciled with p-ledge's and
-p-robe's sides, and decided by the designer in its open points as of
-2026-11-11 (section 9 says which). The designer has read sections 1, 2 and 9
-in full and decided the rest on summaries. Nothing implements it. It was checked against
+p-robe's sides, and decided by the designer in its open points (section 9
+says which). The designer read it whole, against `crates/p-age/SPEC.md` and
+section 4 of `crates/p-ledge/SPEC.md`, at commit c1df089 on 2026-11-19.
+Built through stage 2 in `p-act` (the codec), `p-age` (the broker) and
+`p-ledge` (pledge's side). The service's side of the broker transport
+(section 4) is not yet built in `p-robe`. The forms of stage 2 are not
+frozen (`approval-formats.md`, section 1). It was checked against
 `crates/p-age/SPEC.md` ("What it must not be able to do") and against the table
 "Who checks what" of `approvals.md` section 5; section 7 gives the result,
 message by message. Numbers are proposals, like those of `approvals.md`
@@ -63,7 +67,7 @@ the transport's are listed where they occur:
 
 | Transport parameter | `service.sock` | service to broker | broker to pledge |
 |---|---|---|---|
-| open requests per connection | 16 | 1 | not limited by the connection (the broker's per-agent and per-person settings limit) |
+| open requests per connection | 16 | 1 | not limited by the connection (the broker's per-agent setting limits; there is no per-person limit, section 4) |
 | a connection that ends | cancels its open requests | does **not** cancel: the request stays to its deadline so that the service can submit it again and attach (section 4); only `cancel` cancels | does not cancel: the broker keeps the requests and delivers them again (section 5) |
 
 ## 3. The shared exchange
@@ -174,7 +178,7 @@ Shared codes: `malformed-line` (not JSON, a member or string that breaks the
 rules), `line-too-long`, `unsupported-version`, `unknown-type`,
 `too-many-open` (more open requests than the transport allows). The broker's
 own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
-(section 5).
+(sections 4 and 5; `timeout` is the answer to silence on either transport).
 
 ### 3.6 Rules for every receiver
 
@@ -183,7 +187,9 @@ own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
   time, nothing else).
 - **A service never acts on `result`.** It acts only by verifying, itself,
   approval and clearance as `approval-formats.md` section 7 and `approvals.md`
-  section 5 say. `declined`, `refused` and `expired` it passes on to the agent as
+  section 5 say. The clearance names the approval it cleared (`approval`: the
+  hash of the armoured approval signature, `approval-formats.md` section 6),
+  and the service checks that this is the approval it holds. `declined`, `refused` and `expired` it passes on to the agent as
   those and acts on none. A service that never gets an answer answers its agent
   "expired" at the call's deadline by itself (R7).
 - **The deadline is the call's.** Whoever holds a request (service, broker,
@@ -221,19 +227,22 @@ tells its agent is coarser; that is p-robe's document, not this one. The
 exchange has no notice that a request was shown to the person.
 
 **The broker's reasons** (`by` is `broker`; the first failing check of
-`SPEC.md` is the answer):
+`SPEC.md` is the answer). The order is check 0, 1, 2, then **2a**: the
+broker is not ready (`not-ready` or `directory-stale`, below), then 3 and
+4. A request that fails check 0, 1 or 2 is answered with that check's code
+whatever the broker's state.
 
 | `reason` | Check |
 |---|---|
 | `bad-request` | the request does not parse, or is not signed by a service key that a host of the site certified, or host and service are not the ones the call names (check 1) |
 | `deadline` | check 0 of `SPEC.md`: the call's deadline is past, or more than 10 minutes ahead (the tolerated difference applies to the second only). A limit that bounds what the broker holds, not a trust |
 | `delegation` | the call is not signed under a delegation that is registered and not ended or withdrawn (check 2). One code for the three: the agent is not told which |
-| `person` | the person is not enabled in the site project, or is blocked (check 3). One code |
-| `not-entitled` | R10 (check 4): none of the delegation's groups (the extension of its certificate and nowhere else) is a group the person is in and that the service's binding names for this host |
+| `person` | the person is not enabled for the broker (in the site file and active, section 5), or is blocked (check 3). One code |
+| `not-entitled` | R10 (check 4): none of the delegation's groups (the extension of its certificate and nowhere else) is a group the person is in and that the service's binding names for this host. Stage 3: in stage 2 no binding is read, and this check is not made |
 | `too-many-waiting` | the agent already has as many requests waiting as the site allows |
 | `busy` | the broker's own limits (section 4): too many open, try again soon. It has this one meaning |
-| `not-ready` | the broker is up and cannot vouch for anything: it has no valid certificate of its own (`crates/p-age/SPEC.md`). A service that hears it does not send the same request again in a loop; it tells the agent `unavailable` and logs the exact code. If a person's approval came back while the broker was in this state, the service is answered `refused` `not-ready`, there is no clearance, and the broker logs that an approval was lost to its own state |
-| `directory-stale` | the broker has no valid directory data: who is active and who is in which group is not known to it (in stage 2: no valid `directory.json` beside the site file; from stage 3 also: the file is older than the site allows). Nobody is cleared; blocks and withdrawals still work. A service tells the agent `unavailable` and logs the exact code, as for `not-ready`. A pledge is not refused for it: it is let in and told `not-ready` with the reason `directory` (section 5) |
+| `not-ready` | check 2a: the broker is up and cannot vouch for anything, because it has no valid certificate of its own (`crates/p-age/SPEC.md`). Also said when both this and `directory-stale` hold. One rule toward a service, the same for both codes: (i) a new `submit` passes checks 0, 1 and 2 and is then refused with the code; it is not held. (ii) A request already held when the state begins stays held to its deadline. (iii) An approval that comes back during the state is refused with that same code, there is no clearance, and the broker logs `approval-lost:<code>`. A service that hears the code does not send the same request again in a loop; it tells the agent `unavailable` and logs the exact code |
+| `directory-stale` | check 2a: the broker has no valid directory data: who is active and who is in which group is not known to it (in stage 2: no valid `directory.json` beside the site file; from stage 3 also: the file is older than the site allows). Nobody is cleared; blocks and withdrawals still work. Toward a service the rule is that of `not-ready`, (i) to (iii), with this code. A pledge is not refused for it: it is let in and told `not-ready` with the reason `directory` (section 5) |
 
 **pledge's answer is final until the call's deadline.** pledge keeps its answers
 on disk, and the same bytes submitted again get **the same answer again** from
@@ -304,6 +313,15 @@ address.
    so that the broker may drop the answer it held; the broker closes.
    A service that wants to give up sends `cancel` and closes.
 
+**Keeping the connection.** While it waits, the service sends
+`{"schema_version":1,"type":"ping"}` every 30 s, and the broker answers each
+with `{"schema_version":1,"type":"pong"}`. A service that has received
+nothing for 90 s (the silence) closes the connection and submits the same
+bytes again, as below. The broker closes a connection on which it has
+received nothing for 90 s with `error` `timeout`; the request stays held. So
+a service that pings is never cut, and one that has died frees its
+connection.
+
 **A broken connection does not cancel.** The request's bytes are the service's to
 keep until the deadline. If the connection breaks, or the broker restarts, the
 service submits **the same bytes** again:
@@ -337,11 +355,38 @@ the broker holds an approval; the designer accepted it and `SPEC.md` says so
 An approval is not a secret and is of use only to the service whose request it
 signs. Without it a lost connection costs the person a second dialog.
 
-**Limits** (the port is open to anyone who can reach it): a bounded number of
-connections per source address and in total; the signature is checked after the
-cheap checks (size, parse, deadline, host and service known), so that a
-stranger's line costs little; the number of `ssh-keygen` runs at once is
-bounded, and above it the answer is `refused` `busy`.
+**Limits** (the port is open to anyone who can reach it). The signature is
+checked after the cheap checks (size, parse, deadline, host and service
+known), so that a stranger's line costs little. The numbers, for both
+transports of the broker:
+
+| What | Value | Setting |
+|---|---|---|
+| connections in total | 512 | `max_connections` |
+| connections per source address | 64 | `max_connections_per_address`. An address is not a machine: an office behind one NAT address has every person's pledge on it, and a host's services hold one connection per waiting request |
+| TLS handshake | 10 s | no |
+| back-off after a failed accept | 100 ms | no |
+| a begun line is finished | within 10 s | no |
+| the first line (a service's `submit`, a pledge's `hello`) | within 10 s of connecting | no |
+| the sign-in is answered | within 10 s of the challenge (apart from the nonce, which is good for 30 s, section 5) | no |
+| silence, after which a connection is closed (`error` `timeout`) | 90 s | no |
+| the sweep of deadlines and of the broker's own readiness | every 1 s | no |
+| the broker's certificate and the certificates directory are read again | every 60 s | no |
+| the register is tried again while it cannot be stored | every 60 s | no |
+| `admin.sock` | one command per connection, sent within 10 s, at most 4096 bytes | no |
+| `ssh-keygen` runs at once | 8; above it the answer is `refused` `busy` | no: a property of the program, not of a site |
+| requests waiting per agent | 5; above it `too-many-waiting` | `waiting_per_agent` |
+| a deadline | at most 600 s ahead, plus 60 s of tolerated clock difference | no (`p-act`) |
+| a delegation | at most 24 h | no (`p-act`) |
+| sizes | a line 96 KiB, a request 32 KiB, a call 16 KiB, a connection document 1 KiB, a standing 64 KiB | no (`p-act`) |
+
+**No limit per person and none in total on held requests.** A request is
+held only after checks 0 to 2, so only under a registered delegation. A
+delegation exists only by the person's own issuing, with a presence check,
+and each holds at most five. What a person can have waiting is bounded by
+what that person started, and a stranger adds nothing to the held set. If a
+site ever shows this to be wrong, a per-person setting is one check and no
+message.
 
 ## 5. Pledge to broker
 
@@ -404,9 +449,16 @@ once, for 30 s by its own timer. On success:
 ```
 
 then, in this order: the **standing** (below), a carried document if it holds
-one, then every request that waited (below). On failure: `error` with `signin`
-(or `blocked` for a person or a key that is blocked, after the signature
-verified), and close.
+one, then every request that waited (below). On failure: `error` with `signin`,
+and close. After the signature verified, a sign-in is refused with `error`
+`blocked`, and closed, for a blocked person and for a blocked connection
+key. A blocked approval key does not stop a sign-in: it appears in
+`blocked_keys` of the standing.
+
+**A block on a live connection.** A person who becomes blocked gets the
+standing with `blocked: true` and stays connected, so that the block arrives
+signed; the next sign-in is refused. A connection whose own key becomes
+blocked is closed with `error` `blocked` at once.
 
 **A broker that cannot vouch still lets a pledge in.** While the broker has no
 valid certificate of its own, or no usable directory data (who is active and
@@ -427,12 +479,18 @@ for what the person is told. On it only what restricts is served: `withdraw`
 is taken and answered as always, and nothing that permits (a registration is
 answered `not-registered` with `unavailable`). When the certificate becomes
 valid, or the directory data usable again, the broker sends the standing
-without a new sign-in. A pledge that is connected when the certificate ends
+without a new sign-in, followed by every waiting request, as at sign-in. The
+standing's `n` does not start again: it continues from the last standing of
+this connection, and pledge keeps the last `n` while it has no standing. A
+pledge that is connected when the certificate ends
 or the directory data becomes unusable is told `not-ready` once on its connection,
 and the same holds from then. pledge treats `not-ready` as connected without a
 verified standing: it issues nothing, keeps the restrictions it has on disk,
 tells the person once that the broker cannot currently vouch, and does not
-connect again in a loop. It cannot verify what such a broker says beyond TLS,
+connect again in a loop. On entering the state it closes the dialogs it has
+open for requests that came through the broker, answers none of them and
+stores no answer; they are delivered again with the standing if their
+deadline allows. It cannot verify what such a broker says beyond TLS,
 and need not: everything it accepts in this state is a restriction or nothing.
 
 **Between `hello` and a completed sign-in a peer hears one answer whatever it
@@ -481,13 +539,13 @@ with `doc` the bytes of
 |---|---|
 | `to` | the person |
 | `nonce` | the nonce of the sign-in this connection began with: the standing is for this connection and no other |
-| `n` | a counter: `0` in the first standing after the sign-in, rising by one with each later one on the same connection. pledge accepts a standing only on the connection it was made for (its `nonce` is that connection's) and only if `n` is greater than the last one it accepted, so a repeated or older one changes nothing |
+| `n` | a counter: `0` in the first standing after the sign-in, rising by one with each later one on the same connection. It never starts again on a connection: the first standing after a `not-ready` continues from the last one before it. pledge accepts a standing only on the connection it was made for (its `nonce` is that connection's) and only if `n` is greater than the last one it accepted, so a repeated or older one changes nothing |
 | `at` | the time the broker made this standing, UTC to the second. It is the broker's clock and is shown, never used to decide anything: no standing is refused or preferred because of `at` (which one is current is decided by the connection, its nonce and `n`), and it does not make a standing valid for any length of time. It lets pledge say "as of" for the restrictions it keeps on disk and for the groups it shows from disk |
 | `blocked` | an administrator blocked the person |
 | `blocked_keys` | fingerprints of this person's keys an administrator blocked, `SHA256:...` as `ssh-keygen -l` prints them |
 | `withdrawn` | identifiers of delegations an administrator withdrew and that have not ended. The broker forgets an ended one |
 | `certificates` | the person's current certificates for the approval keys, as the issuer (whoever holds the site CA's key) made them and the site's data gave them to the broker (required, may be empty) |
-| `groups` | the names of the person's groups, from the part of the broker's data that is refreshed separately (required, may be empty) |
+| `groups` | the names of the person's groups, from `directory.json` (required, may be empty) |
 
 Every member is required; a standing that lacks one is refused, as one with an
 unknown member is. The lists are sets: a writer writes each entry once, sorted;
@@ -519,9 +577,10 @@ How pledge uses it:
   renew or issue anything: it carries what it was given.
 - `groups`: only to offer them to the person when they start an agent. They
   decide nothing: R3 is enforced by the broker's R10 at every request. The
-  broker's data for them is refreshed separately, on a timer, from the site
-  project or a directory, and the broker does not know which. If a site has none,
-  `groups` is empty and nothing else changes.
+  broker's data for them is `directory.json`, beside the site file
+  (`fundament-approvals-note.md`, point 4): its writer differs by the kind of
+  site, and the broker reads the one form. If it names no group for the
+  person, `groups` is empty and nothing else changes.
 
 The broker sends a new standing whenever any of these changes (an
 administrator's block, a withdrawal, new data, including a refresh of the group
@@ -559,11 +618,14 @@ are bound to the connection, and none is signed except what is a signature by
 nature (the approval inside an `answer`).
 
 - **`answer`.** For `approved` the broker builds the service's `answer` with its
-  clearance: `{"v":1,"type":"clearance","request":"<hash>","at":"<now>"}`
+  clearance:
+  `{"v":1,"type":"clearance","request":"<hash>","approval":"<hash>","at":"<now>"}`
   (formats section 6), signed with the broker's key in `clearance-v1@procession`.
   `at` is when the approval came back. The clearance is over the request's hash
-  and says nothing of the approval. For the other results it builds the
-  corresponding `answer` with `by` `pledge`.
+  and names the approval it cleared: `approval` is the hash of the armoured
+  approval signature as pledge made it. The service checks that it is the
+  approval it holds. For the other results it builds the corresponding
+  `answer` with `by` `pledge`.
 - The request must be one the broker put to **this connection's person** and
   still holds; others are ignored and logged (3.6). After the answer the broker
   forgets the request and, apart from the wait for an `ack` (section 4), the
@@ -641,8 +703,11 @@ never sends one. The person is asked nothing: pledge itself refuses every reques
 under a withdrawn delegation, whatever the broker remembers.
 
 **Keeping the connection.** pledge sends `{"schema_version":1,"type":"ping"}`
-every 30 s while it sends nothing else; the broker closes a connection that was
-silent for 90 s (`error` `timeout`).
+every 30 s while it sends nothing else. The broker answers every `ping` with
+`{"schema_version":1,"type":"pong"}`. The broker closes a connection on which
+it has received nothing for 90 s (the silence; `error` `timeout`). pledge
+closes and reconnects when it has received nothing for 90 s: a path that
+died without a word is noticed from either side.
 
 ### Reconnect, and requests that waited
 
@@ -664,6 +729,14 @@ silent for 90 s (`error` `timeout`).
 - pledge reconnects with a delay of 1 s, doubled up to 60 s, with jitter, and at
   once when the network or the sleep state changes. Nothing carries over: every
   connection signs in anew.
+- Three endings are not an ordinary loss, and pledge does not start again at
+  1 s after them. Told `superseded` on its current connection, it knows that
+  another program signed in with its key: it records that, tells the person
+  once, and reconnects only at the 60 s ceiling, so that two pledges with one
+  key do not throw each other out for ever. `error` `signin` or `blocked` at
+  sign-in likewise: recorded once per entering, the person told once, tried
+  again at the 60 s ceiling. `blocked` heard this way is kept as a
+  restriction, like one from a standing; `signin` changes nothing kept.
 - The per-agent limit counts requests that are waiting (not answered, not
   expired), whether or not delivered. A `submit` of one the broker already holds
   does not count twice.
@@ -683,7 +756,7 @@ In the manner of `approval-formats.md` section 7. `<person>`, `<service>`,
 | `notice` (`doc`, `doc_sig`: the standing) | the broker's key, certified by the site CA | `broker-v1@procession` | pledge | `broker` | the site CA's key |
 | a certificate in the standing | the site CA | (a certificate) | pledge | its own key and `<person>:confirmed` / `:automatic` | the site CA's key |
 | `delegation`'s `cert` (a certificate, not a signature) | the person's delegation key | (a certificate) | the broker, with `p-act` | the person, as its only principal | the person's delegation key, site project |
-| the messages themselves, and `answer` without approval (`declined`, `refused`, `expired`), `cancel`, `withdraw`, `ping`, `ack`, `registered`, `not-registered`, `withdrawn`, `not-ready`, `hello`, `challenge`, `ready`, `error` | nobody | none | nobody | none | TLS and, on pledge's connection, the sign-in |
+| the messages themselves, and `answer` without approval (`declined`, `refused`, `expired`), `cancel`, `withdraw`, `ping`, `pong`, `ack`, `registered`, `not-registered`, `withdrawn`, `not-ready`, `hello`, `challenge`, `ready`, `error` | nobody | none | nobody | none | TLS and, on pledge's connection, the sign-in |
 
 Allowed-signers lines (`namespaces` are what keeps one document from
 verifying as another):
@@ -733,8 +806,8 @@ implementation to believe it.
   to produce one: it holds no such key, and `answer`'s `result` is
   information only (3.6). **Tempting:** a service that reads
   `"result":"approved"` and acts; a service that accepts a clearance without
-  an approval (the clearance's `request` is a hash and says nothing of
-  approval). Both are defects.
+  an approval, or with another approval than the one the clearance names
+  (`approval`, the hash of the armoured signature). Each is a defect.
 - *Say who a person is.* The sign-in names the person for routing only. The
   person's certificates in the standing are verified by pledge against the CA;
   the broker's signature does not make them good. The broker verifies no
@@ -773,15 +846,19 @@ implementation to believe it.
 | approval over this request, by the person (service) | the broker does not check it (section 5); it is in `answer` as bytes, which the broker only decodes |
 | approval key fits the rating (service) | the service's; the broker cannot know |
 | at the moment of acting: deadline, single use (service) | the service's |
-| clearance fresh and by `broker` (service) | the clearance is a separate signed document; `at` is when the approval came back |
+| clearance fresh and by `broker` (service) | the clearance is a separate signed document; `at` is when the approval came back; `approval` names the approval it cleared, and the service checks that it is the one it holds |
 | what is the broker's word is signed by its key (pledge) | the standing, in its own namespace |
 
 ## 8. Dependencies
 
 
-Chosen conservatively; none is added yet. A line-based protocol over TLS
-needs a TLS implementation, an async runtime and a JSON parser, and nothing
-else.
+Chosen conservatively. A line-based protocol over TLS needs a TLS
+implementation and a JSON parser; the broker, with two kinds of connection
+and many waiting requests, also an async runtime. The table is the broker's
+(`crates/p-age/Cargo.toml`). pledge's side has no runtime: one thread with
+blocking `rustls` (0.23, `ring`, TLS 1.3 only) and `rustls-pki-types`
+(`crates/p-ledge/Cargo.toml`; `tokio` and `tokio-rustls` are there for its
+tests against the broker's own code). The service's side is not built.
 
 | Crate | Choice | Why |
 |---|---|---|
@@ -804,15 +881,6 @@ rewrites atomically; that is not a dependency either.
 **Mutual TLS is not used** for pledge: the connection key is an SSH key, the
 sign-in is the system's own mechanism, and a person's key in key hardware
 would otherwise need an X.509 form of it too.
-
-**What is missing in this sandbox.** Nothing found: with the list above,
-`cargo generate-lockfile --offline` in a scratch directory outside the
-worktree resolves all 78 packages from `~/.cargo/registry` (tokio 1.54.1,
-rustls 0.23.46, tokio-rustls 0.26.6, rustls-webpki 0.103.16, ring 0.17.14,
-rustls-pki-types 1.15.1, serde_json 1.0.154, rcgen 0.14.10 for tests). That
-resolved the versions; it did **not** build them. `ring` compiles C and
-assembly through `cc`, which was not tried. Anything beyond that list
-(`tokio-util`, `rustls-pemfile`, `aws-lc-rs`) was not needed.
 
 **Two anchors, each for one purpose** (`approvals.md` section 5). The site CA's
 key says **who signed what**: persons, the broker, the list of hosts' keys. The
@@ -843,18 +911,19 @@ message on its connections, and none is to be added.
 - G6: the certificate's person and groups (`approval-formats.md` section 3.1).
 - G8: no clock; the standing is tied to the connection by nonce and counter.
 - G10, G11: `cancel` in the exchange; `schema_version` and `v` (section 1).
+- G12: the numbers on the open port are the table of section 4; there is no
+  limit per person and none in total on held requests, for the reason given
+  there.
+- How group memberships reach the broker: `directory.json` beside the site
+  file, on every kind of site (`fundament-approvals-note.md`, point 4).
+- The dependency choice (section 8).
 
 **Open:**
 
-- **How group memberships reach the broker on a site with a directory.** Here
-  only that they are a separately refreshed part of its data.
 - **G9. Several devices per person** (`approvals.md` section 9). The sign-in names
   the person and a key; requests go to the one live connection of the person. A
   second device needs a rule (all? the first to answer?) and a connection key per
   device. Not designed, not closed off.
-- **G12. Settings** on the service port (section 4) and a total per person on
-  what the broker holds: their values are not set here.
-- **The dependency choice** (section 8) is with the owner.
 
 **What `p-act` needs for this** (the codec for section 3 lives there): the types
 and the bounded line reader for `submit`, `answer`, `cancel`, `error`, the
