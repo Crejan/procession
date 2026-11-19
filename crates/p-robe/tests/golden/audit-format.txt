@@ -1,0 +1,12 @@
+quote "" -> ''
+quote "plain-word_1.2:/x=+@%," -> plain-word_1.2:/x=+@%,
+quote "two words" -> 'two words'
+quote "it's" -> 'it'\''s'
+quote "back\\slash" -> 'back\\slash'
+quote "ä" -> '\u{e4}'
+quote "a\u{85}b" -> 'a\u{85}b'
+quote "a\u{202e}b" -> 'a\u{202e}b'
+quote "new\nline" -> 'new\u{a}line'
+quote "tab\t" -> 'tab\u{9}'
+clip -> éééééééééééééééééééééééééééééééééééééééééééééééééé...
+line -> event=refused reason='above-approved: rated a against b' identity=jan from=- cmd='sys kit' call='x y'

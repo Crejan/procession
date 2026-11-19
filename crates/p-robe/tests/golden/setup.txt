@@ -1,0 +1,41 @@
+first run -> exit 0
+  stdout: Made the service's key and a certificate for it from the host key, valid 30 days. A root timer renews it: `probe setup` again, with no arguments, once 20 days have passed (the runbook has the unit files).  stderr: 
+files (name, mode):
+service-key 600
+service-key-cert.pub 644
+service-key.pub 644
+
+after the first run: ssh-keygen -L (masked: the path, the fingerprints, the times; the length of validity is computed)
+  <path>:
+  Type: ssh-ed25519-cert-v01@openssh.com user certificate
+  Public key: <fingerprint>
+  Signing CA: <fingerprint>
+  Key ID: "probe@testhost"
+  Serial: 0
+  Valid: 30 days (from now)
+  Principals:
+  probe@testhost
+  Critical Options: (none)
+  Extensions: (none)
+second run (a renewal) -> exit 0
+  stdout: Kept the service's key and replaced its certificate with a new one from the host key, valid 30 days.  stderr: 
+the key is kept: true
+files after the renewal (name, mode):
+service-key 600
+service-key-cert.pub 644
+service-key.pub 644
+
+after the renewal: ssh-keygen -L (masked: the path, the fingerprints, the times; the length of validity is computed)
+  <path>:
+  Type: ssh-ed25519-cert-v01@openssh.com user certificate
+  Public key: <fingerprint>
+  Signing CA: <fingerprint>
+  Key ID: "probe@testhost"
+  Serial: 0
+  Valid: 30 days (from now)
+  Principals:
+  probe@testhost
+  Critical Options: (none)
+  Extensions: (none)
+--if-due right after -> exit 0
+  stdout: Not due: <29|30> days left of the service's certificate (renewed when 10 or fewer remain).  stderr: 

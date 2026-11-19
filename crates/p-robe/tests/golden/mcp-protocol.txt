@@ -1,0 +1,27 @@
+initialize: 200 [Content-Type: application/json] {"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{"listChanged":false}},"instructions":"Each tool is one action of this host's diagnostics service. A call may need your person's approval and then waits for it until its deadline. The first text content of a result is an outcome: declined and refused are decisions, do not repeat the call unchanged; refused with try-later may be asked again later; expired and unavailable mean nothing happened.","protocolVersion":"2025-06-18","serverInfo":{"name":"probe","version":"{{VERSION}}"}}}
+ping: 200 [Content-Type: application/json] {"id":2,"jsonrpc":"2.0","result":{}}
+unknown method: 200 [Content-Type: application/json] {"error":{"code":-32601,"message":"method not found"},"id":3,"jsonrpc":"2.0"}
+a notification: 202 
+a response from the client: 202 
+a string id: 200 [Content-Type: application/json] {"id":"a","jsonrpc":"2.0","result":{}}
+an id that is an object: 200 [Content-Type: application/json] {"error":{"code":-32600,"message":"bad id"},"id":null,"jsonrpc":"2.0"}
+not JSON: 200 [Content-Type: application/json] {"error":{"code":-32700,"message":"not a JSON object"},"id":null,"jsonrpc":"2.0"}
+not an object: 200 [Content-Type: application/json] {"error":{"code":-32700,"message":"not a JSON object"},"id":null,"jsonrpc":"2.0"}
+a repeated key: 200 [Content-Type: application/json] {"error":{"code":-32700,"message":"not a JSON object"},"id":null,"jsonrpc":"2.0"}
+a repeated key in _meta: 200 [Content-Type: application/json] {"error":{"code":-32700,"message":"not a JSON object"},"id":null,"jsonrpc":"2.0"}
+a body over the limit: 413 
+another path: 404 
+GET: 405 [Allow: POST] 
+an Origin header: 403 
+another protocol version: 400 
+no Accept for the stream: 406 
+another content type: 415 
+tools/call without params: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"params must be an object"},"id":5,"jsonrpc":"2.0"}
+tools/call without a name: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"name is needed"},"id":5,"jsonrpc":"2.0"}
+tools/call of a tool that is not there: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"unknown tool"},"id":5,"jsonrpc":"2.0"}
+tools/call with arguments that are not an object: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"arguments must be an object"},"id":5,"jsonrpc":"2.0"}
+tools/call with an argument the tool does not have (wait_seconds): 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"an argument that the tool does not have"},"id":5,"jsonrpc":"2.0"}
+tools/call without the call in _meta: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"_meta with the call is needed"},"id":5,"jsonrpc":"2.0"}
+tools/call with a procession/ key that does not exist: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"a procession/ key that does not exist"},"id":5,"jsonrpc":"2.0"}
+tools/call with a call that is not base64: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"procession/call is not base64"},"id":5,"jsonrpc":"2.0"}
+tools/call with a signature that is not armoured: 200 [Content-Type: application/json] {"error":{"code":-32602,"message":"procession/call_sig is not an armoured signature"},"id":5,"jsonrpc":"2.0"}

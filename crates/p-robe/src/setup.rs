@@ -21,7 +21,8 @@ use std::process::Stdio;
 use crate::service::SERVICE_NAME;
 
 /// How long a certificate is valid, as `ssh-keygen -V`.
-const VALIDITY: &str = "+30d";
+/// How long a service certificate is valid, as `ssh-keygen -V` writes it.
+pub const VALIDITY: &str = "+30d";
 
 /// Renew when this many days or fewer remain.
 pub const RENEW_WHEN_DAYS_LEFT: i64 = 10;
