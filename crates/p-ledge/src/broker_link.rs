@@ -13,7 +13,7 @@
 //! to check. `carried` is ignored in this step (stage 2 reads hosts from its own configuration).
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -24,12 +24,9 @@ use p_act::Document;
 use p_act::broker::{
     ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, ToPledge,
 };
-use p_act::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGTH};
-use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, LineBuffer, Message, PledgeReason};
+use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
 use p_act::sign::{Fingerprint, Namespace, PublicKey};
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::json;
 
 use crate::approvals::Responder;
@@ -49,7 +46,7 @@ pub const RESEND_WITHDRAWALS: Duration = Duration::from_secs(60);
 
 // The stream with its two timeouts and the TLS client configuration are the shared ones of `p_act::broker_tls` (TLS 1.3 only,
 // the `ring` provider, the site's TLS root as the only anchor, no client certificate).
-pub use p_act::broker_tls::{Wire, client_config};
+pub use p_act::broker_tls::{TlsLines, Wire, client_config};
 
 /// What the session needs of a connection.
 pub trait Transport {
@@ -73,67 +70,22 @@ pub trait Transport {
     fn read_line(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
 }
 
-/// TLS 1.3 over `W`, with the line framing of the exchange.
-pub struct TlsTransport<W: Wire> {
-    stream: StreamOwned<ClientConnection, W>,
-    lines: LineBuffer,
-}
+/// How long a write to the broker may wait.
+const WRITE_WITHIN: Duration = Duration::from_secs(10);
 
-impl<W: Wire + 'static> TlsTransport<W> {
-    /// Runs the handshake on `wire`, within `handshake`.
-    ///
-    /// # Errors
-    ///
-    /// If the handshake fails or takes too long.
-    pub fn connect(
-        config: Arc<ClientConfig>,
-        name: ServerName<'static>,
-        mut wire: W,
-        handshake: Duration,
-    ) -> io::Result<Self> {
-        wire.set_read_timeout(Some(handshake))?;
-        wire.set_write_timeout(Some(handshake))?;
-        let mut conn = ClientConnection::new(config, name).map_err(io::Error::other)?;
-        while conn.is_handshaking() {
-            conn.complete_io(&mut wire)?;
-        }
-        Ok(Self { stream: StreamOwned::new(conn, wire), lines: LineBuffer::new() })
-    }
-}
-
-impl<W: Wire + 'static> Transport for TlsTransport<W> {
+/// The shared TLS connection of `p_act::broker_tls` is the transport: its exporter is the sign-in binding, its lines are
+/// the exchange's framing.
+impl<W: Wire + 'static> Transport for TlsLines<W> {
     fn binding(&mut self) -> io::Result<Secret32> {
-        let mut out = [0_u8; TLS_EXPORTER_LENGTH];
-        self.stream
-            .conn
-            .export_keying_material(&mut out, TLS_EXPORTER_LABEL, TLS_EXPORTER_CONTEXT)
-            .map_err(io::Error::other)?;
-        Ok(out)
+        self.export_binding()
     }
 
     fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
-        self.stream.sock.set_write_timeout(Some(Duration::from_secs(10)))?;
-        self.stream.write_all(line)?;
-        self.stream.flush()
+        TlsLines::write_line(self, line, WRITE_WITHIN)
     }
 
     fn read_line(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-        loop {
-            match self.lines.next_line() {
-                Ok(Some(line)) => return Ok(Some(line)),
-                Ok(None) => {}
-                Err(e) => return Err(io::Error::other(e.to_string())),
-            }
-            self.stream.sock.set_read_timeout(Some(wait))?;
-            let mut chunk = [0_u8; 8192];
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Ok(n) => self.lines.push(&chunk[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
+        TlsLines::read_line(self, wait)
     }
 }
 

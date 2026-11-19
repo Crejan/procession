@@ -16,7 +16,7 @@ use p_age::testing::{BrokerSetup, PersonSpec, SiteBuilder, TestBroker, TestPki, 
 use tokio::io::AsyncWriteExt;
 
 use crate::approvals_tests::{Lab, yes};
-use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsTransport};
+use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsLines};
 use crate::broker_state::Withdrawal;
 
 /// The broker's clock: the real time, which a test can move to a date its own certificate is not valid at.
@@ -126,8 +126,7 @@ impl Site2 {
         let connect = Box::new(move || -> std::io::Result<Box<dyn DynTransport>> {
             attempts.fetch_add(1, Ordering::SeqCst);
             let stream = std::os::unix::net::UnixStream::connect(&socket)?;
-            let name = rustls::pki_types::ServerName::try_from("broker.test").map_err(std::io::Error::other)?;
-            Ok(Box::new(TlsTransport::connect(Arc::clone(&tls), name, stream, Duration::from_secs(10))?))
+            Ok(Box::new(TlsLines::connect(Arc::clone(&tls), "broker.test", stream, Duration::from_secs(10))?))
         });
         let cfg =
             SessionConfig { person: person.into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
