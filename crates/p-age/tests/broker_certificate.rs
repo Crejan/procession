@@ -313,3 +313,31 @@ async fn the_standing_numbers_continue_across_not_ready_and_the_waiting_request_
     assert_eq!(standing["n"], 1, "`n` never starts again on a connection");
     assert_eq!(pledge.recv_type().await, "submit");
 }
+
+#[tokio::test]
+async fn a_certificate_that_ended_after_the_approval_makes_the_resubmission_refused_not_ready() {
+    let w = World::new();
+    let mut pledge = open_pledge(&w).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+    pledge
+        .send_json(serde_json::json!({"schema_version":1,"type":"delegation","cert":w.keys.cert_line(&w.agent)}))
+        .await;
+    assert_eq!(pledge.recv_type().await, "registered");
+    let submit = w.submit(1, 500);
+    let mut service = open_service(&w);
+    service.send(&submit_line(&submit)).await;
+    assert_eq!(pledge.recv_type().await, "submit");
+    drop(service);
+    wait_held(&w, 1).await;
+    let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
+    pledge.send(&approval_line(hash_of(&submit), &approval)).await;
+    wait_logged(&w, 1).await;
+    // the certificate ends before the service comes back
+    reissue(&w, &w.site_ca, "broker", "20200101Z:20200102Z", &[]);
+    recheck(&w).await;
+    let mut again = open_service(&w);
+    again.send(&submit_line(&submit)).await;
+    let v = again.recv().await;
+    assert_eq!((v["result"].as_str(), v["reason"].as_str()), (Some("refused"), Some("not-ready")));
+    assert_eq!(w.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:not-ready"));
+}

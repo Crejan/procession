@@ -106,6 +106,21 @@ signature over the same request, with the time) and both go to the service.
 A refusal or a decline goes back as it is. At the deadline the broker
 forgets the request.
 
+**A held answer given again.** An answer that was not delivered (the service's
+connection broke, and a dead one is noticed only after 90 seconds of silence) is
+held, and given again when the same bytes are submitted. A held **`approved`** is
+not given as it was: the approval is the pledge's and stays the same bytes, but
+the clearance is the broker's and is **made anew, with `at` = now**, after the
+checks for the request are run again at that moment (the approval's key is not
+blocked; the delegation is registered, not ended or withdrawn, its person not
+blocked, no blocked key behind it; the broker is ready; the person is enabled).
+If one no longer passes, the answer is `refused` with that reason, held in place
+of the approval, and the log has `approval-lost:<code>` (the not-ready rule is
+the same: `not-ready` or `directory-stale`). One rule, with no age test on the old
+clearance: a resubmission within the 60 seconds a service accepts a clearance for
+gets a new one as well. The first delivery, to a connection that holds the
+request, is as it always was.
+
 It does not check the approval. That is the service's.
 
 **For a pledge:**
