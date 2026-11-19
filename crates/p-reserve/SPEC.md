@@ -221,8 +221,10 @@ markers are preserve's own state files and are read strictly: a name outside
 `[a-z0-9][a-z0-9._-]{0,63}` refuses the whole file (the line, never the
 value), and nothing is written whose names break it. A ledger of another tool
 (fundament's names are dataset paths such as `tank/home`) is not read; taking
-one over would be an explicit, one-time import run knowingly by an operator,
-which is not built.
+one over would be an explicit, one-time import run knowingly by an operator.
+No import is built and none is planned for now: fundament runs at the owner's
+home site, whether a ledger exists there is unknown, and no regard is taken of
+it for the time being. The ledger stays preserve's own file.
 
 The engine is a cargo feature, `engine-rustic` of `p-reserve` (and of
 `p-reserve-core`), off by default: `rustic_core` and `rustic_backend` are about

@@ -21,6 +21,29 @@ const WEIRD: [&str; 5] = ["c1\u{85}next", "csi\u{9b}31m", "rtl\u{202e}txt.exe", 
 const BAD_A: &[u8] = b"bad\xff\xfename";
 const BAD_B: &[u8] = b"bad\xfe\xffname";
 
+/// Files and directories of a test get their modes explicitly, never from the umask.
+fn put(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path.as_ref(), bytes)?;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o644))
+}
+
+fn mkdir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(path.as_ref())?;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o755))
+}
+
+fn mkdir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    let mut missing = Vec::new();
+    let mut at = Some(path.as_ref());
+    while let Some(p) = at.filter(|p| !p.exists()) {
+        missing.push(p.to_path_buf());
+        at = p.parent();
+    }
+    missing.into_iter().rev().try_for_each(mkdir)
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -39,17 +62,17 @@ fn fixture() -> &'static Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let source = root.join("src");
-        fs::create_dir_all(source.join("d")).unwrap();
-        fs::write(source.join("a.txt"), "hello\n").unwrap();
-        fs::write(source.join("d/b.txt"), "b").unwrap();
-        fs::create_dir(source.join("bad")).unwrap();
+        mkdir_all(source.join("d")).unwrap();
+        put(source.join("a.txt"), "hello\n").unwrap();
+        put(source.join("d/b.txt"), "b").unwrap();
+        mkdir(source.join("bad")).unwrap();
         for (i, bad) in [BAD_A, BAD_B].iter().enumerate() {
             // best effort: a file system that needs valid UTF-8 names (APFS) cannot hold them
-            let _ = fs::write(source.join("bad").join(std::ffi::OsStr::from_bytes(bad)), format!("bad {i}"));
+            let _ = put(source.join("bad").join(std::ffi::OsStr::from_bytes(bad)), format!("bad {i}"));
         }
-        fs::create_dir(source.join("weird")).unwrap();
+        mkdir(source.join("weird")).unwrap();
         for (i, name) in WEIRD.iter().enumerate() {
-            fs::write(source.join("weird").join(name), format!("content {i}")).unwrap();
+            put(source.join("weird").join(name), format!("content {i}")).unwrap();
         }
         make_repository(&root.join("repo"), "pw-for-the-test", &source);
         write_mode(&root.join("good.pw"), "pw-for-the-test\n", 0o600);

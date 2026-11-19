@@ -251,7 +251,7 @@ fn open_orphan(path: &Path) -> Result<Orphan, MarkerError> {
     let stored = if bytes.len() as u64 > MAX_MARKER_BYTES {
         None
     } else {
-        serde_json::from_slice::<Stored>(&bytes).ok().filter(|s| {
+        p_ermit::json::from_slice::<Stored>(&bytes).ok().filter(|s| {
             s.schema_version == SCHEMA_VERSION
                 && valid_id(&s.job)
                 && s.pairs.iter().all(|p| is_name(&p.source) && is_name(&p.target))
@@ -452,6 +452,28 @@ mod tests {
         assert!(e.markers.recover(&mut ledger, &e.store).unwrap().is_empty());
         assert_eq!(ledger, Ledger::default());
         assert!(files(&e.marker_path).is_empty());
+    }
+
+    #[test]
+    fn a_marker_with_a_repeated_key_at_any_depth_is_discarded_like_any_other_corrupt_marker() {
+        let e = env();
+        e.markers.begin(&job("j-12", &[("a", "b")], 1)).unwrap().end().unwrap(); // makes the directory
+        let good = |extra: &str, pair: &str| {
+            format!(
+                "{{\"schema_version\":1,\"job\":\"x1\",\"kind\":\"backup\",\"started\":1000{extra},\"pairs\":[{{\"source\":\"s\"{pair},\"target\":\"t\"}}]}}\n"
+            )
+        };
+        // the control: a well-formed marker is taken up
+        fs::write(e.marker_path.join("ok.marker"), good("", "")).unwrap();
+        // a repeated key at the top, and one inside a pair: neither the first nor the last is taken
+        fs::write(e.marker_path.join("top.marker"), good(",\"started\":2000", "")).unwrap();
+        fs::write(e.marker_path.join("deep.marker"), good("", ",\"source\":\"evil\"")).unwrap();
+        let mut ledger = Ledger::default();
+        let found = e.markers.recover(&mut ledger, &e.store).unwrap();
+        assert_eq!(found.len(), 1, "only the well-formed marker became an entry");
+        assert_eq!(ledger.pairs().count(), 1);
+        assert!(ledger.entry(&Pair::new("s", "t")).is_some() && ledger.entry(&Pair::new("evil", "t")).is_none());
+        assert!(files(&e.marker_path).is_empty(), "the refused markers are removed, as other corrupt ones are");
     }
 
     #[test]

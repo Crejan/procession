@@ -24,6 +24,29 @@ use p_reserve_core::rustic::{Location, RusticEngine};
 use p_reserve_core::testing::make_repository;
 use sha2::{Digest, Sha256};
 
+/// Files and directories of a test get their modes explicitly, never from the umask.
+fn put(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path.as_ref(), bytes)?;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o644))
+}
+
+fn mkdir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(path.as_ref())?;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(0o755))
+}
+
+fn mkdir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    let mut missing = Vec::new();
+    let mut at = Some(path.as_ref());
+    while let Some(p) = at.filter(|p| !p.exists()) {
+        missing.push(p.to_path_buf());
+        at = p.parent();
+    }
+    missing.into_iter().rev().try_for_each(mkdir)
+}
+
 const PASSWORD: &str = "engine-test-password";
 
 fn sha256(path: &Path) -> String {
@@ -61,10 +84,10 @@ const WEIRD: [&str; 5] = ["c1\u{85}next", "csi\u{9b}31m", "rtl\u{202e}txt.exe", 
 /// compress and one that does.
 fn make_source(root: &Path) -> PathBuf {
     let source = root.join("src");
-    fs::create_dir_all(source.join("deep/er/still")).unwrap();
-    fs::write(source.join("a.txt"), "hello\n").unwrap();
-    fs::write(source.join("empty"), "").unwrap();
-    fs::write(source.join("deep/er/still/z.txt"), "z").unwrap();
+    mkdir_all(source.join("deep/er/still")).unwrap();
+    put(source.join("a.txt"), "hello\n").unwrap();
+    put(source.join("empty"), "").unwrap();
+    put(source.join("deep/er/still/z.txt"), "z").unwrap();
     std::os::unix::fs::symlink("a.txt", source.join("link")).unwrap();
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let noise: Vec<u8> = (0..3 * 1024 * 1024)
@@ -75,16 +98,16 @@ fn make_source(root: &Path) -> PathBuf {
             (x >> 24) as u8
         })
         .collect();
-    fs::write(source.join("deep/noise.bin"), noise).unwrap();
-    fs::create_dir(source.join("weird")).unwrap();
+    put(source.join("deep/noise.bin"), noise).unwrap();
+    mkdir(source.join("weird")).unwrap();
     for (i, bad) in [BAD_A, BAD_B].iter().enumerate() {
         // best effort: not every file system takes them
-        let _ = fs::write(source.join("weird").join(std::ffi::OsStr::from_bytes(bad)), format!("bad {i}"));
+        let _ = put(source.join("weird").join(std::ffi::OsStr::from_bytes(bad)), format!("bad {i}"));
     }
     for (i, name) in WEIRD.iter().enumerate() {
-        fs::write(source.join("weird").join(name), format!("content {i}")).unwrap();
+        put(source.join("weird").join(name), format!("content {i}")).unwrap();
     }
-    fs::write(source.join("deep/er/zeros.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+    put(source.join("deep/er/zeros.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
     source
 }
 
@@ -119,7 +142,7 @@ impl Written {
 
     fn scratch(&self, name: &str) -> PathBuf {
         let dir = self.scratch.join(name);
-        fs::create_dir(&dir).unwrap();
+        mkdir(&dir).unwrap();
         dir
     }
 }
@@ -137,7 +160,7 @@ fn by_rustic() -> &'static Written {
         let source = make_source(&root);
         make_repository(&root.join("repo"), PASSWORD, &source);
         let scratch = root.join("scratch");
-        fs::create_dir(&scratch).unwrap();
+        mkdir(&scratch).unwrap();
         let engine = open(&root.join("repo"));
         Written { repo: root.join("repo"), _dir: dir, source, scratch, engine }
     })
@@ -157,7 +180,7 @@ fn by_restic() -> Option<&'static Written> {
         restic(&repo, &["init"]);
         restic(&repo, &["backup", source.to_str().unwrap()]);
         let scratch = root.join("scratch");
-        fs::create_dir(&scratch).unwrap();
+        mkdir(&scratch).unwrap();
         let engine = open(&repo);
         Some(Written { repo, _dir: dir, source, scratch, engine })
     })
