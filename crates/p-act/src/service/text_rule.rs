@@ -67,6 +67,12 @@ pub fn rewrite(line: &str, limits: &Limits<'_>) -> Option<Rewritten> {
     if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
         return None;
     }
+    // A record is JSON from outside that is passed on: an object with a repeated key, at any depth, is refused and not
+    // passed (neither the first nor the last is what it says; and the rename of `escaped`/`clipped` below would make two
+    // of them). One strict reader, `p_ermit::json`, decides.
+    if repeats_a_key(line) {
+        return None;
+    }
     let mut out = String::with_capacity(line.len() + 32);
     let mut escaped = false;
     let mut clipped: Vec<(String, usize)> = Vec::new();
@@ -140,6 +146,12 @@ pub fn rewrite(line: &str, limits: &Limits<'_>) -> Option<Rewritten> {
     Some(Rewritten { line: out, escaped, clipped })
 }
 
+/// Whether `line` is JSON with a key twice in some object.
+#[must_use]
+pub fn repeats_a_key(line: &str) -> bool {
+    matches!(p_ermit::json::check(line), Err(p_ermit::json::JsonError::DuplicateKey { .. }))
+}
+
 /// The index of the quote that ends the string that begins at `start`.
 fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut i = start + 1;
@@ -163,6 +175,23 @@ mod tests {
 
     fn rewritten(line: &str) -> Rewritten {
         rewrite(line, &Limits::USUAL).unwrap_or_else(|| panic!("{line}"))
+    }
+
+    #[test]
+    fn a_record_with_a_repeated_key_at_any_depth_is_refused_and_not_passed_on() {
+        for line in [
+            r#"{"type":"a","x":1,"x":2}"#,
+            r#"{"type":"a","n":{"k":1,"k":1}}"#,
+            r#"{"type":"a","l":[{"k":1},{"j":1,"j":2}]}"#,
+            // The rename of the tool's own flags would have made two `tool_escaped`.
+            r#"{"type":"a","escaped":false,"escaped":true}"#,
+            r#"{"type":"a","clipped":1,"clipped":2}"#,
+        ] {
+            assert!(repeats_a_key(line), "{line}");
+            assert_eq!(rewrite(line, &Limits::USUAL), None, "{line}");
+        }
+        assert!(!repeats_a_key(r#"{"type":"a","n":{"k":1},"m":{"k":1}}"#));
+        assert!(rewrite(r#"{"type":"a","n":{"k":1},"m":{"k":1}}"#, &Limits::USUAL).is_some());
     }
 
     #[test]

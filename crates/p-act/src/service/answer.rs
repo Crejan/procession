@@ -95,9 +95,14 @@ impl<'a> Answer<'a> {
         self.content = content;
     }
 
-    /// The rule for strings from outside, applied to one record; `None` if it cannot be read as one (it is then not
-    /// passed on, and the call has failed).
+    /// The rule for strings from outside, applied to one record; `None` if it cannot be read as one, or has a key twice
+    /// (it is then not passed on, and the call has failed: `unreadable-record` or `duplicate-key`).
     fn ruled(&mut self, line: &str) -> Option<String> {
+        // A repeated key is its own cause, as in the prover's reading (`duplicate-key`), not "unreadable".
+        if text_rule::repeats_a_key(line) {
+            self.fail("duplicate-key");
+            return None;
+        }
         let limits = Limits { field: text_rule::FIELD_MAX, content: self.content };
         let done = text_rule::rewrite(line, &limits);
         match done {
@@ -281,6 +286,17 @@ mod tests {
             .str("result", "warnings")
             .num("records", 20)
             .bool("truncated", closing.truncated)
+    }
+
+    #[test]
+    fn a_record_with_a_repeated_key_is_not_written_and_the_call_has_failed_for_that_cause() {
+        let mut out = Vec::new();
+        let mut answer = Answer::new(&mut out, ANSWER_CAP);
+        answer.record_line(r#"{"type":"a","x":{"k":1,"k":2}}"#).unwrap();
+        assert_eq!(answer.failure(), Some("duplicate-key"));
+        answer.record_line(r#"{"type":"b"}"#).unwrap();
+        drop(answer);
+        assert_eq!(String::from_utf8(out).unwrap(), "{\"type\":\"b\"}\n", "only the good record is out");
     }
 
     #[test]
