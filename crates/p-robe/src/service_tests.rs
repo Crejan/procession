@@ -1846,4 +1846,142 @@ mod http_tests {
         });
         assert_eq!(rig.pledge.count("submit"), 2);
     }
+
+    /// What bounds the threads stuck in `rate` (a stat on a hung mount): follows calls from the listener to `rate`, which the
+    /// core runs **before** it takes a waiting slot (`max_waiting`) and for a caller nobody has verified. The answer, as shown here
+    /// and written in the SPEC under the known limits.
+    mod stuck_in_rate {
+        use super::*;
+        use p_act::rating::Rating;
+        use p_act::service::outcome::Outcome as Told;
+        use p_act::service::{Actions, Approved, Caller, Rejected, ToolSpec};
+        use std::sync::atomic::AtomicUsize;
+
+        /// Probe's actions, but `rate` does not return until released: a stat that waits on a mount that hangs.
+        struct Stuck {
+            inner: crate::service::ProbeActions,
+            entered: Arc<AtomicUsize>,
+            release: Arc<AtomicBool>,
+        }
+
+        impl Actions for Stuck {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+
+            fn catalogue(&self) -> &[ToolSpec] {
+                self.inner.catalogue()
+            }
+
+            fn instructions(&self) -> &str {
+                self.inner.instructions()
+            }
+
+            fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+                self.inner.arguments_ok(action, params)
+            }
+
+            fn rate(&self, _: &Caller, _: &str, _: &[String]) -> Result<Rating, Rejected> {
+                self.entered.fetch_add(1, Ordering::SeqCst);
+                while !self.release.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(Rejected::Invalid("released".into()))
+            }
+
+            fn perform(
+                &self,
+                caller: &Caller,
+                approved: Approved,
+                id: &str,
+                until: i64,
+                action: &str,
+                params: &[String],
+            ) -> (Told, String) {
+                self.inner.perform(caller, approved, id, until, action, params)
+            }
+        }
+
+        /// How many calls get into `rate` when `clients` connect, each with its own call, and stay (or go at once).
+        fn reached(clients: usize, stay: bool) -> usize {
+            let rig = Rig::new(Plan::Silent);
+            let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+            let runner = InProcess {
+                audit_file: rig.audit.clone(),
+                lock_dir: rig.dispatcher_dir.path().join("locks"),
+                user: "probe".into(),
+                before: None,
+            };
+            let actions = Stuck {
+                inner: crate::service::ProbeActions::new(Box::new(runner)),
+                entered: entered.clone(),
+                release: release.clone(),
+            };
+            let service = Arc::new(p_act::service::Service::new(
+                Settings {
+                    host: HOST.into(),
+                    person: "jan".into(),
+                    confirmed: rig.pki.public(&rig.pki.confirmed),
+                    automatic: rig.pki.public(&rig.pki.automatic),
+                    max_waiting: 16,
+                },
+                Signer::certified(&rig.pki.service).unwrap(),
+                UsedStore::new(&rig.used),
+                rig.pledge.link(),
+                actions,
+                Box::new(|_| {}),
+            ));
+            let socket_dir = crate::testdir::for_sockets("pr");
+            let socket = socket_dir.join("probe.sock");
+            let calls: Vec<Sent> = (0..clients).map(|_| rig.jan("sys kit", &[])).collect();
+            runtime().block_on(async {
+                let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
+                let mut kept = Vec::new();
+                for sent in &calls {
+                    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+                    stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
+                    // The call is in `rate` (stuck) before the next client comes; then this one stays or goes.
+                    let want = entered.load(Ordering::SeqCst) + 1;
+                    let until = Instant::now() + Duration::from_secs(2);
+                    while entered.load(Ordering::SeqCst) < want && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    if entered.load(Ordering::SeqCst) < want {
+                        break; // no more get in
+                    }
+                    if stay {
+                        kept.push(stream);
+                    }
+                }
+                let count = entered.load(Ordering::SeqCst);
+                release.store(true, Ordering::SeqCst);
+                drop(kept);
+                let _ = stop.send(());
+                let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+                count
+            })
+        }
+
+        #[test]
+        fn while_the_clients_stay_the_connection_limit_bounds_the_calls_stuck_in_rate() {
+            let count = reached(crate::http::MAX_CONNECTIONS + 6, true);
+            assert_eq!(
+                count,
+                crate::http::MAX_CONNECTIONS,
+                "the 65th connection is not even accepted while 64 are held"
+            );
+        }
+
+        #[test]
+        fn when_the_clients_have_gone_nothing_but_the_runtime_bounds_them() {
+            let count = reached(crate::http::MAX_CONNECTIONS + 36, false);
+            println!(
+                "calls in rate with their clients gone: {count} (limit of connections: {})",
+                crate::http::MAX_CONNECTIONS
+            );
+            assert!(count > crate::http::MAX_CONNECTIONS, "{count}");
+        }
+    }
 }
