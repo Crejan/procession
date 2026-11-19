@@ -941,3 +941,24 @@ the 60 s asking again. Tests: each reason at sign-in and on a live connection, u
 reaches the broker, a standing ends it (and a new entering is recorded again), nothing is issued meanwhile. Run with p-age's
 dev-dependency and `broker_tls_tests` taken out for the time p-age does not compile against p-act (its `net.rs` and `core.rs` still
 use `ErrorCode::DirectoryStale` and the unit `NotReady`); the two real-p-age `not-ready` tests are therefore not run in this state.
+
+## The package on the broker connection (item by item)
+
+- **A1, silence (90 s):** new code, built now: any received line resets the timer; nothing for 90 s closes and reconnects
+  (`End::Silent`, event `broker-connection-ended`, ordinary backoff). The 30 s ping stays. **Not built yet:** reading `pong`
+  (waits for p-act's type; until then a `pong` line would end the connection as unreadable). Test: a scripted broker that says
+  something every 100 ms for half a second and then nothing, with the limit set to 300 ms through `Session::set_silence` (no
+  clock injected; the run's own length is measured against the script).
+- **B2, dialogs on not-ready:** new code. `Approvals::release_broker_waiting`: requests whose submitters are all the broker's are
+  closed (dialog closes, no answer, nothing stored, one `request` entry, result `closed`, `why`); requests `service.sock` also holds
+  are left alone; the broker sends them again with the standing. Test with one of each kind and a re-delivery that is then answered.
+- **B3, `n` kept:** wording only. `last_n` is per connection, set by a verified standing and not touched by `not-ready`, so the first
+  standing after it must be newer. Test: a standing after not-ready continues; `n = 0` after it is ignored.
+- **B5, `superseded`:** new code. Its own ending on any phase (`End::Superseded`), event `broker-superseded`, the person told once,
+  retried about every 60 s (the ceiling plus jitter), not from 1 s. Test through the supervisor with a scripted broker: one attempt in
+  2.5 s.
+- **B6, `signin` / `blocked` at sign-in:** `blocked` existed (retry was 10 minutes; now the 60 s ceiling); `signin` is new. Events
+  `broker-signin-blocked` (kept as a restriction through `BrokerState::note_blocked`, waiting requests refused `blocked`) and
+  `broker-signin-refused` (nothing kept changes); once per entering, told once.
+- **SPEC:** the not-ready paragraph moved from the end to section 4 (what stage 2 has built) with B2, B5, B6 and the silence rule;
+  "against the site's certificate authority" became the TLS root (the site CA's key is the anchor for signatures only).
