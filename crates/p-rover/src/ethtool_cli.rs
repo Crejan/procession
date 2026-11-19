@@ -56,7 +56,9 @@ fn onoff(v: &str) -> Option<bool> {
 
 /// The settings object of an `ethtool --json` answer: `[ {...} ]` or `{...}`.
 fn json_obj(text: &str) -> Option<serde_json::Map<String, Value>> {
-    match serde_json::from_str::<Value>(text).ok()? {
+    // ethtool's output is from outside and decided on: a repeated key is refused (the caller then
+    // takes the plain text form, as for any JSON it cannot use).
+    match p_ermit::json::parse(text).ok()? {
         Value::Array(a) => a.into_iter().next()?.as_object().cloned(),
         Value::Object(o) => Some(o),
         _ => None,
@@ -326,6 +328,25 @@ mod tests {
             Some("0000:04:00.0")
         );
         assert_eq!(parse_stats("NIC statistics:\n     rx_packets: 5\n     name: x\n")["rx_packets"], 5);
+    }
+
+    #[test]
+    fn json_with_a_repeated_key_is_refused_and_the_text_form_is_used() {
+        for json in [
+            r#"[{"ifname":"lan0","rx":256,"rx":1,"rx-max":4096,"tx":256,"tx-max":4096}]"#,
+            r#"[{"ifname":"lan0","nested":{"a":1,"a":2},"rx":256,"rx-max":4096,"tx":256,"tx-max":4096}]"#,
+        ] {
+            let s = Scripted::default()
+                .answer("ethtool -i lan0", "driver: igb\n")
+                .answer("ethtool --json -g lan0", json)
+                .answer("ethtool -g lan0", RING);
+            let (d, bad) = EthtoolCli::new(Box::new(s)).query("lan0");
+            // Neither the first nor the last value of the repeated key: the answer of the text form.
+            assert_eq!(d.ring.unwrap().rx, Some(256), "{json}");
+            assert!(!bad.iter().any(|u| u.source.contains("-g")), "{bad:?}");
+        }
+        assert!(json_obj(r#"{"a":1,"a":2}"#).is_none());
+        assert!(json_obj(r#"[{"a":1}]"#).is_some());
     }
 
     #[test]

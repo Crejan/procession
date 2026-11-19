@@ -82,6 +82,17 @@ pub fn record_type(json: &str) -> &str {
 /// flags. The order of members is kept. `rtype` selects the bounds.
 #[must_use]
 pub fn json(rtype: &str, text: &str) -> (String, Flags) {
+    let first = json_opts(rtype, text, true);
+    // Cutting two long keys that share a prefix would make them one: a repeated key. Keys are
+    // escaped (injectively) but then not cut, which cannot repeat a key of an object that had none.
+    if p_ermit::json::check(&first.0).is_err() && p_ermit::json::check(text).is_ok() {
+        json_opts(rtype, text, false)
+    } else {
+        first
+    }
+}
+
+fn json_opts(rtype: &str, text: &str, clip_keys: bool) -> (String, Flags) {
     let b = text.as_bytes();
     let (mut out, mut flags) = (String::with_capacity(text.len()), Flags::default());
     let (mut i, mut last_key) = (0, String::new());
@@ -104,7 +115,7 @@ pub fn json(rtype: &str, text: &str) -> (String, Flags) {
             continue;
         };
         let is_key = text[(j + 1).min(b.len())..].starts_with(':');
-        let max = if is_key { 128 } else { bound(rtype, &last_key) };
+        let max = if is_key { if clip_keys { 128 } else { usize::MAX } } else { bound(rtype, &last_key) };
         let c = clean(&decoded, max);
         if c.flagged > 0 {
             flags.escaped = true;
@@ -214,6 +225,15 @@ mod tests {
             serde_json::json!({"id": "a", "s": {"kind": "host"}, "e": [{"n": 1}, {"n": "x,y{}"}], "c": [], "o": {}});
         let want = serde_json::to_string_pretty(&v).unwrap();
         assert_eq!(pretty(&serde_json::to_string(&v).unwrap(), 0), want);
+    }
+
+    #[test]
+    fn long_keys_that_would_clip_to_one_stay_two() {
+        let prefix = "k".repeat(200);
+        let src = format!("{{\"type\":\"x\",\"m\":{{\"{prefix}1\":1,\"{prefix}2\":2}}}}");
+        let (out, _) = json("x", &src);
+        assert!(p_ermit::json::check(&out).is_ok(), "a writer must not emit a repeated key: {out}");
+        assert!(out.contains(&format!("{prefix}1")) && out.contains(&format!("{prefix}2")));
     }
 
     #[test]
