@@ -370,6 +370,14 @@ fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<V
                 text.split_once('=').ok_or_else(|| Failure::Usage(format!("'{text}': --service host/name=url")))?;
             let (host, name) =
                 service.split_once('/').ok_or_else(|| Failure::Usage(format!("'{text}': --service host/name=url")))?;
+            // The same rule as the configuration's and `pact`'s: said before anything is issued, never echoing the URL.
+            if let Err(rule) = p_act::pact::bundle::check_url(url) {
+                return Err(Failure::Usage(format!(
+                    "--service {}/{}: the url {rule}",
+                    outside::bounded(host, 64),
+                    outside::bounded(name, 64)
+                )));
+            }
             Ok(json!({"host": host, "name": name, "url": url}))
         })
         .collect()

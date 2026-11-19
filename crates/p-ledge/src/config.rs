@@ -191,17 +191,17 @@ impl Config {
             PublicKey::parse(&host.key)
                 .map_err(|e| format!("the key of host {}: {e}", crate::outside::bounded(&host.host, 64)))?;
         }
-        for service in &self.services {
+        for (index, service) in self.services.iter().enumerate() {
             if !is_name(&service.host) || service.name.is_empty() {
-                return Err(format!("service {}/{} is not valid", service.host, service.name));
+                return Err(format!("services[{index}] is not valid: a host name and a service name"));
             }
-            let rest = service.url.strip_prefix("http://").or_else(|| service.url.strip_prefix("https://"));
-            if rest.is_none_or(|rest| {
-                rest.is_empty() || rest.split('/').next().is_some_and(|authority| authority.contains('@'))
-            }) {
+            // The rules of the hand-over (`pact` refuses a bundle that breaks them): said here, before anything is issued,
+            // naming the entry and the rule and never the URL.
+            if let Err(rule) = p_act::pact::bundle::check_url(&service.url) {
                 return Err(format!(
-                    "the url of {}/{} must be http or https without credentials",
-                    service.host, service.name
+                    "services[{index}] ({}/{}): the url {rule}",
+                    service.host,
+                    crate::outside::bounded(&service.name, 64)
                 ));
             }
         }
@@ -396,6 +396,36 @@ mod tests {
             "not json".to_owned(),
         ] {
             assert!(matches!(load(&text), Err(Error::Corrupt { .. })), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_service_url_that_breaks_the_hand_over_rules_is_refused_at_load_naming_the_entry_and_never_the_url() {
+        for url in [
+            "http://localhost:8443/mcp",
+            "http://127.1:8443/mcp",
+            "http://10.0.0.1/mcp",
+            "https://10.0.0.1/mcp",
+            "http://example.org/mcp",
+            "https://user:pw@example.org/mcp",
+            "ftp://example.org/",
+        ] {
+            let text = format!(r#"{{"services":[{{"host":"a","name":"p","url":"{url}"}}]}}"#);
+            let Err(Error::Corrupt { problem, .. }) = load(&text) else { panic!("{url} is refused") };
+            assert!(problem.contains("services[0]") && problem.contains("a/p"), "{problem}");
+            assert!(
+                !problem.contains(url) && !problem.contains("example.org") && !problem.contains("10.0.0.1"),
+                "{problem}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:8443/mcp",
+            "http://127.255.0.9/mcp",
+            "http://[::1]:8443/mcp",
+            "https://service.example.org/mcp",
+        ] {
+            let text = format!(r#"{{"services":[{{"host":"a","name":"p","url":"{url}"}}]}}"#);
+            assert!(load(&text).is_ok(), "{url}");
         }
     }
 }

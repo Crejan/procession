@@ -1205,3 +1205,18 @@ fn the_record_shows_who_connected_to_service_sock_in_received_and_in_the_answer(
 pub(crate) fn own_uid_for_tests() -> u32 {
     p_act::peer::own_uid()
 }
+
+#[test]
+fn agents_start_refuses_a_service_url_that_breaks_the_rules_before_anything_is_asked_or_issued() {
+    let mut lab = Lab::new();
+    for url in ["http://localhost:8443/mcp", "http://127.1/mcp", "https://10.0.0.1/mcp", "http://example.org/mcp"] {
+        lab.rig.dialogs.push(yes());
+        let mut args = Lab::start_args(&[], None, None, None);
+        args.services =
+            vec![crate::config::ServiceEntry { host: "a.example".into(), name: "probe".into(), url: url.into() }];
+        assert_eq!(agents::start(&lab.rig.shared, args).err(), Some(crate::control::Code::BadArguments), "{url}");
+        assert!(lab.rig.shown().iter().all(|s| s.starts_with("tell ")), "nothing was asked: {:?}", lab.rig.shown());
+    }
+    assert!(lab.rig.record().iter().all(|e| e["event"] != "delegation-issued"), "nothing was issued");
+    // `agents start` can still fail at the write for other reasons, but no longer for a URL: the rule is the same one.
+}

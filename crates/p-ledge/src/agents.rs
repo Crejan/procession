@@ -101,6 +101,14 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     if label.is_empty() || !is_showable(&label) {
         return Err(Code::BadArguments);
     }
+    // The URL rules of the hand-over, before anything is issued or asked: `pact` would refuse the bundle otherwise, and
+    // a certificate would have been made for nothing. Said on the log with the entry and the rule, never the URL.
+    for (index, service) in args.services.iter().enumerate() {
+        if let Err(rule) = p_act::pact::bundle::check_url(&service.url) {
+            eprintln!("pledge: services[{index}] of the agent: the url {rule}: nothing issued");
+            return Err(Code::BadArguments);
+        }
+    }
     let bundle_config = BundleConfig {
         services: args
             .services

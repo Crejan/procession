@@ -114,6 +114,12 @@ never the path alone. The chain has holes: `exec` and re-parenting drop
 links, and a program with its own SSH implementation ends the chain at
 itself. With an incomplete chain only the two "once" answers are offered.
 
+**Service URLs.** A service URL in `config.json` (or `--service`, or an `agents.start` argument) must keep the rules of the hand-over
+(`p_act::pact::bundle::check_url`): `https` naming a DNS name, never an IP literal, or plain `http` only to a loopback IP literal
+(a strict `127.x.y.z` or `[::1]`; `http://localhost` is refused). A configuration that breaks it is refused at load, naming the
+entry and the rule and never the URL; `agents start` checks again before it asks or issues anything, so the write error of `pact`'s
+bundle writer is no longer reachable for a URL.
+
 **Which `ssh-keygen`.** pledge starts only the system's, `/usr/bin/ssh-keygen` (root-owned, not writable by group or
 others, nor its directories; OpenSSH 8.9 or later), with a cleared environment; the one variable added is the
 private SSH agent socket when pledge issues an agent's certificate. `pledge serve` refuses to start, with the
