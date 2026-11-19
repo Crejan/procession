@@ -28,7 +28,7 @@ use p_act::service::{
 use p_act::sign::{Signer, sign_approval, signature_to_base64};
 use p_act::{Document, Timestamp};
 use p_age::net::serve_tls;
-use p_age::testing::{TestPki, socket_dir};
+use p_age::testing::TestPki;
 
 const VALID: &str = "-5m:+8h";
 
@@ -97,9 +97,9 @@ impl Site {
     fn start(w: &World) -> Site {
         let pki = TestPki::new(&["broker.test"]);
         let acceptor = pki.acceptor();
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let socket = socket_dir().join(format!("sv-{}-{}.sock", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        let _ = std::fs::remove_file(&socket);
+        // In the world's own directory (made new, removed with the world, also when the test fails): a socket file left in
+        // the shared socket directory by an earlier run would be a name this test could start in.
+        let socket = w.keys.path("service.sock");
         let listener = tokio::net::UnixListener::bind(&socket).expect("a socket can be bound here");
         let tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
         let (broker, held) = (Arc::clone(&w.broker), Arc::clone(&tasks));
@@ -246,9 +246,8 @@ async fn a_service_set_up_for_the_broker_performs_what_the_real_broker_and_the_p
 /// verifies is a clearance **issued for the delivery** (`at` = now), not the one made when the approval came back: here the
 /// broker's clock has moved on by 100 s in between, which is past the sixty seconds a clearance is good for.
 ///
-/// This passes once the broker, when it delivers a HELD `approved` on a resubmission, re-runs its checks and issues a new
-/// clearance. Before that change the held answer carried the old clearance and the service ended the call
-/// `approval-invalid:clearance-stale`.
+/// The broker, when it delivers a HELD `approved` on a resubmission, re-runs its checks and issues a new clearance; if it
+/// handed on the one made when the approval came back, the service would end the call `approval-invalid:clearance-stale`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_that_arrives_after_a_cut_is_fetched_by_the_resubmission_with_a_clearance_made_for_it() {
     let w = World::new();
@@ -270,7 +269,9 @@ async fn an_approval_that_arrives_after_a_cut_is_fetched_by_the_resubmission_wit
     // The approval comes back with nobody to give it to, and time passes.
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), got.request()).unwrap();
     pledge.send(&approval_line(got.hash(), &approval)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for the thing itself: the broker has the answer in its hands (it logs the approval), with nobody to give it to.
+    wait_logged(&w, 1).await;
+    assert_eq!(w.broker.held_count(), 1, "held, with its answer");
     w.clock.advance(100);
     // The service may connect again: the same bytes, and the answer it missed.
     door.allowed.store(true, Ordering::SeqCst);
