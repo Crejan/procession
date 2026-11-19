@@ -1,0 +1,281 @@
+# The Linux test run, on the Mac
+
+One command, a fresh Linux each time, one result:
+
+```
+sh ci/linux/run.sh                 # tests the commit of the checkout this script lies in
+sh ci/linux/run.sh /path/CHECKOUT  # or of another checkout
+sh ci/linux/run.sh --help
+```
+
+It needs Apple's `container` tool with its services started (`container system start`), and network (see "Network").
+Exit code 0 only if every step passed; 1 if a step failed or was not run; 2 if it could not start (a `STOP:` line says why).
+The result is `RESULT.txt` in the result directory (default: a new directory under `$TMPDIR`, printed in the first line;
+`--out DIR` to choose): PASS or FAIL per step, the commit, the image, kernel and architecture, and every log whole. The logs
+are also files in `logs/`.
+
+**The container part of this has never run.** It was written where the tool answers "Operation not permitted". Read
+"NEVER RUN" at the end before trusting anything here.
+
+## What a run does
+
+| Step | Who | What |
+|---|---|---|
+| `image` | Mac | `container build` from `Containerfile`: Debian 13 (trixie), Rust by rustup in one named version, the tools |
+| `start` | Mac | a work volume (`--work-size`, default 60g) and a fresh container (`--cpus`, `--memory`) |
+| `copy-in`, `unpack` | Mac, root | the commit as a git bundle and the scripts of `inside/`, one tar file, copied in and unpacked |
+| `prepare` | root | checks the image tool by tool, clones the commit as the user `builder`, writes kernel, architecture and versions |
+| `fetch` | builder | `cargo fetch --locked`: the only step inside that uses the network |
+| `test-umask-022`, `-002`, `-077` | builder | `cargo test --workspace --offline --no-fail-fast -- --show-output` under that umask, every strict switch set |
+| `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings` |
+| `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
+| `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
+| `admin-undo` | root | its `undo-administrators.sh`, then a look for leftovers (accounts, group, directories) |
+| `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
+| `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
+| `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
+| `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
+| `cleanup` | Mac | the container and the volume deleted (`--keep` leaves them and prints how to enter and delete) |
+
+What depends on what: nothing inside runs unless `image` to `fetch` passed. After that each of the test runs, clippy, the guard
+and the administrators' check runs whatever the others said. `a1` runs only after `syslog` passed, `a2` only after `a1`, `a3`
+only after `a2` (the runbook's rule: no script after one that did not end well). An undo runs whenever its check was started.
+A step that was not run is `NOT-RUN` and counts as not passed.
+
+How a step's result is known: every step inside ends its output with the line `CI-LINUX-RESULT step=<name> rc=<exit code>`
+(`inside/step.sh`). The driver reads the result from that line. A log that does not end with it is a FAIL ("the step did not
+finish"), whatever `container exec` exited with: that the tool passes a command's exit code through is not something the
+documentation says.
+
+A step that failed has its whole output printed on the screen, with how it ended.
+
+## The checkout goes in as a commit
+
+`git bundle create ... HEAD` on the Mac (the checkout is only read), cloned inside as `builder`. So:
+
+- `target/`, and every other untracked or ignored file, never goes in: nothing is excluded by a list that could miss something.
+- The clone has a real `.git` directory. The workspace's root scripts want `CHECKOUT/.git` to be a directory; a linked work
+  tree (`.worktrees/...`) has a `.git` file, and copying its files would be refused.
+- **Tracked files that differ from the commit are not tested.** By default the run refuses such a checkout (`STOP`).
+  `--head-only` tests the commit without the changes, and `RESULT.txt` says so. Untracked files are never tested;
+  `RESULT.txt` counts them.
+- The checkout inside belongs to `builder`, as the root scripts require (they build "as the checkout's owner in a login shell").
+
+## Network
+
+- At image build: Debian's mirrors and `sh.rustup.rs` / `static.rust-lang.org`.
+- At each run, in the step `fetch` only: crates.io, with `--locked`. Every later cargo command has `--offline`.
+
+Why fetch and not a copy of `~/.cargo/registry`: `Cargo.lock` carries a checksum for every crate, so a fetch gives the same
+bytes on every run and tests nothing but what the lock names. A copy of the owner's registry cache would need no network, but
+it reads outside the checkout, carries whatever else is in that cache (593 MB when this was written), and a crate missing from
+it would fail the run for a reason that has nothing to do with the commit. The cost of the choice: every run downloads the
+crates again, and there is no run without network. Assumed and not verified: that a container has outbound network through the
+Mac's connection (the tool's documented examples pull and serve over it).
+
+## The strict switches
+
+Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs and the guard. With a switch set, a test that would print
+`SKIPPED` and pass fails instead.
+
+| Switch | What it guards |
+|---|---|
+| `PACT_REQUIRE_TCP=1` | p-act `src/pact/http.rs`: binding a TCP port (the http and https tests). p-act `tests/pact_cli.rs`: binding a Unix socket (`pact serve`). p-ermit `src/peer.rs`: binding a Unix socket (the kernel's list of a peer's groups, SO_PEERGROUPS) |
+| `P_ERMIT_REQUIRE_PTY=1` | p-ermit `src/pty.rs`: opening a pseudo-terminal (and every test of another crate that goes through it) |
+| `PLEDGE_REQUIRE_SSHD=1` | p-ledge `tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
+| `PRESERVE_TESTS_STRICT=1` | p-reserve `tests/repo.rs`: file names that are not UTF-8. p-reserve-core `tests/engine.rs`: the `restic` binary |
+| `PLACE_TESTS_STRICT=1` | p-lace `tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
+
+p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only part is the ignored test `stage1_sudo`
+(`PROBE_STAGE1_SUDO=1`), which is `stage-a3`; p-age's is the administrators' check.
+
+**`SKIPPED` without a switch.** Two tests print `SKIPPED` and have no strict mode: p-ermit `src/peer.rs` ("this account has no
+name in the user database"; `builder` has one, so it runs) and p-rover `tests/ethtool_captures.rs` ("no ethtool captures in
+tests/captures/": only a README is there, so **this one says SKIPPED on every run**). `--show-output` puts what passing tests
+printed into the log, the driver lists every `SKIPPED` line it finds, and `RESULT.txt` shows them as a `WARN`. They do not
+fail the run.
+
+**Not in the run:** p-reserve-core's engine tests (feature `engine-rustic`, not part of `cargo test --workspace`). `restic` is
+in the image for them; no step runs them.
+
+## Steps 4 and 5 without systemd
+
+There is no systemd in this container: its first process is a small reaper (`--init`) holding `sleep infinity`.
+
+- **The administrators' check** needs none. It makes accounts and a group, starts the broker with `su`, and stops it.
+- **Stage A** needs a syslog, not a journal. `probe` writes each audit line with `logger -t probe -p auth.info` and refuses
+  the call (exit 3) if `logger` fails. `a2-check-rule.sh` then looks for the lines in `journalctl -t probe` **if journalctl
+  exists** and in `/var/log/auth.log`, `syslog`, `messages`, `secure`. So the step `syslog` starts a real `rsyslogd` and
+  proves, with a line of the same facility and level, that it lands in one of those files; only then is Stage A run. That is
+  one of the places the script names, not a stand-in for one.
+- **What cannot run here:** nothing of Stage A. The runbook's hint after a3 ("`journalctl -t probe | grep call=`") has no
+  journal to read; the same lines are taken from the syslog files and are in the log of `stage-a3` and in the packed result.
+  Everything that needs systemd is in Stage B (units, the timer, `journal_has` in `b-common.sh`) and is tier 2.
+- Things Stage A leans on that the `prepare` step looks at and writes down, without deciding the result: whether a program
+  in `/run` can run (a3 runs its test from `/run`; fact `run-exec`), the capabilities of root, and whether the host's own name
+  resolves (sudo warns on every call if not; the name is then added to `/etc/hosts` inside the container, and the log says so).
+
+## The `container` commands, and where each comes from
+
+Source, fetched for the installed release (CLI 1.1.0), not recalled:
+<https://raw.githubusercontent.com/apple/container/1.1.0/docs/command-reference.md>,
+<https://raw.githubusercontent.com/apple/container/1.1.0/docs/how-to.md>,
+<https://raw.githubusercontent.com/apple/container/1.1.0/docs/container-machine.md>.
+The local `container --help` lists the same subcommands (`copy, cp`, `exec`, `build`, `volume`, `machine`, ...); the help of a
+subcommand could not be read here.
+
+| Command the driver runs | Read in the documentation | Inferred, and what the run does about it |
+|---|---|---|
+| `container system status` | the command; "checks whether the container services are running" | that it exits non-zero when they are not. If it exits 0 while they are down, the first real command fails and says so |
+| `container --version` | in `container --help` | |
+| `container build --progress plain --tag T --file F --build-arg K=V DIR` | every flag; `--progress auto\|plain\|tty` | that an unchanged Containerfile is not rebuilt (the builder's cache). If it is, the cost is time |
+| `container image inspect T` | the command; JSON | nothing is read from the JSON: it is kept whole as `image-inspect.json` |
+| `container volume create -s 60g NAME` | `-s`: "size ... with optional K, M, G, T, or P suffix" | a small letter (`60g`): the reference's own example writes `size=10g` |
+| `container run --detach --init --name N --cpus C --memory M --volume NAME:/work T sleep infinity` | every flag; `--init`: "an init process ... that forwards signals and reaps processes"; `-v myvolume:/path`; defaults 4 CPUs and 1 GiB (how-to) | that the volume is mounted so that programs on it can run and root can give directories to `builder`: `prepare` proves both or stops |
+| `container cp FILE N:/ci/` and `container cp N:/ci/results.tar DIR/` | both directions, in exactly this form, in the reference's examples; "the container must be running" | owner and mode of the copy. `unpack` lists `/ci` first, and unpacks with `--no-same-owner` |
+| `container exec N COMMAND ARG...` | the usage line | **that the command's exit code is passed through: not relied on**, see the result line above. That root is the user when no `--user` is given (the image names none): every script of `inside/` that needs root checks `id -u` and stops otherwise |
+| `container delete --force N`, `container volume delete NAME` | both; "volumes in use by containers cannot be deleted", hence the order | |
+| `container exec --interactive --tty N bash` (printed for `--keep`) | the flags | |
+
+Not from the tool's documentation, and from memory: the names of the Debian packages, the options of `rustup-init`
+(`-y --no-modify-path --profile minimal --default-toolchain --component`), that Debian's default `rsyslog.conf` writes
+`auth.*` to `/var/log/auth.log`, and that `su -` reads `/etc/profile.d`. Each is checked by a step that says what is wrong
+(`image` fails; `prepare` names the missing tool or says that cargo is not on the builder's PATH; `syslog` says that the line
+did not arrive and lists `/var/log`).
+
+Why a volume: the size of a container's root file system is not in the documentation, and the Mac's `target/` of this
+workspace was 17 GB. A volume has a documented size. The checkout, `CARGO_HOME` and `target/` are on it.
+
+## Choices that are the owner's
+
+1. **The Rust version.** Default 1.97.0 (what his Mac has); `--rust 1.91.0` gives the lowest supported one. Clippy with
+   `-D warnings` depends on the version. One image per version (the image's name carries it and a checksum of the Containerfile).
+2. **Network** on every run (above), or a copy of his registry cache instead.
+3. **Where results go.** Default: a new directory under `$TMPDIR` per run; nothing removes old ones.
+4. **Time.** Not measured, cannot be here. Three workspace test runs, clippy, the guard and the builds of the root checks, on an empty `target/`:
+   expect tens of minutes. No time limit is built in; Ctrl-C deletes the container and the volume. Each step's time is on the screen.
+5. **A checkout with changes** is refused unless `--head-only` (above). The alternative, testing the changes, would mean
+   copying files instead of a commit.
+6. **Resources.** Default: all processors, 8g memory, a 60g volume (as large as it is filled, if the tool makes it sparse:
+   not verified).
+7. **The SKIPPED of `ethtool_captures`** is a warning, not a failure (above).
+
+## Tier 2: Stage B (design only; nothing of it is built)
+
+Stage B (`b1-prepare-person.sh`, `b2-service.sh`, `b3-agent-calls.sh`, `undo-b.sh`) needs systemd as the init (units
+`probe-serve.service`, `probe-setup.service` and `.timer`, `systemctl`, `journalctl -u` and `-t`), `pledge serve` running as
+the person on a terminal, and a person answering its questions there. Two facts decide how.
+
+### Fact 1: can systemd be the init under this tool?
+
+What the documentation says (container-machine.md, 1.1.0): a container (`container run`) never runs the image's init; its first
+process is the command. A **container machine** (`container machine create IMAGE`) "runs the image's init system", "any Linux
+image that includes `/sbin/init` works", and "`systemctl start postgresql` works on images with `systemd` installed". A machine
+is persistent and by default mounts the owner's home read-write: for a test it must be made with `--home-mount none` and
+deleted after every run.
+
+The one command to find out (it builds a small image with systemd, boots it as a machine without the home directory, asks
+systemd whether it is up and whether the journal takes a line, and deletes the machine; the image `procession-systemd-probe`
+stays until `container image delete procession-systemd-probe`):
+
+```
+d=$(mktemp -d) && printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update && apt-get install -y systemd systemd-sysv dbus util-linux && rm -rf /var/lib/apt/lists/*\n' > "$d/Containerfile" && container build --tag procession-systemd-probe "$d" && container machine create --name sd-probe --home-mount none procession-systemd-probe && { container machine run -n sd-probe --root -- systemctl is-system-running --wait; echo "is-system-running exit code: $?"; container machine run -n sd-probe --root -- systemctl --failed --no-pager; container machine run -n sd-probe --root -- sh -c 'logger -t sd-probe -p auth.info hello && sleep 2 && journalctl -t sd-probe --no-pager'; echo "journal exit code: $?"; container machine rm sd-probe; }
+```
+
+Read it like this: `running` or `degraded` from the first line means systemd is the init (`degraded` with a list of failed
+units is likely: the documentation's own sample image masks five units; the list says which). A line with `hello` from the
+last command means journald takes what `logger` writes, which is what `a2` and `b3` read. Anything else (the machine does not
+boot, `systemctl` cannot reach the manager) is the "no" case. Every flag of this command is in the documentation named above;
+that `--home-mount` can be given at `create` is in the command reference. None of it has run.
+
+### Fact 2: pledge's questions are answered on a terminal
+
+Nothing in pledge takes answers from a file, and nothing will. So tier 2 needs a program that starts `pledge serve` on a
+pseudo-terminal, as the person, and types: the helper exists, `crates/p-ermit/src/pty.rs` behind the feature `test-support`
+(`Session::spawn`, `read_until(pattern, deadline)`, `type_line`). The driver would be a small Rust program, `stage-b-person`,
+that:
+
+- spawns `pledge serve --state-dir ... --socket-dir ...` on a pty and waits for `pledge: serving.`;
+- then follows a script of (wait for this text, type this line) pairs given by its caller: `y` for each of the three
+  `keys create`, `y` for the new agent, `y` and `y` for `test_peak`, `n` for the declined one, and for the long call a wait
+  of the 60 seconds b3 asks for before `y`;
+- waits for the question itself each time (`read_until`), never a fixed time, and fails with what the terminal showed if a
+  question does not come;
+- writes everything the terminal showed to a log, and ends pledge at the end.
+
+It has to live in the workspace (it depends on p-ermit with `test-support`): a test target or an example of p-robe or p-ermit,
+not a file under `ci/linux/`. **That is a change outside this directory and is the owner's to place.** The b scripts print
+their instructions for a person ("In pledge's terminal answer: y") and wait for him; they would run unchanged, with the driver
+as the person. What must be decided with the scripts' author: how the driver knows which question belongs to which step of b3
+(by the text pledge shows, which is what a person goes by).
+
+### If systemd works in a machine
+
+- A second image, `Containerfile.machine` (not written): the tier 1 packages plus `systemd systemd-sysv dbus`, without
+  rsyslog (a2 and b3 then read the journal, as on the owner's Debian machine), and its own `/etc/machine/create-user.sh`
+  so that first boot makes `builder` and nothing else (the documented hook; by default the tool makes an account like the
+  Mac user's).
+- A second driver beside `run.sh`, same shape and the same `lib.sh`: `container machine create --name N --home-mount none
+  --cpus C --memory M IMAGE`, steps through `container machine run -n N --root -- sh /ci/inside/step.sh ...`, the same result
+  line, `container machine rm N` at the end.
+- Open, to be tried in the first run: how files get in and out. `container cp` is documented for containers, not for machines.
+  The fallback is the standard streams (`container machine run -n N --root -i -- sh -c 'cat > /ci/in.tar' < in.tar`), which
+  needs `-i` to carry bytes unchanged; and whether a volume can be attached to a machine (no such flag is documented), which
+  decides where 17 GB of `target/` go.
+- Steps: everything of tier 1 (with the journal in place of rsyslog, so a2 reads `journalctl -t probe`), then `b1`, the
+  driver (pledge and the three keys), `b2`, `b3` with the driver answering, `undo-b`, `undo`.
+- The unit hardening drop-ins (`ProtectSystem`, `PrivateTmp`) need mount namespaces; in a virtual machine with its own
+  kernel they should work, and a run would say.
+
+### If it does not
+
+- Second try, one more command to write then: systemd as the first process of an ordinary container (`container run --detach
+  --cap-add ALL IMAGE /lib/systemd/systemd`; `--cap-add ALL` is documented, whether systemd gets the cgroup tree it needs is
+  not).
+- If neither works, Stage B cannot run under this tool, and it is not replaced by something that looks like it: no unit
+  started by hand with `su`, no file read where the script reads the journal. Stage B then stays on the Debian machine, by
+  hand, and what tier 2 can still take over is only the person's part: the pty driver, which removes the two terminals from
+  the runbook wherever it is run. A full virtual machine by another tool (none is installed) would be the owner's decision.
+
+## Files
+
+- `run.sh`: the driver on the Mac. `lib.sh`: its helpers (result line, names, the record of steps, the bundle).
+- `Containerfile`: the image. It holds the environment only: no source, no crates, none of the scripts below.
+- `inside/step.sh` (the result line), `inside/common.sh` (names, the strict switches), `inside/prepare.sh`,
+  `inside/facts.sh`, `inside/clone-bundle.sh`, `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh`
+  (the two root checks, their undos, syslog, collect).
+- `tests/run-tests.sh`: what can be tested without the tool; `tests/fake-container.sh`: a stand-in for the tool, for those tests.
+
+All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
+
+## NEVER RUN
+
+Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
+171 checks, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
+`inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
+against `tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file,
+deletion, `--keep`, the refusals, and that the checkout is unchanged afterwards).
+
+Everything else has never been executed:
+
+- Every `container` command: `system status`, `build`, `image inspect`, `volume create` and `delete`, `run`, `cp` in both
+  directions, `exec`, `delete`. Their flags were read in the documentation; none was tried.
+- The `Containerfile`: never built. Unknown until then: whether every package name exists in trixie for arm64, whether
+  `openssh-server` or `rsyslog` pull in or need something that fails without systemd, whether rustup installs as written.
+- Everything in `inside/` on Linux: `prepare.sh`, `facts.sh`, `user-step.sh`, `root-step.sh` have only passed `sh -n`.
+  (`clone-bundle.sh` and `step.sh` ran on macOS only, with macOS's sh and git, not Debian's dash.)
+- `su - builder -c` finding cargo through `/etc/profile.d/ci-rust.sh`; rustup's proxies with a read-only `RUSTUP_HOME`.
+- `cargo fetch --locked` inside, and with it the assumption that the container has network.
+- The workspace's tests on arm64 Linux, under any umask, strict or not. They have only ever run on macOS and on x86-64 Debian.
+- Whether the strict switches pass in this container: a pseudo-terminal (`/dev/ptmx`), a TCP port on 127.0.0.1, a test's own
+  `sshd` as `builder`, non-UTF-8 file names on the volume's file system, SO_PEERCRED and SO_PEERGROUPS on the tool's kernel.
+- `rsyslogd` in a container without systemd, and the proof that an `auth.info` line reaches `/var/log/auth.log`.
+- `check-administrators.sh` and its undo (the script's own header says it has never run anywhere), and Stage A (`a1`, `a2`,
+  `a3`, `undo.sh`) in a container: `sudo` and `visudo` there, `useradd`, a program run from `/run`, the capabilities the tool
+  gives root (documented list: no `CAP_SYS_ADMIN`).
+- The leftover checks after the two undos.
+- The size and behaviour of the work volume (60g; whether it is sparse; whether programs on it run).
+- `run.sh`'s default for `--cpus` (`sysctl -n hw.ncpu`; the sandbox denies it, the tests give `--cpus`), and its path when
+  the run is cut short (Ctrl-C: the trap that deletes the container and the volume).
+- How long a run takes.
+- Everything of tier 2, the command under "Fact 1" included.

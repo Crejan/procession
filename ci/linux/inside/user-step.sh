@@ -1,0 +1,48 @@
+#!/bin/sh
+# The steps that run as the builder (not root), in the checkout:
+#   sh /ci/inside/user-step.sh fetch            cargo fetch --locked: the only step that uses the network
+#   sh /ci/inside/user-step.sh test UMASK       the workspace's tests under umask 022, 002 or 077, strict switches on
+#   sh /ci/inside/user-step.sh clippy           clippy over every target, warnings are errors
+#   sh /ci/inside/user-step.sh pact-guard       p-act with pact-tls,toml,guard-preserve-order, strict switches on
+# Entered as root (container exec), run through `su - builder -c` so that the environment is a login shell's. The exit code
+# is the command's. Prints the command before running it, so that the log says what ran.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/common.sh"
+WHICH=${1:?usage: sh user-step.sh fetch|test UMASK|clippy|pact-guard}
+
+# -- preconditions ------------------------------------------------------------------------------------------------------
+need_root
+[ -d "$CHECKOUT/.git" ] || stop "$CHECKOUT is not a checkout: the prepare step has not passed"
+OWNER=$(stat -c %U "$CHECKOUT" 2>/dev/null)
+[ "$OWNER" = "$BUILDER" ] || stop "the checkout belongs to ${OWNER:-nobody known}, not to $BUILDER"
+
+# No colour codes in a log that is read as a file.
+PLAIN="CARGO_TERM_COLOR=never"
+case "$WHICH" in
+  fetch)
+    # --locked: Cargo.lock decides, with its checksums; if it would have to change, this fails instead of changing it.
+    COMMAND="env $PLAIN cargo fetch --locked"
+    ;;
+  test)
+    MASK=${2:?usage: sh user-step.sh test 022|002|077}
+    case "$MASK" in 022|002|077) ;; *) stop "the umask must be 022, 002 or 077, not $MASK" ;; esac
+    # --show-output: what a passing test printed is in the log too, so that a SKIPPED line of a test without a strict switch
+    # can be seen (run.sh lists every such line in the result).
+    COMMAND="umask $MASK && echo \"umask in effect: \$(umask)\" && env $PLAIN $STRICT_ENV cargo test --workspace --offline --no-fail-fast -- --show-output"
+    ;;
+  clippy)
+    COMMAND="env $PLAIN cargo clippy --workspace --all-targets --offline -- -D warnings"
+    ;;
+  pact-guard)
+    COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output"
+    ;;
+  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, pact-guard)" ;;
+esac
+
+echo "as $BUILDER, in $CHECKOUT:"
+echo "  $COMMAND"
+as_builder "cd '$CHECKOUT' && $COMMAND"
+RC=$?
+echo "exit code of the command: $RC"
+exit "$RC"
