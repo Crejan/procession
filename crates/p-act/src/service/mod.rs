@@ -37,4 +37,6 @@ pub mod text_rule;
 
 pub use catalogue::ToolSpec;
 pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
-pub use settings::{Approver, Local, LocalParts, Settings, SettingsError, certificate_path};
+pub use settings::{
+    Approver, BROKER_MEMBERS, Broker, BrokerParts, Local, LocalParts, Settings, SettingsError, certificate_path,
+};
