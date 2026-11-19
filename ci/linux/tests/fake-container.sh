@@ -46,6 +46,7 @@ case "${1:-}" in
     # exec NAME sh /ci/inside/step.sh STEP ...  -> the step is STEP
     if is "${3:-}" sh && is "${4:-}" -c; then name=unpack; else name=${5:?stand-in: an exec it does not know}; fi
     echo "stand-in: $*"
+    is "$name" unpack || echo "CI-LINUX-COMMAND the stand-in's command of $name"
     is "$name" prepare && { echo "FACT kernel=Linux 0.0-stand-in"; echo "FACT architecture=aarch64"; }
     is "${FAKE_SKIPPED:-}" "$name" && echo "SKIPPED: the stand-in says a test did not run"
     is "${FAKE_NO_RESULT:-}" "$name" && exit 0

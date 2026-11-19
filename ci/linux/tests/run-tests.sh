@@ -261,6 +261,40 @@ same "exit code 0" "$RC" 0
 hasnot "--keep calls no delete" "$STATE/calls" "delete"
 has "--keep prints how to delete" "$SCREEN" "container delete --force"
 
+has "--keep prints how to run one step again, with the container's name" "$SCREEN" "--only STEP --container procession-ci-"
+has "RESULT.txt has, per step, how the driver started it" "$OUTDIR/RESULT.txt" "sh /ci/inside/step.sh test-umask-077 sh /ci/inside/user-step.sh test 077"
+has "RESULT.txt has, per step, the command the step says it ran inside" "$OUTDIR/RESULT.txt" "inside, as root:  the stand-in's command of stage-a2"
+has "the prepare step was given the commit and the Rust version" "$STATE/calls" "prepare.sh $REPO_COMMIT 1.97.0"
+
+drive "--only: one step in a kept container" -- --only clippy --container kept-one "$REPO"
+same "exit code 0" "$RC" 0
+same "the steps: the scripts copied in and unpacked, then the one step" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "copy-in unpack clippy "
+has "the step ran in the container that was named" "$STATE/calls" "exec kept-one sh /ci/inside/step.sh clippy sh /ci/inside/user-step.sh clippy"
+for word in build "run --detach" "volume create" delete; do hasnot "--only calls no '$word'" "$STATE/calls" "$word"; done
+tar -tf "$STATE/in.tar" > "$T/only.list" 2>&1
+has "--only copies the scripts in afresh" "$T/only.list" "inside/root-step.sh"
+hasnot "--only does not copy a bundle in" "$T/only.list" "head.bundle"
+has "RESULT.txt says that this was one step, not a run" "$OUTDIR/RESULT.txt" "THIS IS ONE STEP, clippy"
+[ ! -e "$OUTDIR/stage" ] && ok "the staging directory was removed" || bad "the staging directory is still there"
+drive "--only: the step fails" FAKE_FAIL_STEP=stage-a2 -- --only stage-a2 --container kept-one "$REPO"
+same "exit code 1" "$RC" 1
+hasnot "a failed --only deletes nothing" "$STATE/calls" "delete"
+echo changed >> "$REPO/Cargo.toml"
+drive "--only with changes in the checkout (nothing of it goes in)" -- --only fetch --container kept-one "$REPO"
+same "exit code 0: the changes are no reason to refuse" "$RC" 0
+g -C "$REPO" checkout -q -- Cargo.toml
+drive "--only with a name that is not a step" -- --only image --container kept-one "$REPO"
+same "exit code 2" "$RC" 2
+has "a STOP line lists the steps" "$SCREEN" "the steps are: prepare fetch"
+drive "--only without --container" -- --only clippy "$REPO"
+same "exit code 2" "$RC" 2
+has "a STOP line says they go together" "$SCREEN" "go together"
+for s in $INSIDE_STEPS; do check "step_script knows $s" step_script "$s"; done
+refuse "step_script refuses a name that is not a step" step_script cleanup
+COMMIT=abc RUST=1.2.3
+same "step_script: prepare gets the commit and the Rust version" "$(step_script prepare)" "prepare.sh abc 1.2.3"
+same "step_script: a test run gets its umask" "$(step_script test-umask-002)" "user-step.sh test 002"
+
 drive "the services are not started" FAKE_STATUS_DOWN=1 -- "$REPO"
 same "exit code 2" "$RC" 2
 has "a STOP line says how to start them" "$SCREEN" "container system start"

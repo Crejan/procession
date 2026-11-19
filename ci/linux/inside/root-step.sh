@@ -35,12 +35,14 @@ probe_lines() {
 case "$WHICH" in
   admin-check)
     need_checkout; need_script "$AGC/check-administrators.sh"
+    say_command "sh $AGC/check-administrators.sh $CHECKOUT"
     sh "$AGC/check-administrators.sh" "$CHECKOUT"
     exit $?
     ;;
 
   admin-undo)
     need_checkout; need_script "$AGC/undo-administrators.sh"; need_script "$AGC/common.sh"
+    say_command "sh $AGC/undo-administrators.sh"
     sh "$AGC/undo-administrators.sh"
     RC=$?
     echo "exit code of undo-administrators.sh: $RC"
@@ -69,6 +71,7 @@ case "$WHICH" in
     # lines in the journal and in $SYSLOG_FILES. There is no journald in this container, so a syslog daemon is started, and it
     # is proved here, with a line of the same facility and level, before Stage A depends on it. If this does not pass, Stage A
     # is not run: its failures would only say "no audit line" in other words.
+    say_command "sh /ci/inside/root-step.sh syslog   (this script's own work: rsyslogd, then logger -t ci-linux -p auth.info, then a look into $SYSLOG_FILES)"
     command -v rsyslogd >/dev/null 2>&1 || stop "rsyslogd is not installed in the image"
     command -v logger >/dev/null 2>&1 || stop "logger is not installed in the image"
     if [ -S /dev/log ]; then
@@ -107,12 +110,14 @@ case "$WHICH" in
 
   stage-a1)
     need_checkout; need_script "$ST1/a1-prepare.sh"
+    say_command "sh $ST1/a1-prepare.sh $CHECKOUT"
     sh "$ST1/a1-prepare.sh" "$CHECKOUT"
     exit $?
     ;;
 
   stage-a2)
     need_checkout; need_script "$ST1/a2-check-rule.sh"; need_script "$ST1/b-common.sh"
+    say_command "sh $ST1/a2-check-rule.sh"
     sh "$ST1/a2-check-rule.sh"
     RC=$?
     # a2 keeps its full output in the state directory (check.log, .out, .err, .syslog), and undo.sh removes it: keep it first.
@@ -131,6 +136,7 @@ case "$WHICH" in
 
   stage-a3)
     need_checkout; need_script "$ST1/a3-run-cross.sh"
+    say_command "sh $ST1/a3-run-cross.sh $CHECKOUT"
     sh "$ST1/a3-run-cross.sh" "$CHECKOUT"
     RC=$?
     # The runbook says: then look at the verbs with `journalctl -t probe | grep call=`. There is no journal here; the same
@@ -145,6 +151,7 @@ case "$WHICH" in
 
   stage-a-undo)
     need_checkout; need_script "$ST1/undo.sh"; need_script "$ST1/b-common.sh"
+    say_command "sh $ST1/undo.sh"
     sh "$ST1/undo.sh"
     RC=$?
     echo "exit code of undo.sh: $RC"
@@ -168,6 +175,7 @@ case "$WHICH" in
     ;;
 
   collect)
+    say_command "sh /ci/inside/root-step.sh collect"
     [ -d "$OUT" ] || stop "$OUT is not a directory"
     install -d -o root -g root -m 0755 "$OUT/syslog"
     for f in $SYSLOG_FILES; do

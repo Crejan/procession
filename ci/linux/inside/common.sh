@@ -27,6 +27,10 @@ FAILED=0
 need_root() { [ "$(id -u)" = 0 ] || stop "this step runs as root (it is started by run.sh through container exec)"; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+# say_command COMMAND: writes the exact command a step is about to run, as root would type it in the container. run.sh
+# copies these lines into the result, so that a failure can be repeated by hand in a kept container (--keep).
+say_command() { echo "CI-LINUX-COMMAND $*"; }
+
 # as_builder COMMAND: as the builder in a login shell, so that cargo is on the PATH as /etc/profile.d puts it.
 as_builder() { su - "$BUILDER" -c "$1"; }
 

@@ -82,6 +82,25 @@ stage_bundle() {
   [ -s "$2" ]
 }
 
+# The steps that run inside the container, in the order of a full run. `--only STEP` takes one of these.
+INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy pact-guard admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect"
+# step_script STEP: the script of inside/ and its arguments for that step, as words (none has a space). Returns 1 for a name
+# that is not a step. prepare takes the commit and the Rust version from COMMIT and RUST. This is the one place that says
+# which script a step is; the full run, `--only` and the record of commands all read it.
+step_script() {
+  case "$1" in
+    prepare) echo "prepare.sh ${COMMIT:-} ${RUST:-}" ;;
+    fetch|clippy|pact-guard) echo "user-step.sh $1" ;;
+    test-umask-022|test-umask-002|test-umask-077) echo "user-step.sh test ${1#test-umask-}" ;;
+    admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|collect) echo "root-step.sh $1" ;;
+    *) return 1 ;;
+  esac
+}
+# The line with which a step inside says the exact command it ran (inside/common.sh, say_command), so that it can be
+# repeated by hand in a kept container. commands_of LOG: those commands, one per line.
+COMMAND_MARK=CI-LINUX-COMMAND
+commands_of() { sed -n "s/^$COMMAND_MARK //p" "$1" 2>/dev/null; }
+
 # -- the record of the steps: one line per step, NAME<TAB>STATUS<TAB>RC<TAB>LOG -------------------------------------------
 # STATUS is PASS, FAIL or NOT-RUN. RC is the step's own exit code, or the reason there is none.
 record_step() { printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1"; }

@@ -12,6 +12,7 @@ RUST=${2:?usage: sh prepare.sh COMMIT RUST_VERSION}
 
 # -- preconditions (nothing changed yet) ----------------------------------------------------------------------------
 echo "== preconditions"
+say_command "sh /ci/inside/prepare.sh $COMMIT $RUST   (once per container: it stops if the checkout is there already)"
 need_root
 [ "$(uname -s)" = Linux ] || stop "this is not Linux: $(uname -s)"
 # Every tool a later step needs, so that a missing one is said here, once, by name, and not in the middle of a check.

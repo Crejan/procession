@@ -49,6 +49,30 @@ documentation says.
 
 A step that failed has its whole output printed on the screen, with how it ended.
 
+## When a step fails: the command, and one step again
+
+`RESULT.txt` has, for every step that was started inside, two things under "the commands": how the driver started it from
+the Mac (`container exec NAME sh /ci/inside/step.sh STEP sh /ci/inside/...`), and the exact command the step ran inside, as
+root would type it there (for a test run: `su - builder -c 'cd /work/procession && umask 077 && ... cargo test ...'`; for a
+root check: `sh /work/procession/crates/.../a2-check-rule.sh`). The steps write that line themselves (`CI-LINUX-COMMAND`), so
+it is what ran, not a copy of it kept elsewhere.
+
+The first runs will fail in these scripts, not in the workspace. For that:
+
+```
+sh ci/linux/run.sh --keep                                     # the container and the volume stay; their name is printed
+sh ci/linux/run.sh --only stage-a2 --container NAME           # that one step again, in the kept container
+container exec --interactive --tty NAME bash                  # or go in and type the command from RESULT.txt
+container delete --force NAME && container volume delete NAME # when done
+```
+
+`--only` copies the scripts of `inside/` in afresh first, so a corrected script is the one that runs. It builds, starts and
+deletes nothing, applies no "this step depends on that one", and writes its own result directory, whose `RESULT.txt` says at
+the top that it is one step and not a run. What it does not do: bring a new commit in. The checkout inside stays the commit of
+the kept run; a correction to the workspace's own scripts (a1, check-administrators) needs a new run. Three steps cannot
+simply be repeated: `prepare` stops when the checkout is there already, and `admin-check` and `stage-a1` stop on their own
+leftovers until their undo step (`--only admin-undo`, `--only stage-a-undo`) has run.
+
 ## The checkout goes in as a commit
 
 `git bundle create ... HEAD` on the Mac (the checkout is only read), cloned inside as `builder`. So:
@@ -95,8 +119,24 @@ tests/captures/": only a README is there, so **this one says SKIPPED on every ru
 printed into the log, the driver lists every `SKIPPED` line it finds, and `RESULT.txt` shows them as a `WARN`. They do not
 fail the run.
 
-**Not in the run:** p-reserve-core's engine tests (feature `engine-rustic`, not part of `cargo test --workspace`). `restic` is
-in the image for them; no step runs them.
+**What the sshd test starts, and that it needs no systemd.** `ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped`
+(p-ledge `tests/real_programs.rs`) starts its own daemon, as the user who runs the test (`builder`), in the foreground of the
+test: `/usr/sbin/sshd -D -e -f <its own sshd_config>`, with a host key it makes with `ssh-keygen`, a port on 127.0.0.1 it
+picked, its own `AuthorizedKeysFile` and `PidFile` in a temporary directory, `UsePAM no`, `StrictModes no`. Then the real
+`ssh` logs in to it through pledge's agent. No unit, no `systemctl`, no socket activation, no service account: the package
+`openssh-server` is in the image only for the binary, and nothing starts it as a service. The one thing it needs from the
+system is the directory `/run/sshd`, which `prepare` makes (root's, 0755). Whether sshd accepts being run this way in this
+container is one of the things a first run shows.
+
+### Not covered
+
+- p-reserve-core's engine tests (`tests/engine.rs`: repositories written by `rustic_core` and by `restic`). They need the
+  feature `engine-rustic` and are not part of `cargo test --workspace`; no step of tier 1 runs them. `restic` is in the image
+  so that a step can be added without a new image.
+- p-rover's `ethtool_captures` (above): it has nothing to run on until captures exist.
+- Stage B of p-robe (tier 2, below).
+- `crates/p-rover/proposals/RUNBOOK-phase2-linux.md`: not looked at for this.
+- x86-64. Every result of this run is an arm64 result.
 
 ## Steps 4 and 5 without systemd
 
@@ -168,15 +208,44 @@ the person on a terminal, and a person answering its questions there. Two facts 
 
 ### Fact 1: can systemd be the init under this tool?
 
-What the documentation says (container-machine.md, 1.1.0): a container (`container run`) never runs the image's init; its first
-process is the command. A **container machine** (`container machine create IMAGE`) "runs the image's init system", "any Linux
-image that includes `/sbin/init` works", and "`systemctl start postgresql` works on images with `systemd` installed". A machine
-is persistent and by default mounts the owner's home read-write: for a test it must be made with `--home-mount none` and
-deleted after every run.
+What the documentation says, quoted from release 1.1.0.
 
-The one command to find out (it builds a small image with systemd, boots it as a machine without the home directory, asks
-systemd whether it is up and whether the journal takes a line, and deletes the machine; the image `procession-systemd-probe`
-stays until `container image delete procession-systemd-probe`):
+For a container, <https://raw.githubusercontent.com/apple/container/1.1.0/docs/how-to.md>, "Run a container with a provided
+init process":
+
+> By default, the command you specify in `container run` runs as PID 1 inside the container.
+
+So a container never runs the image's init. For a **container machine**,
+<https://raw.githubusercontent.com/apple/container/1.1.0/docs/container-machine.md>:
+
+> Containers are typically modeled after an application. A container machine is modeled after a Linux environment. It runs
+> the image's init system allowing you to register long running services or test your application under a process supervisor.
+
+> **Real Linux services for testing.** Run a database or whatever your stack needs as a system service — `systemctl start
+> postgresql` works on images with `systemd` installed.
+
+> Any Linux image that includes `/sbin/init` works as a container machine.
+
+and its commands, the same page and
+<https://raw.githubusercontent.com/apple/container/1.1.0/docs/command-reference.md> ("Container Machine Management"):
+
+> ```
+> container build -t local/ubuntu-machine:latest .
+> container machine create local/ubuntu-machine:latest --name ubuntu
+> container machine run -n dev uname -a
+> container machine rm dev              # delete, including its persistent storage
+> ```
+> `--home-mount <home-mount>`: User's home directory mount option (ro, rw, none). Default: rw
+> `--root`: Run as root instead of matching host user
+
+Two things in that for a test: a machine is persistent, and by default it mounts the owner's home directory read-write. A
+test machine must be made with `--home-mount none` and deleted after every run. The local `container --help` of the installed
+1.1.0 lists `machine, m`.
+
+The one command to confirm it. The documented example image is Ubuntu; this one is Debian 13 like tier 1, with `systemd-sysv`
+for `/sbin/init`. It builds a small image with systemd, boots it as a machine without the home directory, asks systemd
+whether it is up and whether the journal takes a line, and deletes the machine; the image `procession-systemd-probe` stays
+until `container image delete procession-systemd-probe`:
 
 ```
 d=$(mktemp -d) && printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update && apt-get install -y systemd systemd-sysv dbus util-linux && rm -rf /var/lib/apt/lists/*\n' > "$d/Containerfile" && container build --tag procession-systemd-probe "$d" && container machine create --name sd-probe --home-mount none procession-systemd-probe && { container machine run -n sd-probe --root -- systemctl is-system-running --wait; echo "is-system-running exit code: $?"; container machine run -n sd-probe --root -- systemctl --failed --no-pager; container machine run -n sd-probe --root -- sh -c 'logger -t sd-probe -p auth.info hello && sleep 2 && journalctl -t sd-probe --no-pager'; echo "journal exit code: $?"; container machine rm sd-probe; }
@@ -185,8 +254,15 @@ d=$(mktemp -d) && printf 'FROM docker.io/library/debian:trixie\nRUN apt-get upda
 Read it like this: `running` or `degraded` from the first line means systemd is the init (`degraded` with a list of failed
 units is likely: the documentation's own sample image masks five units; the list says which). A line with `hello` from the
 last command means journald takes what `logger` writes, which is what `a2` and `b3` read. Anything else (the machine does not
-boot, `systemctl` cannot reach the manager) is the "no" case. Every flag of this command is in the documentation named above;
-that `--home-mount` can be given at `create` is in the command reference. None of it has run.
+boot, `systemctl` cannot reach the manager) is the "no" case. Every flag of this command is in the documentation quoted above.
+None of it has run.
+
+The consequence for Stage B, in short (the two sections after "Fact 2" say it in full):
+
+- **Yes:** Stage B runs under this tool, in a container machine instead of a container, with the journal the b scripts read
+  and the units they install, and the scripts unchanged. What is still to be built is the machine's image, a second driver,
+  and the program that answers pledge.
+- **No:** Stage B does not run under this tool and stays on the Debian machine by hand. Nothing takes the place of systemd.
 
 ### Fact 2: pledge's questions are answered on a terminal
 
@@ -251,10 +327,10 @@ All scripts are POSIX sh and are started with `sh` (none needs its executable bi
 ## NEVER RUN
 
 Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
-171 checks, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
+211 checks, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
 `inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
-against `tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file,
-deletion, `--keep`, the refusals, and that the checkout is unchanged afterwards).
+against `tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
+with its commands, deletion, `--keep`, `--only`, the refusals, and that the checkout is unchanged afterwards).
 
 Everything else has never been executed:
 
@@ -274,6 +350,8 @@ Everything else has never been executed:
   `a3`, `undo.sh`) in a container: `sudo` and `visudo` there, `useradd`, a program run from `/run`, the capabilities the tool
   gives root (documented list: no `CAP_SYS_ADMIN`).
 - The leftover checks after the two undos.
+- `--only` against a real kept container: copying the scripts over the ones that are there, and a step run a second time.
+- The command lines in `RESULT.txt` typed by hand in a container (they are written by the steps; none was pasted anywhere).
 - The size and behaviour of the work volume (60g; whether it is sparse; whether programs on it run).
 - `run.sh`'s default for `--cpus` (`sysctl -n hw.ncpu`; the sandbox denies it, the tests give `--cpus`), and its path when
   the run is cut short (Ctrl-C: the trap that deletes the container and the volume).

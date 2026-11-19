@@ -42,6 +42,8 @@ esac
 
 echo "as $BUILDER, in $CHECKOUT:"
 echo "  $COMMAND"
+# The same, as root types it in the container (the command has double quotes of its own, so the outer ones are single).
+say_command "su - $BUILDER -c 'cd $CHECKOUT && $COMMAND'"
 as_builder "cd '$CHECKOUT' && $COMMAND"
 RC=$?
 echo "exit code of the command: $RC"

@@ -49,6 +49,12 @@ usage: sh ci/linux/run.sh [OPTIONS] [CHECKOUT]
   --head-only       test the commit although tracked files differ from it (the changes are NOT tested; the result says so).
                     Without this, a checkout with such changes is refused.
   --keep            keep the container and the volume afterwards, for looking; the commands to enter and delete are printed
+  --only STEP --container NAME
+                    run ONE step again in a container that an earlier run kept (--keep; NAME is the name that run printed).
+                    The scripts of inside/ are copied in afresh first, so a script that was corrected is the one that runs;
+                    the checkout inside stays the commit of the kept run. Nothing is built, started or deleted.
+                    STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy pact-guard
+                    admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect
   -h, --help        this text
 The result: DIR/RESULT.txt (PASS or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
 logs also as files in DIR/logs/.
@@ -64,6 +70,8 @@ MEMORY=8g
 WORK_SIZE=60g
 HEAD_ONLY=0
 KEEP=0
+ONLY=
+KEPT=
 CHECKOUT=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -74,6 +82,8 @@ while [ "$#" -gt 0 ]; do
     --work-size) [ "$#" -ge 2 ] || stop "--work-size needs a size"; WORK_SIZE=$2; shift 2 ;;
     --head-only) HEAD_ONLY=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --only) [ "$#" -ge 2 ] || stop "--only needs the name of a step"; ONLY=$2; shift 2 ;;
+    --container) [ "$#" -ge 2 ] || stop "--container needs the name of a kept container"; KEPT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "unknown option: $1 (sh ci/linux/run.sh --help)" ;;
     *) [ -z "$CHECKOUT" ] || stop "one checkout only: $CHECKOUT and $1"; CHECKOUT=$1; shift ;;
@@ -91,6 +101,12 @@ if [ -z "$CPUS" ]; then CPUS=$(sysctl -n hw.ncpu 2>/dev/null) || stop "cannot re
 valid_count "$CPUS" || stop "--cpus wants a whole number above zero, not: $CPUS"
 valid_size "$MEMORY" || stop "--memory wants a size such as 8g, not: $MEMORY"
 valid_size "$WORK_SIZE" || stop "--work-size wants a size such as 60g, not: $WORK_SIZE"
+if [ -n "$ONLY" ] || [ -n "$KEPT" ]; then
+  { [ -n "$ONLY" ] && [ -n "$KEPT" ]; } || stop "--only STEP and --container NAME go together: one step, in the container an earlier run kept with --keep"
+  step_script "$ONLY" >/dev/null || stop "--only: $ONLY is not a step inside the container; the steps are: $INSIDE_STEPS"
+  case "$KEPT" in *[!A-Za-z0-9._-]*) stop "--container: not a container's name: $KEPT" ;; esac
+  [ "$KEEP" = 0 ] || stop "--keep has no meaning with --only: a kept container is never deleted by it"
+fi
 for f in Containerfile lib.sh inside/step.sh inside/common.sh inside/prepare.sh inside/facts.sh inside/clone-bundle.sh inside/user-step.sh inside/root-step.sh; do
   [ -f "$HERE/$f" ] || stop "$HERE/$f is missing"
 done
@@ -110,7 +126,8 @@ for f in Cargo.lock Cargo.toml \
   crates/p-robe/proposals/stage1/a3-run-cross.sh crates/p-robe/proposals/stage1/undo.sh crates/p-robe/proposals/stage1/b-common.sh; do
   git -C "$CHECKOUT" cat-file -e "HEAD:$f" 2>/dev/null || stop "the commit $COMMIT of $CHECKOUT has no $f: this is not the workspace, or an older commit than the steps need"
 done
-if [ "$DIRTY" != 0 ] && [ "$HEAD_ONLY" != 1 ]; then
+# (With --only nothing of the checkout goes in, so its changes are not a reason to refuse.)
+if [ "$DIRTY" != 0 ] && [ "$HEAD_ONLY" != 1 ] && [ -z "$ONLY" ]; then
   stop "$DIRTY tracked file(s) in $CHECKOUT differ from the commit, and only the commit is tested: commit them, or give --head-only to test the commit without them (git -C $CHECKOUT status --short)"
 fi
 if [ -n "$OUT" ]; then
@@ -145,6 +162,9 @@ chmod 0644 "$TABLE" "$SKIPPED"
 
 IMAGE=$(image_tag "$RUST" "$HERE/Containerfile") || stop "cannot make the image's name from $HERE/Containerfile"
 NAME="procession-ci-$(date +%Y%m%d-%H%M%S)-$$"
+[ -z "$ONLY" ] || NAME=$KEPT
+COMMANDS=$OUT/commands.txt
+: > "$COMMANDS"; chmod 0644 "$COMMANDS"
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 CONTAINER_MADE=0
 VOLUME_MADE=0
@@ -153,10 +173,14 @@ NUMBER=0
 EXPECTED=
 
 echo "result directory: $OUT"
-echo "checkout: $CHECKOUT at $COMMIT"
-[ "$DIRTY" = 0 ] || echo "NOTE: $DIRTY tracked file(s) differ from the commit and are NOT tested (--head-only)"
-[ "$UNTRACKED" = 0 ] || echo "NOTE: $UNTRACKED untracked file(s) are not part of the commit and are NOT tested"
-echo "image: $IMAGE   container: $NAME"
+if [ -n "$ONLY" ]; then
+  echo "one step, $ONLY, in the kept container $NAME (its checkout is the commit of the run that kept it, whatever $CHECKOUT is at now)"
+else
+  echo "checkout: $CHECKOUT at $COMMIT"
+  [ "$DIRTY" = 0 ] || echo "NOTE: $DIRTY tracked file(s) differ from the commit and are NOT tested (--head-only)"
+  [ "$UNTRACKED" = 0 ] || echo "NOTE: $UNTRACKED untracked file(s) are not part of the commit and are NOT tested"
+  echo "image: $IMAGE   container: $NAME"
+fi
 
 # -- deleting what was made -------------------------------------------------------------------------------------------
 # delete_all: the container, then the volume (a volume in use cannot be deleted). Prints what it did; returns 1 if either stays.
@@ -226,6 +250,13 @@ inside_step() {
   begin "$1"; shift
   "$CONTAINER" exec "$NAME" "$@" > "$LOG" 2>&1
   exec_rc=$?
+  # For the result: how the driver started the step, and the exact command the step says it ran inside.
+  {
+    echo "$STEP"
+    if [ "$STEP" = unpack ]; then echo "    from the Mac:  container exec $NAME sh -c '...'   (in run.sh: list /ci, unpack /ci/in.tar there)"
+    else echo "    from the Mac:  container exec $NAME $*"; fi
+    commands_of "$LOG" | sed 's/^/    inside, as root:  /'
+  } >> "$COMMANDS"
   if rc=$(result_rc "$LOG" "$STEP"); then
     if [ "$rc" = 0 ]; then finish PASS "exit code 0"; return 0; fi
     finish FAIL "exit code $rc"; return 1
@@ -233,15 +264,19 @@ inside_step() {
   finish FAIL "no result line at the end of its output: the step did not finish (container exec exited $exec_rc)"
   return 1
 }
-# step NAME SCRIPT ARGS...: one of the scripts of inside/, through step.sh, which writes the result line.
+# step NAME: the step's script of inside/ (step_script in lib.sh says which), through step.sh, which writes the result line.
 step() {
-  name=$1; script=$2; shift 2
+  name=$1
+  words=$(step_script "$name") || stop "run.sh names a step that lib.sh does not know: $name"
+  # shellcheck disable=SC2086
+  set -- $words
+  script=$1; shift
   inside_step "$name" sh /ci/inside/step.sh "$name" sh "/ci/inside/$script" "$@"
 }
-# gated NAME SCRIPT ARGS...: run the step unless something it depends on did not pass.
+# gated NAME: run the step unless something it depends on did not pass.
 gated() {
   if [ -n "$GATE" ]; then not_run "$1" "$GATE did not pass"; return 1; fi
-  step "$@"
+  step "$1"
 }
 # note_skipped: the SKIPPED lines of the step that just ran, for the result (tests that have no strict switch).
 note_skipped() {
@@ -266,9 +301,14 @@ start_container() {
 }
 copy_in() {
   cp -R "$HERE/inside" "$STAGE/inside" || return 1
-  stage_bundle "$CHECKOUT" "$STAGE/head.bundle" || { echo "git bundle create failed for $CHECKOUT"; return 1; }
   # ustar, and no Apple metadata files: what GNU tar inside unpacks without remarks.
-  COPYFILE_DISABLE=1 tar --format ustar -cf "$STAGE/in.tar" -C "$STAGE" head.bundle inside || return 1
+  if [ -n "$ONLY" ]; then
+    # One step in a kept container: the scripts only. The commit inside stays the one the kept run cloned.
+    COPYFILE_DISABLE=1 tar --format ustar -cf "$STAGE/in.tar" -C "$STAGE" inside || return 1
+  else
+    stage_bundle "$CHECKOUT" "$STAGE/head.bundle" || { echo "git bundle create failed for $CHECKOUT"; return 1; }
+    COPYFILE_DISABLE=1 tar --format ustar -cf "$STAGE/in.tar" -C "$STAGE" head.bundle inside || return 1
+  fi
   ls -l "$STAGE/in.tar"
   echo "$CONTAINER cp $STAGE/in.tar $NAME:/ci/"
   "$CONTAINER" cp "$STAGE/in.tar" "$NAME:/ci/"
@@ -280,6 +320,26 @@ copy_out() {
   ls -l "$OUT/results.tar"
 }
 
+# unpack: as root; --no-same-owner: the files are root's, not the Mac user's number. The listing is there for the case that the
+# copy put the file somewhere else than the documentation's example says.
+unpack() {
+  inside_step unpack sh -c 'ls -la /ci; tar --no-same-owner -xf /ci/in.tar -C /ci; rc=$?; echo; echo "CI-LINUX-RESULT step=unpack rc=$rc"'
+}
+
+# -- one step in a kept container (--only) ------------------------------------------------------------------------------
+# The scripts go in afresh, then the one step runs. Nothing is built, started or deleted; the container stays as kept.
+only_run() {
+  CLEANED=1
+  host_step copy-in copy_in || GATE=copy-in
+  if [ -z "$GATE" ]; then unpack || GATE=unpack; else not_run unpack "$GATE did not pass"; fi
+  gated "$ONLY"
+  [ -z "$GATE" ] && note_skipped
+  rm -rf "$STAGE"
+  echo "the container $NAME is as kept; delete it with:  container delete --force $NAME && container volume delete $NAME"
+}
+
+# -- the full run ---------------------------------------------------------------------------------------------------------
+full_run() {
 host_step image build_image || GATE=image
 # What the tool says the image is (its digest is in there), kept whole: no member of it is picked out by a guessed name.
 if [ -z "$GATE" ]; then
@@ -287,57 +347,57 @@ if [ -z "$GATE" ]; then
 fi
 if [ -z "$GATE" ]; then host_step start start_container || GATE=start; else not_run start "$GATE did not pass"; fi
 if [ -z "$GATE" ]; then host_step copy-in copy_in || GATE=copy-in; else not_run copy-in "$GATE did not pass"; fi
-# Unpacked as root; --no-same-owner: the files are root's, not the Mac user's number. The listing is there for the case that the
-# copy put the file somewhere else than the documentation's example says.
-if [ -z "$GATE" ]; then
-  inside_step unpack sh -c 'ls -la /ci; tar --no-same-owner -xf /ci/in.tar -C /ci; rc=$?; echo; echo "CI-LINUX-RESULT step=unpack rc=$rc"' || GATE=unpack
-else not_run unpack "$GATE did not pass"; fi
+if [ -z "$GATE" ]; then unpack || GATE=unpack; else not_run unpack "$GATE did not pass"; fi
 
 # -- the steps inside ---------------------------------------------------------------------------------------------------
-gated prepare prepare.sh "$COMMIT" "$RUST" || GATE=${GATE:-prepare}
-gated fetch user-step.sh fetch || GATE=${GATE:-fetch}
+gated prepare || GATE=${GATE:-prepare}
+gated fetch || GATE=${GATE:-fetch}
 # From here a failure stops only what depends on it: the three test runs, clippy and the guard are each run whatever the others say.
 for mask in 022 002 077; do
-  gated "test-umask-$mask" user-step.sh test "$mask"
+  gated "test-umask-$mask"
   [ -z "$GATE" ] && note_skipped
 done
-gated clippy user-step.sh clippy
-gated pact-guard user-step.sh pact-guard
+gated clippy
+gated pact-guard
 [ -z "$GATE" ] && note_skipped
 
 # The administrators' group check; its undo runs whenever the check was started, passed or not.
-gated admin-check root-step.sh admin-check
-gated admin-undo root-step.sh admin-undo
+gated admin-check
+gated admin-undo
 
 # Stage A: each script only after the one before it ended well (the runbook's order); the undo whenever a1 was started.
 STAGE_GATE=$GATE
 stage_a() {
   if [ -n "$STAGE_GATE" ]; then not_run "$1" "$STAGE_GATE did not pass"; return 1; fi
-  step "$@" || { STAGE_GATE=$1; return 1; }
+  step "$1" || { STAGE_GATE=$1; return 1; }
 }
-stage_a syslog root-step.sh syslog
+stage_a syslog
 A1_STARTED=0
 [ -z "$STAGE_GATE" ] && A1_STARTED=1
-stage_a stage-a1 root-step.sh stage-a1
-stage_a stage-a2 root-step.sh stage-a2
-stage_a stage-a3 root-step.sh stage-a3
-if [ "$A1_STARTED" = 1 ]; then step stage-a-undo root-step.sh stage-a-undo; else not_run stage-a-undo "stage-a1 was not started"; fi
+stage_a stage-a1
+stage_a stage-a2
+stage_a stage-a3
+if [ "$A1_STARTED" = 1 ]; then step stage-a-undo; else not_run stage-a-undo "stage-a1 was not started"; fi
 
 # -- what the container holds, and the end --------------------------------------------------------------------------------
 COLLECT_GATE=$GATE
-if [ -z "$COLLECT_GATE" ]; then step collect root-step.sh collect || COLLECT_GATE=collect; else not_run collect "$GATE did not pass"; fi
+if [ -z "$COLLECT_GATE" ]; then step collect || COLLECT_GATE=collect; else not_run collect "$GATE did not pass"; fi
 if [ -z "$COLLECT_GATE" ]; then host_step copy-out copy_out; else not_run copy-out "$COLLECT_GATE did not pass"; fi
 
 if [ "$KEEP" = 1 ]; then
   CLEANED=1
   echo "kept (--keep): the container and the volume $NAME, and $STAGE"
   [ "$CONTAINER_MADE" = 1 ] && echo "  enter:   container exec --interactive --tty $NAME bash"
+  echo "  one step again:  sh $HERE/run.sh --only STEP --container $NAME"
   echo "  delete:  container delete --force $NAME && container volume delete $NAME"
 else
   host_step cleanup delete_all
   CLEANED=1
   rm -rf "$STAGE"
 fi
+}
+
+if [ -n "$ONLY" ]; then only_run; else full_run; fi
 
 # -- the result file ----------------------------------------------------------------------------------------------------
 ENDED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -348,6 +408,12 @@ if all_passed "$TABLE" $EXPECTED; then VERDICT=PASSED; CODE=0; else VERDICT=FAIL
   echo "procession: the Linux test run"
   echo "RESULT: $VERDICT"
   echo
+  if [ -n "$ONLY" ]; then
+    echo "THIS IS ONE STEP, $ONLY, RUN AGAIN IN THE KEPT CONTAINER $NAME (--only): not a run of the whole. The checkout inside"
+    echo "is the commit of the run that kept the container; the checkout and commit named below are what the Mac has now, and"
+    echo "the image and the sizes below are this call's defaults, not read from the container."
+    echo
+  fi
   echo "checkout:      $CHECKOUT"
   echo "commit:        $COMMIT"
   if [ "$DIRTY" = 0 ]; then echo "tracked files: all as in the commit"; else echo "tracked files: $DIRTY DIFFER FROM THE COMMIT AND WERE NOT TESTED (--head-only)"; fi
@@ -370,6 +436,9 @@ if all_passed "$TABLE" $EXPECTED; then VERDICT=PASSED; CODE=0; else VERDICT=FAIL
   echo
   echo "steps:"
   print_steps "$TABLE" | sed 's/^/    /'
+  echo
+  echo "the commands, to repeat a step by hand in a kept container (--keep), or with: sh ci/linux/run.sh --only STEP --container NAME"
+  if [ -s "$COMMANDS" ]; then sed 's/^/    /' "$COMMANDS"; else echo "    (no step inside the container was started)"; fi
   echo
   if [ -s "$SKIPPED" ]; then
     echo "WARN: tests that said SKIPPED although every strict switch was set (they have no switch; they did not run):"
