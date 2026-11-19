@@ -110,10 +110,21 @@ impl Config {
         .map_err(|e| e.to_string())
     }
 
+    /// Where the listener listens, checked by `p_act`'s constructor: **loopback only** (an IP literal in 127.0.0.0/8 or `::1`
+    /// with a port from 1 to 65535: no host name, no port 0, no `0.0.0.0`), with no way to widen it. This transport has no
+    /// TLS; a host that must be reached from elsewhere is reached through an SSH forward or a proxy that ends TLS.
+    ///
+    /// # Errors
+    /// `listen: ...` and the rule it breaks, never the value.
+    pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
+        p_act::service::http::HttpSettings::new(&self.listen).map_err(|e| e.to_string())
+    }
+
     /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
     /// serving, so what is checked here is the rest, with stand-ins for those two.
     fn checked(self) -> Result<Config, String> {
         self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
+        self.http_settings()?;
         Ok(self)
     }
 }

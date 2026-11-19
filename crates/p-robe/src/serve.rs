@@ -80,7 +80,14 @@ pub fn serve(args: &[&str]) -> u8 {
             "not reachable (calls will be unavailable until it is)"
         }
     );
-    match run(&config.listen, Arc::new(service)) {
+    let listener = match config.http_settings() {
+        Ok(settings) => settings,
+        Err(why) => {
+            eprintln!("probe serve: {}", shown(&why));
+            return 64;
+        }
+    };
+    match run(&listener, Arc::new(service)) {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("probe serve: {}", shown(&why));
@@ -89,13 +96,14 @@ pub fn serve(args: &[&str]) -> u8 {
     }
 }
 
-/// Listens on `listen` (an address like `127.0.0.1:8765`) and serves until the process ends.
+/// Listens where `settings` say (loopback only) and serves until the process ends. `probe` has no runtime of its own, so it
+/// uses `serve`, which makes one.
 ///
 /// # Errors
 /// The address cannot be used.
-pub fn run(listen: &str, service: Arc<Service>) -> Result<(), String> {
+pub fn run(settings: &crate::http::HttpSettings, service: Arc<Service>) -> Result<(), String> {
     // The listener is the shared one (`p_act::service::http`); what it says on the terminal when it is bound is probe's.
-    crate::http::serve(&crate::http::HttpSettings { listen: listen.to_string() }, service, |bound| {
+    crate::http::serve(settings, service, |bound| {
         eprintln!("probe serve: listening on {}", shown(bound));
     })
 }

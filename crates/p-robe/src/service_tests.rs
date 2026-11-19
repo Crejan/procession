@@ -1402,8 +1402,7 @@ mod streaming {
         // The person answers only after five comments have been seen: the order is what is shown, not
         // how many fit in a stretch of wall time.
         rig.pledge.set(Plan::ApproveWhen(out.seen.clone(), 5, rig.pki.confirmed.clone()));
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(100);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(100));
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!("tok"))), &AtomicBool::new(false), &mut out);
 
         let (_, status, _) = out.head.clone().unwrap();
@@ -1439,8 +1438,7 @@ mod streaming {
             before: Some(Box::new(move || seen.wait_for(5))),
         };
         let (service, _) = make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16);
-        let mut mcp = Mcp::new(&service);
-        mcp.keepalive = Duration::from_millis(100);
+        let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!(1))), &AtomicBool::new(false), &mut out);
         let after_running = out.comments();
         assert!(after_running >= 5, "{after_running} comments while the person was asked and the verb ran");
@@ -1477,8 +1475,7 @@ mod streaming {
     fn without_a_progress_token_the_answer_is_plain_json_when_it_is_decided() {
         let rig = Rig::new(Plan::Silent);
         rig.pledge.set(Plan::ApproveAfter(Duration::from_millis(400), rig.pki.confirmed.clone()));
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(50);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
         let mut out = Recorder::new();
         mcp.serve(&request(&rig.jan("sys kit", &[]), None), &AtomicBool::new(false), &mut out);
         assert_eq!(content_type(&out), "application/json");
@@ -1490,8 +1487,7 @@ mod streaming {
     #[test]
     fn a_client_that_is_gone_when_a_write_fails_cancels_the_call_and_nothing_runs() {
         let rig = Rig::new(Plan::Silent);
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(50);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
         let mut out = Recorder::new();
         out.fail_after_head = true;
         let sent = rig.jan("sys kit", &[]);

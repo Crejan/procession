@@ -39,3 +39,9 @@ a person's name over 64 characters: person: not a person's name
 a relative path: confirmed_key: not an absolute path
 the two approval keys the same file: automatic_key: the same file as confirmed_key
 max_waiting 0: max_waiting: at least 1
+listen: a host name: listen: not an IP address and a port
+listen: no port: listen: not an IP address and a port
+listen: port 0: listen: port 0 is not a port to listen on
+listen: every address: listen: not a loopback address (127.0.0.0/8 or ::1)
+listen: an IPv4-mapped IPv6 address: listen: not a loopback address (127.0.0.0/8 or ::1)
+listen: another machine: listen: not a loopback address (127.0.0.0/8 or ::1)
