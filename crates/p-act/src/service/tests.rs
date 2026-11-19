@@ -165,7 +165,7 @@ impl FakePledge {
     }
 
     fn link(&self) -> PledgeLink {
-        PledgeLink { socket: self.socket.clone(), uid: unsafe { libc::geteuid() } }
+        PledgeLink { socket: self.socket.clone(), uid: p_ermit::peer::own_uid() }
     }
 }
 
