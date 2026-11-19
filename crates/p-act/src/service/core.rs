@@ -151,7 +151,7 @@ pub trait Actions: Send + Sync {
     /// let through). `Err` is why the call is refused: the class and the words ([`Rejected`]).
     ///
     /// **A rule for every service: `rate` waits on nothing outside the process**: no subprocess, no network, no adapter; memory
-    /// or a bounded local read. It runs for every call before anybody is asked and again before anything is performed, for a
+    /// or a bounded local read (metadata of the local file system, `stat`, `readlink` and `canonicalize`, is allowed). It runs for every call before anybody is asked and again before anything is performed, for a
     /// caller nobody has verified: a `rate` that waits is a way for a stranger to hold the service. What it does not know it
     /// rates as the tool's worst case ([`ToolSpec::rating`]), never as something milder.
     ///
