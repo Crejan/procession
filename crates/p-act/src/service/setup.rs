@@ -207,6 +207,9 @@ fn path(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// The most of ssh-keygen's own words shown to the operator, in characters of the escaped text.
+const MAX_KEYGEN_WORDS_CHARS: usize = 512;
+
 fn keygen(args: &[&str]) -> Result<(), String> {
     keygen_output(args).map(|_| ())
 }
@@ -231,7 +234,14 @@ fn keygen_output(args: &[&str]) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(format!("ssh-keygen: {}", String::from_utf8_lossy(&output.stderr).trim()))
+        // What the program said goes to an operator at a terminal, so it is escaped and bounded, with the status (the rule for
+        // text from a program that was run); it is never copied raw.
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(format!(
+            "ssh-keygen failed ({}): {}",
+            output.status,
+            p_ermit::text::escape_clipped(said.trim(), MAX_KEYGEN_WORDS_CHARS).text
+        ))
     }
 }
 
@@ -503,6 +513,15 @@ mod tests {
             run_if_due(&host, "a.example", &out, now(), "probe"),
             Ok(IfDue::Did(Done::Renewed, Reason::NoCertificate))
         ));
+    }
+
+    #[test]
+    fn what_ssh_keygen_says_when_it_fails_is_escaped_bounded_and_comes_with_its_status() {
+        // The program echoes the path it could not read, with a control character and a bidirectional mark in it.
+        let error = keygen(&["-y", "-f", "/nonexistent/dir\u{85}x\u{202e}y"]).unwrap_err();
+        assert!(error.starts_with("ssh-keygen failed (exit status: "), "{error}");
+        assert!(p_ermit::text::check(&error).is_ok(), "{error:?}");
+        assert!(error.chars().count() < 100 + MAX_KEYGEN_WORDS_CHARS, "{error}");
     }
 
     #[test]
