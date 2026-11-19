@@ -251,6 +251,37 @@ fn connection(stream: &UnixStream, plan: &Plan, submitted: &Mutex<Vec<String>>) 
     }
 }
 
+/// A signed call for `action` with `params`, for the service `service_name` on the demo host, with a fresh identifier and
+/// a deadline `seconds` from now.
+fn signed_call(
+    pki: &Pki,
+    action: &str,
+    params: &[&str],
+    service_name: &str,
+    seconds: i64,
+) -> (String, Vec<String>, String, String, String) {
+    let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
+    let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+    let deadline = Timestamp::from_unix(Timestamp::now().unwrap().unix() + seconds).unwrap();
+    let call = Call::compose(&CallContent {
+        id: CallId::parse(&id).unwrap(),
+        deadline,
+        service: ServiceId { host: HOST.into(), name: service_name.into() },
+        action: action.into(),
+        params: params.clone(),
+        claim: None,
+    })
+    .unwrap();
+    let sig = sign_call(&pki.agent, &call).unwrap();
+    (
+        action.replace(' ', "_"),
+        params,
+        base64::engine::general_purpose::STANDARD.encode(call.as_bytes()),
+        signature_to_base64(&sig),
+        id,
+    )
+}
+
 struct Rig {
     pki: Pki,
     pledge: FakePledge,
@@ -294,26 +325,7 @@ impl Rig {
 
     /// A signed call for `action` with `params`, for this service (or `service_name`), with a fresh identifier.
     fn call(&self, action: &str, params: &[&str], service_name: &str) -> (String, Vec<String>, String, String, String) {
-        let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
-        let params: Vec<String> = params.iter().map(ToString::to_string).collect();
-        let deadline = Timestamp::from_unix(Timestamp::now().unwrap().unix() + 30).unwrap();
-        let call = Call::compose(&CallContent {
-            id: CallId::parse(&id).unwrap(),
-            deadline,
-            service: ServiceId { host: HOST.into(), name: service_name.into() },
-            action: action.into(),
-            params: params.clone(),
-            claim: None,
-        })
-        .unwrap();
-        let sig = sign_call(&self.pki.agent, &call).unwrap();
-        (
-            action.replace(' ', "_"),
-            params,
-            base64::engine::general_purpose::STANDARD.encode(call.as_bytes()),
-            signature_to_base64(&sig),
-            id,
-        )
+        signed_call(&self.pki, action, params, service_name, 30)
     }
 
     fn handle(&self, call: &(String, Vec<String>, String, String, String)) -> (Outcome, String) {
@@ -744,3 +756,6 @@ fn the_slot_is_taken_before_the_service_rates_so_a_service_stuck_in_rate_is_boun
     let (outcome, line) = rig.handle(&again);
     assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?} {line}");
 }
+
+#[cfg(feature = "service-broker")]
+mod broker;
