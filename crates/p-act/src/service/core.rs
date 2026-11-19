@@ -295,7 +295,9 @@ impl<A: Actions> Service<A> {
         actions: A,
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Self, String> {
-        let crate::service::Approver::Local(local) = settings.approver();
+        let crate::service::Approver::Local(local) = settings.approver() else {
+            return Err("the broker as approver is not built yet".into());
+        };
         let key = |path: &std::path::Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
         let signer = Signer::certified(settings.service_key())
             .map_err(|e| format!("{}: {e}", settings.service_key().display()))?;
