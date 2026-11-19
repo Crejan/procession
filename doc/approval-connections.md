@@ -173,9 +173,8 @@ The sender closes the connection. Nothing is said about the bytes received.
 Shared codes: `malformed-line` (not JSON, a member or string that breaks the
 rules), `line-too-long`, `unsupported-version`, `unknown-type`,
 `too-many-open` (more open requests than the transport allows). The broker's
-own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`,
-`directory-stale` (the answer to a sign-in while the broker has no valid
-directory data; section 3.7) (section 5).
+own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
+(section 5).
 
 ### 3.6 Rules for every receiver
 
@@ -234,7 +233,7 @@ exchange has no notice that a request was shown to the person.
 | `too-many-waiting` | the agent already has as many requests waiting as the site allows |
 | `busy` | the broker's own limits (section 4): too many open, try again soon. It has this one meaning |
 | `not-ready` | the broker is up and cannot vouch for anything: it has no valid certificate of its own (`crates/p-age/SPEC.md`). A service that hears it does not send the same request again in a loop; it tells the agent `unavailable` and logs the exact code. If a person's approval came back while the broker was in this state, the service is answered `refused` `not-ready`, there is no clearance, and the broker logs that an approval was lost to its own state |
-| `directory-stale` | the broker has no valid directory data: who is active and who is in which group is not known to it (in stage 2: no valid `directory.json` beside the site file; from stage 3 also: the file is older than the site allows). Nobody is cleared; blocks and withdrawals still work. A service tells the agent `unavailable` and logs the exact code, as for `not-ready` |
+| `directory-stale` | the broker has no valid directory data: who is active and who is in which group is not known to it (in stage 2: no valid `directory.json` beside the site file; from stage 3 also: the file is older than the site allows). Nobody is cleared; blocks and withdrawals still work. A service tells the agent `unavailable` and logs the exact code, as for `not-ready`. A pledge is not refused for it: it is let in and told `not-ready` with the reason `directory` (section 5) |
 
 **pledge's answer is final until the call's deadline.** pledge keeps its answers
 on disk, and the same bytes submitted again get **the same answer again** from
@@ -410,17 +409,26 @@ one, then every request that waited (below). On failure: `error` with `signin`
 verified), and close.
 
 **A broker that cannot vouch still lets a pledge in.** While the broker has no
-valid certificate of its own it sends, in place of the standing,
+valid certificate of its own, or no usable directory data (who is active and
+who is in which group: `directory-stale`, section 3.7), it sends, in place of
+the standing,
 
 ```json
-{"schema_version":1,"type":"not-ready"}
+{"schema_version":1,"type":"not-ready","reason":"certificate"}
 ```
 
-and the connection stays open. On it only what restricts is served: `withdraw`
+and the connection stays open. `reason` is required and is `certificate` or
+`directory`; if both hold the broker says `certificate`, since without its
+certificate it could not sign a standing anyway. A sender writes only these
+two. A reader takes any other word as `not-ready` with the reason unknown,
+keeping nothing of the word: a later reason must not break an older pledge.
+The two are one state for a pledge, with the reason kept for its record and
+for what the person is told. On it only what restricts is served: `withdraw`
 is taken and answered as always, and nothing that permits (a registration is
 answered `not-registered` with `unavailable`). When the certificate becomes
-valid the broker sends the standing without a new sign-in. A pledge that is
-connected when the certificate ends is told `not-ready` once on its connection,
+valid, or the directory data usable again, the broker sends the standing
+without a new sign-in. A pledge that is connected when the certificate ends
+or the directory data becomes unusable is told `not-ready` once on its connection,
 and the same holds from then. pledge treats `not-ready` as connected without a
 verified standing: it issues nothing, keeps the restrictions it has on disk,
 tells the person once that the broker cannot currently vouch, and does not
