@@ -3,6 +3,11 @@
 //! transport that carries it (an HTTP server) is a separate piece
 //! (`proposals/agent-to-service.md`).
 //!
+//! **What a refusal says, and to whom.** Toward a model's client, `pact` names what is wrong (a member's path, the rule). Toward
+//! its caller, a service says only that the message was not accepted: a message that is not one JSON object, or has a key
+//! twice at any depth, is `-32700` "not a JSON object" with `id` null, naming no member and echoing nothing, so that nobody
+//! who is not yet trusted can sound out what the service understands (the client's message is read by `p_ermit::json`).
+//!
 //! Stateless: no session id, no `initialize` needed first. `tools/call`
 //! carries the signed call in `params._meta` (`procession/call`,
 //! `procession/call_sig`, each base64), and its arguments must equal the call.
@@ -416,6 +421,41 @@ pub const RECORDS_IN_TEXT: bool = false;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_that_is_not_one_json_object_or_has_a_key_twice_is_only_not_accepted() {
+        // The answer is the same for every such message: a code, a fixed message, `id` null, nothing of the message.
+        let service = crate::service::tests::demo_rig();
+        let mcp = Mcp::new(&service);
+        let headers = vec![
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("Accept".to_owned(), "application/json, text/event-stream".to_owned()),
+        ];
+        for body in [
+            "",
+            "[]",
+            "not json",
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"a":1,"a":2}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"params":[],"params":[]}}}"#,
+        ] {
+            let request = HttpRequest {
+                method: "POST".into(),
+                path: "/mcp".into(),
+                headers: headers.clone(),
+                body: body.as_bytes().to_vec(),
+            };
+            let response = mcp.handle(&request, &AtomicBool::new(false));
+            assert_eq!(response.status, 200, "{body}");
+            let answer: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(
+                answer,
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "not a JSON object"}}),
+                "{body}"
+            );
+        }
+    }
 
     #[test]
     fn a_record_with_a_repeated_key_is_never_read_as_the_first_or_the_last() {

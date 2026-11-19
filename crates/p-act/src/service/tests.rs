@@ -38,7 +38,7 @@ fn key(dir: &Path, name: &str) -> PathBuf {
 
 /// A service that is not probe: one action, `do it` (no parameters, rated harmless, output with outside text), and one that
 /// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
-struct Demo {
+pub(crate) struct Demo {
     performed: Mutex<Vec<String>>,
     tools: Vec<ToolSpec>,
 }
@@ -557,4 +557,10 @@ fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
     let error = serve(&settings, Arc::new(rig.service), |_| panic!("not bound: not announced")).unwrap_err();
     assert!(error.starts_with(&format!("cannot listen on 127.0.0.1:{port}: ")), "{error}");
     drop(taken);
+}
+
+/// A service of the demo actions with every part real, for the tests of the layers that only need a `Service`.
+#[cfg(feature = "service-http")]
+pub(crate) fn demo_rig() -> Service<Demo> {
+    Rig::new(|_| Plan::Close).service
 }
