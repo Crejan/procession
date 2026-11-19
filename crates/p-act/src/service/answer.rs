@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use crate::service::json::{Record, SCHEMA_VERSION};
+use crate::service::record::{Record, SCHEMA_VERSION};
 use crate::service::text_rule::{self, Limits};
 
 /// Every answer is capped, so that no verb fills an agent's context or a

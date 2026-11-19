@@ -1,4 +1,5 @@
-//! One JSON object per line, built by hand: the output has a handful of
+//! The output records of a verb: one JSON object per line, built by hand (not a reader: reading JSON from outside is
+//! `p_ermit::json`): the output has a handful of
 //! shapes and needs no serialisation library. Every string is escaped here,
 //! so a host name or an argument can never break a line.
 

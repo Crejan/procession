@@ -13,7 +13,7 @@ pub use p_act::service::clock;
 pub mod config;
 pub mod dispatch;
 pub mod http;
-pub use p_act::service::json;
+pub use p_act::service::record as json;
 pub mod kit;
 pub mod lock;
 pub mod mcp;

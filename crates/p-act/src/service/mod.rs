@@ -17,11 +17,11 @@ pub mod certificate;
 #[doc(hidden)]
 pub mod clock;
 mod core;
-#[doc(hidden)]
-pub mod json;
 pub mod outcome;
 #[doc(hidden)]
 pub mod pledge;
+#[doc(hidden)]
+pub mod record;
 pub mod setup;
 #[doc(hidden)]
 pub mod store;
