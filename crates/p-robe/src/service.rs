@@ -53,6 +53,8 @@ fn tool_specs() -> Vec<ToolSpec> {
             max_params: if row.args.takes_any() { 64 } else { 0 },
             param_max_len: 512,
             param_pattern: Some(crate::rules::argument_pattern().to_string()),
+            positions: Vec::new(),
+            min_params: 0,
         })
         .collect()
 }
