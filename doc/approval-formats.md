@@ -249,9 +249,24 @@ The broker saying a request passed its checks. Signed by the broker.
 | `type` | string | `"clearance"` |
 | `request` | string | the hash of the request's bytes |
 | `approval` | string | the hash of the approval's bytes: the armoured signature as pledge made it. A clearance says exactly what it cleared: one approval by one key. A service checks that the approval it holds is the one the clearance names, so an approval by another key of the same person for the same request (the automatic one where the confirmed one was cleared, or one by a key blocked since) can never be paired with it, by whatever path it arrives |
-| `at` | string | when the broker issued it: when the approval came back |
+| `at` | string | when the broker issued it |
 
-A service accepts a clearance for 60 seconds after `at`.
+A service accepts a clearance while `at` is at most 60 seconds behind its
+own clock and at most 60 seconds ahead of it. The 60 seconds ahead are the
+tolerated clock difference; a clearance whose `at` lies further ahead is
+refused.
+
+`at` is the moment of issuing, not the moment the approval came back. The
+two are the same on a first delivery. When the broker delivers an `approved`
+that it held to a service that submits the same bytes again
+(`approval-connections.md`, section 4), it runs its checks for that request
+again at that moment and issues a new clearance with `at` set to then. If a
+check no longer passes, the answer is `refused` with that check's reason.
+The approval is pledge's and stays the same bytes; only the clearance is
+made anew. A connection that dies silently is noticed only after 90 seconds
+of silence, which is longer than a clearance is good for: without this, an
+approval that arrived just after a cut would be fetched with a clearance
+already too old, and the person would be asked a second time.
 
 ### 6.1 The list of hosts' keys
 

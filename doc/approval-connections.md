@@ -179,6 +179,7 @@ rules), `line-too-long`, `unsupported-version`, `unknown-type`,
 `too-many-open` (more open requests than the transport allows). The broker's
 own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
 (sections 4 and 5; `timeout` is the answer to silence on either transport).
+What a service does on each code from the broker is in section 4.
 
 ### 3.6 Rules for every receiver
 
@@ -189,7 +190,10 @@ own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
   approval and clearance as `approval-formats.md` section 7 and `approvals.md`
   section 5 say. The clearance names the approval it cleared (`approval`: the
   hash of the armoured approval signature, `approval-formats.md` section 6),
-  and the service checks that this is the approval it holds. `declined`, `refused` and `expired` it passes on to the agent as
+  and the service checks that this is the approval it holds. An `approved`
+  whose approval or clearance does not verify is not an approval: the
+  service acts on nothing and tells its agent `unavailable` (section 4).
+  `declined`, `refused` and `expired` it passes on to the agent as
   those and acts on none. A service that never gets an answer answers its agent
   "expired" at the call's deadline by itself (R7).
 - **The deadline is the call's.** Whoever holds a request (service, broker,
@@ -206,7 +210,8 @@ own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
   A `submit` whose
   `request` is not base64 has no hash and is an `error`.
 - **An `answer` whose `result` the receiver does not know** is no answer: a
-  service acts on nothing and goes on waiting until the deadline.
+  service acts on nothing, sends no `ack` for it and goes on waiting until
+  the deadline.
 - **A request is answered once** by each party that answers. The broker forgets
   a request after its answer (apart from the wait for an `ack`, section 4) or
   its `cancel`; pledge keeps its answer under the rule of 3.7.
@@ -283,7 +288,9 @@ The transport of the exchange between a service and the broker.
 broker's TLS certificate against the site's TLS root (section 8). There is no
 client certificate and no sign-in: the request's signature is what identifies
 the service. The broker treats the connection as nobody's until the request on
-it verifies.
+it verifies. TLS is version 1.3 and nothing older. A service set up for the
+broker has no `person` setting: it verifies an approval under the site CA for
+the person the call's certificate names, whoever that is.
 
 **One address, and the first message says which exchange this is.** The broker
 listens for services and for pledges on the same address. A connection whose
@@ -311,7 +318,12 @@ address.
 3. The connection stays open until the answer or the deadline (about 10 minutes at
    most). After the answer the service sends `{"schema_version":1,"type":"ack","request":"..."}`
    so that the broker may drop the answer it held; the broker closes.
-   A service that wants to give up sends `cancel` and closes.
+   The `ack` follows any answer the service knows (`approved`, `declined`,
+   `refused`, `expired`) for its request, before the service verifies
+   anything, and is best effort: an `ack` that cannot be sent changes
+   nothing. A service that wants to give up sends `cancel` and closes, if a
+   connection is up. If none is, it sends nothing and the deadline ends the
+   request at the broker: no connection is opened to cancel.
 
 **Keeping the connection.** While it waits, the service sends
 `{"schema_version":1,"type":"ping"}` every 30 s, and the broker answers each
@@ -335,6 +347,33 @@ The broker keeps requests in memory only (section 5, "Reconnect"). A restart
 loses what waited, and the services' resubmissions put it back; nothing of it
 is on disk.
 
+**A new attempt is never immediate.** The service pauses 1 s before every
+new attempt. While nothing has been accepted yet (the connect, the
+handshake or the first `submit` fails), it tries again with that pause for
+10 s from its first attempt and then tells the agent `unavailable`: that
+rides out a restart of the broker and still says soon that nobody was
+asked. Once a `submit` has gone out whole on any connection, it tries again
+until the deadline, since the person may be answering; at the deadline with
+no answer the call is `expired` (R7).
+
+**What a service does when the broker says `error`** (3.5), on its
+connection:
+
+| Code | The service |
+|---|---|
+| `timeout` | closes, pauses, submits the same bytes again |
+| `busy` | on the first attempt, with nothing accepted before: tells the agent `refused`, try later, at once. On a resubmission: pauses and tries again until the deadline |
+| `superseded` | does not submit again and tells the agent `unavailable`. A call has one thread and closes its old connection before it opens the next, so on a live connection this code means that someone else submitted the same bytes, or a bug; two submitters would take the place from each other in turn. The service logs it as a line for an operator |
+| any other, known or not | tells the agent `unavailable` and does not try again. A code it does not know is logged as unknown, never repeated |
+
+**What a service does with a line it cannot use.** A line that does not
+parse: it sends `error` `malformed-line`, closes and tells the agent
+`unavailable`, without trying again, because a resubmission would fetch the
+same held line. An `approved` that lacks either clearance member (3.3), or
+whose approval or clearance does not verify: `unavailable`, without trying
+again. An `answer` with a `result` it does not know is no answer (3.6): no
+`ack`, and it goes on waiting.
+
 **Whoever submits the same bytes gets the held answer**, approval and clearance
 included; nothing binds it to the connection that first asked. That is safe
 because of three rules, which this rests on. An approval authorises only the
@@ -354,6 +393,18 @@ the broker holds an approval; the designer accepted it and `SPEC.md` says so
 ("What it keeps"). It is memory only, never on disk, never past the deadline.
 An approval is not a secret and is of use only to the service whose request it
 signs. Without it a lost connection costs the person a second dialog.
+
+**A held approval is cleared anew when it is delivered.** The silence that
+shows a dead connection is 90 s; a clearance is good for 60 s
+(`approval-formats.md`, section 6). So when the broker delivers a held
+`approved` to a resubmission, it runs its checks for that request again at
+that moment and issues a new clearance with `at` set to then, whatever the
+age of the first one. The approval's bytes are pledge's and are not touched.
+If a check no longer passes (the person was blocked meanwhile, the broker
+is not ready), the answer is `refused` with that check's reason, there is
+no clearance, and the broker logs `approval-lost:<code>`, as under 3.7 for
+`not-ready`. The first delivery, on the connection that was waiting, is
+cleared once, as the approval comes back.
 
 **Limits** (the port is open to anyone who can reach it). The signature is
 checked after the cheap checks (size, parse, deadline, host and service
