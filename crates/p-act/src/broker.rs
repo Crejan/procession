@@ -354,6 +354,16 @@ closed_code! {
     }
 }
 
+closed_code! {
+    /// Why the broker cannot clear right now (`not-ready`): it has no valid certificate of its own, or no usable
+    /// directory data. A sender writes only these two; a reader maps any other word to `Unknown` (read as not-ready, the
+    /// reason unknown, nothing of the word kept), so that a later reason does not break an older pledge.
+    NotReadyReason {
+        Certificate => "certificate",
+        Directory => "directory",
+    }
+}
+
 /// A signed document in a message: the document's bytes and the armoured signature, both decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
@@ -398,9 +408,11 @@ pub enum FromService {
 pub enum ToPledge {
     Challenge(Secret32),
     Ready,
-    /// The broker is up and cannot vouch for anything: it has no valid certificate of its own. Sent in place of the
-    /// standing (connections document 3.7 and 5); a pledge treats it as connected without a standing.
-    NotReady,
+    /// The broker is up and cannot clear right now, for `reason`. Sent in place of the standing (connections document 3.7
+    /// and 5); a pledge treats it as connected without a standing, whatever the reason, including one it does not know.
+    NotReady {
+        reason: NotReadyReason,
+    },
     /// The standing: its bytes and the broker's signature, to be verified with [`Standing::parse_verified`].
     Notice(Signed),
     Registered(Fingerprint),
@@ -599,7 +611,8 @@ impl ToPledge {
         let message = match kind.as_str() {
             "challenge" => ToPledge::Challenge(decode32("nonce", &o.take_string("nonce")?)?),
             "ready" => ToPledge::Ready,
-            "not-ready" => ToPledge::NotReady,
+            // Required; a word that is not one of the two is `Unknown`, not an error.
+            "not-ready" => ToPledge::NotReady { reason: NotReadyReason::from_wire(&o.take_string("reason")?) },
             "notice" => ToPledge::Notice(take_signed(&mut o)?),
             "carried" => {
                 let namespace = o.take_string("namespace")?;
@@ -632,7 +645,12 @@ impl ToPledge {
         match self {
             ToPledge::Challenge(n) => line(&WithText { nonce: Some(STANDARD.encode(n)), ..text_message("challenge") }),
             ToPledge::Ready => line(&head("ready")),
-            ToPledge::NotReady => line(&head("not-ready")),
+            ToPledge::NotReady { reason } => {
+                if *reason == NotReadyReason::Unknown {
+                    return Err(EncodeError::UnknownReason);
+                }
+                line(&WithText { reason: Some(reason.wire()), ..text_message("not-ready") })
+            }
             ToPledge::Notice(s) => signed_line("notice", s),
             ToPledge::Carried { namespace, signed } => {
                 if !looks_armoured(&signed.sig) {
@@ -1028,7 +1046,8 @@ mod tests {
         for m in [
             ToPledge::Challenge(N),
             ToPledge::Ready,
-            ToPledge::NotReady,
+            ToPledge::NotReady { reason: NotReadyReason::Certificate },
+            ToPledge::NotReady { reason: NotReadyReason::Directory },
             ToPledge::Notice(signed()),
             ToPledge::Registered(fp('Q')),
             ToPledge::NotRegistered { delegation: fp('Q'), reason: NotRegisteredReason::TooLong },
@@ -1042,14 +1061,60 @@ mod tests {
     }
 
     #[test]
+    fn not_ready_has_a_required_reason_of_two_words_and_an_unknown_word_is_not_an_error() {
+        let parse = |text: &str| ToPledge::parse(text.as_bytes());
+        let ready = |tail: &str| format!(r#"{{"schema_version":1,"type":"not-ready"{tail}}}"#);
+        assert_eq!(
+            parse(&ready(r#","reason":"certificate""#)).unwrap(),
+            ToPledge::NotReady { reason: NotReadyReason::Certificate }
+        );
+        assert_eq!(
+            parse(&ready(r#","reason":"directory""#)).unwrap(),
+            ToPledge::NotReady { reason: NotReadyReason::Directory }
+        );
+        // A word of a later version, or any other: read as not-ready, the reason unknown, nothing of it kept.
+        for word in ["clock", "", "Certificate", "unknown", "certificate "] {
+            let m = parse(&ready(&format!(r#","reason":"{word}""#))).unwrap();
+            assert_eq!(m, ToPledge::NotReady { reason: NotReadyReason::Unknown }, "{word:?}");
+            assert!(!format!("{m:?}").contains("clock"));
+        }
+        // Missing, not a string, twice, and any other member: refused.
+        for bad in [
+            ready(""),
+            ready(r#","reason":null"#),
+            ready(r#","reason":1"#),
+            ready(r#","reason":"certificate","reason":"directory""#),
+            ready(r#","reason":"certificate","x":1"#),
+            ready(r#","reason":["certificate"]"#),
+            // A word that breaks the string rules is malformed, not a later reason.
+            ready(r#","reason":"x\u202ey""#),
+            ready(r#","reason":"x\u0085y""#),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        let twice = parse(&ready(r#","reason":"certificate","reason":"directory""#)).unwrap_err();
+        assert!(twice.to_string().contains("reason") && twice.to_string().contains("twice"), "{twice}");
+        // A sender writes only the two.
+        assert!(matches!(
+            ToPledge::NotReady { reason: NotReadyReason::Unknown }.encode(),
+            Err(EncodeError::UnknownReason)
+        ));
+    }
+
+    #[test]
     fn the_wire_forms_are_the_documents() {
         let doc = STANDARD.encode(b"{\"v\":1}");
         let sig = signature_to_base64(SIG);
         assert_eq!(FromPledge::Ping.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"ping\"}\n");
         assert_eq!(ToPledge::Ready.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"ready\"}\n");
-        assert_eq!(ToPledge::NotReady.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"not-ready\"}\n");
-        // `not-ready` carries nothing else.
-        assert!(ToPledge::parse(br#"{"schema_version":1,"type":"not-ready","x":1}"#).is_err());
+        assert_eq!(
+            ToPledge::NotReady { reason: NotReadyReason::Certificate }.encode().unwrap(),
+            b"{\"schema_version\":1,\"type\":\"not-ready\",\"reason\":\"certificate\"}\n"
+        );
+        assert_eq!(
+            ToPledge::NotReady { reason: NotReadyReason::Directory }.encode().unwrap(),
+            b"{\"schema_version\":1,\"type\":\"not-ready\",\"reason\":\"directory\"}\n"
+        );
         assert_eq!(
             FromPledge::Signin(signed()).encode().unwrap(),
             format!("{{\"schema_version\":1,\"type\":\"signin\",\"doc\":\"{doc}\",\"doc_sig\":\"{sig}\"}}\n")
