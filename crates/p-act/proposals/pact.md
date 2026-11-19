@@ -140,9 +140,22 @@ In words, the three parts:
 
 - `services`: the **only** services `pact` will talk to (1 to 16). `host` and
   `name` are what goes in `service` of each call; `url` is where to send it:
-  `https`, or `http` on loopback (`localhost`, `127.x.x.x`, `::1`) only; no
-  credentials, no fragment, no control or non-ASCII character. Nothing in
-  this list comes from the model.
+  `https`, or plain `http` only to a **loopback literal**: an IPv4 address in the
+  strict dotted form of four decimal octets that is in `127.0.0.0/8`, or exactly
+  `::1` (in brackets in a URL). `localhost` is a name, so it needs `https`; the
+  short, hex, integer and mapped forms are not loopback literals. A URL off
+  loopback names a **DNS name** (labels of letters, digits and hyphens, none empty
+  or hyphen-edged or over 63 characters, at most 253 in all, no trailing dot, a
+  last label that is not all digits) and **never an IP literal**; `https` to a
+  loopback literal is allowed. No credentials, no fragment, no control or
+  non-ASCII character. `pact` verifies the name **in the URL**, the ordinary way
+  (no override; the URL's host need not equal the call's `service.host`: what ties
+  service to URL is this bundle). A bundle with any URL that breaks a rule is
+  refused **whole**: `pact: configuration: the url of <name> on <host> is not
+  allowed: <the rule>`, exit 1, the URL itself never echoed. The check is one
+  function, `p_act::pact::bundle::check_url`, which whoever writes a bundle
+  calls too (`Bundle::write` does), so that a person is told when the bundle is
+  handed over. Nothing in this list comes from the model.
 - `deadline_seconds`: the setting, 1 to 600, default 120.
 - `tls_root`: a PEM certificate; required if any service is `https`.
 - **The floor for the wait is not in the bundle** (`min_wait_seconds` is an
@@ -675,6 +688,18 @@ text/event-stream`, `MCP-Protocol-Version`, no `Origin`. A build without `pact-t
 `https` bundle at start. An error of `ureq` is mapped to "nothing was sent" only when it can
 come from making the connection alone (refused, unreachable, resolve, TLS, bad URL); every
 other one after a connection is a lost answer (`unknown`).
+
+**What `https` is** (designer's rules for a service off loopback): the name verified is the **URL's host**, the ordinary
+way (a certificate for the name in the URL, a chain to the one root of the bundle's `tls_root`, within its dates); no
+override and no relation to the call's `service.host`. **TLS 1.3 only**: `ureq` offers every version `rustls` has and has no
+setting for it, so `pact` gives it a `ring` provider with only the TLS 1.3 cipher suites (`tls13_only_provider`; a server that
+speaks only TLS 1.2 ends the call `unavailable`, nothing sent). **No** revocation checking, **no** client certificate (the
+agent's identity is the signed call and nothing else), no pinning beyond the one anchor; one anchor per bundle stays (the
+bundle is a frozen form; nothing here builds toward a per-service pin). A refused certificate, a name that does not match,
+an expired one, a chain to another root, a TLS 1.2-only server: each is "nothing was sent", `unavailable`. `ureq` is pinned
+to `=3.5.2` because two things rest on APIs it does not promise to keep (the crypto provider setting, and
+`Agent::with_parts` that the tests dial a Unix socket through, `src/pact/testnet.rs`): an upgrade is checked against
+`tls::a_server_that_speaks_only_tls12_is_refused` and the tests that use `testnet`.
 
 ## What exists
 

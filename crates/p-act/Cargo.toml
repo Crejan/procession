@@ -44,7 +44,10 @@ required-features = ["pact"]
 libc = "0.2"
 # The checks on a settings file and the peer lookup of a Unix socket, which `p_act::settings` and `p_act::peer` re-export.
 p-ermit = { path = "../p-ermit", version = "0.1.0" }
-ureq = { version = "3", default-features = false, optional = true }
+# Pinned to the exact version: `pact`'s https rests on two `unversioned` APIs of `ureq` that it does not promise to keep (the crypto
+# provider that makes TLS 1.3 the only version, and `Agent::with_parts` that the tests dial a Unix socket through). An upgrade
+# must be checked against the tests `tls::a_server_that_speaks_only_tls12_is_refused` and the ones that use `src/pact/testnet.rs`.
+ureq = { version = "=3.5.2", default-features = false, optional = true }
 # Only to recognise a refused certificate in an error of the TLS handshake (feature pact-tls).
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 rustls-pki-types = { version = "1.15", features = ["std"], optional = true }
