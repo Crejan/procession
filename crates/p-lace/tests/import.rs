@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use p_lace::import::{parse, ImportFile, MAX_IMPORT_BYTES};
-use p_lace::model::{Actor, EventKind, Surface};
+use p_lace::model::{Actor, Credential, EventKind, Surface};
 use p_lace::{Code, Core, MemStore, Policy};
 use serde_json::{json, Value};
 
@@ -140,7 +140,7 @@ fn importing_the_same_file_again_changes_nothing() {
 fn a_changed_resource_names_its_fields_and_keeps_note_and_reservations() {
     let core = core();
     core.import(&admin(), &file("p", &spec_example()), false, t(0)).unwrap();
-    core.see("alice", "A", "", &["ws-users".to_owned()], t(0)).unwrap();
+    core.see("alice", "A", "", &["ws-users".to_owned()], Surface::Web, t(0)).unwrap();
     core.edit_note(&Actor::new("alice", &["ws-users"], Surface::Web), "ws01", "new driver", t(1)).unwrap();
     let r = core.reserve(&Actor::new("alice", &["ws-users"], Surface::Web), "ws01", "work", None, t(2)).unwrap();
     let mut res = spec_example();
@@ -163,7 +163,7 @@ fn a_changed_resource_names_its_fields_and_keeps_note_and_reservations() {
 fn a_resource_missing_from_the_file_is_retired_and_comes_back_un_retired() {
     let core = core();
     core.import(&admin(), &file("p", &spec_example()), false, t(0)).unwrap();
-    core.see("alice", "A", "", &["workshop".to_owned()], t(0)).unwrap();
+    core.see("alice", "A", "", &["workshop".to_owned()], Surface::Web, t(0)).unwrap();
     let r = core.reserve(&Actor::new("alice", &["workshop"], Surface::Web), "drill1", "", None, t(1)).unwrap();
     let mut two = spec_example();
     two.as_array_mut().unwrap().pop();
@@ -254,7 +254,7 @@ fn only_a_server_administrator_imports() {
     let f = file("p", &json!([{"id": "a", "kind": "k"}]));
     assert_eq!(code(core.import(&user("alice"), &f, false, t(0))), Code::NotAllowed);
     let mut host = Actor::new("x", &["site-admins"], Surface::Host);
-    host.only_resource = Some("a".into());
+    host.credential = Credential::Host { resource: "a".into() };
     assert_eq!(code(core.import(&host, &f, true, t(0))), Code::NotAllowed);
 }
 
