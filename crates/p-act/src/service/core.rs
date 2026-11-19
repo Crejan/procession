@@ -122,6 +122,8 @@ pub trait Actions: Send + Sync {
 
     /// The action `action` (the call's words), if the catalogue has it. Derived from [`Actions::catalogue`]: there is
     /// nothing to keep in step.
+    ///
+    /// **Outside the slot, like `arguments_ok`**: it looks at nothing but its arguments (the catalogue), no I/O at all.
     fn find(&self, action: &str) -> Option<Found> {
         self.catalogue()
             .iter()
@@ -145,6 +147,10 @@ pub trait Actions: Send + Sync {
 
     /// Whether these parameters are of the class the service accepts **for this action** (their number, their characters):
     /// said once for all of them, before any is looked at. A service whose actions all take the same class ignores `action`.
+    ///
+    /// **A rule for every service: `find` and `arguments_ok` do no I/O at all**, not even the local metadata `rate` may read:
+    /// they run before the call has a slot (the core bounds only what is inside it), so they look at nothing but their
+    /// arguments.
     fn arguments_ok(&self, action: &str, params: &[String]) -> bool;
 
     /// How the call's parameters rate (the rating the request is signed with, which only the person's approval may
@@ -182,7 +188,8 @@ pub struct Trust {
     pub person: String,
     pub confirmed: PublicKey,
     pub automatic: PublicKey,
-    /// How many calls may wait at once.
+    /// How many calls may be rated, waiting or performed at once: every call is inside a slot from before its first `rate`
+    /// to the end of its thread; past this the answer is busy.
     pub max_waiting: usize,
 }
 
@@ -432,6 +439,15 @@ impl<A: Actions> Service<A> {
         // 2. Who the call is for, as the agent's certificate says (the one reader of it); if it cannot be read, nobody is asked.
         let agent = signature_agent(armoured).map_err(|e| early(invalid(format!("agent-certificate:{e}"))))?;
         let caller = Caller::new(agent.person, agent.groups);
+        // A place, **before the service's own code is called for this call**: everything it does for a call (rate, the wait,
+        // the re-rate, perform) happens inside a slot, so that the core bounds the threads and a service's good behaviour is
+        // not the bound. Past `max_waiting` the answer is busy, before anything is rated. A thread stuck in `rate` keeps its
+        // slot.
+        if self.waiting.fetch_add(1, Ordering::SeqCst) >= self.settings.max_waiting {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            return Err(Stop::Busy);
+        }
+        let _slot = Slot(&self.waiting);
         // Rate the call, and sign a request with the service's own key.
         let rating = self.actions.rate(&caller, call.action(), call.params()).map_err(|e| early(rejected(e)))?;
         // The request says whether the verb's output can carry text that is not the service's, signed with the rating.
@@ -440,12 +456,7 @@ impl<A: Actions> Service<A> {
         let request_sig = sign_request(&self.signer, &request).map_err(|e| early(unavailable(format!("sign:{e}"))))?;
         let hash = request.hash().to_string();
         let ended = |(outcome, exact): Ended| Stop::Ended(outcome, exact, hash.clone());
-        // A place to wait, and the identifier taken **before** anything is sent.
-        if self.waiting.fetch_add(1, Ordering::SeqCst) >= self.settings.max_waiting {
-            self.waiting.fetch_sub(1, Ordering::SeqCst);
-            return Err(Stop::Busy);
-        }
-        let _slot = Slot(&self.waiting);
+        // The identifier is taken **before** anything is sent.
         events(Event::Accepted);
         match self.store.record(call.id(), deadline) {
             Ok(()) => {}

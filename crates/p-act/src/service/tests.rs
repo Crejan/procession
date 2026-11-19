@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
@@ -44,6 +44,8 @@ pub(crate) struct Demo {
     rated_for: Mutex<Vec<String>>,
     /// How many times each `look` parameter was rated: what rates differently the second time (below).
     rated_times: Mutex<std::collections::HashMap<String, usize>>,
+    /// `rate` of `look stuck` waits here until it is set: a service whose own code does not come back.
+    gate: (Mutex<bool>, std::sync::Condvar),
     tools: Vec<ToolSpec>,
 }
 
@@ -63,6 +65,7 @@ impl Demo {
             performed: Mutex::new(Vec::new()),
             rated_for: Mutex::new(Vec::new()),
             rated_times: Mutex::new(std::collections::HashMap::new()),
+            gate: (Mutex::new(false), std::sync::Condvar::new()),
             tools: vec![tool("do it", 0, true), tool("look", 2, false)],
         }
     }
@@ -91,6 +94,11 @@ impl Actions for Demo {
         self.rated_for.lock().unwrap().push(format!("{}:{}", caller.person(), caller.groups().join(",")));
         match (action, params.first().map(String::as_str)) {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
+            ("look", Some("stuck")) => {
+                let (open, changed) = &self.gate;
+                let _open = changed.wait_while(open.lock().unwrap(), |open| !*open).unwrap();
+                Ok(Rating::HARMLESS)
+            }
             ("look", Some("bad")) => Err(Rejected::Invalid("bad is not a thing to look at".into())),
             // Rated differently the second time a call is rated (before the approval, and again before it runs).
             ("look", Some(word @ ("rise" | "reject"))) => {
@@ -252,6 +260,11 @@ struct Rig {
 
 impl Rig {
     fn new(plan: impl FnOnce(&Pki) -> Plan) -> Rig {
+        Rig::with_slots(4, plan)
+    }
+
+    /// A rig whose service lets `max_waiting` calls be rated, waiting or performed at once.
+    fn with_slots(max_waiting: usize, plan: impl FnOnce(&Pki) -> Plan) -> Rig {
         let pki = Pki::new();
         let pledge = FakePledge::start(plan(&pki));
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -262,7 +275,7 @@ impl Rig {
             host: HOST.into(),
             service_key: pki.service.clone(),
             used_dir: used.clone(),
-            max_waiting: 4,
+            max_waiting,
             person: "jan".into(),
             confirmed_key: public(&pki.confirmed),
             automatic_key: public(&pki.automatic),
@@ -690,4 +703,44 @@ fn a_call_whose_agent_certificate_cannot_be_read_ends_before_anyone_is_asked() {
     assert!(line.contains("outcome=refused/invalid exact='agent-certificate:"), "{line}");
     assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
     assert!(rig.service.actions.rated_for.lock().unwrap().is_empty(), "nothing was rated");
+}
+
+#[test]
+fn the_slot_is_taken_before_the_service_rates_so_a_service_stuck_in_rate_is_bounded_by_the_core() {
+    let rig = Rig::with_slots(1, |_| Plan::Decline);
+    let stuck = rig.call("look", &["stuck"], "demo");
+    let denied = rig.call("look", &["denied"], "demo");
+    let tool = |c: &(String, Vec<String>, String, String, String)| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            let (name, params, call, sig) = tool(&stuck);
+            let tool = ToolCall { name: &name, params: &params, claim: None, call: &call, call_sig: &sig };
+            rig.service.handle(&tool, &AtomicBool::new(false))
+        });
+        // The first call is inside `rate`, holding the only slot.
+        let started = Instant::now();
+        while rig.service.actions.rated_for.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(10), "the first call never reached rate");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A call that `rate` would have refused is **busy** now, and nothing was rated for it: before, it was refused.
+        let (name, params, call, sig) = tool(&denied);
+        let second = ToolCall { name: &name, params: &params, claim: None, call: &call, call_sig: &sig };
+        assert!(matches!(rig.service.handle(&second, &AtomicBool::new(false)), Handled::Busy));
+        assert_eq!(rig.service.actions.rated_for.lock().unwrap().len(), 1, "nothing was rated for the busy call");
+        // The cheap checks are before the slot: a call that is plainly wrong is still refused, not busy.
+        let (name, params, call, sig) = tool(&rig.call("look", &["BAD"], "demo"));
+        let wrong = ToolCall { name: &name, params: &params, claim: None, call: &call, call_sig: &sig };
+        assert!(matches!(rig.service.handle(&wrong, &AtomicBool::new(false)), Handled::Outcome { .. }));
+        // Released, the first goes on, and the slot is free again.
+        {
+            let (open, changed) = &rig.service.actions.gate;
+            *open.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        assert!(matches!(first.join().unwrap(), Handled::Outcome { outcome: Outcome::Declined, .. }));
+    });
+    let again = rig.call("look", &["denied"], "demo");
+    let (outcome, line) = rig.handle(&again);
+    assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?} {line}");
 }

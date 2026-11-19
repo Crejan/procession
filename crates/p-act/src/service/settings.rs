@@ -3,7 +3,8 @@
 //! value through a constructor that checks what the types do not say and both services must agree on; nothing here reads a
 //! file or deserializes anything. (The files the paths name are checked where they are read: ownership, modes, key types.)
 //!
-//! - [`Settings`]: the host, the service's key and the directory of the identifiers it has taken, how many calls may wait,
+//! - [`Settings`]: the host, the service's key and the directory of the identifiers it has taken, how many calls may be rated,
+//!   waiting or performed at once (`max_waiting`),
 //!   and who approves ([`Approver`]). Private fields; made only by [`Settings::local`].
 //! - [`Approver::Local`]: one person on this machine, their two approval keys listed directly, pledge's `service.sock`
 //!   (stage 1). [`Approver::Broker`]: the site's broker over TLS, the site CA's key standing behind every approval and
@@ -352,7 +353,7 @@ impl Settings {
         &self.used_dir
     }
 
-    /// How many calls may wait at once.
+    /// How many calls may be rated, waiting or performed at once (a slot from before the first `rate` to the end of the call).
     #[must_use]
     pub fn max_waiting(&self) -> usize {
         self.max_waiting
