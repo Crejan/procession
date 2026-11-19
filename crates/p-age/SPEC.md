@@ -139,19 +139,30 @@ it certifies the key the broker holds (the broker reads `<broker_key>-cert.pub`,
 checks it with `p_act::sign::check_broker_certificate` and compares its key with
 `<broker_key>.pub`; the time it judges itself, so that "not yet valid" and
 "ended" are told apart). A broker without a
-valid one is **not ready** and vouches for nothing:
+valid one, and a broker with **no usable directory data** (stage 2: no valid
+`directory.json` at start), are **not ready** and vouch for nothing; the two are
+the same state to a pledge, and the message says which (`reason`):
 - an approval that comes back is answered to the service `refused` with the
   reason `not-ready`, with no clearance; the broker logs `approval-lost:not-ready`
   and says on standard error whose approval was lost;
-- a pledge that signs in is let in, gets `ready` and then `{"type":"not-ready"}`
+- a pledge that signs in is let in (the sign-in itself needs only the person's
+  row and key from the site file: no `error`, no closing), gets `ready` and then
+  `{"type":"not-ready","reason":"certificate"}` or `...,"reason":"directory"}`
   in place of a standing, and the connection stays open; on it only what
   restricts is served (`withdraw` is taken and answered as always; a registration
   is answered `not-registered` with `unavailable`); requests wait; when the
-  certificate is valid again the broker sends the standing and what waited,
-  without a new sign-in;
+  data is good again the broker sends the standing and what waited, without a
+  new sign-in (for the directory, in stage 2, that is after a restart);
 - a pledge already connected when the certificate ends is told `not-ready` once,
-  at the end (the sweep sees it, every second), and the same holds from then.
+  at the end (the sweep sees it, every second), and the same holds from then. The
+  same is built for the directory, but in stage 2 the directory data does not
+  change while the broker runs, so it is never exercised; the age that would end
+  it is stage 3;
+- **if both hold at once the reason is `certificate`**: without its certificate
+  the broker could not sign a standing anyway.
 `not-ready` is a code of its own; `busy` keeps its one meaning (too many open).
+What stays refused with its own reason is a request that needs a clearance:
+`refused` `directory-stale`.
 
 **`ssh-keygen`.** Every signature is made and verified by the system's
 `ssh-keygen`, started only through `p_act::keygen::Keygen::system` (the broker
@@ -420,11 +431,12 @@ person or a group from the site file must not be held back until a fitting
   broker). `directory.json` is not: without a valid one (missing, or refused on
   its own faults) the broker is in **the same state as a directory that is too
   old** (`directory-stale`, whose age setting is stage 3) and looks the same:
-  nobody is active, so no sign-in and no clearance is issued to anyone
-  (**`directory-stale`** is what is said: `error` `directory-stale` to a sign-in
-  made for the connection, which then closes, and `refused` `directory-stale` to a
-  request that needs a clearance, once its delegation is valid; stronger
-  refusals such as `delegation` come first), blocks and
+  nobody is active, so **no standing and no clearance** is issued to anyone: a
+  pledge that signs in is let in without a standing and told `not-ready` with the
+  reason `directory` (above); a request that needs a clearance is `refused`
+  `directory-stale` once its delegation is valid (stronger refusals such as
+  `delegation` come first); a registration is refused (`unavailable`: p-act's
+  `not-registered` has no `directory-stale`); blocks and
   withdrawals work and are the register's, and `page status` says
   `directory: none (why)`, gives a condition line `directory-none` and **exits
   5** (degraded). Code 5 stays one meaning, "the broker is degraded"; the

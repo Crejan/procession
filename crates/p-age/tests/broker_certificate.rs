@@ -111,7 +111,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     // the certificate ends: the pledge that is connected is told `not-ready`, once
     reissue(&w, &w.site_ca, "broker", "20200101Z:20200102Z", &[]);
     recheck(&w).await;
-    assert_eq!(pledge.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready"}));
+    assert_eq!(pledge.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
     w.clock.advance(61);
     w.broker.sweep().await;
     nothing_for(&mut pledge).await;
@@ -146,7 +146,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     let mut eva = open_pledge(&w).await;
     eva.sign_in("eva", &w.eva_connection).await;
     assert_eq!(eva.recv_type().await, "ready");
-    assert_eq!(eva.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready"}));
+    assert_eq!(eva.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
     eva.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
     nothing_for(&mut eva).await;
     // an administrator's block is in force and nothing is sent that could not be vouched for
@@ -257,4 +257,23 @@ fn reissue_unlocked(w: &World, locked: bool) {
     if locked {
         std::fs::set_permissions(w.keys.dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     }
+}
+
+#[tokio::test]
+async fn with_no_directory_and_no_certificate_the_reason_is_certificate() {
+    // no usable directory data and no valid certificate of its own: both hold, and `certificate` is what is said
+    let w = World::without_directory();
+    reissue(&w, &w.site_ca, "broker", "20200101Z:20200102Z", &[]);
+    recheck(&w).await;
+    let mut pledge = open_pledge(&w).await;
+    pledge.sign_in("jan", &w.jan_connection).await;
+    assert_eq!(pledge.recv_type().await, "ready");
+    assert_eq!(pledge.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
+    // the certificate is valid again but the directory is not: now the reason is `directory` for the next to come
+    reissue(&w, &w.site_ca, "broker", VALID, &[]);
+    recheck(&w).await;
+    let mut next = open_pledge(&w).await;
+    next.sign_in("jan", &w.jan_connection).await;
+    assert_eq!(next.recv_type().await, "ready");
+    assert_eq!(next.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"directory"}));
 }
