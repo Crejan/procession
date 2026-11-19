@@ -1,6 +1,6 @@
 //! The service's end of `service.sock`: submit one request, wait for its
 //! answer. One request per connection, as the connections document asks of a
-//! service. The messages are `p_act::exchange`'s; this is only the transport.
+//! service. The messages are `crate::exchange`'s; this is only the transport.
 //!
 //! Stage 1: `ClearancePolicy::Refused` in both directions. A stage-2 service
 //! has the other policy, set at its start and never read from what arrives.
@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use p_act::Timestamp;
-use p_act::exchange::{Answer, Cancel, ClearancePolicy, LineReader, Message, Outcome, Submit, write_message};
+use crate::Timestamp;
+use crate::exchange::{Answer, Cancel, ClearancePolicy, LineReader, Message, Outcome, Submit, write_message};
 
 /// Stage 1: pledge never sends a clearance.
 pub const POLICY: ClearancePolicy = ClearancePolicy::Refused;

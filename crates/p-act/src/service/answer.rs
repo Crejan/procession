@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use crate::json::{Record, SCHEMA_VERSION};
-use crate::text_rule::{self, Limits};
+use crate::service::json::{Record, SCHEMA_VERSION};
+use crate::service::text_rule::{self, Limits};
 
 /// Every answer is capped, so that no verb fills an agent's context or a
 /// terminal. 1 MiB is the figure `doc/approvals.md` section 7 gives a command's

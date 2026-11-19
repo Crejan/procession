@@ -151,7 +151,7 @@ mod tests {
     }
 
     fn now() -> i64 {
-        p_act::Timestamp::now().unwrap().unix()
+        crate::Timestamp::now().unwrap().unix()
     }
 
     #[test]
@@ -160,7 +160,7 @@ mod tests {
             for (validity, lo, hi) in
                 [("+30d", 29, 30), ("+3d", 2, 3), ("+10h", 0, 0), ("20200101Z:20200102Z", -9999, -1)]
             {
-                let dir = crate::testdir::new("cert");
+                let dir = crate::service::testdir::new("cert");
                 let path = certificate(&dir, kind, validity);
                 let days = days_left(&path, now()).unwrap().unwrap();
                 assert!((lo..=hi).contains(&days), "{kind:?} {validity}: {days}");
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_certificate_this_reads_is_said_so() {
-        let dir = crate::testdir::new("cert");
+        let dir = crate::service::testdir::new("cert");
         assert!(valid_before("").is_err());
         assert!(valid_before("ssh-ed25519 AAAA").is_err());
         assert!(valid_before("ssh-ed25519-cert-v01@openssh.com !!!").is_err());

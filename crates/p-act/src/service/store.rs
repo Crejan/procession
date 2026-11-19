@@ -8,7 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-use p_act::{CallId, Timestamp};
+use crate::{CallId, Timestamp};
 
 /// Why an identifier could not be recorded.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn an_identifier_is_taken_once_and_a_new_store_on_the_same_directory_remembers() {
-        let dir = crate::testdir::new("used");
+        let dir = crate::service::testdir::new("used");
         let id = CallId::parse(ID).unwrap();
         UsedStore::new(&dir).record(&id, at(2_000_000_000)).unwrap();
         assert_eq!(UsedStore::new(&dir).record(&id, at(2_000_000_000)), Err(StoreError::Used), "a restart");
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn what_is_past_its_deadline_is_forgotten_and_the_rest_kept() {
-        let dir = crate::testdir::new("used");
+        let dir = crate::service::testdir::new("used");
         let store = UsedStore::new(&dir);
         let (old, new) = (CallId::parse(ID).unwrap(), CallId::parse("00000000-0000-4000-8000-000000000000").unwrap());
         store.record(&old, at(1_000)).unwrap();
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn a_store_that_cannot_be_written_says_so() {
-        let dir = crate::testdir::new("used").join("absent");
+        let dir = crate::service::testdir::new("used").join("absent");
         let store = UsedStore::new(&dir);
         assert!(matches!(store.record(&CallId::parse(ID).unwrap(), at(1)), Err(StoreError::Io(_))));
         store.ensure().unwrap();

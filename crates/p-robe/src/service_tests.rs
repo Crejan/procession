@@ -450,7 +450,7 @@ fn make_service(
         Signer::certified(&pki.service).unwrap(),
         UsedStore::new(used),
         link,
-        Box::new(runner),
+        crate::service::ProbeActions::new(Box::new(runner)),
         Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
     );
     (service, log)
@@ -917,7 +917,7 @@ fn the_dispatchers_exit_codes_reach_the_agent_as_the_documented_outcomes_and_the
             InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
             16,
         );
-        service.runner = Box::new(Fixed { rc, asked: asked.clone() });
+        service.actions.runner = Box::new(Fixed { rc, asked: asked.clone() });
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
             Handled::Outcome { outcome, .. } => assert_eq!(word(&outcome), expected, "rc {rc}"),
@@ -970,7 +970,7 @@ fn a_run_that_may_have_started_is_failed_and_only_a_certain_not_started_is_unava
             InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
             16,
         );
-        service.runner = Box::new(Canned(Mutex::new(Some(given))));
+        service.actions.runner = Box::new(Canned(Mutex::new(Some(given))));
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
             Handled::Outcome { outcome, .. } => assert_eq!(word(&outcome), expected, "{exact}"),

@@ -40,6 +40,9 @@ pub mod exchange;
 pub mod limits;
 #[cfg(feature = "pact")]
 pub mod pact;
+/// The service side: the core every service shares (feature `service`; blocking).
+#[cfg(feature = "service")]
+pub mod service;
 /// Who is on the other end of a Unix socket: `p_ermit::peer`, re-exported.
 #[cfg(unix)]
 pub use p_ermit::peer;

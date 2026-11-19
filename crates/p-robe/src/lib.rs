@@ -6,19 +6,19 @@
 //! The HTTP transport that carries [`mcp::Mcp`] is not built (see
 //! `proposals/REPORT.md`); everything else of the service is.
 
-pub mod answer;
+pub use p_act::service::answer;
 pub mod audit;
-pub mod certificate;
-pub mod clock;
+pub use p_act::service::certificate;
+pub use p_act::service::clock;
 pub mod config;
 pub mod dispatch;
 pub mod http;
-pub mod json;
+pub use p_act::service::json;
 pub mod kit;
 pub mod lock;
 pub mod mcp;
 pub mod outcome;
-pub mod pledge;
+pub use p_act::service::pledge;
 pub mod prover;
 pub mod rate;
 pub mod rules;
@@ -28,10 +28,10 @@ pub mod service;
 #[cfg(test)]
 mod service_tests;
 pub mod setup;
-pub mod store;
+pub use p_act::service::store;
 pub mod table;
 #[cfg(test)]
 mod testdir;
 #[cfg(feature = "test-verbs")]
 pub mod testverbs;
-pub mod text_rule;
+pub use p_act::service::text_rule;

@@ -24,6 +24,8 @@ pact = ["formats", "dep:ureq"]
 guard-preserve-order = ["formats", "serde_json/preserve_order"]
 # TOML settings files (`p_act::settings::read_toml`): `toml` 0.9 and `serde`, and nothing of `formats`. Off by default.
 toml = ["p-ermit/toml"]
+# The service side (`p_act::service`): the core every service shares, blocking, no runtime. Uses what `formats` has.
+service = ["formats"]
 # TLS for `pact`'s HTTP client (stage 2). Without it `pact` speaks plain http only.
 pact-tls = ["pact", "ureq/rustls", "dep:rustls"]
 

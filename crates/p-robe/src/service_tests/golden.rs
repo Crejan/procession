@@ -217,7 +217,7 @@ fn run_case(pki: &Pki, pledge: &FakePledge, fixtures: &[Fixture], case: Case) ->
     pledge.set(case.plan.clone());
     pledge.events.lock().unwrap().clear();
     let (mut service, log) = make_service(pki, pledge.link(), &used, dummy, 16);
-    service.runner = Box::new(Canned(Mutex::new(case.runner)));
+    service.actions.runner = Box::new(Canned(Mutex::new(case.runner)));
     let service = service.with_clock(clock_from_fixed());
     let mcp = Mcp::new(&service);
     let tool = case.tool.map_or_else(|| fixture.spec.action.replace(' ', "_"), String::from);
@@ -584,7 +584,7 @@ fn golden_the_stream_of_a_call_that_waits() {
         before: None,
     };
     let (mut service, _) = make_service(&pki, pledge.link(), &used, dummy, 16);
-    service.runner = Box::new(Canned(Mutex::new(ok(0))));
+    service.actions.runner = Box::new(Canned(Mutex::new(ok(0))));
     let service = service.with_clock(clock_from_fixed());
     let mut mcp = Mcp::new(&service);
     mcp.keepalive = Duration::from_millis(100);

@@ -111,7 +111,7 @@ fn the_real_pact_calls_the_real_probe_over_http() {
         Signer::certified(dir.join("probe/service-key")).unwrap(),
         UsedStore::new(dir.join("used")),
         pledge::PledgeLink { socket: pledge.sockets.join("service.sock"), uid: unsafe { libc::geteuid() } },
-        runner,
+        p_robe::service::ProbeActions::new(runner),
         Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
     ));
 
