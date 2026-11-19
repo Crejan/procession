@@ -127,14 +127,16 @@ pub type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// The service.
 pub struct Service<A: Actions> {
-    pub settings: Settings,
-    pub signer: Signer,
-    pub store: UsedStore,
+    settings: Settings,
+    signer: Signer,
+    store: UsedStore,
+    /// The door to pledge: its socket and the person's uid (the service's own listen loop checks it is there).
     pub pledge: PledgeLink,
-    /// What the service is and what an approved call does (its own).
+    /// What the service is and what an approved call does (its own). Public because it is the service's own part: a
+    /// service reads and (in its tests) replaces what it keeps there.
     pub actions: A,
     /// One line per call, with the exact code. Never shown to an agent.
-    pub log: Box<dyn Fn(&str) + Send + Sync>,
+    log: Box<dyn Fn(&str) + Send + Sync>,
     waiting: AtomicUsize,
     /// The clock the deadlines are read by: the real one, unless a test sets another (`with_clock`).
     clock: Clock,
@@ -185,6 +187,12 @@ impl<A: Actions> Service<A> {
 
     fn now(&self) -> Timestamp {
         (self.clock)()
+    }
+
+    /// What the service is, and whose approval it accepts.
+    #[must_use]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// How many calls wait now.

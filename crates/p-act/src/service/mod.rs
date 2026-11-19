@@ -7,15 +7,23 @@
 //! exact code, the answer writer with the rule for strings from outside, the audit line's format and quoting, and the service
 //! key and certificate set-up.
 
+// The API: `Actions` and the rest of `core`, `outcome` (what an agent is told), `audit`, `setup`, `answer` and `text_rule` (what a
+// verb's answer goes through). The modules marked `doc(hidden)` are the service's insides, public only because the types of
+// `Service` and the facades of p-robe name them; they are not documented API and may change with the move.
 pub mod answer;
 pub mod audit;
+#[doc(hidden)]
 pub mod certificate;
+#[doc(hidden)]
 pub mod clock;
 mod core;
+#[doc(hidden)]
 pub mod json;
 pub mod outcome;
+#[doc(hidden)]
 pub mod pledge;
 pub mod setup;
+#[doc(hidden)]
 pub mod store;
 #[cfg(test)]
 mod testdir;
