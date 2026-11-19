@@ -1,0 +1,18 @@
+[package]
+name = "p-lace"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Resources and who holds them: the register of things people reserve (core)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "p_lace"
+
+[dependencies]
+p-ermit = { path = "../p-ermit", version = "0.1.0" }
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7", "serde"] }

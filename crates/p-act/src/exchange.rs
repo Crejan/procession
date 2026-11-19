@@ -128,7 +128,6 @@ closed_code! {
         Superseded => "superseded",
         Busy => "busy",
         Timeout => "timeout",
-        DirectoryStale => "directory-stale",
     }
 }
 
@@ -385,6 +384,8 @@ pub enum EncodeError {
     ClearanceMissing,
     #[error("an answer must not carry clearance members here")]
     ClearanceNotAllowed,
+    #[error("a reason this program does not know is not written")]
+    UnknownReason,
     #[error("the line would be longer than {MAX_LINE} bytes")]
     LineTooLong,
     #[error("write failed: {0}")]
@@ -1020,7 +1021,7 @@ mod tests {
         }
         assert_eq!(PledgeReason::ALL.len(), 14);
         assert_eq!(BrokerReason::ALL.len(), 9);
-        assert_eq!(ErrorCode::ALL.len(), 11);
+        assert_eq!(ErrorCode::ALL.len(), 10);
         for c in PledgeReason::ALL {
             assert_eq!(PledgeReason::from_wire(c.wire()), *c);
         }

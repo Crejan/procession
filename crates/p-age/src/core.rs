@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use p_act::broker::{DelegationMessage, NotRegisteredReason, Secret32, Signed, Standing, StandingContent, ToPledge};
+use p_act::broker::{
+    DelegationMessage, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, StandingContent, ToPledge,
+};
 use p_act::exchange::{
     Answer, Approved, BrokerReason, By, Cancel, ClearanceAnswer, ErrorCode, ErrorMessage, Message, Outcome,
     PledgeReason, Refused, Submit,
@@ -55,8 +57,9 @@ pub enum PledgeOut {
     NotRegistered(Fingerprint, NotRegisteredReason),
     /// The answer to a withdrawal: whether it is stored (`true`) or in force in memory only.
     Withdrawn(Fingerprint, bool),
-    /// The broker is up and cannot vouch for anything.
-    NotReady,
+    /// The broker is up and cannot vouch for anything: `certificate` (it has no valid one of its own) or `directory`
+    /// (it has no usable directory data).
+    NotReady(NotReadyReason),
     Error(ErrorCode),
     /// Close after what was queued before.
     Close,
@@ -75,7 +78,7 @@ impl PledgeOut {
             PledgeOut::NotRegistered(fp, reason) => ToPledge::NotRegistered { delegation: fp.clone(), reason: *reason },
             PledgeOut::Withdrawn(fp, stored) => ToPledge::Withdrawn { delegation: fp.clone(), stored: *stored },
             PledgeOut::Error(code) => ToPledge::Exchange(Box::new(Message::Error(ErrorMessage { error: *code }))),
-            PledgeOut::NotReady => ToPledge::NotReady,
+            PledgeOut::NotReady(reason) => ToPledge::NotReady { reason: *reason },
             PledgeOut::Close => return None,
         })
     }
@@ -88,8 +91,8 @@ pub enum StateError {
     Perm(#[from] PermError),
     #[error("cannot read {path}: {source}")]
     Read { path: String, source: std::io::Error },
-    #[error("{path} is not a register: {}", crate::util::shown_error(source))]
-    Parse { path: String, source: serde_json::Error },
+    #[error("{path} is not a register: {source}")]
+    Parse { path: String, source: p_ermit::json::JsonError },
     #[error("{path} is a register that cannot be read whole: {member} has an entry that is not valid")]
     Invalid { path: String, member: &'static str },
     #[error("{path} is version {v} of the register, which this broker does not know")]
@@ -260,6 +263,15 @@ fn unix(t: SystemTime) -> i64 {
 
 fn at(secs: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).unwrap_or(0))
+}
+
+/// The refusal a service is given for a broker that is not ready: `not-ready` for the certificate (and for both),
+/// `directory-stale` for the directory.
+fn reason_for_service(reason: NotReadyReason) -> BrokerReason {
+    match reason {
+        NotReadyReason::Directory => BrokerReason::DirectoryStale,
+        NotReadyReason::Certificate | NotReadyReason::Unknown => BrokerReason::NotReady,
+    }
 }
 
 pub(crate) fn stamp(t: SystemTime) -> Timestamp {
@@ -449,6 +461,19 @@ impl Core {
         }
     }
 
+    /// Why the broker cannot vouch for anything at `now`, if it cannot: no valid certificate of its own, or no usable
+    /// directory data. Both are the same state to a pledge (let in, no standing, only what restricts is served); **if both
+    /// hold, `certificate`** (without its certificate the broker could not sign a standing anyway).
+    fn not_ready(&self, now: SystemTime) -> Option<NotReadyReason> {
+        if !self.may_sign(now) {
+            Some(NotReadyReason::Certificate)
+        } else if self.site.directory().is_none() {
+            Some(NotReadyReason::Directory)
+        } else {
+            None
+        }
+    }
+
     /// Whether the broker may sign in its own name at `now`: its certificate is valid (or is not checked at all).
     fn may_sign(&self, now: SystemTime) -> bool {
         let secs = u64::try_from(unix(now)).unwrap_or(0);
@@ -545,7 +570,7 @@ impl Core {
         perm::check_private_file(path)?;
         let bytes = std::fs::read(path).map_err(|source| StateError::Read { path: shown.clone(), source })?;
         let snapshot: Snapshot =
-            serde_json::from_slice(&bytes).map_err(|source| StateError::Parse { path: shown.clone(), source })?;
+            p_ermit::json::from_slice(&bytes).map_err(|source| StateError::Parse { path: shown.clone(), source })?;
         if snapshot.v != 1 {
             return Err(StateError::Version { path: shown, v: snapshot.v });
         }
@@ -561,7 +586,7 @@ impl Core {
             return Err(StateError::Exists { path: path.display().to_string() });
         }
         let bytes = serde_json::to_vec(&Register::default().snapshot())
-            .map_err(|source| StateError::Parse { path: path.display().to_string(), source })?;
+            .map_err(|e| StateError::Read { path: path.display().to_string(), source: std::io::Error::other(e) })?;
         perm::replace_private_file(path, &bytes)
             .map_err(|source| StateError::Read { path: path.display().to_string(), source })
     }
@@ -729,6 +754,12 @@ impl Core {
         if self.register.is_key_blocked(fingerprint.as_str()) || self.delegation_key_blocked(&person) {
             return deny(self, Some(person), BrokerReason::Delegation);
         }
+        // 2a. While the broker is not ready (no valid certificate of its own, or no usable directory data) the request
+        // is refused with that state's code and **not held**: `not-ready` for the certificate, `directory-stale` for the
+        // directory, and `not-ready` if both hold. (A request already held stays held to its deadline.)
+        if let Some(reason) = self.not_ready(now) {
+            return deny(self, Some(person), reason_for_service(reason));
+        }
         if !self.site.person(&person).is_some_and(|p| p.enabled) {
             return deny(self, Some(person), BrokerReason::Person);
         }
@@ -794,7 +825,7 @@ impl Core {
     // --- pledges ----------------------------------------------------------
 
     fn standing(&mut self, person: &str, now: SystemTime) -> Result<Effect, ()> {
-        if !self.may_sign(now) {
+        if self.not_ready(now).is_some() {
             return Err(());
         }
         let Some(link) = self.links.get_mut(person) else { return Err(()) };
@@ -833,7 +864,8 @@ impl Core {
     /// A pledge signed in: it is told it is ready, then the standing, then every request that waited.
     pub fn pledge_signed_in(&mut self, person: &str, conn: ConnId, nonce: &Secret32, now: SystemTime) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let vouch = self.may_sign(now);
+        let not_ready = self.not_ready(now);
+        let vouch = not_ready.is_none();
         if let Some(old) = self.links.insert(person.to_owned(), Link { conn, nonce: *nonce, next_n: 0, vouched: vouch })
         {
             fx.push(Effect::Pledge(old.conn, PledgeOut::Error(ErrorCode::Superseded)));
@@ -845,7 +877,7 @@ impl Core {
         } else {
             // Let in, without a standing: the broker cannot vouch for anything. Only what restricts is served; the
             // standing comes when the certificate is valid again, without a new sign-in.
-            fx.push(Effect::Pledge(conn, PledgeOut::NotReady));
+            fx.extend(not_ready.map(|reason| Effect::Pledge(conn, PledgeOut::NotReady(reason))));
         }
         fx
     }
@@ -860,7 +892,7 @@ impl Core {
                 if let Some(link) = self.links.get_mut(person) {
                     link.vouched = false;
                 }
-                fx.push(Effect::Pledge(conn, PledgeOut::NotReady));
+                fx.push(Effect::Pledge(conn, PledgeOut::NotReady(NotReadyReason::Certificate)));
                 return fx;
             }
         }
@@ -874,7 +906,8 @@ impl Core {
     /// When the broker's readiness changes, the pledges that are connected are told: `not-ready` once when it ends, and
     /// the standing (and what waited) when it is valid again.
     fn track_readiness(&mut self, now: SystemTime) -> Vec<Effect> {
-        let ready = self.may_sign(now);
+        let not_ready = self.not_ready(now);
+        let ready = not_ready.is_none();
         let mut fx = Vec::new();
         let persons: Vec<(String, ConnId, bool)> =
             self.links.iter().map(|(p, l)| (p.clone(), l.conn, l.vouched)).collect();
@@ -888,7 +921,7 @@ impl Core {
                 if let Some(link) = self.links.get_mut(&person) {
                     link.vouched = false;
                 }
-                fx.push(Effect::Pledge(conn, PledgeOut::NotReady));
+                fx.extend(not_ready.map(|reason| Effect::Pledge(conn, PledgeOut::NotReady(reason))));
             }
         }
         fx
@@ -939,8 +972,8 @@ impl Core {
                     // An approval that comes late is worthless.
                     return self.finish(hash, Outcome::Expired(By::Broker), "expired", now);
                 }
-                if !self.may_sign(now) {
-                    return self.approval_lost(hash, person, now);
+                if let Some(reason) = self.not_ready(now) {
+                    return self.approval_lost(hash, person, reason, now);
                 }
                 match self.clearance_for(hash, approved.approval(), now) {
                     Ok(outcome) => self.finish(hash, outcome, "approval-returned", now),
@@ -965,10 +998,17 @@ impl Core {
 
     /// An approval came back while the broker cannot vouch for anything: the service is answered `refused`
     /// `not-ready`, there is no clearance, and the broker logs that a person's approval was lost to its own state.
-    fn approval_lost(&mut self, hash: DocumentHash, person: &str, now: SystemTime) -> Vec<Effect> {
-        eprintln!("page: an approval by {person} was lost: the broker has no valid certificate and is not ready");
+    fn approval_lost(
+        &mut self,
+        hash: DocumentHash,
+        person: &str,
+        reason: NotReadyReason,
+        now: SystemTime,
+    ) -> Vec<Effect> {
+        let code = reason_for_service(reason);
+        eprintln!("page: an approval by {person} was lost: the broker is not ready ({})", code.wire());
         // The answer is held, and given again to a service that comes back, like any other.
-        self.finish(hash, Outcome::Refused(Refused::Broker(BrokerReason::NotReady)), "approval-lost:not-ready", now)
+        self.finish(hash, Outcome::Refused(Refused::Broker(code)), &format!("approval-lost:{}", code.wire()), now)
     }
 
     fn clearance_for(&self, hash: DocumentHash, approval: &str, now: SystemTime) -> Result<Outcome, ()> {
@@ -1044,8 +1084,9 @@ impl Core {
         let (agent, cert) = (&message.agent, message.certificate.as_str());
         let fp = agent.delegation.clone();
         let no = |why| reply(PledgeOut::NotRegistered(fp.clone(), why));
-        // Registering permits: nothing that permits is served while the broker is not ready.
-        if !self.may_sign(now) {
+        // Registering permits: nothing that permits is served while the broker is not ready, for either reason. (p-act's
+        // `NotRegisteredReason` has no `directory-stale`: `unavailable` is what is said.)
+        if self.not_ready(now).is_some() {
             return no(NotRegisteredReason::Unavailable);
         }
         if agent.person != person {
@@ -1401,6 +1442,12 @@ mod tests {
     }
 
     fn site() -> Arc<Site> {
+        let json = site_json();
+        let directory = r#"{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["jan","eva"],"members":{"ops":["eva","jan"]}}"#;
+        Arc::new(Site::from_texts(&json, directory, std::time::SystemTime::now()).unwrap())
+    }
+
+    fn site_json() -> String {
         // `off` is in the site file and not active, so it is not enabled; `jan` has keys 1 to 4, `eva` 9 to 12 and
         // `off` 17 to 20.
         let person = |name: &str, first: u8| {
@@ -1413,15 +1460,13 @@ mod tests {
                 row(3)
             )
         };
-        let json = format!(
+        format!(
             r#"{{"v":1,"persons":[{},{},{}],"hosts":[{{"name":"a.example","key":"{}"}}],"groups":["ops"]}}"#,
             person("jan", 1),
             person("off", 17),
             person("eva", 9),
             key_line(30)
-        );
-        let directory = r#"{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["jan","eva"],"members":{"ops":["eva","jan"]}}"#;
-        Arc::new(Site::from_texts(&json, directory, std::time::SystemTime::now()).unwrap())
+        )
     }
 
     struct Fixture {
@@ -1574,6 +1619,69 @@ mod tests {
         let v = vetted("eva", "SHA256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", 4, 120);
         assert_eq!(refusal_of(&f.core.submit(SVC, v, now(0))), Some(BrokerReason::Person));
         assert_eq!(f.core.held_count(), 0);
+    }
+
+    #[test]
+    fn without_a_valid_directory_a_request_is_refused_directory_stale_and_blocks_still_work() {
+        let mut f = fixture(5);
+        // the view of a broker that started without a valid directory.json: nobody is active
+        f.core.site = Arc::new(Site::combine(&crate::site::SiteBase::from_text(&site_json()).unwrap(), None));
+        assert_eq!(BrokerReason::DirectoryStale.wire(), "directory-stale");
+        let fx = f.core.submit(SVC, vetted("jan", AGENT_A, 1, 120), now(0));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::DirectoryStale));
+        assert_eq!(f.core.held_count(), 0);
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("refused:directory-stale"));
+        // a delegation that is not valid is still told why it is not (the stronger refusals come first)
+        let fx =
+            f.core.submit(SVC, vetted("jan", "SHA256:ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", 2, 120), now(0));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::Delegation));
+        // blocks and withdrawals work
+        let (_, stored) = f.core.block_person("jan", admin(), now(1));
+        assert_eq!(stored, Stored::Yes);
+        assert!(f.core.is_blocked("jan"));
+    }
+
+    #[test]
+    fn with_no_directory_a_pledge_is_let_in_without_a_standing_and_a_withdrawal_is_stored() {
+        let mut f = fixture(5);
+        f.core.site = Arc::new(Site::combine(&crate::site::SiteBase::from_text(&site_json()).unwrap(), None));
+        let nonce: Secret32 = [7; 32];
+        let fx = f.core.pledge_signed_in("jan", PLEDGE, &nonce, now(0));
+        assert!(matches!(fx[0], Effect::Pledge(_, PledgeOut::Ready)));
+        assert!(
+            matches!(fx[1], Effect::Pledge(_, PledgeOut::NotReady(NotReadyReason::Directory))),
+            "no standing, and the reason"
+        );
+        assert_eq!(fx.len(), 2);
+        // only what restricts is served: a withdrawal is taken and in force
+        let fx = f.core.withdraw("jan", PLEDGE, &AGENT_A.parse().unwrap(), now(1));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Pledge(_, PledgeOut::Withdrawn(_, true)))));
+        assert_eq!(f.core.register.person_for(AGENT_A, now(2)), Err(Stopped::Withdrawn));
+    }
+
+    #[test]
+    fn while_not_ready_a_new_request_is_refused_with_the_states_code_and_not_held_and_a_held_one_stays() {
+        let mut f = fixture(5);
+        f.core.submit(SVC, vetted("jan", AGENT_A, 1, 120), now(0));
+        assert_eq!(f.core.held_count(), 1);
+        // the directory goes: a new request is `directory-stale`, not held; the held one stays held to its deadline
+        f.core.site = Arc::new(Site::combine(&crate::site::SiteBase::from_text(&site_json()).unwrap(), None));
+        let fx = f.core.submit(SVC, vetted("jan", AGENT_B, 2, 120), now(1));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::DirectoryStale));
+        assert_eq!(f.core.held_count(), 1);
+        // an approval that comes back for the held one is refused with the same code, and logged `approval-lost:<code>`
+        let hash = *f.core.held.keys().next().unwrap();
+        let approved =
+            Approved::new("-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n", None).unwrap();
+        let fx = f.core.pledge_answer("jan", Answer { request: hash, outcome: Outcome::Approved(approved) }, now(2));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::DirectoryStale));
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:directory-stale"));
+    }
+
+    #[test]
+    fn the_code_toward_a_service_is_not_ready_for_the_certificate_and_for_both() {
+        assert_eq!(reason_for_service(NotReadyReason::Certificate), BrokerReason::NotReady);
+        assert_eq!(reason_for_service(NotReadyReason::Directory), BrokerReason::DirectoryStale);
     }
 
     #[test]

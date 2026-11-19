@@ -141,7 +141,7 @@ fn open_locked(path: &Path, wait: std::time::Duration) -> Result<File> {
 }
 
 fn field(line: &[u8], name: &str) -> Option<Value> {
-    serde_json::from_slice::<Map<String, Value>>(line).ok()?.remove(name)
+    p_ermit::json::from_slice::<Map<String, Value>>(line).ok()?.remove(name)
 }
 
 impl Record {
@@ -297,10 +297,19 @@ pub fn read_and_verify(path: &Path) -> Result<Report> {
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
         let mut note = |problem: &str| report.breaks.push(Break { line: number, problem: problem.to_owned() });
-        let Ok(Value::Object(members)) = serde_json::from_slice::<Value>(line) else {
-            note("not a JSON object");
-            previous = None;
-            continue;
+        let members = match p_ermit::json::parse_slice(line) {
+            Ok(Value::Object(members)) => members,
+            // A repeated key is read back as a failure, never as its first or its last value.
+            Err(e @ p_ermit::json::JsonError::DuplicateKey { .. }) => {
+                note(&e.to_string());
+                previous = None;
+                continue;
+            }
+            _ => {
+                note("not a JSON object");
+                previous = None;
+                continue;
+            }
         };
         let seq = members.get("seq").and_then(Value::as_u64);
         let time = members.get("time").and_then(Value::as_str).and_then(|t| t.parse::<Timestamp>().ok());

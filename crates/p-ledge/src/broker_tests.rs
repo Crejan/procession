@@ -8,7 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use p_act::broker::{
-    ConnectionDocument, FromPledge, NotRegisteredReason, Secret32, Signed, Standing, StandingContent, ToPledge,
+    ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, StandingContent,
+    ToPledge,
 };
 use p_act::exchange::{ClearancePolicy, Message, PledgeReason};
 use p_act::rating::Rating;
@@ -695,8 +696,8 @@ fn not_ready_ends_the_right_to_issue_not_the_restrictions_and_is_told_once() {
     content.blocked = true;
     w.send_standing(&content);
     assert!(w.link.can_issue());
-    w.feed(&ToPledge::NotReady).expect("not ready");
-    w.feed(&ToPledge::NotReady).expect("again");
+    w.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("not ready");
+    w.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("again");
     assert!(!w.link.can_issue(), "no standing: nothing is issued");
     assert!(w.link.is_ready(), "the connection stays");
     assert!(w.lab.rig.shared.broker_state.is_blocked(), "the restrictions stay");
@@ -709,7 +710,7 @@ fn not_ready_ends_the_right_to_issue_not_the_restrictions_and_is_told_once() {
     // And a broker that is not ready from the start: connected, no standing, no issuing.
     let mut fresh = W::new();
     fresh.sign_in();
-    fresh.feed(&ToPledge::NotReady).expect("not ready");
+    fresh.feed(&ToPledge::NotReady { reason: NotReadyReason::Certificate }).expect("not ready");
     assert!(fresh.link.is_ready() && !fresh.link.can_issue());
 }
 
@@ -758,4 +759,307 @@ fn a_request_whose_result_may_carry_text_of_others_shows_one_fixed_line_and_the_
         assert_eq!(entry["host_text"], host_text);
         assert_eq!(entry["result"], "approved", "it decides nothing: approved either way");
     }
+}
+
+/// `not-ready` as the broker sends it: a reason this pledge does not know exists only on the wire.
+fn say_not_ready(w: &mut W, reason: NotReadyReason) {
+    let line: &[u8] = match reason {
+        NotReadyReason::Certificate => br#"{"schema_version":1,"type":"not-ready","reason":"certificate"}"#,
+        NotReadyReason::Directory => br#"{"schema_version":1,"type":"not-ready","reason":"directory"}"#,
+        NotReadyReason::Unknown => br#"{"schema_version":1,"type":"not-ready","reason":"a-reason-from-later"}"#,
+    };
+    w.session.handle(line).expect("not ready is no protocol error");
+}
+
+#[test]
+fn not_ready_is_one_state_with_a_reason_at_sign_in_and_on_a_live_connection() {
+    for (reason, event) in [
+        (NotReadyReason::Certificate, "broker-not-ready"),
+        (NotReadyReason::Directory, "broker-directory-stale"),
+        (NotReadyReason::Unknown, "broker-not-ready-unknown"),
+    ] {
+        // At sign-in: let in (`ready`), no standing, the broker says it cannot clear.
+        let mut w = W::new();
+        let agent = w.agent();
+        w.sign_in();
+        let mut content = w.content();
+        content.blocked = true;
+        w.send_standing(&content);
+        w.disconnect();
+        w.sign_in();
+        say_not_ready(&mut w, reason);
+        say_not_ready(&mut w, reason);
+        assert!(w.link.is_ready() && !w.link.can_issue(), "{reason:?}: connected, no standing");
+        assert_eq!(w.events(event).len(), 1, "{reason:?}: recorded once per entering");
+        assert!(
+            w.lab.rig.shown().iter().filter(|s| s.contains("cannot")).count() == 1,
+            "{reason:?}: told once: {:?}",
+            w.lab.rig.shown()
+        );
+        // Nothing is issued meanwhile, the restrictions on disk stay.
+        w.lab.rig.dialogs.push(yes());
+        assert_eq!(
+            crate::agents::start(&w.lab.rig.shared, Lab::start_args(&[], None, None, None)).err(),
+            Some(Code::BrokerUnavailable)
+        );
+        assert!(w.lab.rig.shared.broker_state.is_blocked(), "{reason:?}: restrictions kept");
+        // A withdrawal made in the state reaches the broker.
+        let _ = w.written();
+        crate::agents::withdraw(&w.lab.rig.shared, &agent.id).expect("withdrawn");
+        let line = wait_for_line(&w);
+        assert!(
+            matches!(FromPledge::parse(line.strip_suffix(b"\n").expect("line")), Ok(FromPledge::Withdraw(f)) if f.as_str() == agent.id)
+        );
+        // A standing the broker sends by itself ends the state; entering it again is recorded again.
+        let mut next = w.content();
+        next.blocked = true;
+        w.send_standing(&next);
+        assert!(w.link.can_issue(), "{reason:?}: the standing ends it, with no new sign-in");
+        say_not_ready(&mut w, reason);
+        assert_eq!(w.events(event).len(), 2, "{reason:?}: a new entering");
+    }
+}
+
+#[test]
+fn a_not_ready_on_a_live_connection_ends_the_right_to_issue_and_a_changed_reason_is_a_new_word() {
+    let mut w = W::new();
+    w.ready();
+    assert!(w.link.can_issue());
+    say_not_ready(&mut w, NotReadyReason::Directory);
+    assert!(!w.link.can_issue() && w.link.is_ready());
+    say_not_ready(&mut w, NotReadyReason::Certificate);
+    assert_eq!(w.events("broker-directory-stale").len(), 1);
+    assert_eq!(w.events("broker-not-ready").len(), 1, "the reason changed: said again, in the right words");
+    // A word this pledge does not know on the wire reads as `unknown`: not an error.
+    let line = br#"{"schema_version":1,"type":"not-ready","reason":"some-new-reason"}"#;
+    w.session.handle(line).expect("not a protocol error");
+    assert_eq!(w.events("broker-not-ready-unknown").len(), 1);
+    // An unknown `error` code stays a protocol error, and `directory-stale` is no code any more.
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Unknown)), Err(End::Protocol(_))));
+}
+
+fn error_line(code: p_act::exchange::ErrorCode) -> ToPledge {
+    ToPledge::Exchange(Box::new(Message::Error(p_act::exchange::ErrorMessage { error: code })))
+}
+
+// ---------------------------------------------------------------------------
+// The package: silence, dialogs closed on not-ready, the standing's `n`, superseded, sign-in refusals.
+
+/// A broker played from a script: each line comes `at` that long after the connection began; then nothing.
+struct Timed {
+    started: std::time::Instant,
+    script: std::collections::VecDeque<(Duration, Vec<u8>)>,
+}
+
+impl Timed {
+    fn new(script: Vec<(u64, ToPledge)>) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            script: script
+                .into_iter()
+                .map(|(ms, m)| (Duration::from_millis(ms), m.encode().expect("encodes").trim_ascii_end().to_vec()))
+                .collect(),
+        }
+    }
+}
+
+impl crate::broker_link::Transport for Timed {
+    fn binding(&mut self) -> std::io::Result<Secret32> {
+        Ok(BINDING)
+    }
+    fn write_line(&mut self, _line: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn read_line(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        if self.script.front().is_some_and(|(at, _)| self.started.elapsed() >= *at) {
+            return Ok(self.script.pop_front().map(|(_, line)| line));
+        }
+        thread::sleep(wait.min(Duration::from_millis(20)));
+        Ok(None)
+    }
+}
+
+#[test]
+fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anything_received_counts() {
+    let w = W::new();
+    let cfg = Arc::new(SessionConfig {
+        person: "jan".into(),
+        site_ca: PublicKey::parse(&w.lab.material.ca_line()).expect("ca"),
+    });
+    let (_tx, rx) = mpsc::channel();
+    // The broker answers the sign-in, then says something every 100 ms for half a second (not `pong`: anything counts),
+    // then nothing. The limit is 300 ms here (90 s in the product).
+    let mut script = vec![(0, ToPledge::Challenge(NONCE)), (10, ToPledge::Ready), (50, ToPledge::Pong)];
+    for i in 1..=5 {
+        let content = StandingContent {
+            at: p_act::Timestamp::now().expect("clock"),
+            to: "jan".into(),
+            nonce: NONCE,
+            n: i - 1,
+            blocked: false,
+            blocked_keys: vec![],
+            withdrawn: vec![],
+            certificates: vec![],
+            groups: vec![],
+        };
+        let standing = Standing::compose(&content).expect("standing");
+        let sig = standing.sign(&w.lab.material.signer("broker")).expect("signed");
+        script.push((100 * i, ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig })));
+    }
+    let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
+    session.set_silence(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let result = session.run(&mut Timed::new(script), &rx);
+    assert!(matches!(result, Err(End::Silent)), "{result:?}");
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(750),
+        "what was received kept it alive for 500 ms and then 300 ms of silence: {took:?}"
+    );
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    drop(session);
+    assert!(!w.link.is_ready(), "the connection is gone");
+}
+
+#[test]
+fn entering_not_ready_closes_what_came_through_the_broker_without_answer_or_store_and_it_comes_again() {
+    let mut w = W::new();
+    let agent = w.agent();
+    w.ready();
+    // A request through the broker waits for the person; another came over service.sock and waits too.
+    w.lab.rig.dialogs.push(hold());
+    let (waiting, _) = w.lab.make(&agent, &["b"], crate::approvals_tests::INTERNAL);
+    let submit = p_act::exchange::Submit::new(waiting.clone(), &sig_for(&w, &waiting)).expect("submit");
+    w.feed(&ToPledge::Exchange(Box::new(Message::Submit(submit.clone())))).expect("submit");
+    w.lab.rig.dialogs.push(hold());
+    let (local, local_sig) = w.lab.make(&agent, &["s"], crate::approvals_tests::INTERNAL);
+    let mut svc = w.lab.connect();
+    svc.submit(&local, &local_sig);
+    thread::sleep(Duration::from_millis(500));
+    let _ = w.written();
+    say_not_ready(&mut w, NotReadyReason::Directory);
+    thread::sleep(Duration::from_millis(700));
+    assert!(w.written().is_empty(), "no answer for what was closed");
+    let closed: Vec<Value> = w.lab.entries().into_iter().filter(|e| e["result"] == "closed").collect();
+    assert_eq!(closed.len(), 1, "one entry per closed request: {closed:?}");
+    assert_eq!(closed[0]["request_hash"], waiting.hash().to_string());
+    assert!(closed[0]["why"].as_str().is_some_and(|why| why.contains("broker")));
+    assert!(
+        w.lab
+            .rig
+            .shared
+            .approvals
+            .answers
+            .answer(&waiting.hash().to_string(), p_act::Timestamp::now().expect("clock").unix())
+            .is_none(),
+        "nothing stored"
+    );
+    assert!(w.lab.results().iter().all(|(r, _)| r != "cancelled"), "the service.sock request is untouched");
+    // The standing comes: the broker sends the request again, and now it is answered (approved at once, automatic).
+    let mut next = w.content();
+    next.certificates = vec![w.certificate("confirmed"), w.certificate("automatic")];
+    w.send_standing(&next);
+    w.lab.rig.dialogs.push(yes());
+    w.lab.rig.dialogs.push(yes());
+    w.feed(&ToPledge::Exchange(Box::new(Message::Submit(submit)))).expect("again");
+    let line = wait_for_line(&w);
+    assert!(matches!(
+        Message::parse(line.strip_suffix(b"\n").expect("line"), ClearancePolicy::Refused),
+        Ok(Message::Answer(_))
+    ));
+}
+
+#[test]
+fn the_standings_n_is_kept_while_there_is_no_standing_and_continues_after_not_ready() {
+    let mut w = W::new();
+    w.ready();
+    let mut second = w.content();
+    second.blocked = false;
+    w.send_standing(&second);
+    say_not_ready(&mut w, NotReadyReason::Certificate);
+    // The broker continues counting: the first standing after not-ready has the next n and is accepted...
+    let next = w.content();
+    w.send_standing(&next);
+    assert!(w.link.can_issue());
+    // ...and an `n` that goes back (as it would if the count started again) is ignored.
+    say_not_ready(&mut w, NotReadyReason::Directory);
+    let mut again = w.content();
+    again.n = 0;
+    let notice = w.notice(&again);
+    w.feed(&notice).expect("ignored");
+    assert!(!w.link.can_issue(), "n = 0 after n = 2 does not end the state");
+    assert!(!w.events("standing-ignored").is_empty());
+}
+
+#[test]
+fn superseded_is_its_own_ending_on_any_phase_and_signin_and_blocked_are_sign_in_refusals() {
+    let mut w = W::new();
+    w.challenge();
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Superseded)), Err(End::Superseded)));
+    let mut up = W::new();
+    up.sign_in();
+    assert!(matches!(up.feed(&error_line(p_act::exchange::ErrorCode::Superseded)), Err(End::Superseded)));
+    let mut w = W::new();
+    w.challenge();
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Signin)), Err(End::SignIn)));
+    let mut w = W::new();
+    w.challenge();
+    assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Blocked)), Err(End::Blocked)));
+    // On a connection that is up, `signin` and `blocked` are not sign-in answers.
+    assert!(matches!(up.feed(&error_line(p_act::exchange::ErrorCode::Signin)), Err(End::Protocol(_))));
+}
+
+/// The supervisor with a broker that answers each sign-in with `error` `code`: attempts, and what was recorded.
+fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, usize) {
+    let lab = Lab::stage2();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let connect = Box::new(move || -> std::io::Result<Box<dyn crate::broker_link::DynTransport>> {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut script = vec![(0, ToPledge::Challenge(NONCE))];
+        if in_ready {
+            script.push((10, ToPledge::Ready));
+        }
+        script.push((20, error_line(code)));
+        Ok(Box::new(Timed::new(script)))
+    });
+    let cfg = SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
+    let link = crate::broker_link::start(&lab.rig.shared, cfg, connect);
+    thread::sleep(Duration::from_millis(2500));
+    link.stop();
+    (lab, attempts.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[test]
+fn a_refused_sign_in_is_recorded_once_told_once_and_asked_again_at_the_ceiling_not_from_one_second() {
+    for (code, event, in_ready) in [
+        (p_act::exchange::ErrorCode::Signin, "broker-signin-refused", false),
+        (p_act::exchange::ErrorCode::Blocked, "broker-signin-blocked", false),
+        (p_act::exchange::ErrorCode::Superseded, "broker-superseded", true),
+    ] {
+        let (lab, attempts) = refused_sign_ins(code, in_ready);
+        assert_eq!(attempts, 1, "{event}: one attempt, then the ceiling (a minute), not 1 s");
+        let events = lab.rig.record().iter().filter(|e| e["event"] == event).count();
+        assert_eq!(events, 1, "{event}: recorded once");
+        assert_eq!(
+            lab.rig.shown().iter().filter(|s| s.starts_with("tell ")).count(),
+            1,
+            "{event}: told once: {:?}",
+            lab.rig.shown()
+        );
+        // `blocked` heard at the sign-in is kept like a block in a standing; the others change nothing kept.
+        assert_eq!(lab.rig.shared.broker_state.is_blocked(), event == "broker-signin-blocked", "{event}");
+    }
+}
+
+#[test]
+fn a_pong_is_the_keep_alive_and_nothing_else() {
+    let mut w = W::new();
+    w.sign_in();
+    assert!(w.feed(&ToPledge::Pong).expect("pong").is_empty(), "nothing is answered");
+    assert!(w.link.is_ready());
+    // Before the sign-in it is not allowed.
+    let mut early = W::new();
+    early.challenge();
+    assert!(matches!(early.feed(&ToPledge::Pong), Err(End::Protocol(_))));
 }

@@ -11,12 +11,15 @@ does.
 
 License: MIT OR Apache-2.0.
 
-Status: step 1 of the order of work is built: the register, the two
-connections over TLS (`doc/approval-connections.md`), passing a request
-through with persons and hosts from a file, the queue, the clearance and the
-log. Checks 0 to 3 are made; check 4 (R10), `page load`, blocking by key,
-the administrator's verbs and renewals are not built. The name is a working
-name.
+Status: stage 2 is built: the register, the two connections over TLS
+(`doc/approval-connections.md`), passing a request through with persons and
+hosts from two files (the site file and `directory.json`), the queue, the
+clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
+(`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`;
+blocking a person, a key or a delegation; the certificates the broker carries
+and its own certificate. Not built: check 4 (R10; the membership is read, the
+rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
+`directory.json`, and renewals. The name is a working name.
 
 ## What it is for
 
@@ -53,9 +56,10 @@ administrator's blocks, refuse everything, and see who asks for what.
 
 **It proves who it is.** Its key is certified by the site CA under the name
 `broker`, which no person can have. It signs every clearance with it, and
-everything it tells a pledge in its own name. Its TLS certificate comes from
-the site's certificate authority. A pledge or a service that cannot verify
-both treats it as absent.
+everything it tells a pledge in its own name. Its TLS certificate is one that
+the pledge and the services can verify, from the site's TLS root (the site CA's
+key is the anchor for signatures only, never for TLS). A pledge or a service
+that cannot verify both treats it as absent.
 
 **Two kinds of connection**, both inbound, both TLS:
 
@@ -73,6 +77,12 @@ answer, a refusal with its reason:
    certified, and host and service are the ones the call names.
 2. The call is signed under a delegation that is registered, not ended, not
    withdrawn (`src/register.rs`).
+2a. The broker is ready: it has a valid certificate of its own and usable
+   directory data. If not, the request is refused (it has passed 0 to 2) with
+   `not-ready` for the certificate, `directory-stale` for the directory, and
+   `not-ready` if both hold; it is **not held**. A request already held stays
+   held to its deadline, and an approval that comes back during the state is
+   refused with the same code and logged `approval-lost:<code>`.
 3. The delegation's person is enabled for the broker (in the site file and
    active in `directory.json`) and not blocked.
 4. That person may have this action carried out on this host
@@ -122,11 +132,34 @@ print this table:
 | 2 | usage |
 | 3 | no broker answers |
 | 4 | in force but NOT stored (block, withdraw) |
-| 5 | the broker is degraded (`status` only; nothing else returns it) |
+| 5 | the broker is degraded: the register cannot be stored, or there is no valid `directory.json` (`status` only; nothing else returns it) |
 | 6 | an enabled person has no valid certificate for a purpose (`status` only) |
 | 7 | the broker has no valid certificate of its own and issues no clearances (`status` only) |
 
 When more than one of 5, 6 and 7 holds, `status` returns the gravest, 7, then 5, then 6 (nothing is vouched for at all; the register cannot be stored; some person cannot be approved), and prints a line for each; the exit code is the gravest condition and the lines are the complete list. Each code has one meaning.
+
+**Silence, `ping` and the limits.** Every `ping` is answered with a `pong`
+(`{"schema_version":1,"type":"pong"}`), on a pledge's connection and on a
+service's. A connection of either kind on which the broker has **received
+nothing** for 90 seconds (a `ping` counts, what the broker sends does not) is
+closed with `error` `timeout`; the setting is one, `silence`. A pledge pings
+every 30 seconds; a waiting service pings every 30 seconds and resubmits the
+same bytes after 90 seconds of silence; a request whose service connection broke
+(or was cut) stays held and is answered on the resubmission. A line that is begun
+must be finished within 10 seconds, a service sends its `submit` within 10
+seconds of connecting, a pledge answers the challenge within 10 seconds.
+- **Connections:** `max_connections` (512) in total and
+  `max_connections_per_address` (**64**) from one source address; both are
+  settings. A source address is not a machine: an office behind one NAT address
+  has every person's pledge on it, and one host's services hold one connection per
+  waiting request.
+- **Signature work:** at most 8 `ssh-keygen` runs at once, hard-coded (a property of
+  the program, not of a site); a check that finds none free is refused `busy`.
+- **Requests held:** `waiting_per_agent` (5) per delegation, a setting. There is
+  no limit per person and none in total, because a request is held only after
+  checks 0 to 2, so only under a registered delegation, which exists only by the
+  person's own issuing with a presence check, and each holds at most five: a
+  stranger adds nothing to the held set.
 
 **The broker's own certificate** is not in that directory and has no member in
 the configuration: its path is derived, `<broker_key>-cert.pub` beside the key
@@ -139,19 +172,30 @@ it certifies the key the broker holds (the broker reads `<broker_key>-cert.pub`,
 checks it with `p_act::sign::check_broker_certificate` and compares its key with
 `<broker_key>.pub`; the time it judges itself, so that "not yet valid" and
 "ended" are told apart). A broker without a
-valid one is **not ready** and vouches for nothing:
+valid one, and a broker with **no usable directory data** (stage 2: no valid
+`directory.json` at start), are **not ready** and vouch for nothing; the two are
+the same state to a pledge, and the message says which (`reason`):
 - an approval that comes back is answered to the service `refused` with the
   reason `not-ready`, with no clearance; the broker logs `approval-lost:not-ready`
   and says on standard error whose approval was lost;
-- a pledge that signs in is let in, gets `ready` and then `{"type":"not-ready"}`
+- a pledge that signs in is let in (the sign-in itself needs only the person's
+  row and key from the site file: no `error`, no closing), gets `ready` and then
+  `{"type":"not-ready","reason":"certificate"}` or `...,"reason":"directory"}`
   in place of a standing, and the connection stays open; on it only what
   restricts is served (`withdraw` is taken and answered as always; a registration
   is answered `not-registered` with `unavailable`); requests wait; when the
-  certificate is valid again the broker sends the standing and what waited,
-  without a new sign-in;
+  data is good again the broker sends the standing and what waited, without a
+  new sign-in (for the directory, in stage 2, that is after a restart);
 - a pledge already connected when the certificate ends is told `not-ready` once,
-  at the end (the sweep sees it, every second), and the same holds from then.
+  at the end (the sweep sees it, every second), and the same holds from then. The
+  same is built for the directory, but in stage 2 the directory data does not
+  change while the broker runs, so it is never exercised; the age that would end
+  it is stage 3;
+- **if both hold at once the reason is `certificate`**: without its certificate
+  the broker could not sign a standing anyway.
 `not-ready` is a code of its own; `busy` keeps its one meaning (too many open).
+What stays refused with its own reason is a request that needs a clearance:
+`refused` `directory-stale`.
 
 **`ssh-keygen`.** Every signature is made and verified by the system's
 `ssh-keygen`, started only through `p_act::keygen::Keygen::system` (the broker
@@ -194,11 +238,11 @@ The broker never makes or changes a certificate. `page status` shows how many
 are carried, how many were not, and each enabled person who has no valid
 certificate for a purpose (exit code 6).
 
-The socket is `admin.sock` in the state directory (0600 set after `bind`); a
-peer is served only if `p_act::peer` read its credentials and its user is the
-broker's own or root (`Policy::OwnUserOrRoot`: the broker runs as the owner of
-its state directory, so no list of users is needed). A peer whose credentials
-cannot be read is dropped, told nothing.
+The socket is `admin.sock` in the state directory. **Who may use it** is one
+rule, read from the kernel with `p_ermit::peer` (re-exported by `p_act::peer`):
+without `administrators_group`, root and the broker's own user; with it, root
+and the members of that group, and not the broker's own user (the next section).
+A peer whose credentials cannot be read is dropped, told nothing.
 
 **Who may use the socket: `administrators_group`.** Through `sudo` a caller
 arrives as uid 0, and a name the client passes (`SUDO_USER`) is the client's
@@ -255,13 +299,19 @@ be the peer: the members of one group connect to `admin.sock` as themselves.
 - **`page status`** says `administrators: group NAME (gid N)`, or, without a
   group, `administrators: root and the broker's account (uid N)`.
 - **Who is in the group is the operating system's matter**, not the broker's.
-- **Not yet run on Linux.** The Linux branch of `p_ermit::peer::peer_groups`
-  (`SO_PEERGROUPS`) and p-age's two Linux tests are **uncompiled and unrun**
-  until the owner's Debian run (`proposals/REPORT.md`, "For the owner"). Until
-  then what is shown of group admission is the pure rule, with the groups
-  injected.
-Blocking a key means: no request is passed to a pledge that signed in with
-it, and no approval by it is given a clearance.
+- **Linux.** The Linux branch of `p_ermit::peer::peer_groups`
+  (`SO_PEERGROUPS`) and p-age's two Linux tests were run by the owner on Debian
+  13 (at 845f549): all pass but one, `with_a_group_configured_the_brokers_own_user
+  _is_dropped_unread_and_nothing_changes`, which is open (probably a run as
+  root, which is admitted by rule). The two-account check
+  (`proposals/admin-group-check/`) has never run.
+Blocking a connection key ends and refuses its connection (a pledge signed in
+with it is closed with `error` `blocked` at once, and the next sign-in with it is
+refused `blocked`); blocking an approval key means no approval by it is given a
+clearance (the sign-in is not stopped, and the key is in the standing's
+`blocked_keys`). A person who is blocked and connected gets the standing with
+`blocked: true` and stays connected, so that the block arrives signed; their
+next sign-in is refused `blocked`.
 
 **From the site**, in two files (`page load`, "What `page load` reads"): the site
 file (hosts with their keys, service bindings, the groups they name, persons =
@@ -348,9 +398,11 @@ agent's public key (`doc/approval-formats.md`, section 3.1).
 
 ## Order of work
 
-1. The register (done), the two connections, and passing a request through,
-   with persons and hosts from a file. Stage 2 of `doc/approvals.md`.
-2. `page load` from the site project, checks 3 and 4, blocking. Stage 3.
+1. The register, the two connections, passing a request through, checks 0 to 3,
+   the administrator's verbs and blocking (a person, a key, a delegation), with
+   persons and hosts from two files. **Built**: stage 2 of `doc/approvals.md`.
+2. `page load` from the site project, check 4 (R10), `page-sync` and the age of
+   `directory.json`. Stage 3.
 3. Renewed certificates and group names to the pledges.
 
 ## What `page load` reads
@@ -412,20 +464,29 @@ person or a group from the site file must not be held back until a fitting
   prints, beside `directory: source S, as of T`, the counts and (escaped, the
   first ten) the names of the three kinds: `names not in the site file`,
   `groups not in the site file`, `groups of the site file without members key`;
-  the audit log gets one line, `directory-sets:names=N,groups=N,empty=N`, when
-  the view is made and these sets are not all empty (a reload that changes the
-  sets writes one again: `page load` is not built), and so does standard
-  error. **The exit code is unchanged by them.**
+  the audit log gets one line, `directory-sets:names=N,groups=N,empty=N`, **when
+  the view is made at start** and these sets are not all empty, and so does
+  standard error. A line when the sets *change* comes with `page load` (not
+  built). **The exit code is unchanged by them.**
 - **At start:** the site file is required (missing or refused, there is no
-  broker). `directory.json` is not: without a valid one (missing, or refused
-  on its own faults) **nobody is active**; the broker starts, issues no
-  sign-in and no clearance to anyone, and clears nothing (blocks and
-  withdrawals are the register's and stand); `page status` says
-  `directory: none (why)` and standard error says it. Why start rather than
-  refuse: that only restricts, and a broker that cannot start because an
-  outside system's file is late is a worse failure for the persons waiting
-  than a broker that refuses everyone and says why. If the designer would
-  rather the broker refuse to start, that is one line in `Site::load`.
+  broker). `directory.json` is not: without a valid one (missing, or refused on
+  its own faults) the broker is in **the same state as a directory that is too
+  old** (`directory-stale`, whose age setting is stage 3) and looks the same:
+  nobody is active, so **no standing and no clearance** is issued to anyone: a
+  pledge that signs in is let in without a standing and told `not-ready` with the
+  reason `directory` (above); a request that needs a clearance is `refused`
+  `directory-stale` once its delegation is valid (stronger refusals such as
+  `delegation` come first); a registration is refused (`unavailable`: p-act's
+  `not-registered` has no `directory-stale`); blocks and
+  withdrawals work and are the register's, and `page status` says
+  `directory: none (why)`, gives a condition line `directory-none` and **exits
+  5** (degraded). Code 5 stays one meaning, "the broker is degraded"; the
+  register that cannot be stored and a missing directory are two of its
+  conditions, each with a line of its own. Why start rather than refuse: that
+  only restricts, and a broker that cannot start because an outside system's
+  file is late is a worse failure for the persons waiting than one that refuses
+  everyone and says why. **A valid file that arrives later is taken without a
+  restart once `page load` exists; until then, restart the broker.**
 
 **Stage 2** reads both files by hand: `directory.json` with `source: model`,
 beside the site file (no member in the configuration names it). **Without the

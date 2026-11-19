@@ -21,7 +21,7 @@ use crate::site::Site;
 pub enum ConfigError {
     #[error(transparent)]
     Settings(#[from] p_act::settings::SettingsError),
-    #[error(transparent)]
+    #[error("the site file: {0}")]
     Site(#[from] crate::site::SiteError),
     #[error(transparent)]
     Perm(#[from] crate::perm::PermError),
@@ -41,8 +41,10 @@ fn five() -> usize {
     5
 }
 
-fn sixteen() -> usize {
-    16
+/// A source address is not a machine: an office behind one NAT address has every person's pledge on it, and one host's
+/// services hold one connection per waiting request.
+fn per_address() -> usize {
+    64
 }
 
 fn max_connections() -> usize {
@@ -87,7 +89,7 @@ pub struct Config {
     /// Connections in total, and from one address.
     #[serde(default = "max_connections")]
     pub max_connections: usize,
-    #[serde(default = "sixteen")]
+    #[serde(default = "per_address")]
     pub max_connections_per_address: usize,
 }
 

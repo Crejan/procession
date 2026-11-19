@@ -203,7 +203,7 @@ fn serve_commands(shared: &Shared, mut stream: UnixStream, pending: &mut Vec<Del
             Ok(None) | Err(LineError::Io(_) | LineError::Timeout) => return,
             Err(LineError::TooLong) => return protocol_error(&mut stream, "line-too-long"),
         };
-        let command: Command = match serde_json::from_slice(&line) {
+        let command: Command = match p_ermit::json::from_slice(&line) {
             Ok(command) => command,
             Err(_) => return protocol_error(&mut stream, "malformed-line"),
         };
@@ -540,7 +540,7 @@ impl Client {
             .next_line()
             .map_err(|e| ClientError::Protocol(format!("{e:?}")))?
             .ok_or_else(|| ClientError::Protocol("the connection ended".into()))?;
-        let reply: Value = serde_json::from_slice(&line).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let reply: Value = p_ermit::json::parse_slice(&line).map_err(|e| ClientError::Protocol(e.to_string()))?;
         if reply["type"] == "error" {
             return Err(ClientError::Protocol(reply["error"].as_str().unwrap_or("?").to_owned()));
         }
@@ -680,6 +680,10 @@ mod tests {
         let rig = Rig::new([]);
         for (text, expected) in [
             ("not json\n".to_owned(), "malformed-line"),
+            (
+                "{\"schema_version\":1,\"type\":\"command\",\"ref\":\"1\",\"name\":\"status\",\"name\":\"keys.list\"}\n".to_owned(),
+                "malformed-line",
+            ),
             (
                 format!(
                     "{}\n",

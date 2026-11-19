@@ -246,7 +246,8 @@ itself. A withdrawal or block an administrator made at the broker reaches
 pledge over its connection and has the same effect.
 
 **The broker.** pledge connects to the broker over TLS, checks the broker's
-TLS certificate against the site's certificate authority, and signs in with
+TLS certificate against the TLS root it was given (any certificate pledge can verify; the site CA's key is the anchor for
+signatures only), and signs in with
 its connection key. Whatever arrives as the broker's own word (a block, a
 withdrawal, a renewed certificate, the names of the person's groups) pledge
 accepts only with a signature by the key the site CA certified as `broker`.
@@ -276,6 +277,23 @@ word:
   handed over. No connection, no answer or `unavailable`: refused,
   `broker-unavailable` ("the broker could not take it, try again"); any other
   reason: `broker-refused`. A delegation is never issued for pledge alone.
+- **The broker cannot clear right now.** `not-ready` (with `reason`: `certificate`, `directory`, or any other word, read as
+  unknown and not an error) puts pledge in one state: connected, no standing. It issues nothing, keeps the restrictions it has
+  on disk, shows groups "as of" from disk, still sends and re-sends withdrawals; a standing the broker sends by itself ends it
+  (no new sign-in), and the standing's `n` is kept meanwhile, so the first standing after it continues from the last. Entering
+  it is recorded once, with the word for the reason (`broker-not-ready` for the certificate, `broker-directory-stale` for the
+  directory, `broker-not-ready-unknown` for any other), and the person is told once. On entering it the dialogs open for
+  requests that came only through the broker close: no answer, nothing stored, one record entry each (`request`, result
+  `closed`, with `why`); the broker sends them again with the standing if their deadline allows. Requests that came over
+  `service.sock` are untouched.
+- **Silence.** pledge pings every 30 s; if it has received nothing at all (anything counts, not only the answer to a ping) for
+  90 seconds it closes the connection and makes it again.
+- **Refused sign-ins and `superseded`.** `error signin`, `error blocked` at the sign-in, and `error superseded` (another program
+  signed in with this key) are each recorded once per entering (`broker-signin-refused`, `broker-signin-blocked`,
+  `broker-superseded`) and told once to the person, and the connection is tried again about every 60 seconds (the ceiling of
+  the ordinary backoff), never from 1 s: two pledges with one key would otherwise throw each other out for ever. A `blocked`
+  heard this way is kept as a restriction like one from a standing; `signin` and `superseded` change nothing kept. Any other
+  `error` code pledge does not know ends the connection as a protocol error, with the ordinary backoff.
 - A withdrawal is local at once, then told to the broker and followed:
   `not told`, `not stored yet`, `stored` in `pledge agents list`; sent again at every
   sign-in and at most once a minute until the broker says it stored it.
@@ -432,3 +450,9 @@ form of `p-ermit` (visible, reversible, bounded): `pledge history`, the lists (t
 carries `"escaped": true`), the key comment on the SSH agent socket, the program path of a peer in the record (`escaped`,
 `clipped` at 200 characters), and errors (never the offending value, except escaped and bounded). `programs.json` is validated
 when read and refused whole if a name breaks the rule. ssh-keygen's stderr goes only to a log, escaped and bounded.
+
+**Repeated keys.** JSON that is decided on, or that is pledge's own state read back, is read by `p_ermit::json`, which
+refuses an object with a repeated key at any depth (never its first or its last value): a command on `control.sock`
+(`malformed-line`, the connection closed), a message on `service.sock` (p-act's exchange reader, as for any malformed
+line), `programs.json`, `answers.jsonl`, `delegations.json`, the record (a break, reported by `pledge history`; as for any
+unreadable line), the keys' metadata (read as none). A damaged state file stops the start, as before.
