@@ -86,12 +86,17 @@ answer, a refusal with its reason:
 3. The delegation's person is enabled for the broker (in the site file and
    active in `directory.json`) and not blocked.
 4. That person may have this action carried out on this host
-   (`doc/approvals.md`, R10): one of the delegation's groups (read from the
-   extension `groups@procession` of the agent's certificate,
+   (`doc/approvals.md`, R10): every group the delegation names (read from
+   the extension `groups@procession` of the agent's certificate,
    `doc/approval-formats.md`, section 3.1, and from nowhere else) is a
-   group the person is in, and is among the groups that the service's
-   binding names for this host. Where a group may log in (`access`) plays
-   no part.
+   group the person is in at that moment (by `directory.json`'s `members`;
+   a group the site file does not name counts as not a member), and at
+   least one of them is among the groups that the service's binding names
+   for this host. Every one, not one: a delegation can only narrow what the
+   person has, and a service that grants by the certificate's groups may
+   believe them only because the broker refuses a delegation that names
+   more. Where a group may log in (`access`) plays no part. Stage 3: not
+   built.
 Then it passes the request to that person's pledge. If that pledge is not
 connected, the broker keeps the request and passes it on when the pledge
 connects; per agent it keeps as many as the site's setting allows (five by
