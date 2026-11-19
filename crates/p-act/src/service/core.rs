@@ -108,9 +108,10 @@ pub trait Actions: Send + Sync {
     ) -> (Outcome, String);
 }
 
-/// What the service is, and whose approval it accepts (stage 1: one person,
-/// their two approval keys listed directly, no clearance).
-pub struct Settings {
+/// Whose approval the service accepts, with the keys read (stage 1: one person, their two approval keys listed directly,
+/// no clearance): what [`Service::open`] makes of the checked [`crate::service::Settings`]. A service that builds its parts
+/// itself (a test) gives this to [`Service::new`].
+pub struct Trust {
     /// `service.host` of the calls this service takes.
     pub host: String,
     /// The one person whose approvals count.
@@ -160,7 +161,7 @@ pub type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// The service.
 pub struct Service<A: Actions> {
-    settings: Settings,
+    settings: Trust,
     signer: Signer,
     store: UsedStore,
     /// The door to pledge: its socket and the person's uid (the service's own listen loop checks it is there).
@@ -201,7 +202,7 @@ fn real_now() -> Timestamp {
 impl<A: Actions> Service<A> {
     #[must_use]
     pub fn new(
-        settings: Settings,
+        settings: Trust,
         signer: Signer,
         store: UsedStore,
         pledge: PledgeLink,
@@ -209,6 +210,36 @@ impl<A: Actions> Service<A> {
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
         Self { settings, signer, store, pledge, actions, log, waiting: AtomicUsize::new(0), clock: Box::new(real_now) }
+    }
+
+    /// The service the checked `settings` describe: the service's key and certificate, the two approval keys read, the
+    /// directory of identifiers made (mode 0700) and its old entries purged, and the door to pledge.
+    ///
+    /// # Errors
+    /// What is missing or wrong, in words that name the path.
+    pub fn open(
+        settings: &crate::service::Settings,
+        actions: A,
+        log: Box<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<Self, String> {
+        let crate::service::Approver::Local(local) = settings.approver();
+        let key = |path: &std::path::Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
+        let signer = Signer::certified(settings.service_key())
+            .map_err(|e| format!("{}: {e}", settings.service_key().display()))?;
+        let store = UsedStore::new(settings.used_dir());
+        store.ensure().map_err(|e| format!("{}: {e}", settings.used_dir().display()))?;
+        if let Some(now) = Timestamp::now() {
+            store.purge(now);
+        }
+        let trust = Trust {
+            host: settings.host().to_owned(),
+            person: local.person().to_owned(),
+            confirmed: key(local.confirmed_key())?,
+            automatic: key(local.automatic_key())?,
+            max_waiting: settings.max_waiting(),
+        };
+        let pledge = PledgeLink { socket: local.pledge_socket().to_path_buf(), uid: local.pledge_uid() };
+        Ok(Service::new(trust, signer, store, pledge, actions, log))
     }
 
     /// The same service reading the time from `clock` (tests: a fixed or an injected one; nothing else sets it).
@@ -224,7 +255,7 @@ impl<A: Actions> Service<A> {
 
     /// What the service is, and whose approval it accepts.
     #[must_use]
-    pub fn settings(&self) -> &Settings {
+    pub fn settings(&self) -> &Trust {
         &self.settings
     }
 
