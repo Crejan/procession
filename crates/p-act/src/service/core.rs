@@ -16,6 +16,7 @@ use crate::limits::{
     CLOCK_TOLERANCE_SECONDS as SKEW_SECS, MAX_CALL_BYTES as CALL_MAX, MAX_DEADLINE_AHEAD_SECONDS as MAX_AHEAD_SECS,
 };
 use crate::rating::Rating;
+use crate::service::catalogue::ToolSpec;
 use crate::service::outcome::{self, Outcome, Why};
 use crate::service::pledge::{PledgeLink, Waited};
 use crate::service::store::{StoreError, UsedStore};
@@ -45,12 +46,44 @@ pub struct Approved {
 }
 
 /// What a service is, and what it does for an approved call. Blocking: no runtime.
+///
+/// **One trait holds the catalogue and the actions**, so that they cannot disagree: [`Actions::catalogue`] is the only
+/// source of what the tools are, and what the core needs to know of an action ([`Actions::find`]) and the listing the
+/// model's signer reads ([`Actions::listing`]) are derived from it. What a service must still write is its rules, which
+/// are code: how arguments are judged, how a call rates, what an approved call does.
 pub trait Actions: Send + Sync {
-    /// The service's name in a call (`service.name`; the principal is `<name>@<host>`).
+    /// The service's name in a call (`service.name`; the principal is `<name>@<host>`), and its server name in MCP.
     fn name(&self) -> &str;
 
-    /// The action `action` (the call's words), if this service has it and it can be run now.
-    fn find(&self, action: &str) -> Option<Found>;
+    /// The tools of this service, now: the only source of what they are. Each passes [`ToolSpec::check`]
+    /// ([`Actions::check_catalogue`] says so at a service's start).
+    fn catalogue(&self) -> &[ToolSpec];
+
+    /// What `initialize` tells an agent, in words: one text, the service's own.
+    fn instructions(&self) -> &str;
+
+    /// The action `action` (the call's words), if the catalogue has it. Derived from [`Actions::catalogue`]: there is
+    /// nothing to keep in step.
+    fn find(&self, action: &str) -> Option<Found> {
+        self.catalogue()
+            .iter()
+            .find(|tool| tool.action == action)
+            .map(|tool| Found { takes_params: tool.takes_params(), host_text: tool.host_text })
+    }
+
+    /// The `tools` of a `tools/list` result, from the catalogue.
+    fn listing(&self) -> Vec<serde_json::Value> {
+        crate::service::catalogue::listing(self.catalogue())
+    }
+
+    /// Whether the catalogue is one `pact` would offer whole: every tool passes [`ToolSpec::check`] and no two are one
+    /// action. For a service's start.
+    ///
+    /// # Errors
+    /// The first problem, in words.
+    fn check_catalogue(&self) -> Result<(), String> {
+        crate::service::catalogue::check_catalogue(self.catalogue())
+    }
 
     /// Whether these parameters are of the class the service accepts (their number, their characters): said once for
     /// all of them, before any is looked at.

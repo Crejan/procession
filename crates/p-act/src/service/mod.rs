@@ -12,6 +12,7 @@
 // `Service` and the facades of p-robe name them; they are not documented API and may change with the move.
 pub mod answer;
 pub mod audit;
+pub mod catalogue;
 #[doc(hidden)]
 pub mod certificate;
 #[doc(hidden)]
@@ -29,4 +30,5 @@ pub mod store;
 mod tests;
 pub mod text_rule;
 
+pub use catalogue::ToolSpec;
 pub use core::{Actions, Approved, Clock, Event, Found, Handled, Service, Settings, ToolCall};

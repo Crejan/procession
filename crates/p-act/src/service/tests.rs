@@ -19,7 +19,7 @@ use crate::rating::Rating;
 use crate::service::outcome::{Outcome, Why};
 use crate::service::pledge::{POLICY, PledgeLink};
 use crate::service::store::UsedStore;
-use crate::service::{Actions, Approved, Found, Handled, Service, Settings, ToolCall};
+use crate::service::{Actions, Approved, Handled, Service, Settings, ToolCall, ToolSpec};
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
@@ -40,6 +40,23 @@ fn key(dir: &Path, name: &str) -> PathBuf {
 /// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
 struct Demo {
     performed: Mutex<Vec<String>>,
+    tools: Vec<ToolSpec>,
+}
+
+impl Demo {
+    fn new() -> Demo {
+        let tool = |action: &str, max_params: usize, host_text: bool| ToolSpec {
+            action: action.into(),
+            title: action.into(),
+            description: format!("Rated (worst case): exposure secret, damage lasting, disruption outage. {action}."),
+            rating: Rating::WORST,
+            host_text,
+            max_params,
+            param_max_len: 64,
+            param_pattern: Some("^[a-z]+$".into()),
+        };
+        Demo { performed: Mutex::new(Vec::new()), tools: vec![tool("do it", 0, true), tool("look", 2, false)] }
+    }
 }
 
 impl Actions for Demo {
@@ -47,12 +64,12 @@ impl Actions for Demo {
         "demo"
     }
 
-    fn find(&self, action: &str) -> Option<Found> {
-        match action {
-            "do it" => Some(Found { takes_params: false, host_text: true }),
-            "look" => Some(Found { takes_params: true, host_text: false }),
-            _ => None,
-        }
+    fn catalogue(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
+    fn instructions(&self) -> &str {
+        "Each tool is one action of the demo service."
     }
 
     fn arguments_ok(&self, params: &[String]) -> bool {
@@ -225,7 +242,7 @@ impl Rig {
             Signer::certified(&pki.service).unwrap(),
             UsedStore::new(used),
             pledge.link(),
-            Demo { performed: Mutex::new(Vec::new()) },
+            Demo::new(),
             Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
         );
         assert!(pki.host_pub.to_string().starts_with("ssh-ed25519"));
@@ -340,4 +357,103 @@ fn an_identifier_is_taken_once_and_the_service_name_is_the_actions() {
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
     assert!(line.contains("exact=") && line.contains("approval-invalid"), "{line}");
     assert_eq!(rig.service.actions.performed.lock().unwrap().len(), 1);
+}
+
+// ---- the catalogue: one source ---------------------------------------------------------------
+
+#[test]
+fn what_the_core_knows_of_an_action_and_the_listing_are_derived_from_the_one_catalogue() {
+    let demo = Demo::new();
+    assert!(demo.check_catalogue().is_ok());
+    // `find` is derived: it cannot say what the catalogue does not.
+    let found = demo.find("do it").unwrap();
+    assert!(!found.takes_params && found.host_text);
+    let found = demo.find("look").unwrap();
+    assert!(found.takes_params && !found.host_text);
+    assert_eq!(demo.find("look at"), None);
+    assert_eq!(demo.find(""), None);
+    // The listing is the catalogue's, tool by tool.
+    let listing = demo.listing();
+    assert_eq!(listing.len(), 2);
+    let tool = &listing[0];
+    assert_eq!(tool["name"], "do_it");
+    assert_eq!(tool["title"], "do it");
+    assert_eq!(tool["_meta"]["procession/host_text"], true);
+    assert_eq!(
+        tool["_meta"]["procession/rating"],
+        serde_json::json!({"exposure": "secret", "damage": "lasting", "disruption": "outage"})
+    );
+    assert_eq!(tool["inputSchema"]["properties"]["params"]["maxItems"], 0);
+    assert_eq!(tool["inputSchema"]["properties"]["params"]["items"]["pattern"], "^[a-z]+$");
+    assert_eq!(tool["inputSchema"]["properties"]["claim"]["maxLength"], 200);
+    assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["params"]));
+    assert!(tool["inputSchema"]["properties"].get("wait_seconds").is_none(), "wait_seconds is pact's");
+    assert_eq!(
+        tool["annotations"],
+        serde_json::json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false})
+    );
+    assert_eq!(listing[1]["inputSchema"]["properties"]["params"]["maxItems"], 2);
+    assert_eq!(listing[1]["_meta"]["procession/host_text"], false);
+}
+
+#[test]
+fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
+    let good = Demo::new().tools[0].clone();
+    let with = |change: &dyn Fn(&mut ToolSpec)| {
+        let mut tool = good.clone();
+        change(&mut tool);
+        tool.check()
+    };
+    assert!(with(&|_| {}).is_ok());
+    for (what, change) in [
+        ("an action that is not words", (&|t: &mut ToolSpec| t.action = "Do It".into()) as &dyn Fn(&mut ToolSpec)),
+        ("an empty action", &|t| t.action = String::new()),
+        ("two spaces", &|t| t.action = "do  it".into()),
+        ("a name over 64", &|t| t.action = "a".repeat(65)),
+        ("a description over 600", &|t| t.description = "d".repeat(601)),
+        ("a line break in the description", &|t| t.description = "a\nb".into()),
+        ("a bidi mark in the title", &|t| t.title = "a\u{202e}b".into()),
+        ("a title over 100", &|t| t.title = "t".repeat(101)),
+        ("too many parameters", &|t| t.max_params = 65),
+        ("a parameter length of 0", &|t| t.param_max_len = 0),
+        ("a parameter length over 512", &|t| t.param_max_len = 513),
+        ("a pattern that is not printable ASCII", &|t| t.param_pattern = Some("\u{e9}".into())),
+        ("a pattern over 512", &|t| t.param_pattern = Some("a".repeat(513))),
+    ] {
+        let e = with(change).unwrap_err();
+        assert!(e.starts_with("the tool `"), "{what}: {e}");
+        assert!(p_ermit::text::check(&e).is_ok(), "{what}: {e:?}");
+    }
+    assert!(with(&|t| t.description = "d".repeat(600)).is_ok(), "600 is the limit");
+    assert!(with(&|t| t.action = "a".repeat(64)).is_ok());
+    // Two tools with one action.
+    let twice = [good.clone(), good];
+    assert!(crate::service::catalogue::check_catalogue(&twice).unwrap_err().contains("twice"));
+}
+
+/// The listing of every tool of a catalogue passes `pact`'s own reading of it with nothing dropped: the model's signer takes
+/// exactly the tools the service means.
+#[cfg(feature = "pact")]
+#[test]
+fn every_tool_of_the_catalogue_passes_pacts_catalogue_with_nothing_dropped() {
+    use crate::pact::catalogue::{Catalogue, HOST_TEXT_SENTENCE};
+    use crate::pact::transport::Memory;
+    use crate::pact::{Service as PactService, Settings as PactSettings};
+
+    let demo = Demo::new();
+    let listing = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": demo.listing()}});
+    let transport = Memory::new(move |_, _, _| Ok(listing.clone()));
+    let service = PactService { host: "a.example".into(), name: "demo".into(), url: "http://127.0.0.1:1/mcp".into() };
+    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport).unwrap();
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(catalogue.tools.len(), demo.catalogue().len(), "nothing dropped");
+    for spec in demo.catalogue() {
+        let tool = catalogue.find(&spec.tool_name()).unwrap_or_else(|| panic!("{} dropped", spec.action));
+        assert_eq!((tool.host_text, tool.action.as_str()), (spec.host_text, spec.action.as_str()));
+        assert_eq!(tool.description, spec.description, "the service's words, as it wrote them");
+        // pact's own sentence is only on the tool that is marked, after the service's text.
+        assert_eq!(tool.shown_description().ends_with(HOST_TEXT_SENTENCE), spec.host_text);
+        assert_eq!(tool.bounds.max_items, spec.max_params);
+        assert_eq!(tool.bounds.item_max_len, spec.param_max_len);
+    }
 }
