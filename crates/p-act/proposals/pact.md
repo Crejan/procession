@@ -689,6 +689,18 @@ text/event-stream`, `MCP-Protocol-Version`, no `Origin`. A build without `pact-t
 come from making the connection alone (refused, unreachable, resolve, TLS, bad URL); every
 other one after a connection is a lost answer (`unknown`).
 
+**What `https` is** (designer's rules for a service off loopback): the name verified is the **URL's host**, the ordinary
+way (a certificate for the name in the URL, a chain to the one root of the bundle's `tls_root`, within its dates); no
+override and no relation to the call's `service.host`. **TLS 1.3 only**: `ureq` offers every version `rustls` has and has no
+setting for it, so `pact` gives it a `ring` provider with only the TLS 1.3 cipher suites (`tls13_only_provider`; a server that
+speaks only TLS 1.2 ends the call `unavailable`, nothing sent). **No** revocation checking, **no** client certificate (the
+agent's identity is the signed call and nothing else), no pinning beyond the one anchor; one anchor per bundle stays (the
+bundle is a frozen form; nothing here builds toward a per-service pin). A refused certificate, a name that does not match,
+an expired one, a chain to another root, a TLS 1.2-only server: each is "nothing was sent", `unavailable`. `ureq` is pinned
+to `=3.5.2` because two things rest on APIs it does not promise to keep (the crypto provider setting, and
+`Agent::with_parts` that the tests dial a Unix socket through, `src/pact/testnet.rs`): an upgrade is checked against
+`tls::a_server_that_speaks_only_tls12_is_refused` and the tests that use `testnet`.
+
 ## What exists
 
 Behind the feature `pact` (`p_act::pact`, and the binary): the bundle parser with every refusal; the in-process Ed25519 SSHSIG writer and its equality test; composing a call from a tool call; the outcome mapping to the closed list; the progress text and interval; the MCP server on a byte stream, and `serve`, `stdio`, `call` and `tools`; the catalogue with the service's schema checked; and the `Transport` trait with an in-memory implementation. What the HTTP client adds is one `Transport` implementation.
