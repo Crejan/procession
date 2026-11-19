@@ -992,3 +992,21 @@ async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_he
     let answer = service_answer(&mut waiting).await;
     assert!(matches!(answer.outcome, Outcome::Approved(_)), "{answer:?}");
 }
+
+/// A test that fails leaves nothing behind: the world's directory (the configuration file, the socket and the keys are
+/// in it) is a `TempDir`, removed when the test's stack unwinds. The test makes one fail on purpose, in a thread.
+#[test]
+fn a_test_that_fails_leaves_no_directory_behind() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        let w = World::new();
+        let config = config_file(&w);
+        tx.send((w.keys.dir.path().to_path_buf(), config)).unwrap();
+        panic!("a test that fails");
+    })
+    .join();
+    assert!(failed.is_err());
+    let (dir, config) = rx.recv().unwrap();
+    assert!(!dir.exists(), "{} is left behind", dir.display());
+    assert!(!config.exists(), "{} is left behind", config.display());
+}
