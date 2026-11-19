@@ -139,6 +139,97 @@ pub fn group_id(name: &str) -> Result<Option<u32>, PeerError> {
     }
 }
 
+/// The element type `getgrouplist` fills: `int` on macOS, `gid_t` on Linux (libc declares each system's own).
+#[cfg(target_os = "macos")]
+type ListGid = libc::c_int;
+#[cfg(not(target_os = "macos"))]
+type ListGid = libc::gid_t;
+
+/// The name of the group with id `gid` (`getgrgid_r`): `Ok(None)` if there is no entry, `Err` if the database failed
+/// or the name is longer than [`MAX_GROUP_NAME_BYTES`] or not UTF-8 (`InvalidData`).
+fn group_name(gid: u32) -> Result<Option<String>, PeerError> {
+    let mut buffer = vec![0_u8; 1024];
+    loop {
+        // SAFETY: `group` is plain data for which all-zero is valid; it is read only after `getgrgid_r` filled it.
+        let mut group: libc::group = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: `group`, `buffer` and `found` are valid for the call, `buffer.len()` is its size, and `getgrgid_r`
+        // writes only inside them.
+        let status =
+            unsafe { libc::getgrgid_r(gid, &raw mut group, buffer.as_mut_ptr().cast(), buffer.len(), &raw mut found) };
+        if status == libc::ERANGE && buffer.len() < MAX_GROUP_BUFFER {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        return match status {
+            0 if found.is_null() => Ok(None),
+            0 => {
+                // SAFETY: on success `gr_name` points to a NUL-terminated string inside `buffer`, which is alive.
+                let name = unsafe { std::ffi::CStr::from_ptr(group.gr_name) }.to_bytes();
+                if name.len() > MAX_GROUP_NAME_BYTES {
+                    return Err(PeerError::new(io::ErrorKind::InvalidData, "a group name is too long"));
+                }
+                std::str::from_utf8(name)
+                    .map(|n| Some(n.to_owned()))
+                    .map_err(|_| PeerError::new(io::ErrorKind::InvalidData, "a group name is not UTF-8"))
+            }
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => Ok(None),
+            other => Err(PeerError { source: io::Error::from_raw_os_error(other) }),
+        };
+    }
+}
+
+/// The names of **all** the groups of the account `login`, the primary group `primary_gid` included: `getgrouplist`, then
+/// the name of each gid (`getgrgid_r`); sorted and without duplicates. The accounts database decides, not a connection:
+/// this is for a program that must know what an account *is in*, as opposed to [`peer_groups`], which is what a connected
+/// process *has*.
+///
+/// An error is never an empty list: an empty `login`, one longer than [`MAX_ACCOUNT_NAME_CHARS`] characters or with a NUL
+/// is `InvalidInput`; more than [`MAX_PEER_GROUPS`] groups is refused (`InvalidData`), never truncated; a group name
+/// longer than [`MAX_GROUP_NAME_BYTES`] or not UTF-8 is `InvalidData` (a silently dropped group would be wrong); a failure
+/// of the database is an error. A gid with no group entry is left out of the names.
+///
+/// **It can block, and for a long time**, on a site with a directory service (LDAP, NIS): no timeout is added here; a
+/// caller keeps it off the path that answers somebody.
+pub fn account_groups(login: &str, primary_gid: u32) -> Result<Vec<String>, PeerError> {
+    if login.is_empty() || login.chars().count() > MAX_ACCOUNT_NAME_CHARS || login.bytes().any(|b| b == 0) {
+        return Err(PeerError::new(io::ErrorKind::InvalidInput, "not an account name"));
+    }
+    let login = std::ffi::CString::new(login)
+        .map_err(|_| PeerError::new(io::ErrorKind::InvalidInput, "not an account name"))?;
+    let mut size = 64_usize;
+    let gids: Vec<u32> = loop {
+        let mut list: Vec<ListGid> = vec![0; size];
+        let mut count = libc::c_int::try_from(size).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `login` is NUL-terminated; `list` is valid for `count` elements (`count` is its length), and
+        // `getgrouplist` writes at most that many and sets `count` to the number it found or needs. The base group is an
+        // `int` on macOS and a `gid_t` on Linux: the cast keeps the bits.
+        let status = unsafe { libc::getgrouplist(login.as_ptr(), primary_gid as _, list.as_mut_ptr(), &raw mut count) };
+        if status >= 0 {
+            let found = usize::try_from(count).unwrap_or(0).min(size);
+            break list[..found].iter().map(|g| *g as u32).collect();
+        }
+        // Too small. Linux says how many are needed; macOS may not, so at least double. Above the bound: refused.
+        let needed = usize::try_from(count).unwrap_or(0).max(size * 2);
+        if size >= MAX_PEER_GROUPS || usize::try_from(count).is_ok_and(|n| n > MAX_PEER_GROUPS) {
+            return Err(PeerError::new(io::ErrorKind::InvalidData, "the account is in too many groups to be listed"));
+        }
+        size = needed.min(MAX_PEER_GROUPS);
+    };
+    if gids.len() > MAX_PEER_GROUPS {
+        return Err(PeerError::new(io::ErrorKind::InvalidData, "the account is in too many groups to be listed"));
+    }
+    let mut names = Vec::new();
+    for gid in gids {
+        if let Some(name) = group_name(gid)? {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
 /// The longest account name [`account_of`] returns, in characters.
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 
@@ -773,5 +864,40 @@ mod tests {
         peers.sort_unstable();
         ours.sort_unstable();
         assert_eq!(peers, ours);
+    }
+
+    #[test]
+    fn the_groups_of_the_running_account_include_its_primary_group_by_name() {
+        let Some(login) = account_of(own_uid()) else {
+            eprintln!("SKIPPED: this account has no name in the user database here");
+            return;
+        };
+        let names = account_groups(&login, own_gid()).unwrap();
+        assert!(!names.is_empty());
+        if let Some(primary) = group_name(own_gid()).unwrap() {
+            assert!(names.contains(&primary), "{primary} in {names:?}");
+        }
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(names, sorted, "sorted and without duplicates");
+        // The same account again, and root's own group: the same kind of answer.
+        assert_eq!(account_groups(&login, own_gid()).unwrap(), names);
+        let root = account_groups("root", 0).unwrap();
+        assert!(root.iter().any(|g| g == "wheel" || g == "root"), "{root:?}");
+    }
+
+    #[test]
+    fn a_bad_login_is_invalid_input_and_never_an_empty_list() {
+        for bad in ["", "a\0b", &"x".repeat(MAX_ACCOUNT_NAME_CHARS + 1)] {
+            let e = account_groups(bad, 0).unwrap_err();
+            assert_eq!(e.source_error().kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        // An account that does not exist is not an error of the call: the system lists the primary group given (macOS adds
+        // `nogroup`), never nothing.
+        let names = account_groups("no-such-account-p-ermit-0000", own_gid()).unwrap();
+        if let Some(primary) = group_name(own_gid()).unwrap() {
+            assert!(names.contains(&primary), "{names:?}");
+        }
     }
 }
