@@ -14,7 +14,7 @@ use crate::rules::{ARG_MAX, check_argument};
 use crate::runner::{RunError, Runner};
 use crate::table::{self, Availability, Within};
 
-pub use p_act::service::{Clock, Event, Handled, Settings, ToolCall};
+pub use p_act::service::{Clock, Event, Handled, ToolCall, Trust as Settings};
 
 /// The service's own name in a call: the type's name in the catalogue.
 pub const SERVICE_NAME: &str = "probe";

@@ -9,14 +9,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use p_act::sign::{PublicKey, Signer};
-
 use crate::audit::{Audit, Syslog};
 use crate::config::Config;
-use crate::pledge::PledgeLink;
 use crate::runner::SudoRunner;
-use crate::service::{Service, Settings};
-use crate::store::UsedStore;
+use crate::service::Service;
 
 const DEFAULT_CONFIG: &str = crate::config::DEFAULT_FILE;
 
@@ -31,9 +27,6 @@ fn shown(message: &str) -> String {
 /// # Errors
 /// What is missing or wrong, in words.
 pub fn build(config: &Config) -> Result<Service, String> {
-    let key = |path: &Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    let signer =
-        Signer::certified(&config.service_key).map_err(|e| format!("{}: {e}", config.service_key.display()))?;
     let uid = match config.pledge_uid {
         Some(uid) => uid,
         None => config
@@ -43,33 +36,21 @@ pub fn build(config: &Config) -> Result<Service, String> {
             .map(|meta| meta.uid())
             .ok_or("pledge_uid is not set and the socket's directory cannot be read")?,
     };
-    let store = UsedStore::new(&config.used_dir);
-    store.ensure().map_err(|e| format!("{}: {e}", config.used_dir.display()))?;
-    if let Some(now) = p_act::Timestamp::now() {
-        store.purge(now);
-    }
+    // The service resolves its own defaults (the host, the user of the socket); the shared rules are `p_act`'s.
+    let settings = config.settings(config.host.clone().unwrap_or_else(crate::kit::hostname), uid)?;
     let syslog = Syslog::new();
     let log = Box::new(move |line: &str| {
         let _ = syslog.write(line);
     });
-    Ok(Service::new(
-        Settings {
-            host: config.host.clone().unwrap_or_else(crate::kit::hostname),
-            person: config.person.clone(),
-            confirmed: key(&config.confirmed_key)?,
-            automatic: key(&config.automatic_key)?,
-            max_waiting: config.max_waiting,
-        },
-        signer,
-        store,
-        PledgeLink { socket: config.pledge_socket.clone(), uid },
+    Service::open(
+        &settings,
         crate::service::ProbeActions::new(Box::new(SudoRunner {
             sudo: PathBuf::from("/usr/bin/sudo"),
             probe: config.probe.clone(),
             limit: crate::runner::RUN_LIMIT,
         })),
         log,
-    ))
+    )
 }
 
 /// `probe serve [--config <file>]`. Returns the exit code.

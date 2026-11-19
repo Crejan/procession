@@ -107,6 +107,27 @@ fn golden_the_settings_members_and_their_defaults() {
         ),
         ("a member missing", r#"{"person":"jan"}"#),
         ("not an object", "[]"),
+        // Refusals that the shared settings of `p_act::service` add (they were not rules of the file before):
+        (
+            "a host name that is not a name",
+            r#"{"host":"a b","person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c"}"#,
+        ),
+        (
+            "a person's name over 64 characters",
+            &format!(
+                r#"{{"person":"{}","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c"}}"#,
+                "p".repeat(65)
+            ),
+        ),
+        ("a relative path", r#"{"person":"jan","confirmed_key":"a","automatic_key":"/b","pledge_socket":"/c"}"#),
+        (
+            "the two approval keys the same file",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/a","pledge_socket":"/c"}"#,
+        ),
+        (
+            "max_waiting 0",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","max_waiting":0}"#,
+        ),
     ] {
         let _ = writeln!(out, "{what}: {}", p_robe::config::Config::parse(text).unwrap_err());
     }

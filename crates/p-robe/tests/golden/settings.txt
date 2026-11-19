@@ -34,3 +34,8 @@ an unknown member: unknown field `nonsense`, expected one of `host`, `person`, `
 a member given twice: not one JSON object: member `person` appears twice
 a member missing: missing field `confirmed_key` at line 1 column 16
 not an object: not one JSON object: document is not one JSON object: invalid type: sequence, expected an object at line 1 column 0
+a host name that is not a name: host: not a host's name
+a person's name over 64 characters: person: not a person's name
+a relative path: confirmed_key: not an absolute path
+the two approval keys the same file: automatic_key: the same file as confirmed_key
+max_waiting 0: max_waiting: at least 1
