@@ -163,7 +163,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
 }
 
 #[tokio::test]
-async fn a_certificate_that_ends_between_two_looks_is_noticed_at_its_end_and_requests_wait_for_the_standing() {
+async fn a_certificate_that_ends_between_two_looks_is_noticed_at_its_end_and_a_new_request_is_refused_not_ready() {
     let w = World::new();
     reissue(&w, &w.site_ca, "broker", "-1h:+2m", &[]);
     recheck(&w).await; // the short certificate is the one in force now
@@ -177,17 +177,22 @@ async fn a_certificate_that_ends_between_two_looks_is_noticed_at_its_end_and_req
     w.clock.advance(125);
     w.broker.sweep().await;
     assert_eq!(pledge.recv_type().await, "not-ready");
-    // a request that arrives now is held and not put to the pledge
+    // a request that arrives now passes checks 0 to 2 and is refused `not-ready` (2a): not held, not put to the pledge
     let submit = w.submit(1, 500);
     let mut service = open_service(&w);
     service.send(&submit_line(&submit)).await;
-    wait_held(&w, 1).await;
+    let v = service.recv().await;
+    assert_eq!(
+        (v["type"].as_str(), v["result"].as_str(), v["reason"].as_str()),
+        (Some("answer"), Some("refused"), Some("not-ready"))
+    );
+    assert_eq!(w.broker.held_count(), 0);
     nothing_for(&mut pledge).await;
-    // a valid certificate: the standing, and then the request that waited
+    // a valid certificate: the standing (nothing waited: the request was refused, not held)
     reissue(&w, &w.site_ca, "broker", VALID, &[]);
     recheck(&w).await;
     assert_eq!(pledge.recv_type().await, "notice");
-    assert_eq!(pledge.recv_type().await, "submit");
+    nothing_for(&mut pledge).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -276,4 +281,34 @@ async fn with_no_directory_and_no_certificate_the_reason_is_certificate() {
     next.sign_in("jan", &w.jan_connection).await;
     assert_eq!(next.recv_type().await, "ready");
     assert_eq!(next.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"directory"}));
+}
+
+#[tokio::test]
+async fn the_standing_numbers_continue_across_not_ready_and_the_waiting_request_follows_the_standing() {
+    use base64::Engine;
+    let w = World::new();
+    let mut pledge = open_pledge(&w).await;
+    assert_eq!(pledge.connect_as("jan", &w.jan_connection).await["n"], 0);
+    pledge
+        .send_json(serde_json::json!({"schema_version":1,"type":"delegation","cert":w.keys.cert_line(&w.agent)}))
+        .await;
+    assert_eq!(pledge.recv_type().await, "registered");
+    // a request is held (and put to the pledge) before the state begins; it stays held to its deadline
+    let submit = w.submit(1, 500);
+    let mut service = open_service(&w);
+    service.send(&submit_line(&submit)).await;
+    assert_eq!(pledge.recv_type().await, "submit");
+    reissue(&w, &w.site_ca, "broker", "20200101Z:20200102Z", &[]);
+    recheck(&w).await;
+    assert_eq!(pledge.recv_type().await, "not-ready");
+    assert_eq!(w.broker.held_count(), 1, "a held request stays held");
+    // the state ends: the next standing is the next number, not 0 again, and every waiting request follows it
+    reissue(&w, &w.site_ca, "broker", VALID, &[]);
+    recheck(&w).await;
+    let notice = pledge.recv().await;
+    assert_eq!(notice["type"], "notice");
+    let doc = base64::engine::general_purpose::STANDARD.decode(notice["doc"].as_str().unwrap()).unwrap();
+    let standing: serde_json::Value = serde_json::from_slice(&doc).unwrap();
+    assert_eq!(standing["n"], 1, "`n` never starts again on a connection");
+    assert_eq!(pledge.recv_type().await, "submit");
 }

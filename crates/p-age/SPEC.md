@@ -11,12 +11,15 @@ does.
 
 License: MIT OR Apache-2.0.
 
-Status: step 1 of the order of work is built: the register, the two
-connections over TLS (`doc/approval-connections.md`), passing a request
-through with persons and hosts from a file, the queue, the clearance and the
-log. Checks 0 to 3 are made; check 4 (R10), `page load`, blocking by key,
-the administrator's verbs and renewals are not built. The name is a working
-name.
+Status: stage 2 is built: the register, the two connections over TLS
+(`doc/approval-connections.md`), passing a request through with persons and
+hosts from two files (the site file and `directory.json`), the queue, the
+clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
+(`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`;
+blocking a person, a key or a delegation; the certificates the broker carries
+and its own certificate. Not built: check 4 (R10; the membership is read, the
+rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
+`directory.json`, and renewals. The name is a working name.
 
 ## What it is for
 
@@ -53,9 +56,10 @@ administrator's blocks, refuse everything, and see who asks for what.
 
 **It proves who it is.** Its key is certified by the site CA under the name
 `broker`, which no person can have. It signs every clearance with it, and
-everything it tells a pledge in its own name. Its TLS certificate comes from
-the site's certificate authority. A pledge or a service that cannot verify
-both treats it as absent.
+everything it tells a pledge in its own name. Its TLS certificate is one that
+the pledge and the services can verify, from the site's TLS root (the site CA's
+key is the anchor for signatures only, never for TLS). A pledge or a service
+that cannot verify both treats it as absent.
 
 **Two kinds of connection**, both inbound, both TLS:
 
@@ -73,6 +77,12 @@ answer, a refusal with its reason:
    certified, and host and service are the ones the call names.
 2. The call is signed under a delegation that is registered, not ended, not
    withdrawn (`src/register.rs`).
+2a. The broker is ready: it has a valid certificate of its own and usable
+   directory data. If not, the request is refused (it has passed 0 to 2) with
+   `not-ready` for the certificate, `directory-stale` for the directory, and
+   `not-ready` if both hold; it is **not held**. A request already held stays
+   held to its deadline, and an approval that comes back during the state is
+   refused with the same code and logged `approval-lost:<code>`.
 3. The delegation's person is enabled for the broker (in the site file and
    active in `directory.json`) and not blocked.
 4. That person may have this action carried out on this host
@@ -205,11 +215,11 @@ The broker never makes or changes a certificate. `page status` shows how many
 are carried, how many were not, and each enabled person who has no valid
 certificate for a purpose (exit code 6).
 
-The socket is `admin.sock` in the state directory (0600 set after `bind`); a
-peer is served only if `p_act::peer` read its credentials and its user is the
-broker's own or root (`Policy::OwnUserOrRoot`: the broker runs as the owner of
-its state directory, so no list of users is needed). A peer whose credentials
-cannot be read is dropped, told nothing.
+The socket is `admin.sock` in the state directory. **Who may use it** is one
+rule, read from the kernel with `p_ermit::peer` (re-exported by `p_act::peer`):
+without `administrators_group`, root and the broker's own user; with it, root
+and the members of that group, and not the broker's own user (the next section).
+A peer whose credentials cannot be read is dropped, told nothing.
 
 **Who may use the socket: `administrators_group`.** Through `sudo` a caller
 arrives as uid 0, and a name the client passes (`SUDO_USER`) is the client's
@@ -266,13 +276,19 @@ be the peer: the members of one group connect to `admin.sock` as themselves.
 - **`page status`** says `administrators: group NAME (gid N)`, or, without a
   group, `administrators: root and the broker's account (uid N)`.
 - **Who is in the group is the operating system's matter**, not the broker's.
-- **Not yet run on Linux.** The Linux branch of `p_ermit::peer::peer_groups`
-  (`SO_PEERGROUPS`) and p-age's two Linux tests are **uncompiled and unrun**
-  until the owner's Debian run (`proposals/REPORT.md`, "For the owner"). Until
-  then what is shown of group admission is the pure rule, with the groups
-  injected.
-Blocking a key means: no request is passed to a pledge that signed in with
-it, and no approval by it is given a clearance.
+- **Linux.** The Linux branch of `p_ermit::peer::peer_groups`
+  (`SO_PEERGROUPS`) and p-age's two Linux tests were run by the owner on Debian
+  13 (at 845f549): all pass but one, `with_a_group_configured_the_brokers_own_user
+  _is_dropped_unread_and_nothing_changes`, which is open (probably a run as
+  root, which is admitted by rule). The two-account check
+  (`proposals/admin-group-check/`) has never run.
+Blocking a connection key ends and refuses its connection (a pledge signed in
+with it is closed with `error` `blocked` at once, and the next sign-in with it is
+refused `blocked`); blocking an approval key means no approval by it is given a
+clearance (the sign-in is not stopped, and the key is in the standing's
+`blocked_keys`). A person who is blocked and connected gets the standing with
+`blocked: true` and stays connected, so that the block arrives signed; their
+next sign-in is refused `blocked`.
 
 **From the site**, in two files (`page load`, "What `page load` reads"): the site
 file (hosts with their keys, service bindings, the groups they name, persons =
@@ -359,9 +375,11 @@ agent's public key (`doc/approval-formats.md`, section 3.1).
 
 ## Order of work
 
-1. The register (done), the two connections, and passing a request through,
-   with persons and hosts from a file. Stage 2 of `doc/approvals.md`.
-2. `page load` from the site project, checks 3 and 4, blocking. Stage 3.
+1. The register, the two connections, passing a request through, checks 0 to 3,
+   the administrator's verbs and blocking (a person, a key, a delegation), with
+   persons and hosts from two files. **Built**: stage 2 of `doc/approvals.md`.
+2. `page load` from the site project, check 4 (R10), `page-sync` and the age of
+   `directory.json`. Stage 3.
 3. Renewed certificates and group names to the pledges.
 
 ## What `page load` reads
