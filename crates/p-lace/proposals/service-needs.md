@@ -1,5 +1,16 @@
 # p-lace and `p_act::service`: what place needs, and what does not fit
 
+> **Status after the designer's answers (relayed 2026-11-19).** Sections 2, 3 and 5 below are my original findings;
+> where an answer settled one, a line marked **Settled** says how. The consequences for place's SPEC are in
+> `spec-changes.md`, part C. Summary: p-act adds `Caller { person, groups }` at `rate` and `perform` (the groups are
+> true only under stage 3, so place enables its agent entrance only from stage 3), `rate` returns
+> `Rejected::{Invalid, NotAllowed, TryLater}`, `arguments_ok(action, params)`, `check_catalogue` by tool name (`-` stays
+> in a tool name), `Rating::within`, a re-rate by the core before `perform`; positional parameter descriptions come
+> later; the catalogue is fixed at start. Place changes: `rc` 0/1 only, a purpose over MCP is 200 characters or 512
+> bytes, adapter actions are offered only with `params_order` and flat parameters, `rate` never calls an adapter, no
+> MCP entrance on the local approver, loopback `mcp_listen` behind the TLS proxy, identity only from the signed call.
+> Nothing of this is built.
+
 Read on integration at 119a852 (`crates/p-act/src/service/*`, `limits.rs`, `call.rs`, `sign.rs`). No code was written
 or run for this; every statement is from reading. "Fits" means I found nothing in the way; "does not fit" is a finding
 for the designer, with what I would ask for.
@@ -37,24 +48,24 @@ Full }`, call `Core::reserve`, and answer with `Outcome::Done { rc, answer }` (s
 
 These are the things I cannot do with the trait as it is. Each one is a request, not a workaround.
 
-1. **The person, per call, at `rate` and at `perform`.** `rate(action, params)` and `perform(approved, ...)` get neither.
+1. **The person, per call, at `rate` and at `perform`.** **Settled:** `Caller { person, groups }` to both.  `rate(action, params)` and `perform(approved, ...)` get neither.
    Place needs the person (the login the approval names; `signature_person` already reads it in `handle_with`) in both.
    `place_release`'s rating depends on whether `holder` is that person (SPEC 6.1, R9), and every operation acts as them.
-2. **The delegation's groups, per call, in `perform` (and in `rate`).** SPEC 6: "the groups are the delegation's
+2. **The delegation's groups, per call, in `perform` (and in `rate`).** **Settled, with a limit:** same `Caller`; the groups grant only under a verified stage-3 clearance (`spec-changes.md` C1).  SPEC 6: "the groups are the delegation's
    (`groups@procession` in the certificate inside the call's signature)". `sign.rs` knows the extension, the service core
    does not hand it over. Place applies `reserve_groups` and `admin_groups` to exactly these.
-3. **A refusal before anybody is asked that is `not-allowed`, not `invalid`.** SPEC 6.1: releasing someone else's
+3. **A refusal before anybody is asked that is `not-allowed`, not `invalid`.** **Settled:** `rate` returns `Err(Rejected)` (C2).  SPEC 6.1: releasing someone else's
    reservation without being an administrator by the delegation's groups gives outcome `refused`, "nothing is asked of
    anyone else". `rate` returns `Err(words)`, which the core turns into `refused/invalid` (`params-not-accepted`).
    Place needs `rate` to be able to say `Refused(NotAllowed)` (and, for a stale decision, `TryLater`).
-4. **More than one person per service.** `Trust` is one person with two approval keys and one `pledge_socket`
+4. **More than one person per service.** **Settled:** the entrance waits for the broker form and stage 3 (C1, C8).  `Trust` is one person with two approval keys and one `pledge_socket`
    (`Approver::Local`, stage 1). Place serves a whole site: any person may call it, and their approval comes from their
    own machine. That is the broker's form (stage 2+, clearance, directory of keys); place **cannot be served by stage 1
    at all** except as a single-person toy. Not a defect of the code, but the MCP entrance has to wait for that form, and
    `SHARED_MEMBERS` (`person`, `confirmed_key`, `automatic_key`, `pledge_socket`, `pledge_uid`) are the wrong members for
    a place file: place's `[server]` would need `broker` members instead. I will build my file around whatever
    `Approver::Broker` turns out to be.
-5. **A catalogue that can change.** `catalogue(&self) -> &[ToolSpec]` is checked once at start. Place's adapter tools are
+5. **A catalogue that can change.** **Settled:** fixed at start, restart to change (C3).  `catalogue(&self) -> &[ToolSpec]` is checked once at start. Place's adapter tools are
    generated from `describe`, read at start **and on SIGHUP**, and an adapter whose `describe` fails loses its tools
    (SPEC 7.2). A `&[ToolSpec]` borrowed from `&self` cannot be swapped without leaking or taking the whole service
    down. Options: (a) place restarts its MCP service on SIGHUP (acceptable if `Service` can be rebuilt cheaply and the
@@ -66,12 +77,16 @@ These are the things I cannot do with the trait as it is. Each one is a request,
 
 ### 3.1 `param_max_len` ≤ 512 bytes vs a `purpose` of 200 characters
 
+**Settled:** 512 stays; over MCP "200 characters or 512 bytes, whichever is less" (C4).
+
 `MAX_PARAM_BYTES` is 512 bytes. A purpose of up to 200 characters is up to 800 bytes in UTF-8. Place's SPEC allows 200
 characters. Either place's MCP limits the purpose to 128 characters of 4-byte text (nobody notices), or the limit is
 raised for all. I would **limit in place** (`arguments_ok` per tool; see 3.2) and document it; no change needed in
 p-act, but the SPEC's "200 chars" is then 200 characters or 512 bytes, whichever is less, over MCP.
 
 ### 3.2 `arguments_ok(&self, params)` has no `action`
+
+**Settled:** `arguments_ok(action, params)`; positional descriptions (`prefixItems`) later, before phase 4. Place still enforces everything itself.
 
 "Said once for all of them, before any is looked at": one class for every tool of a service. Place's tools differ:
 a resource id is `[a-z0-9][a-z0-9._-]{0,62}`, a purpose is free text, an `until` is a time, a holder a login. The
@@ -83,6 +98,8 @@ and let a `ToolSpec` carry per-position descriptions (name, pattern, maximum len
 
 ### 3.3 Arguments are positional strings; SPEC 6.1 has named arguments, and adapter actions have JSON Schemas
 
+**Settled:** parameters stay a list of strings; adapter parameters are offered only if flat and listed in `params_order`; nested or array parameters are not offered to agents (C3).
+
 The listing's `inputSchema` is always `{params: [string], claim}`. The model does not see `resource`, `purpose`, `until`
 as names; the order has to live in the description (600 characters, "the rating first") and in `instructions()`.
 Adapter actions (7.2) have a JSON-Schema parameter object (enums, numbers, arrays); over MCP they would have to be
@@ -90,6 +107,8 @@ flattened to strings by place, in `describe`'s property order, and checked again
 Fits, with the cost of long descriptions. A per-position description in `ToolSpec` (3.2) would remove it.
 
 ### 3.4 Tool names: hyphens, digits and the `place_` prefix
+
+**Settled:** `-` stays (`place_dcv_connect-new`), `check_catalogue` compares tool names, an invalid or colliding action is not offered and logged (C3).
 
 The tool name is the action's words joined by `_` (`tool_name`: only spaces are replaced). A word is `[a-z][a-z0-9-]*`.
 SPEC 6.1 says adapter tools are `place_<capability>_<action>` with `-` becoming `_`. With the shared code an action
@@ -102,6 +121,8 @@ compare **tool names**, not actions.
 
 ### 3.5 `Outcome::Done { rc, answer }` and `answer::header(noun, verb, host, ts)`
 
+**Settled, differently from what is proposed below:** only `rc` 0 (done) and `rc` 1 (place's own rule said no after approval, code in the record); no `rc` 2 or 3: nothing done and repeatable is `unavailable`, started and not completed is `failed`; arguments are judged before anyone is asked (C5).
+
 `rc: u8` and the header (`noun`, `verb`) come from the diagnostics world (a verb's exit code, a record per line). For
 place: `rc` 0 = the operation was done, 1 = place's rules refused it after approval (the answer record carries the
 closed code: `held`, `full`, `not-allowed`, `retired`, ...), 2 = invalid arguments caught at `perform`, 3 = unavailable.
@@ -112,6 +133,8 @@ The writer's field limit (`FIELD_MAX` 1024 bytes) is fine for a purpose; `ANSWER
 
 ### 3.6 What was rated is not what is true at `perform`
 
+**Settled:** `Rating::within` is public; the core re-rates before `perform` and refuses (`try-later`, `rating-rose`); place checks once more in its own transaction (C6).
+
 The request is rated and approved, then `perform` runs after a wait of up to 10 minutes. `place_release` is rated
 "recoverable/none" if no adapter reports `in_use`; by `perform` the desktop may be in use. `Approved` carries what was
 approved, so place's `perform` must **re-rate** and refuse (`rc` 1, code `try-later`, an answer record saying the
@@ -119,6 +142,8 @@ rating changed) if the new rating is above the approved one. Needs `Rating` to b
 not find a public ordering. Not a defect, a request: expose `Rating::within(other)`.
 
 ### 3.7 Blocking `perform` and a SQLite writer
+
+**Settled:** `rate` does not call an adapter: cached status, else the worst case (C6).
 
 `perform` is blocking, called on a blocking thread, for each waiting call (up to `max_waiting`). Place's `Core` is
 synchronous; the store has a mutex around the connection (SQLite writes are serial anyway). `Actions: Send + Sync`
@@ -128,6 +153,8 @@ adapter's own time limit (60 s by default), so `rate` must not call the adapter:
 (`status_cache`) and, if there is none, the worst case (`in_use`).
 
 ### 3.8 Loopback-only MCP listener
+
+**Settled:** through the TLS-ending proxy that people already need; it forwards one path and adds nothing place reads; identity only from the signed call, `trusted_proxies` does not apply (C7).
 
 The designer's decision: `mcp_listen` is empty (off) or `127.0.0.0/8` / `::1` with a port. Place's server is one for a
 site; the agents' signers (`pact`) run on persons' machines. A loopback-only listener is reachable only from the same
@@ -158,6 +185,8 @@ server?) I cannot answer this from the code. It decides whether the entrance is 
    a purpose containing a C1 control character and a bidirectional mark, and the call identifier in the event.
 
 ## 5. Requests to p-act, in one list
+
+**All settled** (1-5, 7 by the answers above; 6 and 8 as noted in each section); what remains for place is C1-C8 of `spec-changes.md`.
 
 1. `rate` and `perform` receive the person (login) and the delegation's groups.
 2. `rate` may refuse with `NotAllowed` (and `TryLater`).
