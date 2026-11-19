@@ -9,6 +9,10 @@ use serde_json::Value;
 use crate::error::Refusal;
 use crate::model::{ResourceDef, SOURCE_UI};
 
+// ASSUMED, for the owner to confirm (SPEC names none of these bounds; README demands limits): every bound and the
+// login/group charset of this module are one set of proposals, kept here so that changing them touches nothing else.
+/// Most sharees of one reservation.
+pub const MAX_SHAREES: usize = 32;
 /// Longest `purpose`, in characters.
 pub const MAX_PURPOSE: usize = 200;
 /// Longest `note`, in characters.

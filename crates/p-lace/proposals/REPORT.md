@@ -19,28 +19,27 @@ surface (HTTP, CLI, socket, MCP, hosts, adapters).
   characters, id/kind charset, login/group charset (proposal), limits, nesting depth of JSON values.
 - `error`: `Refusal` with `Code` (the SPEC list plus `unknown-reservation`, `unknown-person`), `Error::Storage`.
 
-## Rules I had to fix (SPEC is silent or contradicts: see the questions sent to the team-lead)
+## Assumed, for the owner to confirm
 
-Built with these defaults; each is a one-place change.
+Built on defaults where the SPEC is silent or contradicts itself. Each rule sits in one place; "if otherwise" says what
+changes. Questions are numbered as in the first report to the team-lead.
 
-1. An administrator (resource's or server's, or root) may reserve without being in `reserve_groups`; capacity and
-   `max_until` apply to them.
-2. `held`: exclusive resource taken, or the person already holds a place. `full`: capacity above 1 and no place.
-3. Hand-over target: seen, in `reserve_groups` by the groups last asserted (cache), holds none; old holder holds
-   nothing afterwards; the new holder is removed from the sharees.
-4. Adopt: administrator of the resource; the holder need not have been seen, and is recorded as a person.
-5. Retire keeps open reservations; reason `retired` exists in the enum and is not used. `ui` resources can be
-   un-retired.
-6. Expiry: every operation first runs `expire(now)` (its own transaction), so an over reservation is released as
-   `ended`, by `server`, before any check. `until == now` is over.
-7. `until`: must be after now and at most `max_until` ahead, for everyone including administrators and extend;
-   `None` (open-ended) is always allowed.
-8. A host actor (`only_resource` set): reserve and release of that resource only, never an administrator even if the
-   groups it names include admin groups.
-9. Share/unshare are idempotent and write no event when nothing changed; share is all or nothing; at most 32 sharees.
-10. Login/group charset: 1-64 chars, no control/bidi, no whitespace, none of `, : /`. Labels at most 32, key 63 chars,
-    value 200; links at most 32; capacity 1..=1000; JSON depth 8. All are proposals.
-11. A `note` edit and every resource change append an event. `see` (person cache) writes no event.
+| Q | Default built | Where in code | If the owner says otherwise |
+|---|---|---|---|
+| 1 | An administrator (resource's, server's, root) may reserve without being in `reserve_groups`; capacity and `max_until` apply to them | `Core::may_reserve` (ops.rs) | drop `|| self.is_admin(..)` |
+| 2 | `held` = exclusive resource taken, or the person already holds one; `full` = capacity above 1 and no place; added codes `unknown-reservation`, `unknown-person` | `Core::place`, `error::Code` | change the code chosen in `place`; the closed list is the `Code` enum |
+| 3 | Hand-over target: seen, in `reserve_groups` by cached groups, holds none; the old holder holds nothing; the new holder leaves the sharees | `Core::hand_over` | delete the group check (option b); or keep the old holder as sharee |
+| 4 | Adopt creates a person row for the vouched login | `Core::adopt` | require `tx.person(holder)` to exist |
+| 5 | Retire keeps open reservations; reason `retired` unused; `ui` resources can be un-retired | `Core::set_retired`, `ReleaseReason::Retired` | release in `set_retired`; refuse `retire == false` |
+| 6 | Every operation first runs `expire(now)` in its own transaction; `until == now` is over | `Core::expire` and the first line of each operation | call it only from the sweep (then a held-but-over reservation blocks until the sweep) |
+| 7 | `until` after now and at most `max_until` ahead, for everyone and for extend; `None` always allowed | `Core::check_until` | skip for administrators; forbid `None` |
+| 8 | A host actor (`only_resource`) reserves/releases its resource only and is never an administrator | `Core::scope`, `is_admin`, `is_server_admin` | allow admin groups named by a host (security question 9, with the designer) |
+| 9 | Share/unshare idempotent, no event if nothing changed; share all-or-nothing | `Core::share`, `unshare` | n/a (behaviour, not a SPEC rule) |
+| 11 | Bounds (labels 32, key 63, value 200, links 32, capacity 1..=1000, JSON depth 8, sharees 32, purpose/note 200 as SPEC) and the login/group charset: 1-64 chars, no control/bidi, no whitespace, none of `, : /`. No guess at real logins: strictest | constants and `account` in `validate.rs` | change the constants / `account` |
+| 12 | Strings validated at entry with `p_ermit::text::check` | `validate::plain` | (confirmed by team-lead as README's rule) |
+| 20 | A note edit and every resource change append an event; `see` writes none | `Core::edit_note` etc. | remove the `log` call |
+| 15 | `notice` settings are only checked to be an object with clean strings; no schema | `validate::resource_def` | add the schema when specified |
+| 14 | No outbox; adapter events not in S1 | (absent) | phase 3 |
 
 ## What was run, and passed
 
@@ -66,7 +65,5 @@ gets one.
   strings (no `jsonschema`, no `notice` settings schema: undefined in the SPEC).
 - The outbox (adapter events in the same transaction) is not built: it needs `describe` (phase 3).
 - Surfaces, identity (proxy headers, socket, tokens), import, CLI, hosts, adapters, MCP: not started.
-- The crate has no `[workspace]` member line yet (root `Cargo.toml` is not mine). I built and tested it with a
-  temporary `[workspace]` table in the crate's own `Cargo.toml` and a target directory in `$TMPDIR`, and removed the
-  table before committing; the commit therefore builds only once `crates/p-lace` is a workspace member.
+- The crate is a workspace member only on this branch (authorised exception, one token in the root Cargo.toml, plus the Cargo.lock cargo wrote offline).
 - Not run: workspace-wide tests, `cargo fmt` (not asked, not run).

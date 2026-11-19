@@ -13,9 +13,6 @@ use crate::model::{
 use crate::store::{Store, Tx};
 use crate::validate;
 
-/// Most sharees of one reservation (a proposal; the SPEC names none).
-pub const MAX_SHAREES: usize = 32;
-
 /// The server settings the rules depend on (SPEC 12: `admin_groups`, `max_until`; the configured adapters).
 #[derive(Debug, Clone)]
 pub struct Policy {
@@ -329,7 +326,7 @@ impl<S: Store> Core<S> {
     ///
     /// # Errors
     /// `not-allowed`; `unknown-person` for a login never seen; `invalid` for the holder themself, a bad login or
-    /// more than [`MAX_SHAREES`].
+    /// more than [`validate::MAX_SHAREES`].
     pub fn share(&self, actor: &Actor, id: Uuid, logins: &[String], now: Timestamp) -> Result<Reservation> {
         self.expire(now)?;
         self.store.transaction(|tx| {
@@ -348,7 +345,7 @@ impl<S: Store> Core<S> {
                     changed.push(l.as_str());
                 }
             }
-            if rsv.shared_with.len() > MAX_SHAREES {
+            if rsv.shared_with.len() > validate::MAX_SHAREES {
                 return Err(Refusal::invalid("logins", "too many sharees").into());
             }
             if !changed.is_empty() {
