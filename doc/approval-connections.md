@@ -935,10 +935,11 @@ would otherwise need an X.509 form of it too.
 
 **Two anchors, each for one purpose** (`approvals.md` section 5). The site CA's
 key says **who signed what**: persons, the broker, the list of hosts' keys. The
-TLS root, or on a site without a certificate authority a pinned certificate of
-the broker, is only for **reaching the broker**: it keeps a stranger from
-standing in the broker's place on the network, and decides nothing that is
-signed. An SSH CA key cannot verify an X.509 server certificate, so they are two
+TLS root is only for **reaching** the broker and the services: it keeps a
+stranger from standing in their place on the network, and decides nothing that
+is signed. Every site has a certificate authority for its hosts, and there is
+one TLS root per site (`approvals.md` section 10); a pinned certificate is not
+used. An SSH CA key cannot verify an X.509 server certificate, so they are two
 small files that the provisioning writes.
 
 ## 8a. What the broker never says

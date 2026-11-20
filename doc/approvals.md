@@ -644,6 +644,40 @@ specifications:
   (`approval-connections.md`, section 4).
 - The broker is built on tokio and rustls; `pact` uses an HTTP client crate
   instead of one written here.
+- **TLS between an agent and a service on another host** (the owner's
+  decision). Every site has a certificate authority for its hosts; it is
+  part of the site model, and which authority and which lifetimes is the
+  administrator's configuration. Every service of a site (the broker,
+  a service on a host, a proxy in front of one) presents a certificate
+  under the site's **one** TLS root, issued for the host's DNS name and
+  renewed automatically. There is no pinned certificate and no site
+  without an authority. The sandbox is given that root with the agent's
+  key (the bundle's `tls_root`), and the signer verifies chain and name
+  under it, TLS 1.3 only. A site that wants a public certificate for
+  browsers gives the agents' path a certificate under the site root; a
+  bundle carries one root. More than privacy depends on this connection:
+  what a service tells the signer of a call's outcome is not signed, so
+  what a model is told rests on it. In stage 1 it is loopback.
+  - A service that listens for agents elsewhere is given a certificate and
+    its key as two files. Without them it listens on loopback only; with
+    them on any address, TLS 1.3 only, without a client certificate: who
+    calls is the signed call and nothing else. It reads the two files
+    again every 60 seconds, so a renewal needs no restart; a pair that is
+    refused is logged and the one in use kept.
+  - **A service does not judge whether its own certificate is in its
+    time.** It accepts a pair when the key matches the certificate; an
+    expired certificate is refused by the signer, and the agent is told
+    `unavailable`. Watching the remaining life of certificates is the
+    site's monitoring.
+  - **Revocation.** Neither the signer nor a service fetches anything.
+    What stops a host is that it is taken out of the site's hosts: it is
+    in no new bundle, and the broker refuses its requests; a bundle lives
+    at most a day. Decided in principle for stage 3, not built: the
+    authority's revocation list as a file on the broker's host, handed by
+    the broker unjudged to every signed-in pledge, verified by pledge
+    under the TLS root and written into every bundle (a new optional
+    member `tls_crl`); a list past its time is still used and said so,
+    and never stops anything by being old.
 
 Open:
 
@@ -657,15 +691,6 @@ Open:
 - **How a command (U6) is matched against grants.** "As sudo matches" is not
   a design: it makes the broker a second sudo matcher, and gives the service
   a sudo rule as wide as every group grant on its host. Stage 4.
-- **TLS between an agent and a service on another host.** Not in stage 1.
-  For stage 2: the service presents a certificate under the site's TLS root
-  (or a pinned one), and the sandbox is given that root with the agent's
-  key. More than privacy depends on it: what a service tells the signer of
-  a call's outcome is not signed, so what a model is told rests on this
-  connection. In stage 1 it is loopback.
-- **TLS for the broker on a site without a certificate authority.** The
-  requirement is a certificate that pledge and services can verify: from the
-  site's own where there is one, pinned otherwise. Left to the binding.
 - **Where exactly the lines between the levels of a scale run.** The
   examples in R4 are a start, not a definition. To be settled with the first
   real verb table.

@@ -757,6 +757,9 @@ and that direct membership is one `offboard` removes. Expected result
 | the derived flow `approval-<host>-<service>`; the `hubs_of` reason | point 4 |
 | `approval_hosts(site)`, `approval_signers(site)`, `approval_ca(site)`, `agent_services(site)` | points 2, 5, 6 |
 | the role and its row for a provider of an `agents` type; the kit program that certifies with the host key | point 5 |
+| the site's TLS authority for hosts as part of the site model (the owner's decision: every site has one; which authority and which lifetimes is the administrator's configuration); a certificate per host for its DNS name, issued and renewed automatically; the pair handed to each service that listens for agents under that service's account (as the LDAP client certificate is handed to `page-sync`: `LoadCredential` or a readable pair of files); the root delivered to pledge as the `tls_root` it already has for the broker. "A site without a certificate authority" no longer exists as a case | point 5, and `approvals.md` section 10 |
+| a rule over the remaining life of each host's certificate: a service does not check its own certificate's dates, so an expired one starts and serves and no agent reaches it | point 5 |
+| for stage 3, decided in principle: the authority publishes a revocation list, and a job keeps it current as a file on the broker's host (the broker's setting `tls_crl`) and on hosts with services | points 4 and 5 |
 | for a FreeIPA site, later: the bind account's condition (J9, the only want of a backend condition), the realm CA flag, the flow to `ldaps` | point 4 |
 
 ## 9. diag-tools
