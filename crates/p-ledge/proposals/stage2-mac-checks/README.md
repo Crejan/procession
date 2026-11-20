@@ -39,6 +39,13 @@ the checks then need a signed app (section 7).
 In this directory:
 
 ```
+make
+```
+
+It builds `sechecks` and `sechecks-other` and prints their code signatures.
+It runs exactly these lines, which also work by hand:
+
+```
 swiftc -Onone sechecks.swift -o sechecks
 swiftc -Onone -D OTHER sechecks.swift -o sechecks-other
 codesign -dv ./sechecks 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier'
@@ -130,8 +137,11 @@ says otherwise. Every line the program prints starts with its name; the
 ones to copy into the table are `MADE`, `SIGNED`, `NOT SIGNED` (with the
 `error domain=… code=…` after it) and `LOAD FAILED`.
 
-Make the keys first. Each `make` prints an OpenSSH public key line; keep
-them.
+Make the keys first: `make keys` runs the five lines below and then
+`cp -R sechecks-keys copy-keys` (the copy check 3a needs). It stops without
+making anything if `sechecks-keys` or `copy-keys` is there already, so it
+never overwrites a key. Each line prints an OpenSSH public key line; keep
+them. No target of the Makefile signs anything or raises Touch ID.
 
 ```
 ./sechecks make plain    none     after-first-unlock
@@ -226,7 +236,19 @@ exists, is what I expect of CryptoKit and could not verify. To see for
 yourself after `make`: open Keychain Access and search for "sechecks"; or
 `security find-key -l sechecks 2>&1 | head` (expected: nothing found).
 
-To remove everything:
+To remove the binaries and the small files, and keep the keys:
+
+```
+make clean
+```
+
+To remove the keys (they are gone for good; no other target does this):
+
+```
+make clean-keys
+```
+
+Both together are this line:
 
 ```
 rm -rf sechecks-keys copy-keys sechecks sechecks-other touch.pub plain.pub msg msg2 msg.sig allowed
@@ -236,8 +258,9 @@ With the blobs gone the keys cannot be used again by anyone; the Secure
 Enclave keeps nothing that could be listed or would need deleting, as far
 as I know. The public keys printed were entered nowhere.
 
-Git: none of these products belongs in the repository. `git status` in
-this directory should show nothing but what was there before.
+Git: none of these products belongs in the repository, and the
+`.gitignore` here keeps every one of them out. `git status` in this
+directory should show nothing but what was there before.
 
 ## 6. Type-check
 
