@@ -62,9 +62,10 @@ in the namespace `connection-v1@procession`.
   key). The host is fixed by its host key's fingerprint, always; a name is
   for showing only, taken from `known_hosts` where pledge finds one. The
   program is fixed by its code signature at that moment.
-- **Retiring** a key: pledge deletes it from the hardware and records that.
-  For the four lower keys the person also tells an administrator, because
-  the site project still lists it.
+- **Retiring** a key: pledge deletes its own copy and records that. That
+  ends the key only if no copy exists. For the four lower keys the
+  administrator's block is what ends a key; the person tells an
+  administrator, because the site project still lists it.
 - **A lost or replaced machine**: its keys are gone with it. An administrator
   blocks them and enters the new machine's (`doc/approvals.md`, flow D). A
   new bound key is switched to only once it is installed on the server it
