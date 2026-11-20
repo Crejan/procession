@@ -51,6 +51,12 @@ pub struct Config {
     pub used_dir: PathBuf,
     #[serde(default = "default_listen")]
     pub listen: String,
+    /// The certificate (a chain, PEM) the listener presents, and its key: both or neither. With them `listen` may be any IP
+    /// address; without, loopback only.
+    #[serde(default)]
+    pub tls_cert: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key: Option<PathBuf>,
     /// Calls being rated, waiting or performed at once; the next is answered busy before it is rated.
     #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
@@ -111,14 +117,15 @@ impl Config {
         .map_err(|e| e.to_string())
     }
 
-    /// Where the listener listens, checked by `p_act`'s constructor: **loopback only** (an IP literal in 127.0.0.0/8 or `::1`
-    /// with a port from 1 to 65535: no host name, no port 0, no `0.0.0.0`), with no way to widen it. This transport has no
-    /// TLS; a host that must be reached from elsewhere is reached through an SSH forward or a proxy that ends TLS.
+    /// Where the listener listens and with what, checked by `p_act`'s constructor: an IP literal with a port from 1 to 65535
+    /// (no host name, no port 0); **loopback only** unless `tls_cert` and `tls_key` are both given (absolute paths: both or
+    /// neither), which let it be any address.
     ///
     /// # Errors
     /// `listen: ...` and the rule it breaks, never the value.
     pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
-        p_act::service::http::HttpSettings::new(&self.listen).map_err(|e| e.to_string())
+        p_act::service::http::HttpSettings::configured(&self.listen, self.tls_cert.as_deref(), self.tls_key.as_deref())
+            .map_err(|e| e.to_string())
     }
 
     /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
@@ -185,6 +192,39 @@ mod tests {
         ] {
             let error = Config::parse(text).unwrap_err();
             assert!(error.contains(needle), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_tls_files_are_both_or_neither_absolute_and_only_with_them_may_the_listener_leave_loopback() {
+        let cert_key = r#""tls_cert":"/etc/probe/tls.pem", "tls_key":"/etc/probe/tls.key""#;
+        // Neither: the default, loopback only; the two are None.
+        let plain = Config::parse(MINIMAL).unwrap();
+        assert_eq!((plain.tls_cert.as_deref(), plain.tls_key.as_deref()), (None, None));
+        assert!(plain.http_settings().is_ok());
+        // Both: any address, the paths kept.
+        let tls = Config::parse(&with(&format!(r#""listen":"10.1.2.3:8443", {cert_key}"#))).unwrap();
+        assert_eq!(tls.tls_cert.as_deref(), Some(Path::new("/etc/probe/tls.pem")));
+        assert_eq!(tls.tls_key.as_deref(), Some(Path::new("/etc/probe/tls.key")));
+        assert!(tls.http_settings().is_ok());
+        // Both with a loopback address is allowed too.
+        assert!(Config::parse(&with(cert_key)).is_ok());
+        // Refused, each naming its member (never a value).
+        for (extra, needle) in [
+            (r#""tls_cert":"/etc/probe/tls.pem""#, "tls_key: tls_cert is given and needs it"),
+            (r#""tls_key":"/etc/probe/tls.key""#, "tls_cert: tls_key is given and needs it"),
+            (r#""tls_cert":"tls.pem", "tls_key":"/etc/probe/tls.key""#, "tls_cert: not an absolute path"),
+            (r#""tls_cert":"/etc/probe/tls.pem", "tls_key":"tls.key""#, "tls_key: not an absolute path"),
+            (r#""listen":"10.1.2.3:8443""#, "listen: not a loopback address"),
+            (r#""listen":"0.0.0.0:8443""#, "listen: not a loopback address"),
+            (r#""listen":"example.org:8443", "tls_cert":"/a", "tls_key":"/b""#, "listen: not an IP address and a port"),
+            (r#""listen":"10.1.2.3:0", "tls_cert":"/a", "tls_key":"/b""#, "listen: port 0"),
+        ] {
+            let error = Config::parse(&with(extra)).unwrap_err();
+            assert!(error.contains(needle), "{extra}: {error}");
+            for value in ["10.1.2.3", "tls.pem", "tls.key", "example.org"] {
+                assert!(!error.contains(value), "the value {value} is not echoed: {error}");
+            }
         }
     }
 

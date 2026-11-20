@@ -8,6 +8,8 @@ minimal: Config {
     pledge_uid: None,
     used_dir: "/var/lib/probe/used",
     listen: "127.0.0.1:8765",
+    tls_cert: None,
+    tls_key: None,
     max_waiting: 16,
     probe: "/usr/local/bin/probe",
     host_key: "/etc/ssh/ssh_host_ed25519_key",
@@ -26,11 +28,13 @@ every member: Config {
     ),
     used_dir: "/u",
     listen: "127.0.0.1:1",
+    tls_cert: None,
+    tls_key: None,
     max_waiting: 3,
     probe: "/p",
     host_key: "/hk",
 }
-an unknown member: unknown field `nonsense`, expected one of `host`, `person`, `confirmed_key`, `automatic_key`, `service_key`, `pledge_socket`, `pledge_uid`, `used_dir`, `listen`, `max_waiting`, `probe`, `host_key` at line 1 column 86
+an unknown member: unknown field `nonsense`, expected one of `host`, `person`, `confirmed_key`, `automatic_key`, `service_key`, `pledge_socket`, `pledge_uid`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `probe`, `host_key` at line 1 column 86
 a member given twice: not one JSON object: member `person` appears twice
 a member missing: missing field `confirmed_key` at line 1 column 16
 not an object: not one JSON object: document is not one JSON object: invalid type: sequence, expected an object at line 1 column 0
@@ -42,6 +46,6 @@ max_waiting 0: max_waiting: at least 1
 listen: a host name: listen: not an IP address and a port
 listen: no port: listen: not an IP address and a port
 listen: port 0: listen: port 0 is not a port to listen on
-listen: every address: listen: not a loopback address (127.0.0.0/8 or ::1)
-listen: an IPv4-mapped IPv6 address: listen: not a loopback address (127.0.0.0/8 or ::1)
-listen: another machine: listen: not a loopback address (127.0.0.0/8 or ::1)
+listen: every address: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
+listen: an IPv4-mapped IPv6 address: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
+listen: another machine: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
