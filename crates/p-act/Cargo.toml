@@ -32,6 +32,9 @@ service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http
 broker-tls = ["formats", "dep:rustls", "dep:rustls-pki-types"]
 # The service's side of the broker transport (`p_act::service` with `Approver::Broker`): `service` and `broker-tls`.
 service-broker = ["service", "broker-tls"]
+# A scripted broker and the site around it, for the tests of a service's side of the broker transport (`p_act::service::broker_testkit`,
+# doc(hidden)): for tests only, never for a release. Needs `ssh-keygen`.
+broker-test-support = ["service-broker", "dep:rcgen"]
 # TLS for `pact`'s HTTP client (stage 2). Without it `pact` speaks plain http only.
 pact-tls = ["pact", "https-client"]
 # The https client that every program uses to send something to a server it names (`p_act::https`): TLS 1.3 only, one root from
@@ -54,6 +57,8 @@ ureq = { version = "=3.5.2", default-features = false, optional = true }
 # Only to recognise a refused certificate in an error of the TLS handshake (feature pact-tls).
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 rustls-pki-types = { version = "1.15", features = ["std"], optional = true }
+# Only for `broker-test-support`: the test CA of the scripted broker.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
 base64 = { version = "0.23", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["raw_value"], optional = true }
