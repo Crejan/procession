@@ -251,3 +251,92 @@ fn a_record_line_with_a_repeated_key_is_a_break_and_never_read_as_either_value()
 fn key_metadata_with_a_repeated_key_is_no_metadata() {
     assert!(p_ermit::json::from_slice::<Value>(br#"{"purpose":"shared","purpose":"bound"}"#).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// The record's order of time.
+
+#[test]
+fn an_entry_is_stamped_under_the_lock_so_writers_cannot_swap_and_never_earlier_than_the_one_before() {
+    let rig = Rig::stepping(1000);
+    let shared = std::sync::Arc::clone(&rig.shared);
+    let mut guard = rig.shared.record.lock().expect("lock");
+    // Writer A starts while the record is locked: before the fix it read the clock first (1000) and waited.
+    let a = std::thread::spawn(move || shared.event("a", json!({})));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // Writer B gets in first, with a later reading (1001).
+    let mut entry = json!({"type": "event", "event": "b"});
+    entry["x"] = json!(0);
+    guard.append(rig.shared.now(), entry).expect("b");
+    drop(guard);
+    a.join().expect("a");
+    let record = rig.record(); // fails if the record's own check finds a break
+    let time = |name: &str| {
+        record.iter().find(|e| e["event"] == name).and_then(|e| e["time"].as_str().map(str::to_owned)).expect(name)
+    };
+    assert!(time("a") > time("b"), "A was stamped after it got the lock, so after B: {} {}", time("a"), time("b"));
+}
+
+#[test]
+fn a_clock_that_steps_back_gives_the_entry_the_time_of_the_one_before_and_the_record_still_verifies() {
+    let rig = Rig::stepping(5000);
+    rig.shared.event("first", json!({}));
+    {
+        let mut record = rig.shared.record.lock().expect("lock");
+        let earlier = p_act::Timestamp::from_unix(10).expect("time");
+        record.append(earlier, json!({"type": "event", "event": "stepped-back"})).expect("append");
+    }
+    let record = rig.record();
+    assert_eq!(record[0]["time"], record[1]["time"], "the earlier reading is not written");
+    // And across a restart: the last entry's time is what a new one is held to.
+    let mut rig = rig;
+    rig.restart();
+    {
+        let mut record = rig.shared.record.lock().expect("lock");
+        record
+            .append(p_act::Timestamp::from_unix(10).expect("time"), json!({"type": "event", "event": "later"}))
+            .expect("append");
+    }
+    assert!(rig.record().iter().all(|e| e.get("time").is_some()));
+}
+
+#[test]
+fn many_connections_writing_at_once_under_cpu_load_leave_a_record_that_verifies() {
+    // Bounded by an alarm: a hang kills the test process after two minutes rather than the whole run.
+    // SAFETY: alarm has no preconditions.
+    unsafe { libc::alarm(120) };
+    let rig = Rig::live([], |_| {});
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let burners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut x = 1_u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                }
+                x
+            })
+        })
+        .collect();
+    let writers: Vec<_> = (0..8)
+        .map(|w| {
+            let shared = std::sync::Arc::clone(&rig.shared);
+            std::thread::spawn(move || {
+                for i in 0..40 {
+                    shared.event("load", json!({"w": w, "i": i}));
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for burner in burners {
+        burner.join().expect("burner");
+    }
+    // SAFETY: as above; the alarm is cancelled.
+    unsafe { libc::alarm(0) };
+    let record = rig.record(); // asserts no break
+    assert_eq!(record.iter().filter(|e| e["event"] == "load").count(), 8 * 40);
+}

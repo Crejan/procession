@@ -57,6 +57,8 @@ pub struct Record {
     file: Box<dyn Sink>,
     seq: u64,
     last_hash: Option<String>,
+    /// The time of the last entry: no entry is ever written with an earlier one.
+    last_time: Option<Timestamp>,
 }
 
 /// Where entries are written: a file, or in a test something that fails.
@@ -209,14 +211,15 @@ impl Record {
             file = open_locked(path, wait)?;
             lines.drain(..old);
         }
-        let (seq, last_hash) = match lines.last() {
+        let (seq, last_hash, last_time) = match lines.last() {
             Some(last) => {
                 let seq = field(last, "seq").and_then(|v| v.as_u64()).unwrap_or(lines.len() as u64);
-                (seq, Some(hash_line(last)))
+                let time = field(last, "time").and_then(|t| t.as_str().and_then(|t| t.parse::<Timestamp>().ok()));
+                (seq, Some(hash_line(last)), time)
             }
-            None => (0, None),
+            None => (0, None, None),
         };
-        Ok((Self { path: path.to_owned(), file: Box::new(file), seq, last_hash }, opened))
+        Ok((Self { path: path.to_owned(), file: Box::new(file), seq, last_hash, last_time }, opened))
     }
 
     /// A record whose writes always fail, to test what happens then.
@@ -228,7 +231,7 @@ impl Record {
                 Err(std::io::Error::other("disk full"))
             }
         }
-        Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), seq: 0, last_hash: None }
+        Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), seq: 0, last_hash: None, last_time: None }
     }
 
     /// Appends one entry and flushes it to disk. `entry` holds the members
@@ -245,6 +248,11 @@ impl Record {
         };
         members.insert("schema_version".into(), 1.into());
         members.insert("seq".into(), (self.seq + 1).into());
+        // The record's rule: an entry's time is never earlier than the one before it (`pledge history --verify` calls it
+        // broken otherwise). The time is read under the same lock as the append (`Shared::append`), so writers on several
+        // connections cannot swap; and if the clock still reads earlier (it was stepped back), the entry carries the time
+        // of the one before it.
+        let now = self.last_time.map_or(now, |last| now.max(last));
         members.insert("time".into(), now.to_string().into());
         members.insert("prev".into(), self.last_hash.clone().map_or(Value::Null, Value::String));
         let line = serde_json::to_vec(&Value::Object(members)).map_err(|e| Error::Refused(e.to_string()))?;
@@ -253,6 +261,7 @@ impl Record {
         self.file.write_durably(&data).map_err(Error::io(format!("writing {}", self.path.display())))?;
         self.seq += 1;
         self.last_hash = Some(hash_line(&line));
+        self.last_time = Some(now);
         Ok(())
     }
 }
