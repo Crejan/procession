@@ -3,6 +3,7 @@
 #   sh /ci/inside/user-step.sh fetch            cargo fetch --locked: the only step that uses the network
 #   sh /ci/inside/user-step.sh test UMASK       the workspace's tests under umask 022, 002 or 077, strict switches on
 #   sh /ci/inside/user-step.sh clippy           clippy over every target, warnings are errors
+#   sh /ci/inside/user-step.sh clippy-sets      crates/p-act/proposals/clippy-sets.sh: clippy per feature set of p-act and p-ermit
 #   sh /ci/inside/user-step.sh pact-guard       p-act with pact-tls,toml,guard-preserve-order, strict switches on
 # Entered as root (container exec), run through `su - builder -c` so that the environment is a login shell's. The exit code
 # is the command's. Prints the command before running it, so that the log says what ran.
@@ -34,10 +35,18 @@ case "$WHICH" in
   clippy)
     COMMAND="env $PLAIN cargo clippy --workspace --all-targets --offline -- -D warnings"
     ;;
+  clippy-sets)
+    # Clippy for each feature set of p-act and p-ermit on its own: the workspace run above unifies features and hides what
+    # shows with one set only. The list of sets is the workspace's, in its own script, run unchanged: it is not repeated here.
+    # (That script stops at the first set that fails, so a failure names one set and says nothing of those after it.)
+    SETS=crates/p-act/proposals/clippy-sets.sh
+    [ -f "$CHECKOUT/$SETS" ] || stop "$CHECKOUT/$SETS is not in the checkout: the list of feature sets is there"
+    COMMAND="env $PLAIN sh $SETS"
+    ;;
   pact-guard)
     COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output"
     ;;
-  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, pact-guard)" ;;
+  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, clippy-sets, pact-guard)" ;;
 esac
 
 echo "as $BUILDER, in $CHECKOUT:"

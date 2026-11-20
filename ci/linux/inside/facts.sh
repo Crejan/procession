@@ -55,4 +55,5 @@ fact ssh ssh -V
 fact openssl openssl version
 fact sudo sudo -V
 fact restic restic version
+fact node node --version
 fact rsyslogd rsyslogd -v
