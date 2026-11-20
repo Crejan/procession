@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Error;
@@ -16,7 +16,9 @@ use crate::links::{render_links, DroppedLink, ShownLink};
 use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef};
 use crate::ops::Core;
 use crate::store::Store;
+use crate::token::{Scope, TokenView};
 use crate::views::ResourceView;
+use uuid::Uuid;
 
 /// `schema_version` of every body.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -68,7 +70,21 @@ pub struct ResourcePatch {
     pub unset_capabilities: Vec<String>,
 }
 
-/// What a surface asks. `holder` names whose reservation is meant when it is not the caller's (administrators).
+/// Which reservation: the one of `holder` (default: the caller) on `resource`, or one by its identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Which {
+    /// By resource and holder (the command line).
+    Held {
+        /// The resource.
+        resource: String,
+        /// Whose; `None` is the caller's.
+        holder: Option<String>,
+    },
+    /// By the reservation's identifier (the API).
+    Id(Uuid),
+}
+
+/// What a surface asks.
 #[derive(Debug, Clone)]
 pub enum Request {
     /// List resources.
@@ -96,44 +112,34 @@ pub enum Request {
     },
     /// Set, move or remove the end.
     Extend {
-        /// Which.
-        resource: String,
-        /// Whose reservation.
-        holder: Option<String>,
+        /// Which reservation.
+        which: Which,
         /// New end or none.
         until: Option<Timestamp>,
     },
     /// Release.
     Release {
-        /// Which.
-        resource: String,
-        /// Whose reservation.
-        holder: Option<String>,
+        /// Which reservation.
+        which: Which,
     },
     /// Share.
     Share {
-        /// Which.
-        resource: String,
-        /// Whose reservation.
-        holder: Option<String>,
+        /// Which reservation.
+        which: Which,
         /// With whom.
         logins: Vec<String>,
     },
     /// Stop sharing.
     Unshare {
-        /// Which.
-        resource: String,
-        /// Whose reservation.
-        holder: Option<String>,
+        /// Which reservation.
+        which: Which,
         /// With whom.
         logins: Vec<String>,
     },
     /// Hand over.
     HandOver {
-        /// Which.
-        resource: String,
-        /// Whose reservation.
-        holder: Option<String>,
+        /// Which reservation.
+        which: Which,
         /// To whom.
         to: String,
     },
@@ -187,12 +193,26 @@ pub enum Request {
         /// `true` retires.
         retire: bool,
     },
+    /// Make a token.
+    TokenCreate {
+        /// What it is for.
+        scope: Scope,
+        /// Its end.
+        expires: Option<Timestamp>,
+    },
+    /// The caller's view of the tokens.
+    TokenList,
+    /// Revoke a token.
+    TokenRevoke {
+        /// Its short id.
+        id: String,
+    },
     /// Who the server thinks the caller is.
     Me,
 }
 
 /// A reservation as a surface shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservationRecord {
     /// Identifier.
     pub id: String,
@@ -229,7 +249,7 @@ fn reservation_record(r: &Reservation, name: &str) -> ReservationRecord {
 }
 
 /// A resource as a surface shows it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceRecord {
     /// Id.
     pub id: String,
@@ -260,7 +280,7 @@ pub struct ResourceRecord {
     /// When retired.
     pub retired: Option<Timestamp>,
     /// `free`, `held` or `retired`.
-    pub state: &'static str,
+    pub state: String,
     /// Whether the caller holds a place.
     pub mine: bool,
     /// Open reservations.
@@ -268,7 +288,7 @@ pub struct ResourceRecord {
 }
 
 /// One event of the history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     /// Position.
     pub seq: u64,
@@ -331,7 +351,7 @@ fn event_record(e: &Event) -> EventRecord {
 }
 
 /// One resource's answer to "is it reserved".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BusyItem {
     /// The resource.
     pub resource: String,
@@ -342,7 +362,7 @@ pub struct BusyItem {
 }
 
 /// What a `busy` request answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BusyRecord {
     /// Exit code: 0 all free, 3 at least one reserved.
     pub code: u8,
@@ -351,7 +371,7 @@ pub struct BusyRecord {
 }
 
 /// What a request answers: one record type per object, tagged `type` in JSON.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Reply {
     /// `resources`
@@ -393,6 +413,22 @@ pub enum Reply {
         /// What.
         what: String,
     },
+    /// A token that was just made: the only time its secret is shown.
+    Token {
+        /// Short id (for `list` and `revoke`).
+        id: String,
+        /// What it is for.
+        scope: String,
+        /// The secret.
+        secret: String,
+        /// Its end.
+        expires: Option<Timestamp>,
+    },
+    /// Tokens.
+    Tokens {
+        /// What the caller may see.
+        tokens: Vec<TokenOut>,
+    },
     /// The caller.
     Me {
         /// Login.
@@ -402,6 +438,27 @@ pub enum Reply {
         /// Whether the caller is an administrator of the server.
         admin: bool,
     },
+}
+
+/// A token as a surface lists it (never the secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenOut {
+    /// Short id.
+    pub id: String,
+    /// What it is for.
+    pub scope: String,
+    /// Who made it.
+    pub created_by: String,
+    /// Its end.
+    pub expires: Option<Timestamp>,
+    /// For a person token: when the groups it would act with were last asserted through the proxy.
+    pub groups_as_of: Option<Timestamp>,
+}
+
+impl From<TokenView> for TokenOut {
+    fn from(v: TokenView) -> Self {
+        TokenOut { id: v.id, scope: v.scope.to_string(), created_by: v.created_by, expires: v.expires, groups_as_of: v.groups_as_of }
+    }
 }
 
 impl Reply {
@@ -478,7 +535,7 @@ fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) ->
         note: res.note.clone(),
         source: res.source.clone(),
         retired: res.retired,
-        state,
+        state: state.to_owned(),
         mine: v.held.iter().any(|h| h.reservation.holder == actor.login),
         reservations: v.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect(),
     }
@@ -529,6 +586,14 @@ fn holders_record<S: Store>(core: &Core<S>, resource: &str, now: Timestamp) -> R
     Ok(core.view(resource, now)?.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect())
 }
 
+/// The open reservation a request means.
+fn reserved<S: Store>(core: &Core<S>, actor: &Actor, which: &Which, now: Timestamp) -> Result<Reservation, ApiError> {
+    Ok(match which {
+        Which::Held { resource, holder } => core.open_reservation(resource, holder.as_deref().unwrap_or(&actor.login), now)?,
+        Which::Id(id) => core.reservation_by_id(*id, now)?,
+    })
+}
+
 fn busy_item(resource: &str, holders: &[NoticeHolder]) -> BusyItem {
     let b = busy_from_holders(holders);
     BusyItem { resource: resource.to_owned(), held: b.code != crate::host::EXIT_FREE, line: b.stdout }
@@ -540,7 +605,6 @@ fn busy_item(resource: &str, holders: &[NoticeHolder]) -> BusyItem {
 /// The core's refusal as [`ApiError`] (closed `code`), or `unavailable` if the store failed.
 pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request: Request) -> Done {
     core.expire(now)?;
-    let target = |holder: &Option<String>| holder.clone().unwrap_or_else(|| actor.login.clone());
     match request {
         Request::List(f) => {
             let resources = core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| resource_record(core, actor, v)).collect();
@@ -558,30 +622,39 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let r = core.reserve(actor, &resource, &purpose, until, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &actor.login)))
         }
-        Request::Extend { resource, holder, until } => {
-            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
-            let r = core.extend(actor, id, until, now)?;
+        Request::Extend { which, until } => {
+            let r = reserved(core, actor, &which, now)?;
+            let r = core.extend(actor, r.id, until, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
         }
-        Request::Release { resource, holder } => {
-            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
-            let reason = core.release(actor, id, now)?;
-            Ok(Reply::Released { resource, reason: word(&reason) })
+        Request::Release { which } => {
+            let r = reserved(core, actor, &which, now)?;
+            let reason = core.release(actor, r.id, now)?;
+            Ok(Reply::Released { resource: r.resource, reason: word(&reason) })
         }
-        Request::Share { resource, holder, logins } => {
-            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
-            let r = core.share(actor, id, &logins, now)?;
+        Request::Share { which, logins } => {
+            let r = reserved(core, actor, &which, now)?;
+            let r = core.share(actor, r.id, &logins, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
         }
-        Request::Unshare { resource, holder, logins } => {
-            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
-            let r = core.unshare(actor, id, &logins, now)?;
+        Request::Unshare { which, logins } => {
+            let r = reserved(core, actor, &which, now)?;
+            let r = core.unshare(actor, r.id, &logins, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
         }
-        Request::HandOver { resource, holder, to } => {
-            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
-            let r = core.hand_over(actor, id, &to, now)?;
+        Request::HandOver { which, to } => {
+            let r = reserved(core, actor, &which, now)?;
+            let r = core.hand_over(actor, r.id, &to, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::TokenCreate { scope, expires } => {
+            let (secret, rec) = core.token_create(actor, scope, expires, now)?;
+            Ok(Reply::Token { id: rec.id, scope: rec.scope.to_string(), secret, expires: rec.expires })
+        }
+        Request::TokenList => Ok(Reply::Tokens { tokens: core.token_list(actor)?.into_iter().map(TokenOut::from).collect() }),
+        Request::TokenRevoke { id } => {
+            core.token_revoke(actor, &id)?;
+            Ok(Reply::Done { what: "token revoked".into() })
         }
         Request::Adopt { resource, login, purpose, until } => {
             let r = core.adopt(actor, &resource, &login, &purpose, until, now)?;

@@ -42,6 +42,17 @@ askama = "0.14"
 # The templates and assets embedded into the binary (SPEC 11.2).
 rust-embed = "8"
 
+# --- The HTTP API and the local socket (SPEC 11.1, 5.2).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service", "server", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
+serde_urlencoded = "0.7"
+futures-util = { version = "0.3", default-features = false }
+
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 tempfile = "3"

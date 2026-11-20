@@ -62,16 +62,16 @@ pub fn parse(bytes: &[u8]) -> Result<ImportFile> {
 }
 
 /// One changed resource of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     /// The resource.
     pub id: String,
     /// The members of its definition that differ (`note` is never one: it is not part of the import).
-    pub fields: Vec<&'static str>,
+    pub fields: Vec<String>,
 }
 
 /// What an import does (or, with `check_only`, would do).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Plan {
     /// Resources not in the register.
     pub created: Vec<String>,
@@ -89,14 +89,14 @@ pub struct Plan {
 }
 
 /// A dropped link of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DroppedInPlan {
     /// The resource.
     pub resource: String,
     /// The link's title, escaped and cut.
     pub title: String,
-    /// Why.
-    pub why: &'static str,
+    /// Why (a fixed phrase).
+    pub why: String,
 }
 
 enum Step {
@@ -159,7 +159,7 @@ fn summarize(steps: &[Step], in_file: usize) -> Plan {
             Step::Update { def, fields, unretire } => {
                 touched += 1;
                 if !fields.is_empty() {
-                    plan.changed.push(Changed { id: def.id.clone(), fields: fields.clone() });
+                    plan.changed.push(Changed { id: def.id.clone(), fields: fields.iter().map(|f| (*f).to_owned()).collect() });
                 }
                 if *unretire {
                     plan.unretired.push(def.id.clone());

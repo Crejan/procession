@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
 use crate::model::{Event, Person, Reservation, Resource};
+use crate::token::TokenRecord;
 
 /// What one transaction may do. Every method may fail with [`Error::Storage`].
 pub trait Tx {
@@ -38,6 +39,14 @@ pub trait Tx {
     fn append_event(&mut self, e: Event) -> Result<()>;
     /// The history of a resource, oldest first.
     fn events_of(&self, resource: &str) -> Result<Vec<Event>>;
+    /// Events of every resource with a sequence number above `seq`, oldest first, at most `limit`.
+    fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>>;
+    /// Insert or replace a token record.
+    fn put_token(&mut self, t: TokenRecord) -> Result<()>;
+    /// Every token record.
+    fn tokens(&self) -> Result<Vec<TokenRecord>>;
+    /// Remove a token by id; whether there was one.
+    fn remove_token(&mut self, id: &str) -> Result<bool>;
 }
 
 /// Runs transactions: all writes of the closure happen, or none.
@@ -56,6 +65,7 @@ struct State {
     reservations: BTreeMap<Uuid, Reservation>,
     persons: BTreeMap<String, Person>,
     events: Vec<Event>,
+    tokens: BTreeMap<String, TokenRecord>,
 }
 
 /// A store in memory. A transaction works on a copy and replaces the state only if it succeeds.
@@ -140,5 +150,18 @@ impl Tx for MemTx<'_> {
     }
     fn events_of(&self, resource: &str) -> Result<Vec<Event>> {
         Ok(self.0.events.iter().filter(|e| e.resource == resource).cloned().collect())
+    }
+    fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
+        Ok(self.0.events.iter().filter(|e| e.seq > seq).take(limit).cloned().collect())
+    }
+    fn put_token(&mut self, t: TokenRecord) -> Result<()> {
+        self.0.tokens.insert(t.id.clone(), t);
+        Ok(())
+    }
+    fn tokens(&self) -> Result<Vec<TokenRecord>> {
+        Ok(self.0.tokens.values().cloned().collect())
+    }
+    fn remove_token(&mut self, id: &str) -> Result<bool> {
+        Ok(self.0.tokens.remove(id).is_some())
     }
 }

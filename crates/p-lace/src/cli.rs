@@ -19,7 +19,7 @@ use jiff::{civil, Timestamp};
 use p_ermit::text;
 use serde_json::Value;
 
-use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, ResourceRecord, ReservationRecord, StateFilter};
+use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, ResourceRecord, ReservationRecord, StateFilter, Which};
 use crate::config::{Config, Dur, DEFAULT_PATH};
 use crate::host::{holder_line, NoticeHolder};
 use crate::identity::{socket_actor, SystemAccounts};
@@ -27,6 +27,7 @@ use crate::import::{parse as parse_import, MAX_IMPORT_BYTES};
 use crate::model::{Actor, ResourceDef, Surface};
 use crate::ops::Core;
 use crate::sqlite::SqliteStore;
+use crate::token::Scope;
 
 /// How the answer is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -211,8 +212,41 @@ pub enum Command {
         #[command(subcommand)]
         command: ResourceCommand,
     },
+    /// Tokens for scripts, hosts and yourself.
+    Token {
+        /// What to do.
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
     /// Who the server thinks you are.
     Me,
+}
+
+/// `place token ...`
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Make a token; its secret is shown once.
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["read", "host", "person"])))]
+    Create {
+        /// A token that may read everything (administrators).
+        #[arg(long)]
+        read: bool,
+        /// A token for one host, to read its notice and reserve for its users (administrators).
+        #[arg(long, value_name = "RESOURCE")]
+        host: Option<String>,
+        /// A token for yourself.
+        #[arg(long)]
+        person: bool,
+        #[command(flatten)]
+        ending: Ending,
+    },
+    /// List tokens.
+    List,
+    /// Revoke a token.
+    Revoke {
+        /// Its id, from `list`.
+        id: String,
+    },
 }
 
 /// The members a resource is defined by on the command line.
@@ -435,7 +469,7 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
         line("link", format!("{}: {}", shown(&l.title, 100), shown(&l.url, 400)));
     }
     for d in &r.dropped_links {
-        line("dropped link", format!("{}: {}", d.title, d.why));
+        line("dropped link", format!("{}: {}", shown(&d.title, 64), shown(&d.why, 100)));
     }
     line("note", shown(&r.note, 200));
     if let Some(t) = r.retired {
@@ -483,7 +517,7 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
     out.push_str(&list("un-retired", &p.unretired));
     out.push_str(&list("retired", &p.retired));
     for d in &p.dropped_links {
-        out.push_str(&format!("dropped link: {} {}: {}\n", shown(&d.resource, 64), d.title, d.why));
+        out.push_str(&format!("dropped link: {} {}: {}\n", shown(&d.resource, 64), shown(&d.title, 64), shown(&d.why, 100)));
     }
     out.push_str(&format!("unchanged: {}\n", p.unchanged));
     out
@@ -511,7 +545,30 @@ fn render(reply: &Reply, check: bool) -> (u8, String) {
             (b.code, out)
         }
         Reply::Plan(p) => ok(plan_text(p, check)),
-        Reply::Done { what } => ok(format!("{what} changed\n")),
+        Reply::Done { what } => ok(format!("{what}{}\n", if what.ends_with("revoked") { "" } else { " changed" })),
+        Reply::Token { id, scope, secret, expires } => ok(format!(
+            "token {} ({}){}\n{}\nThis is the only time the secret is shown; it is not kept.\n",
+            shown(id, 16),
+            shown(scope, 80),
+            expires.map_or_else(String::new, |e| format!(", until {e}")),
+            shown(secret, 100)
+        )),
+        Reply::Tokens { tokens } => {
+            if tokens.is_empty() {
+                return (0, String::new());
+            }
+            let mut rows = vec![vec!["ID".to_owned(), "SCOPE".into(), "MADE BY".into(), "UNTIL".into(), "GROUPS AS OF".into()]];
+            for t in tokens {
+                rows.push(vec![
+                    shown(&t.id, 16),
+                    shown(&t.scope, 80),
+                    shown(&t.created_by, 64),
+                    t.expires.map_or_else(|| "-".to_owned(), |e| e.to_string()),
+                    t.groups_as_of.map_or_else(|| "-".to_owned(), |e| e.to_string()),
+                ]);
+            }
+            ok(table(&rows))
+        }
         Reply::Me { login, groups, admin } => ok(format!(
             "{} (groups: {}){}\n",
             shown(login, 64),
@@ -558,7 +615,7 @@ fn members_into_def(id: &str, m: Members) -> ResourceDef {
 fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
     let (now, tz) = (env.now, &env.tz);
     let mut check = false;
-    let holder = |w: Whose| w.holder;
+    let which = |resource: String, w: Whose| Which::Held { resource, holder: w.holder };
     let req = match command {
         Command::List { kind, labels, free, mine, held, retired } => {
             let state = [(free, StateFilter::Free), (mine, StateFilter::Mine), (held, StateFilter::Held), (retired, StateFilter::Retired)]
@@ -573,12 +630,12 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
             if !open_ended && e.until.is_none() && e.duration.is_none() {
                 return Err("extend needs --until, --for or --open-ended".to_owned());
             }
-            Request::Extend { resource: id, holder: holder(whose), until: ending(&e, now, tz)? }
+            Request::Extend { which: which(id, whose), until: ending(&e, now, tz)? }
         }
-        Command::Release { id, whose } => Request::Release { resource: id, holder: holder(whose) },
-        Command::Share { id, logins, whose } => Request::Share { resource: id, holder: holder(whose), logins },
-        Command::Unshare { id, logins, whose } => Request::Unshare { resource: id, holder: holder(whose), logins },
-        Command::HandOver { id, login, whose } => Request::HandOver { resource: id, holder: holder(whose), to: login },
+        Command::Release { id, whose } => Request::Release { which: which(id, whose) },
+        Command::Share { id, logins, whose } => Request::Share { which: which(id, whose), logins },
+        Command::Unshare { id, logins, whose } => Request::Unshare { which: which(id, whose), logins },
+        Command::HandOver { id, login, whose } => Request::HandOver { which: which(id, whose), to: login },
         Command::Adopt { id, login, purpose, ending: e } => Request::Adopt { resource: id, login, purpose, until: ending(&e, now, tz)? },
         Command::Note { id, text } => Request::EditNote { resource: id, note: text },
         Command::Busy { ids, labels } => Request::Busy { resources: ids, labels },
@@ -627,6 +684,22 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
                 },
             },
             ResourceCommand::Retire { id, undo } => Request::ResourceRetire { id, retire: !undo },
+        },
+        Command::Token { command } => match command {
+            TokenCommand::Create { read, host, person, ending: e } => {
+                let scope = if read {
+                    Scope::Read
+                } else if let Some(resource) = host {
+                    Scope::Host { resource }
+                } else if person {
+                    Scope::Person { login: String::new() } // the caller's own: filled in by `run`, which knows the login
+                } else {
+                    return Err("token create needs --read, --host or --person".to_owned());
+                };
+                Request::TokenCreate { scope, expires: ending(&e, now, tz)? }
+            }
+            TokenCommand::List => Request::TokenList,
+            TokenCommand::Revoke { id } => Request::TokenRevoke { id },
         },
         Command::Me => Request::Me,
     };
@@ -689,6 +762,10 @@ where
     if let Err(e) = core.see(&actor.login, "", "", &actor.groups, Surface::Cli, env.now) {
         return error_outcome(format, &e.into());
     }
+    let request = match request {
+        Request::TokenCreate { scope: Scope::Person { .. }, expires } => Request::TokenCreate { scope: Scope::Person { login: actor.login.clone() }, expires },
+        other => other,
+    };
     match execute(&core, &actor, env.now, request) {
         Ok(reply) => {
             let (code, out) = render(&reply, check);

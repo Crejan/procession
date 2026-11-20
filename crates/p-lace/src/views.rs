@@ -60,6 +60,17 @@ impl<S: Store> Core<S> {
         })
     }
 
+    /// An open reservation by identifier (one whose end has come is not open).
+    ///
+    /// # Errors
+    /// `unknown-reservation`.
+    pub fn reservation_by_id(&self, id: uuid::Uuid, now: Timestamp) -> Result<Reservation> {
+        self.store
+            .transaction(|tx| tx.reservation(id))?
+            .filter(|r| r.until.is_none_or(|u| u > now))
+            .ok_or_else(|| Refusal::new(Code::UnknownReservation, "reservation", "does not exist").into())
+    }
+
     /// The open reservation of `login` on `resource`.
     ///
     /// # Errors

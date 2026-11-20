@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::error::{Code, Error, Refusal, Result};
 use crate::model::{Event, Person, Reservation, Resource};
 use crate::store::{Store, Tx};
+use crate::token::{Scope, TokenRecord};
 
 /// `PRAGMA application_id`: "plac".
 const APPLICATION_ID: i64 = 0x706C_6163;
@@ -61,6 +62,11 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX events_by_resource ON events(resource, seq);
      CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
      CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;",
+    // 2: tokens (SHA-256 of the secret; the secret is never stored)
+    "CREATE TABLE tokens (
+         id TEXT PRIMARY KEY, hash BLOB NOT NULL, scope TEXT NOT NULL, created_by TEXT NOT NULL,
+         created INTEGER NOT NULL, expires INTEGER
+     ) STRICT;",
 ];
 
 /// The register in a SQLite file.
@@ -393,12 +399,56 @@ impl Tx for SqlTx<'_> {
     }
 
     fn events_of(&self, resource: &str) -> Result<Vec<Event>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT seq, at, kind, resource, reservation, by, surface, call_id, reason, detail FROM events WHERE resource = ?1 ORDER BY seq")
-            .map_err(|e| db(&e))?;
+        self.events("WHERE resource = ?1 ORDER BY seq", &[&resource])
+    }
+
+    fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
+        let seq = i64::try_from(seq).map_err(|_| storage("a sequence number is out of range"))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.events("WHERE seq > ?1 ORDER BY seq LIMIT ?2", &[&seq, &limit])
+    }
+
+    fn put_token(&mut self, t: TokenRecord) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO tokens (id, hash, scope, created_by, created, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET hash = ?2, scope = ?3, created_by = ?4, created = ?5, expires = ?6",
+                params![t.id, t.hash.as_slice(), t.scope.to_string(), t.created_by, ts(t.created)?, opt_ts(t.expires)?],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn tokens(&self) -> Result<Vec<TokenRecord>> {
+        let mut stmt = self.0.prepare_cached("SELECT id, hash, scope, created_by, created, expires FROM tokens ORDER BY created, id").map_err(|e| db(&e))?;
         let rows = stmt
-            .query_map([resource], |r| {
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?)))
+            .map_err(|e| db(&e))?;
+        rows.map(|row| {
+            let (id, hash, scope, created_by, created, expires) = row.map_err(|e| db(&e))?;
+            Ok(TokenRecord {
+                id,
+                hash: <[u8; 32]>::try_from(hash.as_slice()).map_err(|_| storage("a stored token hash has the wrong length"))?,
+                scope: Scope::parse(&scope).map_err(|_| storage("a stored token scope is not valid"))?,
+                created_by,
+                created: from_ts(created)?,
+                expires: from_opt_ts(expires)?,
+            })
+        })
+        .collect()
+    }
+
+    fn remove_token(&mut self, id: &str) -> Result<bool> {
+        self.0.execute("DELETE FROM tokens WHERE id = ?1", [id]).map(|n| n > 0).map_err(|e| db(&e))
+    }
+}
+
+impl SqlTx<'_> {
+    fn events(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Event>> {
+        let sql = format!("SELECT seq, at, kind, resource, reservation, by, surface, call_id, reason, detail FROM events {tail}");
+        let mut stmt = self.0.prepare_cached(&sql).map_err(|e| db(&e))?;
+        let rows = stmt
+            .query_map(args, |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
             })
             .map_err(|e| db(&e))?;
