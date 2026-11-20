@@ -18,3 +18,6 @@ mod import {
 mod host {
     include!("suites/host.rs");
 }
+mod tokens {
+    include!("suites/tokens.rs");
+}

@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, Output, State, UndefinedBehavior, Value};
 use p_ermit::text;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::ResourceDef;
 
@@ -28,7 +28,7 @@ pub const MAX_URL_BYTES: usize = 2000;
 pub const FUEL: u64 = 5_000;
 
 /// A link ready to be shown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownLink {
     /// Shown text.
     pub title: String,
@@ -37,12 +37,12 @@ pub struct ShownLink {
 }
 
 /// A link that was dropped, and why (a fixed phrase, never a value).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DroppedLink {
     /// The link's title, escaped and cut (it came from outside).
     pub title: String,
-    /// Why.
-    pub why: &'static str,
+    /// Why (a fixed phrase).
+    pub why: String,
 }
 
 /// The links of a resource: what is shown, what was dropped.
@@ -137,7 +137,7 @@ pub fn render_links(def: &ResourceDef, kind_links: &KindLinks) -> LinkSet {
     for (title, template) in own.chain(of_kind) {
         match render_one(&env, template, &context) {
             Ok(url) => set.shown.push(ShownLink { title: title.to_owned(), url }),
-            Err(why) => set.dropped.push(DroppedLink { title: text::escape_clipped(title, 64).text, why }),
+            Err(why) => set.dropped.push(DroppedLink { title: text::escape_clipped(title, 64).text, why: why.to_owned() }),
         }
     }
     set

@@ -19,7 +19,8 @@ use jiff::{civil, Timestamp};
 use p_ermit::text;
 use serde_json::Value;
 
-use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, ResourceRecord, ReservationRecord, StateFilter};
+use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, ResourceRecord, ReservationRecord, StateFilter, Which};
+use crate::client::{Client, ClientError};
 use crate::config::{Config, Dur, DEFAULT_PATH};
 use crate::host::{holder_line, NoticeHolder};
 use crate::identity::{socket_actor, SystemAccounts};
@@ -27,6 +28,7 @@ use crate::import::{parse as parse_import, MAX_IMPORT_BYTES};
 use crate::model::{Actor, ResourceDef, Surface};
 use crate::ops::Core;
 use crate::sqlite::SqliteStore;
+use crate::token::Scope;
 
 /// How the answer is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -44,8 +46,14 @@ pub struct Cli {
     /// Settings file (default `/etc/p-lace.toml`; a missing file is the defaults).
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
-    /// The database file (default: `server.database` of the settings).
-    #[arg(long, global = true, value_name = "FILE")]
+    /// The server's socket (default: `server.socket` of the settings).
+    #[arg(long, global = true, value_name = "FILE", conflicts_with = "direct")]
+    pub socket: Option<PathBuf>,
+    /// Open the database yourself instead of asking the server: for the server's account and root only (the file is mode 0600).
+    #[arg(long, global = true)]
+    pub direct: bool,
+    /// The database file for `--direct` (default: `server.database` of the settings).
+    #[arg(long, global = true, value_name = "FILE", requires = "direct")]
     pub database: Option<PathBuf>,
     /// How to write the answer.
     #[arg(long, global = true, value_enum, default_value_t = Format::Text)]
@@ -211,8 +219,43 @@ pub enum Command {
         #[command(subcommand)]
         command: ResourceCommand,
     },
+    /// Tokens for scripts, hosts and yourself.
+    Token {
+        /// What to do.
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+    /// Run the server: the local socket, the HTTP API on `server.listen` (empty: off) and the sweep.
+    Serve,
     /// Who the server thinks you are.
     Me,
+}
+
+/// `place token ...`
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Make a token; its secret is shown once.
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["read", "host", "person"])))]
+    Create {
+        /// A token that may read everything (administrators).
+        #[arg(long)]
+        read: bool,
+        /// A token for one host, to read its notice and reserve for its users (administrators).
+        #[arg(long, value_name = "RESOURCE")]
+        host: Option<String>,
+        /// A token for yourself.
+        #[arg(long)]
+        person: bool,
+        #[command(flatten)]
+        ending: Ending,
+    },
+    /// List tokens.
+    List,
+    /// Revoke a token.
+    Revoke {
+        /// Its id, from `list`.
+        id: String,
+    },
 }
 
 /// The members a resource is defined by on the command line.
@@ -435,7 +478,7 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
         line("link", format!("{}: {}", shown(&l.title, 100), shown(&l.url, 400)));
     }
     for d in &r.dropped_links {
-        line("dropped link", format!("{}: {}", d.title, d.why));
+        line("dropped link", format!("{}: {}", shown(&d.title, 64), shown(&d.why, 100)));
     }
     line("note", shown(&r.note, 200));
     if let Some(t) = r.retired {
@@ -461,6 +504,18 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
     out
 }
 
+fn show_text_history(history: &[crate::api::EventRecord]) -> String {
+    history
+        .iter()
+        .map(|e| {
+            let mut parts = vec![e.seq.to_string(), e.at.to_string(), e.kind.clone(), format!("by {}", shown(&e.by, 64)), e.surface.clone()];
+            parts.extend(e.reason.clone());
+            parts.extend(e.detail.as_ref().map(|d| shown(d, 200)));
+            format!("{}\n", parts.join(" "))
+        })
+        .collect()
+}
+
 fn reservation_text(r: &ReservationRecord) -> String {
     let mut s = format!("{} holds {}: {}", shown(&r.holder, 64), shown(&r.resource, 64), holder_line(&holder_of(r)).replacen("reserved by ", "", 1));
     if !r.shared_with.is_empty() {
@@ -483,7 +538,7 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
     out.push_str(&list("un-retired", &p.unretired));
     out.push_str(&list("retired", &p.retired));
     for d in &p.dropped_links {
-        out.push_str(&format!("dropped link: {} {}: {}\n", shown(&d.resource, 64), d.title, d.why));
+        out.push_str(&format!("dropped link: {} {}: {}\n", shown(&d.resource, 64), shown(&d.title, 64), shown(&d.why, 100)));
     }
     out.push_str(&format!("unchanged: {}\n", p.unchanged));
     out
@@ -496,6 +551,7 @@ fn render(reply: &Reply, check: bool) -> (u8, String) {
         Reply::Resources { resources } => ok(list_text(resources)),
         Reply::Show { resource, history } => ok(show_text(resource, history)),
         Reply::Resource(r) => ok(show_text(r, &[])),
+        Reply::History { events, .. } => ok(show_text_history(events)),
         Reply::Who { holders, .. } => ok(if holders.is_empty() {
             "free\n".to_owned()
         } else {
@@ -511,7 +567,30 @@ fn render(reply: &Reply, check: bool) -> (u8, String) {
             (b.code, out)
         }
         Reply::Plan(p) => ok(plan_text(p, check)),
-        Reply::Done { what } => ok(format!("{what} changed\n")),
+        Reply::Done { what } => ok(format!("{what}{}\n", if what.ends_with("revoked") { "" } else { " changed" })),
+        Reply::Token { id, scope, secret, expires } => ok(format!(
+            "token {} ({}){}\n{}\nThis is the only time the secret is shown; it is not kept.\n",
+            shown(id, 16),
+            shown(scope, 80),
+            expires.map_or_else(String::new, |e| format!(", until {e}")),
+            shown(secret, 100)
+        )),
+        Reply::Tokens { tokens } => {
+            if tokens.is_empty() {
+                return (0, String::new());
+            }
+            let mut rows = vec![vec!["ID".to_owned(), "SCOPE".into(), "MADE BY".into(), "UNTIL".into(), "GROUPS AS OF".into()]];
+            for t in tokens {
+                rows.push(vec![
+                    shown(&t.id, 16),
+                    shown(&t.scope, 80),
+                    shown(&t.created_by, 64),
+                    t.expires.map_or_else(|| "-".to_owned(), |e| e.to_string()),
+                    t.groups_as_of.map_or_else(|| "-".to_owned(), |e| e.to_string()),
+                ]);
+            }
+            ok(table(&rows))
+        }
         Reply::Me { login, groups, admin } => ok(format!(
             "{} (groups: {}){}\n",
             shown(login, 64),
@@ -558,7 +637,7 @@ fn members_into_def(id: &str, m: Members) -> ResourceDef {
 fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
     let (now, tz) = (env.now, &env.tz);
     let mut check = false;
-    let holder = |w: Whose| w.holder;
+    let which = |resource: String, w: Whose| Which::Held { resource, holder: w.holder };
     let req = match command {
         Command::List { kind, labels, free, mine, held, retired } => {
             let state = [(free, StateFilter::Free), (mine, StateFilter::Mine), (held, StateFilter::Held), (retired, StateFilter::Retired)]
@@ -573,12 +652,12 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
             if !open_ended && e.until.is_none() && e.duration.is_none() {
                 return Err("extend needs --until, --for or --open-ended".to_owned());
             }
-            Request::Extend { resource: id, holder: holder(whose), until: ending(&e, now, tz)? }
+            Request::Extend { which: which(id, whose), until: ending(&e, now, tz)? }
         }
-        Command::Release { id, whose } => Request::Release { resource: id, holder: holder(whose) },
-        Command::Share { id, logins, whose } => Request::Share { resource: id, holder: holder(whose), logins },
-        Command::Unshare { id, logins, whose } => Request::Unshare { resource: id, holder: holder(whose), logins },
-        Command::HandOver { id, login, whose } => Request::HandOver { resource: id, holder: holder(whose), to: login },
+        Command::Release { id, whose } => Request::Release { which: which(id, whose) },
+        Command::Share { id, logins, whose } => Request::Share { which: which(id, whose), logins },
+        Command::Unshare { id, logins, whose } => Request::Unshare { which: which(id, whose), logins },
+        Command::HandOver { id, login, whose } => Request::HandOver { which: which(id, whose), to: login },
         Command::Adopt { id, login, purpose, ending: e } => Request::Adopt { resource: id, login, purpose, until: ending(&e, now, tz)? },
         Command::Note { id, text } => Request::EditNote { resource: id, note: text },
         Command::Busy { ids, labels } => Request::Busy { resources: ids, labels },
@@ -628,7 +707,24 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
             },
             ResourceCommand::Retire { id, undo } => Request::ResourceRetire { id, retire: !undo },
         },
+        Command::Token { command } => match command {
+            TokenCommand::Create { read, host, person, ending: e } => {
+                let scope = if read {
+                    Scope::Read
+                } else if let Some(resource) = host {
+                    Scope::Host { resource }
+                } else if person {
+                    Scope::Person { login: String::new() } // the caller's own: filled in by `run`, which knows the login
+                } else {
+                    return Err("token create needs --read, --host or --person".to_owned());
+                };
+                Request::TokenCreate { scope, expires: ending(&e, now, tz)? }
+            }
+            TokenCommand::List => Request::TokenList,
+            TokenCommand::Revoke { id } => Request::TokenRevoke { id },
+        },
         Command::Me => Request::Me,
+        Command::Serve => return Err("serve is handled before a request is built".to_owned()),
     };
     Ok((req, check))
 }
@@ -667,6 +763,9 @@ where
         }
     };
     let format = cli.format;
+    if matches!(cli.command, Command::Serve) {
+        return serve(&cli);
+    }
     let (request, check) = match request_of(cli.command, env) {
         Ok(r) => r,
         Err(why) => return fail(2, &why),
@@ -675,6 +774,25 @@ where
         Ok(c) => c,
         Err(e) => return fail(1, &e.to_string()),
     };
+    if !cli.direct {
+        let socket = cli.socket.unwrap_or_else(|| PathBuf::from(&config.server.socket));
+        let request = match request {
+            Request::TokenCreate { scope: Scope::Person { .. }, expires } => Request::TokenCreate { scope: Scope::Person { login: String::new() }, expires },
+            other => other,
+        };
+        return match Client::new(&socket).perform(&request) {
+            Ok(reply) => {
+                let (code, out) = render(&reply, check);
+                let stdout = match format {
+                    Format::Json => format!("{}\n", reply.to_json()),
+                    Format::Text => out,
+                };
+                Outcome { code, stdout, stderr: String::new() }
+            }
+            Err(ClientError::Api(e)) => error_outcome(format, &e),
+            Err(ClientError::Unreachable(why)) => fail(1, &format!("cannot reach the server: {why} (is `place serve` running? as the server's account or root, `--direct` opens the database itself)")),
+        };
+    }
     let database = cli.database.unwrap_or_else(|| PathBuf::from(&config.server.database));
     let store = match SqliteStore::open(&database) {
         Ok(s) => s,
@@ -689,6 +807,10 @@ where
     if let Err(e) = core.see(&actor.login, "", "", &actor.groups, Surface::Cli, env.now) {
         return error_outcome(format, &e.into());
     }
+    let request = match request {
+        Request::TokenCreate { scope: Scope::Person { .. }, expires } => Request::TokenCreate { scope: Scope::Person { login: actor.login.clone() }, expires },
+        other => other,
+    };
     match execute(&core, &actor, env.now, request) {
         Ok(reply) => {
             let (code, out) = render(&reply, check);
@@ -699,5 +821,49 @@ where
             Outcome { code, stdout, stderr: String::new() }
         }
         Err(e) => error_outcome(format, &e),
+    }
+}
+
+/// `place serve`: open the database (mode 0600 for this account), run the listeners until SIGTERM or Ctrl-C.
+fn serve(cli: &Cli) -> Outcome {
+    use std::sync::Arc;
+
+    use crate::identity::ProxyTrust;
+    use crate::server::{run as run_server, AppState};
+
+    let config = match Config::load(cli.config.as_deref().unwrap_or_else(|| std::path::Path::new(DEFAULT_PATH))) {
+        Ok(c) => c,
+        Err(e) => return fail(1, &e.to_string()),
+    };
+    let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).try_init();
+    let database = cli.database.clone().unwrap_or_else(|| PathBuf::from(&config.server.database));
+    let store = match SqliteStore::open(&database) {
+        Ok(s) => s,
+        Err(e) => return fail(1, &e.to_string()),
+    };
+    let proxy = match ProxyTrust::new(&config.server) {
+        Ok(p) => p,
+        Err(e) => return fail(1, &e.to_string()),
+    };
+    let tcp = if config.server.listen.is_empty() { None } else { config.server.listen.parse().ok() };
+    let state = Arc::new(AppState::new(Core::new(store, config.policy()), proxy, Box::new(SystemAccounts), Box::new(Timestamp::now)));
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(r) => r,
+        Err(_) => return fail(1, "cannot start the runtime"),
+    };
+    let socket = PathBuf::from(&config.server.socket);
+    let result = runtime.block_on(async {
+        let stop = async {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending::<()>().await } } => {}
+            }
+        };
+        run_server(state, tcp, Some(&socket), stop).await
+    });
+    match result {
+        Ok(()) => Outcome { code: 0, stdout: String::new(), stderr: String::new() },
+        Err(why) => fail(1, &why),
     }
 }

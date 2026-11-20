@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod cli;
+pub mod client;
 pub mod config;
 pub mod error;
 pub mod host;
@@ -14,9 +15,12 @@ pub mod import;
 pub mod links;
 pub mod model;
 pub mod ops;
+pub mod server;
 pub mod sqlite;
 pub mod store;
 pub mod token;
+pub mod ui;
+pub mod tokenops;
 pub mod validate;
 pub mod views;
 

@@ -34,6 +34,37 @@ pub enum Scope {
     },
 }
 
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Scope::Read => f.write_str("read"),
+            Scope::Host { resource } => write!(f, "host:{resource}"),
+            Scope::Person { login } => write!(f, "person:{login}"),
+        }
+    }
+}
+
+impl Scope {
+    /// `read`, `host:<resource>` or `person:<login>`.
+    ///
+    /// # Errors
+    /// `invalid` (the value is not echoed).
+    pub fn parse(s: &str) -> Result<Scope> {
+        let scope = if s == "read" {
+            Scope::Read
+        } else if let Some(r) = s.strip_prefix("host:") {
+            validate::word(r, "scope")?;
+            Scope::Host { resource: r.to_owned() }
+        } else if let Some(l) = s.strip_prefix("person:") {
+            validate::account(l, "scope")?;
+            Scope::Person { login: l.to_owned() }
+        } else {
+            return Err(Refusal::invalid("scope", "is not read, host:<resource> or person:<login>").into());
+        };
+        Ok(scope)
+    }
+}
+
 /// The kind of request a route is, for [`Scope::permits`]. The router maps each of its routes to one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {

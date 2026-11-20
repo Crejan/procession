@@ -60,6 +60,17 @@ impl<S: Store> Core<S> {
         })
     }
 
+    /// An open reservation by identifier (one whose end has come is not open).
+    ///
+    /// # Errors
+    /// `unknown-reservation`.
+    pub fn reservation_by_id(&self, id: uuid::Uuid, now: Timestamp) -> Result<Reservation> {
+        self.store
+            .transaction(|tx| tx.reservation(id))?
+            .filter(|r| r.until.is_none_or(|u| u > now))
+            .ok_or_else(|| Refusal::new(Code::UnknownReservation, "reservation", "does not exist").into())
+    }
+
     /// The open reservation of `login` on `resource`.
     ///
     /// # Errors
@@ -71,5 +82,23 @@ impl<S: Store> Core<S> {
             .map(|h| h.reservation)
             .find(|r| r.holder == login)
             .ok_or_else(|| Refusal::new(Code::UnknownReservation, "holder", "holds no place of this resource").into())
+    }
+}
+
+impl<S: Store> Core<S> {
+    /// The highest sequence number of any event.
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn last_event_seq(&self) -> Result<u64> {
+        self.store.transaction(|tx| tx.last_event_seq())
+    }
+
+    /// Events of every resource after `seq`, oldest first, at most `limit` (for the event stream).
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<crate::model::Event>> {
+        self.store.transaction(|tx| tx.events_after(seq, limit))
     }
 }

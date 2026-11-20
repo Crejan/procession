@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Resources{% endblock %}
+{% block content %}
+<h1>Resources</h1>
+<form class="filters" method="get" action="/">
+<label>Kind <input name="kind" value="{{ kind }}"></label>
+<label>Label <input name="label" value="{{ label }}" placeholder="room=r101"></label>
+<label>State
+<select name="state">
+<option value=""{% if state == "" %} selected{% endif %}>any</option>
+<option value="free"{% if state == "free" %} selected{% endif %}>free</option>
+<option value="held"{% if state == "held" %} selected{% endif %}>held</option>
+<option value="mine"{% if state == "mine" %} selected{% endif %}>mine</option>
+<option value="retired"{% if state == "retired" %} selected{% endif %}>retired</option>
+</select>
+</label>
+<button type="submit">Filter</button>
+</form>
+{% if cards.is_empty() %}<p class="muted">No resources.</p>{% endif %}
+<div class="cards">
+{% for c in cards %}
+<article class="card{% if c.mine %} mine{% endif %}">
+<h2><a href="{{ c.href }}">{{ c.name }}</a></h2>
+<p><span class="badge {{ c.state }}">{{ c.state }}</span> <span class="muted">{{ c.kind }}{% if c.capacity > 1 %}, {{ c.capacity }} places{% endif %}</span></p>
+{% for h in c.holders %}
+<p class="holder"><strong>{{ h.name }}</strong> ({{ h.login }}) since <time datetime="{{ h.since.iso }}">{{ h.since.text }}</time>, {% if let Some(u) = h.until %}until <time datetime="{{ u.iso }}">{{ u.text }}</time>{% else %}open-ended{% endif %}{% if !h.purpose.is_empty() %}<br>{{ h.purpose }}{% endif %}</p>
+{% endfor %}
+{% if !c.note.is_empty() %}<p class="muted">{{ c.note }}</p>{% endif %}
+{% for l in c.links %}<a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.title }}</a> {% endfor %}
+</article>
+{% endfor %}
+</div>
+{% endblock %}

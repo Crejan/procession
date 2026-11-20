@@ -37,7 +37,7 @@ impl World {
 
     fn run_with(&self, actor: Option<Actor>, extra: &[&str], args: &[&str]) -> Outcome {
         let cfg = self.dir.path().join("p-lace.toml");
-        let mut all = vec!["place".to_owned(), "--config".into(), cfg.display().to_string(), "--database".into(), self.db().display().to_string()];
+        let mut all = vec!["place".to_owned(), "--config".into(), cfg.display().to_string(), "--direct".into(), "--database".into(), self.db().display().to_string()];
         all.extend(extra.iter().map(|s| (*s).to_owned()));
         all.extend(args.iter().map(|s| (*s).to_owned()));
         run(all, &Env { now: self.now, tz: TimeZone::UTC, actor })
@@ -427,7 +427,7 @@ fn the_binary_as_the_running_account() {
     let db = dir.path().join("place.db");
     let place = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_place"))
-            .args(["--config", &cfg.display().to_string(), "--database", &db.display().to_string()])
+            .args(["--config", &cfg.display().to_string(), "--direct", "--database", &db.display().to_string()])
             .args(args)
             .output()
             .unwrap()

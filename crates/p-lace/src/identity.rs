@@ -89,6 +89,12 @@ impl ProxyTrust {
         headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(lower_name)).map(|(_, v)| *v).collect()
     }
 
+    /// Whether any header of the request is one of the four identity headers.
+    #[must_use]
+    pub fn has_identity_header(&self, headers: &[(&str, &str)]) -> bool {
+        headers.iter().any(|(n, _)| [&self.user, &self.groups, &self.name, &self.email].iter().any(|h| n.eq_ignore_ascii_case(h)))
+    }
+
     /// Decide who a request is. `headers` is every (name, value) of the request.
     ///
     /// - No identity header: `Ok(None)` (the entrance answers 401, or looks at a bearer token).

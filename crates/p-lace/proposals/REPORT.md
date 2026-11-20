@@ -1,4 +1,4 @@
-# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates and the command line
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API and the web UI
 
 ## What is built
 
@@ -93,7 +93,7 @@ JSON body, one `type` per record). The HTTP API and the socket will parse into t
 [--check]`, `resource add|edit|retire`, `me`; `--format json`, `--config`, `--database`. Exit codes 0, 1 (refused or failed),
 2 (usage), 3 (`busy` found it reserved). Text from the register is escaped when printed. **Direct mode:** until the API
 exists the command line opens the database itself as the running account (see `spec-changes.md` B11). Not built:
-`serve`, `token`, `host`, `adapter`, `act`, and the commands that go through a server (`--server`).
+`host`, `adapter`, `act`, and `--server` (HTTP to another machine with a person token).
 
 `Core::overview`, `view` and `open_reservation` (`views.rs`) are the reads the command line needed.
 
@@ -108,6 +108,71 @@ mode) and the rest of the crate, under umask 022, 002 and 077; `cargo clippy -p 
 -D warnings` clean. Not verified: the binary as another user or as root; direct mode on a database written by a running
 server (concurrent use works by SQLite's locks, but no server exists to test with); the system time zone (tests use UTC
 and a fixed offset).
+
+## The HTTP API, the local socket and tokens
+
+**Built** (`server.rs`, `client.rs`, `tokenops.rs`, `api.rs`): one axum router that parses a request into an
+`api::Request`, learns who is calling in the one way its entrance allows, checks the credential's scope
+(`Scope::permits`) and runs `api::execute`; the routes of SPEC 11.1 plus the additions of `spec-changes.md` B13; Server-Sent
+Events from the event table; entrances `Tcp(peer)` and `Unix{uid, gid}` attached by the accept loops (identity headers only
+from a trusted peer by the TCP peer address, `X-Forwarded-For` never read; on the socket only the kernel's identity;
+bearer tokens only on TCP; a bearer token together with identity headers refused); `Content-Type: application/json`
+required on every request that changes anything (B12, cross-site requests); bodies read through `p_ermit::json`
+into typed structs that refuse unknown members; token create/list/revoke/authenticate over both stores (migration 2),
+`person` token groups with the age bound, host tokens naming login and groups, never an administrator; a `header_read_timeout` of 10 s (no other
+timeouts), at most 256 connections per listener; `bind_unix` (directory
+0755, socket 0666 set explicitly, a stale socket replaced, anything else at the path refused); the 30-second sweep;
+`place serve` (SIGTERM stops it and removes the socket). The command line now goes through the socket by default
+(`client.rs`: one request becomes one or more API calls, the answer is read back into the same records); `--direct` is the
+explicit fallback for the server's account and root. `place token create|list|revoke` and `place serve` exist.
+
+**Run:** `cargo test -p p-lace --offline`, all three umasks: `tests/api.rs` (18: every route, statuses and codes, strict
+bodies and queries, the content-type rule, identity from the proxy, the peer rule, malformed headers, per-request groups,
+the socket entrance in process, token scopes for read, host and person tokens, ETag/304, the event stream with backlog
+and a later change), `tests/socket.rs` (7: the command line through a **real Unix socket** under /tmp/claude as
+different people, the same answers as `--direct`, a failing group lookup is "unavailable", one person pressing
+`reserve` on ten connections at once gets one, the socket's mode and directory and a stale socket, an unreachable server,
+`place serve` as a **process** with the kernel's real credentials over the socket and a clean SIGTERM), `tests/suites/tokens.rs`
+(5 per store) and the rest. `cargo clippy -p p-lace --offline --all-targets -- -D warnings` is clean.
+
+**Not verified, and what a real listener still needs:**
+- **TCP was never bound** (blocked here). The router is called in process with the entrance attached; the same router
+  serves the socket for real. A real TCP listener has not seen a real proxy, a real `Remote-User`, HTTP/1.1 keep-alive
+  across requests, chunked or slow bodies, or the 10-second header timeout. To try it: set `server.listen`, run `place
+  serve`, `curl -H 'Remote-User: x' -H 'Remote-Groups: g' http://127.0.0.1:8470/api/v1/me`; put the real proxy in front
+  (it must remove these headers from the client's request, SPEC 5.1).
+- Body limits are tested with whole bodies; a streamed body that is larger than `MAX_BODY_BYTES` on a real connection is
+  limited by axum's `DefaultBodyLimit` (set to the import limit) and by the route check, not tested over a connection.
+- The event stream is tested in process; slow or many listeners (a `broadcast` channel of 64 lags a slow one: it then
+  catches up by reading the events table) are not load-tested.
+- No TLS (the proxy ends it), no systemd unit (`contrib/` does not exist yet), no rate limiting, the `tracing`
+  subscriber writes to stderr only.
+- Direct mode and a running server on one database work by SQLite's locks; not tested under load.
+
+## The web UI (first version, without htmx)
+
+`ui.rs`, `templates/*.html` (askama), `assets/` (rust-embed with `debug-embed`: the bytes are in the binary in every build).
+Pages: list with filters and "mine" first, resource page (reserve, extend, share, hand over, release, note, history,
+retire), administration (tokens, new virtual resource), the page for "the proxy sent no identity". Everything shown is read
+through `api::execute` as the person who looks; every string from outside goes through `p_ermit::text` and then askama's
+HTML escaping. Changes are API calls sent by our own `assets/app.js` as JSON (B12); the page works without htmx. Strict
+Content-Security-Policy, no inline script or style (tested on every page), cache headers and ETags for assets, an asset
+URL carries the file's hash. The vendored htmx and `sse.js` are expected in `assets/vendor/` with `MANIFEST` lines
+(`file version sha256`); a test compares the embedded bytes with them and says SKIPPED while there are no files.
+
+**Run:** `tests/ui.rs` (15): policy headers; no inline script/style/handler/external origin on any page; assets (types,
+hash in the URL, immutable cache, 304, path traversal); `app.js` passes `node --check`; the vendored-hash test
+(SKIPPED: no files yet); the list (holders, links, mine first, filters); the resource page for a holder, a sharee, another
+person, a person who may not reserve, an administrator, a resource administrator, a retired resource; the admin page;
+no identity, a token, another peer, the local socket; only GET reaches pages; `<script>`, attribute break-outs and a hostile
+display name escaped; control and bidirectional characters in the register made visible; a 100 000-character text cut; and that
+**every form and button of the pages names an existing route and members the API accepts** (a stand-in for the browser
+that builds the body the way `app.js` does). All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** **no browser was used**, so `app.js` has never run (only syntax-checked with `node --check`): the
+form-to-JSON conversion, `datetime-local` handling, the confirm dialogs, the secret display, the reload on events and the
+rendering and layout are untested. The pages were never seen by a person. htmx and its SSE extension are not there.
+Accessibility, small screens (the CSS is responsive by construction, not by look) and dark mode were not looked at.
 
 ## Assumed, for the owner to confirm
 
