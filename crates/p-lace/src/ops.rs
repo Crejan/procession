@@ -25,11 +25,13 @@ pub struct Policy {
     /// How old asserted groups may be where the cache stands in for a request's groups (`token_groups_max_age`,
     /// default 7 days): person tokens and the target of a hand-over.
     pub groups_max_age: SignedDuration,
+    /// Server-wide link templates per kind (`[links.<kind>]`).
+    pub kind_links: crate::links::KindLinks,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24) }
+        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24), kind_links: crate::links::KindLinks::new() }
     }
 }
 
@@ -549,6 +551,16 @@ impl<S: Store> Core<S> {
     }
 
     // --- reading -----------------------------------------------------------------------------------------------
+
+    /// The links of a resource, rendered (SPEC 3.4): its own and the server-wide ones of its kind; links that cannot be
+    /// shown are listed as dropped.
+    ///
+    /// # Errors
+    /// `unknown-resource`.
+    pub fn links(&self, id: &str) -> Result<crate::links::LinkSet> {
+        let res = self.resource(id)?;
+        Ok(crate::links::render_links(&res.def, &self.policy.kind_links))
+    }
 
     /// A resource.
     ///

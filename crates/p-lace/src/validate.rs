@@ -127,12 +127,15 @@ pub fn resource_def(def: &ResourceDef, adapters: &dyn Fn(&str) -> bool) -> Resul
     for l in &def.links {
         plain_nonempty(&l.title, "links", MAX_LABEL_VALUE)?;
         plain_nonempty(&l.url, "links", MAX_URL)?;
+        crate::links::check_syntax(&l.url).map_err(|why| Refusal::invalid("links", why))?;
     }
     if let Some(s) = &def.status {
         plain_nonempty(&s.query, "status", MAX_URL)?;
+        crate::links::check_syntax(&s.query).map_err(|why| Refusal::invalid("status", why))?;
         for (k, v) in &s.facts {
             plain_nonempty(k, "status", MAX_LABEL_KEY)?;
             plain_nonempty(v, "status", MAX_URL)?;
+            crate::links::check_syntax(v).map_err(|why| Refusal::invalid("status", why))?;
         }
     }
     accounts(&def.reserve_groups, "reserve_groups")?;

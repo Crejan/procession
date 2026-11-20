@@ -304,3 +304,49 @@ fn an_error_names_a_hostile_id_only_escaped() {
     let f = file("p", &json!([{"id": long, "kind": "k"}]));
     assert!(core.import(&admin(), &f, false, t(0)).unwrap_err().to_string().len() < 400);
 }
+
+// --- link templates (SPEC 3.4) -------------------------------------------------------------------------------------
+
+#[test]
+fn a_link_that_does_not_render_to_an_http_url_is_dropped_and_reported_by_the_import() {
+    let core = core();
+    let f = file(
+        "p",
+        &json!([{"id": "a", "kind": "k", "links": [
+            {"title": "good", "url": "https://x/{{ id }}"},
+            {"title": "ftp", "url": "ftp://x/{{ id }}"},
+            {"title": "missing", "url": "https://x/{{ labels.nope }}"}
+        ]}]),
+    );
+    let checked = core.import(&admin(), &f, true, t(0)).unwrap();
+    let plan = core.import(&admin(), &f, false, t(0)).unwrap();
+    assert_eq!(checked, plan, "--check reports the same");
+    assert_eq!(plan.created, vec!["a"], "the import went through");
+    let dropped: Vec<_> = plan.dropped_links.iter().map(|d| (d.resource.as_str(), d.title.as_str())).collect();
+    assert_eq!(dropped, vec![("a", "ftp"), ("a", "missing")]);
+    // the stored definition keeps the links as given; what is shown leaves the dropped ones out
+    assert_eq!(core.resource("a").unwrap().def.links.len(), 3);
+    let shown = core.links("a").unwrap();
+    assert_eq!(shown.shown.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), vec!["https://x/a"]);
+    assert_eq!(shown.dropped.len(), 2);
+    // the same file again: no change, no event, and the report is still there
+    let before = core.history("a").unwrap();
+    let again = core.import(&admin(), &f, false, t(1)).unwrap();
+    assert_eq!((again.created.len(), again.changed.len(), again.unchanged), (0, 0, 1));
+    assert_eq!(again.dropped_links, plan.dropped_links);
+    assert_eq!(core.history("a").unwrap(), before);
+}
+
+#[test]
+fn a_template_that_does_not_parse_refuses_the_whole_import_naming_the_resource() {
+    let core = core();
+    let f = file(
+        "p",
+        &json!([{"id": "a", "kind": "k"}, {"id": "b", "kind": "k", "links": [{"title": "t", "url": "https://x/SECRET{{ id "}]}]),
+    );
+    let e = core.import(&admin(), &f, false, t(0)).unwrap_err();
+    assert_eq!(e.code(), Some(Code::Invalid));
+    let msg = e.to_string();
+    assert!(msg.contains("resources[1]") && msg.contains("links") && !msg.contains("SECRET"), "{msg}");
+    assert!(core.resource("a").is_err(), "all or nothing");
+}

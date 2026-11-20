@@ -28,8 +28,9 @@ uuid = { version = "1", features = ["v7", "serde"] }
 # The register: SQLite, WAL, one writer, `BEGIN IMMEDIATE` per operation (SPEC 12). `bundled` compiles SQLite in (needs
 # a C compiler). Migrations are written by hand: no rusqlite_migration.
 rusqlite = { version = "0.37", features = ["bundled"] }
-# Link templates over id, kind, name, labels, attributes with a URL-encoding formatter (SPEC 3.4).
-minijinja = "2"
+# Link templates over id, kind, name, labels, attributes with a URL-encoding formatter (SPEC 3.4); `fuel` bounds the work
+# one template may do (no new crate).
+minijinja = { version = "2", features = ["fuel"] }
 # Server-rendered web UI (SPEC 11.2).
 askama = "0.14"
 # The templates and assets embedded into the binary (SPEC 11.2).

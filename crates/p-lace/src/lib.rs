@@ -9,6 +9,7 @@ pub mod error;
 pub mod host;
 pub mod identity;
 pub mod import;
+pub mod links;
 pub mod model;
 pub mod ops;
 pub mod sqlite;

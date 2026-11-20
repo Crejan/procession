@@ -207,3 +207,21 @@ entry below is the consequence for place's SPEC text.
 place's file repeats the common shared members (`host`, `service_key`, `used_dir`, `listen`, `max_waiting`) and,
 when it exists, the broker form's; not the local approver's (`person`, `confirmed_key`, `automatic_key`,
 `pledge_socket`, `pledge_uid`).
+
+### B8. 3.4 and 9, what a template inserts into a PromQL query
+
+- **Old (3.4):** "values are inserted URL-encoded (the server's auto-escape for this template kind)"; (9) "`status.query` is a
+  PromQL instant query (a template, 3.4)".
+- **New (proposed):** "A `link` template inserts values percent-encoded. A `status.query` and a `status.facts` query are
+  templates of another kind: values are inserted **escaped for a PromQL string** (backslash, double quote, newline),
+  never percent-encoded (percent-encoding would corrupt a value with a space or a quote, and a value without escaping
+  would break out of the string)."
+- **Reason:** one auto-escape ("this template kind") is named, two kinds exist. Built: the status templates are only
+  syntax-checked at definition; nothing renders them yet.
+
+### B9. 3.4, what is "dropped"
+
+Built: a link that parses but does not render or gives a non-`http(s)` URL is not shown, and is listed in the import's
+plan every time (the definition keeps it as given). A template that does not parse refuses the import ("checked first").
+Old sentence "else the link is dropped and the import reports it" read this way; "templates" in 4's "checked first" is
+read as syntax. If the owner wants a bad result to refuse the import too, one line in `import.rs` changes.
