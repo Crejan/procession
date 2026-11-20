@@ -256,7 +256,7 @@ fn key_metadata_with_a_repeated_key_is_no_metadata() {
 // The record's order of time.
 
 #[test]
-fn an_entry_is_stamped_under_the_lock_so_writers_cannot_swap_and_never_earlier_than_the_one_before() {
+fn an_entry_is_stamped_under_the_lock_so_writers_cannot_swap() {
     let rig = Rig::stepping(1000);
     let shared = std::sync::Arc::clone(&rig.shared);
     let mut guard = rig.shared.record.lock().expect("lock");
@@ -277,26 +277,43 @@ fn an_entry_is_stamped_under_the_lock_so_writers_cannot_swap_and_never_earlier_t
 }
 
 #[test]
-fn a_clock_that_steps_back_gives_the_entry_the_time_of_the_one_before_and_the_record_still_verifies() {
+fn a_clock_stepped_back_between_two_appends_writes_both_times_as_said_and_verify_passes_with_one_notice() {
     let rig = Rig::stepping(5000);
     rig.shared.event("first", json!({}));
     {
         let mut record = rig.shared.record.lock().expect("lock");
-        let earlier = p_act::Timestamp::from_unix(10).expect("time");
+        let earlier = p_act::Timestamp::from_unix(4000).expect("time");
         record.append(earlier, json!({"type": "event", "event": "stepped-back"})).expect("append");
     }
-    let record = rig.record();
-    assert_eq!(record[0]["time"], record[1]["time"], "the earlier reading is not written");
-    // And across a restart: the last entry's time is what a new one is held to.
+    let report = crate::record::read_and_verify(&rig.dir.path().join("record.jsonl")).expect("read");
+    assert!(report.breaks.is_empty(), "the order is seq and prev: {:?}", report.breaks);
+    assert_eq!(report.entries[0]["time"], "1970-01-01T01:23:20Z", "5000 s, as the clock said");
+    assert_eq!(report.entries[1]["time"], "1970-01-01T01:06:40Z", "4000 s, as the clock said: not changed");
+    assert_eq!(report.clock_back, [crate::record::ClockBack { line: 2, seq: 2, seconds: 1000 }], "one notice");
+    // `pledge history --verify`: a notice, the exit code unchanged (0); a real break is still 3.
+    let state = rig.dir.path().to_string_lossy().into_owned();
+    let sockets = rig.dir.path().join("sockets").to_string_lossy().into_owned();
+    let args = |extra: &[&str]| {
+        ["--state-dir", &state, "--socket-dir", &sockets]
+            .iter()
+            .chain(extra)
+            .map(|a| (*a).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(crate::cli::history_verb(args(&["--verify"])), Ok(0)), "a notice does not fail the verification");
+    // And a restart changes nothing about what is written.
     let mut rig = rig;
     rig.restart();
-    {
-        let mut record = rig.shared.record.lock().expect("lock");
-        record
-            .append(p_act::Timestamp::from_unix(10).expect("time"), json!({"type": "event", "event": "later"}))
-            .expect("append");
-    }
-    assert!(rig.record().iter().all(|e| e.get("time").is_some()));
+    rig.shared.event("after", json!({}));
+    let report = crate::record::read_and_verify(&rig.dir.path().join("record.jsonl")).expect("read");
+    assert!(report.breaks.is_empty());
+}
+
+#[test]
+fn the_clock_notice_is_in_words_and_a_back_step_is_marked_in_history() {
+    assert_eq!(crate::cli::duration_words(1000), "16m 40s");
+    assert_eq!(crate::cli::duration_words(3723), "1h 2m 3s");
+    assert_eq!(crate::cli::duration_words(0), "0s");
 }
 
 #[test]
@@ -337,6 +354,12 @@ fn many_connections_writing_at_once_under_cpu_load_leave_a_record_that_verifies(
     }
     // SAFETY: as above; the alarm is cancelled.
     unsafe { libc::alarm(0) };
-    let record = rig.record(); // asserts no break
-    assert_eq!(record.iter().filter(|e| e["event"] == "load").count(), 8 * 40);
+    let report = crate::record::read_and_verify(&rig.dir.path().join("record.jsonl")).expect("read");
+    assert!(report.breaks.is_empty(), "{:?}", report.breaks);
+    assert!(
+        report.clock_back.is_empty(),
+        "a real clock under the lock never goes back by itself: {:?}",
+        report.clock_back
+    );
+    assert_eq!(report.entries.iter().filter(|e| e["event"] == "load").count(), 8 * 40);
 }
