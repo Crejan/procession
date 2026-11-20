@@ -119,8 +119,8 @@ from a trusted peer by the TCP peer address, `X-Forwarded-For` never read; on th
 bearer tokens only on TCP; a bearer token together with identity headers refused); `Content-Type: application/json`
 required on every request that changes anything (B12, cross-site requests); bodies read through `p_ermit::json`
 into typed structs that refuse unknown members; token create/list/revoke/authenticate over both stores (migration 2),
-`person` token groups with the age bound, host tokens naming login and groups, never an administrator; 5 s-free
-(no timeouts of its own except `header_read_timeout` 10 s), at most 256 connections per listener; `bind_unix` (directory
+`person` token groups with the age bound, host tokens naming login and groups, never an administrator; a `header_read_timeout` of 10 s (no other
+timeouts), at most 256 connections per listener; `bind_unix` (directory
 0755, socket 0666 set explicitly, a stale socket replaced, anything else at the path refused); the 30-second sweep;
 `place serve` (SIGTERM stops it and removes the socket). The command line now goes through the socket by default
 (`client.rs`: one request becomes one or more API calls, the answer is read back into the same records); `--direct` is the
