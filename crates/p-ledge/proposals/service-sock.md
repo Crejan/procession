@@ -124,6 +124,15 @@ refusal and nothing more.
 | `muted` | the person declined this agent three times within ten minutes |
 | `ceiling` | the rating is above the delegation's ask ceiling (mode `refuse`) |
 | `unavailable` | pledge could not ask (no terminal, no dialog possible) or could not write the record |
+| `presence-failed` | pledge asked, and the presence check could not be completed: the finger was not recognised a second time, or the key hardware answered with something pledge's table does not know. Not a decline: the person did not say no |
+
+**`presence-failed` is decided and not yet built** (the designer,
+2026-11-20, point M3 of `stage2-mac.md`, section 1.7, after the hand checks
+on a Mac). It is a passing condition (section 6): not stored, and the same
+bytes may be submitted again. It does not count toward muting. It exists
+only where the key enforces a presence check; with keys in files nothing
+produces it. A reader that does not know it yet maps it to `unknown`, as
+for every reason it does not know. It is not in `p-act`'s enum yet.
 
 p-age's first set for pledge (`not-mine`, `replayed`, `bad-call`,
 `above-ceiling`, `blocked`) differs in names, and p-robe has adopted the
@@ -154,7 +163,7 @@ is not:
 | `approved` | yes, the approval's bytes | a lost connection must not cost a second dialog |
 | `declined` | yes | the person has decided |
 | `refused`, a verdict: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | yes | the same bytes would get the same verdict |
-| `refused`, a passing condition: `limit`, `muted`, `unavailable`, and `blocked` (stage 2, the broker's) | no; may be submitted again | the condition may be gone |
+| `refused`, a passing condition: `limit`, `muted`, `unavailable`, `presence-failed` (decided, not yet built; section 5), and `blocked` (stage 2, the broker's) | no; may be submitted again | the condition may be gone |
 | `expired` | the deadline has passed: nothing is held; a submit gets `refused` / `deadline-past`, not stored | |
 | cancelled | no: the request is over; the same bytes again are a new request | |
 
