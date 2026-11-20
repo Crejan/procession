@@ -379,11 +379,10 @@ signs its clearances and everything it sends to a pledge (blocks,
 withdrawals, renewed certificates, group names), and pledge and services
 accept nothing as the broker's that it does not verify. The connections to
 the broker are TLS with a certificate from the site's own certificate
-authority, or pinned where a site has none. A service and a pledge
+authority; every site has one (section 10). A service and a pledge
 therefore hold two things, each for one purpose. The site CA's key is the
 anchor for who signed what; nothing that matters rests on anything else.
-The TLS root, or the pinned certificate, says only that a connection reaches
-the broker: it protects against delay, loss and listening, not against
+The TLS root says only that a connection reaches the broker or a service: it protects against delay, loss and listening, not against
 forgery.
 
 **The call.** What an agent signs, with its delegated key: the host and name

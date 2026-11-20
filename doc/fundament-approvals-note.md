@@ -372,8 +372,9 @@ approvals:
 - **TLS** is the binding's `tls`, the site's choice: the requirement is "a
   certificate pledge and services can verify". A pledge and a service hold
   two anchors of different kinds: the site CA's public half for who signed
-  what (point 2), and the TLS root or a pinned certificate only for
-  reaching the broker.
+  what (point 2), and the site TLS root only for reaching the broker and
+  the services (a pinned certificate is not used: every site has an
+  authority, section 8).
 - **Tier `hub`**, and `hubs_of` (`doc/model/inventory.md`, Hubs) gains the
   reason `approvals`: the broker for every host that provides a type flagged
   `agents`.
