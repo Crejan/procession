@@ -334,6 +334,12 @@ fn word<T: Serialize>(v: &T) -> String {
     }
 }
 
+/// Text from the register for a person's eyes: control and bidirectional characters made visible, cut to `max` characters.
+#[must_use]
+pub fn shown(s: &str, max: usize) -> String {
+    p_ermit::text::escape_clipped(s, max).text
+}
+
 /// `HandedOver` as `handed-over`.
 fn kebab(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);

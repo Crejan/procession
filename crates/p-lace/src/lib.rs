@@ -19,6 +19,7 @@ pub mod server;
 pub mod sqlite;
 pub mod store;
 pub mod token;
+pub mod ui;
 pub mod tokenops;
 pub mod validate;
 pub mod views;

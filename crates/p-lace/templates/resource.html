@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}{{ r.name }}{% endblock %}
+{% block content %}
+<h1>{{ r.name }} <span class="badge {{ r.state }}">{{ r.state }}</span></h1>
+<div data-box>
+<p class="error" hidden></p>
+{% if r.retired %}<p class="notice">This resource is retired: it keeps its reservations until they are released and takes no new one.</p>{% endif %}
+<dl>
+<dt>id</dt><dd>{{ r.id }}</dd>
+<dt>kind</dt><dd>{{ r.kind }}</dd>
+<dt>places</dt><dd>{{ r.capacity }}</dd>
+<dt>source</dt><dd>{{ r.source }}</dd>
+{% for kv in r.labels %}<dt>label {{ kv.0 }}</dt><dd>{{ kv.1 }}</dd>{% endfor %}
+{% for kv in r.attributes %}<dt>{{ kv.0 }}</dt><dd>{{ kv.1 }}</dd>{% endfor %}
+{% if !r.capabilities.is_empty() %}<dt>capabilities</dt><dd>{% for c in r.capabilities %}{{ c }} {% endfor %}</dd>{% endif %}
+{% if !r.reserve_groups.is_empty() %}<dt>may reserve</dt><dd>{% for g in r.reserve_groups %}{{ g }} {% endfor %}</dd>{% endif %}
+{% for l in r.links %}<dt>link</dt><dd><a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.title }}</a></dd>{% endfor %}
+{% for d in r.dropped %}<dt>link not shown</dt><dd>{{ d }}</dd>{% endfor %}
+</dl>
+
+<h2>Note</h2>
+<p>{% if r.note.is_empty() %}<span class="muted">none</span>{% else %}{{ r.note }}{% endif %}</p>
+<form class="inline" data-api="{{ r.api }}/note" data-method="PUT">
+<label>Note <input name="note" maxlength="200" value="{{ r.note }}"></label>
+<button type="submit">Save note</button>
+</form>
+
+<h2>Held by</h2>
+{% if holders.is_empty() %}<p class="muted">Nobody.</p>{% endif %}
+{% for h in holders %}
+<div class="card{% if h.mine %} mine{% endif %}">
+<p class="holder"><strong>{{ h.name }}</strong> ({{ h.login }}) since <time datetime="{{ h.since.iso }}">{{ h.since.text }}</time>, {% if let Some(u) = h.until %}until <time datetime="{{ u.iso }}">{{ u.text }}</time>{% else %}open-ended{% endif %}{% if !h.purpose.is_empty() %}<br>{{ h.purpose }}{% endif %}</p>
+{% if !h.shared.is_empty() %}<p class="muted">Shared with:
+{% for s in h.shared %}{{ s.login }} <button type="button" class="danger" data-api="{{ h.api }}" data-method="PATCH" data-json="{{ s.json }}">Stop sharing</button> {% endfor %}</p>{% endif %}
+{% if h.can_manage %}
+<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<label>End <input type="datetime-local" name="until" data-type="time" data-null-empty></label>
+<button type="submit">Set end</button>
+</form>
+<button type="button" data-api="{{ h.api }}" data-method="PATCH" data-json="{{ h.open_json }}">No end</button>
+<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<label>Share with <input name="share" data-type="list" placeholder="login login"></label>
+<button type="submit">Share</button>
+</form>
+<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<label>Hand over to <input name="hand_over" placeholder="login"></label>
+<button type="submit">Hand over</button>
+</form>
+<button type="button" class="danger" data-api="{{ h.api }}" data-method="DELETE" data-confirm="{{ h.confirm }}">{% if h.mine %}Release{% else %}Release (administrator){% endif %}</button>
+{% endif %}
+</div>
+{% endfor %}
+
+{% if can_reserve %}
+<h2>Reserve</h2>
+<form class="inline" data-api="{{ r.api }}/reservations" data-method="POST">
+<label>Purpose <input name="purpose" maxlength="200"></label>
+<label>End (optional) <input type="datetime-local" name="until" data-type="time"></label>
+<button type="submit">Reserve</button>
+</form>
+{% endif %}
+
+{% if r.can_retire %}
+<h2>Administration</h2>
+{% if r.retired %}
+<button type="button" data-api="{{ r.api }}" data-method="PATCH" data-json="{{ r.unretire_json }}">Bring back</button>
+{% else %}
+<button type="button" class="danger" data-api="{{ r.api }}" data-method="DELETE" data-confirm="Retire {{ r.name }}? It keeps its reservations and takes no new one.">Retire</button>
+{% endif %}
+{% endif %}
+
+<h2>History</h2>
+<table>
+<tr><th>#</th><th>When</th><th>What</th><th>By</th><th>Through</th><th></th></tr>
+{% for e in history %}
+<tr><td>{{ e.seq }}</td><td><time datetime="{{ e.at.iso }}">{{ e.at.text }}</time></td><td>{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.surface }}</td><td>{{ e.detail }}</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

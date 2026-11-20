@@ -100,10 +100,10 @@ impl<S: Store> AppState<S> {
 
 /// Why a request got no answer of its own: a status, the closed code, words.
 #[derive(Debug)]
-struct Failure {
-    status: StatusCode,
+pub(crate) struct Failure {
+    pub(crate) status: StatusCode,
     code: &'static str,
-    message: String,
+    pub(crate) message: String,
 }
 
 fn fail(status: StatusCode, code: &'static str, message: &str) -> Failure {
@@ -156,6 +156,7 @@ fn base_headers(h: &mut HeaderMap) {
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"));
 }
 
 // --- parsing a request ----------------------------------------------------------------------------------------------
@@ -421,7 +422,7 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
 
 // --- who is calling -----------------------------------------------------------------------------------------------
 
-enum Auth {
+pub(crate) enum Auth {
     Person(Actor),
     Token(crate::token::TokenRecord),
 }
@@ -442,7 +443,7 @@ fn unauthenticated(message: &str) -> Failure {
     fail(StatusCode::UNAUTHORIZED, "unauthenticated", message)
 }
 
-fn authenticate<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String)], now: Timestamp) -> Result<Auth, Failure> {
+pub(crate) fn authenticate<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String)], now: Timestamp) -> Result<Auth, Failure> {
     let refs: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
     let bearer = bearer(headers)?;
     match en {
@@ -579,7 +580,7 @@ fn check_scope(auth: &Auth, need: &Need) -> Result<(), Failure> {
 
 // --- the handler ----------------------------------------------------------------------------------------------------
 
-fn header_list(h: &HeaderMap) -> Vec<(String, String)> {
+pub(crate) fn header_pairs(h: &HeaderMap) -> Vec<(String, String)> {
     h.iter()
         .map(|(n, v)| {
             // A value that is not UTF-8 becomes a control character, which every identity check refuses.
@@ -602,6 +603,9 @@ async fn dispatch<S: Store + 'static>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if method == Method::GET && crate::ui::is_ui_path(uri.path()) {
+        return ui_response(st, en, &headers, &uri).await;
+    }
     if method != Method::GET && !json_content_type(&headers) {
         return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid", "requests that change anything carry Content-Type: application/json").into_response();
     }
@@ -611,7 +615,7 @@ async fn dispatch<S: Store + 'static>(
     };
     let if_none_match = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-    let list = header_list(&headers);
+    let list = header_pairs(&headers);
     let st2 = Arc::clone(&st);
     let done = match tokio::task::spawn_blocking(move || process(&st2, &en, &list, op)).await {
         Ok(Ok(d)) => d,
@@ -636,6 +640,28 @@ async fn dispatch<S: Store + 'static>(
         }
         Done::Events { since } => events(st, since.or(last_event_id)).into_response(),
     }
+}
+
+async fn ui_response<S: Store + 'static>(st: Arc<AppState<S>>, en: Entrance, headers: &HeaderMap, uri: &Uri) -> Response {
+    let list = header_pairs(headers);
+    let inm = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let (path, query) = (uri.path().to_owned(), uri.query().map(str::to_owned));
+    let a = match tokio::task::spawn_blocking(move || crate::ui::answer(&st, &en, &list, &path, query.as_deref(), inm.as_deref())).await {
+        Ok(a) => a,
+        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", "the request failed").into_response(),
+    };
+    let mut r = (a.status, a.body).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(a.cache));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(crate::ui::CSP));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    if let Some(e) = a.etag.as_deref().and_then(|e| HeaderValue::from_str(e).ok()) {
+        h.insert(header::ETAG, e);
+    }
+    r
 }
 
 struct Feed<S: Store> {

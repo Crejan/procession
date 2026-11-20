@@ -40,7 +40,7 @@ minijinja = { version = "2", features = ["fuel"] }
 # Server-rendered web UI (SPEC 11.2).
 askama = "0.14"
 # The templates and assets embedded into the binary (SPEC 11.2).
-rust-embed = "8"
+rust-embed = { version = "8", features = ["debug-embed"] }
 
 # --- The HTTP API and the local socket (SPEC 11.1, 5.2).
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }

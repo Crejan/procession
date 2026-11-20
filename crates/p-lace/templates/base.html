@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+<title>{% block title %}place{% endblock %} - place</title>
+<link rel="stylesheet" href="{{ site.css }}">
+{% if let Some(u) = site.htmx %}<script src="{{ u }}" defer></script>{% endif %}
+{% if let Some(u) = site.sse %}<script src="{{ u }}" defer></script>{% endif %}
+<script src="{{ site.js }}" defer></script>
+</head>
+<body{% if site.live %} data-live="1"{% endif %}>
+<header>
+<a href="/">place</a>
+<nav><a href="/">Resources</a><a href="/admin">Administration</a></nav>
+<span class="who">{{ site.login }}{% if site.admin %} (administrator){% endif %}</span>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -312,3 +312,31 @@ README: strings from outside are put out "by validation where it enters, or by t
 API writes JSON from the register as stored (every string passed `p_ermit::text::check` when it was written); the command
 line escapes what it prints anyway (`shown`), for a register that someone edited by hand. A client of the API that shows
 text to a person should escape too.
+
+### B17. 11.2, the web UI as built (first version, without htmx)
+
+- **Pages (GET only):** `/` (list: cards, filters `kind`, `label=k=v`, `state`, "mine" first, live), `/resources/<id>` (attributes,
+  labels, links, reservations with their actions, note, history of 20, retire for administrators of `ui` resources),
+  `/admin` (a person's own tokens and a new person token; for server administrators also read and host tokens, and a new
+  virtual resource; imports are by `place import` or the API), `/assets/...`. No identity from the proxy: a page that
+  says so (401). A token is not for pages (403).
+- **Changes are API calls** that `assets/app.js` sends as JSON, so that B12 holds (forms carry `data-api`, `data-method`, and
+  fields with `data-type` `text|int|time|list|json|bool`, `data-null-empty`, `data-prefix`; buttons carry `data-api`,
+  `data-json`, `data-confirm`). Times are sent in UTC and shown in the browser's zone by the script; without the script
+  they show UTC. **Without JavaScript the page reads but does not change anything.**
+- **htmx is not used yet.** The SPEC names htmx and its SSE extension; they are vendored files the owner has to provide
+  (`assets/vendor/README.md`). Until then `app.js` also does what htmx would do here: it reloads the page when the event
+  stream (`/api/v1/events`) reports a change and nobody is typing. When the files arrive the base template loads them, and
+  no `json-enc` extension is needed (README of the vendor directory says how: keep `app.js` as the sender, or register a
+  small extension of our own). If the owner prefers to keep it as it is, the SPEC's "htmx" can become "a small own script".
+- **Policy:** `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src
+  'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, plus `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store` for pages. No inline script or
+  style anywhere (tested on every page). Assets: `/assets/NAME?v=<12 hex of the SHA-256>`, `public, max-age=31536000,
+  immutable`; without `?v=`, `no-cache`; ETag and 304; assets are not secret and need no identity.
+- **Text from outside:** each string goes through `p_ermit::text` (control and bidirectional characters shown as
+  `\u{202e}` and the text cut) and then through askama's HTML escaping; link URLs are `http(s)` (3.4) with `rel="noopener
+  noreferrer"`. Tested with `<script>`, attribute break-outs, a hostile display name from the proxy, and control and
+  bidirectional characters put into the register behind the door's back.
+- **Not in the first version:** the drift mark and adapter panels (no adapters), adapter forms, a page for imports, the
+  release of another's reservation by a *request to the holder*, any text in languages other than English.

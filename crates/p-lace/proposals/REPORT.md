@@ -1,4 +1,4 @@
-# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line and the HTTP API
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API and the web UI
 
 ## What is built
 
@@ -148,6 +148,31 @@ different people, the same answers as `--direct`, a failing group lookup is "una
 - No TLS (the proxy ends it), no systemd unit (`contrib/` does not exist yet), no rate limiting, the `tracing`
   subscriber writes to stderr only.
 - Direct mode and a running server on one database work by SQLite's locks; not tested under load.
+
+## The web UI (first version, without htmx)
+
+`ui.rs`, `templates/*.html` (askama), `assets/` (rust-embed with `debug-embed`: the bytes are in the binary in every build).
+Pages: list with filters and "mine" first, resource page (reserve, extend, share, hand over, release, note, history,
+retire), administration (tokens, new virtual resource), the page for "the proxy sent no identity". Everything shown is read
+through `api::execute` as the person who looks; every string from outside goes through `p_ermit::text` and then askama's
+HTML escaping. Changes are API calls sent by our own `assets/app.js` as JSON (B12); the page works without htmx. Strict
+Content-Security-Policy, no inline script or style (tested on every page), cache headers and ETags for assets, an asset
+URL carries the file's hash. The vendored htmx and `sse.js` are expected in `assets/vendor/` with `MANIFEST` lines
+(`file version sha256`); a test compares the embedded bytes with them and says SKIPPED while there are no files.
+
+**Run:** `tests/ui.rs` (15): policy headers; no inline script/style/handler/external origin on any page; assets (types,
+hash in the URL, immutable cache, 304, path traversal); `app.js` passes `node --check`; the vendored-hash test
+(SKIPPED: no files yet); the list (holders, links, mine first, filters); the resource page for a holder, a sharee, another
+person, a person who may not reserve, an administrator, a resource administrator, a retired resource; the admin page;
+no identity, a token, another peer, the local socket; only GET reaches pages; `<script>`, attribute break-outs and a hostile
+display name escaped; control and bidirectional characters in the register made visible; a 100 000-character text cut; and that
+**every form and button of the pages names an existing route and members the API accepts** (a stand-in for the browser
+that builds the body the way `app.js` does). All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** **no browser was used**, so `app.js` has never run (only syntax-checked with `node --check`): the
+form-to-JSON conversion, `datetime-local` handling, the confirm dialogs, the secret display, the reload on events and the
+rendering and layout are untested. The pages were never seen by a person. htmx and its SSE extension are not there.
+Accessibility, small screens (the CSS is responsive by construction, not by look) and dark mode were not looked at.
 
 ## Assumed, for the owner to confirm
 
