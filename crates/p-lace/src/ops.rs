@@ -121,6 +121,13 @@ impl<S: Store> Core<S> {
 
     // --- who may ---------------------------------------------------------------------------------------------
 
+    /// Whether `a` is an administrator of the server (root, or in the server's `admin_groups`, with a credential that
+    /// can administer).
+    #[must_use]
+    pub fn is_server_admin_actor(&self, a: &Actor) -> bool {
+        self.is_server_admin(a)
+    }
+
     fn is_server_admin(&self, a: &Actor) -> bool {
         a.can_administer() && (a.is_root || a.in_any(&self.policy.admin_groups))
     }

@@ -225,3 +225,34 @@ Built: a link that parses but does not render or gives a non-`http(s)` URL is no
 plan every time (the definition keeps it as given). A template that does not parse refuses the import ("checked first").
 Old sentence "else the link is dropped and the import reports it" read this way; "templates" in 4's "checked first" is
 read as syntax. If the owner wants a bad result to refuse the import too, one line in `import.rs` changes.
+
+### B10. 12, reads take the write lock (for the owner)
+
+`Store` has one kind of transaction, so every read (`list`, `show`, `who`, the notice, `busy`) takes SQLite's write lock
+(`BEGIN IMMEDIATE`) like a write, and waits for a running write. At the size of this register and its call rates that
+is invisible; a busy writer (an import of thousands of resources) would make reads wait. Kept on purpose for now: one
+rule, one kind of transaction. If it matters later, `Store` gets a read-only transaction (a deferred one; in WAL mode
+readers do not block writers). Not decided by anyone: for the owner to know.
+
+### B11. 11.3, the command line as built
+
+- **Added commands:** `place note <id> TEXT` (the operation "edit note" of 3.3 had no command), `place me`.
+- **`adopt`:** `place adopt <id> LOGIN [--purpose] [--until|--for]`. The SPEC's `place adopt <id>` has the login come from
+  an adapter's drift report, which does not exist yet.
+- **`--holder LOGIN`** on `extend`, `release`, `share`, `unshare` and `hand-over`: whose reservation, for an
+  administrator (the reservation is addressed by resource and holder, as on the web: one place per person).
+  `release` already had it in the SPEC.
+- **`list`:** `--free`, `--mine`, `--held`, `--retired` (one at most); retired resources are hidden otherwise (3.1).
+- **`resource add|edit`:** members as flags (`--kind`, `--name`, `--label k=v`, `--reserve-group`, `--admin-group`,
+  `--capacity`, `--capability NAME=JSON`) or `--json FILE` (the whole definition, read with `p_ermit::json`); `edit` also
+  `--unlabel` and `--remove-capability`; `retire --undo` brings it back.
+- **Times:** `--until` takes `18:00` (today in the system zone, tomorrow if that has passed), `2026-11-20T09:00` (system
+  zone) or a time with an offset or `Z`; `--for` takes `<digits>` and `s`, `m`, `h` or `d`. Answers show times in UTC
+  with a `Z` (unambiguous in a log); the SPEC says "times in the browser's time zone" for the web UI only.
+- **Direct mode, interim:** the SPEC has the command line use the Unix socket or the API with a token. Neither exists. Until
+  they do, `place` opens the database itself, as the running account (person: uid, NSS groups, root an administrator). The
+  database is 0600 for the server's account, so only that account and root can run it. `--database` and `--config` choose
+  files. When the API exists the commands go through it. **This is the one place the command line decides nothing of its own
+  and also trusts nothing but the uid.**
+- **Exit codes:** 0 done, 1 refused or failed, 2 usage, 3 `busy` found a reservation (the table of B1). `--format json`
+  writes the error record to standard output.

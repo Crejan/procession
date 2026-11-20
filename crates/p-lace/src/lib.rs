@@ -4,6 +4,8 @@
 //! entrances (identity headers, local socket, tokens) as functions; and the pure side of a host (notice, gate, busy).
 //! No transport, no persistence yet.
 
+pub mod api;
+pub mod cli;
 pub mod config;
 pub mod error;
 pub mod host;
@@ -16,6 +18,7 @@ pub mod sqlite;
 pub mod store;
 pub mod token;
 pub mod validate;
+pub mod views;
 
 pub use error::{Code, Error, Refusal, Result};
 pub use ops::{Core, Policy};

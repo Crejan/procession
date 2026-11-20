@@ -1,4 +1,4 @@
-# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store and link templates
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates and the command line
 
 ## What is built
 
@@ -83,6 +83,31 @@ fixed). The stored definition keeps every link as given, so importing the same f
 `[links.<kind>]` templates are rendered for every resource of the kind, after the resource's own. `status.query` and
 `status.facts` are only syntax-checked as templates; they are **not** rendered yet (status sources are not built), and
 what escaping they need is unsettled (`spec-changes.md` B8).
+
+## The command line
+
+`place` (`src/bin/place.rs`, `src/cli.rs`) with `clap` derive; every command builds one `api::Request` and runs
+`api::execute`, which is the one place that turns a request into core operations and records (`schema_version` in every
+JSON body, one `type` per record). The HTTP API and the socket will parse into the same `Request`s. Commands: `list`,
+`show`, `who`, `reserve`, `extend`, `release`, `share`, `unshare`, `hand-over`, `adopt`, `note`, `busy`, `import
+[--check]`, `resource add|edit|retire`, `me`; `--format json`, `--config`, `--database`. Exit codes 0, 1 (refused or failed),
+2 (usage), 3 (`busy` found it reserved). Text from the register is escaped when printed. **Direct mode:** until the API
+exists the command line opens the database itself as the running account (see `spec-changes.md` B11). Not built:
+`serve`, `token`, `host`, `adapter`, `act`, and the commands that go through a server (`--server`).
+
+`Core::overview`, `view` and `open_reservation` (`views.rs`) are the reads the command line needed.
+
+Found by the tests: `jiff::civil::Date::at` panics on `25:00`; the time parser validates through `Time::new` first. The
+civil parser also drops an offset (`+05:00`), so an RFC 3339 time is read as such first.
+
+Run: `cargo test -p p-lace --offline` (17 tests in `tests/cli.rs`: every command as different people against a real
+SQLite database in a new directory with a fixed clock; usage and exit codes; JSON records; times and durations;
+text from the database escaped; a database or settings file others can reach refused; and the real binary as the
+running account: `me`, `resource add`, `reserve`, `busy` exit 3, refusal exit 1, usage exit 2, `--help`, the database
+mode) and the rest of the crate, under umask 022, 002 and 077; `cargo clippy -p p-lace --offline --all-targets --
+-D warnings` clean. Not verified: the binary as another user or as root; direct mode on a database written by a running
+server (concurrent use works by SQLite's locks, but no server exists to test with); the system time zone (tests use UTC
+and a fixed offset).
 
 ## Assumed, for the owner to confirm
 
