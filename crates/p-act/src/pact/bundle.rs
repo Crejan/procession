@@ -29,7 +29,6 @@ const KEY_END: &str = "\n-----END OPENSSH PRIVATE KEY-----\n";
 const KEY_MAGIC: &[u8] = b"openssh-key-v1\0";
 const CERT_TYPE: &str = "ssh-ed25519-cert-v01@openssh.com";
 const MAX_SERVICES: usize = 16;
-const MAX_URL: usize = 2048;
 
 /// Why a bundle was refused.
 #[derive(Debug, Error)]
@@ -312,82 +311,7 @@ fn parse_config(line: &str) -> Result<Config, BundleError> {
     Ok(Config { services, deadline_seconds, tls_root })
 }
 
-/// Whether `host` is a loopback **literal**: an IPv4 address in the strict dotted form of four decimal octets that is in
-/// 127.0.0.0/8, or exactly `::1`. Nothing else is one: not `localhost` (a name), not the short, hex, integer or mapped forms.
-fn is_loopback_literal(host: &str) -> bool {
-    host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 127)
-}
-
-/// Whether `host` is a DNS name: labels of letters, digits and hyphens, none empty, none longer than 63 characters, none
-/// starting or ending with a hyphen, at most 253 characters in all, **no trailing dot**, and a last label that is not all
-/// digits (so no IP address in any spelling, `2130706433` and `0x7f.1` included, is taken for a name).
-fn is_dns_name(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    let mut last = "";
-    for label in host.split('.') {
-        let ok = !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if !ok {
-            return false;
-        }
-        last = label;
-    }
-    !last.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Whether `url` is one a bundle may name for a service: the rules of the document, **one function for everyone who reads or
-/// writes a bundle** (`pact` when it starts, and whoever hands a bundle over, so that a person is told then and not by an
-/// agent that will not start). `https`, or plain `http` only to a loopback literal ([`is_loopback_literal`]: an IPv4 address
-/// of 127.0.0.0/8 in the strict dotted form, or `::1`); a URL off loopback names a DNS name ([`is_dns_name`]) and never an IP
-/// literal; no credentials, no control or non-ASCII character, no fragment. `localhost` is a name, so it needs `https`.
-///
-/// # Errors
-/// The rule it breaks, in words that never hold the URL.
-pub fn check_url(url: &str) -> Result<(), &'static str> {
-    if url.len() > MAX_URL || url.bytes().any(|b| b <= b' ' || b == 0x7f || !b.is_ascii()) {
-        return Err("it is too long or has a space, control or non-ASCII character");
-    }
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err("it is not an http or https url");
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    if rest[end..].contains('#') {
-        return Err("it has a fragment");
-    }
-    if authority.contains('@') {
-        return Err("it has credentials");
-    }
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or("")
-    } else {
-        authority
-            .rsplit_once(':')
-            .map_or(authority, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { authority })
-    };
-    if host.is_empty() {
-        return Err("it has no host");
-    }
-    if is_loopback_literal(host) {
-        return Ok(());
-    }
-    if !https {
-        return Err("plain http is for an IP address of loopback only (127.0.0.0/8 or ::1)");
-    }
-    if !is_dns_name(host) {
-        return Err("an https url off loopback must name a DNS name, not an IP address or any other form");
-    }
-    Ok(())
-}
+pub use crate::url_rule::check_url;
 
 fn parse_key_and_certificate(rest: &str, now: Timestamp) -> Result<AgentKey, BundleError> {
     let body = rest.strip_prefix(KEY_BEGIN).ok_or(BundleError::KeyMalformed)?;

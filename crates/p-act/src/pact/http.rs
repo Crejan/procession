@@ -234,25 +234,9 @@ impl HttpTransport {
             .tls_root
             .as_deref()
             .ok_or_else(|| TransportError::NotSent("an https service needs a TLS root".into()))?;
-        let cert = ureq::tls::Certificate::from_pem(root.as_bytes())
-            .map_err(|_| TransportError::NotSent("the TLS root is not a certificate in PEM".into()))?;
-        Ok(ureq::tls::TlsConfig::builder()
-            .root_certs(ureq::tls::RootCerts::new_with_certs(&[cert]))
-            .unversioned_rustls_crypto_provider(tls13_only_provider())
-            .build())
+        // The one place the https rules are made: TLS 1.3 only, the one root, `ureq` pinned (`p_act::https`).
+        crate::https::tls_config(root).map_err(|e| TransportError::NotSent(e.to_string()))
     }
-}
-
-/// **TLS 1.3 only.** `ureq` offers every protocol version `rustls` has (it passes `ALL_VERSIONS` and has no setting for it), so
-/// the way to refuse TLS 1.2 is a crypto provider that has no TLS 1.2 cipher suite: a server that speaks only TLS 1.2 then has
-/// nothing to agree on. This rests on `ureq`'s `unversioned_rustls_crypto_provider`, which `ureq` does not promise to keep,
-/// so the exact version is pinned in `Cargo.toml` and the test of a TLS-1.2-only server (`tls::a_server_that_speaks_only_tls12_is_refused`)
-/// is what an upgrade must be checked against.
-#[cfg(feature = "pact-tls")]
-fn tls13_only_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
-    let ring = rustls::crypto::ring::default_provider();
-    let cipher_suites = ring.cipher_suites.iter().copied().filter(|s| s.tls13().is_some()).collect();
-    std::sync::Arc::new(rustls::crypto::CryptoProvider { cipher_suites, ..ring })
 }
 
 /// Which errors mean nothing was sent. Anything else after a connection may have reached the service.
@@ -1207,7 +1191,7 @@ mod tests {
             nothing_was_sent(&fake);
         }
 
-        /// The guard for the TLS 1.3 rule, and what an upgrade of `ureq` must be checked against (see `tls13_only_provider`).
+        /// The guard for the TLS 1.3 rule, and what an upgrade of `ureq` must be checked against (see `p_act::https::tls13_only_provider`).
         #[test]
         fn a_server_that_speaks_only_tls12_is_refused() {
             let p = pki_for(&["broker.test"], Shape::default());

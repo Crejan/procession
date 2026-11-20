@@ -696,7 +696,7 @@ setting for it, so `pact` gives it a `ring` provider with only the TLS 1.3 ciphe
 speaks only TLS 1.2 ends the call `unavailable`, nothing sent). **No** revocation checking, **no** client certificate (the
 agent's identity is the signed call and nothing else), no pinning beyond the one anchor; one anchor per bundle stays (the
 bundle is a frozen form; nothing here builds toward a per-service pin). A refused certificate, a name that does not match,
-an expired one, a chain to another root, a TLS 1.2-only server: each is "nothing was sent", `unavailable`. `ureq` is pinned
+an expired one, a chain to another root, a TLS 1.2-only server: each is "nothing was sent", `unavailable`. The URL rule is `p_act::url_rule::check_url` (no feature, no dependency; `bundle::check_url` is the same function) and the TLS 1.3, one-root client configuration is `p_act::https` (feature `https-client`, which needs nothing of `formats`), the one implementation that `p-lace`'s host side uses too. `ureq` is pinned
 to `=3.5.2` because two things rest on APIs it does not promise to keep (the crypto provider setting, and
 `Agent::with_parts` that the tests dial a Unix socket through, `src/pact/testnet.rs`): an upgrade is checked against
 `tls::a_server_that_speaks_only_tls12_is_refused` and the tests that use `testnet`.

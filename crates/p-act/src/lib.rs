@@ -23,6 +23,8 @@
 mod error;
 #[cfg(feature = "formats")]
 mod hash;
+#[cfg(feature = "https-client")]
+pub mod https;
 #[cfg(feature = "formats")]
 mod object;
 #[cfg(feature = "formats")]
@@ -31,6 +33,7 @@ mod request;
 mod text;
 #[cfg(feature = "formats")]
 mod time;
+pub mod url_rule;
 
 #[cfg(any(feature = "service", feature = "broker-tls"))]
 mod anchors;
