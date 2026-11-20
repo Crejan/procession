@@ -347,6 +347,31 @@ person lets in at the system's dialog, and way B, where no handle exists
 outside the keychain and the price is an App ID, a profile and a bundle
 for the key holder.
 
+**Settled; enters `SPEC.md` when K1, K2, K4, K5 and K6 pass.** Three
+requirements from `../doc/keys-on-a-mac.md`, section 5 (the designer's
+document, written at the owner's request). They are settled now. They are
+not in `SPEC.md` yet, and go there only when the hand checks have shown
+the keychain way to hold:
+
+1. **pledge on a Mac refuses to make or use keys unless it is signed with
+   the developer identity and built with the hardened runtime.** A build
+   without them says so and holds no key.
+2. **An item's access list names pledge's designated requirement, not the
+   hash of one build.** K5 is the check: a new build under the same
+   identity still reads its items, unasked.
+3. **A handle is in pledge's memory only while it signs or stores it, and
+   is never written anywhere else:** not to a file, not to a log, not to
+   any output.
+
+What follows for section 6 once they enter: the key holder's `list` and
+`sign` (section 6.2) get a first step that reads the program's own code
+signature and refuses without the identity and the hardened runtime
+(`kcchecks.swift` shows the calls that read it); the file rule of section
+1.6, consequence 1, no longer has a handle to guard, only public keys and
+state; and tests are added to section 6.5: an unsigned or ad-hoc build
+makes no key and uses none, and no code path hands a handle to anything
+but the keychain and the enclave.
+
 **Still mine, undecided:** check 11 by `ssh localhost` is still owed
 before anything is built.
 

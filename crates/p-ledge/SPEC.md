@@ -52,7 +52,9 @@ system (`doc/approval-formats.md`, section 1). The SSH agent socket refuses
 a signature in any of them, whichever key is named. The connection key signs
 in the namespace `connection-v1@procession`.
 
-- Keys are made in the machine's key hardware and never leave it.
+- Keys are made in the machine's key hardware and never leave it. On a Mac:
+  [`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), where the keys are and what
+  protects them.
 - **How a key becomes known elsewhere.** `pledge keys` prints public parts.
   The four lower keys go, as one block, to an administrator, who enters them
   in the site project; nothing else makes them valid. A bound or shared
@@ -65,7 +67,8 @@ in the namespace `connection-v1@procession`.
 - **Retiring** a key: pledge deletes its own copy and records that. That
   ends the key only if no copy exists. For the four lower keys the
   administrator's block is what ends a key; the person tells an
-  administrator, because the site project still lists it.
+  administrator, because the site project still lists it. On a Mac:
+  [`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), section 3.5.
 - **A lost or replaced machine**: its keys are gone with it. An administrator
   blocks them and enters the new machine's (`doc/approvals.md`, flow D). A
   new bound key is switched to only once it is installed on the server it
