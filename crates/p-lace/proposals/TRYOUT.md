@@ -165,7 +165,7 @@ Do not widen `trusted_proxies` beyond what you mean.)
 ### 1.6 The host commands without PAM (still on the Mac)
 
 The host side is for a machine that has `/run/place`, PAM and `sudo`. On the Mac you can still run what does not need them, against
-the server above (`http://127.0.0.1:8470` is allowed because it is a loopback address; any other host needs `https`).
+the server above. `http://127.0.0.1:8470` is allowed because it is a strict loopback literal (`127.x.y.z` or `::1`); `http://localhost` is refused (a name needs `https`), and any other server needs `https` with a DNS name and `tls_root` (a PEM with the site's one root; there are no public roots).
 
 ```sh
 place token create --host ws01            # note the secret
@@ -213,7 +213,7 @@ the sudo rule and the unit name that path. Nothing but cargo is needed at build 
 
 **Files:**
 - `/etc/p-lace.toml` (root, 0644): a `[server]` (`listen = "127.0.0.1:8470"`, `admin_groups = ["rt-admins"]`) and `[host]`
-  (`server = "http://127.0.0.1:8470"`, `token_file = "/etc/p-lace/host-token"`, `resource = "rt03"`, `pam_services = ["place-test"]`).
+  (`server = "http://127.0.0.1:8470"`, `token_file = "/etc/p-lace/host-token"` (and for https also `tls_root = "/etc/p-lace/root.pem"`), `resource = "rt03"`, `pam_services = ["place-test"]`).
 - `/etc/p-lace/host-token` (root, 0600): from `place token create --host rt03` (run the server first, as a `p-lace` or `root` account).
 - `/etc/pam.d/place-test`: a copy of a minimal stack, e.g. `account required pam_permit.so` / `session required pam_permit.so`;
   `place host install` adds the two marked lines. (To test the real `sshd` instead, list `sshd` in `pam_services`.)
@@ -230,9 +230,11 @@ and `enforce`), the same for `alice` (allowed), `admin1` (exempt group), `root` 
 
 **What is faked or left out:**
 - the authenticating proxy (a script like `tryout-proxy.py`, or `--direct`/the socket as root for administrators);
-- **TLS**: the host reaches the server over `http://127.0.0.1`, which the rules allow for a loopback literal. A real `https://` host needs a
-  certificate the host trusts, and `UreqApi` trusts only the public roots built in (no way to give it a site CA yet): see "Outgoing URLs and
-  TLS" in `REPORT.md`. A second container with a TLS-ending proxy therefore cannot be tried until that is settled;
+- **TLS** (optional second step): the basic step reaches the server over `http://127.0.0.1`, which the rules allow for a loopback literal. To try the
+  real TLS path put a TLS-ending proxy (`caddy`, `nginx`) with a certificate for a DNS name in front of the server in a second container, give the host
+  that name (`host.server = "https://place.example.test"`, in `/etc/hosts` or the container network) and the proxy's root in `host.tls_root`
+  (a PEM file; TLS 1.3 only, exactly that one root); a server certificate that does not chain to it, or a TLS 1.2-only proxy, must make `sync` fail
+  with "the TLS handshake failed";
 - the desktop notification (no desktop; `--desktop` falls back to printing), GDM, a real login from another machine;
 - time (use short `stale_after` rather than a fake clock).
 

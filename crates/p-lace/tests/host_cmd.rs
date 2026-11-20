@@ -377,7 +377,7 @@ impl Host {
         let s = Server::new();
         let cfg = dir();
         let path = cfg.path().join("p-lace.toml");
-        std::fs::write(&path, "[host]\nserver = \"https://place.example.org\"\nresource = \"ws01\"\n").unwrap();
+        std::fs::write(&path, "[host]\nserver = \"https://place.example.org\"\ntls_root = \"/etc/p-lace/root.pem\"\nresource = \"ws01\"\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let state = dir();
         let api: Arc<dyn HostApi> = Arc::new(s.api(s.token("ws01")));
@@ -632,21 +632,111 @@ fn the_token_file_is_a_secret_and_the_token_is_never_in_an_error() {
     assert!(hostcmd::read_token(&d.path().join("missing")).is_err());
 }
 
+fn root_pem() -> String {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.self_signed(&key).unwrap().pem()
+}
+
 #[test]
-fn the_token_goes_only_to_https_or_to_loopback() {
+fn the_token_goes_only_where_the_workspace_rule_allows() {
     let t = || "place_x".to_owned();
-    for ok in ["https://place.example.org", "https://place.example.org:8443/", "http://127.0.0.1:8470", "http://localhost:8470", "http://[::1]:8470"] {
-        assert!(hostcmd::UreqApi::new(ok, t()).is_ok(), "{ok}");
+    let pem = root_pem();
+    // https with a DNS name and the site's root; plain http only to a strict loopback literal
+    for ok in ["https://place.example.org", "https://place.example.org:8443/", "https://place.example.org/place"] {
+        assert!(hostcmd::UreqApi::new(ok, t(), Some(&pem)).is_ok(), "{ok}");
     }
-    // a token is not sent to whoever a URL's credentials or fragment disguise
-    for bad in ["https://place.example.org@evil.example", "https://user:pw@place.example.org", "https://place.example.org/#x", "https://place.example.org/a b", "https://plaçe.example.org", "https://place.example.org\n"] {
-        let e = hostcmd::UreqApi::new(bad, t()).err().unwrap_or_default();
-        assert!(e.contains("credentials") && !e.contains("evil") && !e.contains("place_x"), "{bad:?}: {e}");
+    for ok in ["http://127.0.0.1:8470", "http://127.1.2.3", "http://[::1]:8470"] {
+        assert!(hostcmd::UreqApi::new(ok, t(), None).is_ok(), "{ok}");
     }
-    for bad in ["http://place.example.org", "http://127.0.0.1.evil.org", "ftp://x", "place.example.org", "", "http://10.0.0.1"] {
-        let e = hostcmd::UreqApi::new(bad, t()).err().unwrap_or_default();
-        assert!(!e.is_empty() && !e.contains("place_x"), "{bad}: {e}");
+    // everything else is refused, and no error holds the URL or the token
+    for bad in [
+        "http://localhost:8470",            // a name: needs https
+        "http://place.example.org",
+        "http://10.0.0.1",
+        "http://127.0.0.1.evil.org",
+        "http://0x7f.1",                    // not a strict dotted literal
+        "https://10.0.0.1",                 // never an IP literal off loopback
+        "https://[2001:db8::1]",
+        "https://place.example.org@evil.example",
+        "https://user:pw@place.example.org",
+        "https://place.example.org/#x",
+        "https://place.example.org/a b",
+        "https://pla\u{e7}e.example.org",
+        "https://place.example.org\n",
+        "ftp://x",
+        "place.example.org",
+        "",
+    ] {
+        let e = hostcmd::UreqApi::new(bad, t(), Some(&pem)).err().unwrap_or_default();
+        assert!(e.starts_with("host.server:") && !e.contains("evil") && !e.contains("place_x") && !e.contains("pw"), "{bad:?}: {e}");
     }
+    // https needs a root, and it must be one certificate
+    let e = hostcmd::UreqApi::new("https://place.example.org", t(), None).err().unwrap();
+    assert!(e.contains("host.tls_root") && e.contains("required"), "{e}");
+    for junk in ["", "SECRETJUNK", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"] {
+        let e = hostcmd::UreqApi::new("https://place.example.org", t(), Some(junk)).err().unwrap();
+        assert!(e.starts_with("host.tls_root:") && !e.contains("AAAA") && !e.contains("SECRETJUNK"), "{e}");
+    }
+    // a root given for a loopback http server is not used (there is no TLS there)
+    assert!(hostcmd::UreqApi::new("http://127.0.0.1:8470", t(), Some("junk")).is_ok());
+}
+
+#[test]
+fn the_root_certificate_file_is_read_under_the_settings_rules() {
+    let d = dir();
+    let p = d.path().join("root.pem");
+    std::fs::write(&p, root_pem()).unwrap();
+    for (mode, ok) in [(0o644, true), (0o600, true), (0o664, false), (0o666, false), (0o646, false)] {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = hostcmd::read_tls_root(&p);
+        assert_eq!(r.is_ok(), ok, "{mode:o}: {r:?}");
+        if let Err(e) = r {
+            assert!(e.contains("root.pem"), "names the file: {e}");
+        }
+    }
+    assert!(hostcmd::read_tls_root(&d.path().join("missing.pem")).is_err());
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&p, vec![b'x'; 100_000]).unwrap();
+    assert!(hostcmd::read_tls_root(&p).is_err(), "too large");
+}
+
+#[test]
+fn the_commands_refuse_an_https_server_without_a_root_and_a_server_off_the_rule() {
+    let mut h = Host::new(&[]);
+    h.env.api = None; // the real construction: from the settings
+    let cfgpath = h.cfg.path().join("p-lace.toml");
+    let write = |server: &str, extra: &str| {
+        std::fs::write(&cfgpath, format!("[host]\nserver = \"{server}\"\nresource = \"ws01\"\n{extra}")).unwrap();
+    };
+    write("https://place.example.org", "");
+    let o = h.run(&["sync", "--once"]);
+    assert_eq!(o.code, 1);
+    assert!(o.stderr.contains("host.tls_root") && o.stderr.contains("required"), "{o:?}");
+    write("http://localhost:8470", "");
+    let o = h.run(&["sync", "--once"]);
+    assert_eq!(o.code, 1);
+    assert!(o.stderr.contains("host.server"), "{o:?}");
+    // a root that is not a certificate, from a file others can write, and one that is fine (then the missing token file is next)
+    let pem = h.cfg.path().join("root.pem");
+    std::fs::write(&pem, "junk").unwrap();
+    std::fs::set_permissions(&pem, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let tok = h.cfg.path().join("tok");
+    std::fs::write(&tok, format!("place_{}", "ab".repeat(32))).unwrap();
+    std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write("https://place.example.org", &format!("tls_root = \"{}\"\ntoken_file = \"{}\"\n", pem.display(), tok.display()));
+    let o = h.run(&["sync", "--once"]);
+    assert!(o.stderr.contains("host.tls_root") && !o.stderr.contains("junk"), "{o:?}");
+    std::fs::write(&pem, root_pem()).unwrap();
+    let o = h.run(&["sync", "--once"]);
+    // a good root and token: it tries the network, which is not there (a name that does not resolve or a refused connection)
+    assert_eq!(o.code, 1, "{o:?}");
+    assert!(o.stderr.contains("cannot reach the server"), "{o:?}");
+    std::fs::set_permissions(&pem, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let o = h.run(&["sync", "--once"]);
+    assert!(o.stderr.contains("root.pem"), "{o:?}");
 }
 
 #[test]
