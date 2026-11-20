@@ -73,17 +73,25 @@ process that set the prompt's text: software, not hardware (sections 2 and
 
 | Key (`doc/approvals.md` section 5; `SPEC.md` section 2) | In the Secure Enclave | Presence in the key | Accessible | Type |
 |---|---|---|---|---|
-| confirmed approval | yes | yes, each signature; which flag is open again (M6, section 1.7) | after first unlock | P-256 |
+| confirmed approval | yes | yes, each signature: user presence, that is Touch ID or the login password (`.userPresence`) | after first unlock | P-256 |
 | automatic approval | yes | **none** | after first unlock | P-256 |
-| delegation | yes | yes, each signature; which flag is open again (M6) | after first unlock | P-256 |
+| delegation | yes | yes, each signature: user presence, that is Touch ID or the login password (`.userPresence`) | after first unlock | P-256 |
 | connection | yes | **none** | after first unlock | P-256 |
-| shared (logins, `git`/`file` signatures) | yes | yes, each signature; which flag is open again (M6) | after first unlock | P-256 |
+| shared (logins, `git`/`file` signatures) | yes | yes, each signature: user presence, that is Touch ID or the login password (`.userPresence`) | after first unlock | P-256 |
 | bound (one program's login) | yes | **none** | after first unlock | P-256 |
 
 Every key is "after first unlock, this device only": "when unlocked" is
-dropped (M5, decided 2026-11-20, after checks 10a and 10b). Which presence
-flag the three asking keys get was decided on 2026-11-18 (question 1) and
-is with the owner again (M6).
+dropped (M5, decided 2026-11-20, after checks 10a and 10b). The three
+asking keys get user presence (M6, settled by the owner on 2026-11-20,
+replacing the answer of 2026-11-18 to question 1). pledge makes no key
+with Touch ID only and none bound to the current set of fingers.
+
+**What "the key" is, exactly** (M7). The private key never leaves the
+Secure Enclave. The enclave stores no keys itself: when it makes one it
+returns a **handle**, and that handle is what pledge keeps. The handle is
+usable only by this Mac's enclave, and by whoever on this Mac can read it.
+That last half is what checks 3a, 3c and 14 showed. Wherever this document
+says "blob", it means that handle.
 
 All six can be Secure Enclave keys as far as the formats go:
 
@@ -264,9 +272,11 @@ cancel at the system's prompt (-2) is the person's no: `declined`.
 **M4. An ending is read by error domain and code together, from one table
 in the key holder.** A pair that is not in the table is `refused` with the
 passing condition of M3, and logged with both; it is never guessed. A key
-made for the current set of fingers that the hardware no longer signs with
-(`CryptoTokenKit` -3, check 15) is reported to the person as "this key is
-ended" in `pledge keys`, not as a failed request each time.
+that the hardware no longer signs with (`CryptoTokenKit` -3, observed in
+check 15 with a key bound to the current set of fingers) is reported to
+the person as "this key is ended" in `pledge keys`, not as a failed
+request each time. Since M6 pledge makes no such key; this stays as the
+handling of that pair of domain and code, not as a sort of key pledge has.
 
 **M5. "When unlocked" is dropped.** Every key is "after first unlock, this
 device only" (checks 10a, 10b: the other class does not stop anything at
@@ -277,38 +287,55 @@ pledge deletes its own copy and records that. That ends the key only if no
 copy exists. For the four lower keys the administrator's block is what
 ends a key.
 
-**Not settled; the owner's. Each with the designer's recommendation.**
+**M6. Settled by the owner, 2026-11-20: user presence for the three asking
+keys.** The shared key, the confirmed approval key and the delegation key
+are made with user presence: Touch ID, or the login password where Touch
+ID is not possible or fails. No key with Touch ID only and no key bound to
+the current set of fingers exists in pledge. This replaces the answer of
+2026-11-18 to question 1. What it means, from the checks: the password is
+really offered (1c), and a Mac with its lid closed asks for it and signs
+(12). So a confirmed approval can be had by whoever is at the machine and
+knows the login password; a touch is no longer required for it. Sections
+2.3 and 4.3 say "touch" where they mean this presence check.
 
-**M6. Which presence check the three asking keys get** (confirmed
-approval, delegation, shared). *The designer's recommendation:* user
-presence (Touch ID, or the password where Touch ID is not possible) for
-all three. This reopens question 1, which the owner decided on 2026-11-18
-as Touch ID only for confirmed approvals and delegations. What the checks
-have added since: with user presence the password is really offered and a
-closed lid really falls back to it (1c, 12); and what a Touch-ID-only key
-does with the lid closed has still not been observed. Until the owner has
-said, section 1.2 names no flag.
+**M7. Settled as direction by the owner, 2026-11-20: pledge on a Mac is a
+signed program, and a key's handle is kept where only that signature can
+read it, not in a plain file.** Signed with the owner's developer identity
+(question 8). The exact words for what is kept are in section 1.2. The two
+text changes made on the earlier results (retiring, in `SPEC.md` section
+2; the threat table's row, the designer's) stay as written until the
+checks below have passed.
 
-**M7. Keys as blobs in files.** *The designer's recommended direction:* a
-keychain item that only pledge's code signature may read, in place of a
-blob in a file. That needs pledge signed with the owner's developer
-identity (question 8) and two new hand checks first, K1 and K2 below. This
-reopens the second half of question 2 ("blobs in files for stage 2").
-Checks 3a, 3c and 14 are why: any program of the person can use a blob
-where it lies, and a copy outlives the file.
+**M7, not settled: which of two ways. By hand check.**
 
-| # | Do | Observe | Result |
-|---|---|---|---|
-| K1 | With a key kept as a keychain item under pledge's access group, made by a signed build: from another program of the same user (not signed with that identity, or signed with it under another identifier outside the group), ask the keychain for the item and try to sign | The other program does not get the item, or the system asks the person first; it never signs unasked. Write down which, and the error | not run |
-| K2 | Delete the keychain item with the signed build; then try to sign from the signed build, and from anything kept before (an exported reference, a copy of whatever the first build could read) | Nothing is left to sign with: unlike check 14, no copy outlives the deletion | not run |
+- **Way A.** The handle is the secret of a keychain item whose access list
+  names pledge's signature.
+- **Way B.** The key is made as a permanent keychain key in the Secure
+  Enclave, under an access group. pledge then holds no handle at all. It
+  needs an entitlement, and for a command line program that may mean a
+  bundle and a provisioning profile.
 
-There is no program for K1 and K2 yet. They need a signed app bundle with
-the entitlement (`stage2-mac-checks/README.md`, section 7), so they wait on
-question 8's identity being used for a first signed build.
+Each way has to show three things: a second program with another
+signature cannot use the key without the system asking the person; after
+pledge deletes the item, nothing on the machine can sign with that key;
+and pledge itself, built again and signed again with the same identity,
+still can. The rows are KA0 to KA8 and KB0 to KB7 in
+`stage2-mac-checks/README.md`, section 8, with exact commands, all "not
+run". Their program is `stage2-mac-checks/kcchecks.swift`: type-checked,
+never built, signed or run by me. The earlier rows K1 and K2 are replaced
+by them.
 
-**Still mine, undecided:** the results owed before anything is built are
-check 11 by `ssh localhost`, and check 12 with a `.biometryAny` key and
-the lid closed, which is the case M6 turns on.
+What I expect, **[D]** and unverified, so that the rows can contradict it:
+way A works with a bare signed program and asks the person when another
+program reaches for the item; way B cannot be had without a provisioning
+profile in a bundle. If both hold, the choice is between way A, which is
+little work and leaves the handle readable to pledge and to anyone the
+person lets in at the system's dialog, and way B, where no handle exists
+outside the keychain and the price is an App ID, a profile and a bundle
+for the key holder.
+
+**Still mine, undecided:** check 11 by `ssh localhost` is still owed
+before anything is built.
 
 ## 2. The presence check
 
@@ -484,12 +511,12 @@ What follows for pledge, whatever question 1 decides:
   pledge over `control.sock`; the touch happens at the Mac. That is right:
   whoever only has the person's SSH login cannot start an agent.
 
-**Password in place of Touch ID, per key** (with the owner again since
-2026-11-20 as M6, section 1.7, the designer now recommending user presence
-for all three asking keys. Question 1 was decided by the
-owner on 2026-11-18: Touch ID only for confirmed approvals and delegations,
-so a Mac that cannot offer Touch ID makes no confirmed approval and starts
-no agent; Touch ID or password for the shared key). Check 1c has since
+**Password in place of Touch ID, per key.** Settled by the owner on
+2026-11-20 (M6, section 1.7): user presence, so Touch ID or the login
+password, for all three asking keys. This replaces his answer of
+2026-11-18 to question 1 (Touch ID only for confirmed approvals and
+delegations). The reasons below were written for that first answer and
+are kept as what the password costs. Check 1c has since
 shown that a `.userPresence` key does offer "Use Password" (section 1.6),
 so the fallback is real and not only documented. The reasons were:
 
@@ -1015,7 +1042,8 @@ framework replaced by a double, unless it says "by hand".
 7. **Each purpose has its protection.** Every key is made "after first
    unlock, this device only" (M5). A key for automatic approval,
    connection or bound has no presence flag; a key for confirmed
-   approval, delegation or shared has the flag the owner decides (M6).
+   approval, delegation or shared has `.userPresence` (M6). No code path
+   makes a key with `.biometryAny` or `.biometryCurrentSet`.
 8. **The blob files.** The holder refuses a blob that is a symlink, not
    the user's, or open to anyone else, before every use (section 1.6,
    consequence 1).
@@ -1049,8 +1077,8 @@ them.
 
 | # | Question | Stands | What was said |
 |---|---|---|---|
-| 1 | Password in place of Touch ID | **with the owner again** (M6, 2026-11-20) | Decided by the owner on 2026-11-18: Touch ID only (`.biometryAny`) for confirmed approvals and delegations, Touch ID or password for the shared key. Reopened as M6 (section 1.7): the designer now recommends user presence for all three asking keys. Check 1c showed that `.userPresence` does offer "Use Password"; what a Touch-ID-only key does with the lid closed is not observed |
-| 2 | Blob in a file, or keychain with an access group | **with the owner again** (M7, 2026-11-20) | Check 3 came out as expected (section 1.6), and on 2026-11-18 blobs in files were decided for stage 2. Reopened as M7 (section 1.7): the designer's recommended direction is a keychain item only pledge's code signature may read, after a signed build and the hand checks K1 and K2 |
+| 1 | Password in place of Touch ID | decided, by the owner, 2026-11-20 (M6) | User presence (Touch ID or the login password) for the shared, the confirmed approval and the delegation key. No key with Touch ID only and none bound to the current set of fingers. This replaces his answer of 2026-11-18 (Touch ID only for confirmed approvals and delegations) |
+| 2 | Blob in a file, or keychain with an access group | direction decided by the owner, 2026-11-20 (M7); the way open, by hand check | pledge on a Mac is a signed program and a key's handle is kept where only that signature can read it, not in a plain file. Which of two ways (a keychain item with an access list, or a permanent keychain key under an access group) is for the checks KA and KB to show (`stage2-mac-checks/README.md`, section 8). This replaces "blobs in files for stage 2" of 2026-11-18 |
 | 3 | One key holder or two | decided | Two: one for keys with a presence check, one for keys without |
 | 4 | Does a locked screen stop automatic approvals | decided, by the owner | It does not. The automatic key is "after first unlock". The threat table of `doc/approvals.md` (the row on a stolen machine) says so, bounded by the delegation's end and the administrator's block |
 | 5 | Dialog and touch as one step | decided | One step: the Touch ID prompt is raised with the dialog and the touch is the yes. Keys in files keep today's two steps. The limits (one dialog at a time, the queue limit, muting after declines) apply unchanged |

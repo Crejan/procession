@@ -266,17 +266,10 @@ What follows from them is in `../stage2-mac.md`: section 1.6 (the results),
 section 2.2 (the rule that no context is kept, the four endings, the
 budget for the prompt's words) and section 6.5 (what must be tested).
 
-### Two further checks, not run, with no program yet
+### The checks K
 
-For the direction the designer recommends in place of blobs in files
-(`../stage2-mac.md`, section 1.7, M7): a keychain item that only pledge's
-code signature may read. They need a signed app bundle (section 7), so
-there is nothing here to build for them.
-
-| # | Do | Observe | Result |
-|---|---|---|---|
-| K1 | With a key kept as a keychain item under pledge's access group, made by a signed build: from another program of the same user, ask the keychain for the item and try to sign | The other program does not get the item, or the system asks the person first; it never signs unasked. Which of the two, and the error | not run |
-| K2 | Delete the keychain item with the signed build; then try to sign from the signed build, and from anything kept before | Nothing is left to sign with; unlike check 14, no copy outlives the deletion | not run |
+Where a key's handle is kept so that only pledge's own signature can use
+it: section 8, with its own program, table and removal.
 
 ## 5. What it leaves on the machine, and how to remove it
 
@@ -373,3 +366,188 @@ work with an Apple developer account, not a variation of Atticus's build.
 It is worth doing only if check 3a comes out as expected (`SIGNED`), and
 then as its own check with its own small app, after the designer has
 decided question 2.
+
+## 8. The checks K: where a key's handle is kept
+
+Checks 3a, 3c and 14 showed that a handle in a plain file can be used by
+any program of the person, and that a copy outlives the file. The owner
+settled the direction on 2026-11-20 (`../stage2-mac.md`, section 1.7, M7):
+pledge on a Mac is a signed program, and a key's handle is kept where only
+that signature can read it. Which of two ways is for these checks to show.
+
+In both ways the private key never leaves the Secure Enclave. What a
+program can hold is the **handle** the enclave returns when it makes a key.
+The enclave stores no keys itself; the handle is usable only by this Mac's
+enclave, and by whoever on this Mac can read it.
+
+- **Way A.** The handle is the secret of an item in the login keychain.
+  The item's access list is the one the system gives every new item: the
+  program that made it, known by its code signature.
+- **Way B.** The key is made as a permanent key of the data protection
+  keychain, in the Secure Enclave, under an access group. The program
+  never holds a handle; it asks the keychain for the key each time.
+
+The program is `kcchecks.swift`, beside `sechecks.swift`, which is
+unchanged byte for byte. It was **type-checked only** (`swiftc -typecheck`,
+in all four build variants, exit 0, no message). It was never built,
+signed or run by its author: signing needs the owner's identity, and
+running it makes keys.
+
+### 8.1 Before you start: what each way needs
+
+**Both ways need a code signing identity of yours.** Find its name with
+
+```
+security find-identity -v -p codesigning
+```
+
+It prints lines like `1) 0123…ABCD "Developer ID Application: Your Name
+(TEAMID)"`. The text in quotes is `SIGN_ID`. The ten characters in brackets
+are the team identifier. The Makefile takes the name as a variable, has no
+default, and lists nothing itself. A "Developer ID Application" identity
+is what pledge would ship with; an "Apple Development" one will do for the
+checks.
+
+**Way A needs nothing more.** A plain command line program, signed.
+
+**Way B needs three things that way A does not. Read this before you try
+it.** As far as I know (not verified; the first step of the table shows
+it), the entitlement `keychain-access-groups` is one the system honours
+only together with a provisioning profile, and a profile has to lie in a
+bundle. So way B cannot be had by signing a bare command line program. You
+would have to make:
+
+1. **An App ID** in your Apple developer account (Certificates, Identifiers
+   & Profiles, Identifiers): explicit, with the bundle identifier
+   `de.procession.kcchecks` (or another; then pass `KC_ID=` to `make`). No
+   capability needs ticking for a keychain access group of the App ID's own
+   name.
+2. **A provisioning profile** for that App ID, for macOS, of the type that
+   matches your identity: "Developer ID" for a Developer ID Application
+   identity, or "macOS App Development" for an Apple Development identity
+   (that one must list this Mac as a device). Download it; it is a file
+   ending in `.provisionprofile`. Keep it out of the repository (the
+   `.gitignore` here refuses the ending).
+3. **A bundle.** The Makefile makes it: `KCChecks.app` with the program in
+   `Contents/MacOS/`, an `Info.plist`, the profile as
+   `Contents/embedded.provisionprofile`, and an entitlements file with
+   `com.apple.application-identifier`, `com.apple.developer.team-identifier`
+   and `keychain-access-groups`, all three built from `TEAM_ID` and
+   `KC_ID`. The access group is `TEAM_ID.KC_ID`, for example
+   `ABCDE12345.de.procession.kcchecks`.
+
+Whether a bundle run from a Terminal as `KCChecks.app/Contents/MacOS/kcchecks`
+counts as that bundle for the entitlement is itself not verified; row KB1
+tells.
+
+If steps 1 and 2 are more than you want to do for a check, run way A
+first. Its result may already settle the choice.
+
+### 8.2 Build
+
+Way A:
+
+```
+make kc SIGN_ID="Developer ID Application: Your Name (TEAMID)"
+```
+
+It builds three programs from the one source and prints their code
+signatures. Write down what it prints.
+
+| Program | Signed | It stands for |
+|---|---|---|
+| `kcchecks` | with your identity, identifier `de.procession.kcchecks` | pledge |
+| `kcchecks-other` | ad-hoc, another identifier | any other program on the Mac |
+| `kcchecks-sameteam` | with your identity, another identifier | another program of yours, for example Atticus |
+
+Later in the table, `make kc-rebuild SIGN_ID="…"` builds `kcchecks` again
+with other bytes, the same identity and the same identifier: pledge after
+an update.
+
+Way B:
+
+```
+make kc-bundle SIGN_ID="…" TEAM_ID=ABCDE12345 PROFILE=/path/to/kcchecks.provisionprofile
+```
+
+and later `make kc-bundle-rebuild` with the same variables.
+
+The same note as in section 3 holds: with the module cache built, each
+compile takes seconds.
+
+### 8.3 The table
+
+Every line the program prints starts with its name and says which build it
+is (`first` or `rebuilt`). Copy the lines that start with `MADE`, `HANDLE
+READ`, `HANDLE NOT READ`, `KEY NOT FOUND`, `SIGNED`, `NOT SIGNED`,
+`DELETED`, with the status after them.
+
+**Way A.** A key without a presence check is used, so that every prompt
+you see is the keychain's and none is Touch ID.
+
+| # | Do | Observe | Result |
+|---|---|---|---|
+| KA0 | `./kcchecks a-make a1 none` | `MADE A a1`. No prompt | not run |
+| KA1 | `./kcchecks a-sign a1` | `HANDLE READ a1 after 0.0 s`, `SIGNED A a1`. No prompt: the program that made the item reads it unasked | not run |
+| KA2 | `./kcchecks-other a-sign a1`; when a system dialog appears, read it, then press **Deny** | A dialog of the system that names `kcchecks-other` and asks for the login keychain's password. After Deny: `HANDLE NOT READ`, with which status. **If it signs with no dialog, way A does not protect the handle** | not run |
+| KA3 | `./kcchecks-sameteam a-sign a1`; if a dialog appears, Deny | Whether another program signed with the same identity is asked or not. Either is an answer: "not asked" means every program of yours can use pledge's keys | not run |
+| KA4 | `make kc-rebuild SIGN_ID="…"`, then `./kcchecks a-sign a1` | The line says `build: rebuilt`. `HANDLE READ … 0.0 s`, `SIGNED A a1`, **no dialog**: pledge after an update still reads its keys. A dialog here means every update of pledge would ask the person for each key | not run |
+| KA5 | `./kcchecks-other a-sign a1`, and this time press **Allow** (not "Always Allow") | It signs after the person allowed it once. Then run it again: whether it asks again | not run |
+| KA6 | `security find-generic-password -s procession-kcchecks -a a1 -w` | Whether Apple's own tool gets the secret, and whether it is asked first. (If it prints a long line of letters, that is the handle; it is of a test key) | not run |
+| KA7 | `./kcchecks a-delete a1`, then `./kcchecks a-sign a1`, `./kcchecks-other a-sign a1` | `DELETED A a1`; then `HANDLE NOT READ` for both, with the status for "not found", and no dialog. Nothing on the machine can sign with that key any more | not run |
+| KA8 | `./kcchecks a-make a2 presence`, `./kcchecks a-sign a2` and touch; then `./kcchecks a-delete a2` | The item is read unasked, then one Touch ID prompt, then `SIGNED A a2`: the keychain's guard and the presence check are two things and do not replace each other | not run |
+
+**Way B.** Run from the bundle. `G` stands for the access group,
+`TEAM_ID.de.procession.kcchecks`.
+
+| # | Do | Observe | Result |
+|---|---|---|---|
+| KB0 | Before any bundle: `./kcchecks b-make b0 none G` (the bare program of way A) | `MAKE B FAILED` with status -34018 or words about a missing entitlement. This shows that way B needs the entitlement. If it prints `MADE B`, a bare signed program is enough: say so, and delete the key with `./kcchecks b-delete b0 G` | not run |
+| KB1 | `./KCChecks.app/Contents/MacOS/kcchecks b-make b1 none G` | `MADE B b1`. If it fails with -34018 here too, the bundle, profile or entitlements are not accepted: copy the line, and `codesign -dv --entitlements - KCChecks.app` | not run |
+| KB2 | `./KCChecks.app/Contents/MacOS/kcchecks b-sign b1 G` | `SIGNED B b1`, no prompt | not run |
+| KB3 | `./kcchecks-other b-sign b1 G` | `KEY NOT FOUND` (status -25300, or -34018). No dialog, no signature: another program does not even get to ask | not run |
+| KB4 | `./kcchecks-sameteam b-sign b1 G` | The same as KB3: your identity alone, without the entitlement for the group, is not enough | not run |
+| KB5 | `make kc-bundle-rebuild` with the same variables, then KB2's line again | `build: rebuilt`, `SIGNED B b1`: pledge after an update still has its keys | not run |
+| KB6 | `./KCChecks.app/Contents/MacOS/kcchecks b-delete b1 G`, then KB2's and KB3's lines again | `DELETED B b1`; then `KEY NOT FOUND` for both. There was never a handle outside the keychain, so nothing is left | not run |
+| KB7 | The same with a presence check: `… b-make b2 presence G`, `… b-sign b2 G` and touch, `… b-delete b2 G` | One Touch ID prompt with the program's words, then `SIGNED B b2` | not run |
+
+### 8.4 What each way leaves on the machine, and how to remove it
+
+| Step | Leaves |
+|---|---|
+| `make kc`, `make kc-rebuild` | the files `kcchecks`, `kcchecks-other`, `kcchecks-sameteam` here |
+| `make kc-bundle` | the directory `KCChecks.app` and the file `kcchecks.entitlements` here |
+| `a-make <name>` | a key in the Secure Enclave, and one item in your **login keychain**: a generic password, service `procession-kcchecks`, account `<name>`, label "kcchecks handle `<name>`". You can see it in Keychain Access |
+| KA2, KA5 answered with "Always Allow" | an entry for `kcchecks-other` in that item's access list. The table says Deny or Allow, never "Always Allow"; if it happened, deleting the item removes it |
+| `b-make <name> G` | a key in the Secure Enclave, listed in the data protection keychain under the access group `G`. Keychain Access may not show it |
+| way B, in your developer account | an App ID and a provisioning profile. They stay until you delete them there; they cost nothing and grant nothing by themselves |
+
+To remove:
+
+```
+./kcchecks a-delete a1          # and a2, for every name made with a-make
+./KCChecks.app/Contents/MacOS/kcchecks b-delete b1 G     # and b2, b0
+make kc-clean
+```
+
+Delete the keychain entries **before** `make kc-clean`: for way B only the
+signed bundle can delete its keys. If a way A item is left over, this also
+removes it:
+
+```
+security delete-generic-password -s procession-kcchecks -a a1
+```
+
+For a way B key that is left over after the bundle is gone: build the
+bundle again with the same variables and run `b-delete`. I know no other
+way and did not look for one.
+
+### 8.5 What is not verified here
+
+Everything about what the system does; that is what the rows are for. In
+particular, from memory and not looked up: that a new login keychain item
+trusts exactly the program that made it, by a requirement that survives a
+rebuild under the same identity and identifier (KA1, KA4); that way B needs
+a provisioning profile and a bundle (KB0, KB1); the status numbers -34018
+and -25300. If a row comes out otherwise, the row is right and this text
+is wrong.

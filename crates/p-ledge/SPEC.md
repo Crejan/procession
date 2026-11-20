@@ -394,7 +394,8 @@ socket taking a connection says nothing about the others.
 ## 8. Platforms
 
 The first version of pledge with hardware keys is macOS: Secure Enclave
-(P-256), Touch ID as the presence check, programs identified by code
+(P-256), user presence (Touch ID or the login password) as the presence
+check, programs identified by code
 signature, native dialogs. That part is Swift or Objective-C, linked in or
 as the key holder.
 
