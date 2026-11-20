@@ -36,7 +36,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # In-memory streams for the HTTP tests.
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time", "macros"] }
 # `pact`'s own parser, composer and in-process signer, for the stage-1 cross run.
-p-act = { path = "../p-act", version = "0.0.0", features = ["pact"] }
+p-act = { path = "../p-act", version = "0.0.0", features = ["pact", "broker-test-support"] }
 
 [[test]]
 name = "stage1"
