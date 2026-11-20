@@ -27,7 +27,7 @@ toml = ["p-ermit/toml"]
 # The service side (`p_act::service`): the core every service shares, blocking, no runtime. Uses what `formats` has.
 service = ["formats"]
 # The service's HTTP listener and the MCP protocol half (`p_act::service::http`, `mcp`): `hyper` on `tokio`. Depends on `service`.
-service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:rustls", "dep:rustls-pki-types", "dep:tokio-rustls"]
 # The client end of a TLS 1.3 connection to the site's broker (`p_act::broker_tls`): blocking `rustls`, no runtime.
 broker-tls = ["formats", "dep:rustls", "dep:rustls-pki-types"]
 # The service's side of the broker transport (`p_act::service` with `Approver::Broker`): `service` and `broker-tls`.
@@ -66,6 +66,8 @@ hyper-util = { version = "0.1.20", default-features = false, features = ["tokio"
 http-body-util = { version = "0.1.5", optional = true }
 bytes = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"], optional = true }
+# TLS for the listener (feature service-http): the glue between `tokio` and `rustls`, with nothing else.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"], optional = true }
 
 [[test]]
 name = "ssh"
@@ -78,5 +80,8 @@ tempfile = "3"
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 # For the TLS tests of `pact`'s HTTP client (feature pact-tls): a test CA and a fake https server.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+# `tls12` so that the tests can show that a TLS 1.2 client is refused (the code itself offers TLS 1.3 only).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
+# `AsyncReadExt` and `AsyncWriteExt` for the tests of the listener's TLS (feature service-http).
+tokio = { version = "1", features = ["io-util"] }

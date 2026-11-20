@@ -23,6 +23,8 @@ mod core;
 #[cfg(feature = "service-http")]
 pub mod http;
 #[cfg(feature = "service-http")]
+pub mod http_tls;
+#[cfg(feature = "service-http")]
 pub mod mcp;
 pub mod outcome;
 #[doc(hidden)]

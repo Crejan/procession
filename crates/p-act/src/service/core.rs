@@ -446,6 +446,12 @@ impl<A: Actions> Service<A> {
         (self.clock)()
     }
 
+    /// A line for the service's own log from the transport it runs under (a listener that cannot keep its certificate, say):
+    /// not about a call, so no call id. The words are the transport's and never hold what a client sent.
+    pub fn note(&self, text: &str) {
+        (self.log)(text);
+    }
+
     /// `service.host` of the calls this service takes.
     #[must_use]
     pub fn host(&self) -> &str {
