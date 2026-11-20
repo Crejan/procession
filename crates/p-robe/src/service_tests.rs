@@ -1921,7 +1921,14 @@ mod http_tests {
         }
 
         /// How many calls get into `rate` when `clients` connect, each with its own call, and stay (or go at once).
-        fn reached(clients: usize, stay: bool, max_waiting: usize) -> (usize, Option<(u16, Option<String>)>) {
+        /// `expect` calls must get into `rate`; the next must not (and, when the service is full, is answered busy).
+        fn reached(
+            clients: usize,
+            stay: bool,
+            max_waiting: usize,
+            expect: usize,
+        ) -> (usize, Option<(u16, Option<String>)>) {
+            let runtime = runtime();
             let rig = Rig::new(Plan::Silent);
             let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
             let runner = InProcess {
@@ -1951,25 +1958,56 @@ mod http_tests {
             ));
             let socket_dir = crate::testdir::for_sockets("pr");
             let socket = socket_dir.join("probe.sock");
+            // Whatever happens below (an assertion that fails included) the stuck `rate`s are released, so that a failure is a
+            // failure and not a runtime that never ends.
+            struct Release(Arc<AtomicBool>);
+            impl Drop for Release {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            // Declared after the runtime, so that it is dropped before it: the runtime waits for its blocking threads.
+            let _release = Release(release.clone());
             let calls: Vec<Sent> = (0..clients).map(|_| rig.jan("sys kit", &[])).collect();
-            runtime().block_on(async {
+            runtime.block_on(async {
                 let listener = tokio::net::UnixListener::bind(&socket).unwrap();
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
                 let mut kept = Vec::new();
                 let mut refused = None;
-                for sent in &calls {
+                for (index, sent) in calls.iter().enumerate() {
                     let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+                    // What the count must reach for this call, read **before** it is sent: read after, a call that is quick
+                    // has been counted already and the test would wait for one more, which never comes.
+                    let want = entered.load(Ordering::SeqCst) + 1;
                     stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
                     // The call is in `rate` (stuck) before the next client comes; then this one stays or goes.
-                    let want = entered.load(Ordering::SeqCst) + 1;
-                    let until = Instant::now() + Duration::from_secs(2);
-                    while entered.load(Ordering::SeqCst) < want && Instant::now() < until {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    if entered.load(Ordering::SeqCst) < want {
-                        // No more get in: this one is answered at once (busy), without being rated.
-                        let reply = tokio::time::timeout(Duration::from_secs(3), read_reply(&mut stream)).await;
+                    if index < expect {
+                        // One that must get in: it is waited for for as long as a loaded machine needs (a minute), never taken
+                        // for a refusal because it is slow.
+                        let until = Instant::now() + Duration::from_secs(60);
+                        while entered.load(Ordering::SeqCst) < want {
+                            assert!(
+                                Instant::now() < until,
+                                "call {index} of {expect} that must get in did not, in a minute"
+                            );
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    } else {
+                        // One that must not: it is given a good while to show it does (and, where it is answered, the answer is read).
+                        let until = Instant::now() + Duration::from_millis(1500);
+                        while entered.load(Ordering::SeqCst) < want && Instant::now() < until {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        assert!(
+                            entered.load(Ordering::SeqCst) < want,
+                            "call {index} got into rate: past the bound of {expect}"
+                        );
+                        let reply = tokio::time::timeout(
+                            Duration::from_secs(if stay { 2 } else { 30 }),
+                            read_reply(&mut stream),
+                        )
+                        .await;
                         refused = reply.ok().map(|r| (r.status, r.header("retry-after").map(str::to_string)));
                         break;
                     }
@@ -1988,14 +2026,14 @@ mod http_tests {
 
         #[test]
         fn while_the_clients_stay_and_the_service_allows_more_the_connection_limit_bounds_the_calls_in_rate() {
-            let (count, _) = reached(crate::http::MAX_CONNECTIONS + 6, true, 1000);
+            let (count, _) = reached(crate::http::MAX_CONNECTIONS + 6, true, 1000, crate::http::MAX_CONNECTIONS);
             assert_eq!(count, crate::http::MAX_CONNECTIONS, "the 65th connection is not accepted while 64 are held");
         }
 
         #[test]
         fn clients_that_have_gone_cannot_add_calls_in_rate_beyond_max_waiting_and_the_next_is_answered_busy_unrated() {
             let max_waiting = 16;
-            let (count, refused) = reached(max_waiting + 20, false, max_waiting);
+            let (count, refused) = reached(max_waiting + 20, false, max_waiting, max_waiting);
             // Every call that is rated holds a slot while it is in `rate`: the clients go, the threads stay stuck, and the slots
             // with them. Before the slot moved ahead of `rate`, 100 calls got in here (more than the 64 connections).
             assert_eq!(count, max_waiting, "calls in rate at once");
