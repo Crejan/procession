@@ -298,9 +298,9 @@ really offered (1c), and a Mac with its lid closed asks for it and signs
 knows the login password; a touch is no longer required for it. Sections
 2.3 and 4.3 say "touch" where they mean this presence check.
 
-**M7. Settled as direction by the owner, 2026-11-20: pledge on a Mac is a
-signed program, and a key's handle is kept where only that signature can
-read it, not in a plain file.** Signed with the owner's developer identity
+**M7. Settled by the owner, 2026-11-20: handles live in the keychain;
+pledge on a Mac is a signed program, and a key's handle is kept where only
+that signature can read it, not in a plain file.** Signed with the owner's developer identity
 (question 8). The exact words for what is kept are in section 1.2. The two
 text changes made on the earlier results (retiring, in `SPEC.md` section
 2; the threat table's row, the designer's) stay as written until the
@@ -319,11 +319,24 @@ Each way has to show three things: a second program with another
 signature cannot use the key without the system asking the person; after
 pledge deletes the item, nothing on the machine can sign with that key;
 and pledge itself, built again and signed again with the same identity,
-still can. The rows are KA0 to KA8 and KB0 to KB7 in
-`stage2-mac-checks/README.md`, section 8, with exact commands, all "not
-run". Their program is `stage2-mac-checks/kcchecks.swift`: type-checked,
-never built, signed or run by me. The earlier rows K1 and K2 are replaced
-by them.
+still can. The rows are K1 to K11 in `stage2-mac-checks/README.md`,
+section 8, in the shape the designer set on 2026-11-20, with the exact
+commands in order and an empty column for what happened; all not run.
+Their program is `stage2-mac-checks/kcchecks.swift`: type-checked, never
+built, signed or run by me.
+
+**What decides:** way A is taken if K1, K2, K4, K5 and K6 come out as
+expected (the maker reads unasked; another program is asked by the system
+and can be denied; so is Apple's own `security` tool; a rebuild under the
+same identity still reads unasked; after deletion nothing is found). K3
+(is there an "Always Allow") and K8 (way B refused for a plain command
+line program) are findings that shape the text.
+
+One thing found while writing it, before any run: an access list that
+names a program is made with the old keychain interface
+(`SecAccessCreate`, `SecTrustedApplicationCreateFromPath`), which the
+compiler reports as deprecated since macOS 10.10 and which still ships.
+Way A rests on it.
 
 What I expect, **[D]** and unverified, so that the rows can contradict it:
 way A works with a bare signed program and asks the person when another
@@ -1078,7 +1091,7 @@ them.
 | # | Question | Stands | What was said |
 |---|---|---|---|
 | 1 | Password in place of Touch ID | decided, by the owner, 2026-11-20 (M6) | User presence (Touch ID or the login password) for the shared, the confirmed approval and the delegation key. No key with Touch ID only and none bound to the current set of fingers. This replaces his answer of 2026-11-18 (Touch ID only for confirmed approvals and delegations) |
-| 2 | Blob in a file, or keychain with an access group | direction decided by the owner, 2026-11-20 (M7); the way open, by hand check | pledge on a Mac is a signed program and a key's handle is kept where only that signature can read it, not in a plain file. Which of two ways (a keychain item with an access list, or a permanent keychain key under an access group) is for the checks KA and KB to show (`stage2-mac-checks/README.md`, section 8). This replaces "blobs in files for stage 2" of 2026-11-18 |
+| 2 | Blob in a file, or keychain with an access group | direction decided by the owner, 2026-11-20 (M7); the way open, by hand check | pledge on a Mac is a signed program and a key's handle is kept where only that signature can read it, not in a plain file. Which of two ways (a keychain item with an access list, or a permanent keychain key under an access group) is for the checks K1 to K11 to show (`stage2-mac-checks/README.md`, section 8). This replaces "blobs in files for stage 2" of 2026-11-18 |
 | 3 | One key holder or two | decided | Two: one for keys with a presence check, one for keys without |
 | 4 | Does a locked screen stop automatic approvals | decided, by the owner | It does not. The automatic key is "after first unlock". The threat table of `doc/approvals.md` (the row on a stolen machine) says so, bounded by the delegation's end and the administrator's block |
 | 5 | Dialog and touch as one step | decided | One step: the Touch ID prompt is raised with the dialog and the touch is the yes. Keys in files keep today's two steps. The limits (one dialog at a time, the queue limit, muting after declines) apply unchanged |
