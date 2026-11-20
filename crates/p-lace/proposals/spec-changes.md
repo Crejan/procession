@@ -389,3 +389,17 @@ type and typed members (B12), is a ~25-line extension of our own (`place-json` i
 (it would still send strings, not times, lists or numbers). Vendored: htmx 2.0.4 and htmx-ext-sse 2.2.2 with their SHA-256 in
 `assets/vendor/MANIFEST`. htmx is configured without eval and without inline styles so that the Content-Security-Policy of B17
 stands unchanged. Without JavaScript the pages still read.
+
+### B20. 8.1 and 12, outgoing URLs and TLS of the host side (open, waiting for a shared export)
+
+- **Old (12, `[host]`):** `server = ""  # https://place.example.org`, `token_file = "/etc/p-lace/host-token"`; 8.1 says nothing about how the host
+  verifies the server.
+- **Open point:** the host sends a bearer token to `host.server`. The workspace has one rule for outgoing URLs and TLS (`p_act::pact::bundle::
+  check_url`: https with a DNS name, or plain http only to a strict loopback literal; TLS 1.3 only, ring, one root from a PEM). `UreqApi` does
+  not yet follow it: https to any host (an IP literal too), http to `localhost`, TLS 1.2 allowed, public CA roots only, no way to give a site CA. A stopgap
+  refuses credentials, a fragment, spaces and non-ASCII in `host.server`.
+- **New (proposed):** "`[host] tls_root` is the path of a PEM file with the one CA certificate the host trusts for the server (read by the secret
+  rules of the workspace, or the settings rules: it is not secret, so the settings rules); without it the host trusts the system's public roots only if
+  the owner allows that, else refuses `https`. `host.server` must pass the workspace's URL check; TLS is 1.3 only."
+- **Waits for:** p-act (or p-ermit) to export a dependency-free URL check and a small TLS client helper (1.3 only, ring, one root from a PEM). Then
+  p-lace adds `tls_root` and calls them (see `REPORT.md`, "Outgoing URLs and TLS"). Until then a host over `https` to a private CA cannot be tried.
