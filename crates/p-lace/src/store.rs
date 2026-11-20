@@ -39,6 +39,8 @@ pub trait Tx {
     fn append_event(&mut self, e: Event) -> Result<()>;
     /// The history of a resource, oldest first.
     fn events_of(&self, resource: &str) -> Result<Vec<Event>>;
+    /// The highest sequence number of any event, 0 if there is none.
+    fn last_event_seq(&self) -> Result<u64>;
     /// Events of every resource with a sequence number above `seq`, oldest first, at most `limit`.
     fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>>;
     /// Insert or replace a token record.
@@ -150,6 +152,9 @@ impl Tx for MemTx<'_> {
     }
     fn events_of(&self, resource: &str) -> Result<Vec<Event>> {
         Ok(self.0.events.iter().filter(|e| e.resource == resource).cloned().collect())
+    }
+    fn last_event_seq(&self) -> Result<u64> {
+        Ok(self.0.events.len() as u64)
     }
     fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
         Ok(self.0.events.iter().filter(|e| e.seq > seq).take(limit).cloned().collect())

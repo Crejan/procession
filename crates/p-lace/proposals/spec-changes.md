@@ -256,3 +256,59 @@ readers do not block writers). Not decided by anyone: for the owner to know.
   and also trusts nothing but the uid.**
 - **Exit codes:** 0 done, 1 refused or failed, 2 usage, 3 `busy` found a reservation (the table of B1). `--format json`
   writes the error record to standard output.
+
+### B12. 11.1, requests that change something need `Content-Type: application/json` (cross-site requests)
+
+- **Old:** nothing; 5.1 says the proxy authenticates the browser.
+- **New (proposed):** "Every request other than `GET` carries `Content-Type: application/json` (a body of `{}` will do),
+  else 415. Reason: a page on another site can make a browser send a cross-site `POST` with a simple content type
+  (`text/plain`, a form) and the proxy's cookie, and without this rule place would take it as the logged-in person; a
+  cross-site request with `application/json` needs a preflight, which place never answers."
+- Built in `server::dispatch` and tested (`anything_that_changes_needs_a_json_content_type`). The web UI's forms and
+  `htmx` have to send JSON or this header.
+
+### B13. 11.1, the routes as built
+
+Same list as the SPEC with these additions or readings (each in one place, `server::parse_route`):
+- `GET busy?resource=a&resource=b&label=k=v`: many at once (the command line's `place busy` with labels); `GET
+  resources/<id>/busy` is one resource. Both give a `busy` record (`code` 0 or 3).
+- `PUT resources/<id>`: replace the definition of a `ui` resource; `PATCH resources/<id>`: change members (`ResourcePatch`),
+  or `{"retired": false}` alone to bring it back; `DELETE resources/<id>`: retire.
+- `PATCH reservations/<rid>`: exactly one of `until` (a time, or `null` to remove), `share`, `unshare`, `hand_over`.
+- `DELETE reservations/<rid>` and `POST resources/<id>/reservations` take `login` and `groups` in the body **with a host
+  token only** (anyone else naming them gets 400).
+- `GET resources/<id>/history?limit=&before=`: a page, oldest first, with `next_before`.
+- `GET events`: Server-Sent Events, `event: change`, `id:` the event's sequence number, the data is the event record;
+  `?since=<seq>` or `Last-Event-ID` resumes; without either only new events are sent. A keep-alive comment every 15 s.
+  Needs a read scope or a person; a host token may not listen.
+- `GET adapters` answers an empty list until adapters exist; `POST resources/<id>/actions/...` answers 404.
+- `GET/POST tokens`, `DELETE tokens/<id>`: a person manages their own person tokens, administrators the others; a token
+  never manages tokens (403).
+- **Errors:** the closed list gets `unauthenticated` (401) and `not-found` (404, no such route) beside the two of B4;
+  statuses: `invalid` 400, `unauthenticated` 401, `not-allowed` 403, `unknown-*` 404, `held`/`full`/`retired` 409,
+  `adapter-refused` 422, `adapter-failed` 502, a store that failed 503 (`unavailable`), body too large 413, wrong
+  content type 415. 304 for `notice` with a matching `If-None-Match`.
+- Query strings with an unknown or a repeated parameter, bodies with an unknown member, a repeated key or text that fails
+  the rule for strings from outside are 400.
+
+### B14. 5.1 and 5.2, what an entrance refuses
+
+- On the Unix socket an `Authorization` header or any identity header is refused (400): the socket takes the kernel's
+  identity only. On the TCP listener identity headers together with a bearer token are refused (400). An identity header
+  from a peer that is not a trusted proxy is refused (400, logged as a warning), never read as "anonymous".
+- A person makes their own person token on the local socket too (surface `cli`), not only in the web UI.
+
+### B15. 12 and 11.3, `listen = ""`, `--direct`
+
+- `server.listen` empty means no TCP listener (only the local socket), like `mcp_listen`.
+- The command line goes through the server's socket (`server.socket`, or `--socket`). `--direct` opens the database itself
+  and is for the server's account and root only (the file is 0600); it needs `--database` or `server.database`.
+- `place serve` runs the socket, the TCP listener if `listen` is set, and the 30-second sweep, until SIGTERM or Ctrl-C;
+  it removes its socket on the way out.
+
+### B16. The API's JSON relies on validation at entry
+
+README: strings from outside are put out "by validation where it enters, or by the escape form where it is put out". The
+API writes JSON from the register as stored (every string passed `p_ermit::text::check` when it was written); the command
+line escapes what it prints anyway (`shown`), for a register that someone edited by hand. A client of the API that shows
+text to a person should escape too.

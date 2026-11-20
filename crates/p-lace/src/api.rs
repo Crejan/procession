@@ -48,7 +48,8 @@ pub struct ListFilter {
 }
 
 /// A change to the definition of a `ui` resource, applied to what is stored.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ResourcePatch {
     /// New kind.
     pub kind: Option<String>,
@@ -89,6 +90,11 @@ pub enum Which {
 pub enum Request {
     /// List resources.
     List(ListFilter),
+    /// One resource as a record.
+    Get {
+        /// Which.
+        resource: String,
+    },
     /// One resource, with the last `history` events.
     Show {
         /// Which.
@@ -100,6 +106,15 @@ pub enum Request {
     Who {
         /// Which.
         resource: String,
+    },
+    /// A page of the history, newest page first in the sense of `before`: the `limit` events before `before`.
+    History {
+        /// Which.
+        resource: String,
+        /// At most this many (at most 500).
+        limit: usize,
+        /// Only events with a smaller sequence number.
+        before: Option<u64>,
     },
     /// Reserve.
     Reserve {
@@ -335,7 +350,9 @@ fn kebab(s: &str) -> String {
     out
 }
 
-fn event_record(e: &Event) -> EventRecord {
+/// An event as a surface shows it.
+#[must_use]
+pub fn event_record(e: &Event) -> EventRecord {
     EventRecord {
         seq: e.seq,
         at: e.at,
@@ -388,6 +405,15 @@ pub enum Reply {
     },
     /// A resource.
     Resource(Box<ResourceRecord>),
+    /// A page of a resource's history, oldest first.
+    History {
+        /// The resource.
+        resource: String,
+        /// The events.
+        events: Vec<EventRecord>,
+        /// Pass this as `before` for the page before; `None` if this is the first.
+        next_before: Option<u64>,
+    },
     /// Who holds a resource.
     Who {
         /// The resource.
@@ -610,6 +636,7 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let resources = core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| resource_record(core, actor, v)).collect();
             Ok(Reply::Resources { resources })
         }
+        Request::Get { resource } => Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&resource, now)?)))),
         Request::Show { resource, history } => {
             let v = core.view(&resource, now)?;
             let mut events = core.history(&resource)?;
@@ -618,6 +645,16 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             Ok(Reply::Show { resource: resource_record(core, actor, &v), history: events.iter().map(event_record).collect() })
         }
         Request::Who { resource } => Ok(Reply::Who { holders: holders_record(core, &resource, now)?, resource }),
+        Request::History { resource, limit, before } => {
+            core.resource(&resource)?;
+            let all = core.history(&resource)?;
+            let mut page: Vec<_> = all.iter().filter(|e| before.is_none_or(|b| e.seq < b)).collect();
+            let limit = limit.clamp(1, 500);
+            let more = page.len() > limit;
+            page = page.split_off(page.len().saturating_sub(limit));
+            let next_before = if more { page.first().map(|e| e.seq) } else { None };
+            Ok(Reply::History { resource, events: page.into_iter().map(event_record).collect(), next_before })
+        }
         Request::Reserve { resource, purpose, until } => {
             let r = core.reserve(actor, &resource, &purpose, until, now)?;
             Ok(Reply::Reservation(reservation_record(&r, &actor.login)))

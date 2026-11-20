@@ -84,3 +84,21 @@ impl<S: Store> Core<S> {
             .ok_or_else(|| Refusal::new(Code::UnknownReservation, "holder", "holds no place of this resource").into())
     }
 }
+
+impl<S: Store> Core<S> {
+    /// The highest sequence number of any event.
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn last_event_seq(&self) -> Result<u64> {
+        self.store.transaction(|tx| tx.last_event_seq())
+    }
+
+    /// Events of every resource after `seq`, oldest first, at most `limit` (for the event stream).
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<crate::model::Event>> {
+        self.store.transaction(|tx| tx.events_after(seq, limit))
+    }
+}

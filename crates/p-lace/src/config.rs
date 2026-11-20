@@ -107,7 +107,7 @@ default_fn!(d_pam, Vec<String>, vec!["sshd".into(), "gdm-password".into()]);
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
-    /// TCP listener of the web UI, the API and tokens.
+    /// TCP listener of the web UI, the API and tokens; empty: off (only the local socket).
     #[serde(default = "d_listen")]
     pub listen: String,
     /// Unix socket of the local command line.
@@ -285,8 +285,8 @@ impl Config {
     pub fn check(&self, file: &str) -> Result<(), ConfigError> {
         let s = &self.server;
         let bad = |m: &str, w: &str| Err(err(file, m, w));
-        if s.listen.parse::<SocketAddr>().is_err() {
-            return bad("server.listen", "is not an address:port");
+        if !s.listen.is_empty() && s.listen.parse::<SocketAddr>().is_err() {
+            return bad("server.listen", "is neither empty (off) nor an address:port");
         }
         if !s.mcp_listen.is_empty() && s.mcp_listen.parse::<SocketAddr>().is_err() {
             return bad("server.mcp_listen", "is neither empty nor an address:port");

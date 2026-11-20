@@ -402,6 +402,11 @@ impl Tx for SqlTx<'_> {
         self.events("WHERE resource = ?1 ORDER BY seq", &[&resource])
     }
 
+    fn last_event_seq(&self) -> Result<u64> {
+        let n: i64 = self.0.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(|e| db(&e))?;
+        u64::try_from(n).map_err(|_| storage("a stored sequence number is negative"))
+    }
+
     fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
         let seq = i64::try_from(seq).map_err(|_| storage("a sequence number is out of range"))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
