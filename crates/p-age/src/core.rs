@@ -725,9 +725,7 @@ impl Core {
                 fx.push(Effect::Service(old, ServiceOut::Error(ErrorCode::Superseded)));
                 fx.push(Effect::Service(old, ServiceOut::Close));
             }
-            if let Some(answer) = h.answer.clone() {
-                fx.push(Effect::Service(conn, ServiceOut::Answer(answer)));
-            }
+            fx.extend(self.answer_again(hash, conn, now));
             return fx;
         }
         let call = submit.request().call();
@@ -943,6 +941,66 @@ impl Core {
         let info = HeldInfo::of(h, hash);
         self.log(now, &info, result);
         conn.map(|c| Effect::Service(c, ServiceOut::Answer(answer))).into_iter().collect()
+    }
+
+    /// The answer to a request that is held with its answer, given again on a resubmission. A refusal, a decline and the
+    /// like are given as they are. A held **`approved`** is not: the approval is the pledge's and stays the same bytes,
+    /// but the clearance is the broker's and is **made anew**, with `at` = now, after the checks for the request are
+    /// run again at this moment (a clearance is accepted for 60 s, and the connection that died was noticed only after
+    /// 90 s of silence, so the old one could be too old on delivery). If a check no longer passes the answer is
+    /// `refused` with that reason, held in place of the approval, and the log has `approval-lost:<code>`. No age test on
+    /// the old clearance: one rule.
+    fn answer_again(&mut self, hash: DocumentHash, conn: ConnId, now: SystemTime) -> Vec<Effect> {
+        let Some(answer) = self.held.get(&hash).and_then(|h| h.answer.clone()) else { return Vec::new() };
+        let Outcome::Approved(approved) = &answer.outcome else {
+            return vec![Effect::Service(conn, ServiceOut::Answer(answer))];
+        };
+        let approval = approved.approval().to_owned();
+        let renewed = match self.recheck(&hash, &approval, now) {
+            Ok(()) => self.clearance_for(hash, &approval, now).map_err(|()| BrokerReason::NotReady),
+            Err(reason) => Err(reason),
+        };
+        let (outcome, lost) = match renewed {
+            Ok(outcome) => (outcome, None),
+            Err(reason) => {
+                (Outcome::Refused(Refused::Broker(reason)), Some(format!("approval-lost:{}", reason.wire())))
+            }
+        };
+        let renewed = Answer { request: hash, outcome };
+        let Some(h) = self.held.get_mut(&hash) else { return Vec::new() };
+        h.answer = Some(renewed.clone());
+        let info = HeldInfo::of(h, hash);
+        if let Some(result) = lost {
+            self.log(now, &info, &result);
+        }
+        vec![Effect::Service(conn, ServiceOut::Answer(renewed))]
+    }
+
+    /// The checks for a held request, again, at `now`: in the order of the first time. The approval's key is not
+    /// blocked; the delegation is registered, not ended or withdrawn, its person is not blocked, neither it nor the
+    /// delegation key behind it is a blocked key; the broker is ready; the person is enabled.
+    fn recheck(&self, hash: &DocumentHash, approval: &str, now: SystemTime) -> Result<(), BrokerReason> {
+        let h = self.held.get(hash).ok_or(BrokerReason::Delegation)?;
+        if p_act::sign::signature_fingerprint(approval).is_ok_and(|fp| self.register.is_key_blocked(fp.as_str())) {
+            return Err(BrokerReason::Person);
+        }
+        match self.register.person_for(h.agent.as_str(), now) {
+            Ok(person) if person == h.person => {}
+            Ok(_) | Err(Stopped::Unknown | Stopped::Ended | Stopped::Withdrawn) => {
+                return Err(BrokerReason::Delegation);
+            }
+            Err(Stopped::PersonBlocked) => return Err(BrokerReason::Person),
+        }
+        if self.register.is_key_blocked(h.agent.as_str()) || self.delegation_key_blocked(&h.person) {
+            return Err(BrokerReason::Delegation);
+        }
+        if let Some(reason) = self.not_ready(now) {
+            return Err(reason_for_service(reason));
+        }
+        if !self.site.person(&h.person).is_some_and(|p| p.enabled) {
+            return Err(BrokerReason::Person);
+        }
+        Ok(())
     }
 
     /// An answer from the pledge of `person`. What it names must be a request the broker put to that person
@@ -1811,6 +1869,72 @@ mod tests {
         assert!(matches!(to_service(&fx, ConnId(7)).as_slice(), [ServiceOut::Answer(_)]));
         f.core.ack(ConnId(7), hash, now(7));
         assert_eq!(f.core.held_count(), 0);
+    }
+
+    /// A request held with an approval that came back while no service connection held it; the connection is gone.
+    fn held_with_approval() -> (Fixture, DocumentHash) {
+        let mut f = fixture(5);
+        sign_in(&mut f.core, "jan", PLEDGE);
+        let v = vetted("jan", AGENT_A, 1, 400);
+        let hash = v.submit.hash();
+        f.core.submit(SVC, v, now(0));
+        f.core.service_gone(SVC);
+        let fx = f.core.pledge_answer("jan", answer(hash, approved()), now(5));
+        assert!(to_service(&fx, SVC).is_empty(), "nobody holds the request: the answer is held");
+        (f, hash)
+    }
+
+    fn redelivered(f: &mut Fixture, conn: u64, at: i64) -> Option<Answer> {
+        let fx = f.core.submit(ConnId(conn), vetted("jan", AGENT_A, 1, 400), now(at));
+        match to_service(&fx, ConnId(conn)).as_slice() {
+            [ServiceOut::Answer(a)] => Some(a.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_held_approval_is_given_a_new_clearance_with_at_now_on_every_resubmission() {
+        let (mut f, hash) = held_with_approval();
+        // 90 s later (the silence a dead connection is noticed after): the approval is the same bytes, the clearance is new
+        let a = redelivered(&mut f, 7, 90).expect("an answer");
+        let Outcome::Approved(ap) = &a.outcome else { panic!("approved: {a:?}") };
+        let c = ap.clearance.as_ref().expect("a clearance");
+        assert_eq!((c.clearance.request(), c.clearance.at().unix()), (hash, NOW + 90), "at is the delivery's");
+        assert_eq!(ap.approval(), SIG);
+        // a resubmission within the 60 s of that one gets a new clearance as well: one rule, no age test on the old one
+        let b = redelivered(&mut f, 8, 95).expect("an answer");
+        let Outcome::Approved(ap) = &b.outcome else { panic!("approved") };
+        assert_eq!(ap.clearance.as_ref().unwrap().clearance.at().unix(), NOW + 95);
+        assert!(f.log.entries().iter().all(|e| !e.result.starts_with("approval-lost")), "nothing was lost");
+    }
+
+    #[test]
+    fn a_person_blocked_in_between_is_refused_person_on_the_resubmission_and_it_is_logged() {
+        let (mut f, _) = held_with_approval();
+        f.core.block_person("jan", admin(), now(10));
+        let a = redelivered(&mut f, 7, 90).expect("an answer");
+        assert_eq!(a.outcome, Outcome::Refused(Refused::Broker(BrokerReason::Person)));
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:person"));
+        // held in place of the approval: the next resubmission is told the same
+        let again = redelivered(&mut f, 8, 91).expect("an answer");
+        assert_eq!(again.outcome, Outcome::Refused(Refused::Broker(BrokerReason::Person)));
+    }
+
+    #[test]
+    fn a_broker_that_is_not_ready_in_between_follows_the_not_ready_rule_on_the_resubmission() {
+        let (mut f, _) = held_with_approval();
+        f.core.site = Arc::new(Site::combine(&crate::site::SiteBase::from_text(&site_json()).unwrap(), None));
+        let a = redelivered(&mut f, 7, 90).expect("an answer");
+        assert_eq!(a.outcome, Outcome::Refused(Refused::Broker(BrokerReason::DirectoryStale)));
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:directory-stale"));
+    }
+
+    #[test]
+    fn a_delegation_withdrawn_in_between_is_refused_delegation_on_the_resubmission() {
+        let (mut f, _) = held_with_approval();
+        f.core.withdraw("jan", PLEDGE, &AGENT_A.parse().unwrap(), now(10));
+        let a = redelivered(&mut f, 7, 90).expect("an answer");
+        assert_eq!(a.outcome, Outcome::Refused(Refused::Broker(BrokerReason::Delegation)));
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub struct Config {
     pub used_dir: PathBuf,
     #[serde(default = "default_listen")]
     pub listen: String,
+    /// Calls being rated, waiting or performed at once; the next is answered busy before it is rated.
     #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
     #[serde(default = "default_probe")]
@@ -110,10 +111,21 @@ impl Config {
         .map_err(|e| e.to_string())
     }
 
+    /// Where the listener listens, checked by `p_act`'s constructor: **loopback only** (an IP literal in 127.0.0.0/8 or `::1`
+    /// with a port from 1 to 65535: no host name, no port 0, no `0.0.0.0`), with no way to widen it. This transport has no
+    /// TLS; a host that must be reached from elsewhere is reached through an SSH forward or a proxy that ends TLS.
+    ///
+    /// # Errors
+    /// `listen: ...` and the rule it breaks, never the value.
+    pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
+        p_act::service::http::HttpSettings::new(&self.listen).map_err(|e| e.to_string())
+    }
+
     /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
     /// serving, so what is checked here is the rest, with stand-ins for those two.
     fn checked(self) -> Result<Config, String> {
         self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
+        self.http_settings()?;
         Ok(self)
     }
 }
@@ -138,16 +150,19 @@ mod tests {
     }
 
     #[test]
-    fn the_file_knows_exactly_the_shared_member_names_p_act_lists_and_has_its_own_besides() {
+    fn the_file_knows_exactly_the_common_members_and_those_of_its_approver_and_has_its_own_besides() {
+        use p_act::service::settings::{COMMON_MEMBERS, LOCAL_MEMBERS};
         let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
-        for member in p_act::service::settings::SHARED_MEMBERS {
-            assert!(error.contains(&format!("`{member}`")), "{member} is not a member of the file: {error}");
-        }
-        // Its own, not shared.
-        for member in ["listen", "probe", "host_key"] {
-            assert!(!p_act::service::settings::SHARED_MEMBERS.contains(&member));
-            assert!(error.contains(&format!("`{member}`")), "{error}");
-        }
+        // "unknown field `nonsense`, expected one of `host`, `person`, ..." : the members the file has.
+        let known: std::collections::BTreeSet<&str> =
+            error.split("expected one of").nth(1).unwrap().split('`').skip(1).step_by(2).collect();
+        // probe is set up for one person on this machine: the common members and `Approver::Local`'s, and its own.
+        let mut expected: std::collections::BTreeSet<&str> =
+            COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
+        let own = ["probe", "host_key"];
+        assert!(own.iter().all(|m| !expected.contains(m)), "its own are not shared");
+        expected.extend(own);
+        assert_eq!(known, expected);
     }
 
     #[test]

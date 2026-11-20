@@ -8,7 +8,8 @@
 //! at most 600 characters that is the service's alone (the rating first, by the service's choice), a schema with only
 //! `params` and `claim` (`wait_seconds` is `pact`'s), and `_meta` with the required boolean `procession/host_text` (and the
 //! exact rating, for clients). `pact` adds its own sentence to the description of a tool marked `host_text`; a description
-//! must not hold it.
+//! must not hold it. A tool may describe its parameters by position ([`ToolSpec::positions`]): `prefixItems` with a `title`,
+//! a `maxLength` and a `pattern` for each place, **for the model only**; a tool that does not has the listing it always had.
 
 use serde_json::{Value, json};
 
@@ -23,6 +24,28 @@ pub const MAX_TITLE_CHARS: usize = 100;
 pub const MAX_TOOL_NAME_CHARS: usize = 64;
 /// The longest a pattern for the parameters is, in characters.
 pub const MAX_PATTERN_CHARS: usize = 512;
+
+/// One position of a tool's parameters, described **for the model only**: what the listing says of the parameter at this place
+/// in the list. `pact` shows it to a model's client as `prefixItems` (the name as the entry's `title`); the call stays a list of
+/// strings, the dialog shows the strings, and the service enforces everything itself (`Actions::arguments_ok`). **A position's
+/// length and pattern, and a tool's `min_params`, in a listing are description and not a check that anyone may rely on**:
+/// neither `pact` nor a client is trusted to apply them, and the service must not assume they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamSpec {
+    /// What the model calls this parameter: `[a-z][a-z0-9_]{0,31}`, and no two positions of a tool the same.
+    pub name: String,
+    /// How long it is at most, in bytes (1 to [`MAX_PARAM_BYTES`]).
+    pub max_len: usize,
+    /// A pattern it matches, as data for the model's client; printable ASCII, at most [`MAX_PATTERN_CHARS`] characters.
+    pub pattern: Option<String>,
+}
+
+pub use crate::text::{MAX_POSITION_NAME_CHARS, is_position_name};
+
+/// Printable ASCII of at most [`MAX_PATTERN_CHARS`] characters: what a pattern in a listing may be.
+fn pattern_ok(pattern: &str) -> bool {
+    pattern.chars().count() <= MAX_PATTERN_CHARS && pattern.bytes().all(|b| (b' '..0x7f).contains(&b))
+}
 
 /// One action of a service, and what an agent and a person are told of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +69,15 @@ pub struct ToolSpec {
     /// A pattern every parameter matches, as data for the model's client; printable ASCII, at most
     /// [`MAX_PATTERN_CHARS`] characters. The service enforces it itself (`Actions::arguments_ok`).
     pub param_pattern: Option<String>,
+    /// The parameters described by position, for the model: empty for a tool that does not (the listing is then exactly what
+    /// it was before positions existed). With positions, `max_params` is their number, `param_pattern` is `None` (each
+    /// position has its own), `param_max_len` is not used, and the listing says `prefixItems` and `items: false`.
+    /// Description only: see [`ParamSpec`]. A parameter that is optional **in the middle** is the service's own convention
+    /// (an empty string), not the schema's.
+    pub positions: Vec<ParamSpec>,
+    /// With positions: how many leading positions a call must give (`minItems`); the rest are optional and trailing. At most
+    /// `positions.len()`; 0 for a tool without positions. Too few is the service's to refuse (`arguments_ok`).
+    pub min_params: usize,
 }
 
 impl ToolSpec {
@@ -84,9 +116,41 @@ impl ToolSpec {
             return Err(what("the parameter length is not between 1 and 512 bytes"));
         }
         if let Some(pattern) = &self.param_pattern
-            && (pattern.chars().count() > MAX_PATTERN_CHARS || !pattern.bytes().all(|b| (b' '..0x7f).contains(&b)))
+            && !pattern_ok(pattern)
         {
             return Err(what("the pattern is not printable ASCII of at most 512 characters"));
+        }
+        self.check_positions().map_err(|why| what(&why))
+    }
+
+    fn check_positions(&self) -> Result<(), String> {
+        if self.positions.is_empty() {
+            return if self.min_params == 0 { Ok(()) } else { Err("min_params without positions".into()) };
+        }
+        if self.param_pattern.is_some() {
+            return Err("positions and a pattern for all parameters are one or the other".into());
+        }
+        if self.max_params != self.positions.len() {
+            return Err("max_params is not the number of positions".into());
+        }
+        if self.min_params > self.positions.len() {
+            return Err("min_params is above the number of positions".into());
+        }
+        for (i, position) in self.positions.iter().enumerate() {
+            if !is_position_name(&position.name) {
+                return Err(format!("position {i} has a name that is not [a-z][a-z0-9_]{{0,31}}"));
+            }
+            if self.positions[..i].iter().any(|earlier| earlier.name == position.name) {
+                return Err(format!("the position name `{}` is used twice", position.name));
+            }
+            if position.max_len == 0 || position.max_len > MAX_PARAM_BYTES {
+                return Err(format!("position {i} has a length that is not between 1 and 512 bytes"));
+            }
+            if position.pattern.as_deref().is_some_and(|p| !pattern_ok(p)) {
+                return Err(format!(
+                    "position {i} has a pattern that is not printable ASCII of at most 512 characters"
+                ));
+            }
         }
         Ok(())
     }
@@ -95,10 +159,32 @@ impl ToolSpec {
     #[must_use]
     pub fn listing_entry(&self) -> Value {
         let [exposure, damage, disruption] = crate::request::rating_words(self.rating);
-        let mut items = json!({"type": "string", "maxLength": self.param_max_len});
-        if let Some(pattern) = &self.param_pattern {
-            items["pattern"] = json!(pattern);
-        }
+        let params = if self.positions.is_empty() {
+            let mut items = json!({"type": "string", "maxLength": self.param_max_len});
+            if let Some(pattern) = &self.param_pattern {
+                items["pattern"] = json!(pattern);
+            }
+            json!({"type": "array", "maxItems": self.max_params, "items": items})
+        } else {
+            let positions: Vec<Value> = self
+                .positions
+                .iter()
+                .map(|p| {
+                    let mut entry = json!({"type": "string", "title": p.name, "maxLength": p.max_len});
+                    if let Some(pattern) = &p.pattern {
+                        entry["pattern"] = json!(pattern);
+                    }
+                    entry
+                })
+                .collect();
+            json!({
+                "type": "array",
+                "prefixItems": positions,
+                "items": false,
+                "minItems": self.min_params,
+                "maxItems": self.positions.len(),
+            })
+        };
         json!({
             "name": self.tool_name(),
             "title": self.title,
@@ -106,7 +192,7 @@ impl ToolSpec {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "params": {"type": "array", "maxItems": self.max_params, "items": items},
+                    "params": params,
                     "claim": {"type": "string", "maxLength": MAX_CLAIM_CHARS},
                 },
                 "required": ["params"],
@@ -135,7 +221,7 @@ fn one_line(what: &str, text: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Every tool passes [`ToolSpec::check`] and no two have one action.
+/// Every tool passes [`ToolSpec::check`] and no two have one action or one tool name.
 ///
 /// # Errors
 /// The first problem.
@@ -144,6 +230,11 @@ pub fn check_catalogue(tools: &[ToolSpec]) -> Result<(), String> {
         tool.check()?;
         if tools[..i].iter().any(|earlier| earlier.action == tool.action) {
             return Err(format!("the action `{}` is offered twice", crate::error::shown(&tool.action, 64)));
+        }
+        // The name the model uses is the action's words joined by `_` and nothing else (a `-` stays), so two actions could
+        // in principle share one: `pact` drops a name that is not unique, with all of its holders.
+        if tools[..i].iter().any(|earlier| earlier.tool_name() == tool.tool_name()) {
+            return Err(format!("the tool name `{}` is offered twice", crate::error::shown(&tool.tool_name(), 64)));
         }
     }
     Ok(())

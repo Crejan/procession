@@ -246,6 +246,8 @@ nothing else.
 
 ## What the service does with a call
 
+`max_waiting` (settings, default 16) is how many calls are being rated, waiting for an approval or performed at once. A call takes its slot before anything of the service's own is run for it (its `rate`), and the next call is answered busy (503, `Retry-After`) before it is rated.
+
 1. It checks that the call names this host and this service, has not ended,
    and names a verb of the table with arguments the verb accepts. Otherwise
    it answers the agent with a refusal and asks nobody.
@@ -282,6 +284,22 @@ deadlines. Nothing of this touches stage 1: a local pledge on a Unix socket is d
 All signatures are checked with `ssh-keygen -Y verify`. Used identifiers are
 kept on disk until their call's deadline, so that a restart does not forget
 them.
+
+## Known limits
+
+- **A path under a network mount that hangs.** `rate` rates a path by where a link leads and by the directory's mode
+  (`canonicalize`, `stat`: the metadata of the local file system, which the trait's rule allows). Under a network mount that
+  hangs, one of those calls can hold one of the service's threads in `rate` for as long as the mount hangs. **Up to
+  `max_waiting` calls can be held so at once; then the service answers busy** (a 503 with `Retry-After`) until the mount
+  returns or the service is restarted, which an operator sees. The fix, if a host with network mounts ever needs it, is a
+  time limit around the lookup that rates the tool's worst case when it expires. Nothing is built for it.
+  **Why the number is `max_waiting`, from the code** (`p_act::service::{http, core}`; `service_tests::http_tests::stuck_in_rate`
+  shows it): a call takes its slot before the core runs `rate` (`core.rs` 446, before 452) and holds it for as long as the call
+  lives, so a thread stuck in `rate` holds its slot even when its client has gone (the `spawn_blocking` thread of `http.rs` is
+  not cancelled and a stuck `stat` cannot be interrupted). The connection permit (64, `http.rs` 236) is released when the client
+  goes, so it bounds the calls only while clients stay; the slot is what bounds them after. The first `rate` runs for a caller
+  nobody has verified, which is why it is inside a slot. What a model is told differs only when the service is full: a call
+  that `rate` would have refused is then answered busy.
 
 ## Order of work
 

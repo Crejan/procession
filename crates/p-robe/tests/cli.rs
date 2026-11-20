@@ -3,14 +3,15 @@
 //! test's own exists only there). Without the feature the tests that need it
 //! are not compiled; the last one checks what a production build does.
 
-use std::path::{Path, PathBuf};
+mod scratch;
+
+use std::path::Path;
 use std::process::{Command, Output};
 
 const PROBE: &str = env!("CARGO_BIN_EXE_probe");
 
-fn sandbox(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("probe-cli-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn sandbox(name: &str) -> scratch::Scratch {
+    let dir = scratch::new(&format!("cli-{name}"));
     std::fs::create_dir_all(dir.join("locks")).unwrap();
     dir
 }
@@ -48,8 +49,7 @@ fn serve_says_what_is_wrong_with_its_settings() {
     assert!(text(&missing.stderr).contains("/nonexistent/probe.json"), "{}", text(&missing.stderr));
     assert_eq!(probe(&["serve", "--bogus"], None).status.code(), Some(64));
     assert_eq!(probe(&["setup", "--bogus"], None).status.code(), Some(64));
-    let dir = std::env::temp_dir().join(format!("probe-cli-serve-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("cli-serve");
     let file = dir.join("probe.json");
     std::fs::write(&file, r#"{"person":"jan"}"#).unwrap();
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap(); // not the umask's
@@ -65,9 +65,7 @@ fn serve_says_what_is_wrong_with_its_settings() {
 
 #[test]
 fn setup_if_due_is_a_no_op_while_the_certificate_is_fresh_and_by_hand_it_renews_always() {
-    let dir = std::env::temp_dir().join(format!("probe-cli-setup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("cli-setup");
     let host = dir.join("host");
     let made =
         Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"]).arg(&host).output().unwrap();
@@ -109,7 +107,6 @@ fn setup_if_due_is_a_no_op_while_the_certificate_is_fresh_and_by_hand_it_renews_
     );
     assert_eq!(failed.status.code(), Some(1), "{}", text(&failed.stderr));
     assert_eq!(probe(&["setup", "--if-due", "--bogus"], None).status.code(), Some(64));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -226,7 +223,7 @@ mod with_test_verbs {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     /// A sandbox with `open/` (rated harmless by the test verb) and `private/`.
-    fn place(name: &str) -> PathBuf {
+    fn place(name: &str) -> scratch::Scratch {
         let dir = sandbox(name);
         for sub in ["open", "private"] {
             std::fs::create_dir(dir.join(sub)).unwrap();

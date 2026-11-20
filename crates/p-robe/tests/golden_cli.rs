@@ -6,6 +6,8 @@
 //! What cannot be fixed is masked, and said at the place: times, the host name, a duration, the size of an answer, and
 //! the words of `ssh-keygen` (they differ by platform).
 
+mod scratch;
+
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -127,6 +129,30 @@ fn golden_the_settings_members_and_their_defaults() {
         (
             "max_waiting 0",
             r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","max_waiting":0}"#,
+        ),
+        (
+            "listen: a host name",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"localhost:8765"}"#,
+        ),
+        (
+            "listen: no port",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1"}"#,
+        ),
+        (
+            "listen: port 0",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"127.0.0.1:0"}"#,
+        ),
+        (
+            "listen: every address",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"0.0.0.0:8765"}"#,
+        ),
+        (
+            "listen: an IPv4-mapped IPv6 address",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"[::ffff:127.0.0.1]:8765"}"#,
+        ),
+        (
+            "listen: another machine",
+            r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c","listen":"10.0.0.1:8765"}"#,
         ),
     ] {
         let _ = writeln!(out, "{what}: {}", p_robe::config::Config::parse(text).unwrap_err());
@@ -292,8 +318,7 @@ fn masked_audit(line: &str) -> String {
 #[cfg(feature = "test-verbs")]
 #[test]
 fn golden_the_dispatcher_through_the_test_sandbox_exit_codes_audit_lines_and_record_shapes() {
-    let dir = std::env::temp_dir().join(format!("probe-golden-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch::new("golden");
     std::fs::create_dir_all(dir.join("locks")).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let call = "3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11";
@@ -353,7 +378,6 @@ fn golden_the_dispatcher_through_the_test_sandbox_exit_codes_audit_lines_and_rec
     }
     drop(held);
     check("dispatcher.test-verbs.txt", &out);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- what `probe setup` writes ---------------------------------------------------------------------------------------------
@@ -391,9 +415,7 @@ fn listing(dir: &Path) -> String {
 
 #[test]
 fn golden_probe_setup_what_it_writes_and_says() {
-    let dir = std::env::temp_dir().join(format!("probe-golden-setup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("golden-setup");
     let host = dir.join("host");
     let made = Command::new("/usr/bin/ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
@@ -479,5 +501,4 @@ fn golden_probe_setup_what_it_writes_and_says() {
         text(&due.stderr)
     );
     check("setup.txt", &out);
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,6 +5,8 @@
 //! Nothing connected the script's numbers to the rule. This does: every `--until` in the scripts is read and
 //! judged by `p_robe::dispatch::until_too_far`.
 
+mod scratch;
+
 use std::path::Path;
 
 use p_robe::dispatch::until_too_far;
@@ -304,8 +306,7 @@ fn undo_b_knows_every_mark_that_b1_to_b3_write() {
 
 #[test]
 fn the_marker_round_trips_and_the_public_key_is_taken_from_pledges_list() {
-    let dir = std::env::temp_dir().join(format!("probe-bscripts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("bscripts");
     let marker = dir.join("marker");
     // The directory is this test's own and private: `mark` refuses a marker that is not root's alone, so the test says
     // which uid counts as root's.
@@ -362,8 +363,7 @@ fn the_settings_and_pledge_configuration_the_scripts_write_are_read_by_the_progr
 #[test]
 fn the_marker_is_read_only_if_it_and_its_directory_are_root_alone_and_paths_from_it_are_sane() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let dir = std::env::temp_dir().join(format!("probe-bmarker-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch::new("bmarker");
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let mode = |path: &Path, bits: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
@@ -585,8 +585,7 @@ fn a_keygen_that_cannot_be_used_always_gives_a_reason_even_when_the_record_has_n
 fn a1_takes_a_checkout_not_a_binary_and_checks_everything_before_its_first_change() {
     let a1 = std::fs::read_to_string(stage1("a1-prepare.sh")).unwrap();
     // Run as an ordinary user, with a file and with nothing: it stops at its argument check, before anything else.
-    let dir = std::env::temp_dir().join(format!("probe-a1-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("a1");
     let file = dir.join("probe");
     std::fs::write(&file, "").unwrap();
     let run = |args: &[&str]| {
@@ -635,8 +634,7 @@ fn the_renewal_unit_may_say_29_or_30_days_and_the_journal_wait_returns_at_once_w
         assert_eq!(out.trim() == "yes", matches, "{days}");
     }
     // journal_has with a stand-in journalctl: found at once; found after a wait; never found, after the limit.
-    let dir = std::env::temp_dir().join(format!("probe-jh-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::new("jh");
     let fake = dir.join("journalctl");
     std::fs::write(
         &fake,

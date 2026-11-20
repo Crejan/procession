@@ -758,7 +758,7 @@ mod tests {
         let sink = Memory::default();
         let dir = crate::testdir::new("locks");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut dispatcher = Dispatcher::new(&sink, dir);
+        let mut dispatcher = Dispatcher::new(&sink, dir.to_path_buf());
         let cap = crate::answer::TRUNCATED_MAX + crate::answer::CLOSING_MAX + 700;
         dispatcher.cap = cap;
         let rc = dispatcher.run(&sudo("jan"), &words(&["sys", "kit"]), &mut out, &mut err);
@@ -828,7 +828,8 @@ mod tests {
     fn a_reader_that_is_gone_is_70_and_a_clean_cut_at_the_cap_is_not() {
         let (sink, dir) = (Memory::default(), crate::testdir::new("locks"));
         let mut err = Vec::new();
-        let rc = Dispatcher::new(&sink, dir).run(&sudo("jan"), &words(&["test", "echo"]), &mut Gone, &mut err);
+        let rc =
+            Dispatcher::new(&sink, dir.to_path_buf()).run(&sudo("jan"), &words(&["test", "echo"]), &mut Gone, &mut err);
         assert_eq!(rc, RC_FAILED);
         assert!(sink.lines.borrow().last().unwrap().contains(" cause=answer-lost"), "{:?}", sink.lines);
         // `every_answer_is_capped`: cut cleanly, with the note, it is a result.
@@ -845,7 +846,7 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (sink, locks) = (Memory::default(), crate::testdir::new("locks"));
-        let mut dispatcher = Dispatcher::new(&sink, locks);
+        let mut dispatcher = Dispatcher::new(&sink, locks.to_path_buf());
         dispatcher.prover = Some(path);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let rc = dispatcher.run(&sudo("jan"), &words(argv), &mut out, &mut err);

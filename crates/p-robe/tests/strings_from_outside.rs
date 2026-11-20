@@ -4,8 +4,10 @@
 //! any of them, and what was refused must be visible as literal text, never dropped.
 #![cfg(feature = "test-verbs")]
 
+mod scratch;
+
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 const PROBE: &str = env!("CARGO_BIN_EXE_probe");
@@ -13,9 +15,8 @@ const PROBE: &str = env!("CARGO_BIN_EXE_probe");
 /// A C1 control (U+0085), an ESC, a bidirectional override (U+202E) and a backslash.
 const HOSTILE: &str = "a\u{85}b\u{1b}[31m\u{202e}c\\d";
 
-fn sandbox(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("probe-outside-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn sandbox(name: &str) -> scratch::Scratch {
+    let dir = scratch::new(&format!("outside-{name}"));
     std::fs::create_dir_all(dir.join("locks")).unwrap();
     dir
 }

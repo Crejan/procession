@@ -12,6 +12,8 @@
 // `Service` and the facades of p-robe name them; they are not documented API and may change with the move.
 pub mod answer;
 pub mod audit;
+#[cfg(feature = "service-broker")]
+pub mod broker_link;
 pub mod catalogue;
 #[doc(hidden)]
 pub mod certificate;
@@ -35,6 +37,10 @@ pub mod store;
 mod tests;
 pub mod text_rule;
 
-pub use catalogue::ToolSpec;
-pub use core::{Actions, Approved, Clock, Event, Found, Handled, Service, ToolCall, Trust};
-pub use settings::{Approver, Local, LocalParts, Settings, SettingsError, certificate_path};
+#[cfg(feature = "service-broker")]
+pub use broker_link::{BrokerLink, Timing};
+pub use catalogue::{ParamSpec, ToolSpec};
+pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
+pub use settings::{
+    Approver, BROKER_MEMBERS, Broker, BrokerParts, Local, LocalParts, Settings, SettingsError, certificate_path,
+};

@@ -37,12 +37,10 @@ pub const HOST: &str = "a.example";
 
 // ---- the world on disk -----------------------------------------------------------
 
-pub fn dir_for(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let base = if Path::new("/tmp/claude").is_dir() { PathBuf::from("/tmp/claude") } else { std::env::temp_dir() };
-    let dir = base.join(format!("s1-{}-{}-{name}", std::process::id() % 100_000, NEXT.fetch_add(1, Ordering::Relaxed)));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+/// The directory of one run, removed when the guard is dropped (also on failure). Whatever uses it, a child process
+/// included, must be gone before the guard is: declare the guard first, so that it drops last.
+pub fn dir_for(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::for_sockets(&format!("s1-{name}"))
 }
 
 /// Writes a file that a program's rules will judge (pledge's `config.json`: no group or other write bit) with

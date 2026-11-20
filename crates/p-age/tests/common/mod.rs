@@ -441,17 +441,11 @@ pub fn config_file(w: &World) -> PathBuf {
     let text = format!(
         r#"{{"site":"{dir}/site.json","listen":["127.0.0.1:0"],"tls_cert":"{dir}/c.pem","tls_key":"{dir}/k.pem","broker_key":"{dir}/broker","state_dir":"{dir}","site_ca":"{dir}/site-ca.pub","log":"{dir}/log.jsonl"}}"#
     );
-    let path =
-        std::env::temp_dir().join(format!("page-config-{}.json", std::process::id() as u64 * 1000 + rand_suffix()));
+    // In the world's own directory: it is removed with the world, also when the test fails.
+    let path = w.keys.path("page-config.json");
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
     path
-}
-
-fn rand_suffix() -> u64 {
-    use std::sync::atomic::AtomicU64;
-    static N: AtomicU64 = AtomicU64::new(0);
-    N.fetch_add(1, Ordering::SeqCst)
 }
 
 /// Bind the administrator's socket in the world's state directory and serve it; the socket's path.
