@@ -20,6 +20,27 @@ pub enum CryptoError {
     Sign(#[from] SignError),
 }
 
+impl CryptoError {
+    /// What `ssh-keygen` itself said, if it said anything: for the **log** and for nobody else (a peer is never told).
+    /// Escaped and cut by `p_act` already, never key material (it is the program's standard error).
+    #[must_use]
+    pub fn log_detail(&self) -> Option<String> {
+        let CryptoError::Sign(e) = self;
+        e.log_detail()
+    }
+
+    /// The error as a line of standard error says it: the class and the exit status, then `ssh-keygen`'s own words when
+    /// there are some (escaped and bounded once more here, at the print site).
+    #[must_use]
+    pub fn for_the_log(&self) -> String {
+        let head = crate::util::shown_error(self);
+        match self.log_detail() {
+            Some(detail) => format!("{head}; ssh-keygen said: {}", crate::util::shown(&detail)),
+            None => head,
+        }
+    }
+}
+
 /// Signing and verifying for the broker. All methods block (they run `ssh-keygen`).
 pub trait Crypto: Send + Sync {
     /// The service's signature over a request, against its host's key.

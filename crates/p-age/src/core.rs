@@ -853,7 +853,7 @@ impl Core {
         match self.crypto.sign_standing(&standing) {
             Ok(sig) => Ok(Effect::Pledge(conn, PledgeOut::Notice { doc: standing.as_bytes().to_vec(), sig })),
             Err(e) => {
-                eprintln!("page: cannot sign the standing: {}", shown_error(&e));
+                eprintln!("page: cannot sign the standing: {}", e.for_the_log());
                 Err(())
             }
         }
@@ -1079,7 +1079,7 @@ impl Core {
         let sig = self
             .crypto
             .sign_clearance(&clearance)
-            .map_err(|e| eprintln!("page: cannot sign a clearance: {}", shown_error(&e)))?;
+            .map_err(|e| eprintln!("page: cannot sign a clearance: {}", e.for_the_log()))?;
         let with = ClearanceAnswer::new(clearance, &sig).map_err(drop)?;
         let approved = Approved::new(approval, Some(with)).map_err(drop)?;
         Ok(Outcome::Approved(approved))
