@@ -37,7 +37,7 @@ pub const BROKER_MEMBERS: [&str; 4] = ["address", "server_name", "tls_root", "si
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsError {
     member: &'static str,
-    why: &'static str,
+    why: std::borrow::Cow<'static, str>,
 }
 
 impl SettingsError {
@@ -57,7 +57,13 @@ impl fmt::Display for SettingsError {
 impl std::error::Error for SettingsError {}
 
 pub(crate) fn refused(member: &'static str, why: &'static str) -> SettingsError {
-    SettingsError { member, why }
+    SettingsError { member, why: std::borrow::Cow::Borrowed(why) }
+}
+
+/// As [`refused`], with words made at the time (a file that cannot be read says why, naming the file as it was given; never what
+/// is in it).
+fn refused_with(member: &'static str, why: String) -> SettingsError {
+    SettingsError { member, why: std::borrow::Cow::Owned(why) }
 }
 
 /// What a service gives the constructor for one person on this machine ([`Settings::local`]). The service resolved its own
@@ -114,6 +120,99 @@ impl Local {
     #[must_use]
     pub fn pledge_uid(&self) -> u32 {
         self.pledge_uid
+    }
+}
+
+/// The `broker` member of a service's file, the one form of it for every service on the shared code: an object with exactly
+/// these members ([`BROKER_MEMBERS`]; the file's reader refuses any other). `tls_root` and `site_ca` are **absolute paths**:
+///
+/// - `tls_root`: a PEM file holding **exactly one certificate**, the only anchor for reaching the broker;
+/// - `site_ca`: a file holding **exactly one public-key line**, the anchor for who signed what.
+///
+/// Both are read **once, at the start**, under the settings rules (`p_ermit::settings::read_checked`: a regular file, the
+/// running user's or root's, not writable by group or others, bounded; they are not secrets), and then the checks of
+/// [`Settings::broker`] run on what was read. **A change needs a restart.** An error names the member (`broker.tls_root`,
+/// `broker.site_ca`, `broker.address`, `broker.server_name`) and never what a file holds.
+///
+/// A service puts this in its own file struct as `broker: Option<BrokerBlock>`; whether a file names the broker or one person on
+/// this machine is the service's to refuse in both directions (a service is set up for exactly one approver, never inferred).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerBlock {
+    /// `host:port`.
+    pub address: String,
+    /// The name the broker's certificate must have; the host part of `address` if absent.
+    #[serde(default)]
+    pub server_name: Option<String>,
+    /// Absolute path of a PEM file with exactly one certificate.
+    pub tls_root: PathBuf,
+    /// Absolute path of a file with exactly one public-key line.
+    pub site_ca: PathBuf,
+}
+
+/// What a service has besides the `broker` block when it builds [`Settings`] from one ([`BrokerBlock::settings`]): its host, its
+/// key, the directory of the identifiers, how many calls may be handled at once. Resolved by the service, as for
+/// [`LocalParts`].
+#[derive(Debug, Clone)]
+pub struct CommonParts {
+    pub host: String,
+    pub service_key: PathBuf,
+    pub used_dir: PathBuf,
+    pub max_waiting: usize,
+}
+
+/// A certificate file or a key-line file is at most this large.
+const MAX_ANCHOR_FILE_BYTES: u64 = 64 * 1024;
+
+impl BrokerBlock {
+    /// The member's name as the file has it (`broker.<member>`).
+    fn in_block(error: SettingsError) -> SettingsError {
+        let member = match error.member {
+            "address" => "broker.address",
+            "server_name" => "broker.server_name",
+            "tls_root" => "broker.tls_root",
+            "site_ca" => "broker.site_ca",
+            other => other,
+        };
+        SettingsError { member, why: error.why }
+    }
+
+    /// Reads one of the two files as text, under the settings rules.
+    fn read_text(path: &Path, member: &'static str) -> Result<String, SettingsError> {
+        if !path.is_absolute() {
+            return Err(refused(member, "not an absolute path"));
+        }
+        let bytes = p_ermit::settings::read_checked(path, MAX_ANCHOR_FILE_BYTES)
+            .map_err(|e| refused_with(member, format!("cannot be read: {e}")))?;
+        String::from_utf8(bytes).map_err(|_| refused(member, "is not UTF-8 text"))
+    }
+
+    /// The settings of a service whose approvals come from the site's broker: the two files read, then [`Settings::broker`].
+    ///
+    /// # Errors
+    /// The first member that breaks a rule, as `broker.<member>`, and the rule; never what a file holds.
+    pub fn settings(&self, common: CommonParts) -> Result<Settings, SettingsError> {
+        let root = Self::read_text(&self.tls_root, "broker.tls_root")?;
+        if crate::anchors::certificate_count(&root) != Some(1) {
+            return Err(refused("broker.tls_root", "must hold exactly one certificate in PEM"));
+        }
+        let ca = Self::read_text(&self.site_ca, "broker.site_ca")?;
+        let line = ca.strip_suffix('\n').unwrap_or(&ca);
+        if line.is_empty() || line.contains('\n') || line.contains('\r') {
+            return Err(refused("broker.site_ca", "must hold exactly one public-key line"));
+        }
+        let CommonParts { host, service_key, used_dir, max_waiting } = common;
+        Settings::broker(BrokerParts {
+            host,
+            service_key,
+            used_dir,
+            max_waiting,
+            address: self.address.clone(),
+            server_name: self.server_name.clone(),
+            tls_root: root,
+            site_ca: line.to_owned(),
+        })
+        .map_err(Self::in_block)
     }
 }
 
@@ -488,6 +587,175 @@ mod tests {
         assert!(same_error.to_string().contains("never stand in for each other"), "{same_error}");
         let secret = with(&|p| p.address = "secret-host-without-port".into());
         assert!(!secret.to_string().contains("secret"), "{secret}");
+    }
+
+    // ---- the broker block of a service's file ----
+
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn common() -> CommonParts {
+        CommonParts {
+            host: "a.example".into(),
+            service_key: "/etc/probe/service-key".into(),
+            used_dir: "/var/lib/probe/used".into(),
+            max_waiting: 16,
+        }
+    }
+
+    /// A directory with the two anchor files, and the block that names them.
+    fn block_in(dir: &tempfile::TempDir, root: &str, line: &str) -> BrokerBlock {
+        let (root_path, ca_path) = (dir.path().join("root.pem"), dir.path().join("site-ca.pub"));
+        for (path, text) in [(&root_path, root), (&ca_path, line)] {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        BrokerBlock { address: "broker.example:8443".into(), server_name: None, tls_root: root_path, site_ca: ca_path }
+    }
+
+    #[test]
+    fn the_block_has_exactly_the_broker_members_and_nothing_else() {
+        let error = serde_json::from_str::<BrokerBlock>(r#"{"nonsense":1}"#).unwrap_err().to_string();
+        let known: std::collections::BTreeSet<&str> =
+            error.split("expected one of").nth(1).unwrap().split('`').skip(1).step_by(2).collect();
+        assert_eq!(known, BROKER_MEMBERS.iter().copied().collect(), "{error}");
+        let ok: BrokerBlock = serde_json::from_str(
+            r#"{"address":"b.example:1","tls_root":"/r.pem","site_ca":"/c.pub","server_name":"b.example"}"#,
+        )
+        .unwrap();
+        assert_eq!((ok.server_name.as_deref(), ok.address.as_str()), (Some("b.example"), "b.example:1"));
+        let without: BrokerBlock = serde_json::from_str(r#"{"address":"b:1","tls_root":"/r","site_ca":"/c"}"#).unwrap();
+        assert_eq!(without.server_name, None, "optional, the host of the address if absent");
+        assert!(
+            serde_json::from_str::<BrokerBlock>(r#"{"address":"b:1","tls_root":"/r"}"#).is_err(),
+            "site_ca is required"
+        );
+        assert!(
+            serde_json::from_str::<BrokerBlock>(r#"{"address":"b:1","tls_root":"/r","site_ca":"/c","extra":1}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn two_files_are_read_once_and_the_checks_of_settings_broker_run_on_what_was_read() {
+        let (root, same, other) = anchors();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = block_in(&dir, &root, &format!("{other}\n")).settings(common()).unwrap();
+        let Approver::Broker(broker) = settings.approver() else { panic!("broker") };
+        assert_eq!((broker.address(), broker.server_name()), ("broker.example:8443", "broker.example"));
+        assert_eq!((broker.tls_root(), broker.site_ca().to_string().as_str()), (root.as_str(), other.as_str()));
+        // A line without a final line feed is as good.
+        assert!(block_in(&dir, &root, &other).settings(common()).is_ok());
+        // What `Settings::broker` refuses is refused, named as the file names it.
+        let error = block_in(&dir, &root, &same).settings(common()).unwrap_err();
+        assert_eq!(error.member(), "broker.site_ca");
+        assert!(error.to_string().contains("never stand in for each other"), "{error}");
+        let mut named = block_in(&dir, &root, &other);
+        named.address = "no-port".into();
+        assert_eq!(named.settings(common()).unwrap_err().member(), "broker.address");
+        named.address = "b.example:1".into();
+        named.server_name = Some("a b".into());
+        assert_eq!(named.settings(common()).unwrap_err().member(), "broker.server_name");
+        // The service's own parts are refused by their own names.
+        let mut bad = common();
+        bad.max_waiting = 0;
+        assert_eq!(block_in(&dir, &root, &other).settings(bad).unwrap_err().member(), "max_waiting");
+    }
+
+    #[test]
+    fn every_fault_of_a_file_names_its_member_and_never_what_the_file_holds() {
+        let (root, _same, other) = anchors();
+        let second_root = anchors().0;
+        let dir = tempfile::tempdir().unwrap();
+        let line = format!("{other}\n");
+        type Spoil = Box<dyn Fn(&mut BrokerBlock, &tempfile::TempDir)>;
+        let cases: Vec<(&str, Spoil, &str, &str)> = vec![
+            (
+                "a relative root",
+                Box::new(|b, _| b.tls_root = "root.pem".into()),
+                "broker.tls_root",
+                "not an absolute path",
+            ),
+            ("a relative CA", Box::new(|b, _| b.site_ca = "ca.pub".into()), "broker.site_ca", "not an absolute path"),
+            (
+                "a missing root",
+                Box::new(|b, d| b.tls_root = d.path().join("absent")),
+                "broker.tls_root",
+                "cannot be read",
+            ),
+            ("a missing CA", Box::new(|b, d| b.site_ca = d.path().join("absent")), "broker.site_ca", "cannot be read"),
+            (
+                "a directory for the root",
+                Box::new(|b, d| b.tls_root = d.path().to_path_buf()),
+                "broker.tls_root",
+                "cannot be read",
+            ),
+            (
+                "a root that others can write",
+                Box::new(|b, _| std::fs::set_permissions(&b.tls_root, std::fs::Permissions::from_mode(0o666)).unwrap()),
+                "broker.tls_root",
+                "cannot be read",
+            ),
+            (
+                "a CA that others can write",
+                Box::new(|b, _| std::fs::set_permissions(&b.site_ca, std::fs::Permissions::from_mode(0o666)).unwrap()),
+                "broker.site_ca",
+                "cannot be read",
+            ),
+            (
+                "a root with no certificate",
+                Box::new(|b, _| std::fs::write(&b.tls_root, "nothing").unwrap()),
+                "broker.tls_root",
+                "exactly one certificate",
+            ),
+            (
+                "a root with two",
+                Box::new(move |b, _| std::fs::write(&b.tls_root, format!("{root}{second_root}")).unwrap()),
+                "broker.tls_root",
+                "exactly one certificate",
+            ),
+            (
+                "a root that is not UTF-8",
+                Box::new(|b, _| std::fs::write(&b.tls_root, [0xff, 0xfe]).unwrap()),
+                "broker.tls_root",
+                "not UTF-8",
+            ),
+            (
+                "an empty CA",
+                Box::new(|b, _| std::fs::write(&b.site_ca, "").unwrap()),
+                "broker.site_ca",
+                "exactly one public-key line",
+            ),
+            (
+                "two lines in the CA",
+                Box::new(move |b, _| std::fs::write(&b.site_ca, format!("{line}{line}")).unwrap()),
+                "broker.site_ca",
+                "exactly one public-key line",
+            ),
+            (
+                "a CA that is not a key",
+                Box::new(|b, _| std::fs::write(&b.site_ca, "SECRET-nonsense\n").unwrap()),
+                "broker.site_ca",
+                "not a public key line",
+            ),
+        ];
+        let (root, other) = (anchors().0, anchors().2);
+        for (what, spoil, member, rule) in cases {
+            let mut block = block_in(&dir, &root, &other);
+            // Each case on files of its own, so that none spoils the next.
+            for (name, text) in [("root.pem", root.as_str()), ("site-ca.pub", other.as_str())] {
+                let path = dir.path().join(name);
+                std::fs::write(&path, text).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            spoil(&mut block, &dir);
+            let error = block.settings(common()).unwrap_err();
+            assert_eq!(error.member(), member, "{what}: {error}");
+            assert!(
+                error.to_string().starts_with(&format!("{member}: ")) && error.to_string().contains(rule),
+                "{what}: {error}"
+            );
+            assert!(!error.to_string().contains("SECRET") && !error.to_string().contains("BEGIN"), "{what}: {error}");
+        }
     }
 
     #[test]
