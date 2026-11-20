@@ -721,7 +721,9 @@ mod tests {
         for absent in ["user-agent", "accept-encoding", "origin:", "cookie", "proxy-"] {
             assert!(!lower.contains(absent), "{absent} in {head}");
         }
-        assert!(head.ends_with(&request().to_string()), "{head}");
+        // The body is written with its members sorted (`canon`), whatever order `serde_json` keeps them in (the guard run turns
+        // `preserve_order` on, which makes `request().to_string()` follow insertion order): compare with the same text.
+        assert!(head.ends_with(&crate::pact::canon::line(&request())), "{head}");
     }
 
     #[test]

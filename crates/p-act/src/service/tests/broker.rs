@@ -975,8 +975,8 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
     let port = listener.local_addr().unwrap().port();
     let tls = Tls::new("broker.test");
     let pki = Pki::new();
+    // Made once: a second `Keys::new` in the same directory would ask `ssh-keygen` to overwrite the CA's key.
     let keys = Keys::new(pki.dir.path());
-    let _ = keys;
     let server = tls.server.clone();
     std::thread::spawn(move || {
         let Ok((stream, _)) = listener.accept() else { return };
@@ -1007,7 +1007,7 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
         address: format!("localhost:{port}"),
         server_name: Some("broker.test".into()),
         tls_root: tls.root_pem.clone(),
-        site_ca: Keys::new(pki.dir.path()).site_ca_line,
+        site_ca: keys.site_ca_line.clone(),
     })
     .unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));

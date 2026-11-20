@@ -610,11 +610,12 @@ fn opening_settings_names_the_path_that_cannot_be_read_and_never_half_builds_a_s
 
 // ---- the listener: on a runtime the service has, or on one made for it -------------------------
 
-/// A free loopback port, found by binding one and letting it go; `None` (and SKIPPED said) where a port cannot be bound.
+/// A loopback listener on a port the system chose, which the caller **holds** (no gap between finding the port and having it);
+/// `None`, with SKIPPED said, where no port can be bound (strict under `PACT_REQUIRE_TCP=1`).
 #[cfg(feature = "service-http")]
-fn free_port() -> Option<u16> {
+fn hold_port() -> Option<std::net::TcpListener> {
     match std::net::TcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => Some(listener.local_addr().unwrap().port()),
+        Ok(listener) => Some(listener),
         Err(e) => {
             assert!(
                 std::env::var_os("PACT_REQUIRE_TCP").is_none_or(|v| v.is_empty() || v == "0"),
@@ -624,6 +625,23 @@ fn free_port() -> Option<u16> {
             None
         }
     }
+}
+
+/// A free loopback port for a test that has to give a **port number** to code that binds it itself (the settings refuse port
+/// 0), found by binding and letting it go. Two tests of one process never get the same one: the system may hand a port that
+/// was just let go to the very next `bind(0)`, and two tests that then both bind it fail with "address in use".
+#[cfg(feature = "service-http")]
+fn free_port() -> Option<u16> {
+    static HANDED_OUT: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    for _ in 0..100 {
+        let port = hold_port()?.local_addr().unwrap().port();
+        let mut handed = HANDED_OUT.lock().unwrap();
+        if !handed.contains(&port) {
+            handed.push(port);
+            return Some(port);
+        }
+    }
+    panic!("no free port that this process has not already handed out");
 }
 
 #[cfg(feature = "service-http")]
@@ -674,8 +692,9 @@ fn serve_async_runs_on_the_runtime_it_is_given_and_serves_the_mcp_layer() {
 fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
     use crate::service::http::{HttpSettings, serve};
 
-    let Some(port) = free_port() else { return };
-    let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    // The port is held from the moment it is found: nothing can take it between, and the service finds it taken.
+    let Some(taken) = hold_port() else { return };
+    let port = taken.local_addr().unwrap().port();
     let rig = Rig::new(|_| Plan::Close);
     let settings = HttpSettings::new(&format!("127.0.0.1:{port}")).unwrap();
     let error = serve(&settings, Arc::new(rig.service), |_| panic!("not bound: not announced")).unwrap_err();
