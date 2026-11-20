@@ -932,3 +932,6 @@ fn a_tool_with_positions_passes_pacts_catalogue_and_the_names_reach_what_the_cli
     assert!(!tool.shown_description().ends_with(HOST_TEXT_SENTENCE));
     assert!(catalogue.find("rt_marked").unwrap().shown_description().ends_with(HOST_TEXT_SENTENCE));
 }
+
+#[cfg(feature = "service-http")]
+mod listener_tls;

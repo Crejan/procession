@@ -32,6 +32,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::service::http_tls::{TlsFiles, TlsServer, window_after_handshake};
 use crate::service::mcp::{BODY_MAX, HttpRequest, KEEPALIVE, Mcp, ResponseWriter};
 use crate::service::{Actions, Service};
 
@@ -222,13 +223,27 @@ impl Incoming for tokio::net::UnixListener {
 }
 
 /// Accepts connections until `shutdown` fires (or its sender is dropped), each on its own task, at most
-/// [`MAX_CONNECTIONS`] at once.
+/// [`MAX_CONNECTIONS`] at once. Plain: see [`accept_loop_tls`] for the same with TLS.
 #[doc(hidden)]
 pub async fn accept_loop<L: Incoming, A: Actions + 'static>(
     listener: L,
     service: Arc<Service<A>>,
     limits: Limits,
     shutdown: oneshot::Receiver<()>,
+) {
+    accept_loop_tls(listener, service, limits, shutdown, None).await;
+}
+
+/// As [`accept_loop`], and with `tls` every connection first does its TLS handshake **in its own task** (never in the accept
+/// loop, so a client that sends no hello holds a connection slot and nothing else), and the handshake counts inside the same
+/// header window: what it took is taken from the time left to send the request's head.
+#[doc(hidden)]
+pub async fn accept_loop_tls<L: Incoming, A: Actions + 'static>(
+    listener: L,
+    service: Arc<Service<A>>,
+    limits: Limits,
+    shutdown: oneshot::Receiver<()>,
+    tls: Option<Arc<TlsServer>>,
 ) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut shutdown = shutdown;
@@ -239,8 +254,23 @@ pub async fn accept_loop<L: Incoming, A: Actions + 'static>(
             accepted = listener.accept() => match accepted {
                 Ok(io) => {
                     let service = service.clone();
+                    let acceptor = tls.as_ref().map(|tls| tls.acceptor());
                     tokio::spawn(async move {
-                        let _ = serve_connection(io, service, limits).await;
+                        match acceptor {
+                            None => {
+                                let _ = serve_connection(io, service, limits).await;
+                            }
+                            Some(acceptor) => {
+                                let started = tokio::time::Instant::now();
+                                if let Ok(Ok(stream)) =
+                                    tokio::time::timeout(limits.header_timeout, acceptor.accept(io)).await
+                                {
+                                    let left = window_after_handshake(limits.header_timeout, started.elapsed());
+                                    let _ = serve_connection(stream, service, Limits { header_timeout: left, ..limits })
+                                        .await;
+                                }
+                            }
+                        }
                         drop(permit);
                     });
                 }
@@ -251,44 +281,87 @@ pub async fn accept_loop<L: Incoming, A: Actions + 'static>(
     }
 }
 
-/// What the listener needs: where to listen. **Loopback only, with no way to widen it.**
+/// What the listener needs: where to listen, and whether it speaks TLS.
 ///
-/// An IP literal in `127.0.0.0/8` or `::1` with a port from 1 to 65535. Refused when it is built (a start that names the
-/// member `listen` and never the value): a host name (`localhost` too), a missing port, port 0, `0.0.0.0`, `::`, an IPv4
-/// address written as an IPv6 one (`::ffff:127.0.0.1`), and every other address.
+/// **Without TLS (no `tls_cert` and no `tls_key`): loopback only, with no way to widen it.** An IP literal in `127.0.0.0/8`
+/// or `::1` with a port from 1 to 65535. Refused when it is built (a start that names the member `listen` and never the
+/// value): a host name (`localhost` too), a missing port, port 0, `0.0.0.0`, `::`, an IPv4 address written as an IPv6 one
+/// (`::ffff:127.0.0.1`), and every other address. A service that must be reached from another machine without TLS is reached
+/// through something that ends on the same host (an SSH forward, a proxy that ends TLS).
 ///
-/// **Why:** this transport has no TLS and will not get one in the shared code. A service that must be reached from another
-/// machine is reached through something that ends on the same host (an SSH forward, a proxy that ends TLS). And so that
-/// nobody reads the reverse: **a loopback peer is not trusted for anything**: the listener takes identity only from the
-/// signed call, and the peer's address gives none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// **With TLS (both `tls_cert` and `tls_key`, absolute paths): any IP literal with a port** may be listened on, still no
+/// host name and no port 0. TLS 1.3 only, a host certificate and its key, **no client certificate**: the caller's identity is
+/// the signed call and nothing else. See [`crate::service::http_tls`] for what is accepted and how the files are read again.
+///
+/// And so that nobody reads the reverse: **a peer's address is not trusted for anything**, loopback or not: the listener takes
+/// identity only from the signed call.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
     listen: std::net::SocketAddr,
+    tls: Option<TlsFiles>,
 }
 
 impl HttpSettings {
-    /// The settings for `listen` (the service's own member, as text such as `127.0.0.1:8765` or `[::1]:8765`).
+    /// The settings for `listen` (the service's own member, as text such as `127.0.0.1:8765` or `[::1]:8765`), **without TLS**:
+    /// loopback only.
     ///
     /// # Errors
     /// `listen: ...` and what rule it breaks, never the value.
     pub fn new(listen: &str) -> Result<HttpSettings, crate::service::SettingsError> {
+        HttpSettings::configured(listen, None, None)
+    }
+
+    /// The settings for the service's members `listen`, `tls_cert` and `tls_key`: both of the last two or neither, absolute
+    /// paths. Neither is [`HttpSettings::new`]; both lets `listen` be any IP literal with a port. The files are read when the
+    /// listener starts, not here.
+    ///
+    /// # Errors
+    /// The member that breaks a rule, and the rule, never the value.
+    pub fn configured(
+        listen: &str,
+        tls_cert: Option<&std::path::Path>,
+        tls_key: Option<&std::path::Path>,
+    ) -> Result<HttpSettings, crate::service::SettingsError> {
         use crate::service::settings::refused;
+        let tls = match (tls_cert, tls_key) {
+            (None, None) => None,
+            (Some(_), None) => return Err(refused("tls_key", "tls_cert is given and needs it: both or neither")),
+            (None, Some(_)) => return Err(refused("tls_cert", "tls_key is given and needs it: both or neither")),
+            (Some(cert), Some(key)) => {
+                if !cert.is_absolute() {
+                    return Err(refused("tls_cert", "not an absolute path"));
+                }
+                if !key.is_absolute() {
+                    return Err(refused("tls_key", "not an absolute path"));
+                }
+                Some(TlsFiles::new(cert.to_path_buf(), key.to_path_buf()))
+            }
+        };
         let address: std::net::SocketAddr =
             listen.parse().map_err(|_| refused("listen", "not an IP address and a port"))?;
         if address.port() == 0 {
             return Err(refused("listen", "port 0 is not a port to listen on"));
         }
         // `is_loopback` is `127.0.0.0/8` for IPv4 and only `::1` for IPv6: an IPv4-mapped address is not loopback.
-        if !address.ip().is_loopback() {
-            return Err(refused("listen", "not a loopback address (127.0.0.0/8 or ::1)"));
+        if tls.is_none() && !address.ip().is_loopback() {
+            return Err(refused(
+                "listen",
+                "not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only",
+            ));
         }
-        Ok(HttpSettings { listen: address })
+        Ok(HttpSettings { listen: address, tls })
     }
 
     /// The address that will be listened on.
     #[must_use]
     pub fn listen(&self) -> std::net::SocketAddr {
         self.listen
+    }
+
+    /// The certificate and key files, if the listener speaks TLS.
+    #[must_use]
+    pub fn tls(&self) -> Option<&TlsFiles> {
+        self.tls.as_ref()
     }
 }
 
@@ -305,12 +378,27 @@ pub async fn serve_async<A: Actions + 'static>(
     announce: impl FnOnce(&str),
 ) -> Result<(), String> {
     let listen = settings.listen();
+    // The pair is read before anything is bound: one `rustls` refuses is a start that does not happen, naming the member.
+    let tls = match settings.tls() {
+        Some(files) => Some(Arc::new(TlsServer::load(files).map_err(|e| e.to_string())?)),
+        None => None,
+    };
     let listener =
         tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
     announce(&listen.to_string());
     // The sender is kept for as long as this future runs: dropping it would stop the loop.
     let (_keep, shutdown) = tokio::sync::oneshot::channel();
-    accept_loop(listener, service, Limits::default(), shutdown).await;
+    // The files are read again while the loop runs, in the same future: both end together.
+    let fresh = async {
+        match &tls {
+            Some(tls) => tls.keep_fresh(crate::service::http_tls::RELOAD_EVERY, |line| service.note(line)).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = accept_loop_tls(listener, service.clone(), Limits::default(), shutdown, tls.clone()) => {}
+        () = fresh => {}
+    }
     Ok(())
 }
 

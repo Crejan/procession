@@ -19,8 +19,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// The members of a service's settings file that every service has, whoever approves: where it is, its key, the directory
-/// of the identifiers it has taken, where it listens and how many calls may wait.
-pub const COMMON_MEMBERS: [&str; 5] = ["host", "service_key", "used_dir", "listen", "max_waiting"];
+/// of the identifiers it has taken, where it listens (and the host certificate and key if it listens with TLS: both or
+/// neither, `tls_cert` and `tls_key`, absolute paths) and how many calls may wait.
+pub const COMMON_MEMBERS: [&str; 7] =
+    ["host", "service_key", "used_dir", "listen", "tls_cert", "tls_key", "max_waiting"];
 
 /// The members of a service's file for [`Approver::Local`]: one person on this machine, their two approval keys, and pledge's
 /// `service.sock`.
@@ -394,12 +396,12 @@ mod tests {
 
     #[test]
     fn the_member_names_are_the_documents_the_common_ones_and_one_list_per_approver() {
-        assert_eq!(COMMON_MEMBERS, ["host", "service_key", "used_dir", "listen", "max_waiting"]);
+        assert_eq!(COMMON_MEMBERS, ["host", "service_key", "used_dir", "listen", "tls_cert", "tls_key", "max_waiting"]);
         assert_eq!(LOCAL_MEMBERS, ["person", "confirmed_key", "automatic_key", "pledge_socket", "pledge_uid"]);
         let mut all: Vec<&str> = COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]), "no name in two lists");
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 12);
     }
 
     // ---- the broker's form ----
