@@ -28,8 +28,8 @@ pub trait Tx {
     /// Insert or replace an open reservation. Refuses with `held` if another open reservation of the same resource
     /// has the same holder: the partial unique index of the SPEC, the second line behind the checks.
     fn put_reservation(&mut self, r: Reservation) -> Result<()>;
-    /// Remove an open reservation (it is closed; the history is the events).
-    fn remove_reservation(&mut self, id: Uuid) -> Result<()>;
+    /// Close an open reservation at `at`: it is no longer open (a store may keep the row; the history is the events).
+    fn close_reservation(&mut self, id: Uuid, at: Timestamp) -> Result<()>;
     /// A person by login.
     fn person(&self, login: &str) -> Result<Option<Person>>;
     /// Insert or replace a person.
@@ -122,7 +122,7 @@ impl Tx for MemTx<'_> {
         self.0.reservations.insert(r.id, r);
         Ok(())
     }
-    fn remove_reservation(&mut self, id: Uuid) -> Result<()> {
+    fn close_reservation(&mut self, id: Uuid, _at: Timestamp) -> Result<()> {
         self.0.reservations.remove(&id);
         Ok(())
     }

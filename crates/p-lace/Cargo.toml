@@ -10,22 +10,37 @@ publish = false
 [lib]
 name = "p_lace"
 
+[[bin]]
+name = "place"
+path = "src/bin/place.rs"
+
 [dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "toml"] }
 # Which source networks may assert identity headers (server.trusted_proxies).
 ipnet = "2"
-# The groups of a local account for the Unix-socket entrance (getgrouplist, group names).
-nix = { version = "0.30", default-features = false, features = ["user"] }
 # Tokens: SHA-256 of 32 random bytes, compared in constant time; the notice's ETag.
 sha2 = "0.10"
 subtle = "2"
 getrandom = "0.3"
-# getgrouplist for the Unix-socket entrance (nix has none on macOS).
-libc = "0.2"
+# The command line (SPEC 11.3).
+clap = { version = "4", features = ["derive"] }
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
+
+# --- Fetched by the owner. Declared `rust-version`s from `cargo metadata`: askama 1.83, minijinja 1.70, rust-embed 1.80; rusqlite
+# --- and libsqlite3-sys declare none (MSRV 1.91 of the workspace is not checked by compiling: only rustc 1.97 is here).
+# The register: SQLite, WAL, one writer, `BEGIN IMMEDIATE` per operation (SPEC 12). `bundled` compiles SQLite in (needs
+# a C compiler). Migrations are written by hand: no rusqlite_migration.
+rusqlite = { version = "0.37", features = ["bundled"] }
+# Link templates over id, kind, name, labels, attributes with a URL-encoding formatter (SPEC 3.4); `fuel` bounds the work
+# one template may do (no new crate).
+minijinja = { version = "2", features = ["fuel"] }
+# Server-rendered web UI (SPEC 11.2).
+askama = "0.14"
+# The templates and assets embedded into the binary (SPEC 11.2).
+rust-embed = "8"
 
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }

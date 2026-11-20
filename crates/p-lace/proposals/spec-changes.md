@@ -103,3 +103,156 @@ description; built in `[server]`. Durations are written `<digits>` and one of `s
 A repeated login, groups, name or mail header, or a value with a control character or bidirectional mark, is refused
 with 400 like an identity header from an untrusted peer; an empty login header from a trusted peer is "no identity"
 (401). Built in `identity::ProxyTrust::identify`.
+
+### B7. 5.2, a group lookup that fails
+
+- **Old:** "the login is its passwd name, the groups `nix::unistd::getgrouplist`" (and `nix` is no longer used:
+  `p_ermit::peer::account_groups`).
+- **New (added):** "If the groups of the calling account cannot be read (the account database or the directory
+  service does not answer), the request is refused as unavailable to decide, with a message saying so; it is never
+  answered as if the person were in no group. A group whose name the register cannot carry (see the group charset) is
+  left out."
+- **Reason:** an empty list would silently remove what the person's groups allow, and be indistinguishable from "no
+  groups". Built: `SocketError::GroupsUnavailable`. The listener (not built) answers it with HTTP 503 or, on the
+  command line, exit 1 with the message; that status mapping is for the owner to confirm.
+
+## C. The designer's answers on `service-needs.md` (MCP entrance, section 6 and what touches it)
+
+Not built: the MCP entrance waits for p-act (`Caller`, `Rejected`, `arguments_ok(action, params)`, the broker form). Each
+entry below is the consequence for place's SPEC text.
+
+### C1. 6, "Who the agent acts for" (answers 1, 2 and 4)
+
+- **Old:** "The person is the one the approval names. The groups are the delegation's (`groups@procession` in the
+  certificate inside the call's signature, `approval-formats.md` 3.1): a person delegates only groups they are in
+  (R3), and from stage 3 the broker checks the person and the binding's `groups` (R10). place then applies its own
+  rules (3.3) to that person and those groups, as for any other caller."
+- **New:** "The core hands place a `Caller { person, groups }` built from the agent's certificate, at `rate` and at
+  `perform`. At `rate` both are a claim: place may rate by them. At `perform` the person is verified. **The groups are
+  true membership only under a verified clearance of stage 3** (the broker refuses a request whose delegation names a
+  group the person is not in: a delegation can only narrow). Under the local approver and in stage 2 they are what
+  the person's own pledge wrote, and place grants nothing by them. place therefore switches its agent entrance on
+  only from stage 3, and the entrance is not built on the local approver (tests may construct a service by hand)."
+- **Reason:** place grants by groups (`reserve_groups`, `admin_groups`); a group claim that nobody verified must not
+  grant. Built: nothing yet. Consequence for code: `PlaceActions::perform` builds `Actor { credential: Full, surface:
+  Mcp, call_id, login: person, groups }` and must not run at all before stage 3 is configured.
+- **Phases, old:** "4. **Agents.** The MCP service with tools generated from `describe`, once `probe serve` runs stage 1
+  and its service side is shared in `p-act`." **New:** "... once p-act has the broker form and a site is at stage 3."
+
+### C2. 6.1, release of another's, and what a refusal reveals (answer 3)
+
+- **Old:** "place then requires that person to be an administrator of the resource, by the delegation's groups;
+  otherwise the outcome is `refused` and nothing is asked of anyone else."
+- **New (added):** "`rate` returns `Rejected::NotAllowed` for this case, before anybody is asked. `rate` runs for a
+  caller nobody has verified, so a refusal may reveal only what the register shows to every person who may see it
+  (`open`): who holds what, and that one is not an administrator of a resource, qualify. At `perform` the groups are
+  checked again, in place's own transaction, against the verified `Caller`."
+- **Reason:** answers 3 and 10; place's exposure for these tools is `open` (6.1).
+
+### C3. 6.1, adapter tool names and which adapter actions are offered (answers 9, 7, 5, 6b)
+
+- **Old:** "one tool per action, named `place_<capability>_<action>` (`-` becomes `_`), its arguments `resource` plus the
+  action's parameter schema, its rating the one the action declares. An action whose result is `secret-url` is not
+  offered as a tool"
+- **New:** "one tool per action, named `place_<capability>_<action>`; **the mapping is spaces to `_` only, so `-` stays**
+  (`place_dcv_connect-new`). An action whose words are not valid action words (`[a-z][a-z0-9-]*`), or whose tool name
+  is the same as another's, is not offered, and place logs it. An action whose result is `secret-url` is not offered.
+  The parameters of a call are a list of strings, `resource` first. An adapter action's parameters are offered over
+  MCP **only if** the adapter lists them in order (`params_order`, below), every one flattens to a string (text, enum,
+  number, bool, timestamp), and there are no nested or array parameters; otherwise the action is not offered to
+  agents. The tool list is fixed when the server starts: a SIGHUP that changes the adapters does not reach agents until
+  restart; place logs that, and a call for a tool whose adapter is gone ends `unavailable`."
+- **7.2, `describe`, added:** the action member `params_order`: "the names of the parameters, in the order a flat list
+  of strings carries them; never the member order of the JSON object". An action without it is not offered over MCP.
+- **Reason:** answers 5, 7, 9; the shared code joins words with `_` and keeps `-`.
+
+### C4. 3.2 and 6.1, the length of a purpose over MCP (answer 8)
+
+- **Old (3.2):** "`purpose` | text ≤ 200 chars, may be empty".
+- **New (added to 6.1):** "A call's parameter is at most 512 bytes. Over MCP a purpose is therefore 200 characters or
+  512 bytes, whichever is less; other entrances keep 200 characters. An `until` and a holder are far shorter."
+- **Reason:** the stage-1 call form is frozen at 512 bytes per parameter. Built: nothing yet.
+
+### C5. 6.1, what an agent is told after approval (answer 11)
+
+- **Added to 6.1:** "A call that was approved and carried out answers `Done`: `rc` 0 if place did it, `rc` 1 if place's own
+  rule said no after the approval (the answer record carries the closed code of 11.1: `held`, `full`, `not-allowed`,
+  `retired`, ...). Arguments are judged before anyone is asked (`arguments_ok`, `rate`), never in `perform`. Nothing
+  done and safe to repeat (the store was unavailable before any write) is `unavailable`; started and not completed
+  is `failed`. There is no `rc` 2 or 3."
+- **Reason:** answer 11. (Replaces my proposal of four `rc` values in `service-needs.md` 3.5.)
+
+### C6. 6.1, ratings are re-checked (answers 10, 12)
+
+- **Added to 6.1:** "The core re-rates a call immediately before `perform` with the same caller and refuses (`try-later`,
+  `rating-rose`) if the rating rose; place checks once more inside its own transaction, because an adapter's `in_use`
+  can change in the last instant. `rate` never waits on anything outside the process: no adapter call; it uses the
+  cached status (`status_cache`), and with none the worst case (`in_use`)."
+
+### C7. 5, the agent entrance (answers 13, 4)
+
+- **Old (the table's agent row):** "agents | TCP `mcp_listen`, off by default | the approval system (section 6) | person
+  and the delegation's groups"
+- **New:** "agents | TCP `mcp_listen`, off by default, **loopback only** (`127.0.0.0/8` or `::1`, with a port) | the
+  signed call (section 6) | the person, verified; the groups only from stage 3"
+- **Added to 6:** "The agents reach `mcp_listen` through the TLS-ending proxy on place's server that people already
+  need: it forwards one path to it and adds nothing place reads. **The agent entrance takes identity only from the
+  signed call, never from a header**, and `trusted_proxies` does not apply to it."
+- **12, `[server]`:** `mcp_listen` is empty or a loopback address with a port; any other value is a configuration error
+  (`Config::check` to say so when the entrance is built; today it only checks that it parses).
+- **Reason:** the designer's decision on loopback listeners.
+
+### C8. 12, the agent entrance's settings (answer 4)
+
+place's file repeats the common shared members (`host`, `service_key`, `used_dir`, `listen`, `max_waiting`) and,
+when it exists, the broker form's; not the local approver's (`person`, `confirmed_key`, `automatic_key`,
+`pledge_socket`, `pledge_uid`).
+
+### B8. 3.4 and 9, what a template inserts into a PromQL query
+
+- **Old (3.4):** "values are inserted URL-encoded (the server's auto-escape for this template kind)"; (9) "`status.query` is a
+  PromQL instant query (a template, 3.4)".
+- **New (proposed):** "A `link` template inserts values percent-encoded. A `status.query` and a `status.facts` query are
+  templates of another kind: values are inserted **escaped for a PromQL string** (backslash, double quote, newline),
+  never percent-encoded (percent-encoding would corrupt a value with a space or a quote, and a value without escaping
+  would break out of the string)."
+- **Reason:** one auto-escape ("this template kind") is named, two kinds exist. Built: the status templates are only
+  syntax-checked at definition; nothing renders them yet.
+
+### B9. 3.4, what is "dropped"
+
+Built: a link that parses but does not render or gives a non-`http(s)` URL is not shown, and is listed in the import's
+plan every time (the definition keeps it as given). A template that does not parse refuses the import ("checked first").
+Old sentence "else the link is dropped and the import reports it" read this way; "templates" in 4's "checked first" is
+read as syntax. If the owner wants a bad result to refuse the import too, one line in `import.rs` changes.
+
+### B10. 12, reads take the write lock (for the owner)
+
+`Store` has one kind of transaction, so every read (`list`, `show`, `who`, the notice, `busy`) takes SQLite's write lock
+(`BEGIN IMMEDIATE`) like a write, and waits for a running write. At the size of this register and its call rates that
+is invisible; a busy writer (an import of thousands of resources) would make reads wait. Kept on purpose for now: one
+rule, one kind of transaction. If it matters later, `Store` gets a read-only transaction (a deferred one; in WAL mode
+readers do not block writers). Not decided by anyone: for the owner to know.
+
+### B11. 11.3, the command line as built
+
+- **Added commands:** `place note <id> TEXT` (the operation "edit note" of 3.3 had no command), `place me`.
+- **`adopt`:** `place adopt <id> LOGIN [--purpose] [--until|--for]`. The SPEC's `place adopt <id>` has the login come from
+  an adapter's drift report, which does not exist yet.
+- **`--holder LOGIN`** on `extend`, `release`, `share`, `unshare` and `hand-over`: whose reservation, for an
+  administrator (the reservation is addressed by resource and holder, as on the web: one place per person).
+  `release` already had it in the SPEC.
+- **`list`:** `--free`, `--mine`, `--held`, `--retired` (one at most); retired resources are hidden otherwise (3.1).
+- **`resource add|edit`:** members as flags (`--kind`, `--name`, `--label k=v`, `--reserve-group`, `--admin-group`,
+  `--capacity`, `--capability NAME=JSON`) or `--json FILE` (the whole definition, read with `p_ermit::json`); `edit` also
+  `--unlabel` and `--remove-capability`; `retire --undo` brings it back.
+- **Times:** `--until` takes `18:00` (today in the system zone, tomorrow if that has passed), `2026-11-20T09:00` (system
+  zone) or a time with an offset or `Z`; `--for` takes `<digits>` and `s`, `m`, `h` or `d`. Answers show times in UTC
+  with a `Z` (unambiguous in a log); the SPEC says "times in the browser's time zone" for the web UI only.
+- **Direct mode, interim:** the SPEC has the command line use the Unix socket or the API with a token. Neither exists. Until
+  they do, `place` opens the database itself, as the running account (person: uid, NSS groups, root an administrator). The
+  database is 0600 for the server's account, so only that account and root can run it. `--database` and `--config` choose
+  files. When the API exists the commands go through it. **This is the one place the command line decides nothing of its own
+  and also trusts nothing but the uid.**
+- **Exit codes:** 0 done, 1 refused or failed, 2 usage, 3 `busy` found a reservation (the table of B1). `--format json`
+  writes the error record to standard output.

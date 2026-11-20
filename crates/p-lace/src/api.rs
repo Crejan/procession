@@ -1,0 +1,640 @@
+//! The one place that turns a surface's request into core operations and core results into records (SPEC 11.1: JSON,
+//! `schema_version` in every body, one record type per object). The command line runs it in process; the HTTP API and
+//! the local socket will parse their requests into [`Request`] and call the same [`execute`], so no surface decides
+//! anything and they cannot disagree.
+
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::error::Error;
+use crate::host::{busy_from_holders, NoticeHolder};
+use crate::import::{ImportFile, Plan};
+use crate::links::{render_links, DroppedLink, ShownLink};
+use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef};
+use crate::ops::Core;
+use crate::store::Store;
+use crate::views::ResourceView;
+
+/// `schema_version` of every body.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The states a list can be filtered by (SPEC 11.1; `drift` needs adapters and is not here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateFilter {
+    /// Nobody holds it.
+    Free,
+    /// Somebody holds it.
+    Held,
+    /// The caller holds it.
+    Mine,
+    /// Retired (retired resources are hidden unless asked for).
+    Retired,
+}
+
+/// What `list` asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    /// Only this kind.
+    pub kind: Option<String>,
+    /// Only resources with all of these labels.
+    pub labels: Vec<(String, String)>,
+    /// Only this state.
+    pub state: Option<StateFilter>,
+}
+
+/// A change to the definition of a `ui` resource, applied to what is stored.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResourcePatch {
+    /// New kind.
+    pub kind: Option<String>,
+    /// New display name.
+    pub name: Option<String>,
+    /// Labels to set.
+    pub set_labels: BTreeMap<String, String>,
+    /// Labels to remove.
+    pub unset_labels: Vec<String>,
+    /// Replace `reserve_groups`.
+    pub reserve_groups: Option<Vec<String>>,
+    /// Replace `admin_groups`.
+    pub admin_groups: Option<Vec<String>>,
+    /// New capacity.
+    pub capacity: Option<u32>,
+    /// Capabilities to set (name to settings).
+    pub set_capabilities: BTreeMap<String, Value>,
+    /// Capabilities to remove.
+    pub unset_capabilities: Vec<String>,
+}
+
+/// What a surface asks. `holder` names whose reservation is meant when it is not the caller's (administrators).
+#[derive(Debug, Clone)]
+pub enum Request {
+    /// List resources.
+    List(ListFilter),
+    /// One resource, with the last `history` events.
+    Show {
+        /// Which.
+        resource: String,
+        /// How many events.
+        history: usize,
+    },
+    /// Who holds it.
+    Who {
+        /// Which.
+        resource: String,
+    },
+    /// Reserve.
+    Reserve {
+        /// Which.
+        resource: String,
+        /// Purpose.
+        purpose: String,
+        /// End.
+        until: Option<Timestamp>,
+    },
+    /// Set, move or remove the end.
+    Extend {
+        /// Which.
+        resource: String,
+        /// Whose reservation.
+        holder: Option<String>,
+        /// New end or none.
+        until: Option<Timestamp>,
+    },
+    /// Release.
+    Release {
+        /// Which.
+        resource: String,
+        /// Whose reservation.
+        holder: Option<String>,
+    },
+    /// Share.
+    Share {
+        /// Which.
+        resource: String,
+        /// Whose reservation.
+        holder: Option<String>,
+        /// With whom.
+        logins: Vec<String>,
+    },
+    /// Stop sharing.
+    Unshare {
+        /// Which.
+        resource: String,
+        /// Whose reservation.
+        holder: Option<String>,
+        /// With whom.
+        logins: Vec<String>,
+    },
+    /// Hand over.
+    HandOver {
+        /// Which.
+        resource: String,
+        /// Whose reservation.
+        holder: Option<String>,
+        /// To whom.
+        to: String,
+    },
+    /// Adopt a holder.
+    Adopt {
+        /// Which.
+        resource: String,
+        /// The holder.
+        login: String,
+        /// Purpose.
+        purpose: String,
+        /// End.
+        until: Option<Timestamp>,
+    },
+    /// Edit the note.
+    EditNote {
+        /// Which.
+        resource: String,
+        /// The note.
+        note: String,
+    },
+    /// Is it reserved: these resources and those with all these labels.
+    Busy {
+        /// Which.
+        resources: Vec<String>,
+        /// Label filter.
+        labels: Vec<(String, String)>,
+    },
+    /// Import a file (or check it).
+    Import {
+        /// The file.
+        file: ImportFile,
+        /// Only plan.
+        check: bool,
+    },
+    /// Create a `ui` resource.
+    ResourceCreate(ResourceDef),
+    /// Replace the definition of a `ui` resource.
+    ResourceReplace(ResourceDef),
+    /// Change some members of the definition of a `ui` resource.
+    ResourcePatch {
+        /// Which.
+        id: String,
+        /// The change.
+        patch: ResourcePatch,
+    },
+    /// Retire or un-retire a `ui` resource.
+    ResourceRetire {
+        /// Which.
+        id: String,
+        /// `true` retires.
+        retire: bool,
+    },
+    /// Who the server thinks the caller is.
+    Me,
+}
+
+/// A reservation as a surface shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReservationRecord {
+    /// Identifier.
+    pub id: String,
+    /// The resource.
+    pub resource: String,
+    /// Holder's login.
+    pub holder: String,
+    /// Holder's name.
+    pub holder_name: String,
+    /// Purpose.
+    pub purpose: String,
+    /// Since.
+    pub since: Timestamp,
+    /// End.
+    pub until: Option<Timestamp>,
+    /// Sharees.
+    pub shared_with: Vec<String>,
+    /// Further accounts.
+    pub logins: Vec<String>,
+}
+
+fn reservation_record(r: &Reservation, name: &str) -> ReservationRecord {
+    ReservationRecord {
+        id: r.id.to_string(),
+        resource: r.resource.clone(),
+        holder: r.holder.clone(),
+        holder_name: name.to_owned(),
+        purpose: r.purpose.clone(),
+        since: r.since,
+        until: r.until,
+        shared_with: r.shared_with.clone(),
+        logins: r.logins.clone(),
+    }
+}
+
+/// A resource as a surface shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResourceRecord {
+    /// Id.
+    pub id: String,
+    /// Kind.
+    pub kind: String,
+    /// Display name.
+    pub name: String,
+    /// Labels.
+    pub labels: BTreeMap<String, String>,
+    /// Attributes.
+    pub attributes: BTreeMap<String, Value>,
+    /// Links that can be shown.
+    pub links: Vec<ShownLink>,
+    /// Links that could not be shown.
+    pub dropped_links: Vec<DroppedLink>,
+    /// Who may reserve.
+    pub reserve_groups: Vec<String>,
+    /// Who administers.
+    pub admin_groups: Vec<String>,
+    /// Places.
+    pub capacity: u32,
+    /// Capabilities and their settings.
+    pub capabilities: BTreeMap<String, Value>,
+    /// The note.
+    pub note: String,
+    /// `ui` or an import source.
+    pub source: String,
+    /// When retired.
+    pub retired: Option<Timestamp>,
+    /// `free`, `held` or `retired`.
+    pub state: &'static str,
+    /// Whether the caller holds a place.
+    pub mine: bool,
+    /// Open reservations.
+    pub reservations: Vec<ReservationRecord>,
+}
+
+/// One event of the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventRecord {
+    /// Position.
+    pub seq: u64,
+    /// When.
+    pub at: Timestamp,
+    /// What.
+    pub kind: String,
+    /// The resource.
+    pub resource: String,
+    /// The reservation.
+    pub reservation: Option<String>,
+    /// By whom.
+    pub by: String,
+    /// Through which surface.
+    pub surface: String,
+    /// The call's identifier.
+    pub call_id: Option<String>,
+    /// Why a release.
+    pub reason: Option<String>,
+    /// Logins concerned.
+    pub detail: Option<String>,
+}
+
+fn word<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(Value::String(s)) => kebab(&s),
+        _ => String::new(),
+    }
+}
+
+/// `HandedOver` as `handed-over`.
+fn kebab(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn event_record(e: &Event) -> EventRecord {
+    EventRecord {
+        seq: e.seq,
+        at: e.at,
+        kind: word(&e.kind),
+        resource: e.resource.clone(),
+        reservation: e.reservation.map(|u| u.to_string()),
+        by: e.by.clone(),
+        surface: word(&e.surface),
+        call_id: e.call_id.clone(),
+        reason: e.reason.as_ref().map(word),
+        detail: e.detail.clone(),
+    }
+}
+
+/// One resource's answer to "is it reserved".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BusyItem {
+    /// The resource.
+    pub resource: String,
+    /// Reserved now.
+    pub held: bool,
+    /// The one line `place busy` prints.
+    pub line: String,
+}
+
+/// What a `busy` request answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BusyRecord {
+    /// Exit code: 0 all free, 3 at least one reserved.
+    pub code: u8,
+    /// Per resource.
+    pub resources: Vec<BusyItem>,
+}
+
+/// What a request answers: one record type per object, tagged `type` in JSON.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Reply {
+    /// `resources`
+    Resources {
+        /// The matches.
+        resources: Vec<ResourceRecord>,
+    },
+    /// One resource with its history.
+    Show {
+        /// The resource.
+        resource: ResourceRecord,
+        /// The last events, oldest first.
+        history: Vec<EventRecord>,
+    },
+    /// A resource.
+    Resource(Box<ResourceRecord>),
+    /// Who holds a resource.
+    Who {
+        /// The resource.
+        resource: String,
+        /// Its open reservations.
+        holders: Vec<ReservationRecord>,
+    },
+    /// A reservation.
+    Reservation(ReservationRecord),
+    /// A reservation ended.
+    Released {
+        /// The resource.
+        resource: String,
+        /// Why: `holder` or `admin`.
+        reason: String,
+    },
+    /// "Is it reserved".
+    Busy(BusyRecord),
+    /// What an import did or would do.
+    Plan(Plan),
+    /// Done, nothing to show.
+    Done {
+        /// What.
+        what: String,
+    },
+    /// The caller.
+    Me {
+        /// Login.
+        login: String,
+        /// Groups of this request.
+        groups: Vec<String>,
+        /// Whether the caller is an administrator of the server.
+        admin: bool,
+    },
+}
+
+impl Reply {
+    /// The body of the reply with `schema_version`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Value::Object(o) = &mut v {
+            o.insert("schema_version".into(), SCHEMA_VERSION.into());
+        }
+        v
+    }
+}
+
+/// A refusal or failure as a surface reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    /// The closed code (`held`, `full`, `not-allowed`, ...; `unavailable` for a store that failed).
+    pub code: &'static str,
+    /// Words, never a value that came from outside unchecked.
+    pub message: String,
+}
+
+impl ApiError {
+    /// The body with `schema_version`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({"schema_version": SCHEMA_VERSION, "type": "error", "error": {"code": self.code, "message": self.message}})
+    }
+}
+
+impl From<Error> for ApiError {
+    fn from(e: Error) -> Self {
+        let code = e.code().map_or("unavailable", crate::error::Code::as_str);
+        let message = match &e {
+            Error::Refused(r) => format!("{}: {}", r.member, r.why),
+            Error::RefusedAt { at, refusal } => format!("{}: {} (at {at})", refusal.member, refusal.why),
+            Error::Storage(m) => m.clone(),
+        };
+        ApiError { code, message }
+    }
+}
+
+impl From<crate::error::Refusal> for ApiError {
+    fn from(r: crate::error::Refusal) -> Self {
+        Error::from(r).into()
+    }
+}
+
+type Done = Result<Reply, ApiError>;
+
+fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) -> ResourceRecord {
+    let res: &Resource = &v.resource;
+    let links = render_links(&res.def, &core.policy.kind_links);
+    let state = if res.retired.is_some() {
+        "retired"
+    } else if v.held.is_empty() {
+        "free"
+    } else {
+        "held"
+    };
+    ResourceRecord {
+        id: res.def.id.clone(),
+        kind: res.def.kind.clone(),
+        name: res.display_name().to_owned(),
+        labels: res.def.labels.clone(),
+        attributes: res.def.attributes.clone(),
+        links: links.shown,
+        dropped_links: links.dropped,
+        reserve_groups: res.def.reserve_groups.clone(),
+        admin_groups: res.def.admin_groups.clone(),
+        capacity: res.def.capacity,
+        capabilities: res.def.capabilities.clone(),
+        note: res.note.clone(),
+        source: res.source.clone(),
+        retired: res.retired,
+        state,
+        mine: v.held.iter().any(|h| h.reservation.holder == actor.login),
+        reservations: v.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect(),
+    }
+}
+
+fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
+    let res = &v.resource;
+    let retired = res.retired.is_some();
+    f.kind.as_ref().is_none_or(|k| *k == res.def.kind)
+        && f.labels.iter().all(|(k, val)| res.def.labels.get(k) == Some(val))
+        && match f.state {
+            Some(StateFilter::Retired) => retired,
+            Some(StateFilter::Free) => !retired && v.held.is_empty(),
+            Some(StateFilter::Held) => !retired && !v.held.is_empty(),
+            Some(StateFilter::Mine) => !retired && v.held.iter().any(|h| h.reservation.holder == actor.login),
+            None => !retired,
+        }
+}
+
+fn apply_patch(mut def: ResourceDef, p: ResourcePatch) -> ResourceDef {
+    if let Some(k) = p.kind {
+        def.kind = k;
+    }
+    if let Some(n) = p.name {
+        def.name = Some(n);
+    }
+    def.labels.extend(p.set_labels);
+    for k in &p.unset_labels {
+        def.labels.remove(k);
+    }
+    if let Some(g) = p.reserve_groups {
+        def.reserve_groups = g;
+    }
+    if let Some(g) = p.admin_groups {
+        def.admin_groups = g;
+    }
+    if let Some(c) = p.capacity {
+        def.capacity = c;
+    }
+    def.capabilities.extend(p.set_capabilities);
+    for k in &p.unset_capabilities {
+        def.capabilities.remove(k);
+    }
+    def
+}
+
+fn holders_record<S: Store>(core: &Core<S>, resource: &str, now: Timestamp) -> Result<Vec<ReservationRecord>, ApiError> {
+    Ok(core.view(resource, now)?.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect())
+}
+
+fn busy_item(resource: &str, holders: &[NoticeHolder]) -> BusyItem {
+    let b = busy_from_holders(holders);
+    BusyItem { resource: resource.to_owned(), held: b.code != crate::host::EXIT_FREE, line: b.stdout }
+}
+
+/// Run `request` as `actor` at `now`: first release what has ended, then do it, as one core operation (or a read).
+///
+/// # Errors
+/// The core's refusal as [`ApiError`] (closed `code`), or `unavailable` if the store failed.
+pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request: Request) -> Done {
+    core.expire(now)?;
+    let target = |holder: &Option<String>| holder.clone().unwrap_or_else(|| actor.login.clone());
+    match request {
+        Request::List(f) => {
+            let resources = core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| resource_record(core, actor, v)).collect();
+            Ok(Reply::Resources { resources })
+        }
+        Request::Show { resource, history } => {
+            let v = core.view(&resource, now)?;
+            let mut events = core.history(&resource)?;
+            let skip = events.len().saturating_sub(history);
+            events.drain(..skip);
+            Ok(Reply::Show { resource: resource_record(core, actor, &v), history: events.iter().map(event_record).collect() })
+        }
+        Request::Who { resource } => Ok(Reply::Who { holders: holders_record(core, &resource, now)?, resource }),
+        Request::Reserve { resource, purpose, until } => {
+            let r = core.reserve(actor, &resource, &purpose, until, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &actor.login)))
+        }
+        Request::Extend { resource, holder, until } => {
+            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
+            let r = core.extend(actor, id, until, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::Release { resource, holder } => {
+            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
+            let reason = core.release(actor, id, now)?;
+            Ok(Reply::Released { resource, reason: word(&reason) })
+        }
+        Request::Share { resource, holder, logins } => {
+            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
+            let r = core.share(actor, id, &logins, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::Unshare { resource, holder, logins } => {
+            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
+            let r = core.unshare(actor, id, &logins, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::HandOver { resource, holder, to } => {
+            let id = core.open_reservation(&resource, &target(&holder), now)?.id;
+            let r = core.hand_over(actor, id, &to, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::Adopt { resource, login, purpose, until } => {
+            let r = core.adopt(actor, &resource, &login, &purpose, until, now)?;
+            Ok(Reply::Reservation(reservation_record(&r, &r.holder)))
+        }
+        Request::EditNote { resource, note } => {
+            core.edit_note(actor, &resource, &note, now)?;
+            Ok(Reply::Done { what: "note".into() })
+        }
+        Request::Busy { resources, labels } => {
+            let mut ids = resources;
+            if !labels.is_empty() {
+                let f = ListFilter { labels, ..ListFilter::default() };
+                ids.extend(core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| v.resource.def.id.clone()));
+            }
+            ids.sort();
+            ids.dedup();
+            if ids.is_empty() {
+                return Err(crate::error::Refusal::invalid("resources", "none given and none matches").into());
+            }
+            let items = ids
+                .iter()
+                .map(|id| core.holders(id, now).map(|h| busy_item(id, &h)))
+                .collect::<Result<Vec<_>, Error>>()?;
+            let code = if items.iter().any(|i| i.held) { crate::host::EXIT_HELD } else { crate::host::EXIT_FREE };
+            Ok(Reply::Busy(BusyRecord { code, resources: items }))
+        }
+        Request::Import { file, check } => Ok(Reply::Plan(core.import(actor, &file, check, now)?)),
+        Request::ResourceCreate(def) => {
+            let id = def.id.clone();
+            core.create_resource(actor, def, now)?;
+            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+        }
+        Request::ResourceReplace(def) => {
+            let id = def.id.clone();
+            core.edit_resource(actor, def, now)?;
+            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+        }
+        Request::ResourcePatch { id, patch } => {
+            let def = apply_patch(core.resource(&id)?.def, patch);
+            core.edit_resource(actor, def, now)?;
+            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+        }
+        Request::ResourceRetire { id, retire } => {
+            core.set_retired(actor, &id, retire, now)?;
+            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+        }
+        Request::Me => Ok(Reply::Me { login: actor.login.clone(), groups: actor.groups.clone(), admin: core.is_server_admin_actor(actor) }),
+    }
+}
+
+/// The reason of a release as the word the API uses.
+#[must_use]
+pub fn reason_word(r: ReleaseReason) -> String {
+    word(&r)
+}

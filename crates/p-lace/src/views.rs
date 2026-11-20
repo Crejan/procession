@@ -1,0 +1,75 @@
+//! What the surfaces read: resources with who holds them, as of a time. Reads only; they leave out a reservation whose
+//! end has come even if the sweep has not released it yet.
+
+use jiff::Timestamp;
+
+use crate::error::{Code, Refusal, Result};
+use crate::model::{Reservation, Resource};
+use crate::ops::Core;
+use crate::store::{Store, Tx};
+
+/// One open reservation with its holder's display name (the login if none is known).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// The reservation.
+    pub reservation: Reservation,
+    /// The holder's name.
+    pub name: String,
+}
+
+/// A resource and who holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceView {
+    /// The resource.
+    pub resource: Resource,
+    /// Its open reservations, oldest first.
+    pub held: Vec<Held>,
+}
+
+fn view_of(tx: &dyn Tx, resource: Resource, now: Timestamp) -> Result<ResourceView> {
+    let mut open: Vec<Reservation> =
+        tx.reservations_of(&resource.def.id)?.into_iter().filter(|r| r.until.is_none_or(|u| u > now)).collect();
+    open.sort_by(|a, b| (a.since, &a.holder).cmp(&(b.since, &b.holder)));
+    let held = open
+        .into_iter()
+        .map(|reservation| {
+            let name = tx.person(&reservation.holder)?.map(|p| p.name).filter(|n| !n.is_empty());
+            Ok(Held { name: name.unwrap_or_else(|| reservation.holder.clone()), reservation })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ResourceView { resource, held })
+}
+
+impl<S: Store> Core<S> {
+    /// Every resource (retired ones too) with who holds it, by id.
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn overview(&self, now: Timestamp) -> Result<Vec<ResourceView>> {
+        self.store.transaction(|tx| tx.resources()?.into_iter().map(|r| view_of(tx, r, now)).collect())
+    }
+
+    /// One resource with who holds it.
+    ///
+    /// # Errors
+    /// `unknown-resource`.
+    pub fn view(&self, id: &str, now: Timestamp) -> Result<ResourceView> {
+        self.store.transaction(|tx| {
+            let r = tx.resource(id)?.ok_or(Refusal::new(Code::UnknownResource, "resource", "does not exist"))?;
+            view_of(tx, r, now)
+        })
+    }
+
+    /// The open reservation of `login` on `resource`.
+    ///
+    /// # Errors
+    /// `unknown-resource`; `unknown-reservation` if that person holds none.
+    pub fn open_reservation(&self, resource: &str, login: &str, now: Timestamp) -> Result<Reservation> {
+        let v = self.view(resource, now)?;
+        v.held
+            .into_iter()
+            .map(|h| h.reservation)
+            .find(|r| r.holder == login)
+            .ok_or_else(|| Refusal::new(Code::UnknownReservation, "holder", "holds no place of this resource").into())
+    }
+}

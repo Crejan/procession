@@ -328,9 +328,20 @@ impl Config {
                 return bad(&format!("{m}.command"), "does not start with an absolute path");
             }
         }
-        for kind in self.links.keys() {
+        for (kind, templates) in &self.links {
             if validate::word(kind, "links").is_err() {
                 return bad("links", "has a table that is not named after a kind");
+            }
+            for (title, template) in templates {
+                if validate::plain_nonempty(title, "links", validate::MAX_LABEL_VALUE).is_err() {
+                    return bad(&format!("links.{kind}"), "has a title that is not acceptable");
+                }
+                if validate::plain_nonempty(template, "links", validate::MAX_URL).is_err() {
+                    return bad(&format!("links.{kind}.{title}"), "is not acceptable text");
+                }
+                if let Err(why) = crate::links::check_syntax(template) {
+                    return bad(&format!("links.{kind}.{title}"), why);
+                }
             }
         }
         if self.host.pam_services.iter().any(|p| validate::word(p, "pam_services").is_err()) {
@@ -347,6 +358,7 @@ impl Config {
             max_until: self.server.max_until.0,
             adapters: self.adapters.keys().cloned().collect(),
             groups_max_age: self.server.token_groups_max_age.0,
+            kind_links: self.links.clone(),
         }
     }
 }

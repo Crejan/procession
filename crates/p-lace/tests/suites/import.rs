@@ -1,9 +1,10 @@
-//! SPEC section 4 against the in-memory store: parse, plan, apply, `--check`, all or nothing.
+// SPEC section 4 against the in-memory store: parse, plan, apply, `--check`, all or nothing.
 
 use jiff::Timestamp;
 use p_lace::import::{parse, ImportFile, MAX_IMPORT_BYTES};
 use p_lace::model::{Actor, Credential, EventKind, Surface};
-use p_lace::{Code, Core, MemStore, Policy};
+use crate::{new_store, TestStore};
+use p_lace::{Code, Core, Policy};
 use serde_json::{json, Value};
 
 fn t(offset: i64) -> Timestamp {
@@ -17,9 +18,9 @@ fn code<T: std::fmt::Debug>(r: p_lace::Result<T>) -> Code {
     }
 }
 
-fn core() -> Core<MemStore> {
+fn core() -> Core<TestStore> {
     let policy = Policy { admin_groups: vec!["site-admins".into()], adapters: ["dcv".to_owned()].into(), ..Policy::default() };
-    Core::new(MemStore::new(), policy)
+    Core::new(new_store(), policy)
 }
 
 fn admin() -> Actor {
@@ -50,7 +51,7 @@ fn spec_example() -> Value {
     ])
 }
 
-fn ids(core: &Core<MemStore>) -> Vec<(String, bool)> {
+fn ids(core: &Core<TestStore>) -> Vec<(String, bool)> {
     ["ws01", "rt03", "drill1", "a", "b", "c", "ui1"]
         .iter()
         .filter_map(|id| core.resource(id).ok())
@@ -302,4 +303,50 @@ fn an_error_names_a_hostile_id_only_escaped() {
     let long = "z".repeat(5000);
     let f = file("p", &json!([{"id": long, "kind": "k"}]));
     assert!(core.import(&admin(), &f, false, t(0)).unwrap_err().to_string().len() < 400);
+}
+
+// --- link templates (SPEC 3.4) -------------------------------------------------------------------------------------
+
+#[test]
+fn a_link_that_does_not_render_to_an_http_url_is_dropped_and_reported_by_the_import() {
+    let core = core();
+    let f = file(
+        "p",
+        &json!([{"id": "a", "kind": "k", "links": [
+            {"title": "good", "url": "https://x/{{ id }}"},
+            {"title": "ftp", "url": "ftp://x/{{ id }}"},
+            {"title": "missing", "url": "https://x/{{ labels.nope }}"}
+        ]}]),
+    );
+    let checked = core.import(&admin(), &f, true, t(0)).unwrap();
+    let plan = core.import(&admin(), &f, false, t(0)).unwrap();
+    assert_eq!(checked, plan, "--check reports the same");
+    assert_eq!(plan.created, vec!["a"], "the import went through");
+    let dropped: Vec<_> = plan.dropped_links.iter().map(|d| (d.resource.as_str(), d.title.as_str())).collect();
+    assert_eq!(dropped, vec![("a", "ftp"), ("a", "missing")]);
+    // the stored definition keeps the links as given; what is shown leaves the dropped ones out
+    assert_eq!(core.resource("a").unwrap().def.links.len(), 3);
+    let shown = core.links("a").unwrap();
+    assert_eq!(shown.shown.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), vec!["https://x/a"]);
+    assert_eq!(shown.dropped.len(), 2);
+    // the same file again: no change, no event, and the report is still there
+    let before = core.history("a").unwrap();
+    let again = core.import(&admin(), &f, false, t(1)).unwrap();
+    assert_eq!((again.created.len(), again.changed.len(), again.unchanged), (0, 0, 1));
+    assert_eq!(again.dropped_links, plan.dropped_links);
+    assert_eq!(core.history("a").unwrap(), before);
+}
+
+#[test]
+fn a_template_that_does_not_parse_refuses_the_whole_import_naming_the_resource() {
+    let core = core();
+    let f = file(
+        "p",
+        &json!([{"id": "a", "kind": "k"}, {"id": "b", "kind": "k", "links": [{"title": "t", "url": "https://x/SECRET{{ id "}]}]),
+    );
+    let e = core.import(&admin(), &f, false, t(0)).unwrap_err();
+    assert_eq!(e.code(), Some(Code::Invalid));
+    let msg = e.to_string();
+    assert!(msg.contains("resources[1]") && msg.contains("links") && !msg.contains("SECRET"), "{msg}");
+    assert!(core.resource("a").is_err(), "all or nothing");
 }

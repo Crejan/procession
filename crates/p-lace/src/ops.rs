@@ -25,11 +25,13 @@ pub struct Policy {
     /// How old asserted groups may be where the cache stands in for a request's groups (`token_groups_max_age`,
     /// default 7 days): person tokens and the target of a hand-over.
     pub groups_max_age: SignedDuration,
+    /// Server-wide link templates per kind (`[links.<kind>]`).
+    pub kind_links: crate::links::KindLinks,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24) }
+        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24), kind_links: crate::links::KindLinks::new() }
     }
 }
 
@@ -118,6 +120,13 @@ impl<S: Store> Core<S> {
     }
 
     // --- who may ---------------------------------------------------------------------------------------------
+
+    /// Whether `a` is an administrator of the server (root, or in the server's `admin_groups`, with a credential that
+    /// can administer).
+    #[must_use]
+    pub fn is_server_admin_actor(&self, a: &Actor) -> bool {
+        self.is_server_admin(a)
+    }
 
     fn is_server_admin(&self, a: &Actor) -> bool {
         a.can_administer() && (a.is_root || a.in_any(&self.policy.admin_groups))
@@ -209,7 +218,7 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let due = tx.reservations_due(now, None)?;
             for r in &due {
-                tx.remove_reservation(r.id)?;
+                tx.close_reservation(r.id, now)?;
                 Ev::new(EventKind::Released, &r.resource).rsv(r.id).reason(ReleaseReason::Ended).write(
                     tx,
                     "server",
@@ -454,7 +463,7 @@ impl<S: Store> Core<S> {
             } else {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
             };
-            tx.remove_reservation(id)?;
+            tx.close_reservation(id, now)?;
             log(tx, actor, now, Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason))?;
             Ok(reason)
         })
@@ -549,6 +558,16 @@ impl<S: Store> Core<S> {
     }
 
     // --- reading -----------------------------------------------------------------------------------------------
+
+    /// The links of a resource, rendered (SPEC 3.4): its own and the server-wide ones of its kind; links that cannot be
+    /// shown are listed as dropped.
+    ///
+    /// # Errors
+    /// `unknown-resource`.
+    pub fn links(&self, id: &str) -> Result<crate::links::LinkSet> {
+        let res = self.resource(id)?;
+        Ok(crate::links::render_links(&res.def, &self.policy.kind_links))
+    }
 
     /// A resource.
     ///

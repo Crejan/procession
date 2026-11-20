@@ -1,4 +1,4 @@
-# p-lace: report on steps S1 (core), S2 (import), S3 (config, identity, tokens) and S6a (the pure host side)
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates and the command line
 
 ## What is built
 
@@ -30,10 +30,84 @@ returns the same plan and writes nothing. An id that belongs to another source (
 whole import. The error names the place as `resources[N] id=<escaped, cut at 64>` and the member, never a value.
 `Error::RefusedAt` carries the place.
 
-**Stated gaps (not stubs):** link templates are not checked (needs `minijinja`): a link's `url` is only text-checked,
-and the "must be http/https, else dropped and reported" rule of 3.4 is not implemented. Capability settings are checked
+**Stated gaps (not stubs):** (link templates were a gap here; see the last section.) Capability settings are checked
 to be an object of clean strings, not against an adapter's JSON Schema (phase 3). There is no `PUT` route or
 `place import` command (no surface yet).
+
+## The SQLite store and link templates
+
+**Dependencies** (fetched by the owner; `cargo build -p p-lace --offline` works): `rusqlite` 0.37 (`bundled`,
+`libsqlite3-sys` 0.35), `minijinja` 2.24 (feature `fuel`, no new crate), `askama` 0.14 and `rust-embed` 8.14 (in the
+manifest, **not used yet**). Declared `rust-version`s from `cargo metadata`: askama 1.83, minijinja 1.70,
+rust-embed 1.80; `rusqlite` and `libsqlite3-sys` declare none. **MSRV 1.91 was not checked by compiling:** this machine
+has rustc 1.97 only.
+
+**`sqlite.rs`, the second `Tx`:** one transaction per operation as `BEGIN IMMEDIATE` (so two writers never interleave
+their check and write); a partial unique index on (`resource`, `holder`) for open reservations (closed reservations are
+kept with `closed`, `Tx::remove_reservation` became `close_reservation(id, at)`), its violation is the refusal `held`;
+a foreign key from reservations to resources; events append-only by triggers; hand-written migration 1 recorded in
+`PRAGMA user_version`, plus `application_id`, a newer or foreign database refused; WAL mode, `synchronous=FULL`, a busy
+timeout (default 5 s, `open_with` for another). **Where it lives and who may read it:** the file named by
+`server.database` (default `/var/lib/p-lace/place.db`). `SqliteStore::open` creates the file with mode 0600 and its
+directory (one level only) with 0700; an existing file must be a regular file owned by the running user with no group or
+other bit, an existing directory must be a real directory (not a link) owned by the running user or root that group
+and others cannot write; otherwise it is refused naming the path. WAL's `-wal` and `-shm` files take the database file's
+mode. Only the server's account and root can read the register. A busy database is `Error::Storage("the database is
+busy")`, not a refusal, and nothing was written. Stored text is not validated again on reading (the file is the
+server's own); a resource definition is read back through `p_ermit::json` and a damaged row is an error that names no
+value.
+
+**The same suites against both stores:** `tests/suites/{core,import,host}.rs` are included by `tests/store_mem.rs` and
+`tests/store_sqlite.rs` (a new temporary directory, with a database of its own, per test, removed afterwards): 76 tests
+each, plus 14 that are SQLite's own (modes of file, directory and WAL files under every umask; refusals of a file or
+directory others can reach, a link, a directory in place of the file; reopening; every field round trip; migrations,
+newer and foreign databases; events cannot be changed even by someone with the file; the unique index and the foreign
+key without the checks; **two reserves at once on separate connections of one file** (16 threads for capacity 1 and 3,
+and 12 presses by one person: exactly `capacity`, one event each); a reserve racing a release; **`SQLITE_BUSY`:** a
+connection holding the write lock makes a reserve fail with "busy" after the timeout with nothing written, and the same
+reserve works once the lock is gone, and a writer that arrives while a lock is held waits and succeeds; a time the
+database cannot hold; damaged rows). Two *processes* were not used: threads with a connection each take the same file
+locks, and a child process needs a helper binary; not done.
+
+**Reads take the write lock too** (`Store` has only `transaction`): a read waits for a write. Fine at this scale; not
+a decision anyone made.
+
+**`links.rs`, link templates (SPEC 3.4):** `minijinja` with strict undefined, a custom auto-escape whose formatter
+percent-encodes **every** inserted value (only `A-Za-z0-9-._~` kept) whatever the filter: `|safe` and `|e` do not lift
+it; a work limit (`fuel`, 5000) stops a template that loops. A template that does not **parse** is refused when the
+resource is defined (create, edit, import; naming `resources[N]`, never the template) and when the configuration is
+read (`links.<kind>.<title>`); one that parses but does not render, or gives something that is not an `http(s)` URL
+with a host (no control or bidirectional character, no white space, at most 2000 bytes) is **dropped**: not shown,
+listed by `Core::links` and in `Plan::dropped_links` (also with `--check`, and again on every import until it is
+fixed). The stored definition keeps every link as given, so importing the same file twice is no change. Server-wide
+`[links.<kind>]` templates are rendered for every resource of the kind, after the resource's own. `status.query` and
+`status.facts` are only syntax-checked as templates; they are **not** rendered yet (status sources are not built), and
+what escaping they need is unsettled (`spec-changes.md` B8).
+
+## The command line
+
+`place` (`src/bin/place.rs`, `src/cli.rs`) with `clap` derive; every command builds one `api::Request` and runs
+`api::execute`, which is the one place that turns a request into core operations and records (`schema_version` in every
+JSON body, one `type` per record). The HTTP API and the socket will parse into the same `Request`s. Commands: `list`,
+`show`, `who`, `reserve`, `extend`, `release`, `share`, `unshare`, `hand-over`, `adopt`, `note`, `busy`, `import
+[--check]`, `resource add|edit|retire`, `me`; `--format json`, `--config`, `--database`. Exit codes 0, 1 (refused or failed),
+2 (usage), 3 (`busy` found it reserved). Text from the register is escaped when printed. **Direct mode:** until the API
+exists the command line opens the database itself as the running account (see `spec-changes.md` B11). Not built:
+`serve`, `token`, `host`, `adapter`, `act`, and the commands that go through a server (`--server`).
+
+`Core::overview`, `view` and `open_reservation` (`views.rs`) are the reads the command line needed.
+
+Found by the tests: `jiff::civil::Date::at` panics on `25:00`; the time parser validates through `Time::new` first. The
+civil parser also drops an offset (`+05:00`), so an RFC 3339 time is read as such first.
+
+Run: `cargo test -p p-lace --offline` (17 tests in `tests/cli.rs`: every command as different people against a real
+SQLite database in a new directory with a fixed clock; usage and exit codes; JSON records; times and durations;
+text from the database escaped; a database or settings file others can reach refused; and the real binary as the
+running account: `me`, `resource add`, `reserve`, `busy` exit 3, refusal exit 1, usage exit 2, `--help`, the database
+mode) and the rest of the crate, under umask 022, 002 and 077; `cargo clippy -p p-lace --offline --all-targets --
+-D warnings` clean. Not verified: the binary as another user or as root; direct mode on a database written by a running
+server (concurrent use works by SQLite's locks, but no server exists to test with); the system time zone (tests use UTC
+and a fixed offset).
 
 ## Assumed, for the owner to confirm
 
@@ -97,10 +171,10 @@ the owner check of `p_ermit` (root or the running user), which I have not run as
 `TokenRecord`) needs the database. `Core::notice` does not write: reservations that are over are left out of the
 body, the sweep still has to run.
 
-**To be moved:** `identity::SystemAccounts::groups` calls `libc::getgrouplist` (unsafe) and `nix` for group names.
-Both belong in `p_ermit::peer` (requested from the team-lead: `account_groups(login, gid) -> Result<Vec<String>,
-PeerError>`, names, bounded, sorted, lookup failure as `Err`). Once it exists, p-lace drops `libc` and `nix`, and gets
-`#![forbid(unsafe_code)]`. Until then a failed lookup yields no groups (fail-safe for rights, but silent).
+**Moved:** `identity::SystemAccounts` now uses `p_ermit::peer::account_of` and `account_groups`; `libc` and `nix` are
+gone from the manifest and the crate has `#![forbid(unsafe_code)]`. `LocalAccounts::groups` returns a `Result`; an
+`Err` makes `socket_identity` fail with `SocketError::GroupsUnavailable` (see `spec-changes.md` B7). `account_groups`
+is tested here only through my own account (its Linux typing is uncompiled and unrun on this machine).
 
 ## What was run in S1 and S2, and passed
 
@@ -129,12 +203,10 @@ also reports refusals; a hostile or 5000-character id appears escaped and cut.
 
 ## What was not verified
 
-- **Persistence and real concurrency.** The only store is in memory. "Two people at once" is proven for the rules and
-  a mutex-serialised store, not for SQLite `BEGIN IMMEDIATE` or the partial unique index: that needs `rusqlite`,
-  which is not in the local registry.
+- **Real concurrency across processes.** "Two at once" is tested on the in-memory store and on SQLite with a connection
+  per thread; not with separate processes.
 - No time passes in any test (time is a parameter); the 30-second sweep task does not exist yet.
-- Link templates are not validated (needs `minijinja`); capability settings are only checked to be objects with clean
-  strings (no `jsonschema`, no `notice` settings schema: undefined in the SPEC). See "S2" above.
+- Capability settings are only checked to be objects with clean strings (adapters: no `jsonschema` yet).
 - The outbox (adapter events in the same transaction) is not built: it needs `describe` (phase 3).
 - Surfaces, identity (proxy headers, socket, tokens), the `place import` command and `PUT import/<source>`, CLI, hosts, adapters, MCP: not started.
 - The crate is not a workspace member in the commits of this branch (the team-lead adds the member line in the merge); I build with that one line as an uncommitted change to the root `Cargo.toml` and do not commit it or `Cargo.lock`.
