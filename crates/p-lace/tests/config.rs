@@ -54,6 +54,7 @@ token_ttl = "8h"
 
 [host]
 server = "https://place.example.org"
+tls_root = "/etc/p-lace/root.pem"
 resource = "ws01"
 poll = "30s"
 stale_after = "15m"
@@ -102,6 +103,30 @@ fn wrong_values_are_refused_naming_the_member_and_never_the_value() {
         let e = parse(doc).unwrap_err().to_string();
         assert!(e.contains(member), "{doc}: {e}");
         assert!(!e.contains("SECRET"), "{doc}: {e}");
+    }
+}
+
+#[test]
+fn the_host_servers_url_and_root_follow_the_workspace_rule() {
+    for ok in [
+        "[host]\nserver = \"http://127.0.0.1:8470\"\n",
+        "[host]\nserver = \"http://[::1]:8470\"\n",
+        "[host]\nserver = \"https://place.example.org\"\ntls_root = \"/etc/p-lace/root.pem\"\n",
+        "[host]\ntls_root = \"/etc/p-lace/root.pem\"\n",
+        "",
+    ] {
+        assert!(parse(ok).is_ok(), "{ok}");
+    }
+    for (doc, member) in [
+        ("[host]\nserver = \"http://localhost:8470\"\n", "host.server"),
+        ("[host]\nserver = \"http://place.example.org\"\n", "host.server"),
+        ("[host]\nserver = \"https://10.0.0.1\"\ntls_root = \"/r.pem\"\n", "host.server"),
+        ("[host]\nserver = \"https://user:SECRET@place.example.org\"\ntls_root = \"/r.pem\"\n", "host.server"),
+        ("[host]\nserver = \"https://place.example.org\"\n", "host.tls_root"),
+        ("[host]\nserver = \"https://place.example.org\"\ntls_root = \"relative.pem\"\n", "host.tls_root"),
+    ] {
+        let e = parse(doc).unwrap_err().to_string();
+        assert!(e.contains(member) && !e.contains("SECRET"), "{doc}: {e}");
     }
 }
 

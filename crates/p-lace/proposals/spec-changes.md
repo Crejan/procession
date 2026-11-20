@@ -390,7 +390,7 @@ type and typed members (B12), is a ~25-line extension of our own (`place-json` i
 `assets/vendor/MANIFEST`. htmx is configured without eval and without inline styles so that the Content-Security-Policy of B17
 stands unchanged. Without JavaScript the pages still read.
 
-### B20. 8.1 and 12, outgoing URLs and TLS of the host side (open, waiting for a shared export)
+### B20. 8.1 and 12, outgoing URLs and TLS of the host side (built, for the owner to confirm)
 
 - **Old (12, `[host]`):** `server = ""  # https://place.example.org`, `token_file = "/etc/p-lace/host-token"`; 8.1 says nothing about how the host
   verifies the server.
@@ -403,3 +403,7 @@ stands unchanged. Without JavaScript the pages still read.
   the owner allows that, else refuses `https`. `host.server` must pass the workspace's URL check; TLS is 1.3 only."
 - **Waits for:** p-act (or p-ermit) to export a dependency-free URL check and a small TLS client helper (1.3 only, ring, one root from a PEM). Then
   p-lace adds `tls_root` and calls them (see `REPORT.md`, "Outgoing URLs and TLS"). Until then a host over `https` to a private CA cannot be tried.
+
+- **Built (closes the open point):** `[host] tls_root` as proposed (a PEM path under the settings rules, required for an https server, the site's one root, no public
+  roots), `host.server` through the workspace's `check_url` (so `http://localhost` is refused: plain http only to a strict loopback literal), TLS 1.3 only through
+  `p_act::https::agent`. The SPEC's `[host]` example gets `tls_root = "/etc/p-lace/root.pem"` and `server` must be https with a DNS name or a loopback literal over http.
