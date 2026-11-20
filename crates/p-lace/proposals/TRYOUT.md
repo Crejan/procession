@@ -131,6 +131,24 @@ What to try, and what to look at (the points marked **?** have never run in a re
 
 Please report (a screenshot is enough) any page that looks wrong; the layout has never been seen by anyone.
 
+**Checklist of what has never run in a real browser** (tick each; where it fails, note what the Console and the Network tab say):
+
+- [ ] No Content-Security-Policy violation and no script error in the Console on `/`, `/resources/ws01` and `/admin` (the page policy has no inline script, no eval, no external origin; htmx 2.0.4 is configured for that).
+- [ ] `htmx.min.js`, `sse.js` and `app.js` load (Network tab, status 200, in that order) and `window.htmx` exists (Console: `htmx.version` prints `2.0.4`).
+- [ ] The extension `place-json` is active: a change (Reserve) sends `Content-Type: application/json` and a JSON body (Network, request headers and payload); the typed members are right (`until` as an ISO time, `share` as a list).
+- [ ] A form's success refreshes the page's `#content` without a full page load (Network: a `GET /resources/ws01` by htmx, response HTML; the page changes in place).
+- [ ] A refusal (reserve a held resource, hand over to an unknown person) shows a red `code: message` line and leaves the page as it was.
+- [ ] A `DELETE` (Release) reaches the server with its JSON body and `Content-Type` (htmx sends DELETE parameters in the URL unless told otherwise; the page's `htmx-config` says `methodsThatUseUrlParams: ["get"]`).
+- [ ] `hx-confirm` dialogs appear for Release, Retire and Revoke, and cancelling sends nothing.
+- [ ] `hx-ext` inherited from `<body>` (`place-json`) and `hx-ext="sse"` on `<main>` both apply (the SSE connection shows as an open `events` request, type `eventsource`).
+- [ ] **Live:** a change made in the other window refreshes this window within about a second, through the stand-in proxy (which relays the stream unbuffered); and while a field in a form is being typed in, the refresh waits.
+- [ ] After the server is stopped and started again, the page reconnects to the event stream by itself (htmx-ext-sse reconnects) and live updates resume.
+- [ ] A token's secret appears once in its box after "New token" and is not stored in the page after a reload.
+- [ ] Times show in this browser's time zone (hover shows the UTC time), also after a refresh swapped new content in (`htmx:afterSettle`).
+- [ ] The date-time fields (`End`, `End (optional)`) produce the right instant (reserve until 18:00 local: the card shows 18:00 local).
+- [ ] `<script>alert(1)</script>` and `" onmouseover="alert(1)` in a purpose or note are shown as text, and nothing runs, also after a live refresh.
+- [ ] The layout: cards, tables and forms are readable at a narrow width and in the dark colour scheme (nobody has looked).
+
 API with a token, directly (not through the proxy):
 
 ```sh
