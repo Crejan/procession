@@ -22,7 +22,7 @@ path = "src/main.rs"
 test-verbs = []
 
 [dependencies]
-p-act = { path = "../p-act", version = "0.0.0", features = ["service", "service-http"] }
+p-act = { path = "../p-act", version = "0.0.0", features = ["service", "service-http", "service-broker"] }
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
 libc = "0.2"
 serde_json = { version = "1", features = ["raw_value"] }
@@ -31,6 +31,8 @@ base64 = "0.23"
 
 [dev-dependencies]
 tempfile = "3"
+# A certificate for the tests of the broker form's files (the same crate and features as p-act's tests).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # In-memory streams for the HTTP tests.
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time", "macros"] }
 # `pact`'s own parser, composer and in-process signer, for the stage-1 cross run.
