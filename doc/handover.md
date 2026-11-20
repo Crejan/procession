@@ -120,6 +120,28 @@ by hand (probably run as root; passes in the container).
 8. Stage 3 (`page-sync`, check 4's every-group rule, `tls_crl`, the hosts'
    list): not started.
 
+**Owed by p-age, settled by the designer on 2026-11-20 (not built): a failed
+clearance signature.**
+
+1. The approval stays held and the broker tries the signature again on its
+   1 s sweep, for at most 10 s from the first failure. Nothing is said to the
+   service meanwhile; a success is delivered as a normal `approved`.
+2. If it still fails after 10 s: `refused`, reason `not-ready`, and the log
+   has `approval-lost:sign`. `not-ready` already means "the broker is up and
+   cannot vouch for anything"; `busy` keeps its one meaning (the broker's own
+   limits) and is no longer used here. No new code in p-act.
+3. That answer is held and delivered like any other; the approval is dropped
+   with it. The agent is told try-later and a new call gets a new dialog.
+4. Each failed attempt is a log line with ssh-keygen's exit status, never
+   its output. **This contradicts p-age's commit `6efb409`,** which appends
+   ssh-keygen's own words (escaped and bounded) to that log line: p-age takes
+   that out again before `6efb409` lands, or the designer is asked once more.
+5. In p-age's test the directory must outlive the broker. The reading of
+   what happened in the sweep is plausible and needs no more work.
+
+The text of `doc/approval-connections.md` gains this rule when it is built
+(the orchestrator writes it).
+
 ## Waiting for the owner
 
 1. The container run: `cd .worktrees/integration && sh ci/linux/run.sh`,
