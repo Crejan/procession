@@ -59,7 +59,7 @@ that passed a sweep and landed is `cbdd17e`. `main` is at `17c489a`.
 | `agent/p-lace` | `6e3d5c7` | not landed: fixes for the Linux container (the stand-in sudo logs with printf; the socket directory falls back to the temp directory). Phases 1 and 2 are landed |
 | `agent/linux-ci-merged` | `148a5cb` | not landed: nodejs in the image, the new step `clippy-sets` (`agent/linux-ci` is `78c9e78`, on an older base) |
 | `agent/p-ledge-mac` | `2cb07dd` | not landed: Mac texts, `kcchecks.swift` with the keychain hand checks K1 to K11 and X1 to X4, SPEC section 4 step 6 as one step |
-| `agent/p-age` | see its report | working on the finding below; asked to commit its work in progress with its findings in `crates/p-age/proposals/REPORT.md` |
+| `agent/p-age` | `6efb409` | not landed, not yet in any sweep: the log line of a signing failure carries ssh-keygen's own words; the fragile test made robust. Its findings on the open finding below are in its report |
 | `agent/p-ledge` | `74d7a6d` | landed |
 | `agent/p-rover`, `agent/p-reserve` | landed | idle |
 | `check2` | `f06e2dc` | scratch: the merge of all the above except p-age; its sweep was running when this was written. If it was not read as passed, run it again |
@@ -70,6 +70,18 @@ ssh-keygen failed (exit status: 255)" and the service then got the silence
 timeout instead of an answer. Asked of p-age: the cause, and what the broker
 does today when signing a clearance fails. What it should do is the
 designer's to settle.
+
+p-age's answer (`6efb409`): the failed signing could not be reproduced. Its
+reasoned reading is that the test failed first (its waiting service said
+nothing for longer than the 600 ms silence of the test on a loaded machine,
+and was correctly closed with `timeout`); the panic then removed the test's
+directory while the broker was still signing, hence exit 255. Today the
+product answers a failed clearance signature with `refused` `busy` and holds
+that answer, so the person's approval is lost. `busy` is defined as the
+broker's own limits only, so this is an open question for the designer:
+(a) keep it, (b) the same answer but the approval stays held and a
+resubmission signs again, (c) no answer and the approval held, (d) a code of
+its own.
 
 **Seen once, not explained.** p-robe's `stage1.rs`
 `the_real_parts_against_each_other` ("pledge serve did not start") while
