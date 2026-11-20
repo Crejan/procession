@@ -82,8 +82,8 @@ flowchart TB
 | the record | pledge's directory | the person's account | no; it protects against forgetting, not against the account |
 | an agent's key and certificate | the agent's sandbox, for at most 24 h | the signer there (`pact`) | yes, but narrow: every use still needs an approval from this Mac |
 
-The six kinds of key (`../SPEC.md` section 2) and the rule each is made
-with. All are "after first unlock, this device only": never usable on another
+The six keys of `../SPEC.md` section 2 (a bound key exists once per program
+and login) and the rule each is made with. All are "after first unlock, this device only": never usable on another
 machine, and expected to be unusable before the first login after a start
 (check 16, not run). Behind a locked screen a key that does not ask still
 signs (shown: 10a, 10b); a key that asks cannot be asked there (shown: 10c).
@@ -98,8 +98,8 @@ signs (shown: 10a, 10b); a key that asks cannot be asked there (shown: 10c).
 | connection | no | pledge's sign-in to the broker |
 
 "Asks for the person" is user presence: Touch ID or the login password. The
-password is always offered beside the sensor (shown: 1c) and is the only way
-with the lid closed (shown). No key is tied to the enrolled set of fingers:
+password is always offered beside the sensor (shown: 1c); with the lid closed
+the password was asked and it signed (shown). No key is tied to the enrolled set of fingers:
 such a key ends with every added finger (shown: 15).
 
 ## 3. How it runs
@@ -153,7 +153,7 @@ sequenceDiagram
 
 - **One step.** The dialog and the system's prompt come together, and the
   touch is the yes: there is no approve button before it. (`../SPEC.md`
-  section 4, step 6, still reads as two steps and is to be brought in line.)
+  section 4, step 6.)
 - The prompt showed no time limit of its own within 13.5 minutes (shown: 2b). pledge ends it at the
   call's deadline by invalidating the context (shown: 2c).
 - Screen locked: the prompt fails at once (shown: 10c). The request waits;
