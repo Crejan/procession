@@ -67,7 +67,7 @@ word stands for that instead.
 | Term | Meaning |
 |---|---|
 | ask | show the person a dialog |
-| presence check | the key hardware requiring the person (Touch ID) for one signature |
+| presence check | the key hardware requiring the person for one signature: on a Mac Touch ID or the login password (user presence; the owner's decision, since a key that takes a finger only cannot sign on a docked Mac without a sensor) |
 | decline | the person says no in a dialog |
 | refuse | a program says no without asking the person |
 | withdraw | end a delegation before its time, by its person or an administrator |
@@ -325,7 +325,7 @@ request in front of a person that is not from that person's agent.
 | The broker is taken over and a person's machine is stolen | G4 | The presence check for confirmed approvals | Automatic approvals, until that person's certificates run out |
 | Someone on the network | all | TLS; everything that matters is signed; calls and requests are single-use and end | Delay and loss, which end in "no" |
 | A local user of a host plants text in what an action returns (a process's name, a file) | G2 | R1, R3, the sandbox, the record: a misled agent still needs the person for everything not automatic | Calls in mode automatic that the agent makes because it was misled; what the agent tells its person |
-| Malware in the person's session | G4 | Presence checks; pledge checks which program connects to its sockets | Automatic approvals. A dialog imitated to obtain a touch. With keys kept as blobs in files (stage 2 on a Mac) such a program can use the keys that have no presence check (the bound key, the automatic approval key, the connection key) itself, without pledge, its rules or its record: observed on a Mac, where another program signed with the key files and with a copy of them, and a copy still signed after the file was deleted. What bounds it is the automatic ceiling, the broker's checks and blocks, and the service's log; pledge's record shows nothing of it. It can also raise a Touch ID prompt for the confirmed key under its own name (`crates/p-ledge/SPEC.md`, section 11) |
+| Malware in the person's session | G4 | Presence checks; pledge checks which program connects to its sockets | Automatic approvals. A dialog imitated to obtain a touch or the login password. With keys kept as blobs in files (stage 2 on a Mac) such a program can use the keys that have no presence check (the bound key, the automatic approval key, the connection key) itself, without pledge, its rules or its record: observed on a Mac, where another program signed with the key files and with a copy of them, and a copy still signed after the file was deleted. What bounds it is the automatic ceiling, the broker's checks and blocks, and the service's log; pledge's record shows nothing of it. It can also raise a Touch ID prompt for the confirmed key under its own name (`crates/p-ledge/SPEC.md`, section 11) |
 | A service lies about what it will do, or rates dishonestly | G1, G3 | Nothing (trusted) | Stated so that nobody assumes otherwise |
 
 ## 5. By what means
