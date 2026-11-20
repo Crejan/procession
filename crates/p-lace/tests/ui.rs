@@ -269,7 +269,7 @@ async fn the_list_shows_resources_holders_links_and_puts_mine_first() {
     assert!(lab.contains("value=\"room=r101\""));
     assert_eq!(ui.get("alice", "users", "/?state=weird").await.status, StatusCode::BAD_REQUEST);
     assert_eq!(ui.get("alice", "users", "/?label=novalue").await.status, StatusCode::BAD_REQUEST);
-    assert!(p.body.contains("data-live"));
+    assert!(p.body.contains("sse-connect=\"/api/v1/events\"") && p.body.contains("hx-trigger=\"sse:change, place:changed from:body\""));
 }
 
 #[tokio::test]
@@ -279,14 +279,14 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
     ui.api("alice", "users", "PATCH", &format!("/api/v1/reservations/{rid}"), json!({"share": ["bob"]})).await;
     let mine = ui.get("alice", "users", "/resources/ws01").await.body;
-    for want in [&format!("data-api=\"/api/v1/reservations/{rid}\""), "Set end", "No end", "Share", "Hand over", "Release</button>", "Stop sharing", "data-confirm=\"Release Workstation 01?\"", "Shared with:", "name=\"until\"", "name=\"share\"", "name=\"hand_over\"", "data-api=\"/api/v1/resources/ws01/note\""] {
+    for want in [&format!("hx-patch=\"/api/v1/reservations/{rid}\""), "Set end", "No end", "Share", "Hand over", "Release</button>", "Stop sharing", "hx-confirm=\"Release Workstation 01?\"", "Shared with:", "name=\"until\"", "name=\"share\"", "name=\"hand_over\"", "hx-put=\"/api/v1/resources/ws01/note\""] {
         assert!(mine.contains(want), "{want}");
     }
     assert!(!mine.contains("Reserve</h2>") && !mine.contains(">Reserve</button>"), "held by me: no reserve form");
     assert!(!mine.contains("<h2>Administration</h2>"), "not an administrator");
     // someone else may only look
     let bob = ui.get("bob", "users", "/resources/ws01").await.body;
-    assert!(!bob.contains(&format!("data-api=\"/api/v1/reservations/{rid}\" data-method=\"DELETE\"")) && !bob.contains("Hand over"), "{bob}");
+    assert!(!bob.contains(&format!("hx-delete=\"/api/v1/reservations/{rid}\"")) && !bob.contains("Hand over"), "{bob}");
     assert!(!bob.contains(">Reserve</button>"), "taken");
     // a person who may not reserve does not get the form
     ui.api("alice", "users", "DELETE", &format!("/api/v1/reservations/{rid}"), json!({})).await;
@@ -296,7 +296,7 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     ui.api("bob", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "q"})).await;
     let admin = ui.get("boss", "site-admins", "/resources/ws01").await.body;
     assert!(admin.contains("Release (administrator)") && admin.contains("Release bob&#39;s reservation of Workstation 01? They will see that it was ended."), "{admin}");
-    assert!(admin.contains("Retire") && admin.contains("data-method=\"DELETE\" data-confirm=\"Retire Workstation 01?"));
+    assert!(admin.contains("Retire") && admin.contains("hx-confirm=\"Retire Workstation 01?"));
     let wsadmin = ui.get("walt", "ws-admins", "/resources/ws01").await.body;
     assert!(wsadmin.contains("Release (administrator)") && !wsadmin.contains("Retire Workstation"), "a resource administrator may release but not retire");
     // history, attributes, labels, retired
@@ -317,12 +317,12 @@ async fn the_admin_page_is_for_tokens_and_for_administrators_the_rest() {
     assert!(p.body.contains("New token for me") && p.body.contains("value=\"person:alice\"") && p.body.contains("data-secret-box"));
     assert!(!p.body.contains("New read token") && !p.body.contains("New resource") && !p.body.contains("New host token"));
     let a = ui.get("boss", "site-admins", "/admin").await;
-    for want in ["New read token", "New host token", "data-prefix=\"host:\"", "New resource", "name=\"reserve_groups\" data-type=\"list\"", "data-api=\"/api/v1/resources\"", "(administrator)"] {
+    for want in ["New read token", "New host token", "data-prefix=\"host:\"", "New resource", "name=\"reserve_groups\" data-type=\"list\"", "hx-post=\"/api/v1/resources\"", "(administrator)"] {
         assert!(a.body.contains(want), "{want}");
     }
     ui.api("alice", "users", "POST", "/api/v1/tokens", json!({"scope": "person:alice"})).await;
     let t = ui.get("alice", "users", "/admin").await.body;
-    assert!(t.contains("person:alice") && t.contains("Revoke") && t.contains("data-api=\"/api/v1/tokens/"), "{t}");
+    assert!(t.contains("person:alice") && t.contains("Revoke") && t.contains("hx-delete=\"/api/v1/tokens/"), "{t}");
     assert!(!ui.get("bob", "users", "/admin").await.body.contains("person:alice"), "only their own");
 }
 
@@ -441,10 +441,44 @@ struct Form {
     fields: Vec<(String, String, String)>, // name, data-type, value
 }
 
+/// An HTML attribute value with its character references decoded (askama writes `&#34;`, `&#60;`, `&#38;`).
 fn attr(tag: &str, name: &str) -> Option<String> {
     let key = format!(" {name}=\"");
     let rest = &tag[tag.find(&key)? + key.len()..];
-    Some(rest[..rest.find('"')?].replace("&quot;", "\"").replace("&amp;", "&").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">"))
+    let raw = &rest[..rest.find('"')?];
+    let mut out = String::new();
+    let mut chars = raw.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '&'
+            && let Some(end) = raw[i..].find(';')
+        {
+            {
+                let ent = &raw[i + 1..i + end];
+                let decoded = match ent {
+                    "quot" => Some('"'),
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    e if e.starts_with('#') => e[1..].parse::<u32>().ok().and_then(char::from_u32),
+                    _ => None,
+                };
+                if let Some(d) = decoded {
+                    out.push(d);
+                    for _ in 0..end {
+                        chars.next();
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
+/// The request an element asks htmx to make: `hx-post`, `hx-put`, `hx-patch` or `hx-delete`.
+fn hx_request(tag: &str) -> Option<(String, String)> {
+    ["post", "put", "patch", "delete"].iter().find_map(|m| attr(tag, &format!("hx-{m}")).map(|u| (m.to_ascii_uppercase(), u)))
 }
 
 fn forms(html: &str) -> Vec<Form> {
@@ -453,7 +487,7 @@ fn forms(html: &str) -> Vec<Form> {
         let (head, rest) = chunk.split_once('>').unwrap();
         let (inner, _) = rest.split_once("</form>").unwrap();
         let tag = format!(" {head}");
-        let Some(api) = attr(&tag, "data-api") else { continue };
+        let Some((method, api)) = hx_request(&tag) else { continue };
         let fields = inner
             .split('<')
             .filter(|t| t.starts_with("input"))
@@ -462,9 +496,21 @@ fn forms(html: &str) -> Vec<Form> {
                 Some((attr(&t, "name")?, attr(&t, "data-type").unwrap_or_else(|| "text".into()), attr(&t, "value").unwrap_or_default()))
             })
             .collect();
-        out.push(Form { api, method: attr(&tag, "data-method").unwrap_or_else(|| "POST".into()), fields });
+        out.push(Form { api, method, fields });
     }
     out
+}
+
+/// Buttons that make a request: (method, url, the JSON in `data-json` if any).
+fn buttons(html: &str) -> Vec<(String, String, Option<String>)> {
+    html.split("<button ")
+        .skip(1)
+        .filter_map(|c| {
+            let tag = format!(" {}", c.split_once('>').unwrap().0);
+            let (m, u) = hx_request(&tag)?;
+            Some((m, u, attr(&tag, "data-json")))
+        })
+        .collect()
 }
 
 /// The body `app.js` would send for a form whose fields hold `sample` values (a stand-in for the browser).
@@ -495,6 +541,18 @@ async fn every_form_and_button_of_the_pages_names_a_route_and_members_the_api_ta
     }
     let all = forms(&pages);
     assert!(all.len() >= 10, "{}", all.len());
+    // every button: a route that exists, and the JSON it carries is valid and one operation of that route
+    let bs = buttons(&pages);
+    assert!(bs.len() >= 5, "{}", bs.len());
+    for (m, u, j) in &bs {
+        let body: Value = match j {
+            Some(j) => serde_json::from_str(j).unwrap_or_else(|e| panic!("{m} {u}: data-json is not JSON: {e}: {j}")),
+            None => json!({}),
+        };
+        let probe = ui.send(Entrance::Tcp("127.0.0.1".parse().unwrap()), m, u, &[], Some(body)).await;
+        assert_ne!(probe.status, StatusCode::NOT_FOUND, "{m} {u}: {}", probe.body);
+        assert_ne!(probe.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
     for f in &all {
         // the route exists: probe without an identity, so that nothing is done (parsing comes before who is calling)
         let probe = ui.send(Entrance::Tcp("127.0.0.1".parse().unwrap()), &f.method, &f.api, &[], Some(json!({}))).await;
@@ -542,4 +600,42 @@ async fn every_form_and_button_of_the_pages_names_a_route_and_members_the_api_ta
         let r = fresh.api(who, groups, &f.method, &api, body.clone()).await;
         assert!(r.status.is_success(), "{} {api} {body}: {} {}", f.method, r.status, r.body);
     }
+}
+
+// --- htmx ------------------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_pages_are_wired_to_htmx_and_its_sse_extension_and_to_nothing_unsafe() {
+    let ui = Ui::world().await;
+    let r = ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "p"})).await;
+    let _ = r;
+    for (who, groups, path) in [("alice", "users", "/"), ("alice", "users", "/resources/ws01"), ("boss", "site-admins", "/admin"), ("alice", "users", "/?kind=workstation&state=held")] {
+        let b = ui.get(who, groups, path).await.body;
+        // the scripts, in the order that works: htmx, the extension, ours
+        let order: Vec<usize> = ["/assets/vendor/htmx.min.js", "/assets/vendor/sse.js", "/assets/app.js"].iter().map(|s| b.find(s).unwrap_or_else(|| panic!("{path}: {s}"))).collect();
+        assert!(order[0] < order[1] && order[1] < order[2], "{path}");
+        assert!(b.contains("<body hx-ext=\"place-json\">"), "{path}");
+        assert!(b.contains("sse-connect=\"/api/v1/events\""), "{path}");
+        let refresh = b.split("id=\"content\" hx-get=\"").nth(1).unwrap().split('"').next().unwrap();
+        let want = if path.starts_with("/?") { "/?kind=workstation&#38;state=held" } else { path };
+        assert_eq!(refresh, want, "the content refreshes itself from the page's own address");
+        assert!(b.contains("hx-select=\"#content\"") && b.contains("hx-swap=\"outerHTML\""), "{path}");
+        // the settings that keep htmx from doing anything the policy would not allow
+        let cfg = b.split("name=\"htmx-config\" content='").nth(1).unwrap().split('\'').next().unwrap();
+        let cfg: Value = serde_json::from_str(cfg).unwrap();
+        assert_eq!((cfg["allowEval"].clone(), cfg["includeIndicatorStyles"].clone(), cfg["selfRequestsOnly"].clone(), cfg["historyEnabled"].clone(), cfg["methodsThatUseUrlParams"].clone()), (json!(false), json!(false), json!(true), json!(false), json!(["get"])), "{path}");
+        // htmx features that need eval or reach elsewhere are not used
+        for bad in ["hx-on", "hx-vals", "hx-headers", "hx-boost", "hx-ws", "ws-connect", "hx-history", "hx-disable", "javascript:", "js:"] {
+            assert!(!b.contains(bad), "{path}: {bad}");
+        }
+        // every request an element makes updates nothing by itself, and says it is ours
+        for chunk in b.split("hx-post=\"").skip(1).chain(b.split("hx-patch=\"").skip(1)).chain(b.split("hx-put=\"").skip(1)).chain(b.split("hx-delete=\"").skip(1)) {
+            let tag = chunk.split('>').next().unwrap();
+            assert!(tag.contains("hx-swap=\"none\"") && tag.contains("data-act"), "{path}: {tag}");
+            assert!(tag.starts_with("/api/v1/"), "{path}: only the API is asked");
+        }
+    }
+    // a page that is not live does not open the stream
+    let p = ui.get("alice", "users", "/resources/nope").await;
+    assert!(!p.body.contains("sse-connect") && !p.body.contains("id=\"content\""));
 }

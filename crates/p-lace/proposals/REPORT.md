@@ -202,10 +202,30 @@ blocked here, so `sync` and `claim` have not talked to a real server over the ne
 
 **The vendored htmx files arrived** (`assets/vendor/htmx.min.js`, `sse.js`; I recorded their SHA-256 in `MANIFEST` and the
 embedded-bytes test now really runs). htmx reports version 2.0.4; `sse.js` carries no version, recorded as `unversioned` (to
-ask the owner). The pages now load both scripts (the template does, whenever the files are embedded); **nothing uses them
-yet** (no `hx-` attribute exists), so they are inert, and `app.js` still sends every change. Whether to keep htmx (B17) is the
-owner's; if the answer is "no", delete the two files and their MANIFEST lines. A `build.rs` now makes cargo rebuild when `assets/`
+ask the owner). (Superseded: see the next section.) A `build.rs` now makes cargo rebuild when `assets/`
 changes (rust-embed bakes the folder in and cargo did not notice a new file).
+
+## The pages on htmx (the owner's answer to B17)
+
+htmx 2.0.4 and htmx-ext-sse 2.2.2 (versions and SHA-256 checked against what the owner reported and recorded in `assets/vendor/
+MANIFEST`; the embedded-bytes test runs). Every request of a page is now htmx (`hx-post|put|patch|delete`, `hx-confirm`,
+`hx-swap="none"`), and the page refreshes `#content` on the server's events and after its own changes. `assets/app.js` shrank to
+what htmx cannot do: the extension `place-json` (JSON body, typed members, the `Content-Type` header of B12), showing a refusal
+or a token's secret, localising times, and holding a refresh back while someone types. No third vendored file (json-enc could not
+convert types). htmx is configured without eval, inline styles and history, same-origin only; the CSP is unchanged.
+
+**Run:** `tests/ui.rs` (16) now also checks the wiring on every page (script order, `hx-ext` on the body, the SSE connection, the
+content refresh address, the htmx settings, none of the htmx features that need eval, every request `hx-swap="none"` and only to
+the API) and that every form and **button** names an existing route with members the API takes. New `tests/app_js.rs` runs
+`tests/app_js_test.js` under **node** against stand-ins for the browser: typed members (time to ISO, list, int, bool, json, prefix,
+null-empty), what a form or button stands for, the extension (JSON and header except for GET), what happens with an answer
+(success refreshes, a refusal is shown as text, a secret is shown once, goto, ignoring elements that are not ours), the typing
+guard, the dirty mark. All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** still no browser. Real htmx has not processed these pages (attribute inheritance of `hx-ext` from `<body>`
+merged with `hx-ext="sse"` on `<main>`, the SSE extension reconnecting, `hx-select`/`outerHTML` swaps of `#content`, the
+`DELETE` with a JSON body, `htmx:afterRequest`'s `detail.successful`), nor have layout, dark mode or small screens been seen.
+The node test stands in for the DOM and for htmx's event objects as I read the 2.0.4 source and docs, not as I watched them run.
 
 ## Assumed, for the owner to confirm
 

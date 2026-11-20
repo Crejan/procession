@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ r.name }}{% endblock %}
 {% block content %}
+<div id="content" hx-get="{{ refresh }}" hx-trigger="sse:change, place:changed from:body" hx-select="#content" hx-target="this" hx-swap="outerHTML">
 <h1>{{ r.name }} <span class="badge {{ r.state }}">{{ r.state }}</span></h1>
 <div data-box>
 <p class="error" hidden></p>
@@ -20,7 +21,7 @@
 
 <h2>Note</h2>
 <p>{% if r.note.is_empty() %}<span class="muted">none</span>{% else %}{{ r.note }}{% endif %}</p>
-<form class="inline" data-api="{{ r.api }}/note" data-method="PUT">
+<form class="inline" hx-put="{{ r.api }}/note" hx-swap="none" data-act>
 <label>Note <input name="note" maxlength="200" value="{{ r.note }}"></label>
 <button type="submit">Save note</button>
 </form>
@@ -31,29 +32,29 @@
 <div class="card{% if h.mine %} mine{% endif %}">
 <p class="holder"><strong>{{ h.name }}</strong> ({{ h.login }}) since <time datetime="{{ h.since.iso }}">{{ h.since.text }}</time>, {% if let Some(u) = h.until %}until <time datetime="{{ u.iso }}">{{ u.text }}</time>{% else %}open-ended{% endif %}{% if !h.purpose.is_empty() %}<br>{{ h.purpose }}{% endif %}</p>
 {% if !h.shared.is_empty() %}<p class="muted">Shared with:
-{% for s in h.shared %}{{ s.login }} <button type="button" class="danger" data-api="{{ h.api }}" data-method="PATCH" data-json="{{ s.json }}">Stop sharing</button> {% endfor %}</p>{% endif %}
+{% for s in h.shared %}{{ s.login }} <button type="button" class="danger" hx-patch="{{ h.api }}" hx-swap="none" data-act data-json="{{ s.json }}">Stop sharing</button> {% endfor %}</p>{% endif %}
 {% if h.can_manage %}
-<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
 <label>End <input type="datetime-local" name="until" data-type="time" data-null-empty></label>
 <button type="submit">Set end</button>
 </form>
-<button type="button" data-api="{{ h.api }}" data-method="PATCH" data-json="{{ h.open_json }}">No end</button>
-<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<button type="button" hx-patch="{{ h.api }}" hx-swap="none" data-act data-json="{{ h.open_json }}">No end</button>
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
 <label>Share with <input name="share" data-type="list" placeholder="login login"></label>
 <button type="submit">Share</button>
 </form>
-<form class="inline" data-api="{{ h.api }}" data-method="PATCH">
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
 <label>Hand over to <input name="hand_over" placeholder="login"></label>
 <button type="submit">Hand over</button>
 </form>
-<button type="button" class="danger" data-api="{{ h.api }}" data-method="DELETE" data-confirm="{{ h.confirm }}">{% if h.mine %}Release{% else %}Release (administrator){% endif %}</button>
+<button type="button" class="danger" hx-delete="{{ h.api }}" hx-swap="none" data-act hx-confirm="{{ h.confirm }}">{% if h.mine %}Release{% else %}Release (administrator){% endif %}</button>
 {% endif %}
 </div>
 {% endfor %}
 
 {% if can_reserve %}
 <h2>Reserve</h2>
-<form class="inline" data-api="{{ r.api }}/reservations" data-method="POST">
+<form class="inline" hx-post="{{ r.api }}/reservations" hx-swap="none" data-act>
 <label>Purpose <input name="purpose" maxlength="200"></label>
 <label>End (optional) <input type="datetime-local" name="until" data-type="time"></label>
 <button type="submit">Reserve</button>
@@ -63,9 +64,9 @@
 {% if r.can_retire %}
 <h2>Administration</h2>
 {% if r.retired %}
-<button type="button" data-api="{{ r.api }}" data-method="PATCH" data-json="{{ r.unretire_json }}">Bring back</button>
+<button type="button" hx-patch="{{ r.api }}" hx-swap="none" data-act data-json="{{ r.unretire_json }}">Bring back</button>
 {% else %}
-<button type="button" class="danger" data-api="{{ r.api }}" data-method="DELETE" data-confirm="Retire {{ r.name }}? It keeps its reservations and takes no new one.">Retire</button>
+<button type="button" class="danger" hx-delete="{{ r.api }}" hx-swap="none" data-act hx-confirm="Retire {{ r.name }}? It keeps its reservations and takes no new one.">Retire</button>
 {% endif %}
 {% endif %}
 
@@ -76,5 +77,6 @@
 <tr><td>{{ e.seq }}</td><td><time datetime="{{ e.at.iso }}">{{ e.at.text }}</time></td><td>{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.surface }}</td><td>{{ e.detail }}</td></tr>
 {% endfor %}
 </table>
+</div>
 </div>
 {% endblock %}

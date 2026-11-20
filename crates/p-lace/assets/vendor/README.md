@@ -1,23 +1,24 @@
 # Vendored files
 
-Files here are not written by us. Each has a line in `MANIFEST` (`<file> <version> <sha256 of the file>`), and
-`tests/ui.rs` fails if a file is here without a line, a line has no file, or the bytes embedded in the binary are not the
-recorded ones.
+Not written by us. Each has a line in `MANIFEST` (`<file> <version> <sha256>`); `tests/ui.rs` fails if a file is here without a
+line, a line has no file, or the bytes embedded in the binary are not the recorded ones.
 
-Expected, from the owner (the SPEC names htmx and its SSE extension; no network where p-lace is built):
+- `htmx.min.js`: htmx.org 2.0.4 (`dist/htmx.min.js`), from the owner.
+- `sse.js`: htmx-ext-sse 2.2.2, from the owner.
 
-- `htmx.min.js`, htmx 2.x;
-- `sse.js`, `htmx-ext-sse`.
+Update by putting the new file here and changing its MANIFEST line (version and SHA-256); `build.rs` makes cargo rebuild.
 
-Until they are here the pages work without them: `assets/app.js` sends the forms as JSON itself and reloads the page when
-the event stream says something changed. When they are here the pages load them (`templates/base.html`, only if the
-file is embedded). The API wants `Content-Type: application/json` on every request that changes something; htmx sends a
-form as `application/x-www-form-urlencoded`. Two ways, both without a third vendored file:
+## How the pages use them
 
-1. keep `app.js` as the sender for forms and buttons, and use htmx only for what it is good at here (live updates through
-   its SSE extension: `hx-ext="sse" sse-connect="/api/v1/events" hx-trigger="sse:change"`);
-2. or register a small extension of our own in `app.js` (`htmx.defineExtension('place-json', { ... })`, whose
-   `encodeParameters` writes the JSON and `onEvent('htmx:configRequest')` sets the header) instead of `json-enc`.
-
-htmx must also be told not to write inline styles (`<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>`,
-already in the base template), because the Content-Security-Policy has no `'unsafe-inline'`.
+- Every request a page makes is htmx (`hx-post`, `hx-put`, `hx-patch`, `hx-delete`, `hx-confirm`, `hx-swap="none"`); the page
+  refreshes `#content` when the server says something changed (`hx-ext="sse"`, `sse-connect="/api/v1/events"`,
+  `hx-trigger="sse:change, place:changed from:body"`, `hx-select="#content"`).
+- The API wants `Content-Type: application/json` on everything that changes something. htmx sends forms url-encoded, and
+  `json-enc` would not convert a time, a list or a number, so there is **no third vendored file**: `assets/app.js` registers a
+  small extension of our own, `place-json` (`hx-ext` on `<body>`), whose `encodeParameters` writes the JSON from the form's
+  fields (`data-type`) or a button's `data-json`, and whose `onEvent` sets the header. The rest of `app.js` shows a refusal,
+  shows a token's secret once, localises times and holds a refresh back while someone is typing.
+- No inline script or style (Content-Security-Policy has no `'unsafe-inline'` and no `'unsafe-eval'`). htmx is told so:
+  `<meta name="htmx-config">` sets `allowEval: false`, `includeIndicatorStyles: false` (it would write a `<style>`),
+  `historyEnabled: false`, `selfRequestsOnly: true` and `methodsThatUseUrlParams: ["get"]` (a DELETE carries its JSON body).
+  The pages use none of htmx's features that need eval (`hx-on`, `hx-vals` with `js:`, trigger filters): a test checks.

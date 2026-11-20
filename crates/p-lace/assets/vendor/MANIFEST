@@ -1,5 +1,5 @@
 # file version sha256 (of the file as it is embedded); `tests/ui.rs` compares. Put here by the owner, recorded by p-lace.
 # htmx.min.js: the version is the one the file itself reports (`version:"2.0.4"`).
-# sse.js: the htmx SSE extension for htmx 2.x; the file carries no version string, so none is claimed here (ask the owner).
+# sse.js: htmx-ext-sse 2.2.2 (as the owner reports it; the file carries no version string).
 htmx.min.js 2.0.4 e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447
-sse.js unversioned 83eca6fa0611fe2b0bf1700b424b88b5eced38ef448ef9760a2ea08fbc875611
+sse.js 2.2.2 83eca6fa0611fe2b0bf1700b424b88b5eced38ef448ef9760a2ea08fbc875611

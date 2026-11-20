@@ -379,3 +379,13 @@ text to a person should escape too.
   different one replaces it. The proxy must send `Remote-User`, `Remote-Groups`, `Remote-Name` and `Remote-Email` on every
   request (or none of the optional ones, if the names are not wanted: then holders are shown by login). The same holds for the
   groups: removing a person from a group takes effect at their next request (5.1).
+
+### B19. 11.2, the web UI on htmx (the owner's answer to B17)
+
+The owner wants a library for the page, so the SPEC's htmx with its SSE extension stays (B17's "a small own script" is withdrawn).
+Built: every request of a page is htmx; the page's `#content` refreshes on the server's events (`sse:change`) and after a change
+the page itself made (`place:changed`), and is held back while someone is typing. The one thing htmx cannot do, the JSON content
+type and typed members (B12), is a ~25-line extension of our own (`place-json` in `assets/app.js`); **json-enc is not needed**
+(it would still send strings, not times, lists or numbers). Vendored: htmx 2.0.4 and htmx-ext-sse 2.2.2 with their SHA-256 in
+`assets/vendor/MANIFEST`. htmx is configured without eval and without inline styles so that the Content-Security-Policy of B17
+stands unchanged. Without JavaScript the pages still read.

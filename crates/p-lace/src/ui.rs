@@ -114,6 +114,7 @@ struct Card {
 #[template(path = "index.html")]
 struct IndexPage {
     site: Site,
+    refresh: String,
     kind: String,
     label: String,
     state: String,
@@ -172,6 +173,7 @@ struct EventV {
 #[template(path = "resource.html")]
 struct ResourcePage {
     site: Site,
+    refresh: String,
     r: ResV,
     holders: Vec<HeldV>,
     can_reserve: bool,
@@ -191,6 +193,7 @@ struct TokenV {
 #[template(path = "admin.html")]
 struct AdminPage {
     site: Site,
+    refresh: String,
     person_scope: String,
     tokens: Vec<TokenV>,
 }
@@ -248,11 +251,17 @@ fn parse_query(q: Option<&str>) -> Vec<(String, String)> {
     serde_urlencoded::from_str(q.unwrap_or("")).unwrap_or_default()
 }
 
+/// The address the list refreshes itself from: this page with its filters (a form value, so encoded).
+fn refresh_of(kind: &str, label: &str, state: &str) -> String {
+    let pairs: Vec<(&str, &str)> = [("kind", kind), ("label", label), ("state", state)].into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    if pairs.is_empty() { "/".to_owned() } else { format!("/?{}", serde_urlencoded::to_string(&pairs).unwrap_or_default()) }
+}
+
 fn list_page(site: Site, core_reply: Reply, kind: &str, label: &str, state: &str) -> UiAnswer {
     let Reply::Resources { resources } = core_reply else { return message(site, StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer") };
     let mut cards: Vec<Card> = resources.iter().map(card).collect();
     cards.sort_by_key(|c| !c.mine); // "mine" first; the order of the register otherwise (stable)
-    html(StatusCode::OK, &IndexPage { site, kind: shown(kind, 64), label: shown(label, 200), state: state.to_owned(), cards })
+    html(StatusCode::OK, &IndexPage { site, refresh: refresh_of(kind, label, state), kind: shown(kind, 64), label: shown(label, 200), state: state.to_owned(), cards })
 }
 
 fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, history: &[crate::api::EventRecord], server_admin: bool) -> UiAnswer {
@@ -286,6 +295,7 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
     let can_reserve = r.retired.is_none() && !r.mine && !full && (admin_here || actor.groups.iter().any(|g| r.reserve_groups.contains(g)));
     let page = ResourcePage {
         site,
+        refresh: format!("/resources/{}", enc(&r.id)),
         r: ResV {
             id: shown(&r.id, 64),
             api,
@@ -335,7 +345,7 @@ fn admin_page(site: Site, login: &str, tokens: &[crate::api::TokenOut]) -> UiAns
             groups_as_of: t.groups_as_of.map_or_else(|| "-".to_owned(), |e| e.to_string()),
         })
         .collect();
-    html(StatusCode::OK, &AdminPage { site, person_scope: format!("person:{login}"), tokens })
+    html(StatusCode::OK, &AdminPage { site, refresh: "/admin".to_owned(), person_scope: format!("person:{login}"), tokens })
 }
 
 fn api_error(site: Site, e: &ApiError) -> UiAnswer {
