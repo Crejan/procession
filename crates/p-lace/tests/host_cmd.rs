@@ -714,7 +714,12 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     assert_eq!(lines.len(), 2, "{logged}");
     assert!(lines[0].starts_with(&format!("-n {} host claim --purpose latency --until ", env!("CARGO_BIN_EXE_place"))), "{logged}");
     assert!(lines[1] == format!("-n {} host unclaim", env!("CARGO_BIN_EXE_place")), "{logged}");
-    assert!(!logged.contains(&login), "argv names no user: {logged}");
+    // argv after the program's path (which may contain anything, a login name too) names no user
+    for line in &lines {
+        let after = line.strip_prefix(&format!("-n {} ", env!("CARGO_BIN_EXE_place"))).unwrap_or_else(|| panic!("unexpected sudo line: {line}"));
+        assert!(after.starts_with("host claim") || after == "host unclaim", "{after}");
+        assert!(!after.split_whitespace().any(|a| a.contains(login.as_str())), "argv names no user: {after}");
+    }
     // --holder is the administrator's, through the server
     assert_eq!(run(args(&["release", "ws01", "--holder", "x"]), &env).code, 2);
     // an explicit resource is passed on; and without a host configuration an id is needed
