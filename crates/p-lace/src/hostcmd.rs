@@ -66,64 +66,69 @@ pub trait HostApi: Send + Sync {
     fn request(&self, method: &str, path: &str, body: Option<&Value>, if_none_match: Option<&str>) -> Result<HttpAnswer, Unreachable>;
 }
 
-/// The real thing: `ureq` (rustls) to `server` with the token. The token is only ever sent over https, or to a loopback
-/// address.
+/// The real thing: `ureq` to `server` with the token, under the workspace's rules for a URL that a token is sent to
+/// (`p_act::url_rule::check_url`: https with a DNS name, or plain http only to a strict loopback literal) and for the https
+/// client (`p_act::https::agent`: TLS 1.3 only, exactly one root from `host.tls_root`, no redirect, no proxy from the
+/// environment). The plain-http agent for a loopback literal follows no redirect and takes no proxy either.
 pub struct UreqApi {
     base: String,
     token: String,
-}
-
-fn loopback(host: &str) -> bool {
-    let h = host.trim_start_matches('[').trim_end_matches(']');
-    h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
+    agent: ureq::Agent,
 }
 
 impl UreqApi {
-    /// A client of `server` (`https://place.example.org`) with the host `token`.
+    /// A client of `server` (`https://place.example.org`) with the host `token`. `tls_root` is the PEM of the one certificate
+    /// the host trusts, needed for an https server.
     ///
     /// # Errors
-    /// `server` is not an https URL (or an http URL to a loopback address), so that the token cannot go in the clear.
-    pub fn new(server: &str, token: String) -> Result<Self, String> {
-        // Stopgap until the workspace's one URL rule is shared (see `proposals/REPORT.md`, "Outgoing URLs and TLS"): a URL with
-        // credentials (`https://good.example@evil.example`) or anything that is not plain ASCII is not one to send a token to.
-        if server.bytes().any(|b| b <= b' ' || b == 0x7f || !b.is_ascii() || b == b'@' || b == b'#') {
-            return Err("host.server has a space, a control or non-ASCII character, credentials or a fragment".to_owned());
-        }
+    /// `server` does not pass the workspace's URL rule (the message says which rule, never the URL); https without a root,
+    /// or a root that is not one certificate.
+    pub fn new(server: &str, token: String, tls_root: Option<&str>) -> Result<Self, String> {
+        p_act::url_rule::check_url(server).map_err(|why| format!("host.server: {why}"))?;
         let base = server.trim_end_matches('/').to_owned();
-        let (scheme, rest) = base.split_once("://").ok_or("host.server is not a URL")?;
-        let host = rest.split('/').next().unwrap_or("");
-        let host = host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h);
-        match scheme {
-            "https" => {}
-            "http" if loopback(host) => {}
-            _ => return Err("host.server must be an https URL (the token is not sent in the clear)".to_owned()),
-        }
-        Ok(Self { base, token })
+        let timeout = Duration::from_secs(10);
+        let agent = if base.starts_with("https://") {
+            let pem = tls_root.ok_or("host.tls_root is required for an https server")?;
+            p_act::https::agent(pem, timeout, Duration::from_secs(15)).map_err(|e| format!("host.tls_root: {e}"))?
+        } else {
+            let config = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .max_redirects_will_error(false)
+                .proxy(None)
+                .timeout_connect(Some(timeout))
+                .timeout_per_read(Some(Duration::from_secs(15)))
+                .build();
+            ureq::Agent::new_with_config(config)
+        };
+        Ok(Self { base, token, agent })
     }
 }
 
 impl HostApi for UreqApi {
     fn request(&self, method: &str, path: &str, body: Option<&Value>, if_none_match: Option<&str>) -> Result<HttpAnswer, Unreachable> {
-        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).build();
-        let agent: ureq::Agent = config.into();
         let url = format!("{}{path}", self.base);
         let auth = format!("Bearer {}", self.token);
         let unreachable = |e: ureq::Error| Unreachable(format!("{}: {}", self.base, match e {
             ureq::Error::Timeout(_) => "timed out".to_owned(),
             ureq::Error::HostNotFound => "the name does not resolve".to_owned(),
             ureq::Error::ConnectionFailed => "the connection failed".to_owned(),
+            ureq::Error::Tls(_) | ureq::Error::Rustls(_) => "the TLS handshake failed (the server's certificate is not the configured root's, or it does not speak TLS 1.3)".to_owned(),
             _ => "the request failed".to_owned(),
         }));
+        let total = Some(Duration::from_secs(30));
         let mut response = match (method, body) {
             ("GET", _) => {
-                let mut r = agent.get(&url).header("Authorization", &auth);
+                let mut r = self.agent.get(&url).config().timeout_global(total).build().header("Authorization", &auth);
                 if let Some(e) = if_none_match {
                     r = r.header("If-None-Match", e);
                 }
                 r.call().map_err(unreachable)?
             }
-            ("POST", Some(b)) => agent.post(&url).header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?,
-            ("DELETE", Some(b)) => agent.delete(&url).force_send_body().header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?,
+            ("POST", Some(b)) => self.agent.post(&url).config().timeout_global(total).build().header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?,
+            ("DELETE", Some(b)) => {
+                self.agent.delete(&url).force_send_body().config().timeout_global(total).build().header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?
+            }
             _ => return Err(Unreachable("an unsupported request".to_owned())),
         };
         let status = response.status().as_u16();
@@ -131,6 +136,16 @@ impl HostApi for UreqApi {
         let body = response.body_mut().with_config().limit(1024 * 1024).read_to_string().map_err(|_| Unreachable(format!("{}: the answer was not read", self.base)))?;
         Ok(HttpAnswer { status, body, etag })
     }
+}
+
+/// The root certificate of the site, from `tls_root`: a regular file owned by root or the running user that group and others
+/// cannot write (a settings file's rules; a certificate is not secret).
+///
+/// # Errors
+/// The file is not acceptable or is not text.
+pub fn read_tls_root(path: &Path) -> Result<String, String> {
+    let bytes = p_ermit::settings::read_checked(path, 64 * 1024).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: not text", path.display()))
 }
 
 /// The host token, from `token_file`.
@@ -661,7 +676,16 @@ impl HostEnv {
         if cfg.server.is_empty() {
             return Err("host.server is not set".to_owned());
         }
+        p_act::url_rule::check_url(&cfg.server).map_err(|why| format!("host.server: {why}"))?;
+        let root = if cfg.server.starts_with("https://") {
+            if cfg.tls_root.is_empty() {
+                return Err("host.tls_root is required for an https server".to_owned());
+            }
+            Some(read_tls_root(Path::new(&cfg.tls_root))?)
+        } else {
+            None
+        };
         let token = read_token(Path::new(&cfg.token_file))?;
-        Ok(Arc::new(UreqApi::new(&cfg.server, token)?))
+        Ok(Arc::new(UreqApi::new(&cfg.server, token, root.as_deref())?))
     }
 }

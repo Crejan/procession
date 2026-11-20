@@ -57,10 +57,15 @@ futures-util = { version = "0.3", default-features = false }
 
 # --- The host side (SPEC 8): the server's answer over https with the host token (blocking, no runtime); the host's
 # --- own name and the passwd entry of a sudo caller (no unsafe in this crate).
+# The one URL rule and the one https client (TLS 1.3 only, one root from a PEM) of the workspace: only the `https-client` feature, so
+# nothing of `formats` (the approval formats, signing) comes along.
+p-act = { path = "../p-act", version = "0.0.0", default-features = false, features = ["https-client"] }
 # Pinned like p-act's (`=3.5.2`): the workspace has one version of `ureq`.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 nix = { version = "0.30", default-features = false, features = ["user", "hostname"] }
 
 [dev-dependencies]
+# A throw-away root certificate for the tests of `host.tls_root`.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 tempfile = "3"

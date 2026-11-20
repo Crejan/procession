@@ -199,6 +199,9 @@ pub struct HostConfig {
     /// File with the host token (0600, secret rules).
     #[serde(default = "d_token_file")]
     pub token_file: String,
+    /// The one TLS root the host trusts for an https server: a PEM file (a settings file's rules). Required for https; there are
+    /// no public roots.
+    pub tls_root: String,
     /// The resource; empty: the short host name.
     pub resource: String,
     /// Polling interval of `place host sync`.
@@ -217,6 +220,7 @@ impl Default for HostConfig {
         Self {
             server: String::new(),
             token_file: d_token_file(),
+            tls_root: String::new(),
             resource: String::new(),
             poll: d_poll(),
             stale_after: d_stale(),
@@ -291,6 +295,14 @@ impl Config {
         if !s.mcp_listen.is_empty() && s.mcp_listen.parse::<SocketAddr>().is_err() {
             return bad("server.mcp_listen", "is neither empty nor an address:port");
         }
+        if !self.host.server.is_empty() {
+            if let Err(why) = p_act::url_rule::check_url(&self.host.server) {
+                return bad("host.server", why);
+            }
+            if self.host.server.starts_with("https://") && self.host.tls_root.is_empty() {
+                return bad("host.tls_root", "is required when host.server is https (the site's one TLS root, a PEM file)");
+            }
+        }
         for (m, p) in [("server.socket", &s.socket), ("server.database", &s.database), ("host.token_file", &self.host.token_file)] {
             if !p.starts_with('/') || p.contains('\0') {
                 return bad(m, "is not an absolute path");
@@ -343,6 +355,9 @@ impl Config {
                     return bad(&format!("links.{kind}.{title}"), why);
                 }
             }
+        }
+        if !self.host.tls_root.is_empty() && (!self.host.tls_root.starts_with('/') || self.host.tls_root.contains('\0')) {
+            return bad("host.tls_root", "is not an absolute path");
         }
         if self.host.pam_services.iter().any(|p| validate::word(p, "pam_services").is_err()) {
             return bad("host.pam_services", "has an entry that is not a service file name");

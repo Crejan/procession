@@ -227,27 +227,28 @@ merged with `hx-ext="sse"` on `<main>`, the SSE extension reconnecting, `hx-sele
 `DELETE` with a JSON body, `htmx:afterRequest`'s `detail.successful`), nor have layout, dark mode or small screens been seen.
 The node test stands in for the DOM and for htmx's event objects as I read the 2.0.4 source and docs, not as I watched them run.
 
-## Outgoing URLs and TLS (the host side's `UreqApi` against the workspace's rule)
+## Outgoing URLs and TLS (the host side's `UreqApi` and the workspace's rule)
 
-The workspace has one rule (`p_act::pact::bundle::check_url`: plain `http` only to a strict loopback literal, otherwise `https` with a DNS
-name; TLS 1.3 only through the `ring` provider; `ureq` pinned `=3.5.2`). `UreqApi` (src/hostcmd.rs) **does not follow it exactly**:
+Closed: `UreqApi` now uses the workspace's two shared pieces from p-act, depending on `p-act` with **only** `https-client` (`default-features =
+false`): `p_act::url_rule::check_url` (https with a DNS name, or plain http only to a strict loopback literal; never `localhost`, never an IP
+literal off loopback; no credentials, fragment, control or non-ASCII character, 2048 bytes at most) and `p_act::https::agent` (TLS 1.3 only, `ring`,
+exactly one root from a PEM, https only, no redirect, no proxy from the environment). `ureq` is `=3.5.2` like p-act's.
 
-| | workspace (p-act `pact`) | p-lace `UreqApi` |
-|---|---|---|
-| `ureq` version | `=3.5.2`, `default-features = false` | now `=3.5.2`, `default-features = false`, feature `rustls` (same as `pact-tls`); before this step it was `"3"` (the lock had 3.5.2) |
-| URL rule | `check_url`: https with a DNS name or http to a strict loopback literal (`127.x.y.z` dotted, `::1`); never `localhost`, never an IP literal off loopback; no credentials, fragment, control or non-ASCII character, length limit | https to **any** host (an IP literal too); http to `localhost` or any loopback address (`is_loopback`); no length limit. **Added now, only as a stopgap and not the rule:** a URL with a space, control or non-ASCII character, `@` (credentials) or `#` is refused, because `https://place.example.org@evil.example` would otherwise send the token to `evil.example` |
-| TLS versions | TLS 1.3 only (`tls13_only_provider`, `ureq`'s `unversioned_rustls_crypto_provider`) | `ureq`'s defaults: TLS 1.2 and 1.3 |
-| trust | a root from the bundle (`tls_root`), no public roots | `ureq`'s default roots (public CAs); **no way to give a site CA**, and `[host]` has no `tls_root` |
-
-Can p-lace call `check_url`? Only through `p_act`'s `pact` feature, which is `formats` (signing: `base64`, `tempfile`, `thiserror`, `ring`,
-serde with `raw_value`) plus the agent-side signer: more than a URL rule, and `p-lace` should not carry the approval formats. I did **not**
-copy the function. What p-act (or p-ermit, which every crate already has) would have to export:
-1. a dependency-free module (say `p_ermit::url`, or `p_act::url` without `formats`) with `check_url`, `is_loopback_literal`, `is_dns_name`,
-   plain `std`;
-2. a TLS helper behind its own small feature (`ureq/rustls`, `rustls` with `ring`, no `formats`): the 1.3-only provider and a function that
-   builds an agent from a root PEM, so that `pact` and `place` configure TLS in one place;
-3. then `[host]` gets `tls_root` (a path to a PEM, a secret-style read) like the bundle's, and `UreqApi::new` calls the shared `check_url`
-   and the shared agent builder. Until then the table above is the truth, and a host over `https` to a private CA cannot be tried.
+- **Nothing of `formats` comes along:** `cargo tree -p p-lace -e normal` shows p-act with feature `https-client` only and under it `libc`, `p-ermit`, `rustls`,
+  `ureq`; no `tempfile`, `thiserror`; `base64` is in the tree only through `ureq` itself.
+- **`[host] tls_root`:** a PEM file (a settings file's rules: regular, owned by root or the running user, no group or other write bit; a certificate is not secret),
+  the site's one root, **required when `host.server` is https; there are no public roots.** `Config::check` refuses a `host.server` that fails `check_url` and an
+  https server without `tls_root` (naming the member, never the value); `HostEnv::api` reads the file and builds the agent.
+- **Plain http (loopback literal):** the shared `agent` is https only, so for `http://127.0.0.1` p-lace builds a plain `ureq` agent itself, with the same
+  hygiene: no redirect, no proxy from the environment, timeouts.
+- **The stopgap is removed.** What it covered beyond the rule: nothing that matters. It refused a space, control or non-ASCII character, `@` and `#` anywhere in the
+  string; `check_url` refuses those in the host part (credentials, fragment) and anywhere for space, control and non-ASCII; the one difference is an `@` in a path or
+  query, which `check_url` allows and which is harmless.
+- **Tested:** `host_cmd.rs` (22): every way a URL can be off the rule (a name over http, an IP literal over https, credentials, fragment, space, non-ASCII, a
+  strict-literal check `0x7f.1`), https without a root, a root that is not one certificate (not echoed), the root file's modes, the commands refusing an https server
+  without a root and a server off the rule, and a good root and token reaching the network and failing with "cannot reach the server". `config.rs`: `host.server` and
+  `host.tls_root`. **Not tested here:** a real TLS handshake (TCP is blocked): that the server's certificate must chain to the root, that TLS 1.2 is refused and that a
+  redirect is not followed are p-act's tests of `p_act::https`, not re-run here.
 
 ## Assumed, for the owner to confirm
 
