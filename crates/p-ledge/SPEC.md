@@ -341,6 +341,11 @@ approved, declined, refused, expired, cancelled, lost. A request whose
 submitter goes away at or after its deadline, or within 2 seconds before it,
 is `expired`; earlier it is `cancelled`.
 
+The time of an entry is the machine's clock at the moment the entry is written, under the lock that orders entries; the order
+is `seq` and `prev`, and a time earlier than the entry before is reported by `pledge history --verify` as a notice ("the clock
+went back by ... at entry ..."), not as a break: only a `seq` that does not follow, a `prev` that does not match, or a line that
+cannot be read fail the verification.
+
 Kept for a year, readable with `pledge history`. Each entry carries the hash
 of the one before it, so that removing or changing one in the middle shows;
 entries older than a year are removed from the start, and the first one kept
