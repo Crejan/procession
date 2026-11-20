@@ -385,6 +385,11 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
                 host_as: host_as(b.login, b.groups)?,
             })
         }
+        (Method::DELETE, ["resources", r, "reservations"]) => {
+            // release the caller's own place of this resource (a host has no reservation id to name)
+            let b: ReleaseBody = typed(json_body(body)?)?;
+            Ok(Op::Req { request: Box::new(Request::Release { which: Which::Held { resource: id(r), holder: None } }), need: None, host_as: host_as(b.login, b.groups)? })
+        }
         (Method::POST, ["resources", r, "adopt"]) => {
             let b: AdoptBody = typed(json_body(body)?)?;
             req(Request::Adopt { resource: id(r), login: b.login, purpose: b.purpose, until: b.until })

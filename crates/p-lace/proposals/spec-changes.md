@@ -340,3 +340,42 @@ text to a person should escape too.
   bidirectional characters put into the register behind the door's back.
 - **Not in the first version:** the drift mark and adapter panels (no adapters), adapter forms, a page for imports, the
   release of another's reservation by a *request to the holder*, any text in languages other than English.
+
+### B18. 8, the host side as built (phase 2)
+
+- **`place host sync`** (a service; `--once` for one poll): `GET /api/v1/resources/<id>/notice` with the host token and
+  `If-None-Match`; writes `/run/place/reservation.json` atomically (0644, explicit) with `fetched_at` = the last successful
+  answer, also on `304`. If the copy is missing or unreadable it asks without the tag. A failing poll leaves the copy as it
+  was. One log line when it starts failing and one when it works again. The answer is read with `p_ermit::json` (a repeated
+  key refused), must be a `notice` of this resource, and its text must pass the rule for strings from outside, or nothing is
+  written.
+- **`place host claim` / `unclaim`** (helpers run as root through `sudo -n`): the caller is `SUDO_UID` only (argv names nobody),
+  `SUDO_USER` must equal the account of that uid, the groups are read with `p_ermit::peer::account_groups` and a failing
+  lookup refuses (as on the socket, B7); then `POST resources/<id>/reservations` / `DELETE resources/<id>/reservations` with
+  `{login, groups}`; then one `sync`. **The server unreachable: refused, naming the server.** The register's rules apply to that
+  login as to anyone (a host naming administrator groups does not become an administrator; it cannot release another's place).
+- **New route** (B13 addition): `DELETE resources/<id>/reservations` releases the caller's own place of that resource. A host
+  has no reservation identifier to name (its token reads only the notice and busy), so the SPEC's `DELETE reservations/<rid>` is
+  not enough for 8.4.
+- **`place reserve` / `place release` on a host** (a `[host]` table with a `server`, and neither `--socket` nor `--direct`):
+  `sudo -n /usr/bin/place host claim [id] --purpose .. --until ..` / `unclaim`; the resource defaults to `host.resource` or the
+  short host name; `--holder` is refused (administrators use the server). `PLACE_BINARY` overrides the path the sudo rule names
+  (for tests and unusual installs).
+- **`notice`** prints nothing for a login that is allowed, a free host, no copy or an unreadable one, and only when a session
+  opens (`PAM_TYPE`, if set, is `open_session`); `--desktop` runs `notify-send` where there is one and else prints (the SPEC names
+  `notify-rust`, not available here). **`gate`** exits 1 only when sure (B1's table): a missing, stale or unreadable copy, no
+  `PAM_USER`, or a group lookup that fails while the copy names exempt groups, all let the login through. **`busy`** says
+  "unknown" (4) for a copy that cannot be used.
+- **`install` / `uninstall`**: only the PAM services named in `host.pam_services` (never `cron`, `sudo`, `su`, `systemd-user` or the
+  console login); the gate line goes before the first `account`/`@include` line, the notice line at the end, each ending in
+  `# p-lace host`; `uninstall` removes exactly the marked lines and the three files (autostart, `p-lace-host.service`, a tmpfiles
+  line for `/run/place`) and restores the originals byte for byte; modes of existing files are kept; `--root DIR` writes under
+  `DIR` (images, tests). It does not run `systemctl`, write the sudoers rule (`contrib/p-lace-sudoers.example`) or the token.
+- **https only for the token:** `host.server` must be `https://`, or `http://` to a loopback address; anything else is refused before a
+  token is sent. The token file is read by the secret rules (a regular file, 0600, owned by root or the running user) and is never
+  in an error.
+- **For the proxy documentation (Remote-Name):** every request through the proxy states the person again, and place takes the
+  display name and mail **from that request**: a request without `Remote-Name` clears the stored name, and a request with a
+  different one replaces it. The proxy must send `Remote-User`, `Remote-Groups`, `Remote-Name` and `Remote-Email` on every
+  request (or none of the optional ones, if the names are not wanted: then holders are shown by login). The same holds for the
+  groups: removing a person from a group takes effect at their next request (5.1).

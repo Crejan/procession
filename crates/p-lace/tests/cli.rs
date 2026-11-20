@@ -40,7 +40,7 @@ impl World {
         let mut all = vec!["place".to_owned(), "--config".into(), cfg.display().to_string(), "--direct".into(), "--database".into(), self.db().display().to_string()];
         all.extend(extra.iter().map(|s| (*s).to_owned()));
         all.extend(args.iter().map(|s| (*s).to_owned()));
-        run(all, &Env { now: self.now, tz: TimeZone::UTC, actor })
+        run(all, &Env { now: self.now, tz: TimeZone::UTC, actor, ..Env::process() })
     }
 
     fn as_(&self, login: &str, groups: &[&str], args: &[&str]) -> Outcome {

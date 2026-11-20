@@ -170,7 +170,7 @@ async fn no_page_has_inline_script_inline_style_a_handler_or_an_external_origin(
 async fn assets_are_served_with_their_type_a_hash_in_the_url_and_a_long_cache() {
     let ui = Ui::world().await;
     let page = ui.get("alice", "users", "/").await;
-    let js = page.body.split("src=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let js = page.body.split("src=\"").find(|c| c.starts_with("/assets/app.js")).unwrap().split('"').next().unwrap().to_owned();
     let css = page.body.split("href=\"").find(|c| c.starts_with("/assets/style.css")).unwrap().split('"').next().unwrap().to_owned();
     assert!(js.starts_with("/assets/app.js?v=") && css.starts_with("/assets/style.css?v="), "{js} {css}");
     let a = ui.get("", "", &js).await; // no identity: assets are not secret

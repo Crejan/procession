@@ -1,4 +1,4 @@
-# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API and the web UI
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API, the web UI and the host side
 
 ## What is built
 
@@ -173,6 +173,39 @@ that builds the body the way `app.js` does). All crate tests under umask 022, 00
 form-to-JSON conversion, `datetime-local` handling, the confirm dialogs, the secret display, the reload on events and the
 rendering and layout are untested. The pages were never seen by a person. htmx and its SSE extension are not there.
 Accessibility, small screens (the CSS is responsive by construction, not by look) and dark mode were not looked at.
+
+## The host side (SPEC 8, phase 2)
+
+`hostcmd.rs`, `host.rs` (decisions), `contrib/` (the host and server units, a sudoers example). `place host sync|claim|unclaim|
+notice|gate|busy|install|uninstall`, and `place reserve`/`release` on a host through `sudo -n ... host claim|unclaim`. The
+network sits behind `HostApi`; the real implementation is `ureq` with rustls, https only (or loopback http), the token from a
+0600 file. Details and the decisions I had to take: `spec-changes.md` B18.
+
+**Run:** `tests/host_cmd.rs` (20): `sync` against the **real router** in process (first write, 304 renews `fetched_at`, a change,
+a wiped copy, a damaged copy, the server down leaves the copy as it was, revoked and wrong-resource tokens, a 5xx, answers that are
+another resource's, not a notice, with a repeated key, with an unknown member, with hostile text: none is written), the loop's two
+log lines with the poll interval passed and no real waiting, `caller_from_sudo` (every way `SUDO_UID`/`SUDO_USER` can be wrong; a
+failing group lookup refuses), `claim`/`unclaim` through the server by the register's rules and recorded with surface `host`
+(`not-allowed`, `held`, a host naming `site-admins` cannot release another's place, another resource), the server down refuses and
+names it, the commands through `run()` (claim then a refreshed copy, refusals, `notice`/`gate`/`busy` matrix over fixture copies
+including stale, unreadable, groups that cannot be read, `PAM_TYPE`), `install`/`uninstall` against fixture PAM files
+(order, marks, idempotent, byte-for-byte restore, modes, a missing service skipped, other services untouched), the token file's
+modes and that no token is in an error, https/loopback only, the host's resource name, and `place reserve`/`release` through a
+fake `sudo` that records its arguments (argv names no user) into the real binary, which refuses because nothing listens.
+All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** the real TCP and TLS connection (`UreqApi`: certificate validation, redirects, timeouts, proxies) was never made:
+blocked here, so `sync` and `claim` have not talked to a real server over the network. Not run: PAM (`pam_exec` with `sshd`/`gdm`),
+`sudo` itself and a sudoers rule, systemd units (`systemd-analyze verify` was not run), `systemd-tmpfiles`, a desktop notification,
+`gate` as root on a real login, `install` on a real `/etc`. The sync loop's real sleep. `notify-rust` is not used.
+`sync_once`'s write-failure test is skipped when run by an account a read-only directory does not stop (root).
+
+**The vendored htmx files arrived** (`assets/vendor/htmx.min.js`, `sse.js`; I recorded their SHA-256 in `MANIFEST` and the
+embedded-bytes test now really runs). htmx reports version 2.0.4; `sse.js` carries no version, recorded as `unversioned` (to
+ask the owner). The pages now load both scripts (the template does, whenever the files are embedded); **nothing uses them
+yet** (no `hx-` attribute exists), so they are inert, and `app.js` still sends every change. Whether to keep htmx (B17) is the
+owner's; if the answer is "no", delete the two files and their MANIFEST lines. A `build.rs` now makes cargo rebuild when `assets/`
+changes (rust-embed bakes the folder in and cargo did not notice a new file).
 
 ## Assumed, for the owner to confirm
 

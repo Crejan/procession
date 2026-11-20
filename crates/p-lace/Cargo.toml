@@ -55,6 +55,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
 futures-util = { version = "0.3", default-features = false }
 
+# --- The host side (SPEC 8): the server's answer over https with the host token (blocking, no runtime); the host's
+# --- own name and the passwd entry of a sudo caller (no unsafe in this crate).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+nix = { version = "0.30", default-features = false, features = ["user", "hostname"] }
+
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 tempfile = "3"

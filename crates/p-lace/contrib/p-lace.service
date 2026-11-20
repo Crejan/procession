@@ -1,0 +1,24 @@
+[Unit]
+Description=place: resources and who holds them (place serve)
+After=network.target
+
+[Service]
+Type=simple
+User=p-lace
+Group=p-lace
+ExecStart=/usr/bin/place serve
+Restart=on-failure
+# The register: /var/lib/p-lace (0700, only this account); the socket: /run/p-lace (0755, the socket itself 0666).
+StateDirectory=p-lace
+StateDirectoryMode=0700
+RuntimeDirectory=p-lace
+RuntimeDirectoryMode=0755
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
