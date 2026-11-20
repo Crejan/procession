@@ -1,5 +1,5 @@
-//! SPEC 8: the notice read model of the server, and the host's decisions from a fixture file: free, held, holder,
-//! sharee, shared login, exempt group, root, passed `until`, stale, missing, warn and enforce.
+// SPEC 8: the notice read model of the server, and the host's decisions from a fixture file: free, held, holder,
+// sharee, shared login, exempt group, root, passed `until`, stale, missing, warn and enforce.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use jiff::{SignedDuration, Timestamp};
 use p_lace::host::*;
 use p_lace::model::{Actor, Surface};
-use p_lace::{Code, Core, MemStore, Policy, Store};
+use crate::{new_store, TestStore};
+use p_lace::{Code, Core, Policy, Store};
 use serde_json::json;
 
 fn t(offset: i64) -> Timestamp {
@@ -287,9 +288,9 @@ fn a_missing_file_is_none_and_a_bad_file_is_refused_whole() {
 
 // --- the server's read model -------------------------------------------------------------------------------------
 
-fn core() -> Core<MemStore> {
+fn core() -> Core<TestStore> {
     let policy = Policy { admin_groups: vec!["site-admins".into()], ..Policy::default() };
-    let core = Core::new(MemStore::new(), policy);
+    let core = Core::new(new_store(), policy);
     let boss = Actor::new("boss", &["site-admins"], Surface::Cli);
     let def = |caps: serde_json::Value| {
         serde_json::from_value(json!({"id": "rt03", "kind": "realtime-host", "reserve_groups": ["rt-users"], "admin_groups": ["rt-admins"], "capacity": 3, "capabilities": caps})).unwrap()

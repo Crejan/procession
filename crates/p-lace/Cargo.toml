@@ -23,8 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 
-# --- Not yet in the local registry; the owner fetches them (`cargo fetch`). Versions are the newest I know to fit MSRV
-# --- 1.91; I could not check that offline. Nothing in src/ uses them yet.
+# --- Fetched by the owner. Declared `rust-version`s from `cargo metadata`: askama 1.83, minijinja 1.70, rust-embed 1.80; rusqlite
+# --- and libsqlite3-sys declare none (MSRV 1.91 of the workspace is not checked by compiling: only rustc 1.97 is here).
 # The register: SQLite, WAL, one writer, `BEGIN IMMEDIATE` per operation (SPEC 12). `bundled` compiles SQLite in (needs
 # a C compiler). Migrations are written by hand: no rusqlite_migration.
 rusqlite = { version = "0.37", features = ["bundled"] }

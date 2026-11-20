@@ -1,9 +1,10 @@
-//! SPEC section 4 against the in-memory store: parse, plan, apply, `--check`, all or nothing.
+// SPEC section 4 against the in-memory store: parse, plan, apply, `--check`, all or nothing.
 
 use jiff::Timestamp;
 use p_lace::import::{parse, ImportFile, MAX_IMPORT_BYTES};
 use p_lace::model::{Actor, Credential, EventKind, Surface};
-use p_lace::{Code, Core, MemStore, Policy};
+use crate::{new_store, TestStore};
+use p_lace::{Code, Core, Policy};
 use serde_json::{json, Value};
 
 fn t(offset: i64) -> Timestamp {
@@ -17,9 +18,9 @@ fn code<T: std::fmt::Debug>(r: p_lace::Result<T>) -> Code {
     }
 }
 
-fn core() -> Core<MemStore> {
+fn core() -> Core<TestStore> {
     let policy = Policy { admin_groups: vec!["site-admins".into()], adapters: ["dcv".to_owned()].into(), ..Policy::default() };
-    Core::new(MemStore::new(), policy)
+    Core::new(new_store(), policy)
 }
 
 fn admin() -> Actor {
@@ -50,7 +51,7 @@ fn spec_example() -> Value {
     ])
 }
 
-fn ids(core: &Core<MemStore>) -> Vec<(String, bool)> {
+fn ids(core: &Core<TestStore>) -> Vec<(String, bool)> {
     ["ws01", "rt03", "drill1", "a", "b", "c", "ui1"]
         .iter()
         .filter_map(|id| core.resource(id).ok())

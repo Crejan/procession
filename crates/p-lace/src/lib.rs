@@ -11,10 +11,12 @@ pub mod identity;
 pub mod import;
 pub mod model;
 pub mod ops;
+pub mod sqlite;
 pub mod store;
 pub mod token;
 pub mod validate;
 
 pub use error::{Code, Error, Refusal, Result};
 pub use ops::{Core, Policy};
+pub use sqlite::SqliteStore;
 pub use store::{MemStore, Store, Tx};

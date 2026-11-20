@@ -1,0 +1,432 @@
+//! The register in SQLite (SPEC 12): the second implementation of [`Tx`], under the same rules as [`crate::MemStore`].
+//!
+//! - **One transaction per operation**, `BEGIN IMMEDIATE`: the write lock is taken first, so the check and the write of
+//!   two callers (threads on one connection, other connections, other processes) never interleave; the second waits up
+//!   to the busy timeout and then gets `Error::Storage("the database is busy")` with nothing written.
+//! - A **partial unique index** on (`resource`, `holder`) for open reservations is the second line behind the checks;
+//!   its violation is the refusal `held`.
+//! - **Events are append-only**: triggers refuse `UPDATE` and `DELETE`.
+//! - Migrations are written by hand, applied in order inside one transaction, and recorded in `PRAGMA user_version`;
+//!   a database from a newer version is refused.
+//! - **The file** is created with mode 0600 and must be a regular file owned by the running user with no group or other
+//!   permission bit; **its directory** is created with mode 0700 and must be a real directory owned by the running user
+//!   (or root) that group and others cannot write to. WAL mode makes SQLite write `-wal` and `-shm` beside it with the
+//!   mode of the database file. Only the server's own account (and root) can read the register.
+//! - Stored text is the text that passed `validate` when it was written; it is **not** validated again on reading (the
+//!   file is the server's own, 0600). The resource definition is read back through `p_ermit::json`, so a repeated key
+//!   in that column is refused.
+
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::error::{Code, Error, Refusal, Result};
+use crate::model::{Event, Person, Reservation, Resource};
+use crate::store::{Store, Tx};
+
+/// `PRAGMA application_id`: "plac".
+const APPLICATION_ID: i64 = 0x706C_6163;
+
+/// How long a transaction waits for another writer by default.
+pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const MIGRATIONS: &[&str] = &[
+    // 1: the register
+    "CREATE TABLE resources (
+         id TEXT PRIMARY KEY, source TEXT NOT NULL, retired INTEGER, note TEXT NOT NULL, def TEXT NOT NULL
+     ) STRICT;
+     CREATE TABLE persons (
+         login TEXT PRIMARY KEY, name TEXT NOT NULL, mail TEXT NOT NULL, groups TEXT NOT NULL,
+         groups_at INTEGER, last_seen INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE reservations (
+         id TEXT PRIMARY KEY, resource TEXT NOT NULL REFERENCES resources(id), holder TEXT NOT NULL,
+         purpose TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER, shared_with TEXT NOT NULL,
+         logins TEXT NOT NULL, closed INTEGER
+     ) STRICT;
+     CREATE UNIQUE INDEX reservations_one_open_per_holder ON reservations(resource, holder) WHERE closed IS NULL;
+     CREATE INDEX reservations_due ON reservations(until) WHERE closed IS NULL AND until IS NOT NULL;
+     CREATE TABLE events (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, resource TEXT NOT NULL,
+         reservation TEXT, by TEXT NOT NULL, surface TEXT NOT NULL, call_id TEXT, reason TEXT, detail TEXT
+     ) STRICT;
+     CREATE INDEX events_by_resource ON events(resource, seq);
+     CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+     CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;",
+];
+
+/// The register in a SQLite file.
+#[derive(Debug)]
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+}
+
+fn storage(why: impl Into<String>) -> Error {
+    Error::Storage(why.into())
+}
+
+fn db(e: &rusqlite::Error) -> Error {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => storage("the database is busy"),
+        Some(code) => storage(format!("database error ({code:?})")),
+        None => storage("database error"),
+    }
+}
+
+fn ts(t: Timestamp) -> Result<i64> {
+    i64::try_from(t.as_nanosecond()).map_err(|_| storage("a time is out of the range the database holds"))
+}
+
+fn from_ts(n: i64) -> Result<Timestamp> {
+    Timestamp::from_nanosecond(i128::from(n)).map_err(|_| storage("a stored time is out of range"))
+}
+
+fn opt_ts(t: Option<Timestamp>) -> Result<Option<i64>> {
+    t.map(ts).transpose()
+}
+
+fn from_opt_ts(n: Option<i64>) -> Result<Option<Timestamp>> {
+    n.map(from_ts).transpose()
+}
+
+/// An enum as its serde word (`"Reserved"`).
+fn word<T: Serialize>(v: &T) -> Result<String> {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => Ok(s),
+        _ => Err(storage("a value has no word")),
+    }
+}
+
+fn unword<T: DeserializeOwned>(s: &str) -> Result<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned())).map_err(|_| storage("a stored word is not known"))
+}
+
+fn json_list(v: &[String]) -> Result<String> {
+    serde_json::to_string(v).map_err(|_| storage("a list could not be written"))
+}
+
+fn unjson_list(s: &str) -> Result<Vec<String>> {
+    serde_json::from_str(s).map_err(|_| storage("a stored list is not valid"))
+}
+
+fn uuid(s: &str) -> Result<Uuid> {
+    Uuid::parse_str(s).map_err(|_| storage("a stored identifier is not valid"))
+}
+
+fn check_dir(dir: &Path, file_uid: u32) -> std::io::Result<()> {
+    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{}: {why}", dir.display()));
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(bad("is not a directory"));
+    }
+    if meta.uid() != file_uid && meta.uid() != 0 {
+        return Err(bad("is not owned by the running user or root"));
+    }
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(bad("is writable by group or others"));
+    }
+    Ok(())
+}
+
+impl SqliteStore {
+    /// Open (and create, with the modes above) the register at `path`, waiting up to [`DEFAULT_BUSY_TIMEOUT`] for other
+    /// writers.
+    ///
+    /// # Errors
+    /// `Storage`, naming the path for a file or directory that is not acceptable.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, DEFAULT_BUSY_TIMEOUT)
+    }
+
+    /// As [`SqliteStore::open`] with another busy timeout.
+    ///
+    /// # Errors
+    /// As [`SqliteStore::open`].
+    pub fn open_with(path: &Path, busy_timeout: Duration) -> Result<Self> {
+        let shown = path.display().to_string();
+        let io = |what: &str, e: &std::io::Error| storage(format!("{shown}: {what}: {}", e.kind()));
+        let parent = path.parent().filter(|d| !d.as_os_str().is_empty());
+        if let Some(dir) = parent.filter(|d| !d.exists()) {
+            DirBuilder::new().mode(0o700).create(dir).map_err(|e| io("cannot create the directory", &e))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| io("cannot create the database file", &e))?;
+        p_ermit::settings::check_open_secret(&file, &shown, true).map_err(|e| storage(e.to_string()))?;
+        let owner = file.metadata().map_err(|e| io("cannot examine the file", &e))?.uid();
+        if let Some(dir) = parent {
+            check_dir(dir, owner).map_err(|e| storage(e.to_string()))?;
+        }
+        drop(file);
+        let mut conn = Connection::open(path).map_err(|e| db(&e))?;
+        conn.busy_timeout(busy_timeout).map_err(|e| db(&e))?;
+        conn.pragma_update(None, "foreign_keys", true).map_err(|e| db(&e))?;
+        conn.pragma_update(None, "synchronous", "FULL").map_err(|e| db(&e))?;
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).map_err(|e| db(&e))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(storage(format!("{shown}: the database cannot use write-ahead logging")));
+        }
+        Self::migrate(&mut conn, &shown)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    fn migrate(conn: &mut Connection, shown: &str) -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| db(&e))?;
+        let version: usize = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| db(&e))?;
+        let id: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0)).map_err(|e| db(&e))?;
+        if version > MIGRATIONS.len() {
+            return Err(storage(format!("{shown}: the database is from a newer p-lace")));
+        }
+        if version > 0 && id != APPLICATION_ID {
+            return Err(storage(format!("{shown}: this is not a p-lace database")));
+        }
+        if version == 0 {
+            let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).map_err(|e| db(&e))?;
+            if tables != 0 {
+                return Err(storage(format!("{shown}: this is not a p-lace database")));
+            }
+        }
+        for sql in &MIGRATIONS[version..] {
+            tx.execute_batch(sql).map_err(|e| db(&e))?;
+        }
+        tx.pragma_update(None, "application_id", APPLICATION_ID).map_err(|e| db(&e))?;
+        tx.pragma_update(None, "user_version", MIGRATIONS.len()).map_err(|e| db(&e))?;
+        tx.commit().map_err(|e| db(&e))
+    }
+}
+
+impl Store for SqliteStore {
+    fn transaction<R>(&self, f: impl FnOnce(&mut dyn Tx) -> Result<R>) -> Result<R> {
+        let mut conn = self.conn.lock().map_err(|_| storage("the database lock is poisoned"))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| db(&e))?;
+        // An `Err` (or a panic) drops `tx` without committing: SQLite rolls back.
+        let out = f(&mut SqlTx(&tx))?;
+        tx.commit().map_err(|e| db(&e))?;
+        Ok(out)
+    }
+}
+
+struct SqlTx<'a>(&'a rusqlite::Transaction<'a>);
+
+type RawResource = (String, String, Option<i64>, String, String);
+type RawReservation = (String, String, String, String, i64, Option<i64>, String, String);
+type RawPerson = (String, String, String, String, Option<i64>, i64);
+type RawEvent = (i64, i64, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>);
+
+const RESOURCE_COLS: &str = "id, source, retired, note, def";
+const RESERVATION_COLS: &str = "id, resource, holder, purpose, since, until, shared_with, logins";
+
+fn raw_resource(r: &Row<'_>) -> rusqlite::Result<RawResource> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+}
+
+fn raw_reservation(r: &Row<'_>) -> rusqlite::Result<RawReservation> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+}
+
+fn resource_of(raw: RawResource) -> Result<Resource> {
+    let (_id, source, retired, note, def) = raw;
+    let def = p_ermit::json::from_str(&def).map_err(|_| storage("a stored resource definition is not valid"))?;
+    Ok(Resource { def, note, source, retired: from_opt_ts(retired)? })
+}
+
+fn reservation_of(raw: RawReservation) -> Result<Reservation> {
+    let (id, resource, holder, purpose, since, until, shared, logins) = raw;
+    Ok(Reservation {
+        id: uuid(&id)?,
+        resource,
+        holder,
+        purpose,
+        since: from_ts(since)?,
+        until: from_opt_ts(until)?,
+        shared_with: unjson_list(&shared)?,
+        logins: unjson_list(&logins)?,
+    })
+}
+
+impl SqlTx<'_> {
+    fn reservations(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Reservation>> {
+        let mut stmt = self.0.prepare_cached(sql).map_err(|e| db(&e))?;
+        let rows = stmt.query_map(args, raw_reservation).map_err(|e| db(&e))?;
+        rows.map(|r| reservation_of(r.map_err(|e| db(&e))?)).collect()
+    }
+}
+
+impl Tx for SqlTx<'_> {
+    fn resource(&self, id: &str) -> Result<Option<Resource>> {
+        let sql = format!("SELECT {RESOURCE_COLS} FROM resources WHERE id = ?1");
+        self.0.query_row(&sql, [id], raw_resource).optional().map_err(|e| db(&e))?.map(resource_of).transpose()
+    }
+
+    fn put_resource(&mut self, r: Resource) -> Result<()> {
+        let def = serde_json::to_string(&r.def).map_err(|_| storage("a resource could not be written"))?;
+        self.0
+            .execute(
+                "INSERT INTO resources (id, source, retired, note, def) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET source = ?2, retired = ?3, note = ?4, def = ?5",
+                params![r.def.id, r.source, opt_ts(r.retired)?, r.note, def],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn resources(&self) -> Result<Vec<Resource>> {
+        let sql = format!("SELECT {RESOURCE_COLS} FROM resources ORDER BY id");
+        let mut stmt = self.0.prepare_cached(&sql).map_err(|e| db(&e))?;
+        let rows = stmt.query_map([], raw_resource).map_err(|e| db(&e))?;
+        rows.map(|r| resource_of(r.map_err(|e| db(&e))?)).collect()
+    }
+
+    fn reservations_of(&self, resource: &str) -> Result<Vec<Reservation>> {
+        let sql = format!("SELECT {RESERVATION_COLS} FROM reservations WHERE resource = ?1 AND closed IS NULL ORDER BY since, id");
+        self.reservations(&sql, &[&resource])
+    }
+
+    fn reservation(&self, id: Uuid) -> Result<Option<Reservation>> {
+        let sql = format!("SELECT {RESERVATION_COLS} FROM reservations WHERE id = ?1 AND closed IS NULL");
+        self.0
+            .query_row(&sql, [id.to_string()], raw_reservation)
+            .optional()
+            .map_err(|e| db(&e))?
+            .map(reservation_of)
+            .transpose()
+    }
+
+    fn reservations_due(&self, now: Timestamp, resource: Option<&str>) -> Result<Vec<Reservation>> {
+        let now = ts(now)?;
+        let base = format!("SELECT {RESERVATION_COLS} FROM reservations WHERE closed IS NULL AND until IS NOT NULL AND until <= ?1");
+        match resource {
+            Some(r) => self.reservations(&format!("{base} AND resource = ?2 ORDER BY until, id"), &[&now, &r]),
+            None => self.reservations(&format!("{base} ORDER BY until, id"), &[&now]),
+        }
+    }
+
+    fn put_reservation(&mut self, r: Reservation) -> Result<()> {
+        let result = self.0.execute(
+            "INSERT INTO reservations (id, resource, holder, purpose, since, until, shared_with, logins)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET resource = ?2, holder = ?3, purpose = ?4, since = ?5, until = ?6,
+                                           shared_with = ?7, logins = ?8",
+            params![
+                r.id.to_string(),
+                r.resource,
+                r.holder,
+                r.purpose,
+                ts(r.since)?,
+                opt_ts(r.until)?,
+                json_list(&r.shared_with)?,
+                json_list(&r.logins)?
+            ],
+        );
+        match result {
+            Ok(_) => Ok(()),
+            // The partial unique index: another open reservation of the same resource has this holder.
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE => {
+                Err(Refusal::new(Code::Held, "holder", "already holds a place of this resource").into())
+            }
+            Err(e) => Err(db(&e)),
+        }
+    }
+
+    fn close_reservation(&mut self, id: Uuid, at: Timestamp) -> Result<()> {
+        self.0
+            .execute("UPDATE reservations SET closed = ?2 WHERE id = ?1 AND closed IS NULL", params![id.to_string(), ts(at)?])
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn person(&self, login: &str) -> Result<Option<Person>> {
+        let raw: Option<RawPerson> = self
+            .0
+            .query_row("SELECT login, name, mail, groups, groups_at, last_seen FROM persons WHERE login = ?1", [login], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .optional()
+            .map_err(|e| db(&e))?;
+        raw.map(|(login, name, mail, groups, groups_at, last_seen)| {
+            Ok(Person { login, name, mail, groups: unjson_list(&groups)?, groups_at: from_opt_ts(groups_at)?, last_seen: from_ts(last_seen)? })
+        })
+        .transpose()
+    }
+
+    fn put_person(&mut self, p: Person) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO persons (login, name, mail, groups, groups_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(login) DO UPDATE SET name = ?2, mail = ?3, groups = ?4, groups_at = ?5, last_seen = ?6",
+                params![p.login, p.name, p.mail, json_list(&p.groups)?, opt_ts(p.groups_at)?, ts(p.last_seen)?],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn append_event(&mut self, e: Event) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO events (at, kind, resource, reservation, by, surface, call_id, reason, detail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    ts(e.at)?,
+                    word(&e.kind)?,
+                    e.resource,
+                    e.reservation.map(|u| u.to_string()),
+                    e.by,
+                    word(&e.surface)?,
+                    e.call_id,
+                    e.reason.as_ref().map(word).transpose()?,
+                    e.detail
+                ],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn events_of(&self, resource: &str) -> Result<Vec<Event>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT seq, at, kind, resource, reservation, by, surface, call_id, reason, detail FROM events WHERE resource = ?1 ORDER BY seq")
+            .map_err(|e| db(&e))?;
+        let rows = stmt
+            .query_map([resource], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+            })
+            .map_err(|e| db(&e))?;
+        rows.map(|row| {
+            let (seq, at, kind, resource, reservation, by, surface, call_id, reason, detail): RawEvent = row.map_err(|e| db(&e))?;
+            Ok(Event {
+                seq: u64::try_from(seq).map_err(|_| storage("a stored sequence number is negative"))?,
+                at: from_ts(at)?,
+                kind: unword(&kind)?,
+                resource,
+                reservation: reservation.as_deref().map(uuid).transpose()?,
+                by,
+                surface: unword(&surface)?,
+                call_id,
+                reason: reason.as_deref().map(unword).transpose()?,
+                detail,
+            })
+        })
+        .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_migration_list_is_not_empty() {
+        assert!(!MIGRATIONS.is_empty());
+    }
+}

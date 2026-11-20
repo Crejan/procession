@@ -1,12 +1,13 @@
-//! The core of SPEC 3 against the in-memory store: every row of the table in 3.3, capacity, expiry, events, and
-//! two people reserving at once. Time is a parameter, so nothing here sleeps.
+// The core of SPEC 3 against the in-memory store: every row of the table in 3.3, capacity, expiry, events, and
+// two people reserving at once. Time is a parameter, so nothing here sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use p_lace::model::{Actor, Credential, EventKind, ReleaseReason, Resource, ResourceDef, Surface};
-use p_lace::{Code, Core, Error, MemStore, Policy, Store};
+use crate::{new_store, TestStore};
+use p_lace::{Code, Core, Error, Policy, Store};
 use serde_json::json;
 
 const NOW: i64 = 1_800_000_000;
@@ -58,8 +59,8 @@ fn site_admin() -> Actor {
 
 /// A core with resource `ws01` (capacity `cap`), and persons alice, bob, carol (in `users`) and dave (in nothing)
 /// seen.
-fn setup(cap: u32) -> Core<MemStore> {
-    let core = Core::new(MemStore::new(), policy());
+fn setup(cap: u32) -> Core<TestStore> {
+    let core = Core::new(new_store(), policy());
     core.create_resource(&site_admin(), def("ws01", cap), t(0)).unwrap();
     for (l, g) in [("alice", "users"), ("bob", "users"), ("carol", "users"), ("dave", "other")] {
         core.see(l, l, &format!("{l}@example.org"), &[g.to_owned()], Surface::Web, t(0)).unwrap();
@@ -387,7 +388,7 @@ fn edit_note() {
 
 #[test]
 fn only_server_administrators_manage_ui_resources() {
-    let core = Core::new(MemStore::new(), policy());
+    let core = Core::new(new_store(), policy());
     for who in [alice(), who("x", &["ws-admins"])] {
         assert_eq!(code(core.create_resource(&who, def("a", 1), t(0))), Code::NotAllowed);
     }
@@ -404,7 +405,7 @@ fn only_server_administrators_manage_ui_resources() {
 
 #[test]
 fn imported_resources_are_edited_only_by_their_import() {
-    let store = MemStore::new();
+    let store = new_store();
     store
         .transaction(|tx| {
             tx.put_resource(Resource { def: def("imp", 1), note: String::new(), source: "provisioning".into(), retired: None })
@@ -444,7 +445,7 @@ fn lowering_capacity_keeps_reservations_and_takes_no_new_one() {
 
 #[test]
 fn resource_definitions_are_validated() {
-    let core = Core::new(MemStore::new(), policy());
+    let core = Core::new(new_store(), policy());
     type Break = Box<dyn Fn(&mut ResourceDef)>;
     let bad: Vec<(&str, Break)> = vec![
         ("id upper case", Box::new(|d| d.id = "WS01".into())),
@@ -583,7 +584,7 @@ fn a_refused_operation_writes_nothing() {
 
 #[test]
 fn a_failed_transaction_keeps_none_of_its_writes() {
-    let store = MemStore::new();
+    let store = new_store();
     let res = Resource { def: def("a", 1), note: String::new(), source: "ui".into(), retired: None };
     let out: p_lace::Result<()> = store.transaction(|tx| {
         tx.put_resource(res.clone())?;
@@ -596,7 +597,7 @@ fn a_failed_transaction_keeps_none_of_its_writes() {
 #[test]
 fn the_store_refuses_a_second_open_reservation_of_one_holder() {
     // the second line behind the checks (the partial unique index of the SPEC)
-    let store = MemStore::new();
+    let store = new_store();
     let mk = |n: u128| p_lace::model::Reservation {
         id: uuid::Uuid::from_u128(n),
         resource: "a".into(),
@@ -607,6 +608,8 @@ fn the_store_refuses_a_second_open_reservation_of_one_holder() {
         shared_with: vec![],
         logins: vec![],
     };
+    let res = Resource { def: def("a", 1), note: String::new(), source: "ui".into(), retired: None };
+    store.transaction(|tx| tx.put_resource(res.clone())).unwrap();
     store.transaction(|tx| tx.put_reservation(mk(1))).unwrap();
     assert_eq!(code(store.transaction(|tx| tx.put_reservation(mk(2)))), Code::Held);
     store.transaction(|tx| tx.put_reservation(mk(1))).unwrap(); // replacing itself is fine

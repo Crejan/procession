@@ -209,7 +209,7 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let due = tx.reservations_due(now, None)?;
             for r in &due {
-                tx.remove_reservation(r.id)?;
+                tx.close_reservation(r.id, now)?;
                 Ev::new(EventKind::Released, &r.resource).rsv(r.id).reason(ReleaseReason::Ended).write(
                     tx,
                     "server",
@@ -454,7 +454,7 @@ impl<S: Store> Core<S> {
             } else {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
             };
-            tx.remove_reservation(id)?;
+            tx.close_reservation(id, now)?;
             log(tx, actor, now, Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason))?;
             Ok(reason)
         })
