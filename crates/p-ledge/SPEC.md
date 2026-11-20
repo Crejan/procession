@@ -180,8 +180,14 @@ What pledge does with a request, which arrives from the broker or, in stage
    ceilings (`src/rating.rs`):
    - `refuse`: it answers no;
    - `automatic`: it signs with the automatic approval key;
-   - `ask`: it asks. If the person agrees: a presence check, and it signs
-     with the confirmed approval key. If the person declines, it answers no.
+   - `ask`: it asks, in one step. pledge's dialog shows the request and
+     the presence check is raised together with it; the person's answer to
+     the presence check is the yes, and there is no approve button before
+     it. Then it signs with the confirmed approval key. A decline in the
+     dialog, or a cancel at the presence check, is the person's no. In the
+     development form (section 8: keys in files, questions on a terminal)
+     no key enforces a presence check, so the dialog asks whether to
+     approve and a second question stands in for the presence check.
 7. It keeps the call's identifier as used until the call's end, from the
    moment it approved or the person declined, and records the request, the
    answer (approved, declined, refused, expired; or cancelled, when the

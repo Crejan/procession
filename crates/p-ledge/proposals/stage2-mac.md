@@ -260,8 +260,8 @@ the deadline; then it is `expired`. This is what question 9's "waits until
 its deadline" means in practice.
 
 **M3. Wrong fingers** (`com.apple.LocalAuthentication` -1, check 2d):
-pledge shows its own dialog once more, saying that the finger was not
-recognised. A second failure ends the request as `refused`, a passing
+pledge raises dialog and prompt once more, the dialog saying that the
+finger was not recognised. A second failure ends the request as `refused`, a passing
 condition: not stored, and the same bytes may come again. pledge's list of
 reasons (`proposals/service-sock.md`, section 5) has no code that means
 "the presence check could not be completed": `unavailable` there means
@@ -446,7 +446,7 @@ check:
 | declined by the person | Cancel at the prompt | `com.apple.LocalAuthentication`, code -2 (2a) | `declined`; counts toward muting and uses the call's identifier |
 | closed by the holder | the holder invalidated the context: because the deadline passed, or because the one who asked went away | code -9 (2c) | `expired` or `cancelled`: the reader knows which, since it asked for the closing. A -9 that the holder did not cause itself is a failure |
 | cannot be asked now | the screen is locked | code -4, at once (10c) | no answer: the request waits, and pledge asks again at the unlock and at the latest every 5 s (M2) |
-| the finger was not recognised | wrong fingers | code -1 (2d) | pledge's own dialog once more; a second time `refused`, reason `presence-failed`, a passing condition (M3) |
+| the finger was not recognised | wrong fingers | code -1 (2d) | dialog and prompt once more; a second time `refused`, reason `presence-failed`, a passing condition (M3) |
 | this key is ended | a current-set key after the fingers changed | `CryptoTokenKit`, code -3 (15) | shown in `pledge keys` as ended (M4) |
 | failed | any pair of domain and code not in the holder's table | | `refused`, reason `presence-failed`, a passing condition; logged with domain and code; never guessed (M4) |
 
@@ -1098,8 +1098,7 @@ framework replaced by a double, unless it says "by hand".
     -4, the request stays unanswered and is asked again within 5 s; when
     the double then accepts, it is approved; when the deadline passes
     first, it is `expired`, and never `refused`.
-12. **Wrong fingers** (M3). One -1 shows pledge's dialog again and asks
-    once more; a second -1 gives `refused`, `presence-failed`, not stored:
+12. **Wrong fingers** (M3). One -1 raises dialog and prompt once more; a second -1 gives `refused`, `presence-failed`, not stored:
     the same bytes submitted again are asked again.
 13. **A key that is ended** (M4). After `CryptoTokenKit` -3 the key is
     listed as ended in `pledge keys`, and later requests that would need

@@ -16,3 +16,5 @@
 /kcchecks.entitlements
 /KCChecks.app/
 *.provisionprofile
+/inject.c
+/inject.dylib
