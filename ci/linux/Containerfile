@@ -28,12 +28,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   rsyslog                    a syslog daemon: there is no journald here, and probe refuses a call whose audit line cannot be
 #                              written. inside/prepare.sh starts it and proves it before anything depends on it.
 #   restic                     p-reserve-core's engine tests (feature engine-rustic; not in the default run, see README.md)
+#   nodejs                     p-lace's tests: `node --check` on the page scripts (tests/ui.rs) and assets/app.js run by node
+#                              against stand-ins for the browser (tests/app_js.rs). Debian's package; no npm, nothing fetched by it.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git \
       openssh-client openssh-server openssl \
       sudo util-linux bsdutils procps passwd login hostname \
-      rsyslog restic \
+      rsyslog restic nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 # Rust, one named version, for every account: rustup and the toolchain under /opt/rust (root's, readable by all).
