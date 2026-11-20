@@ -52,7 +52,9 @@ system (`doc/approval-formats.md`, section 1). The SSH agent socket refuses
 a signature in any of them, whichever key is named. The connection key signs
 in the namespace `connection-v1@procession`.
 
-- Keys are made in the machine's key hardware and never leave it.
+- Keys are made in the machine's key hardware and never leave it. On a Mac:
+  [`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), where the keys are and what
+  protects them.
 - **How a key becomes known elsewhere.** `pledge keys` prints public parts.
   The four lower keys go, as one block, to an administrator, who enters them
   in the site project; nothing else makes them valid. A bound or shared
@@ -65,7 +67,8 @@ in the namespace `connection-v1@procession`.
 - **Retiring** a key: pledge deletes its own copy and records that. That
   ends the key only if no copy exists. For the four lower keys the
   administrator's block is what ends a key; the person tells an
-  administrator, because the site project still lists it.
+  administrator, because the site project still lists it. On a Mac:
+  [`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), section 3.5.
 - **A lost or replaced machine**: its keys are gone with it. An administrator
   blocks them and enters the new machine's (`doc/approvals.md`, flow D). A
   new bound key is switched to only once it is installed on the server it
@@ -177,8 +180,14 @@ What pledge does with a request, which arrives from the broker or, in stage
    ceilings (`src/rating.rs`):
    - `refuse`: it answers no;
    - `automatic`: it signs with the automatic approval key;
-   - `ask`: it asks. If the person agrees: a presence check, and it signs
-     with the confirmed approval key. If the person declines, it answers no.
+   - `ask`: it asks, in one step. pledge's dialog shows the request and
+     the presence check is raised together with it; the person's answer to
+     the presence check is the yes, and there is no approve button before
+     it. Then it signs with the confirmed approval key. A decline in the
+     dialog, or a cancel at the presence check, is the person's no. In the
+     development form (section 8: keys in files, questions on a terminal)
+     no key enforces a presence check, so the dialog asks whether to
+     approve and a second question stands in for the presence check.
 7. It keeps the call's identifier as used until the call's end, from the
    moment it approved or the person declined, and records the request, the
    answer (approved, declined, refused, expired; or cancelled, when the
@@ -394,7 +403,8 @@ socket taking a connection says nothing about the others.
 ## 8. Platforms
 
 The first version of pledge with hardware keys is macOS: Secure Enclave
-(P-256), Touch ID as the presence check, programs identified by code
+(P-256), user presence (Touch ID or the login password) as the presence
+check, programs identified by code
 signature, native dialogs. That part is Swift or Objective-C, linked in or
 as the key holder.
 

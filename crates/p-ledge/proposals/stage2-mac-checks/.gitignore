@@ -9,3 +9,12 @@
 /msg2
 /*.sig
 /allowed
+# The checks K (README.md, section 8).
+/kcchecks
+/kcchecks-other
+/kcchecks-sameteam
+/kcchecks.entitlements
+/KCChecks.app/
+*.provisionprofile
+/inject.c
+/inject.dylib
