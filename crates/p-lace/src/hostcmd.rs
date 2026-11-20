@@ -84,6 +84,11 @@ impl UreqApi {
     /// # Errors
     /// `server` is not an https URL (or an http URL to a loopback address), so that the token cannot go in the clear.
     pub fn new(server: &str, token: String) -> Result<Self, String> {
+        // Stopgap until the workspace's one URL rule is shared (see `proposals/REPORT.md`, "Outgoing URLs and TLS"): a URL with
+        // credentials (`https://good.example@evil.example`) or anything that is not plain ASCII is not one to send a token to.
+        if server.bytes().any(|b| b <= b' ' || b == 0x7f || !b.is_ascii() || b == b'@' || b == b'#') {
+            return Err("host.server has a space, a control or non-ASCII character, credentials or a fragment".to_owned());
+        }
         let base = server.trim_end_matches('/').to_owned();
         let (scheme, rest) = base.split_once("://").ok_or("host.server is not a URL")?;
         let host = rest.split('/').next().unwrap_or("");

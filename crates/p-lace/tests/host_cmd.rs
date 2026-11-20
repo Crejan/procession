@@ -638,6 +638,11 @@ fn the_token_goes_only_to_https_or_to_loopback() {
     for ok in ["https://place.example.org", "https://place.example.org:8443/", "http://127.0.0.1:8470", "http://localhost:8470", "http://[::1]:8470"] {
         assert!(hostcmd::UreqApi::new(ok, t()).is_ok(), "{ok}");
     }
+    // a token is not sent to whoever a URL's credentials or fragment disguise
+    for bad in ["https://place.example.org@evil.example", "https://user:pw@place.example.org", "https://place.example.org/#x", "https://place.example.org/a b", "https://plaçe.example.org", "https://place.example.org\n"] {
+        let e = hostcmd::UreqApi::new(bad, t()).err().unwrap_or_default();
+        assert!(e.contains("credentials") && !e.contains("evil") && !e.contains("place_x"), "{bad:?}: {e}");
+    }
     for bad in ["http://place.example.org", "http://127.0.0.1.evil.org", "ftp://x", "place.example.org", "", "http://10.0.0.1"] {
         let e = hostcmd::UreqApi::new(bad, t()).err().unwrap_or_default();
         assert!(!e.is_empty() && !e.contains("place_x"), "{bad}: {e}");
