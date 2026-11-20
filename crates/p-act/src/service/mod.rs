@@ -44,5 +44,6 @@ pub use broker_link::{BrokerLink, Timing};
 pub use catalogue::{ParamSpec, ToolSpec};
 pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
 pub use settings::{
-    Approver, BROKER_MEMBERS, Broker, BrokerParts, Local, LocalParts, Settings, SettingsError, certificate_path,
+    Approver, BROKER_MEMBERS, Broker, BrokerBlock, BrokerParts, CommonParts, Local, LocalParts, Settings,
+    SettingsError, certificate_path,
 };
