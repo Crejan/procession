@@ -203,7 +203,7 @@ Goal: exercise `place host install`, the PAM `notice` and `gate` lines, `claim` 
 `libpam-modules` (has `pam_exec.so`), `pamtester` (runs a PAM service's phases without a login: `pamtester place-test bob acct_mgmt` is the
 gate, `pamtester place-test bob open_session` is the notice), `sudo`, `openssh-server` (only if you want a real `ssh bob@localhost`;
 not needed with `pamtester`), `systemd` (for `systemd-analyze verify` of the two units and `systemd-tmpfiles --create`; a running systemd
-as PID 1 needs a privileged container, not needed to *verify* units), `python3`, `curl`, `ca-certificates`.
+as PID 1 needs a privileged container, not needed to *verify* units), `python3`, `curl`, `ca-certificates`, and **`nodejs`**: two tests (`tests/app_js.rs`, and the `node --check` test in `tests/ui.rs`) run the page script under node and are skipped without it (a failure when `PLACE_TESTS_STRICT` is set).
 
 **The binary:** `cargo build --release -p p-lace` for Linux (in the container, or cross) installed as `/usr/bin/place`, because the PAM lines,
 the sudo rule and the unit name that path. Nothing but cargo is needed at build time (`rusqlite` bundles SQLite; a C compiler is).

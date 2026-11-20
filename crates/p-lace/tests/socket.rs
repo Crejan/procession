@@ -1,5 +1,6 @@
-//! The server on a real Unix socket, and the command line through it. (TCP cannot be bound where these run; a Unix
-//! socket can, under /tmp/claude. Where it cannot, a test says SKIPPED, and fails when PLACE_TESTS_STRICT is set.)
+//! The server on a real Unix socket, and the command line through it. (TCP cannot be bound in every place these run; a Unix
+//! socket can, in a short directory of /tmp/claude, /tmp or the system's temporary directory, whichever exists and is
+//! writable. Where none can be made, a test says SKIPPED, and fails when PLACE_TESTS_STRICT is set.)
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -37,6 +38,22 @@ struct World {
     stop: watch::Sender<bool>,
 }
 
+/// A new directory with a path short enough for a Unix socket (at most 104 bytes on macOS): in `/tmp/claude` if that exists and is
+/// writable, else in `/tmp`, else in the system's temporary directory. Removed when dropped.
+fn socket_dir() -> Option<tempfile::TempDir> {
+    for d in [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()] {
+        if !d.is_dir() {
+            continue;
+        }
+        if let Ok(t) = tempfile::Builder::new().prefix("pl").tempdir_in(&d) {
+            if t.path().join("run").join("place.sock").as_os_str().len() <= 100 {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 fn skipped(why: &str) -> Option<World> {
     eprintln!("SKIPPED: {why}");
     assert!(std::env::var_os("PLACE_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
@@ -45,7 +62,7 @@ fn skipped(why: &str) -> Option<World> {
 
 impl World {
     async fn start() -> Option<World> {
-        let Ok(base) = tempfile::Builder::new().prefix("pl").tempdir_in("/tmp/claude") else { return skipped("cannot make a directory under /tmp/claude") };
+        let Some(base) = socket_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
         std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let cfg = base.path().join("p-lace.toml");
         std::fs::write(&cfg, "[server]\nadmin_groups = [\"site-admins\"]\n").unwrap();
@@ -217,8 +234,8 @@ async fn one_person_pressing_reserve_on_many_connections_at_once_gets_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_socket_is_mode_0666_in_a_directory_that_is_made_and_a_stale_one_is_replaced() {
-    let Ok(base) = tempfile::Builder::new().prefix("pl").tempdir_in("/tmp/claude") else {
-        skipped("cannot make a directory under /tmp/claude");
+    let Some(base) = socket_dir() else {
+        skipped("cannot make a directory short enough for a Unix socket");
         return;
     };
     let sub = base.path().join("run");
@@ -266,8 +283,8 @@ async fn place_serve_as_a_process_and_the_real_peer_credentials() {
         skipped("no usable group name");
         return;
     };
-    let Ok(base) = tempfile::Builder::new().prefix("pl").tempdir_in("/tmp/claude") else {
-        skipped("cannot make a directory under /tmp/claude");
+    let Some(base) = socket_dir() else {
+        skipped("cannot make a directory short enough for a Unix socket");
         return;
     };
     std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

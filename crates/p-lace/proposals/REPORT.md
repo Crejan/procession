@@ -250,6 +250,14 @@ exactly one root from a PEM, https only, no redirect, no proxy from the environm
   `host.tls_root`. **Not tested here:** a real TLS handshake (TCP is blocked): that the server's certificate must chain to the root, that TLS 1.2 is refused and that a
   redirect is not followed are p-act's tests of `p_act::https`, not re-run here.
 
+## What the tests need from the machine
+
+`node` (two tests: `tests/app_js.rs` and the syntax check in `tests/ui.rs`; skipped without it, a failure under `PLACE_TESTS_STRICT`); a
+directory in which a Unix socket can be bound (`tests/socket.rs` tries `/tmp/claude`, then `/tmp`, then the system's temporary directory,
+whichever exists and is writable and gives a path of at most 100 bytes); a POSIX `sh` (the fake `sudo` script of `tests/host_cmd.rs` uses
+only `printf`, `shift` and `exec`: an earlier `echo "$@"` broke under dash, where `echo -n ...` takes `-n` as its option). No test needs
+TCP, a particular account name, or a particular checkout path.
+
 ## Assumed, for the owner to confirm
 
 Built on defaults where the SPEC is silent or contradicts itself. Each rule sits in one place; "if otherwise" says what
