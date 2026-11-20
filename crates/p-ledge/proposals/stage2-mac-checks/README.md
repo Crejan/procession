@@ -170,16 +170,16 @@ them. No target of the Makefile signs anything or raises Touch ID.
 | 5b | 5 | `./sechecks reason touch 200` | The same; if cut, the last word shown | **Owner, 2026-11-18:** shown through `END` |
 | 5c | 5 | `./sechecks reason touch 600` | The same; whether the prompt grows, scrolls or cuts | **Owner, 2026-11-18:** cut inside `word67` (characters 511 to 516 of the text) |
 | 6 | 6 | `./sechecks pub touch > touch.pub; ssh-keygen -l -f touch.pub` | No prompt for `pub`; a fingerprint, `(ECDSA)`, 256 | **Owner, 2026-11-20:** `256 SHA256:T96KIL0X8TJboXIFaW2esQjMzaXP2UqmdLEz2fX/7Yw sechecks-touch (ECDSA)`; no prompt reported |
-| 7a | 7 | `echo hello > msg; ./sechecks sshsig touch approval-v1@procession msg`, touch; then `echo "jan:confirmed namespaces=\"approval-v1@procession\" $(cat touch.pub)" > allowed; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg` | `Good "approval-v1@procession" signature for jan:confirmed` | **Owner, 2026-11-20:** `SIGNED touch after 1.7 s`, `WROTE msg.sig`. Signed; **the result of `ssh-keygen -Y verify` was not reported** (asked) |
-| 7b | 7 | `echo hellp > msg2; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg2` | Refused | **Owner, 2026-11-20:** `Signature verification failed: error in libcrypto` / `Could not verify signature.` Refused. Without 7a's `Good` this alone does not show that the encoding is right |
-| 7c | 7 | Repeat 7a twenty times with the key `plain` (no touch needed): `./sechecks pub plain > plain.pub`, an `allowed` line for it, then a loop over `sshsig plain …` and `ssh-keygen -Y verify` | Twenty times `Good`. One failure means the number encoding is wrong for some signatures | not run |
-| 10a | 10 | `./sechecks sign plain --delay 15`, lock the screen within the 15 s (Ctrl-Cmd-Q), unlock after 30 s and read | `SIGNED`: a key "after first unlock" works behind the lock | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s`. **Screen lock: not stated by the owner** (asked) |
-| 10b | 10 | The same with `locked` | `SIGNED` or `NOT SIGNED`: whether "when unlocked" means the screen lock on a Mac at all | **Owner, 2026-11-20:** `SIGNED locked after 0.0 s`. Screen lock: not stated by the owner (asked) |
-| 10c | 10 | The same with `touch`; do not touch while locked | Whether it failed at once (seconds in the line), waited for the unlock and then prompted, or showed a prompt on the lock screen | **Owner, 2026-11-20:** `NOT SIGNED touch after 0.0 s: error domain=com.apple.LocalAuthentication code=-4 ... "System authentication is running."` Screen lock: not stated by the owner (asked); the text suggests the screen was locked |
+| 7a | 7 | `echo hello > msg; ./sechecks sshsig touch approval-v1@procession msg`, touch; then `echo "jan:confirmed namespaces=\"approval-v1@procession\" $(cat touch.pub)" > allowed; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg` | `Good "approval-v1@procession" signature for jan:confirmed` | **Owner, 2026-11-20:** `SIGNED touch after 1.7 s`, `WROTE msg.sig`. Signed; the result of `ssh-keygen -Y verify` was not reported at first. **The owner's answer, through the designer, 2026-11-20:** "good". The encoding is shown correct |
+| 7b | 7 | `echo hellp > msg2; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg2` | Refused | **Owner, 2026-11-20:** `Signature verification failed: error in libcrypto` / `Could not verify signature.` Refused. With 7a's "good" the pair is complete; the designer reads "error in libcrypto" as `ssh-keygen`'s wording for an ECDSA signature that does not verify |
+| 7c | 7 | Repeat 7a twenty times with the key `plain` (no touch needed): `./sechecks pub plain > plain.pub`, an `allowed` line for it, then a loop over `sshsig plain …` and `ssh-keygen -Y verify` | Twenty times `Good`. One failure means the number encoding is wrong for some signatures | not run; not mentioned; open, of low weight |
+| 10a | 10 | `./sechecks sign plain --delay 15`, lock the screen within the 15 s (Ctrl-Cmd-Q), unlock after 30 s and read | `SIGNED`: a key "after first unlock" works behind the lock | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s`. **The owner's answer, through the designer, 2026-11-20:** yes, the screen was locked |
+| 10b | 10 | The same with `locked` | `SIGNED` or `NOT SIGNED`: whether "when unlocked" means the screen lock on a Mac at all | **Owner, 2026-11-20:** `SIGNED locked after 0.0 s`. **The owner's answer, through the designer, 2026-11-20:** yes, the screen was locked |
+| 10c | 10 | The same with `touch`; do not touch while locked | Whether it failed at once (seconds in the line), waited for the unlock and then prompted, or showed a prompt on the lock screen | **Owner, 2026-11-20:** `NOT SIGNED touch after 0.0 s: error domain=com.apple.LocalAuthentication code=-4 ... "System authentication is running."` The owner's answer about the lock was given for 10a and 10b, the same run |
 | 11 | 11 | From another machine: `ssh <this Mac>`, `cd` here, `./sechecks sign plain`, then `./sechecks sign touch` | For `plain`: `SIGNED` or not. For `touch`: whether a prompt appears on the Mac's screen, or `NOT SIGNED` with which `code` | not run. The owner asks whether `ssh localhost` is enough: see below the table |
-| 12 | 12 | Lid closed, external display and a keyboard without Touch ID: `./sechecks sign touch`, then `./sechecks sign touchpw` | `touch`: `NOT SIGNED`, which `code`, at once or after a wait. `touchpw`: a password prompt | **Owner, 2026-11-20:** `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". **Setup not stated** (lid closed, keyboard without Touch ID?), and no line for `touch` |
+| 12 | 12 | Lid closed, external display and a keyboard without Touch ID: `./sechecks sign touch`, then `./sechecks sign touchpw` | `touch`: `NOT SIGNED`, which `code`, at once or after a wait. `touchpw`: a password prompt | **Owner, 2026-11-20:** `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". **The owner's answer, through the designer, 2026-11-20:** the lid was closed; the password was asked and it signed. The line for `touch` in that setup is still not given |
 | 14 | 14 | `rm sechecks-keys/plain.blob; ./sechecks --dir copy-keys sign plain` | `SIGNED` means: deleting a key file does not end the key while a copy exists | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s` |
-| 15 | 15 | Add a finger in System Settings, then `./sechecks sign touch` and `./sechecks sign touchset` | `touch` signs; `touchset` does not: its `code` | **Owner, 2026-11-20:** `NOT SIGNED touchset after 0.0 s: error domain=CryptoTokenKit code=-3 ... "<sepk:p256(u) kid=...>: unable to sign digest" ... AKSError=-536362999`. **Precondition not stated** (a finger added before?), and no line for `touch` |
+| 15 | 15 | Add a finger in System Settings, then `./sechecks sign touch` and `./sechecks sign touchset` | `touch` signs; `touchset` does not: its `code` | **Owner, 2026-11-20:** `NOT SIGNED touchset after 0.0 s: error domain=CryptoTokenKit code=-3 ... "<sepk:p256(u) kid=...>: unable to sign digest" ... AKSError=-536362999`. **The owner's answer, through the designer, 2026-11-20:** yes, he had added a finger. No line for `touch` |
 | 16 | 16 | Restart, log in with the password, then `./sechecks sign plain` and `./sechecks sign touch` | Whether each signs, and whether `touch` asks for the password before it accepts a finger | not possible now (no restart) |
 
 Check 15 changes your enrolled fingers; do it last or leave it out. Check
@@ -215,9 +215,9 @@ appeared on the screen and the line printed.
 Run by the owner on his Mac on 2026-11-18 and 2026-11-20, from this source
 as it is on `integration` (on the second day built with `make`); relayed
 by the designer. They are his observations, not the author's. Not yet run:
-7c, 11, 16, and 8, 9, 13, which this program does not cover. Reported
-incompletely, and asked again: 7a's verify result, whether the screen was
-locked in 10, the setup of 12, the precondition of 15.
+7c, 11, 16, and 8, 9, 13, which this program does not cover. Four things
+first left unsaid were answered by the owner on 2026-11-20 and are in the
+table. Still not given: a line for `touch` with the lid closed (check 12).
 
 - **Check 0.** An ad-hoc signed command line program without a bundle and
   without entitlements can make and use Secure Enclave keys through
@@ -250,17 +250,33 @@ locked in 10, the setup of 12, the precondition of 15.
   a copy of a blob still signs after the original file is deleted.
 - **Check 6.** `pub` raised no reported prompt; `ssh-keygen` reads the key
   as ECDSA, 256 bits.
-- **Check 7.** A signature was made; whether `ssh-keygen` accepts it is
-  not yet known.
+- **Check 7.** A signature made with a Secure Enclave key verifies with
+  `ssh-keygen -Y verify` ("good"), and a changed message is refused.
+- **Checks 10a, 10b.** Keys without a presence check sign behind a locked
+  screen, whether made "after first unlock" or "when unlocked".
 - **Check 10c.** A key with Touch ID failed at once with code -4, "System
-  authentication is running"; whether the screen was locked is not stated.
+  authentication is running", in the same run.
+- **Check 12, in part.** With the lid closed, a `.userPresence` key asks
+  for the password and signs.
 - **Check 15.** The `.biometryCurrentSet` key failed with an error from
-  another domain (`CryptoTokenKit`, code -3); whether a finger had been
-  added is not stated.
+  another domain (`CryptoTokenKit`, code -3), after a finger had been
+  added.
 
 What follows from them is in `../stage2-mac.md`: section 1.6 (the results),
 section 2.2 (the rule that no context is kept, the four endings, the
 budget for the prompt's words) and section 6.5 (what must be tested).
+
+### Two further checks, not run, with no program yet
+
+For the direction the designer recommends in place of blobs in files
+(`../stage2-mac.md`, section 1.7, M7): a keychain item that only pledge's
+code signature may read. They need a signed app bundle (section 7), so
+there is nothing here to build for them.
+
+| # | Do | Observe | Result |
+|---|---|---|---|
+| K1 | With a key kept as a keychain item under pledge's access group, made by a signed build: from another program of the same user, ask the keychain for the item and try to sign | The other program does not get the item, or the system asks the person first; it never signs unasked. Which of the two, and the error | not run |
+| K2 | Delete the keychain item with the signed build; then try to sign from the signed build, and from anything kept before | Nothing is left to sign with; unlike check 14, no copy outlives the deletion | not run |
 
 ## 5. What it leaves on the machine, and how to remove it
 

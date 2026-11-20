@@ -73,15 +73,17 @@ process that set the prompt's text: software, not hardware (sections 2 and
 
 | Key (`doc/approvals.md` section 5; `SPEC.md` section 2) | In the Secure Enclave | Presence in the key | Accessible | Type |
 |---|---|---|---|---|
-| confirmed approval | yes | yes, each signature: Touch ID only (`.biometryAny`) | when unlocked | P-256 |
+| confirmed approval | yes | yes, each signature; which flag is open again (M6, section 1.7) | after first unlock | P-256 |
 | automatic approval | yes | **none** | after first unlock | P-256 |
-| delegation | yes | yes, each signature: Touch ID only (`.biometryAny`) | when unlocked | P-256 |
+| delegation | yes | yes, each signature; which flag is open again (M6) | after first unlock | P-256 |
 | connection | yes | **none** | after first unlock | P-256 |
-| shared (logins, `git`/`file` signatures) | yes | yes, each signature: Touch ID or password (`.userPresence`) | when unlocked | P-256 |
+| shared (logins, `git`/`file` signatures) | yes | yes, each signature; which flag is open again (M6) | after first unlock | P-256 |
 | bound (one program's login) | yes | **none** | after first unlock | P-256 |
 
-The presence flags and the automatic key's "after first unlock" are the
-owner's decisions of 2026-11-18 (questions 1 and 4).
+Every key is "after first unlock, this device only": "when unlocked" is
+dropped (M5, decided 2026-11-20, after checks 10a and 10b). Which presence
+flag the three asking keys get was decided on 2026-11-18 (question 1) and
+is with the owner again (M6).
 
 All six can be Secure Enclave keys as far as the formats go:
 
@@ -215,113 +217,98 @@ precondition of 15.
 | 2d (three wrong fingers) | `NOT SIGNED touch after 3.8 s`, `com.apple.LocalAuthentication` code -1, "Authentication failure", "Application retry limit exceeded" | Wrong fingers have a code of their own, and it is not the -8 I had from memory. The lockout after more failures is still not observed |
 | 3c (the other program, the original files) | `sechecks-other: SIGNED plain after 0.0 s` | As 3a: it is not the copying that matters; any program of the person can use the files where they lie |
 | 6 (the public key) | `256 SHA256:T96K… sechecks-touch (ECDSA)`; no prompt reported for `pub` | The public key of a presence key is read without the person, and OpenSSH reads it as P-256 |
-| 7a, 7b (SSHSIG) | Signed (`SIGNED touch after 1.7 s`, `WROTE msg.sig`). **The verify result of 7a was not reported.** 7b, the changed message: `Signature verification failed: error in libcrypto`, `Could not verify signature.` | **Open.** A refusal of the wrong message shows nothing while the right one is not shown to be accepted (see below) |
-| 10a, 10b (keys without presence, `--delay 15`) | `SIGNED plain after 0.0 s`, `SIGNED locked after 0.0 s`. Whether the screen was locked: not stated | If it was locked: both classes sign behind the lock, so "when unlocked" does not mean the screen lock on a Mac. **Open until stated** |
-| 10c (Touch ID key, `--delay 15`) | `NOT SIGNED touch after 0.0 s`, code -4, "System authentication is running." Whether the screen was locked: not stated; the text suggests it | The signature failed at once, without a prompt, with a code of its own. If the screen was locked, this is the code for "cannot be asked now: locked" |
-| 12-like (`touchpw`) | `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". Setup not stated, no line for `touch` | A `.userPresence` key can be used with the password alone (as 1c). What a `.biometryAny` key does without a sensor is **still open** |
+| 7a, 7b (SSHSIG) | Signed (`SIGNED touch after 1.7 s`, `WROTE msg.sig`). 7a's verify, the owner's answer of 2026-11-20 through the designer: "good". 7b, the changed message: `Signature verification failed: error in libcrypto`, `Could not verify signature.` | **Passed.** A P-256 SSHSIG made with a Secure Enclave key verifies with `ssh-keygen -Y verify`, and a changed message is refused. 7c (twenty signatures) was not mentioned: open, of low weight |
+| 10a, 10b (keys without presence, `--delay 15`) | `SIGNED plain after 0.0 s`, `SIGNED locked after 0.0 s`. The owner's answer of 2026-11-20: yes, the screen was locked | Both a key "after first unlock" and a key "when unlocked" sign behind a locked screen. "When unlocked" does not mean the screen lock on a Mac |
+| 10c (Touch ID key, `--delay 15`) | `NOT SIGNED touch after 0.0 s`, code -4, "System authentication is running." The owner's answer about the lock was given for 10a and 10b, the same run | With the screen locked, a signature with a presence key fails at once, without a prompt, with code -4 |
+| 12-like (`touchpw`) | `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". The owner's answer of 2026-11-20: the lid was closed. The line for `touch` in that setup is still not given | With the lid closed a `.userPresence` key asks for the password and signs. What a `.biometryAny` key does there is **still open** |
 | 14 (delete the blob, use a copy) | `SIGNED plain after 0.0 s` | A copy of a blob signs after the original file is gone. Deleting a file does not end a key |
-| 15 (`.biometryCurrentSet`) | `NOT SIGNED touchset after 0.0 s`, domain `CryptoTokenKit`, code -3, "unable to sign digest", `AKSError=-536362999`. Whether a finger was added before: not stated; no line for `touch` | If a finger was added: such a key is dead after it, as the documentation says, and the error comes from another domain than the prompt's. **Open until stated** |
+| 15 (`.biometryCurrentSet`) | `NOT SIGNED touchset after 0.0 s`, domain `CryptoTokenKit`, code -3, "unable to sign digest", `AKSError=-536362999`. The owner's answer of 2026-11-20: yes, he had added a finger. No line for `touch` | A `.biometryCurrentSet` key is dead once a finger is added (the **[D]** of section 1.1, observed), and says so with an error from another domain than the prompt's |
 
-**Check 7 is not passed yet.** `ssh-keygen` refused the changed message
-with "error in libcrypto". For a signature that is well formed and simply
-does not match, I would have expected "incorrect signature"; "error in
-libcrypto" may be how this OpenSSH and its library report a mismatch for
-ECDSA, or it may mean that the signature itself could not be read. I
-cannot tell which from here, and I did not look it up. Only 7a's result
-tells: `Good "approval-v1@procession" signature` settles it; anything else
-means the program's SSHSIG encoding is wrong, which would be a fault of
-`sechecks.swift` and say nothing yet about pledge's own (`src/sshsig.rs`,
-tested with file keys). Check 7c (twenty signatures with the key `plain`,
-no touch needed) is the fuller answer and costs a minute.
+**Check 7 is passed** (7a "good", the owner's answer of 2026-11-20). The
+designer reads "error in libcrypto" in 7b as `ssh-keygen`'s wording for an
+ECDSA signature that does not verify. My doubt about the encoding, raised
+when only 7b was known, is answered by 7a.
 
-**Decided on this (question 2):** blobs in files for stage 2, said plainly;
-the keychain with an access group is a step of its own before a site.
+Still not run: 11 and 16; 7c; and 8, 9, 13, which the program does not
+cover. Still not given: a `touch` line with the lid closed (check 12), and
+with it what a `.biometryAny` key does without a sensor in reach.
 
-Two consequences, both the designer's:
+### 1.7 Settled on the results, 2026-11-20
 
-1. **The blob files' mode and their directory are the only protection of
-   the keys without a presence check** (automatic approval, connection,
-   bound). So they follow the strictest file rule the workspace has. In
-   p-ledge that is `check_private` in `src/paths.rs`, which `KeyStore::open`
-   in `src/holder.rs` already applies to key files: not a symlink, owned by
-   this user, no permission for anyone else (0700 for the directory, 0600
-   for the file), and a key holder that refuses to start otherwise. The
-   Secure Enclave holder applies the same to its blobs, before every use
-   and not only when it starts. What this does not stop is another program
-   of the same user: check 3a is that case, and the rule cannot reach it.
-   It is what the threat table's row "malware in the person's session"
-   leaves, now observed and not only assumed.
-2. **The Touch ID prompt's text is the person's only way to see who asks.**
-   The system puts the asking program's name on the prompt (3b); the rest
-   is that program's own words. So pledge's key holder always puts its own
-   fixed words first, before anything that comes from a request, a login
-   or a delegation, and never lets such a field come before them or stand
-   alone. A prompt from any other program then differs in the name the
-   system shows and cannot be given pledge's name; a person who knows the
-   fixed words and the name can tell. Check 5 will say how much room the
-   prompt has; the fixed words must fit in what is always shown. This
-   narrows question 10's answer: the words there (service, host, action)
-   come after the fixed ones. It also makes the key holder's program name
-   matter: it is what the system shows (section 8.6, last paragraph).
+Decided by the designer. Where one of these covers what I had written here
+as my own reading, the reading is gone and this stands.
 
-### 1.7 What the results of 2026-11-20 mean, as the p-ledge agent reads them
+**M1. Every presence signature has pledge's own deadline, and pledge ends
+the prompt by invalidating the context.** The system does not end it
+(check 2b). The deadlines: for an approval, the call's deadline; for a
+login on the SSH agent socket, the 60 seconds `SPEC.md` section 5 has; for
+issuing a delegation and for retiring a key, 60 seconds.
 
-Mine, not the designer's; none of it is decided.
+**M2. A locked screen is never a refusal.** A request that needs a
+presence check while it cannot be asked (screen locked: code -4, at once,
+check 10c) is not answered. It waits like a queued request. pledge asks
+again when the screen unlocks, and at the latest every 5 seconds, until
+the deadline; then it is `expired`. This is what question 9's "waits until
+its deadline" means in practice.
 
-1. **Retiring a key cannot be promised** (check 14). A copy of a blob
-   signs after the original file is deleted, so "pledge deletes it from
-   the hardware" (`SPEC.md`, section 2) is not what happens with blobs in
-   files: pledge deletes its file, and whoever copied it before still has
-   the key. What ends a key is the other half of that paragraph: the
-   administrator takes it out of the site project and blocks it. The
-   specification should say that retiring removes pledge's copy and that
-   only the block ends the key. For a bound or shared key the same holds
-   with "remove the public key from the server".
-2. **The deadline is the only thing that closes a prompt** (check 2b). The
-   system does not. Every use of a presence key therefore needs a wait
-   with an end, also where none exists today: the issuing path
-   (`serve_issuing_agent` in `src/issue.rs`) and `keys.retire`'s signature
-   first (question 7). A holder that signs without a deadline leaves a
-   prompt on the screen for good and, with one dialog at a time, blocks
-   every later one.
-3. **A request that cannot be asked fails at once; "waits until its
-   deadline" needs something that tries again** (check 10c, if the screen
-   was locked). The holder gets code -4 in 0.0 s, not a prompt that waits
-   for the unlock. Question 9 is decided as "it waits and ends
-   `expired`", so the reader must hold the request and ask again: when
-   the screen is unlocked, if the holder can learn that, or at an
-   interval. Neither exists in section 6. This is new work, small, and it
-   needs a rule for how often.
-4. **Wrong fingers are their own ending in the record** (check 2d). Code
-   -1 is "failed" by the confirmed rule, and rightly not a decline. But
-   it uses the call's identifier (the identifier is marked used before
-   the touch), so the agent must make a new call, and somebody at the
-   machine with the wrong finger costs each request one call. I would
-   record it under a reason of its own, apart from `unavailable`, so that
-   a person reading `pledge history` sees "the finger was not accepted"
-   and not "the sensor was missing".
-5. **Errors come from more than one domain** (check 15:
-   `CryptoTokenKit`). The mapping of endings must go by domain and code
-   together. A -2 or a -9 from another domain is not a cancel and not a
-   closing. Test 4 of section 6.5 should say so.
-6. **Check 7 decides nothing yet, and should be finished before step 3 of
-   section 6.4** (the Secure Enclave holder). If 7a turns out not to be
-   `Good`, the fault is first to be looked for in `sechecks.swift`'s own
-   encoding, not in the design; pledge's encoding is `src/sshsig.rs` and
-   `KeyStore::sign`, tested with keys in files. Check 7c is the cheap way
-   to be sure.
-7. **"When unlocked" probably buys nothing on a Mac** (checks 10a, 10b, if
-   the screen was locked). Question 4 is decided the other way anyway
-   (the automatic key signs behind the lock). What it would change is the
-   accessibility I gave the presence keys in section 1.2 ("when
-   unlocked"): it would be decoration, and the table should then say
-   "after first unlock" for all six, with the presence check as the only
-   thing a locked screen stops.
-8. **What is still owed before anything is built:** 7a's result; the four
-   statements asked for (10, 12, 15); check 11 by `ssh localhost`; and
-   check 12 with a `.biometryAny` key on a Mac without a sensor in reach,
-   which is the case question 1's decision is about and has no
-   observation yet.
+**M3. Wrong fingers** (`com.apple.LocalAuthentication` -1, check 2d):
+pledge shows its own dialog once more, saying that the finger was not
+recognised. A second failure ends the request as `refused`, a passing
+condition: not stored, and the same bytes may come again. pledge's list of
+reasons (`proposals/service-sock.md`, section 5) has no code that means
+"the presence check could not be completed": `unavailable` there means
+that pledge could not ask at all. So a new reason is added to that list,
+**`presence-failed`**, among the passing conditions of its section 6. A
+cancel at the system's prompt (-2) is the person's no: `declined`.
+
+**M4. An ending is read by error domain and code together, from one table
+in the key holder.** A pair that is not in the table is `refused` with the
+passing condition of M3, and logged with both; it is never guessed. A key
+made for the current set of fingers that the hardware no longer signs with
+(`CryptoTokenKit` -3, check 15) is reported to the person as "this key is
+ended" in `pledge keys`, not as a failed request each time.
+
+**M5. "When unlocked" is dropped.** Every key is "after first unlock, this
+device only" (checks 10a, 10b: the other class does not stop anything at
+a locked screen).
+
+**Retiring** (check 14; settled, and written into `SPEC.md` section 2):
+pledge deletes its own copy and records that. That ends the key only if no
+copy exists. For the four lower keys the administrator's block is what
+ends a key.
+
+**Not settled; the owner's. Each with the designer's recommendation.**
+
+**M6. Which presence check the three asking keys get** (confirmed
+approval, delegation, shared). *The designer's recommendation:* user
+presence (Touch ID, or the password where Touch ID is not possible) for
+all three. This reopens question 1, which the owner decided on 2026-11-18
+as Touch ID only for confirmed approvals and delegations. What the checks
+have added since: with user presence the password is really offered and a
+closed lid really falls back to it (1c, 12); and what a Touch-ID-only key
+does with the lid closed has still not been observed. Until the owner has
+said, section 1.2 names no flag.
+
+**M7. Keys as blobs in files.** *The designer's recommended direction:* a
+keychain item that only pledge's code signature may read, in place of a
+blob in a file. That needs pledge signed with the owner's developer
+identity (question 8) and two new hand checks first, K1 and K2 below. This
+reopens the second half of question 2 ("blobs in files for stage 2").
+Checks 3a, 3c and 14 are why: any program of the person can use a blob
+where it lies, and a copy outlives the file.
+
+| # | Do | Observe | Result |
+|---|---|---|---|
+| K1 | With a key kept as a keychain item under pledge's access group, made by a signed build: from another program of the same user (not signed with that identity, or signed with it under another identifier outside the group), ask the keychain for the item and try to sign | The other program does not get the item, or the system asks the person first; it never signs unasked. Write down which, and the error | not run |
+| K2 | Delete the keychain item with the signed build; then try to sign from the signed build, and from anything kept before (an exported reference, a copy of whatever the first build could read) | Nothing is left to sign with: unlike check 14, no copy outlives the deletion | not run |
+
+There is no program for K1 and K2 yet. They need a signed app bundle with
+the entitlement (`stage2-mac-checks/README.md`, section 7), so they wait on
+question 8's identity being used for a first signed build.
+
+**Still mine, undecided:** the results owed before anything is built are
+check 11 by `ssh localhost`, and check 12 with a `.biometryAny` key and
+the lid closed, which is the case M6 turns on.
 
 ## 2. The presence check
 
@@ -393,12 +380,15 @@ check:
 | signed | the touch | a signature | `approved` |
 | declined by the person | Cancel at the prompt | `com.apple.LocalAuthentication`, code -2 (2a) | `declined`; counts toward muting and uses the call's identifier |
 | closed by the holder | the holder invalidated the context: because the deadline passed, or because the one who asked went away | code -9 (2c) | `expired` or `cancelled`: the reader knows which, since it asked for the closing. A -9 that the holder did not cause itself is a failure |
-| failed | everything else | any other code, or none | `refused`, reason `unavailable`; the record keeps domain and code |
+| cannot be asked now | the screen is locked | code -4, at once (10c) | no answer: the request waits, and pledge asks again at the unlock and at the latest every 5 s (M2) |
+| the finger was not recognised | wrong fingers | code -1 (2d) | pledge's own dialog once more; a second time `refused`, reason `presence-failed`, a passing condition (M3) |
+| this key is ended | a current-set key after the fingers changed | `CryptoTokenKit`, code -3 (15) | shown in `pledge keys` as ended (M4) |
+| failed | any pair of domain and code not in the holder's table | | `refused`, reason `presence-failed`, a passing condition; logged with domain and code; never guessed (M4) |
 
 So `expired` at the deadline is implemented by invalidating the context.
-The rule for codes not in this table: **an unknown code is a failure,
-never a decline.** A decline mutes an agent after three; a sensor fault
-must not.
+The table is the key holder's, one table, read by domain and code together
+(M4, decided 2026-11-20). **An unknown pair is a failure, never a
+decline.** A decline mutes an agent after three; a sensor fault must not.
 
 Observed since, on 2026-11-20 (section 1.6), all of them "failed" by the
 rule above:
@@ -475,7 +465,7 @@ this to: one touch, one signature. It does not remove it.
 |---|---|---|---|
 | Mac without a sensor; lid closed, no Touch ID keyboard | cannot sign | asks for the account password **[D]** | signs |
 | Touch ID fails several times | three wrong fingers end the prompt, code -1 (observed, 2d). After more failures: locked out until the password was typed at the system's own prompt **[D]**, not observed | falls back to the password (observed, 1c) | signs |
-| Screen locked | the signature failed at once with code -4 and no prompt (10c; that the screen was locked is not stated by the owner, the text suggests it) | not tried | both a key "after first unlock" and one "when unlocked" signed (10a, 10b), under the same reservation |
+| Screen locked | the signature failed at once with code -4 and no prompt (10c). pledge does not refuse: it asks again at the unlock (M2) | not tried | both a key "after first unlock" and one "when unlocked" signed (10a, 10b; the owner: the screen was locked) |
 | The person is logged in over SSH only; pledge runs in their GUI session | the prompt appears on the Mac's screen; the SSH session cannot answer it | the same; over screen sharing a password can be typed (check 12) | signs |
 | pledge itself started without a GUI session | fails, no prompt **[U]** (check 11) | the same **[U]** | signs **[U]** |
 
@@ -494,7 +484,9 @@ What follows for pledge, whatever question 1 decides:
   pledge over `control.sock`; the touch happens at the Mac. That is right:
   whoever only has the person's SSH login cannot start an agent.
 
-**Password in place of Touch ID, per key** (question 1, decided by the
+**Password in place of Touch ID, per key** (with the owner again since
+2026-11-20 as M6, section 1.7, the designer now recommending user presence
+for all three asking keys. Question 1 was decided by the
 owner on 2026-11-18: Touch ID only for confirmed approvals and delegations,
 so a Mac that cannot offer Touch ID makes no confirmed approval and starts
 no agent; Touch ID or password for the shared key). Check 1c has since
@@ -1020,22 +1012,32 @@ framework replaced by a double, unless it says "by hand".
    `Call::showable` refuses a call whose service, host and action together
    exceed 240 characters, with `not-showable`, and accepts one at exactly
    240; the same on Linux with keys in files.
-7. **Each purpose has its flags.** A key made for confirmed approval or
-   delegation asks for `.biometryAny`; for shared, `.userPresence`; for
-   automatic, connection and bound, no presence flag and "after first
-   unlock" (questions 1 and 4).
+7. **Each purpose has its protection.** Every key is made "after first
+   unlock, this device only" (M5). A key for automatic approval,
+   connection or bound has no presence flag; a key for confirmed
+   approval, delegation or shared has the flag the owner decides (M6).
 8. **The blob files.** The holder refuses a blob that is a symlink, not
    the user's, or open to anyone else, before every use (section 1.6,
    consequence 1).
 
-9. **Endings go by domain and code together** (check 15). A code -2 or
-   -9 from a domain other than `com.apple.LocalAuthentication` gives
-   "failed". Code -1 (wrong fingers, check 2d) and code -4 (cannot ask
-   now, check 10c) give "failed" with their codes kept, and neither counts
+9. **Endings go by domain and code together, from one table** (M4). A
+   code -2 or -9 from a domain other than `com.apple.LocalAuthentication`
+   is not a cancel and not a closing. A pair not in the table gives
+   `refused` with `presence-failed`, is logged with both, and never counts
    toward muting.
-10. **Every presence signature has a deadline** (check 2b). No path calls
-    `sign` for a presence key without a wait that ends; the issuing path
-    and retiring included.
+10. **Every presence signature has a deadline** (M1). No path calls `sign`
+    for a presence key without a wait that ends: the call's deadline for
+    an approval, 60 s for a login, for issuing and for retiring.
+11. **A locked screen is never a refusal** (M2). With a double that gives
+    -4, the request stays unanswered and is asked again within 5 s; when
+    the double then accepts, it is approved; when the deadline passes
+    first, it is `expired`, and never `refused`.
+12. **Wrong fingers** (M3). One -1 shows pledge's dialog again and asks
+    once more; a second -1 gives `refused`, `presence-failed`, not stored:
+    the same bytes submitted again are asked again.
+13. **A key that is ended** (M4). After `CryptoTokenKit` -3 the key is
+    listed as ended in `pledge keys`, and later requests that would need
+    it are not each reported as a failed presence check.
 
 ## 7. Open questions for the designer
 
@@ -1047,15 +1049,15 @@ them.
 
 | # | Question | Stands | What was said |
 |---|---|---|---|
-| 1 | Password in place of Touch ID | decided, by the owner | Touch ID only (`.biometryAny`) for confirmed approvals and delegations. A Mac that cannot offer Touch ID makes no confirmed approval. The shared key keeps Touch ID or password. Check 1c (section 1.6) showed what is at stake: a key made with `.userPresence` does offer "Use Password", so with that flag a confirmed approval could be had by whoever knows the password; hence biometry only for those two keys, and the fallback for the shared key alone |
-| 2 | Blob in a file, or keychain with an access group | decided, after check 3 | Check 3 came out as expected (section 1.6). Blobs in files for stage 2, said plainly; the keychain with an access group is a step of its own before a site. `SPEC.md` section 11 and the threat table carry the designer's record of it |
+| 1 | Password in place of Touch ID | **with the owner again** (M6, 2026-11-20) | Decided by the owner on 2026-11-18: Touch ID only (`.biometryAny`) for confirmed approvals and delegations, Touch ID or password for the shared key. Reopened as M6 (section 1.7): the designer now recommends user presence for all three asking keys. Check 1c showed that `.userPresence` does offer "Use Password"; what a Touch-ID-only key does with the lid closed is not observed |
+| 2 | Blob in a file, or keychain with an access group | **with the owner again** (M7, 2026-11-20) | Check 3 came out as expected (section 1.6), and on 2026-11-18 blobs in files were decided for stage 2. Reopened as M7 (section 1.7): the designer's recommended direction is a keychain item only pledge's code signature may read, after a signed build and the hand checks K1 and K2 |
 | 3 | One key holder or two | decided | Two: one for keys with a presence check, one for keys without |
 | 4 | Does a locked screen stop automatic approvals | decided, by the owner | It does not. The automatic key is "after first unlock". The threat table of `doc/approvals.md` (the row on a stolen machine) says so, bounded by the delegation's end and the administrator's block |
 | 5 | Dialog and touch as one step | decided | One step: the Touch ID prompt is raised with the dialog and the touch is the yes. Keys in files keep today's two steps. The limits (one dialog at a time, the queue limit, muting after declines) apply unchanged |
 | 6 | "Admit generally" for which programs | decided | Only for Developer ID code with the hardened runtime; and, also accepted, an ad-hoc build may be admitted generally by its hash, which lasts until the binary changes |
 | 7 | Presence for what ends in no signature | decided | `LAContext.evaluatePolicy` in the key holder, said plainly to be software. Retiring a key with a presence check requires that key's signature first. No fifth key |
 | 8 | Who signs pledge's Mac programs, and as what | decided, by the owner | His Developer ID team (the one Atticus is signed with), with identifiers of pledge's own for the reader, the key holder and the dialog process |
-| 9 | A request while no presence check is possible | decided | It waits until its deadline and ends `expired`; the record says why it could not be asked (locked, sensor locked out) |
+| 9 | A request while no presence check is possible | decided; made exact on 2026-11-20 (M2) | It waits until its deadline and ends `expired`; a locked screen is never a refusal. pledge asks again when the screen unlocks and at the latest every 5 s. The record says why it could not be asked |
 | 10 | What the Touch ID prompt says | decided; check 5 has run | As recommended: service, host and action; user and host for a login; person, groups and validity for a delegation; never a parameter or the agent's claim. Check 5 gives the room (section 2.2, the budget: 300 characters, the holder's fixed words first). Decided by the designer on 2026-11-18: what does not fit is refused, never cut; service, host and action together are at most 240 characters, a bound in `Call::showable`; a delegation's prompt names the number of groups |
 | 11 | A first Mac stage with `Terminal` and real keys | decided | Accepted, for the owner only |
 | 12 | One Mac app or two | decided, by the owner | Two Mac apps, from one Swift code base. preserve's app is admitted on pledge's `control.sock` for exactly `keys.create` of a bound key and `keys.list`, by a rule per command and peer |
