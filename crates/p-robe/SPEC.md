@@ -285,6 +285,26 @@ All signatures are checked with `ssh-keygen -Y verify`. Used identifiers are
 kept on disk until their call's deadline, so that a restart does not forget
 them.
 
+## The two forms of the settings file
+
+A service is set up for exactly one approver, and the file says which by what it has, never by a setting of its own.
+- **The local form** (stage 1, no `broker` member): one person on this machine, `person`, `confirmed_key`, `automatic_key`,
+  `pledge_socket` and optionally `pledge_uid`; approvals come from the local pledge over `service.sock`.
+- **The broker form** (`broker` is there and none of those five): approvals come from the site's broker over TLS. `broker` is
+  an object as in pledge's file, `{"address": "host:port", "server_name": optional, "tls_root": "<absolute path>",
+  "site_ca": "<absolute path>"}`: `tls_root` is a file holding exactly one PEM certificate (the only anchor for *reaching*
+  the broker) and `site_ca` a file holding exactly one public key line (the anchor for *who signed what*; never the same key
+  as the root). Both are read once at start, under the settings rules (a regular file owned by root or the running user that
+  nobody else can write); a change needs a restart. An error names the member (`broker.tls_root`), never the content.
+- **`broker` together with any local member is refused**, naming `broker` and the first local member found (in the order
+  above); nothing is guessed. The members both forms have are `host`, `service_key`, `used_dir`, `listen`, `tls_cert`,
+  `tls_key`, `max_waiting`, `probe` and `host_key`. There is no `pledge_uid` in the broker form.
+- **`host`** stays optional (the system's host name). **Under the broker form `host` must be the name the site model has for
+  this host**, since the call and the broker's binding of the service use that name: a roll-out should write it rather than rely
+  on the default.
+- `probe serve` in the broker form says `approvals from the broker at <address>` and tries nothing at start: the first call
+  finds out whether the broker is there, by the shared pacing and `not-ready` rules.
+
 ## Known limits
 
 - **A path under a network mount that hangs.** `rate` rates a path by where a link leads and by the directory's mode
