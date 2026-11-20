@@ -346,8 +346,10 @@ impl Shared {
     ///
     /// [`Error::Io`] if it cannot be written; then nothing may be signed.
     pub fn append(&self, entry: Value) -> Result<()> {
-        let now = self.now();
-        self.record.lock().map_err(|_| Error::Refused("the record's lock is poisoned".into()))?.append(now, entry)
+        let mut record = self.record.lock().map_err(|_| Error::Refused("the record's lock is poisoned".into()))?;
+        // The time is read with the lock held, so that an entry cannot be stamped before another writer's and written
+        // after it (the record's check would call that a break).
+        record.append(self.now(), entry)
     }
 
     pub(crate) fn load_programs(&self) -> Result<()> {
