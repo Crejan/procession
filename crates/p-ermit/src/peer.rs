@@ -58,8 +58,10 @@ pub fn own_gid() -> u32 {
 }
 
 /// The **supplementary** groups of `socket`'s peer, as the kernel recorded them when the connection was made
-/// (`SO_PEERGROUPS`); the primary group is [`Peer::gid`], not in this list. No account database is asked, so what a
-/// directory service says about the peer's account does not matter.
+/// (`SO_PEERGROUPS`); the primary group is [`Peer::gid`]. **The primary group may also be in this list**: a process
+/// whose groups were set by `initgroups(3)` (a login, `su`, a container's `--user`) has its primary group in its
+/// supplementary list too, and the kernel reports the list as it is. A caller that asks "is the peer in group G" asks
+/// both. No account database is asked, so what a directory service says about the peer's account does not matter.
 ///
 /// Linux only: elsewhere the error is `Unsupported` ([`PeerError::is_unsupported`]), never an empty list, which would
 /// read as "in no group". A peer in more than [`MAX_PEER_GROUPS`] groups is an error, not a shorter list.
@@ -145,6 +147,16 @@ type ListGid = libc::c_int;
 #[cfg(not(target_os = "macos"))]
 type ListGid = libc::gid_t;
 
+/// A listed group as a `u32`: the same type on Linux, so no conversion; on macOS an `int`, and the cast keeps the bits.
+#[cfg(target_os = "macos")]
+fn listed(g: ListGid) -> u32 {
+    g as u32
+}
+#[cfg(not(target_os = "macos"))]
+fn listed(g: ListGid) -> u32 {
+    g
+}
+
 /// The name of the group with id `gid` (`getgrgid_r`): `Ok(None)` if there is no entry, `Err` if the database failed
 /// or the name is longer than [`MAX_GROUP_NAME_BYTES`] or not UTF-8 (`InvalidData`).
 fn group_name(gid: u32) -> Result<Option<String>, PeerError> {
@@ -207,7 +219,7 @@ pub fn account_groups(login: &str, primary_gid: u32) -> Result<Vec<String>, Peer
         let status = unsafe { libc::getgrouplist(login.as_ptr(), primary_gid as _, list.as_mut_ptr(), &raw mut count) };
         if status >= 0 {
             let found = usize::try_from(count).unwrap_or(0).min(size);
-            break list[..found].iter().map(|g| *g as u32).collect();
+            break list[..found].iter().copied().map(listed).collect();
         }
         // Too small. Linux says how many are needed; macOS may not, so at least double. Above the bound: refused.
         let needed = usize::try_from(count).unwrap_or(0).max(size * 2);
@@ -828,13 +840,12 @@ mod tests {
         assert!(n >= 0);
         ours.truncate(n as usize);
         let peers = peer_groups(&a).unwrap();
-        // The primary group may or may not be in `getgroups`; it is never in the peer's supplementary list.
+        // The kernel reports the peer's supplementary list as it is: the primary group is in it exactly when it is in
+        // ours (an account whose groups came from `initgroups` has it in both; a bare `setgid` process has it in neither).
         let (mut ours, mut peers) = (ours, peers);
-        ours.retain(|g| *g != own_gid());
         peers.sort_unstable();
         ours.sort_unstable();
         assert_eq!(peers, ours);
-        assert!(!peers.contains(&Peer::read_credentials(&a).unwrap().gid()));
     }
 
     /// Linux only: **not run on the Mac this was written on.** A peer over a bound socket, as the broker has them.
@@ -859,7 +870,6 @@ mod tests {
         // SAFETY: the buffer is valid for the count given.
         let n = unsafe { libc::getgroups(4096, ours.as_mut_ptr()) };
         ours.truncate(usize::try_from(n).unwrap());
-        ours.retain(|g| *g != own_gid());
         let mut peers = peer_groups(&server_side).unwrap();
         peers.sort_unstable();
         ours.sort_unstable();

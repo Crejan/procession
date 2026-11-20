@@ -398,6 +398,16 @@ impl Session {
         self.status.is_some()
     }
 
+    /// Microseconds below a million as a `suseconds_t`: an `i64` on Linux (every `u32` fits), an `i32` on macOS.
+    #[cfg(target_os = "linux")]
+    fn microseconds(micros: u32) -> libc::suseconds_t {
+        libc::suseconds_t::from(micros)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn microseconds(micros: u32) -> libc::suseconds_t {
+        libc::suseconds_t::try_from(micros).unwrap_or(0)
+    }
+
     /// Wait up to `wait` for the master to be readable or writable (`select`, not `poll`: `poll` is not reliable on devices
     /// on macOS).
     fn wait_ready(fd: RawFd, wait: Duration, write: bool) -> io::Result<bool> {
@@ -413,7 +423,7 @@ impl Session {
         }
         let mut timeout = libc::timeval {
             tv_sec: libc::time_t::try_from(wait.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_usec: libc::suseconds_t::try_from(wait.subsec_micros()).unwrap_or(0),
+            tv_usec: Self::microseconds(wait.subsec_micros()),
         };
         let (read, write_set): (*mut libc::fd_set, *mut libc::fd_set) =
             if write { (std::ptr::null_mut(), &raw mut set) } else { (&raw mut set, std::ptr::null_mut()) };
@@ -746,7 +756,35 @@ mod tests {
             (alive, error, libc::kill(-pid, 0))
         };
         assert_eq!((alive, error), (-1, Some(libc::ESRCH)), "reaped: no such process");
-        assert_eq!(group, -1, "and nothing is left in its group");
+        // The child is ours and is reaped by `drop`. The others in its group (the shell's background `sleep`) are killed
+        // by the same signal but are not our children: they are reparented to init, which reaps them when it gets to it,
+        // and until then a killed member is a zombie that still counts as being in the group. So the group is waited for,
+        // and what must hold in the end is that nothing is alive in it.
+        let started = std::time::Instant::now();
+        let mut left = group;
+        while left == 0 && !only_zombies_in_group(pid) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+            // SAFETY: signal 0 only asks whether the group exists.
+            left = unsafe { libc::kill(-pid, 0) };
+        }
+        assert!(left == -1 || only_zombies_in_group(pid), "something is alive in its group");
+    }
+
+    /// Whether every member of process group `pgid` is a zombie (Linux: `/proc`; elsewhere the answer is `false`, and the
+    /// caller waits for the group to be gone).
+    fn only_zombies_in_group(pgid: libc::pid_t) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+        for entry in entries.flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            // `pid (comm) state ppid pgrp ...`: the name may hold anything, so read after the last `)`.
+            let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { continue };
+            let mut fields = rest.split_whitespace();
+            let (state, _ppid, group) = (fields.next(), fields.next(), fields.next());
+            if group.and_then(|g| g.parse::<libc::pid_t>().ok()) == Some(pgid) && state != Some("Z") {
+                return false;
+            }
+        }
+        true
     }
 
     #[test]
