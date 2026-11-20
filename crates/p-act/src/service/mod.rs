@@ -14,6 +14,9 @@ pub mod answer;
 pub mod audit;
 #[cfg(feature = "service-broker")]
 pub mod broker_link;
+#[cfg(any(feature = "broker-test-support", all(test, feature = "service-broker")))]
+#[doc(hidden)]
+pub mod broker_testkit;
 pub mod catalogue;
 #[doc(hidden)]
 pub mod certificate;
