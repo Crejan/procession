@@ -45,10 +45,10 @@ fn socket_dir() -> Option<tempfile::TempDir> {
         if !d.is_dir() {
             continue;
         }
-        if let Ok(t) = tempfile::Builder::new().prefix("pl").tempdir_in(&d) {
-            if t.path().join("run").join("place.sock").as_os_str().len() <= 100 {
-                return Some(t);
-            }
+        if let Ok(t) = tempfile::Builder::new().prefix("pl").tempdir_in(&d)
+            && t.path().join("run").join("place.sock").as_os_str().len() <= 100
+        {
+            return Some(t);
         }
     }
     None
