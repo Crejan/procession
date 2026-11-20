@@ -340,3 +340,66 @@ text to a person should escape too.
   bidirectional characters put into the register behind the door's back.
 - **Not in the first version:** the drift mark and adapter panels (no adapters), adapter forms, a page for imports, the
   release of another's reservation by a *request to the holder*, any text in languages other than English.
+
+### B18. 8, the host side as built (phase 2)
+
+- **`place host sync`** (a service; `--once` for one poll): `GET /api/v1/resources/<id>/notice` with the host token and
+  `If-None-Match`; writes `/run/place/reservation.json` atomically (0644, explicit) with `fetched_at` = the last successful
+  answer, also on `304`. If the copy is missing or unreadable it asks without the tag. A failing poll leaves the copy as it
+  was. One log line when it starts failing and one when it works again. The answer is read with `p_ermit::json` (a repeated
+  key refused), must be a `notice` of this resource, and its text must pass the rule for strings from outside, or nothing is
+  written.
+- **`place host claim` / `unclaim`** (helpers run as root through `sudo -n`): the caller is `SUDO_UID` only (argv names nobody),
+  `SUDO_USER` must equal the account of that uid, the groups are read with `p_ermit::peer::account_groups` and a failing
+  lookup refuses (as on the socket, B7); then `POST resources/<id>/reservations` / `DELETE resources/<id>/reservations` with
+  `{login, groups}`; then one `sync`. **The server unreachable: refused, naming the server.** The register's rules apply to that
+  login as to anyone (a host naming administrator groups does not become an administrator; it cannot release another's place).
+- **New route** (B13 addition): `DELETE resources/<id>/reservations` releases the caller's own place of that resource. A host
+  has no reservation identifier to name (its token reads only the notice and busy), so the SPEC's `DELETE reservations/<rid>` is
+  not enough for 8.4.
+- **`place reserve` / `place release` on a host** (a `[host]` table with a `server`, and neither `--socket` nor `--direct`):
+  `sudo -n /usr/bin/place host claim [id] --purpose .. --until ..` / `unclaim`; the resource defaults to `host.resource` or the
+  short host name; `--holder` is refused (administrators use the server). `PLACE_BINARY` overrides the path the sudo rule names
+  (for tests and unusual installs).
+- **`notice`** prints nothing for a login that is allowed, a free host, no copy or an unreadable one, and only when a session
+  opens (`PAM_TYPE`, if set, is `open_session`); `--desktop` runs `notify-send` where there is one and else prints (the SPEC names
+  `notify-rust`, not available here). **`gate`** exits 1 only when sure (B1's table): a missing, stale or unreadable copy, no
+  `PAM_USER`, or a group lookup that fails while the copy names exempt groups, all let the login through. **`busy`** says
+  "unknown" (4) for a copy that cannot be used.
+- **`install` / `uninstall`**: only the PAM services named in `host.pam_services` (never `cron`, `sudo`, `su`, `systemd-user` or the
+  console login); the gate line goes before the first `account`/`@include` line, the notice line at the end, each ending in
+  `# p-lace host`; `uninstall` removes exactly the marked lines and the three files (autostart, `p-lace-host.service`, a tmpfiles
+  line for `/run/place`) and restores the originals byte for byte; modes of existing files are kept; `--root DIR` writes under
+  `DIR` (images, tests). It does not run `systemctl`, write the sudoers rule (`contrib/p-lace-sudoers.example`) or the token.
+- **https only for the token:** `host.server` must be `https://`, or `http://` to a loopback address; anything else is refused before a
+  token is sent. The token file is read by the secret rules (a regular file, 0600, owned by root or the running user) and is never
+  in an error.
+- **For the proxy documentation (Remote-Name):** every request through the proxy states the person again, and place takes the
+  display name and mail **from that request**: a request without `Remote-Name` clears the stored name, and a request with a
+  different one replaces it. The proxy must send `Remote-User`, `Remote-Groups`, `Remote-Name` and `Remote-Email` on every
+  request (or none of the optional ones, if the names are not wanted: then holders are shown by login). The same holds for the
+  groups: removing a person from a group takes effect at their next request (5.1).
+
+### B19. 11.2, the web UI on htmx (the owner's answer to B17)
+
+The owner wants a library for the page, so the SPEC's htmx with its SSE extension stays (B17's "a small own script" is withdrawn).
+Built: every request of a page is htmx; the page's `#content` refreshes on the server's events (`sse:change`) and after a change
+the page itself made (`place:changed`), and is held back while someone is typing. The one thing htmx cannot do, the JSON content
+type and typed members (B12), is a ~25-line extension of our own (`place-json` in `assets/app.js`); **json-enc is not needed**
+(it would still send strings, not times, lists or numbers). Vendored: htmx 2.0.4 and htmx-ext-sse 2.2.2 with their SHA-256 in
+`assets/vendor/MANIFEST`. htmx is configured without eval and without inline styles so that the Content-Security-Policy of B17
+stands unchanged. Without JavaScript the pages still read.
+
+### B20. 8.1 and 12, outgoing URLs and TLS of the host side (open, waiting for a shared export)
+
+- **Old (12, `[host]`):** `server = ""  # https://place.example.org`, `token_file = "/etc/p-lace/host-token"`; 8.1 says nothing about how the host
+  verifies the server.
+- **Open point:** the host sends a bearer token to `host.server`. The workspace has one rule for outgoing URLs and TLS (`p_act::pact::bundle::
+  check_url`: https with a DNS name, or plain http only to a strict loopback literal; TLS 1.3 only, ring, one root from a PEM). `UreqApi` does
+  not yet follow it: https to any host (an IP literal too), http to `localhost`, TLS 1.2 allowed, public CA roots only, no way to give a site CA. A stopgap
+  refuses credentials, a fragment, spaces and non-ASCII in `host.server`.
+- **New (proposed):** "`[host] tls_root` is the path of a PEM file with the one CA certificate the host trusts for the server (read by the secret
+  rules of the workspace, or the settings rules: it is not secret, so the settings rules); without it the host trusts the system's public roots only if
+  the owner allows that, else refuses `https`. `host.server` must pass the workspace's URL check; TLS is 1.3 only."
+- **Waits for:** p-act (or p-ermit) to export a dependency-free URL check and a small TLS client helper (1.3 only, ring, one root from a PEM). Then
+  p-lace adds `tls_root` and calls them (see `REPORT.md`, "Outgoing URLs and TLS"). Until then a host over `https` to a private CA cannot be tried.

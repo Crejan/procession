@@ -1,18 +1,13 @@
 'use strict';
-// The page's own script: no inline script is allowed (Content-Security-Policy), and the API wants
-// `Content-Type: application/json` on everything that changes something (cross-site requests), which a plain
-// HTML form cannot send. Forms and buttons carry what to send as data-* attributes; this file sends it.
+// What htmx does not do for us, and nothing else (no inline script is allowed: Content-Security-Policy).
+//
+// 1. The API wants `Content-Type: application/json` on everything that changes something (cross-site requests), and
+//    typed members (a time, a list, a number); htmx sends forms as url-encoded text. `place-json` is the few lines of
+//    our own extension that does it (instead of a third vendored file, `json-enc`, which cannot convert types).
+// 2. What to do with the answer of such a request: show a refusal, show a token's secret once, go to a page, or tell the
+//    page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
+// 3. Times in the browser's time zone, and not refreshing a page under someone who is typing.
 (function () {
-  function localTimes() {
-    document.querySelectorAll('time[datetime]').forEach(function (t) {
-      var d = new Date(t.getAttribute('datetime'));
-      if (!isNaN(d.getTime())) {
-        t.title = t.getAttribute('datetime');
-        t.textContent = d.toLocaleString();
-      }
-    });
-  }
-
   function member(el, body) {
     var name = el.getAttribute('name');
     if (!name) { return; }
@@ -32,83 +27,94 @@
     else { body[name] = raw; }
   }
 
-  function collect(form) {
+  // The JSON a form or a button stands for: a form's named fields, or a button's `data-json`, or `{}`.
+  function payload(elt) {
     var body = {};
-    form.querySelectorAll('[name]').forEach(function (el) { member(el, body); });
+    if (elt.getAttribute && elt.getAttribute('data-json')) { return JSON.parse(elt.getAttribute('data-json')); }
+    if (elt.querySelectorAll) {
+      elt.querySelectorAll('[name]').forEach(function (el) { member(el, body); });
+    }
     return body;
   }
 
-  function show(el, text) {
-    var box = el.closest('[data-box]') || document;
-    var out = box.querySelector('.error') || document.querySelector('.error');
+  var extension = {
+    onEvent: function (name, evt) {
+      if (name === 'htmx:configRequest' && evt.detail.verb !== 'get') {
+        evt.detail.headers['Content-Type'] = 'application/json';
+      }
+      return true;
+    },
+    encodeParameters: function (xhr, parameters, elt) {
+      xhr.overrideMimeType('text/json');
+      try { return JSON.stringify(payload(elt)); } catch (e) { return '{}'; }
+    }
+  };
+
+  function show(elt, text) {
+    var box = (elt.closest && elt.closest('[data-box]')) || document;
+    var out = box.querySelector('.error');
     if (out) { out.textContent = text; out.hidden = !text; }
   }
 
-  function send(el, method, url, body) {
-    show(el, '');
-    return fetch(url, {
-      method: method,
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) {
-          var e = data && data.error ? data.error : {};
-          show(el, (e.code || String(res.status)) + ': ' + (e.message || 'the server refused the request'));
-          return;
-        }
-        var after = el.getAttribute('data-after') || 'reload';
-        if (after === 'secret') {
-          var s = document.getElementById('secret');
-          if (s) { s.textContent = data.secret; s.closest('[data-secret-box]').hidden = false; }
-        } else if (after.indexOf('goto:') === 0) {
-          window.location.assign(after.slice(5));
-        } else {
-          window.location.reload();
-        }
-      });
-    }).catch(function () { show(el, 'the server could not be reached'); });
-  }
-
-  document.addEventListener('submit', function (ev) {
-    var form = ev.target.closest('form[data-api]');
-    if (!form) { return; }
-    ev.preventDefault();
-    var body;
-    try { body = collect(form); } catch (e) { show(form, 'a value is not valid'); return; }
-    send(form, form.getAttribute('data-method') || 'POST', form.getAttribute('data-api'), body);
-  });
-
-  document.addEventListener('click', function (ev) {
-    var b = ev.target.closest('button[data-api]');
-    if (!b || b.form) { return; }
-    var ask = b.getAttribute('data-confirm');
-    if (ask && !window.confirm(ask)) { return; }
-    var body = {};
-    var extra = b.getAttribute('data-json');
-    if (extra) { try { body = JSON.parse(extra); } catch (e) { return; } }
-    send(b, b.getAttribute('data-method') || 'DELETE', b.getAttribute('data-api'), body);
-  });
-
-  document.addEventListener('input', function (ev) {
-    var f = ev.target.closest('form');
-    if (f) { f.classList.add('dirty'); }
-  });
-
-  localTimes();
-
-  // Live: the register changed somewhere; show it, unless someone is typing.
-  if (document.body && document.body.hasAttribute('data-live') && window.EventSource) {
-    var timer = null;
-    var source = new EventSource('/api/v1/events');
-    source.addEventListener('change', function () {
-      if (timer) { window.clearTimeout(timer); }
-      timer = window.setTimeout(function () {
-        if (!document.querySelector('form.dirty') && !document.querySelector('input:focus, textarea:focus, select:focus')) {
-          window.location.reload();
-        }
-      }, 400);
+  function localTimes() {
+    document.querySelectorAll('time[datetime]').forEach(function (t) {
+      var d = new Date(t.getAttribute('datetime'));
+      if (!isNaN(d.getTime())) {
+        t.title = t.getAttribute('datetime');
+        t.textContent = d.toLocaleString();
+      }
     });
   }
+
+  function typing() {
+    return !!document.querySelector('form.dirty') || !!document.querySelector('input:focus, textarea:focus, select:focus');
+  }
+
+  function answered(evt) {
+    var elt = evt.detail.elt;
+    if (!elt || !elt.hasAttribute || !elt.hasAttribute('data-act')) { return; }
+    var xhr = evt.detail.xhr;
+    var data = {};
+    try { data = JSON.parse(xhr.responseText); } catch (e) { data = {}; }
+    if (!evt.detail.successful) {
+      var e = data && data.error ? data.error : {};
+      show(elt, (e.code || String(xhr.status)) + ': ' + (e.message || 'the server refused the request'));
+      return;
+    }
+    show(elt, '');
+    var after = elt.getAttribute('data-after') || 'refresh';
+    if (after === 'secret') {
+      var s = document.getElementById('secret');
+      if (s) { s.textContent = data.secret; s.closest('[data-secret-box]').hidden = false; }
+    } else if (after.indexOf('goto:') === 0) {
+      window.location.assign(after.slice(5));
+      return;
+    }
+    var form = elt.closest && elt.closest('form');
+    if (form) { form.classList.remove('dirty'); }
+    if (after !== 'secret') { window.htmx.trigger(document.body, 'place:changed'); }
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { member: member, payload: payload, extension: extension, answered: answered };
+  }
+  if (typeof window === 'undefined') { return; }
+
+  if (window.htmx) {
+    window.htmx.defineExtension('place-json', extension);
+  }
+  document.addEventListener('DOMContentLoaded', localTimes);
+  document.addEventListener('htmx:afterSettle', localTimes);
+  document.addEventListener('htmx:afterRequest', answered);
+  document.addEventListener('htmx:sendError', function (evt) {
+    if (evt.detail.elt) { show(evt.detail.elt, 'the server could not be reached'); }
+  });
+  // A refresh of the page's content (from the server's events) never takes the page from under someone who is typing.
+  document.addEventListener('htmx:beforeRequest', function (evt) {
+    if (evt.detail.elt && evt.detail.elt.id === 'content' && typing()) { evt.preventDefault(); }
+  });
+  document.addEventListener('input', function (ev) {
+    var f = ev.target.closest && ev.target.closest('form');
+    if (f) { f.classList.add('dirty'); }
+  });
 })();

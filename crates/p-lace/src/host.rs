@@ -133,7 +133,7 @@ impl NoticeFile {
 
     /// A file that fails this is refused whole (README: a state file of a program's own that fails validation when
     /// read back).
-    fn validate(&self) -> std::result::Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         let plain = |s: &str, max: usize| text::check(s).is_ok() && s.chars().count() <= max;
         if self.schema_version != 1 {
             return Err("schema_version is not 1");

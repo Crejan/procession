@@ -10,6 +10,7 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod host;
+pub mod hostcmd;
 pub mod identity;
 pub mod import;
 pub mod links;

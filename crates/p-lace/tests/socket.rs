@@ -79,7 +79,7 @@ impl World {
         let mut all = vec!["place".to_owned(), "--config".into(), self.base.path().join("p-lace.toml").display().to_string(), "--socket".into(), self.sock.display().to_string()];
         all.extend(args.iter().map(|a| (*a).to_owned()));
         // the client has a runtime of its own: run it on a thread of its own
-        tokio::task::spawn_blocking(move || std::thread::spawn(move || run(all, &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None })).join().unwrap()).await.unwrap()
+        tokio::task::spawn_blocking(move || std::thread::spawn(move || run(all, &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None, ..Env::process() })).join().unwrap()).await.unwrap()
     }
 
     async fn boss(&self, args: &[&str]) -> Outcome {
@@ -177,7 +177,7 @@ async fn through_the_socket_and_direct_say_the_same() {
             move || {
                 let mut all = vec!["place".to_owned(), "--config".into(), w2.0.join("p-lace.toml").display().to_string(), "--direct".into(), "--database".into(), w2.1.display().to_string()];
                 all.extend(a);
-                run(all, &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: Some(Actor::new("bob", &["users"], Surface::Cli)) })
+                run(all, &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: Some(Actor::new("bob", &["users"], Surface::Cli)), ..Env::process() })
             }
         })
         .await
@@ -242,12 +242,12 @@ async fn the_socket_is_mode_0666_in_a_directory_that_is_made_and_a_stale_one_is_
 #[test]
 fn an_unreachable_server_is_exit_1_with_the_way_out() {
     let dir = tempfile::tempdir().unwrap();
-    let out = run(["place", "--config", &dir.path().join("none.toml").display().to_string(), "--socket", &dir.path().join("nothing").display().to_string(), "list"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None });
+    let out = run(["place", "--config", &dir.path().join("none.toml").display().to_string(), "--socket", &dir.path().join("nothing").display().to_string(), "list"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
     assert_eq!(out.code, 1);
     assert!(out.stderr.contains("cannot reach the server") && out.stderr.contains("nothing") && out.stderr.contains("--direct"), "{out:?}");
     assert_eq!(out.stdout, "");
     // `--database` without `--direct` is a usage error
-    let out = run(["place", "--database", "/x", "list"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None });
+    let out = run(["place", "--database", "/x", "list"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
     assert_eq!(out.code, 2);
 }
 

@@ -1,4 +1,4 @@
-# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API and the web UI
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API, the web UI and the host side
 
 ## What is built
 
@@ -173,6 +173,81 @@ that builds the body the way `app.js` does). All crate tests under umask 022, 00
 form-to-JSON conversion, `datetime-local` handling, the confirm dialogs, the secret display, the reload on events and the
 rendering and layout are untested. The pages were never seen by a person. htmx and its SSE extension are not there.
 Accessibility, small screens (the CSS is responsive by construction, not by look) and dark mode were not looked at.
+
+## The host side (SPEC 8, phase 2)
+
+`hostcmd.rs`, `host.rs` (decisions), `contrib/` (the host and server units, a sudoers example). `place host sync|claim|unclaim|
+notice|gate|busy|install|uninstall`, and `place reserve`/`release` on a host through `sudo -n ... host claim|unclaim`. The
+network sits behind `HostApi`; the real implementation is `ureq` with rustls, https only (or loopback http), the token from a
+0600 file. Details and the decisions I had to take: `spec-changes.md` B18.
+
+**Run:** `tests/host_cmd.rs` (20): `sync` against the **real router** in process (first write, 304 renews `fetched_at`, a change,
+a wiped copy, a damaged copy, the server down leaves the copy as it was, revoked and wrong-resource tokens, a 5xx, answers that are
+another resource's, not a notice, with a repeated key, with an unknown member, with hostile text: none is written), the loop's two
+log lines with the poll interval passed and no real waiting, `caller_from_sudo` (every way `SUDO_UID`/`SUDO_USER` can be wrong; a
+failing group lookup refuses), `claim`/`unclaim` through the server by the register's rules and recorded with surface `host`
+(`not-allowed`, `held`, a host naming `site-admins` cannot release another's place, another resource), the server down refuses and
+names it, the commands through `run()` (claim then a refreshed copy, refusals, `notice`/`gate`/`busy` matrix over fixture copies
+including stale, unreadable, groups that cannot be read, `PAM_TYPE`), `install`/`uninstall` against fixture PAM files
+(order, marks, idempotent, byte-for-byte restore, modes, a missing service skipped, other services untouched), the token file's
+modes and that no token is in an error, https/loopback only, the host's resource name, and `place reserve`/`release` through a
+fake `sudo` that records its arguments (argv names no user) into the real binary, which refuses because nothing listens.
+All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** the real TCP and TLS connection (`UreqApi`: certificate validation, redirects, timeouts, proxies) was never made:
+blocked here, so `sync` and `claim` have not talked to a real server over the network. Not run: PAM (`pam_exec` with `sshd`/`gdm`),
+`sudo` itself and a sudoers rule, systemd units (`systemd-analyze verify` was not run), `systemd-tmpfiles`, a desktop notification,
+`gate` as root on a real login, `install` on a real `/etc`. The sync loop's real sleep. `notify-rust` is not used.
+`sync_once`'s write-failure test is skipped when run by an account a read-only directory does not stop (root).
+
+**The vendored htmx files arrived** (`assets/vendor/htmx.min.js`, `sse.js`; I recorded their SHA-256 in `MANIFEST` and the
+embedded-bytes test now really runs). htmx reports version 2.0.4; `sse.js` carries no version, recorded as `unversioned` (to
+ask the owner). (Superseded: see the next section.) A `build.rs` now makes cargo rebuild when `assets/`
+changes (rust-embed bakes the folder in and cargo did not notice a new file).
+
+## The pages on htmx (the owner's answer to B17)
+
+htmx 2.0.4 and htmx-ext-sse 2.2.2 (versions and SHA-256 checked against what the owner reported and recorded in `assets/vendor/
+MANIFEST`; the embedded-bytes test runs). Every request of a page is now htmx (`hx-post|put|patch|delete`, `hx-confirm`,
+`hx-swap="none"`), and the page refreshes `#content` on the server's events and after its own changes. `assets/app.js` shrank to
+what htmx cannot do: the extension `place-json` (JSON body, typed members, the `Content-Type` header of B12), showing a refusal
+or a token's secret, localising times, and holding a refresh back while someone types. No third vendored file (json-enc could not
+convert types). htmx is configured without eval, inline styles and history, same-origin only; the CSP is unchanged.
+
+**Run:** `tests/ui.rs` (16) now also checks the wiring on every page (script order, `hx-ext` on the body, the SSE connection, the
+content refresh address, the htmx settings, none of the htmx features that need eval, every request `hx-swap="none"` and only to
+the API) and that every form and **button** names an existing route with members the API takes. New `tests/app_js.rs` runs
+`tests/app_js_test.js` under **node** against stand-ins for the browser: typed members (time to ISO, list, int, bool, json, prefix,
+null-empty), what a form or button stands for, the extension (JSON and header except for GET), what happens with an answer
+(success refreshes, a refusal is shown as text, a secret is shown once, goto, ignoring elements that are not ours), the typing
+guard, the dirty mark. All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** still no browser. Real htmx has not processed these pages (attribute inheritance of `hx-ext` from `<body>`
+merged with `hx-ext="sse"` on `<main>`, the SSE extension reconnecting, `hx-select`/`outerHTML` swaps of `#content`, the
+`DELETE` with a JSON body, `htmx:afterRequest`'s `detail.successful`), nor have layout, dark mode or small screens been seen.
+The node test stands in for the DOM and for htmx's event objects as I read the 2.0.4 source and docs, not as I watched them run.
+
+## Outgoing URLs and TLS (the host side's `UreqApi` against the workspace's rule)
+
+The workspace has one rule (`p_act::pact::bundle::check_url`: plain `http` only to a strict loopback literal, otherwise `https` with a DNS
+name; TLS 1.3 only through the `ring` provider; `ureq` pinned `=3.5.2`). `UreqApi` (src/hostcmd.rs) **does not follow it exactly**:
+
+| | workspace (p-act `pact`) | p-lace `UreqApi` |
+|---|---|---|
+| `ureq` version | `=3.5.2`, `default-features = false` | now `=3.5.2`, `default-features = false`, feature `rustls` (same as `pact-tls`); before this step it was `"3"` (the lock had 3.5.2) |
+| URL rule | `check_url`: https with a DNS name or http to a strict loopback literal (`127.x.y.z` dotted, `::1`); never `localhost`, never an IP literal off loopback; no credentials, fragment, control or non-ASCII character, length limit | https to **any** host (an IP literal too); http to `localhost` or any loopback address (`is_loopback`); no length limit. **Added now, only as a stopgap and not the rule:** a URL with a space, control or non-ASCII character, `@` (credentials) or `#` is refused, because `https://place.example.org@evil.example` would otherwise send the token to `evil.example` |
+| TLS versions | TLS 1.3 only (`tls13_only_provider`, `ureq`'s `unversioned_rustls_crypto_provider`) | `ureq`'s defaults: TLS 1.2 and 1.3 |
+| trust | a root from the bundle (`tls_root`), no public roots | `ureq`'s default roots (public CAs); **no way to give a site CA**, and `[host]` has no `tls_root` |
+
+Can p-lace call `check_url`? Only through `p_act`'s `pact` feature, which is `formats` (signing: `base64`, `tempfile`, `thiserror`, `ring`,
+serde with `raw_value`) plus the agent-side signer: more than a URL rule, and `p-lace` should not carry the approval formats. I did **not**
+copy the function. What p-act (or p-ermit, which every crate already has) would have to export:
+1. a dependency-free module (say `p_ermit::url`, or `p_act::url` without `formats`) with `check_url`, `is_loopback_literal`, `is_dns_name`,
+   plain `std`;
+2. a TLS helper behind its own small feature (`ureq/rustls`, `rustls` with `ring`, no `formats`): the 1.3-only provider and a function that
+   builds an agent from a root PEM, so that `pact` and `place` configure TLS in one place;
+3. then `[host]` gets `tls_root` (a path to a PEM, a secret-style read) like the bundle's, and `UreqApi::new` calls the shared `check_url`
+   and the shared agent builder. Until then the table above is the truth, and a host over `https` to a private CA cannot be tried.
 
 ## Assumed, for the owner to confirm
 

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Resources{% endblock %}
 {% block content %}
+<div id="content" hx-get="{{ refresh }}" hx-trigger="sse:change, place:changed from:body" hx-select="#content" hx-target="this" hx-swap="outerHTML">
 <h1>Resources</h1>
 <form class="filters" method="get" action="/">
 <label>Kind <input name="kind" value="{{ kind }}"></label>
@@ -29,5 +30,6 @@
 {% for l in c.links %}<a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.title }}</a> {% endfor %}
 </article>
 {% endfor %}
+</div>
 </div>
 {% endblock %}

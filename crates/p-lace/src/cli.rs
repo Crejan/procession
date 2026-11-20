@@ -23,6 +23,7 @@ use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, R
 use crate::client::{Client, ClientError};
 use crate::config::{Config, Dur, DEFAULT_PATH};
 use crate::host::{holder_line, NoticeHolder};
+use crate::hostcmd::{self, HostEnv};
 use crate::identity::{socket_actor, SystemAccounts};
 use crate::import::{parse as parse_import, MAX_IMPORT_BYTES};
 use crate::model::{Actor, ResourceDef, Surface};
@@ -119,10 +120,10 @@ pub enum Command {
         /// The resource.
         id: String,
     },
-    /// Reserve a resource.
+    /// Reserve a resource (on a host with a `[host]` configuration: this host, through `sudo place host claim`).
     Reserve {
-        /// The resource.
-        id: String,
+        /// The resource (on a host: this host by default).
+        id: Option<String>,
         /// What you do with it.
         #[arg(long, default_value = "")]
         purpose: String,
@@ -141,10 +142,10 @@ pub enum Command {
         #[command(flatten)]
         whose: Whose,
     },
-    /// Release a reservation (someone else's: administrators).
+    /// Release a reservation (someone else's: administrators; on a host: this host's, through `sudo place host unclaim`).
     Release {
-        /// The resource.
-        id: String,
+        /// The resource (on a host: this host by default).
+        id: Option<String>,
         #[command(flatten)]
         whose: Whose,
     },
@@ -225,10 +226,74 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// What runs on a host that has the notice capability: sync, claim, notice, gate, busy, install.
+    Host {
+        /// What to do.
+        #[command(subcommand)]
+        command: HostCommand,
+        /// Where the copy of the reservation lives (default `/run/place`).
+        #[arg(long, global = true, hide = true, value_name = "DIR")]
+        state_dir: Option<PathBuf>,
+    },
     /// Run the server: the local socket, the HTTP API on `server.listen` (empty: off) and the sweep.
     Serve,
     /// Who the server thinks you are.
     Me,
+}
+
+/// `place host ...`
+#[derive(Debug, Subcommand)]
+pub enum HostCommand {
+    /// Keep the copy of this host's reservation (a service).
+    Sync {
+        /// Poll once and exit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// Reserve this host for the person who ran `sudo` (a helper, not for people to call directly).
+    Claim {
+        /// The resource (default: this host's).
+        id: Option<String>,
+        /// What you do with it.
+        #[arg(long, default_value = "")]
+        purpose: String,
+        #[command(flatten)]
+        ending: Ending,
+    },
+    /// Release this host for the person who ran `sudo`.
+    Unclaim {
+        /// The resource (default: this host's).
+        id: Option<String>,
+    },
+    /// Print who holds this host, for a login (PAM and the desktop).
+    Notice {
+        /// Show a desktop notification instead.
+        #[arg(long)]
+        desktop: bool,
+    },
+    /// The account-phase check: exit 1 to refuse a login while the host is reserved and enforced.
+    Gate,
+    /// Is this host reserved, from the local copy? Exit 0 free, 3 reserved, 4 unknown.
+    Busy {
+        /// Treat "unknown" as free.
+        #[arg(long = "fail-open")]
+        fail_open: bool,
+    },
+    /// Write the PAM lines, the autostart file, the unit and the tmpfiles line.
+    Install {
+        /// Under this directory instead of `/` (for tests and images).
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        /// The program the lines name.
+        #[arg(long, default_value = hostcmd::DEFAULT_BINARY)]
+        binary: String,
+    },
+    /// Remove exactly what `install` wrote.
+    Uninstall {
+        /// Under this directory instead of `/`.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 /// `place token ...`
@@ -391,13 +456,15 @@ pub struct Env {
     pub tz: TimeZone,
     /// Who is calling: `None` is the running process's account.
     pub actor: Option<Actor>,
+    /// What `place host ...` reads from its surroundings.
+    pub host: HostEnv,
 }
 
 impl Env {
     /// The real clock, the system zone and the running account.
     #[must_use]
     pub fn process() -> Self {
-        Self { now: Timestamp::now(), tz: TimeZone::system(), actor: None }
+        Self { now: Timestamp::now(), tz: TimeZone::system(), actor: None, host: HostEnv::default() }
     }
 }
 
@@ -545,7 +612,7 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
 }
 
 /// The text of an answer, and the exit code it carries.
-fn render(reply: &Reply, check: bool) -> (u8, String) {
+pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
     let ok = |s: String| (0, s);
     match reply {
         Reply::Resources { resources } => ok(list_text(resources)),
@@ -634,6 +701,8 @@ fn members_into_def(id: &str, m: Members) -> ResourceDef {
     }
 }
 
+const NEEDS_ID: &str = "a resource id is needed (only a host with a [host] configuration has a default)";
+
 fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
     let (now, tz) = (env.now, &env.tz);
     let mut check = false;
@@ -647,14 +716,14 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
         }
         Command::Show { id, history } => Request::Show { resource: id, history },
         Command::Who { id } => Request::Who { resource: id },
-        Command::Reserve { id, purpose, ending: e } => Request::Reserve { resource: id, purpose, until: ending(&e, now, tz)? },
+        Command::Reserve { id, purpose, ending: e } => Request::Reserve { resource: id.ok_or(NEEDS_ID)?, purpose, until: ending(&e, now, tz)? },
         Command::Extend { id, ending: e, open_ended, whose } => {
             if !open_ended && e.until.is_none() && e.duration.is_none() {
                 return Err("extend needs --until, --for or --open-ended".to_owned());
             }
             Request::Extend { which: which(id, whose), until: ending(&e, now, tz)? }
         }
-        Command::Release { id, whose } => Request::Release { which: which(id, whose) },
+        Command::Release { id, whose } => Request::Release { which: which(id.ok_or(NEEDS_ID)?, whose) },
         Command::Share { id, logins, whose } => Request::Share { which: which(id, whose), logins },
         Command::Unshare { id, logins, whose } => Request::Unshare { which: which(id, whose), logins },
         Command::HandOver { id, login, whose } => Request::HandOver { which: which(id, whose), to: login },
@@ -724,7 +793,7 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
             TokenCommand::Revoke { id } => Request::TokenRevoke { id },
         },
         Command::Me => Request::Me,
-        Command::Serve => return Err("serve is handled before a request is built".to_owned()),
+        Command::Serve | Command::Host { .. } => return Err("handled before a request is built".to_owned()),
     };
     Ok((req, check))
 }
@@ -766,13 +835,24 @@ where
     if matches!(cli.command, Command::Serve) {
         return serve(&cli);
     }
-    let (request, check) = match request_of(cli.command, env) {
-        Ok(r) => r,
-        Err(why) => return fail(2, &why),
-    };
     let config = match Config::load(cli.config.as_deref().unwrap_or_else(|| std::path::Path::new(DEFAULT_PATH))) {
         Ok(c) => c,
         Err(e) => return fail(1, &e.to_string()),
+    };
+    if let Command::Host { command, state_dir } = cli.command {
+        let mut host = env.host.clone();
+        if state_dir.is_some() {
+            host.state_dir = state_dir;
+        }
+        return host_command(command, &config, &host, env);
+    }
+    // On a host (a `[host]` configuration), reserve and release go through the sudo helpers, not the register's socket.
+    if !config.host.server.is_empty() && !cli.direct && cli.socket.is_none() && matches!(&cli.command, Command::Reserve { .. } | Command::Release { .. }) {
+        return via_sudo(cli.command, env);
+    }
+    let (request, check) = match request_of(cli.command, env) {
+        Ok(r) => r,
+        Err(why) => return fail(2, &why),
     };
     if !cli.direct {
         let socket = cli.socket.unwrap_or_else(|| PathBuf::from(&config.server.socket));
@@ -865,5 +945,163 @@ fn serve(cli: &Cli) -> Outcome {
     match result {
         Ok(()) => Outcome { code: 0, stdout: String::new(), stderr: String::new() },
         Err(why) => fail(1, &why),
+    }
+}
+
+fn host_text(reply: &Reply) -> String {
+    render(reply, false).1
+}
+
+/// `place reserve` / `place release` on a host: run the helper through `sudo -n` (one sudo rule, SPEC 8.4).
+fn via_sudo(command: Command, env: &Env) -> Outcome {
+    let (verb, id, extra) = match command {
+        Command::Reserve { id, purpose, ending: e } => {
+            let until = match ending(&e, env.now, &env.tz) {
+                Ok(u) => u,
+                Err(why) => return fail(2, &why),
+            };
+            let mut extra = vec!["--purpose".to_owned(), purpose];
+            if let Some(u) = until {
+                extra.extend(["--until".to_owned(), u.to_string()]);
+            }
+            ("claim", id, extra)
+        }
+        Command::Release { id, whose } => {
+            if whose.holder.is_some() {
+                return fail(2, "--holder is for an administrator through the server, not on a host");
+            }
+            ("unclaim", id, Vec::new())
+        }
+        _ => return fail(2, "not a host command"),
+    };
+    let sudo = env.host.sudo.clone().unwrap_or_else(|| PathBuf::from("sudo"));
+    let binary = env.host.var("PLACE_BINARY").unwrap_or_else(|| hostcmd::DEFAULT_BINARY.to_owned());
+    let mut args = vec!["-n".to_owned(), binary, "host".to_owned(), verb.to_owned()];
+    args.extend(id);
+    args.extend(extra);
+    match std::process::Command::new(&sudo).args(&args).output() {
+        Ok(o) => Outcome {
+            code: o.status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        },
+        Err(e) => fail(1, &format!("cannot run sudo: {}", e.kind())),
+    }
+}
+
+fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env) -> Outcome {
+    let cfg = &config.host;
+    let state_dir = host.state_dir();
+    let stale = std::time::Duration::from_secs(u64::try_from(cfg.stale_after.0.as_secs()).unwrap_or(900));
+    let ok = |s: String| Outcome { code: 0, stdout: s, stderr: String::new() };
+    match command {
+        HostCommand::Sync { once } => {
+            let (resource, api) = match (host.resource(cfg), host.api(cfg)) {
+                (Ok(r), Ok(a)) => (r, a),
+                (Err(e), _) | (_, Err(e)) => return fail(1, &e),
+            };
+            let poll = std::time::Duration::from_secs(u64::try_from(cfg.poll.0.as_secs()).unwrap_or(30));
+            if once {
+                let mut st = hostcmd::SyncState::default();
+                return match hostcmd::sync_once(api.as_ref(), &state_dir, &resource, env.now, &mut st) {
+                    Ok(_) => ok(String::new()),
+                    Err(e) => fail(1, &e.to_string()),
+                };
+            }
+            hostcmd::run_sync(
+                api.as_ref(),
+                &state_dir,
+                &resource,
+                poll,
+                &Timestamp::now,
+                &mut |line| eprintln!("{line}"),
+                &mut |d| {
+                    std::thread::sleep(d);
+                    true
+                },
+            );
+            ok(String::new())
+        }
+        HostCommand::Claim { id, purpose, ending: e } => {
+            let until = match ending(&e, env.now, &env.tz) {
+                Ok(u) => u,
+                Err(why) => return fail(2, &why),
+            };
+            let (resource, api) = match (id.map_or_else(|| host.resource(cfg), Ok), host.api(cfg)) {
+                (Ok(r), Ok(a)) => (r, a),
+                (Err(e), _) | (_, Err(e)) => return fail(1, &e),
+            };
+            let caller = match hostcmd::caller_from_sudo(host.var("SUDO_UID").as_deref(), host.var("SUDO_USER").as_deref(), host.accounts().as_ref()) {
+                Ok(c) => c,
+                Err(why) => return fail(1, &why),
+            };
+            match hostcmd::claim(api.as_ref(), &cfg.server, &resource, &caller, &purpose, until) {
+                Ok(r) => {
+                    sync_after(api.as_ref(), &state_dir, &resource, env.now);
+                    ok(host_text(&Reply::Reservation(r)))
+                }
+                Err(hostcmd::ClaimError::Unreachable(m) | hostcmd::ClaimError::Refused(m)) => fail(1, &m),
+            }
+        }
+        HostCommand::Unclaim { id } => {
+            let (resource, api) = match (id.map_or_else(|| host.resource(cfg), Ok), host.api(cfg)) {
+                (Ok(r), Ok(a)) => (r, a),
+                (Err(e), _) | (_, Err(e)) => return fail(1, &e),
+            };
+            let caller = match hostcmd::caller_from_sudo(host.var("SUDO_UID").as_deref(), host.var("SUDO_USER").as_deref(), host.accounts().as_ref()) {
+                Ok(c) => c,
+                Err(why) => return fail(1, &why),
+            };
+            match hostcmd::unclaim(api.as_ref(), &cfg.server, &resource, &caller) {
+                Ok(()) => {
+                    sync_after(api.as_ref(), &state_dir, &resource, env.now);
+                    ok(format!("released {}\n", shown(&resource, 64)))
+                }
+                Err(hostcmd::ClaimError::Unreachable(m) | hostcmd::ClaimError::Refused(m)) => fail(1, &m),
+            }
+        }
+        HostCommand::Notice { desktop } => {
+            if host.var("PAM_TYPE").is_some_and(|t| t != "open_session") {
+                return ok(String::new());
+            }
+            let login = host.var("PAM_USER").filter(|u| !u.is_empty()).or_else(|| host.accounts().user(p_ermit::peer::own_uid()).map(|(l, _)| l)).unwrap_or_default();
+            let Some(text) = hostcmd::run_notice(&state_dir, &login, env.now, stale) else { return ok(String::new()) };
+            if desktop {
+                // best effort: `notify-send` where there is one (the SPEC names `notify-rust`, which is not available here)
+                let sent = std::process::Command::new("notify-send").args(["--app-name=place", "This host is reserved", &text]).status().is_ok_and(|s| s.success());
+                if sent {
+                    return ok(String::new());
+                }
+            }
+            ok(format!("{text}\n"))
+        }
+        HostCommand::Gate => {
+            let Some(user) = host.var("PAM_USER").filter(|u| !u.is_empty()) else { return ok(String::new()) };
+            match hostcmd::run_gate(&state_dir, &user, host.accounts().as_ref(), env.now, stale) {
+                crate::host::Gate::Allow => ok(String::new()),
+                crate::host::Gate::Deny(why) => Outcome { code: crate::host::EXIT_REFUSED, stdout: format!("{why}\n"), stderr: String::new() },
+            }
+        }
+        HostCommand::Busy { fail_open } => {
+            let b = hostcmd::run_busy(&state_dir, env.now, stale, fail_open);
+            Outcome { code: b.code, stdout: if b.stdout.is_empty() { String::new() } else { format!("{}\n", b.stdout) }, stderr: if b.stderr.is_empty() { String::new() } else { format!("{}\n", b.stderr) } }
+        }
+        HostCommand::Install { root, binary } => match hostcmd::install(&root, cfg, &binary) {
+            Ok(r) => ok(r.iter().map(|l| format!("{l}\n")).collect::<String>() + "Now: systemctl daemon-reload && systemctl enable --now p-lace-host && systemd-tmpfiles --create\n"),
+            Err(e) => fail(1, &e),
+        },
+        HostCommand::Uninstall { root } => match hostcmd::uninstall(&root, cfg) {
+            Ok(r) => ok(r.iter().map(|l| format!("{l}\n")).collect()),
+            Err(e) => fail(1, &e),
+        },
+    }
+}
+
+/// After a claim or release: one sync, so that the notice is right before the command returns. A failing sync is said,
+/// not fatal: the register has the change either way.
+fn sync_after(api: &dyn hostcmd::HostApi, state_dir: &std::path::Path, resource: &str, now: Timestamp) {
+    let mut st = hostcmd::SyncState::default();
+    if let Err(e) = hostcmd::sync_once(api, state_dir, resource, now, &mut st) {
+        eprintln!("place: done, but the local copy was not refreshed: {e}");
     }
 }
