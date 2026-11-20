@@ -507,7 +507,7 @@ text and a byte order mark; the reading is `p_act::settings`'s, the same for all
 }
 ```
 
-(`max_waiting`, default 16, is the only other member.) `probe setup` and `probe
+(`max_waiting`, default 16, is the only other member: the calls being rated, waiting or performed at once; the next is answered busy.) `probe setup` and `probe
 sys kit` read it too: `setup --if-due` for the key path and the host key, `sys kit` for
 the certificate's path. Passed: `probe serve --config /etc/probe.json` gets as far as
 `probe serve: for alice, pledge reachable`. Did not pass: `probe serve: /etc/probe.json:

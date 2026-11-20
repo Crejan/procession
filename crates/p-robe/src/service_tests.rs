@@ -29,6 +29,8 @@ use crate::runner::InProcess;
 use crate::service::{Handled, SERVICE_NAME, Service, Settings, ToolCall};
 use crate::store::UsedStore;
 
+mod golden;
+
 const HOST: &str = "testhost";
 
 fn keygen(args: &[&str]) {
@@ -202,6 +204,9 @@ impl Seen {
 enum Plan {
     Approve(PathBuf),
     ApproveAfter(Duration, PathBuf),
+    /// Runs this (the world changes while the person decides), then approves.
+    #[cfg(feature = "test-verbs")]
+    ApproveAfterDoing(Arc<dyn Fn() + Send + Sync>, PathBuf),
     /// Approves once `seen` has counted that many keepalive comments: what a test shows about the
     /// stream is then not a matter of how fast the machine is (it waits at most a minute).
     ApproveWhen(Seen, usize, PathBuf),
@@ -227,25 +232,17 @@ enum Plan {
 }
 
 struct FakePledge {
-    dir: PathBuf,
+    /// Removed with the fake (its guard), after its listener thread is told to stop.
+    dir: crate::testdir::Dir,
     socket: PathBuf,
     plan: Arc<Mutex<Plan>>,
     events: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
 }
 
-/// A directory where a Unix socket can be bound: `/tmp/claude` when it is there.
-fn socket_dir() -> PathBuf {
-    let base = if Path::new("/tmp/claude").is_dir() { PathBuf::from("/tmp/claude") } else { std::env::temp_dir() };
-    let dir = base.join(format!("pr{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    dir
-}
-
 impl FakePledge {
     fn start(host_key: &PublicKey, plan: Plan) -> FakePledge {
-        let dir = socket_dir();
+        let dir = crate::testdir::for_sockets("pr");
         let socket = dir.join("service.sock");
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
         listener.set_nonblocking(true).unwrap();
@@ -274,8 +271,14 @@ impl FakePledge {
         *self.plan.lock().unwrap() = plan;
     }
 
+    /// What pledge saw, without the bytes of each request (see [`FakePledge::request_bytes`]).
     fn events(&self) -> Vec<String> {
-        self.events.lock().unwrap().clone()
+        self.events.lock().unwrap().iter().filter(|e| !e.starts_with("request-bytes ")).cloned().collect()
+    }
+
+    /// The request documents pledge was sent, as text.
+    fn request_bytes(&self) -> Vec<String> {
+        self.events.lock().unwrap().iter().filter_map(|e| e.strip_prefix("request-bytes ").map(String::from)).collect()
     }
 
     fn count(&self, prefix: &str) -> usize {
@@ -295,7 +298,6 @@ impl FakePledge {
 impl Drop for FakePledge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -315,6 +317,7 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
         other => return log(format!("not-a-submit {other:?}")),
     };
     let hash = submit.hash();
+    log(format!("request-bytes {}", String::from_utf8_lossy(submit.request().as_bytes())));
     // The service's signature over its request must verify under the host key.
     log(match verify_request(submit.request(), submit.request_sig(), host_key) {
         Ok(()) => format!("submit {hash} request-verified"),
@@ -328,6 +331,11 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
         Plan::Approve(path) => answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY),
         Plan::ApproveAfter(wait, path) => {
             std::thread::sleep(*wait);
+            answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY);
+        }
+        #[cfg(feature = "test-verbs")]
+        Plan::ApproveAfterDoing(change, path) => {
+            change();
             answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY);
         }
         Plan::ApproveWhen(seen, at_least, path) => {
@@ -405,13 +413,35 @@ struct Rig {
 }
 
 #[cfg(feature = "test-verbs")]
+static AT_EXIT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Has `dir` removed when the test process exits (`atexit`: it runs when the harness ends the process, after a failure too).
+#[cfg(feature = "test-verbs")]
+fn remove_at_exit(dir: &Path) {
+    extern "C" fn remove() {
+        if let Ok(mut path) = AT_EXIT.lock()
+            && let Some(path) = path.take()
+        {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+    *AT_EXIT.lock().unwrap() = Some(dir.to_path_buf());
+    // SAFETY: registers a plain function that touches only a static.
+    unsafe { libc::atexit(remove) };
+}
+
+#[cfg(feature = "test-verbs")]
 fn sandbox() -> &'static PathBuf {
     crate::rate::SANDBOX.get_or_init(|| {
         use std::os::unix::fs::PermissionsExt;
         // Modes written out: under a umask of 0002 (an account with a group of its own name) `create_dir` would make
         // `open/` group-writable, and the rule that nothing is rated lower under a directory others can write would
         // then rightly keep the worst rating.
-        let dir = std::fs::canonicalize(crate::testdir::new("sandbox")).unwrap();
+        // One for the whole process (`rate` reads it), so no test's guard owns it: it is removed when the process exits.
+        let guard = crate::testdir::new("sandbox");
+        let dir = std::fs::canonicalize(&*guard).unwrap();
+        remove_at_exit(&guard);
+        std::mem::forget(guard);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         for sub in ["open", "private"] {
             std::fs::create_dir(dir.join(sub)).unwrap();
@@ -441,7 +471,7 @@ fn make_service(
         Signer::certified(&pki.service).unwrap(),
         UsedStore::new(used),
         link,
-        Box::new(runner),
+        crate::service::ProbeActions::new(Box::new(runner)),
         Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
     );
     (service, log)
@@ -849,6 +879,24 @@ fn a_store_that_cannot_be_written_means_no_call() {
     assert_eq!(rig.pledge.count("submit"), 0);
 }
 
+#[cfg(feature = "test-verbs")]
+#[test]
+fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_service_unrated() {
+    // Everything the service's own code does for a call happens inside a slot: a full service answers busy before it rates, so
+    // a call that `rate` would have refused as invalid is told busy while the service is full (and the refusal when it is not).
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
+    let first = Arc::new(sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let waiting = {
+        let (rig, first) = (rig.clone(), first.clone());
+        std::thread::spawn(move || rig.outcome(&first))
+    };
+    rig.pledge.wait_for("submit");
+    let bad = rig.jan("test read", &["not-absolute"]);
+    assert_eq!(rig.handle(&bad), Handled::Busy, "full: busy, not refused");
+    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
+    assert_eq!(word(&rig.outcome(&bad)), "refused/invalid", "not full: the refusal it always was");
+}
+
 #[test]
 fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() {
     let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
@@ -908,7 +956,7 @@ fn the_dispatchers_exit_codes_reach_the_agent_as_the_documented_outcomes_and_the
             InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
             16,
         );
-        service.runner = Box::new(Fixed { rc, asked: asked.clone() });
+        service.actions.runner = Box::new(Fixed { rc, asked: asked.clone() });
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
             Handled::Outcome { outcome, .. } => assert_eq!(word(&outcome), expected, "rc {rc}"),
@@ -961,7 +1009,7 @@ fn a_run_that_may_have_started_is_failed_and_only_a_certain_not_started_is_unava
             InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
             16,
         );
-        service.runner = Box::new(Canned(Mutex::new(Some(given))));
+        service.actions.runner = Box::new(Canned(Mutex::new(Some(given))));
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
             Handled::Outcome { outcome, .. } => assert_eq!(word(&outcome), expected, "{exact}"),
@@ -1094,6 +1142,32 @@ mod with_test_verbs {
         });
         let rig = Rig::with(rig_plan, 16, Some(before));
         (rig, link)
+    }
+
+    #[test]
+    fn a_link_retargeted_while_the_person_decides_is_rated_again_before_anything_runs_and_the_core_refuses_it() {
+        // The rating is a function of the parameters and of the files: the service rates at the submit (a link to the open
+        // file: harmless) and the core rates again, with the same caller, right before it performs. The link was retargeted to
+        // a secret file in between: it rates above what was approved, so nothing is performed (not even the dispatcher is
+        // started), and the agent is told to try later. The refusal is the core's own (`rating-rose`), not the dispatcher's.
+        let rig = Rig::new(Plan::Silent);
+        let sandbox = sandbox().clone();
+        let tag = new_id();
+        let link = sandbox.join("open").join(&tag);
+        let (harmless, secret) = (sandbox.join("open").join(format!("{tag}-a")), sandbox.join("private").join(&tag));
+        std::fs::write(&harmless, "hello").unwrap();
+        std::fs::write(&secret, "secret").unwrap();
+        std::os::unix::fs::symlink(&harmless, &link).unwrap();
+        let (l, s) = (link.clone(), secret.clone());
+        let change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = std::fs::remove_file(&l);
+            std::os::unix::fs::symlink(&s, &l).unwrap();
+        });
+        rig.pledge.set(Plan::ApproveAfterDoing(change, rig.pki.automatic.clone())); // harmless: automatic is enough
+        let sent = rig.jan("test read", &[link.to_str().unwrap()]);
+        assert_eq!(word(&rig.outcome(&sent)), "refused/try-later");
+        assert!(rig.log_has("exact=rating-rose"), "{:?}", rig.log);
+        assert!(rig.ran().is_empty(), "nothing was performed: {:?}", rig.ran());
     }
 
     #[test]
@@ -1393,8 +1467,7 @@ mod streaming {
         // The person answers only after five comments have been seen: the order is what is shown, not
         // how many fit in a stretch of wall time.
         rig.pledge.set(Plan::ApproveWhen(out.seen.clone(), 5, rig.pki.confirmed.clone()));
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(100);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(100));
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!("tok"))), &AtomicBool::new(false), &mut out);
 
         let (_, status, _) = out.head.clone().unwrap();
@@ -1430,8 +1503,7 @@ mod streaming {
             before: Some(Box::new(move || seen.wait_for(5))),
         };
         let (service, _) = make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16);
-        let mut mcp = Mcp::new(&service);
-        mcp.keepalive = Duration::from_millis(100);
+        let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!(1))), &AtomicBool::new(false), &mut out);
         let after_running = out.comments();
         assert!(after_running >= 5, "{after_running} comments while the person was asked and the verb ran");
@@ -1468,8 +1540,7 @@ mod streaming {
     fn without_a_progress_token_the_answer_is_plain_json_when_it_is_decided() {
         let rig = Rig::new(Plan::Silent);
         rig.pledge.set(Plan::ApproveAfter(Duration::from_millis(400), rig.pki.confirmed.clone()));
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(50);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
         let mut out = Recorder::new();
         mcp.serve(&request(&rig.jan("sys kit", &[]), None), &AtomicBool::new(false), &mut out);
         assert_eq!(content_type(&out), "application/json");
@@ -1481,8 +1552,7 @@ mod streaming {
     #[test]
     fn a_client_that_is_gone_when_a_write_fails_cancels_the_call_and_nothing_runs() {
         let rig = Rig::new(Plan::Silent);
-        let mut mcp = Mcp::new(&rig.service);
-        mcp.keepalive = Duration::from_millis(50);
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
         let mut out = Recorder::new();
         out.fail_after_head = true;
         let sent = rig.jan("sys kit", &[]);
@@ -1765,7 +1835,8 @@ mod http_tests {
         let rig = Rig::new(Plan::Silent);
         rig.pledge.set(Plan::Approve(rig.pki.automatic.clone()));
         let service = service_of(&rig);
-        let socket = socket_dir().join("probe.sock");
+        let socket_dir = crate::testdir::for_sockets("pr");
+        let socket = socket_dir.join("probe.sock");
         runtime().block_on(async {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             let (stop, shutdown) = tokio::sync::oneshot::channel();
@@ -1792,5 +1863,181 @@ mod http_tests {
             tokio::time::timeout(Duration::from_secs(3), server).await.expect("the loop ended").unwrap();
         });
         assert_eq!(rig.pledge.count("submit"), 2);
+    }
+
+    /// What bounds the threads stuck in `rate` (a stat on a hung mount): a call takes its waiting slot (`max_waiting`) **before**
+    /// the core runs `rate`, for a caller nobody has verified, and holds it for as long as the call lives. As written in the SPEC
+    /// under the known limits.
+    mod stuck_in_rate {
+        use super::*;
+        use p_act::rating::Rating;
+        use p_act::service::outcome::Outcome as Told;
+        use p_act::service::{Actions, Approved, Caller, Rejected, ToolSpec};
+        use std::sync::atomic::AtomicUsize;
+
+        /// Probe's actions, but `rate` does not return until released: a stat that waits on a mount that hangs.
+        struct Stuck {
+            inner: crate::service::ProbeActions,
+            entered: Arc<AtomicUsize>,
+            release: Arc<AtomicBool>,
+        }
+
+        impl Actions for Stuck {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+
+            fn catalogue(&self) -> &[ToolSpec] {
+                self.inner.catalogue()
+            }
+
+            fn instructions(&self) -> &str {
+                self.inner.instructions()
+            }
+
+            fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+                self.inner.arguments_ok(action, params)
+            }
+
+            fn rate(&self, _: &Caller, _: &str, _: &[String]) -> Result<Rating, Rejected> {
+                self.entered.fetch_add(1, Ordering::SeqCst);
+                while !self.release.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(Rejected::Invalid("released".into()))
+            }
+
+            fn perform(
+                &self,
+                caller: &Caller,
+                approved: Approved,
+                id: &str,
+                until: i64,
+                action: &str,
+                params: &[String],
+            ) -> (Told, String) {
+                self.inner.perform(caller, approved, id, until, action, params)
+            }
+        }
+
+        /// How many calls get into `rate` when `clients` connect, each with its own call, and stay (or go at once).
+        /// `expect` calls must get into `rate`; the next must not (and, when the service is full, is answered busy).
+        fn reached(
+            clients: usize,
+            stay: bool,
+            max_waiting: usize,
+            expect: usize,
+        ) -> (usize, Option<(u16, Option<String>)>) {
+            let runtime = runtime();
+            let rig = Rig::new(Plan::Silent);
+            let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+            let runner = InProcess {
+                audit_file: rig.audit.clone(),
+                lock_dir: rig.dispatcher_dir.path().join("locks"),
+                user: "probe".into(),
+                before: None,
+            };
+            let actions = Stuck {
+                inner: crate::service::ProbeActions::new(Box::new(runner)),
+                entered: entered.clone(),
+                release: release.clone(),
+            };
+            let service = Arc::new(p_act::service::Service::new(
+                Settings {
+                    host: HOST.into(),
+                    person: "jan".into(),
+                    confirmed: rig.pki.public(&rig.pki.confirmed),
+                    automatic: rig.pki.public(&rig.pki.automatic),
+                    max_waiting,
+                },
+                Signer::certified(&rig.pki.service).unwrap(),
+                UsedStore::new(&rig.used),
+                rig.pledge.link(),
+                actions,
+                Box::new(|_| {}),
+            ));
+            let socket_dir = crate::testdir::for_sockets("pr");
+            let socket = socket_dir.join("probe.sock");
+            // Whatever happens below (an assertion that fails included) the stuck `rate`s are released, so that a failure is a
+            // failure and not a runtime that never ends.
+            struct Release(Arc<AtomicBool>);
+            impl Drop for Release {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            // Declared after the runtime, so that it is dropped before it: the runtime waits for its blocking threads.
+            let _release = Release(release.clone());
+            let calls: Vec<Sent> = (0..clients).map(|_| rig.jan("sys kit", &[])).collect();
+            runtime.block_on(async {
+                let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
+                let mut kept = Vec::new();
+                let mut refused = None;
+                for (index, sent) in calls.iter().enumerate() {
+                    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+                    // What the count must reach for this call, read **before** it is sent: read after, a call that is quick
+                    // has been counted already and the test would wait for one more, which never comes.
+                    let want = entered.load(Ordering::SeqCst) + 1;
+                    stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
+                    // The call is in `rate` (stuck) before the next client comes; then this one stays or goes.
+                    if index < expect {
+                        // One that must get in: it is waited for for as long as a loaded machine needs (a minute), never taken
+                        // for a refusal because it is slow.
+                        let until = Instant::now() + Duration::from_secs(60);
+                        while entered.load(Ordering::SeqCst) < want {
+                            assert!(
+                                Instant::now() < until,
+                                "call {index} of {expect} that must get in did not, in a minute"
+                            );
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    } else {
+                        // One that must not: it is given a good while to show it does (and, where it is answered, the answer is read).
+                        let until = Instant::now() + Duration::from_millis(1500);
+                        while entered.load(Ordering::SeqCst) < want && Instant::now() < until {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        assert!(
+                            entered.load(Ordering::SeqCst) < want,
+                            "call {index} got into rate: past the bound of {expect}"
+                        );
+                        let reply = tokio::time::timeout(
+                            Duration::from_secs(if stay { 2 } else { 30 }),
+                            read_reply(&mut stream),
+                        )
+                        .await;
+                        refused = reply.ok().map(|r| (r.status, r.header("retry-after").map(str::to_string)));
+                        break;
+                    }
+                    if stay {
+                        kept.push(stream);
+                    }
+                }
+                let count = entered.load(Ordering::SeqCst);
+                release.store(true, Ordering::SeqCst);
+                drop(kept);
+                let _ = stop.send(());
+                let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+                (count, refused)
+            })
+        }
+
+        #[test]
+        fn while_the_clients_stay_and_the_service_allows_more_the_connection_limit_bounds_the_calls_in_rate() {
+            let (count, _) = reached(crate::http::MAX_CONNECTIONS + 6, true, 1000, crate::http::MAX_CONNECTIONS);
+            assert_eq!(count, crate::http::MAX_CONNECTIONS, "the 65th connection is not accepted while 64 are held");
+        }
+
+        #[test]
+        fn clients_that_have_gone_cannot_add_calls_in_rate_beyond_max_waiting_and_the_next_is_answered_busy_unrated() {
+            let max_waiting = 16;
+            let (count, refused) = reached(max_waiting + 20, false, max_waiting, max_waiting);
+            // Every call that is rated holds a slot while it is in `rate`: the clients go, the threads stay stuck, and the slots
+            // with them. Before the slot moved ahead of `rate`, 100 calls got in here (more than the 64 connections).
+            assert_eq!(count, max_waiting, "calls in rate at once");
+            assert_eq!(refused, Some((503, Some("5".to_string()))), "the next one: busy, Retry-After, never rated");
+        }
     }
 }

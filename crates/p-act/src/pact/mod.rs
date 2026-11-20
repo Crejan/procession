@@ -18,6 +18,8 @@ pub mod mcp;
 pub mod outcome;
 pub mod rt;
 pub mod sshsig;
+#[cfg(all(test, feature = "pact-tls"))]
+pub(crate) mod testnet;
 pub mod transport;
 
 #[cfg(test)]

@@ -245,6 +245,9 @@ impl Record {
         };
         members.insert("schema_version".into(), 1.into());
         members.insert("seq".into(), (self.seq + 1).into());
+        // The time is the clock's, as it said (read under the lock that orders entries, `Shared::append`): never changed here.
+        // What orders the record is `seq` and `prev`; a time earlier than the entry before is reported by `read_and_verify`
+        // as a clock notice, not as a break.
         members.insert("time".into(), now.to_string().into());
         members.insert("prev".into(), self.last_hash.clone().map_or(Value::Null, Value::String));
         let line = serde_json::to_vec(&Value::Object(members)).map_err(|e| Error::Refused(e.to_string()))?;
@@ -275,6 +278,20 @@ pub struct Report {
     pub breaks: Vec<Break>,
     /// `Some(seq)` if earlier entries were removed (the first `seq` is above 1).
     pub starts_at: Option<u64>,
+    /// Entries whose time is earlier than the entry before: the clock went back. Not a break (the order is `seq` and
+    /// `prev`), only a notice.
+    pub clock_back: Vec<ClockBack>,
+}
+
+/// An entry written after the clock went back.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClockBack {
+    /// The 1-based line.
+    pub line: usize,
+    /// The entry's `seq`.
+    pub seq: u64,
+    /// By how many seconds its time is earlier than the entry before.
+    pub seconds: i64,
 }
 
 /// Reads and verifies the record without needing `pledge serve`. Reading goes
@@ -330,7 +347,7 @@ pub fn read_and_verify(path: &Path) -> Result<Report> {
                 if let (Some(then), Some(now)) = (last_time, time)
                     && now < *then
                 {
-                    note("time is earlier than the entry before");
+                    report.clock_back.push(ClockBack { line: number, seq, seconds: then.unix() - now.unix() });
                 }
             }
             (_, None) => note("no seq"),

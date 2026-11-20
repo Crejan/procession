@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
 use crate::model::{Event, Person, Reservation, Resource};
+use crate::token::TokenRecord;
 
 /// What one transaction may do. Every method may fail with [`Error::Storage`].
 pub trait Tx {
@@ -28,8 +29,8 @@ pub trait Tx {
     /// Insert or replace an open reservation. Refuses with `held` if another open reservation of the same resource
     /// has the same holder: the partial unique index of the SPEC, the second line behind the checks.
     fn put_reservation(&mut self, r: Reservation) -> Result<()>;
-    /// Remove an open reservation (it is closed; the history is the events).
-    fn remove_reservation(&mut self, id: Uuid) -> Result<()>;
+    /// Close an open reservation at `at`: it is no longer open (a store may keep the row; the history is the events).
+    fn close_reservation(&mut self, id: Uuid, at: Timestamp) -> Result<()>;
     /// A person by login.
     fn person(&self, login: &str) -> Result<Option<Person>>;
     /// Insert or replace a person.
@@ -38,6 +39,16 @@ pub trait Tx {
     fn append_event(&mut self, e: Event) -> Result<()>;
     /// The history of a resource, oldest first.
     fn events_of(&self, resource: &str) -> Result<Vec<Event>>;
+    /// The highest sequence number of any event, 0 if there is none.
+    fn last_event_seq(&self) -> Result<u64>;
+    /// Events of every resource with a sequence number above `seq`, oldest first, at most `limit`.
+    fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>>;
+    /// Insert or replace a token record.
+    fn put_token(&mut self, t: TokenRecord) -> Result<()>;
+    /// Every token record.
+    fn tokens(&self) -> Result<Vec<TokenRecord>>;
+    /// Remove a token by id; whether there was one.
+    fn remove_token(&mut self, id: &str) -> Result<bool>;
 }
 
 /// Runs transactions: all writes of the closure happen, or none.
@@ -56,6 +67,7 @@ struct State {
     reservations: BTreeMap<Uuid, Reservation>,
     persons: BTreeMap<String, Person>,
     events: Vec<Event>,
+    tokens: BTreeMap<String, TokenRecord>,
 }
 
 /// A store in memory. A transaction works on a copy and replaces the state only if it succeeds.
@@ -122,7 +134,7 @@ impl Tx for MemTx<'_> {
         self.0.reservations.insert(r.id, r);
         Ok(())
     }
-    fn remove_reservation(&mut self, id: Uuid) -> Result<()> {
+    fn close_reservation(&mut self, id: Uuid, _at: Timestamp) -> Result<()> {
         self.0.reservations.remove(&id);
         Ok(())
     }
@@ -140,5 +152,21 @@ impl Tx for MemTx<'_> {
     }
     fn events_of(&self, resource: &str) -> Result<Vec<Event>> {
         Ok(self.0.events.iter().filter(|e| e.resource == resource).cloned().collect())
+    }
+    fn last_event_seq(&self) -> Result<u64> {
+        Ok(self.0.events.len() as u64)
+    }
+    fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
+        Ok(self.0.events.iter().filter(|e| e.seq > seq).take(limit).cloned().collect())
+    }
+    fn put_token(&mut self, t: TokenRecord) -> Result<()> {
+        self.0.tokens.insert(t.id.clone(), t);
+        Ok(())
+    }
+    fn tokens(&self) -> Result<Vec<TokenRecord>> {
+        Ok(self.0.tokens.values().cloned().collect())
+    }
+    fn remove_token(&mut self, id: &str) -> Result<bool> {
+        Ok(self.0.tokens.remove(id).is_some())
     }
 }

@@ -251,6 +251,74 @@ fn description_of(v: &Value, out: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+fn pattern_of(p: &Value) -> Result<&str, String> {
+    p.as_str()
+        .filter(|p| p.len() <= MAX_PATTERN && p.bytes().all(|b| (b' '..0x7f).contains(&b)))
+        .ok_or_else(|| "the pattern is not printable ASCII of at most 512 characters".into())
+}
+
+/// A whole number member that must be there and be at most `ceiling` (positions are described exactly, never widened or
+/// clamped: a number that is not as the format says is a fault).
+fn exact_number(v: Option<&Value>, least: usize, ceiling: usize, what: &str) -> Result<usize, String> {
+    v.and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (least..=ceiling).contains(n))
+        .ok_or_else(|| format!("{what} is missing or not a whole number from {least} to {ceiling}"))
+}
+
+/// `params` described by position (`prefixItems`), **for the model only**: the schema is passed on as data (the names as the
+/// `title` of each entry reach the model's client with the tool's input schema) and nothing is enforced that was not before:
+/// the bounds are the number of positions and the largest `maxLength` (never above the format's). A call with fewer than
+/// `minItems` items is not refused here; the service refuses it. Exactly these members and nothing else, or the tool is
+/// dropped: `prefixItems` of 1 to 64 entries each with `type` `string`, `title`, `maxLength` and optionally `pattern`;
+/// `items` `false`; `minItems` and `maxItems` with `maxItems` the number of entries.
+fn positional_params(params: &Value) -> Result<(Value, usize, usize), String> {
+    let prefix = params.get("prefixItems").and_then(Value::as_array).ok_or("prefixItems is not an array")?;
+    if prefix.is_empty() || prefix.len() > MAX_PARAMS {
+        return Err("prefixItems is empty or has more entries than a call may have parameters".into());
+    }
+    if params.get("items") != Some(&json!(false)) {
+        return Err("params has prefixItems and its items is not false".into());
+    }
+    let max_items = exact_number(params.get("maxItems"), prefix.len(), prefix.len(), "maxItems")?;
+    let min_items = exact_number(params.get("minItems"), 0, max_items, "minItems")?;
+    let mut entries = Vec::with_capacity(prefix.len());
+    let mut names: Vec<&str> = Vec::new();
+    let mut longest = 0;
+    for (i, entry) in prefix.iter().enumerate() {
+        let entry = entry.as_object().ok_or_else(|| format!("prefixItems entry {i} is not an object"))?;
+        if let Some(other) = entry.keys().find(|k| !["type", "title", "maxLength", "pattern"].contains(&k.as_str())) {
+            return Err(format!(
+                "prefixItems entry {i} has a member `{}` that is not one of type, title, maxLength, pattern",
+                short(other)
+            ));
+        }
+        if entry.get("type").and_then(Value::as_str) != Some("string") {
+            return Err(format!("prefixItems entry {i} is not a string"));
+        }
+        let title = entry
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| text::is_position_name(t))
+            .ok_or_else(|| format!("prefixItems entry {i} has no title of the form [a-z][a-z0-9_]{{0,31}}"))?;
+        if names.contains(&title) {
+            return Err(format!("prefixItems entry {i} repeats the title `{title}`"));
+        }
+        names.push(title);
+        let max_len = exact_number(entry.get("maxLength"), 1, MAX_PARAM_BYTES, "maxLength")?;
+        longest = longest.max(max_len);
+        let mut kept = json!({"type": "string", "title": title, "maxLength": max_len});
+        if let Some(p) = entry.get("pattern") {
+            // Data for the client, never evaluated here.
+            kept["pattern"] = json!(pattern_of(p)?);
+        }
+        entries.push(kept);
+    }
+    let schema =
+        json!({"type": "array", "prefixItems": entries, "items": false, "minItems": min_items, "maxItems": max_items});
+    Ok((schema, max_items, longest))
+}
+
 /// The service's `inputSchema`, checked and cleaned, and the bounds `pact` enforces.
 fn check_schema(schema: &Value, settings: &Settings) -> Result<(Value, Bounds), String> {
     check_forbidden(schema, "the top")?;
@@ -273,25 +341,25 @@ fn check_schema(schema: &Value, settings: &Settings) -> Result<(Value, Bounds), 
     if !type_is(params, "array") {
         return Err("params is not an array".into());
     }
-    let items = params.get("items").ok_or("params has no items")?;
-    check_forbidden(items, "params.items")?;
-    if !type_is(items, "string") {
-        return Err("params.items is not a string".into());
-    }
-    let (max_items, item_max_len) = (
-        number(params.get("maxItems"), MAX_PARAMS, MAX_PARAMS, "maxItems")?,
-        number(items.get("maxLength"), MAX_PARAM_BYTES, MAX_PARAM_BYTES, "maxLength")?,
-    );
-    let mut item_schema = json!({"type": "string", "maxLength": item_max_len});
-    if let Some(p) = items.get("pattern") {
-        let p = p
-            .as_str()
-            .filter(|p| p.len() <= MAX_PATTERN && p.bytes().all(|b| (b' '..0x7f).contains(&b)))
-            .ok_or("the pattern is not printable ASCII of at most 512 characters")?;
-        // Passed on as data and never evaluated here: the service enforces the class.
-        item_schema["pattern"] = json!(p);
-    }
-    let mut params_schema = json!({"type": "array", "items": item_schema, "maxItems": max_items});
+    let (mut params_schema, max_items, item_max_len) = if params.get("prefixItems").is_some() {
+        positional_params(params)?
+    } else {
+        let items = params.get("items").ok_or("params has no items")?;
+        check_forbidden(items, "params.items")?;
+        if !type_is(items, "string") {
+            return Err("params.items is not a string".into());
+        }
+        let (max_items, item_max_len) = (
+            number(params.get("maxItems"), MAX_PARAMS, MAX_PARAMS, "maxItems")?,
+            number(items.get("maxLength"), MAX_PARAM_BYTES, MAX_PARAM_BYTES, "maxLength")?,
+        );
+        let mut item_schema = json!({"type": "string", "maxLength": item_max_len});
+        if let Some(p) = items.get("pattern") {
+            // Passed on as data and never evaluated here: the service enforces the class.
+            item_schema["pattern"] = json!(pattern_of(p)?);
+        }
+        (json!({"type": "array", "items": item_schema, "maxItems": max_items}), max_items, item_max_len)
+    };
     description_of(params, &mut params_schema)?;
 
     let claim = props.get("claim");
@@ -528,6 +596,155 @@ mod tests {
             vec![list(vec![tool("rt_procs", "d", schema(json!({}))), tool("rt_procs", "e", schema(json!({})))])],
         );
         assert!(c.tools.is_empty() && log.iter().any(|l| l.contains("not unique")), "{log:?}");
+    }
+
+    fn positional_schema() -> Value {
+        schema(json!({
+            "prefixItems": [
+                {"type": "string", "title": "pid", "maxLength": 10, "pattern": "^[0-9]+$"},
+                {"type": "string", "title": "user", "maxLength": 32},
+            ],
+            "items": false,
+            "minItems": 1,
+            "maxItems": 2,
+        }))
+    }
+
+    #[test]
+    fn parameters_described_by_position_pass_as_data_and_nothing_is_enforced_that_was_not() {
+        let one = |s: Value| build(&[svc("probe", "a.example")], vec![list(vec![tool("rt_procs", "d", s)])]);
+        let (c, log) = one(positional_schema());
+        assert!(log.is_empty(), "{log:?}");
+        let t = &c.tools[0];
+        let p = &t.schema["properties"]["params"];
+        assert_eq!(
+            *p,
+            json!({
+                "type": "array",
+                "prefixItems": [
+                    {"type": "string", "title": "pid", "maxLength": 10, "pattern": "^[0-9]+$"},
+                    {"type": "string", "title": "user", "maxLength": 32},
+                ],
+                "items": false,
+                "minItems": 1,
+                "maxItems": 2,
+            })
+        );
+        // The bounds: the number of positions, the longest of them; the minimum is not enforced (the service does).
+        assert_eq!(t.bounds, Bounds { max_items: 2, item_max_len: 32, claim_max_len: 200 });
+        // The names are in what the client is offered.
+        assert_eq!(c.to_mcp()[0]["inputSchema"]["properties"]["params"]["prefixItems"][1]["title"], "user");
+        // A description of `params` still passes, as for a listing without positions.
+        let mut described = positional_schema();
+        described["properties"]["params"]["description"] = json!("pid, then the user's name");
+        assert_eq!(
+            one(described).0.tools[0].schema["properties"]["params"]["description"],
+            "pid, then the user's name"
+        );
+        // Without a minimum given: refused (the service says it exactly).
+        let mut s = positional_schema();
+        s["properties"]["params"].as_object_mut().unwrap().remove("minItems");
+        assert!(one(s).0.tools.is_empty());
+    }
+
+    #[test]
+    fn each_malformed_prefix_items_drops_that_tool_alone_with_a_logged_reason() {
+        let tweak = |change: &dyn Fn(&mut Value)| {
+            let mut s = positional_schema();
+            change(&mut s["properties"]["params"]);
+            s
+        };
+        let cases: Vec<(&str, Value)> = vec![
+            ("not an array", tweak(&|p| p["prefixItems"] = json!("x"))),
+            (
+                "empty",
+                tweak(&|p| {
+                    p["prefixItems"] = json!([]);
+                    p["maxItems"] = json!(0);
+                    p["minItems"] = json!(0);
+                }),
+            ),
+            (
+                "65 entries",
+                tweak(&|p| {
+                    p["prefixItems"] = json!(
+                        (0..65)
+                            .map(|i| json!({"type": "string", "title": format!("p{i}"), "maxLength": 5}))
+                            .collect::<Vec<_>>()
+                    );
+                    p["maxItems"] = json!(65);
+                }),
+            ),
+            ("an entry that is not an object", tweak(&|p| p["prefixItems"][0] = json!("pid"))),
+            ("an unknown member in an entry", tweak(&|p| p["prefixItems"][0]["default"] = json!("1"))),
+            ("a description in an entry", tweak(&|p| p["prefixItems"][0]["description"] = json!("the pid"))),
+            ("an entry that is not a string", tweak(&|p| p["prefixItems"][0]["type"] = json!("integer"))),
+            (
+                "no type",
+                tweak(&|p| {
+                    p["prefixItems"][0].as_object_mut().unwrap().remove("type");
+                }),
+            ),
+            (
+                "no title",
+                tweak(&|p| {
+                    p["prefixItems"][0].as_object_mut().unwrap().remove("title");
+                }),
+            ),
+            ("a title with a capital", tweak(&|p| p["prefixItems"][0]["title"] = json!("Pid"))),
+            ("a title of 33 characters", tweak(&|p| p["prefixItems"][0]["title"] = json!("a".repeat(33)))),
+            ("a title that is not a string", tweak(&|p| p["prefixItems"][0]["title"] = json!(7))),
+            ("a title twice", tweak(&|p| p["prefixItems"][1]["title"] = json!("pid"))),
+            (
+                "no maxLength",
+                tweak(&|p| {
+                    p["prefixItems"][0].as_object_mut().unwrap().remove("maxLength");
+                }),
+            ),
+            ("a maxLength of 0", tweak(&|p| p["prefixItems"][0]["maxLength"] = json!(0))),
+            ("a maxLength over 512", tweak(&|p| p["prefixItems"][0]["maxLength"] = json!(513))),
+            ("a pattern that is not ASCII", tweak(&|p| p["prefixItems"][0]["pattern"] = json!("é"))),
+            ("a pattern over 512", tweak(&|p| p["prefixItems"][0]["pattern"] = json!("a".repeat(513)))),
+            ("a pattern that is not a string", tweak(&|p| p["prefixItems"][0]["pattern"] = json!(1))),
+            (
+                "no items",
+                tweak(&|p| {
+                    p.as_object_mut().unwrap().remove("items");
+                }),
+            ),
+            ("items true", tweak(&|p| p["items"] = json!(true))),
+            ("items a schema", tweak(&|p| p["items"] = json!({"type": "string", "maxLength": 5}))),
+            (
+                "no maxItems",
+                tweak(&|p| {
+                    p.as_object_mut().unwrap().remove("maxItems");
+                }),
+            ),
+            ("maxItems below the entries", tweak(&|p| p["maxItems"] = json!(1))),
+            ("maxItems above the entries", tweak(&|p| p["maxItems"] = json!(3))),
+            (
+                "no minItems",
+                tweak(&|p| {
+                    p.as_object_mut().unwrap().remove("minItems");
+                }),
+            ),
+            ("minItems above maxItems", tweak(&|p| p["minItems"] = json!(3))),
+            ("minItems negative", tweak(&|p| p["minItems"] = json!(-1))),
+            ("a forbidden keyword on params", tweak(&|p| p["oneOf"] = json!([]))),
+        ];
+        for (what, s) in cases {
+            let tools = vec![
+                tool("rt_procs", "d", s),
+                tool("sys_kit", "Rated: open, none, none. No arguments.", schema(json!({"maxItems": 0}))),
+            ];
+            let (c, log) = build(&[svc("probe", "a.example")], vec![list(tools)]);
+            assert_eq!(
+                c.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                ["sys_kit"],
+                "{what}: that tool alone is dropped"
+            );
+            assert_eq!(log.len(), 1, "{what}: {log:?}");
+        }
     }
 
     #[test]

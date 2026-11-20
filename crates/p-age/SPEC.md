@@ -86,12 +86,17 @@ answer, a refusal with its reason:
 3. The delegation's person is enabled for the broker (in the site file and
    active in `directory.json`) and not blocked.
 4. That person may have this action carried out on this host
-   (`doc/approvals.md`, R10): one of the delegation's groups (read from the
-   extension `groups@procession` of the agent's certificate,
+   (`doc/approvals.md`, R10): every group the delegation names (read from
+   the extension `groups@procession` of the agent's certificate,
    `doc/approval-formats.md`, section 3.1, and from nowhere else) is a
-   group the person is in, and is among the groups that the service's
-   binding names for this host. Where a group may log in (`access`) plays
-   no part.
+   group the person is in at that moment (by `directory.json`'s `members`;
+   a group the site file does not name counts as not a member), and at
+   least one of them is among the groups that the service's binding names
+   for this host. Every one, not one: a delegation can only narrow what the
+   person has, and a service that grants by the certificate's groups may
+   believe them only because the broker refuses a delegation that names
+   more. Where a group may log in (`access`) plays no part. Stage 3: not
+   built.
 Then it passes the request to that person's pledge. If that pledge is not
 connected, the broker keeps the request and passes it on when the pledge
 connects; per agent it keeps as many as the site's setting allows (five by
@@ -100,6 +105,21 @@ waits until the request's deadline, and no longer. An approval that comes back g
 signature over the same request, with the time) and both go to the service.
 A refusal or a decline goes back as it is. At the deadline the broker
 forgets the request.
+
+**A held answer given again.** An answer that was not delivered (the service's
+connection broke, and a dead one is noticed only after 90 seconds of silence) is
+held, and given again when the same bytes are submitted. A held **`approved`** is
+not given as it was: the approval is the pledge's and stays the same bytes, but
+the clearance is the broker's and is **made anew, with `at` = now**, after the
+checks for the request are run again at that moment (the approval's key is not
+blocked; the delegation is registered, not ended or withdrawn, its person not
+blocked, no blocked key behind it; the broker is ready; the person is enabled).
+If one no longer passes, the answer is `refused` with that reason, held in place
+of the approval, and the log has `approval-lost:<code>` (the not-ready rule is
+the same: `not-ready` or `directory-stale`). One rule, with no age test on the old
+clearance: a resubmission within the 60 seconds a service accepts a clearance for
+gets a new one as well. The first delivery, to a connection that holds the
+request, is as it always was.
 
 It does not check the approval. That is the service's.
 

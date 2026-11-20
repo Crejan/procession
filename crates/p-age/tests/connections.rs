@@ -992,3 +992,73 @@ async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_he
     let answer = service_answer(&mut waiting).await;
     assert!(matches!(answer.outcome, Outcome::Approved(_)), "{answer:?}");
 }
+
+/// A test that fails leaves nothing behind: the world's directory (the configuration file, the socket and the keys are
+/// in it) is a `TempDir`, removed when the test's stack unwinds. The test makes one fail on purpose, in a thread.
+#[test]
+fn a_test_that_fails_leaves_no_directory_behind() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        let w = World::new();
+        let config = config_file(&w);
+        tx.send((w.keys.dir.path().to_path_buf(), config)).unwrap();
+        panic!("a test that fails");
+    })
+    .join();
+    assert!(failed.is_err());
+    let (dir, config) = rx.recv().unwrap();
+    assert!(!dir.exists(), "{} is left behind", dir.display());
+    assert!(!config.exists(), "{} is left behind", config.display());
+}
+
+/// A request whose service connection died, and an approval that came back while nobody held it.
+async fn approved_while_nobody_holds_it(w: &World) -> (Client, p_act::exchange::Submit) {
+    let mut pledge = open_pledge(w).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+    register(w, &mut pledge).await;
+    let submit = w.submit(1, 500);
+    let mut service = open_service(w);
+    service.send(&submit_line(&submit)).await;
+    assert_eq!(pledge.recv_type().await, "submit");
+    drop(service);
+    wait_held(w, 1).await;
+    let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
+    pledge.send(&approval_line(hash_of(&submit), &approval)).await;
+    wait_logged(w, 1).await; // the answer is in the broker's hands, with the clearance of this moment
+    (pledge, submit)
+}
+
+#[tokio::test]
+async fn a_held_approval_delivered_on_a_resubmission_90_seconds_later_has_a_clearance_made_then() {
+    let w = World::new();
+    let (_pledge, submit) = approved_while_nobody_holds_it(&w).await;
+    let first_at = w.clock.unix();
+    w.clock.advance(90); // the silence after which a dead connection is noticed
+    let mut again = open_service(&w);
+    again.send(&submit_line(&submit)).await;
+    let answer = service_answer(&mut again).await;
+    let Outcome::Approved(approved) = &answer.outcome else { panic!("approved: {answer:?}") };
+    let clearance = approved.clearance.as_ref().expect("a clearance");
+    assert_eq!(clearance.clearance.at().unix(), first_at + 90, "`at` is when the broker issued it: now");
+    // it verifies, for this request and this approval, under the broker's key
+    verify_clearance(&clearance.clearance, clearance.clearance_sig(), &w.ca(), approved.approval()).unwrap();
+    assert!(clearance.clearance.covers(submit.request()));
+    // and one within the 60 s after that gets a new one again
+    w.clock.advance(20);
+    let mut third = open_service(&w);
+    third.send(&submit_line(&submit)).await;
+    let Outcome::Approved(approved) = service_answer(&mut third).await.outcome else { panic!("approved") };
+    assert_eq!(approved.clearance.as_ref().unwrap().clearance.at().unix(), first_at + 110);
+}
+
+#[tokio::test]
+async fn a_person_blocked_after_the_approval_is_refused_person_on_the_resubmission() {
+    let w = World::new();
+    let (_pledge, submit) = approved_while_nobody_holds_it(&w).await;
+    w.broker.block_person("jan".into(), p_age::register::Actor::Administrator { uid: 0, account: None }).await;
+    w.clock.advance(90);
+    let mut again = open_service(&w);
+    again.send(&submit_line(&submit)).await;
+    assert_eq!(refusal(&service_answer(&mut again).await), BrokerReason::Person);
+    assert_eq!(w.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-lost:person"));
+}

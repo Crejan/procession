@@ -24,8 +24,19 @@ pact = ["formats", "dep:ureq"]
 guard-preserve-order = ["formats", "serde_json/preserve_order"]
 # TOML settings files (`p_act::settings::read_toml`): `toml` 0.9 and `serde`, and nothing of `formats`. Off by default.
 toml = ["p-ermit/toml"]
+# The service side (`p_act::service`): the core every service shares, blocking, no runtime. Uses what `formats` has.
+service = ["formats"]
+# The service's HTTP listener and the MCP protocol half (`p_act::service::http`, `mcp`): `hyper` on `tokio`. Depends on `service`.
+service-http = ["service", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:rustls", "dep:rustls-pki-types", "dep:tokio-rustls"]
+# The client end of a TLS 1.3 connection to the site's broker (`p_act::broker_tls`): blocking `rustls`, no runtime.
+broker-tls = ["formats", "dep:rustls", "dep:rustls-pki-types"]
+# The service's side of the broker transport (`p_act::service` with `Approver::Broker`): `service` and `broker-tls`.
+service-broker = ["service", "broker-tls"]
 # TLS for `pact`'s HTTP client (stage 2). Without it `pact` speaks plain http only.
-pact-tls = ["pact", "ureq/rustls", "dep:rustls"]
+pact-tls = ["pact", "https-client"]
+# The https client that every program uses to send something to a server it names (`p_act::https`): TLS 1.3 only, one root from
+# a PEM, `ureq` =3.5.2. Needs nothing of `formats`.
+https-client = ["dep:ureq", "ureq/rustls", "dep:rustls"]
 
 [[bin]]
 name = "pact"
@@ -36,15 +47,27 @@ required-features = ["pact"]
 libc = "0.2"
 # The checks on a settings file and the peer lookup of a Unix socket, which `p_act::settings` and `p_act::peer` re-export.
 p-ermit = { path = "../p-ermit", version = "0.1.0" }
-ureq = { version = "3", default-features = false, optional = true }
+# Pinned to the exact version: `pact`'s https rests on two `unversioned` APIs of `ureq` that it does not promise to keep (the crypto
+# provider that makes TLS 1.3 the only version, and `Agent::with_parts` that the tests dial a Unix socket through). An upgrade
+# must be checked against the tests `tls::a_server_that_speaks_only_tls12_is_refused` and the ones that use `src/pact/testnet.rs`.
+ureq = { version = "=3.5.2", default-features = false, optional = true }
 # Only to recognise a refused certificate in an error of the TLS handshake (feature pact-tls).
-rustls = { version = "0.23", default-features = false, optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
+rustls-pki-types = { version = "1.15", features = ["std"], optional = true }
 base64 = { version = "0.23", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["raw_value"], optional = true }
 ring = { version = "0.17", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
 thiserror = { version = "2", optional = true }
+# The service-http feature: the versions the service already has.
+hyper = { version = "1.11", default-features = false, features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1.20", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1.5", optional = true }
+bytes = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"], optional = true }
+# TLS for the listener (feature service-http): the glue between `tokio` and `rustls`, with nothing else.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"], optional = true }
 
 [[test]]
 name = "ssh"
@@ -57,5 +80,8 @@ tempfile = "3"
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 # For the TLS tests of `pact`'s HTTP client (feature pact-tls): a test CA and a fake https server.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+# `tls12` so that the tests can show that a TLS 1.2 client is refused (the code itself offers TLS 1.3 only).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
+# `AsyncReadExt` and `AsyncWriteExt` for the tests of the listener's TLS (feature service-http).
+tokio = { version = "1", features = ["io-util"] }

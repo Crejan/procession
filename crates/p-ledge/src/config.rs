@@ -75,44 +75,10 @@ impl BrokerEntry {
         if name.is_empty() || name.contains(char::is_whitespace) {
             return Err("broker.server_name is not a name".into());
         }
-        use rustls_pki_types::pem::PemObject as _;
-        let roots: Vec<Vec<u8>> = rustls_pki_types::CertificateDer::pem_slice_iter(self.tls_root.as_bytes())
-            .map(|cert| cert.map(|der| der.as_ref().to_vec()))
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|_| "broker.tls_root is not a PEM certificate".to_owned())?;
-        if roots.is_empty() {
-            return Err("broker.tls_root holds no certificate".into());
-        }
-        let site_ca = PublicKey::parse(&self.site_ca).map_err(|e| format!("broker.site_ca: {e}"))?;
-        // `site_ca` and `tls_root` must never stand in for each other: the same key material in both is refused.
-        // An SSH public key and an X.509 certificate are different encodings, so they are compared by the key's
-        // raw bytes (32 for Ed25519, the 65-byte uncompressed point for P-256) occurring inside the
-        // certificate's DER, which holds its public key as one run of bytes. Not compared: the same key
-        // re-encoded (a compressed P-256 point), and a certificate whose key merely *signed* the SSH key's
-        // certificate.
-        let raw =
-            raw_key_bytes(&site_ca).ok_or_else(|| "broker.site_ca is not an Ed25519 or ECDSA P-256 key".to_owned())?;
-        if roots.iter().any(|der| der.windows(raw.len()).any(|window| window == raw.as_slice())) {
-            return Err("broker.tls_root and broker.site_ca hold the same key material: they must never stand in for each other".into());
-        }
+        // The two anchors, one rule for everyone given both (`p_act::broker_tls::anchors_distinct`): the TLS root is a PEM
+        // certificate, the site CA an Ed25519 or ECDSA P-256 key line, and never the same key material.
+        p_act::broker_tls::anchors_distinct(&self.tls_root, &self.site_ca).map_err(|e| format!("broker.{e}"))?;
         Ok(())
-    }
-}
-
-/// The raw public key bytes inside an SSH public key line: the 32 bytes of an Ed25519 key, or the
-/// uncompressed point of a P-256 key.
-fn raw_key_bytes(key: &PublicKey) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    let blob = base64::engine::general_purpose::STANDARD.decode(key.to_string().split_whitespace().nth(1)?).ok()?;
-    let mut reader = crate::agent::wire::Reader::new(&blob);
-    let kind = reader.utf8()?;
-    match kind {
-        "ssh-ed25519" => reader.string().map(<[u8]>::to_vec),
-        "ecdsa-sha2-nistp256" => {
-            reader.utf8()?;
-            reader.string().map(<[u8]>::to_vec)
-        }
-        _ => None,
     }
 }
 
@@ -191,17 +157,17 @@ impl Config {
             PublicKey::parse(&host.key)
                 .map_err(|e| format!("the key of host {}: {e}", crate::outside::bounded(&host.host, 64)))?;
         }
-        for service in &self.services {
+        for (index, service) in self.services.iter().enumerate() {
             if !is_name(&service.host) || service.name.is_empty() {
-                return Err(format!("service {}/{} is not valid", service.host, service.name));
+                return Err(format!("services[{index}] is not valid: a host name and a service name"));
             }
-            let rest = service.url.strip_prefix("http://").or_else(|| service.url.strip_prefix("https://"));
-            if rest.is_none_or(|rest| {
-                rest.is_empty() || rest.split('/').next().is_some_and(|authority| authority.contains('@'))
-            }) {
+            // The rules of the hand-over (`pact` refuses a bundle that breaks them): said here, before anything is issued,
+            // naming the entry and the rule and never the URL.
+            if let Err(rule) = p_act::pact::bundle::check_url(&service.url) {
                 return Err(format!(
-                    "the url of {}/{} must be http or https without credentials",
-                    service.host, service.name
+                    "services[{index}] ({}/{}): the url {rule}",
+                    service.host,
+                    crate::outside::bounded(&service.name, 64)
                 ));
             }
         }
@@ -396,6 +362,36 @@ mod tests {
             "not json".to_owned(),
         ] {
             assert!(matches!(load(&text), Err(Error::Corrupt { .. })), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_service_url_that_breaks_the_hand_over_rules_is_refused_at_load_naming_the_entry_and_never_the_url() {
+        for url in [
+            "http://localhost:8443/mcp",
+            "http://127.1:8443/mcp",
+            "http://10.0.0.1/mcp",
+            "https://10.0.0.1/mcp",
+            "http://example.org/mcp",
+            "https://user:pw@example.org/mcp",
+            "ftp://example.org/",
+        ] {
+            let text = format!(r#"{{"services":[{{"host":"a","name":"p","url":"{url}"}}]}}"#);
+            let Err(Error::Corrupt { problem, .. }) = load(&text) else { panic!("{url} is refused") };
+            assert!(problem.contains("services[0]") && problem.contains("a/p"), "{problem}");
+            assert!(
+                !problem.contains(url) && !problem.contains("example.org") && !problem.contains("10.0.0.1"),
+                "{problem}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:8443/mcp",
+            "http://127.255.0.9/mcp",
+            "http://[::1]:8443/mcp",
+            "https://service.example.org/mcp",
+        ] {
+            let text = format!(r#"{{"services":[{{"host":"a","name":"p","url":"{url}"}}]}}"#);
+            assert!(load(&text).is_ok(), "{url}");
         }
     }
 }

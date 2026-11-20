@@ -1,0 +1,4 @@
+# /etc/sudoers.d/p-lace on a host (provisioning writes it; `place host install` does not).
+# The groups that may reserve this host may run the two helpers as root, and nothing else of place. The helpers take the
+# caller from SUDO_UID only (argv names no user) and refuse if SUDO_USER does not match (SPEC 8.4).
+%rt-users ALL=(root) NOPASSWD: /usr/bin/place host claim, /usr/bin/place host claim *, /usr/bin/place host unclaim

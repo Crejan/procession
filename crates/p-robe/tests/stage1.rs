@@ -14,6 +14,7 @@
 #![allow(unused_imports)]
 
 mod common;
+mod scratch;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -112,7 +113,7 @@ fn the_real_parts_against_each_other() {
         Signer::certified(dir.join("probe/service-key")).unwrap(),
         UsedStore::new(dir.join("used")),
         pledge::PledgeLink { socket: pledge.sockets.join("service.sock"), uid: unsafe { libc::geteuid() } },
-        Box::new(runner),
+        p_robe::service::ProbeActions::new(Box::new(runner)),
         Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
     ));
     let transport =

@@ -133,7 +133,7 @@ impl NoticeFile {
 
     /// A file that fails this is refused whole (README: a state file of a program's own that fails validation when
     /// read back).
-    fn validate(&self) -> std::result::Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         let plain = |s: &str, max: usize| text::check(s).is_ok() && s.chars().count() <= max;
         if self.schema_version != 1 {
             return Err("schema_version is not 1");
@@ -286,7 +286,10 @@ fn shown(s: &str, max: usize) -> String {
     text::escape_clipped(s, max).text
 }
 
-fn holder_line(h: &NoticeHolder) -> String {
+/// One holder as the one line `notice`, `gate` and `busy` print: `reserved by NAME (login) since S, until U|open-ended`
+/// and `: purpose`. Every string from outside is escaped and cut.
+#[must_use]
+pub fn holder_line(h: &NoticeHolder) -> String {
     let until = h.until.map_or_else(|| "open-ended".to_owned(), |u| format!("until {u}"));
     let purpose = if h.purpose.is_empty() { String::new() } else { format!(": {}", shown(&h.purpose, 200)) };
     format!("reserved by {} ({}) since {}, {until}{purpose}", shown(&h.name, 100), shown(&h.login, 64), h.since)

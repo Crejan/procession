@@ -51,6 +51,13 @@ pub struct Config {
     pub used_dir: PathBuf,
     #[serde(default = "default_listen")]
     pub listen: String,
+    /// The certificate (a chain, PEM) the listener presents, and its key: both or neither. With them `listen` may be any IP
+    /// address; without, loopback only.
+    #[serde(default)]
+    pub tls_cert: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key: Option<PathBuf>,
+    /// Calls being rated, waiting or performed at once; the next is answered busy before it is rated.
     #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
     #[serde(default = "default_probe")]
@@ -89,11 +96,43 @@ impl Config {
         }
     }
 
-    /// What the types do not say: a person's name.
+    /// The shared settings this file describes, checked by `p_act`'s constructor (the person's and the host's name, absolute
+    /// paths, two different approval keys, at least one call that may wait). `host` is the file's member or the system's
+    /// name and `pledge_uid` the file's member or the user of the socket's directory: the service resolves its own defaults.
+    ///
+    /// # Errors
+    /// The first member that breaks a rule, by name.
+    pub fn settings(&self, host: String, pledge_uid: u32) -> Result<p_act::service::Settings, String> {
+        p_act::service::Settings::local(p_act::service::LocalParts {
+            host,
+            service_key: self.service_key.clone(),
+            used_dir: self.used_dir.clone(),
+            max_waiting: self.max_waiting,
+            person: self.person.clone(),
+            confirmed_key: self.confirmed_key.clone(),
+            automatic_key: self.automatic_key.clone(),
+            pledge_socket: self.pledge_socket.clone(),
+            pledge_uid,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Where the listener listens and with what, checked by `p_act`'s constructor: an IP literal with a port from 1 to 65535
+    /// (no host name, no port 0); **loopback only** unless `tls_cert` and `tls_key` are both given (absolute paths: both or
+    /// neither), which let it be any address.
+    ///
+    /// # Errors
+    /// `listen: ...` and the rule it breaks, never the value.
+    pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
+        p_act::service::http::HttpSettings::configured(&self.listen, self.tls_cert.as_deref(), self.tls_key.as_deref())
+            .map_err(|e| e.to_string())
+    }
+
+    /// What the types do not say, by the shared constructor. The host and the user of the socket are only known when
+    /// serving, so what is checked here is the rest, with stand-ins for those two.
     fn checked(self) -> Result<Config, String> {
-        if self.person.is_empty() || !self.person.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            return Err("person: not a person's name".into());
-        }
+        self.settings(self.host.clone().unwrap_or_else(|| "host".into()), 0)?;
+        self.http_settings()?;
         Ok(self)
     }
 }
@@ -103,9 +142,7 @@ impl Config {
 #[must_use]
 pub fn certificate_path(config: Option<&Config>) -> PathBuf {
     let key = config.map_or_else(|| PathBuf::from(DEFAULT_SERVICE_KEY), |c| c.service_key.clone());
-    let mut cert = key.into_os_string();
-    cert.push("-cert.pub");
-    PathBuf::from(cert)
+    p_act::service::certificate_path(&key)
 }
 
 #[cfg(test)]
@@ -117,6 +154,78 @@ mod tests {
 
     fn with(extra: &str) -> String {
         format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))
+    }
+
+    #[test]
+    fn the_file_knows_exactly_the_common_members_and_those_of_its_approver_and_has_its_own_besides() {
+        use p_act::service::settings::{COMMON_MEMBERS, LOCAL_MEMBERS};
+        let error = Config::parse(r#"{"nonsense":1}"#).unwrap_err();
+        // "unknown field `nonsense`, expected one of `host`, `person`, ..." : the members the file has.
+        let known: std::collections::BTreeSet<&str> =
+            error.split("expected one of").nth(1).unwrap().split('`').skip(1).step_by(2).collect();
+        // probe is set up for one person on this machine: the common members and `Approver::Local`'s, and its own.
+        let mut expected: std::collections::BTreeSet<&str> =
+            COMMON_MEMBERS.iter().chain(LOCAL_MEMBERS.iter()).copied().collect();
+        let own = ["probe", "host_key"];
+        assert!(own.iter().all(|m| !expected.contains(m)), "its own are not shared");
+        expected.extend(own);
+        assert_eq!(known, expected);
+    }
+
+    #[test]
+    fn the_shared_rules_are_p_acts_and_name_the_member() {
+        for (text, needle) in [
+            (
+                r#"{"person":"j an","confirmed_key":"/a","automatic_key":"/b","pledge_socket":"/c"}"#,
+                "person: not a person's name",
+            ),
+            (
+                r#"{"person":"jan","confirmed_key":"a","automatic_key":"/b","pledge_socket":"/c"}"#,
+                "confirmed_key: not an absolute path",
+            ),
+            (
+                r#"{"person":"jan","confirmed_key":"/a","automatic_key":"/a","pledge_socket":"/c"}"#,
+                "automatic_key: the same file as confirmed_key",
+            ),
+            (&with(r#""max_waiting":0"#), "max_waiting: at least 1"),
+            (&with(r#""host":"a b""#), "host: not a host's name"),
+        ] {
+            let error = Config::parse(text).unwrap_err();
+            assert!(error.contains(needle), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_tls_files_are_both_or_neither_absolute_and_only_with_them_may_the_listener_leave_loopback() {
+        let cert_key = r#""tls_cert":"/etc/probe/tls.pem", "tls_key":"/etc/probe/tls.key""#;
+        // Neither: the default, loopback only; the two are None.
+        let plain = Config::parse(MINIMAL).unwrap();
+        assert_eq!((plain.tls_cert.as_deref(), plain.tls_key.as_deref()), (None, None));
+        assert!(plain.http_settings().is_ok());
+        // Both: any address, the paths kept.
+        let tls = Config::parse(&with(&format!(r#""listen":"10.1.2.3:8443", {cert_key}"#))).unwrap();
+        assert_eq!(tls.tls_cert.as_deref(), Some(Path::new("/etc/probe/tls.pem")));
+        assert_eq!(tls.tls_key.as_deref(), Some(Path::new("/etc/probe/tls.key")));
+        assert!(tls.http_settings().is_ok());
+        // Both with a loopback address is allowed too.
+        assert!(Config::parse(&with(cert_key)).is_ok());
+        // Refused, each naming its member (never a value).
+        for (extra, needle) in [
+            (r#""tls_cert":"/etc/probe/tls.pem""#, "tls_key: tls_cert is given and needs it"),
+            (r#""tls_key":"/etc/probe/tls.key""#, "tls_cert: tls_key is given and needs it"),
+            (r#""tls_cert":"tls.pem", "tls_key":"/etc/probe/tls.key""#, "tls_cert: not an absolute path"),
+            (r#""tls_cert":"/etc/probe/tls.pem", "tls_key":"tls.key""#, "tls_key: not an absolute path"),
+            (r#""listen":"10.1.2.3:8443""#, "listen: not a loopback address"),
+            (r#""listen":"0.0.0.0:8443""#, "listen: not a loopback address"),
+            (r#""listen":"example.org:8443", "tls_cert":"/a", "tls_key":"/b""#, "listen: not an IP address and a port"),
+            (r#""listen":"10.1.2.3:0", "tls_cert":"/a", "tls_key":"/b""#, "listen: port 0"),
+        ] {
+            let error = Config::parse(&with(extra)).unwrap_err();
+            assert!(error.contains(needle), "{extra}: {error}");
+            for value in ["10.1.2.3", "tls.pem", "tls.key", "example.org"] {
+                assert!(!error.contains(value), "the value {value} is not echoed: {error}");
+            }
+        }
     }
 
     #[test]

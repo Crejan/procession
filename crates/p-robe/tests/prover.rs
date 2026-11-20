@@ -8,6 +8,8 @@
 
 #![cfg(feature = "test-verbs")]
 
+mod scratch;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -33,9 +35,8 @@ fn prover_binary() -> PathBuf {
 }
 
 /// A directory with the audit sink's place, a copy of the fixture's config and the wrapper script.
-fn setup(name: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("probe-prover-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn setup(name: &str) -> (scratch::Scratch, PathBuf) {
+    let dir = scratch::new(&format!("prover-{name}"));
     std::fs::create_dir_all(dir.join("locks")).unwrap();
     let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../p-rover/tests/fixtures/host1");
     // The tool's settings reader refuses a file others can write: the mode is set, not left to the umask.

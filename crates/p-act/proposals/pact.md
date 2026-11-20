@@ -140,9 +140,22 @@ In words, the three parts:
 
 - `services`: the **only** services `pact` will talk to (1 to 16). `host` and
   `name` are what goes in `service` of each call; `url` is where to send it:
-  `https`, or `http` on loopback (`localhost`, `127.x.x.x`, `::1`) only; no
-  credentials, no fragment, no control or non-ASCII character. Nothing in
-  this list comes from the model.
+  `https`, or plain `http` only to a **loopback literal**: an IPv4 address in the
+  strict dotted form of four decimal octets that is in `127.0.0.0/8`, or exactly
+  `::1` (in brackets in a URL). `localhost` is a name, so it needs `https`; the
+  short, hex, integer and mapped forms are not loopback literals. A URL off
+  loopback names a **DNS name** (labels of letters, digits and hyphens, none empty
+  or hyphen-edged or over 63 characters, at most 253 in all, no trailing dot, a
+  last label that is not all digits) and **never an IP literal**; `https` to a
+  loopback literal is allowed. No credentials, no fragment, no control or
+  non-ASCII character. `pact` verifies the name **in the URL**, the ordinary way
+  (no override; the URL's host need not equal the call's `service.host`: what ties
+  service to URL is this bundle). A bundle with any URL that breaks a rule is
+  refused **whole**: `pact: configuration: the url of <name> on <host> is not
+  allowed: <the rule>`, exit 1, the URL itself never echoed. The check is one
+  function, `p_act::pact::bundle::check_url`, which whoever writes a bundle
+  calls too (`Bundle::write` does), so that a person is told when the bundle is
+  handed over. Nothing in this list comes from the model.
 - `deadline_seconds`: the setting, 1 to 600, default 120.
 - `tls_root`: a PEM certificate; required if any service is `https`.
 - **The floor for the wait is not in the bundle** (`min_wait_seconds` is an
@@ -272,6 +285,27 @@ builds its own list.
      class anyway. `pact` does enforce the numeric bounds before it signs
      (`maxItems`, `maxLength`), because a refusal there costs nothing and a
      refusal by the service after signing is a spent call.
+
+  5. **Parameters described by position** (optional, `ToolSpec::positions` on the
+     service's side). A `params` with `prefixItems` is read in place of `items`:
+     1 to 64 entries, each with exactly `type` (`string`), `title`, `maxLength`
+     (1 to 512) and optionally `pattern` (as 4); `items` is `false`; `maxItems` is
+     the number of entries and `minItems` (0 to `maxItems`) is given. A `title` is
+     the position's name, `[a-z][a-z0-9_]{0,31}`, and no two are the same. Anything
+     else in an entry, or any of these wrong, makes **that tool** dropped, with the
+     reason in the log; the service's other tools stay. `pact` passes it on to the
+     model's client as the tool's input schema (so the names reach the model as the
+     `title` of each position, with `minItems` saying how many it must give) and
+     **enforces nothing that it did not**: the bounds are `maxItems` (the number of
+     entries) and the largest `maxLength`; a call with fewer than `minItems` items
+     is not refused here, the service refuses it. Without `prefixItems` nothing is
+     as before changed, and `minItems` is still removed. A position's name, length,
+     pattern and the minimum are **description for the model, not a check that
+     anyone may rely on**: the call stays a list of strings, the dialog shows the
+     strings, and the service enforces everything itself. `pact`'s own sentence for
+     a tool marked `host_text` and the 600-character rule for the description are
+     untouched. A parameter that is optional in the middle is the service's own
+     convention (the empty string, say), not the schema's.
 
   What a schema of `pact`'s own would add beyond this is only (2) and (3), and
   those are done on the service's schema in place.
@@ -654,6 +688,18 @@ text/event-stream`, `MCP-Protocol-Version`, no `Origin`. A build without `pact-t
 `https` bundle at start. An error of `ureq` is mapped to "nothing was sent" only when it can
 come from making the connection alone (refused, unreachable, resolve, TLS, bad URL); every
 other one after a connection is a lost answer (`unknown`).
+
+**What `https` is** (designer's rules for a service off loopback): the name verified is the **URL's host**, the ordinary
+way (a certificate for the name in the URL, a chain to the one root of the bundle's `tls_root`, within its dates); no
+override and no relation to the call's `service.host`. **TLS 1.3 only**: `ureq` offers every version `rustls` has and has no
+setting for it, so `pact` gives it a `ring` provider with only the TLS 1.3 cipher suites (`tls13_only_provider`; a server that
+speaks only TLS 1.2 ends the call `unavailable`, nothing sent). **No** revocation checking, **no** client certificate (the
+agent's identity is the signed call and nothing else), no pinning beyond the one anchor; one anchor per bundle stays (the
+bundle is a frozen form; nothing here builds toward a per-service pin). A refused certificate, a name that does not match,
+an expired one, a chain to another root, a TLS 1.2-only server: each is "nothing was sent", `unavailable`. The URL rule is `p_act::url_rule::check_url` (no feature, no dependency; `bundle::check_url` is the same function) and the TLS 1.3, one-root client configuration is `p_act::https` (feature `https-client`, which needs nothing of `formats`), the one implementation that `p-lace`'s host side uses too. `ureq` is pinned
+to `=3.5.2` because two things rest on APIs it does not promise to keep (the crypto provider setting, and
+`Agent::with_parts` that the tests dial a Unix socket through, `src/pact/testnet.rs`): an upgrade is checked against
+`tls::a_server_that_speaks_only_tls12_is_refused` and the tests that use `testnet`.
 
 ## What exists
 

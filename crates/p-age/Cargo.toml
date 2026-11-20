@@ -39,6 +39,8 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 
 [dev-dependencies]
 base64 = "0.23"
+# `tests/service_side.rs`: the service's side of the broker transport against this broker (`p-act` cannot depend on `p-age`).
+p-act = { path = "../p-act", features = ["service-broker"] }
 # The tests use the test support, and the TLS 1.2 client that the refusal test needs (a feature that a normal build
 # does not switch on: the broker's TLS 1.3 restriction is in code and does not rest on its absence).
 p-age = { path = ".", features = ["test-support"] }

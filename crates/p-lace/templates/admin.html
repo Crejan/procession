@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Administration{% endblock %}
+{% block content %}
+<div id="content" hx-get="{{ refresh }}" hx-trigger="sse:change, place:changed from:body" hx-select="#content" hx-target="this" hx-swap="outerHTML">
+<h1>Administration</h1>
+<div data-box>
+<p class="error" hidden></p>
+
+<h2>Tokens</h2>
+<p class="muted">A token is for what has no browser. Its secret is shown once, here, and not kept.</p>
+{% if tokens.is_empty() %}<p class="muted">No tokens.</p>{% else %}
+<table>
+<tr><th>id</th><th>scope</th><th>made by</th><th>until</th><th>groups as of</th><th></th></tr>
+{% for t in tokens %}
+<tr><td>{{ t.id }}</td><td>{{ t.scope }}</td><td>{{ t.created_by }}</td><td>{{ t.until }}</td><td>{{ t.groups_as_of }}</td>
+<td><button type="button" class="danger" hx-delete="{{ t.api }}" hx-swap="none" data-act hx-confirm="Revoke this token?">Revoke</button></td></tr>
+{% endfor %}
+</table>
+{% endif %}
+<div data-secret-box hidden><p>Copy it now:</p><pre id="secret"></pre></div>
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<input type="hidden" name="scope" value="{{ person_scope }}">
+<label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
+<button type="submit">New token for me</button>
+</form>
+{% if site.admin %}
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<input type="hidden" name="scope" value="read">
+<label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
+<button type="submit">New read token</button>
+</form>
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<label>Host resource <input name="scope" data-prefix="host:" required></label>
+<label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
+<button type="submit">New host token</button>
+</form>
+
+<h2>New resource</h2>
+<p class="muted">A virtual resource (a tool, an instrument). Imported resources are changed by their import.</p>
+<form class="inline" hx-post="/api/v1/resources" hx-swap="none" data-act data-after="goto:/">
+<label>Id <input name="id" required></label>
+<label>Kind <input name="kind" required></label>
+<label>Name <input name="name"></label>
+<label>Groups that may reserve <input name="reserve_groups" data-type="list"></label>
+<label>Places <input name="capacity" data-type="int" value="1" size="3"></label>
+<button type="submit">Create</button>
+</form>
+<h2>Import</h2>
+<p class="muted">Imports come from provisioning: <code>place import FILE</code> or <code>PUT /api/v1/import/SOURCE</code>.</p>
+{% endif %}
+</div>
+</div>
+{% endblock %}

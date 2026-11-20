@@ -1,0 +1,24 @@
+[Unit]
+Description=place: keep this host's copy of its reservation (place host sync)
+Documentation=man:place(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/place host sync
+Restart=always
+RestartSec=5
+# Reads the host token (/etc/p-lace/host-token, mode 0600, root) and writes /run/place only.
+ProtectSystem=strict
+ReadWritePaths=/run/place
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

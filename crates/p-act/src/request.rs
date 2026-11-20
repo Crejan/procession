@@ -59,6 +59,13 @@ fn value_of<T: Copy>(table: &[(&str, T)], member: &'static str, name: String) ->
     table.iter().find(|(n, _)| *n == name).map(|(_, v)| *v).ok_or(ParseError::MalformedRating { member, value: name })
 }
 
+/// The words of a rating's three scales, as the documents write them: exposure, damage, disruption (for the service's
+/// listing: only built with the feature `service`).
+#[cfg(feature = "service")]
+pub(crate) fn rating_words(rating: Rating) -> [&'static str; 3] {
+    [name_of(&EXPOSURE, rating.exposure), name_of(&DAMAGE, rating.damage), name_of(&DISRUPTION, rating.disruption)]
+}
+
 impl Request {
     /// Parse and validate `bytes`, and the call inside; the request owns the
     /// request's bytes from now on. The call is parsed from the bytes the

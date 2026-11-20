@@ -159,13 +159,30 @@ pub struct HttpTransport {
     tls_root: Option<String>,
     idle: Duration,
     connect: Duration,
+    /// Tests only: where the bytes go instead of a TCP connection (`testnet`).
+    #[cfg(all(test, feature = "pact-tls"))]
+    dial: Option<super::testnet::Dial>,
 }
 
 impl HttpTransport {
     /// `tls_root`: the PEM certificate that `https` services are verified against.
     #[must_use]
     pub fn new(tls_root: Option<String>) -> HttpTransport {
-        HttpTransport { tls_root, idle: IDLE_TIMEOUT, connect: CONNECT_TIMEOUT }
+        HttpTransport {
+            tls_root,
+            idle: IDLE_TIMEOUT,
+            connect: CONNECT_TIMEOUT,
+            #[cfg(all(test, feature = "pact-tls"))]
+            dial: None,
+        }
+    }
+
+    /// Tests only: the same transport, its bytes going over `dial` (a Unix socket) under the real TLS layer.
+    #[cfg(all(test, feature = "pact-tls"))]
+    #[must_use]
+    pub(crate) fn with_dial(mut self, dial: super::testnet::Dial) -> HttpTransport {
+        self.dial = Some(dial);
+        self
     }
 
     /// Other timeouts, for tests.
@@ -200,6 +217,14 @@ impl HttpTransport {
                 return Err(TransportError::NotSent("this pact was built without TLS (feature pact-tls)".into()));
             }
         }
+        #[cfg(all(test, feature = "pact-tls"))]
+        if let Some(dial) = &self.dial {
+            return Ok(ureq::Agent::with_parts(
+                config.build(),
+                super::testnet::connector(dial),
+                super::testnet::resolver(),
+            ));
+        }
         Ok(ureq::Agent::new_with_config(config.build()))
     }
 
@@ -209,9 +234,8 @@ impl HttpTransport {
             .tls_root
             .as_deref()
             .ok_or_else(|| TransportError::NotSent("an https service needs a TLS root".into()))?;
-        let cert = ureq::tls::Certificate::from_pem(root.as_bytes())
-            .map_err(|_| TransportError::NotSent("the TLS root is not a certificate in PEM".into()))?;
-        Ok(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::new_with_certs(&[cert])).build())
+        // The one place the https rules are made: TLS 1.3 only, the one root, `ureq` pinned (`p_act::https`).
+        crate::https::tls_config(root).map_err(|e| TransportError::NotSent(e.to_string()))
     }
 }
 
@@ -258,6 +282,13 @@ fn is_handshake_refusal(io: &std::io::Error) -> bool {
                 | rustls::Error::NoCertificatesPresented
                 | rustls::Error::PeerIncompatible(_)
                 | rustls::Error::UnsupportedNameType
+                // A server that speaks only TLS 1.2 (or has nothing in common with our suites) says so with an alert in
+                // the handshake, before any request exists.
+                | rustls::Error::AlertReceived(
+                    rustls::AlertDescription::ProtocolVersion
+                        | rustls::AlertDescription::HandshakeFailure
+                        | rustls::AlertDescription::InsufficientSecurity
+                )
         )
     })
 }
@@ -548,33 +579,37 @@ mod tests {
             for stream in listener.incoming() {
                 let Ok(tcp) = stream else { break };
                 let (tx, respond, tls) = (tx.clone(), std::sync::Arc::clone(&respond), std::sync::Arc::clone(&tls));
-                thread::spawn(move || {
-                    let mut stream = wrap(tcp, &tls);
-                    let mut head = Vec::new();
-                    let mut byte = [0u8; 1];
-                    while !head.ends_with(b"\r\n\r\n") {
-                        if stream.read(&mut byte).unwrap_or(0) == 0 {
-                            return;
-                        }
-                        head.push(byte[0]);
-                    }
-                    let text = String::from_utf8_lossy(&head).into_owned();
-                    let length = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    let mut body = vec![0u8; length];
-                    let _ = stream.read_exact(&mut body);
-                    let _ = tx.send(format!("{text}{}", String::from_utf8_lossy(&body)));
-                    respond(&mut *stream);
-                });
+                thread::spawn(move || serve_connection(wrap(tcp, &tls), &tx, &*respond));
             }
         });
         Some(Fake { url, requests, _listener: handle })
+    }
+
+    /// Reads one request from `stream`, sends the head of it to the test, and then runs `respond` on the connection.
+    fn serve_connection(
+        mut stream: Box<dyn Stream>,
+        tx: &mpsc::Sender<String>,
+        respond: &(dyn Fn(&mut dyn Stream) + Send + Sync),
+    ) {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).unwrap_or(0) == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        let text = String::from_utf8_lossy(&head).into_owned();
+        let length = text
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))
+            })
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        let _ = stream.read_exact(&mut body);
+        let _ = tx.send(format!("{text}{}", String::from_utf8_lossy(&body)));
+        respond(&mut *stream);
     }
 
     fn service(url: &str) -> Service {
@@ -670,7 +705,9 @@ mod tests {
         for absent in ["user-agent", "accept-encoding", "origin:", "cookie", "proxy-"] {
             assert!(!lower.contains(absent), "{absent} in {head}");
         }
-        assert!(head.ends_with(&request().to_string()), "{head}");
+        // The body is written with its members sorted (`canon`), whatever order `serde_json` keeps them in (the guard run turns
+        // `preserve_order` on, which makes `request().to_string()` follow insertion order): compare with the same text.
+        assert!(head.ends_with(&crate::pact::canon::line(&request())), "{head}");
     }
 
     #[test]
@@ -682,8 +719,9 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             );
             let chunk = |t: &str| format!("{:x}\r\n{t}\r\n", t.len());
-            // The head at once, then silence broken every 200 ms for 2 seconds: more than three idle timeouts.
-            for _ in 0..10 {
+            // The head at once, then silence broken every 200 ms for 3 seconds: longer than the idle timeout (2 s) in all, while each
+            // gap is a tenth of it, so a loaded machine cannot make a gap look like silence.
+            for _ in 0..15 {
                 send(s, &chunk(": keepalive\n\n"));
                 thread::sleep(Duration::from_millis(200));
             }
@@ -693,9 +731,14 @@ mod tests {
             return;
         };
         let started = std::time::Instant::now();
-        let r = quick().post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
+        // The idle timeout is `ureq`'s own and runs on the real clock: it cannot be frozen, so the margin is wide instead.
+        let wide = HttpTransport::new(None).with_timeouts(Duration::from_millis(2000), Duration::from_secs(5));
+        let r = wide.post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
         assert_eq!(r["id"], 7);
-        assert!(started.elapsed() > Duration::from_millis(1500), "it waited for the verb");
+        assert!(
+            started.elapsed() > Duration::from_millis(2500),
+            "it waited for the verb, longer than the idle timeout"
+        );
     }
 
     #[test]
@@ -981,6 +1024,185 @@ mod tests {
             let r = with_root(&p.root_pem).post(&service(&f.url), &request(), &CancelToken::default());
             assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
             assert!(f.requests.recv_timeout(Duration::from_millis(500)).is_err());
+        }
+
+        // ---- the name, the chain, the dates and the version, over a Unix socket (see `testnet`): runs where no port can be bound ----
+
+        /// What a certificate chain is to be like.
+        #[derive(Clone, Copy, Default)]
+        struct Shape {
+            /// The server's certificate is issued by an intermediate that the root certified, and the server sends both.
+            intermediate: bool,
+            /// The server's certificate ended in 2001.
+            expired: bool,
+        }
+
+        /// A root and a server certificate for the DNS names `names`.
+        fn pki_for(names: &[&str], shape: Shape) -> Pki {
+            let ca_key = KeyPair::generate().unwrap();
+            let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let ca = ca_params.clone().self_signed(&ca_key).unwrap();
+            let server_key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>()).unwrap();
+            if shape.expired {
+                params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+                params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+            }
+            if shape.intermediate {
+                let inter_key = KeyPair::generate().unwrap();
+                let mut inter_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+                inter_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+                let inter = inter_params.clone().signed_by(&inter_key, &Issuer::new(ca_params, &ca_key)).unwrap();
+                let server = params.signed_by(&server_key, &Issuer::new(inter_params, &inter_key)).unwrap();
+                // The server sends its own certificate and the intermediate; the client has only the root.
+                Pki {
+                    root_pem: ca.pem(),
+                    cert_pem: format!("{}{}", server.pem(), inter.pem()),
+                    key_pem: server_key.serialize_pem(),
+                }
+            } else {
+                let server = params.signed_by(&server_key, &Issuer::new(ca_params, &ca_key)).unwrap();
+                Pki { root_pem: ca.pem(), cert_pem: server.pem(), key_pem: server_key.serialize_pem() }
+            }
+        }
+
+        /// The server's TLS configuration for the versions given.
+        fn server_config_for(
+            p: &Pki,
+            versions: &[&'static rustls::SupportedProtocolVersion],
+        ) -> Arc<rustls::ServerConfig> {
+            let chain: Vec<CertificateDer<'static>> =
+                CertificateDer::pem_slice_iter(p.cert_pem.as_bytes()).collect::<Result<_, _>>().unwrap();
+            let key = PrivateKeyDer::from_pem_slice(p.key_pem.as_bytes()).unwrap();
+            Arc::new(
+                rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_protocol_versions(versions)
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(chain, key)
+                    .unwrap(),
+            )
+        }
+
+        /// A TLS server on a Unix socket, and the way to dial it.
+        struct UnixFake {
+            dial: crate::pact::testnet::Dial,
+            requests: mpsc::Receiver<String>,
+            _dir: tempfile::TempDir,
+        }
+
+        fn fake_unix(
+            config: Arc<rustls::ServerConfig>,
+            respond: impl Fn(&mut dyn Stream) + Send + Sync + 'static,
+        ) -> UnixFake {
+            let base = if std::path::Path::new("/tmp/claude").is_dir() {
+                std::path::PathBuf::from("/tmp/claude")
+            } else {
+                std::env::temp_dir()
+            };
+            let dir = tempfile::Builder::new().prefix("pk").tempdir_in(base).unwrap();
+            let socket = dir.path().join("s");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket can be bound here");
+            let (tx, requests) = mpsc::channel();
+            let respond = Arc::new(respond);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(unix) = stream else { break };
+                    let (tx, respond, config) = (tx.clone(), Arc::clone(&respond), Arc::clone(&config));
+                    thread::spawn(move || {
+                        let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), unix);
+                        serve_connection(Box::new(tls), &tx, &*respond);
+                    });
+                }
+            });
+            let dial = crate::pact::testnet::Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)));
+            UnixFake { dial, requests, _dir: dir }
+        }
+
+        /// `post` to `https://<host>/mcp` through the fake, with `root` as the only trust.
+        fn post_to(host: &str, root: &str, fake: &UnixFake) -> Result<Value, TransportError> {
+            with_root(root).with_dial(fake.dial.clone()).post(
+                &service(&format!("https://{host}/mcp")),
+                &request(),
+                &CancelToken::default(),
+            )
+        }
+
+        fn nothing_was_sent(fake: &UnixFake) {
+            assert!(fake.requests.recv_timeout(Duration::from_millis(300)).is_err(), "no request reached the server");
+        }
+
+        #[test]
+        fn a_chain_with_an_intermediate_passes_when_the_root_is_the_only_anchor() {
+            let p = pki_for(&["broker.test"], Shape { intermediate: true, ..Shape::default() });
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            assert_eq!(post_to("broker.test", &p.root_pem, &fake).unwrap()["id"], 7);
+        }
+
+        #[test]
+        fn the_name_in_the_url_is_the_one_verified_not_the_call_service_host() {
+            // The call's `service.host` is `a.example` (see `service`); the certificate is for the URL's name and nothing else.
+            let p = pki_for(&["broker.test"], Shape::default());
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            assert_eq!(post_to("broker.test", &p.root_pem, &fake).unwrap()["id"], 7);
+            let r = post_to("a.example", &p.root_pem, &fake);
+            assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+        }
+
+        #[test]
+        fn a_wildcard_name_passes_as_the_standard_has_it_one_label_and_not_the_bare_name() {
+            let p = pki_for(&["*.broker.test"], Shape::default());
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            assert_eq!(post_to("a.broker.test", &p.root_pem, &fake).unwrap()["id"], 7);
+            while fake.requests.try_recv().is_ok() {}
+            for host in ["broker.test", "a.b.broker.test"] {
+                let r = post_to(host, &p.root_pem, &fake);
+                assert!(matches!(r, Err(TransportError::NotSent(_))), "{host}: {r:?}");
+            }
+            nothing_was_sent(&fake);
+        }
+
+        #[test]
+        fn a_name_that_does_not_match_is_refused_and_nothing_is_sent() {
+            let p = pki_for(&["other.test"], Shape::default());
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            let r = post_to("broker.test", &p.root_pem, &fake);
+            assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+            nothing_was_sent(&fake);
+        }
+
+        #[test]
+        fn an_expired_certificate_is_refused_and_nothing_is_sent() {
+            let p = pki_for(&["broker.test"], Shape { expired: true, ..Shape::default() });
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            let r = post_to("broker.test", &p.root_pem, &fake);
+            assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+            nothing_was_sent(&fake);
+        }
+
+        #[test]
+        fn a_chain_to_another_root_is_refused_and_nothing_is_sent() {
+            let (server, other) =
+                (pki_for(&["broker.test"], Shape::default()), pki_for(&["broker.test"], Shape::default()));
+            let fake = fake_unix(server_config_for(&server, &[&rustls::version::TLS13]), json_ok());
+            let r = post_to("broker.test", &other.root_pem, &fake);
+            assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+            nothing_was_sent(&fake);
+        }
+
+        /// The guard for the TLS 1.3 rule, and what an upgrade of `ureq` must be checked against (see `p_act::https::tls13_only_provider`).
+        #[test]
+        fn a_server_that_speaks_only_tls12_is_refused() {
+            let p = pki_for(&["broker.test"], Shape::default());
+            // The same server, TLS 1.2 only, is the one control: it would be served by a client that allowed 1.2.
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS12]), json_ok());
+            let r = post_to("broker.test", &p.root_pem, &fake);
+            assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+            nothing_was_sent(&fake);
+            // And the 1.3 server of the same certificate is served, so it was the version that was refused.
+            let ok = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+            assert_eq!(post_to("broker.test", &p.root_pem, &ok).unwrap()["id"], 7);
         }
 
         #[test]

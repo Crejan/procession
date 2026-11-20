@@ -1,0 +1,4 @@
+noun verb        exposure  damage       disruption  status        summary
+rt   irq         open      none         none        ready         interrupts, their threads and the CPUs they run on [output may hold text from the host]
+rt   procs       internal  none         none        ready         realtime processes and threads, with their command lines [output may hold text from the host]
+rt   jitter      open      none         brief       unavailable   measure wake-up jitter; loads the host and restores what it changed

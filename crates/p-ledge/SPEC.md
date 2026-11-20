@@ -114,6 +114,12 @@ never the path alone. The chain has holes: `exec` and re-parenting drop
 links, and a program with its own SSH implementation ends the chain at
 itself. With an incomplete chain only the two "once" answers are offered.
 
+**Service URLs.** A service URL in `config.json` (or `--service`, or an `agents.start` argument) must keep the rules of the hand-over
+(`p_act::pact::bundle::check_url`): `https` naming a DNS name, never an IP literal, or plain `http` only to a loopback IP literal
+(a strict `127.x.y.z` or `[::1]`; `http://localhost` is refused). A configuration that breaks it is refused at load, naming the
+entry and the rule and never the URL; `agents start` checks again before it asks or issues anything, so the write error of `pact`'s
+bundle writer is no longer reachable for a URL.
+
 **Which `ssh-keygen`.** pledge starts only the system's, `/usr/bin/ssh-keygen` (root-owned, not writable by group or
 others, nor its directories; OpenSSH 8.9 or later), with a cleared environment; the one variable added is the
 private SSH agent socket when pledge issues an agent's certificate. `pledge serve` refuses to start, with the
@@ -334,6 +340,11 @@ time pledge was down if it can tell. So a request ends as one of six:
 approved, declined, refused, expired, cancelled, lost. A request whose
 submitter goes away at or after its deadline, or within 2 seconds before it,
 is `expired`; earlier it is `cancelled`.
+
+The time of an entry is the machine's clock at the moment the entry is written, under the lock that orders entries; the order
+is `seq` and `prev`, and a time earlier than the entry before is reported by `pledge history --verify` as a notice ("the clock
+went back by ... at entry ..."), not as a break: only a `seq` that does not follow, a `prev` that does not match, or a line that
+cannot be read fail the verification.
 
 Kept for a year, readable with `pledge history`. Each entry carries the hash
 of the one before it, so that removing or changing one in the middle shows;

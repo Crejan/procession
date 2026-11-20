@@ -616,10 +616,12 @@ impl FromService {
 }
 
 impl ToService {
-    /// Parse a line from the broker, as a service reads it.
-    pub fn parse(line: &[u8]) -> Result<ToService, ExchangeError> {
+    /// Parse a line from the broker, as a service reads it. `policy` is what the service is set up for and never what
+    /// arrives: [`ClearancePolicy::Required`] for a service that gets its answers from the broker (an `approved` needs both
+    /// clearance members), [`ClearancePolicy::Refused`] where none may come.
+    pub fn parse(line: &[u8], policy: ClearancePolicy) -> Result<ToService, ExchangeError> {
         let Some((_, o)) = broker_object(line, &["pong"])? else {
-            return Ok(ToService::Exchange(Box::new(Message::parse(line, ClearancePolicy::Refused)?)));
+            return Ok(ToService::Exchange(Box::new(Message::parse(line, policy)?)));
         };
         o.finish()?;
         Ok(ToService::Pong)
@@ -1163,13 +1165,13 @@ mod tests {
         assert_eq!(FromService::Ping.encode().unwrap(), b"{\"schema_version\":1,\"type\":\"ping\"}\n");
         // Read back, each in its own direction.
         assert_eq!(ToPledge::parse(pong).unwrap(), ToPledge::Pong);
-        assert_eq!(ToService::parse(pong).unwrap(), ToService::Pong);
+        assert_eq!(ToService::parse(pong, ClearancePolicy::Required).unwrap(), ToService::Pong);
         assert_eq!(FromService::parse(ping).unwrap(), FromService::Ping);
         assert_eq!(FromPledge::parse(ping).unwrap(), FromPledge::Ping);
         let line = ToPledge::Pong.encode().unwrap();
         assert_eq!(ToPledge::parse(&line[..line.len() - 1]).unwrap(), ToPledge::Pong);
         // An exchange message still comes through `ToService`, and `ToService` writes it.
-        let hello = ToService::parse(br#"{"schema_version":1,"type":"hello"}"#).unwrap();
+        let hello = ToService::parse(br#"{"schema_version":1,"type":"hello"}"#, ClearancePolicy::Required).unwrap();
         assert_eq!(hello, ToService::Exchange(Box::new(Message::Hello)));
         assert!(hello.encode(ClearancePolicy::Required).is_ok());
         // Nothing else in them: an extra member, a repeated one, a missing or wrong version, the wrong case.
@@ -1183,7 +1185,7 @@ mod tests {
             ] {
                 for result in [
                     ToPledge::parse(bad.as_bytes()).map(drop),
-                    ToService::parse(bad.as_bytes()).map(drop),
+                    ToService::parse(bad.as_bytes(), ClearancePolicy::Required).map(drop),
                     FromService::parse(bad.as_bytes()).map(drop),
                     FromPledge::parse(bad.as_bytes()).map(drop),
                 ] {
@@ -1195,10 +1197,10 @@ mod tests {
             assert!(e.contains("twice"), "{e}");
         }
         assert!(ToPledge::parse(br#"{"schema_version":2,"type":"pong"}"#).is_err());
-        assert!(ToService::parse(br#"{"schema_version":1,"type":"Pong"}"#).is_err());
+        assert!(ToService::parse(br#"{"schema_version":1,"type":"Pong"}"#, ClearancePolicy::Required).is_err());
         // Direction: a pong is not something a pledge or a service sends, and a ping is not something the broker sends.
         assert!(FromPledge::parse(pong).is_err() && FromService::parse(pong).is_err());
-        assert!(ToPledge::parse(ping).is_err() && ToService::parse(ping).is_err());
+        assert!(ToPledge::parse(ping).is_err() && ToService::parse(ping, ClearancePolicy::Required).is_err());
         // Not a first line either: it is neither a `hello` nor a `submit`.
         assert!(matches!(first_kind(ping), First::Refuse(_)) && matches!(first_kind(pong), First::Refuse(_)));
     }

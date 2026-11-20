@@ -107,7 +107,7 @@ default_fn!(d_pam, Vec<String>, vec!["sshd".into(), "gdm-password".into()]);
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
-    /// TCP listener of the web UI, the API and tokens.
+    /// TCP listener of the web UI, the API and tokens; empty: off (only the local socket).
     #[serde(default = "d_listen")]
     pub listen: String,
     /// Unix socket of the local command line.
@@ -199,6 +199,9 @@ pub struct HostConfig {
     /// File with the host token (0600, secret rules).
     #[serde(default = "d_token_file")]
     pub token_file: String,
+    /// The one TLS root the host trusts for an https server: a PEM file (a settings file's rules). Required for https; there are
+    /// no public roots.
+    pub tls_root: String,
     /// The resource; empty: the short host name.
     pub resource: String,
     /// Polling interval of `place host sync`.
@@ -217,6 +220,7 @@ impl Default for HostConfig {
         Self {
             server: String::new(),
             token_file: d_token_file(),
+            tls_root: String::new(),
             resource: String::new(),
             poll: d_poll(),
             stale_after: d_stale(),
@@ -285,11 +289,19 @@ impl Config {
     pub fn check(&self, file: &str) -> Result<(), ConfigError> {
         let s = &self.server;
         let bad = |m: &str, w: &str| Err(err(file, m, w));
-        if s.listen.parse::<SocketAddr>().is_err() {
-            return bad("server.listen", "is not an address:port");
+        if !s.listen.is_empty() && s.listen.parse::<SocketAddr>().is_err() {
+            return bad("server.listen", "is neither empty (off) nor an address:port");
         }
         if !s.mcp_listen.is_empty() && s.mcp_listen.parse::<SocketAddr>().is_err() {
             return bad("server.mcp_listen", "is neither empty nor an address:port");
+        }
+        if !self.host.server.is_empty() {
+            if let Err(why) = p_act::url_rule::check_url(&self.host.server) {
+                return bad("host.server", why);
+            }
+            if self.host.server.starts_with("https://") && self.host.tls_root.is_empty() {
+                return bad("host.tls_root", "is required when host.server is https (the site's one TLS root, a PEM file)");
+            }
         }
         for (m, p) in [("server.socket", &s.socket), ("server.database", &s.database), ("host.token_file", &self.host.token_file)] {
             if !p.starts_with('/') || p.contains('\0') {
@@ -328,10 +340,24 @@ impl Config {
                 return bad(&format!("{m}.command"), "does not start with an absolute path");
             }
         }
-        for kind in self.links.keys() {
+        for (kind, templates) in &self.links {
             if validate::word(kind, "links").is_err() {
                 return bad("links", "has a table that is not named after a kind");
             }
+            for (title, template) in templates {
+                if validate::plain_nonempty(title, "links", validate::MAX_LABEL_VALUE).is_err() {
+                    return bad(&format!("links.{kind}"), "has a title that is not acceptable");
+                }
+                if validate::plain_nonempty(template, "links", validate::MAX_URL).is_err() {
+                    return bad(&format!("links.{kind}.{title}"), "is not acceptable text");
+                }
+                if let Err(why) = crate::links::check_syntax(template) {
+                    return bad(&format!("links.{kind}.{title}"), why);
+                }
+            }
+        }
+        if !self.host.tls_root.is_empty() && (!self.host.tls_root.starts_with('/') || self.host.tls_root.contains('\0')) {
+            return bad("host.tls_root", "is not an absolute path");
         }
         if self.host.pam_services.iter().any(|p| validate::word(p, "pam_services").is_err()) {
             return bad("host.pam_services", "has an entry that is not a service file name");
@@ -347,6 +373,7 @@ impl Config {
             max_until: self.server.max_until.0,
             adapters: self.adapters.keys().cloned().collect(),
             groups_max_age: self.server.token_groups_max_age.0,
+            kind_links: self.links.clone(),
         }
     }
 }

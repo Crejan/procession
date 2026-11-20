@@ -121,7 +121,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     }
 }
 
-enum Failure {
+pub(crate) enum Failure {
     Usage(String),
     Refused(String),
     Failed(String),
@@ -147,7 +147,7 @@ impl From<ClientError> for Failure {
     }
 }
 
-type Done = std::result::Result<u8, Failure>;
+pub(crate) type Done = std::result::Result<u8, Failure>;
 
 fn paths(args: &mut Vec<String>) -> Result<Paths> {
     let state = take_value(args, "--state-dir").map(PathBuf::from);
@@ -370,6 +370,14 @@ fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<V
                 text.split_once('=').ok_or_else(|| Failure::Usage(format!("'{text}': --service host/name=url")))?;
             let (host, name) =
                 service.split_once('/').ok_or_else(|| Failure::Usage(format!("'{text}': --service host/name=url")))?;
+            // The same rule as the configuration's and `pact`'s: said before anything is issued, never echoing the URL.
+            if let Err(rule) = p_act::pact::bundle::check_url(url) {
+                return Err(Failure::Usage(format!(
+                    "--service {}/{}: the url {rule}",
+                    outside::bounded(host, 64),
+                    outside::bounded(name, 64)
+                )));
+            }
             Ok(json!({"host": host, "name": name, "url": url}))
         })
         .collect()
@@ -509,7 +517,24 @@ fn deliver(data: &Value, output: Option<&str>) -> std::result::Result<(), String
     result
 }
 
-fn history_verb(mut args: Vec<String>) -> Done {
+/// A number of seconds in words: `1h 2m 3s`.
+pub(crate) fn duration_words(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    let mut parts = Vec::new();
+    if h > 0 {
+        parts.push(format!("{h}h"));
+    }
+    if m > 0 {
+        parts.push(format!("{m}m"));
+    }
+    if s > 0 || parts.is_empty() {
+        parts.push(format!("{s}s"));
+    }
+    parts.join(" ")
+}
+
+pub(crate) fn history_verb(mut args: Vec<String>) -> Done {
     let paths = paths(&mut args)?;
     let json_out = take_value(&mut args, "--format").as_deref() == Some("json");
     let (entry_type, result) = (take_value(&mut args, "--type"), take_value(&mut args, "--result"));
@@ -520,6 +545,7 @@ fn history_verb(mut args: Vec<String>) -> Done {
         eprintln!("pledge: earlier entries were removed; the record starts at #{seq}");
     }
     for entry in &report.entries {
+        let went_back = entry["seq"].as_u64().is_some_and(|seq| report.clock_back.iter().any(|c| c.seq == seq));
         if entry_type.as_deref().is_some_and(|t| entry["type"] != t)
             || result.as_deref().is_some_and(|r| entry["result"] != r)
         {
@@ -528,7 +554,8 @@ fn history_verb(mut args: Vec<String>) -> Done {
         if json_out {
             println!("{}", outside::json(entry));
         } else {
-            println!("{}", history_line(entry));
+            // An entry written after the clock went back shows its time as written, with a mark.
+            println!("{}{}", history_line(entry), if went_back { "  [clock went back]" } else { "" });
         }
     }
     if !json_out {
@@ -536,6 +563,13 @@ fn history_verb(mut args: Vec<String>) -> Done {
     }
     for broken in &report.breaks {
         eprintln!("pledge: the record breaks at line {}: {}", broken.line, outside::bounded(&broken.problem, 200));
+    }
+    // Notices do not fail the verification: the order of the record is `seq` and `prev`, not the time.
+    if !report.clock_back.is_empty() {
+        eprintln!("pledge: notices (they do not fail the verification):");
+        for back in &report.clock_back {
+            eprintln!("pledge: the clock went back by {} at entry {}", duration_words(back.seconds), back.seq);
+        }
     }
     Ok(if verify && !report.breaks.is_empty() { 3 } else { 0 })
 }

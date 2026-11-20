@@ -1,4 +1,4 @@
-# p-lace: report on steps S1 (core), S2 (import), S3 (config, identity, tokens) and S6a (the pure host side)
+# p-lace: report on S1 (core), S2 (import), S3 (config, identity, tokens), S6a (pure host side), the SQLite store, link templates, the command line, the HTTP API, the web UI and the host side
 
 ## What is built
 
@@ -30,10 +30,225 @@ returns the same plan and writes nothing. An id that belongs to another source (
 whole import. The error names the place as `resources[N] id=<escaped, cut at 64>` and the member, never a value.
 `Error::RefusedAt` carries the place.
 
-**Stated gaps (not stubs):** link templates are not checked (needs `minijinja`): a link's `url` is only text-checked,
-and the "must be http/https, else dropped and reported" rule of 3.4 is not implemented. Capability settings are checked
+**Stated gaps (not stubs):** (link templates were a gap here; see the last section.) Capability settings are checked
 to be an object of clean strings, not against an adapter's JSON Schema (phase 3). There is no `PUT` route or
 `place import` command (no surface yet).
+
+## The SQLite store and link templates
+
+**Dependencies** (fetched by the owner; `cargo build -p p-lace --offline` works): `rusqlite` 0.37 (`bundled`,
+`libsqlite3-sys` 0.35), `minijinja` 2.24 (feature `fuel`, no new crate), `askama` 0.14 and `rust-embed` 8.14 (in the
+manifest, **not used yet**). Declared `rust-version`s from `cargo metadata`: askama 1.83, minijinja 1.70,
+rust-embed 1.80; `rusqlite` and `libsqlite3-sys` declare none. **MSRV 1.91 was not checked by compiling:** this machine
+has rustc 1.97 only.
+
+**`sqlite.rs`, the second `Tx`:** one transaction per operation as `BEGIN IMMEDIATE` (so two writers never interleave
+their check and write); a partial unique index on (`resource`, `holder`) for open reservations (closed reservations are
+kept with `closed`, `Tx::remove_reservation` became `close_reservation(id, at)`), its violation is the refusal `held`;
+a foreign key from reservations to resources; events append-only by triggers; hand-written migration 1 recorded in
+`PRAGMA user_version`, plus `application_id`, a newer or foreign database refused; WAL mode, `synchronous=FULL`, a busy
+timeout (default 5 s, `open_with` for another). **Where it lives and who may read it:** the file named by
+`server.database` (default `/var/lib/p-lace/place.db`). `SqliteStore::open` creates the file with mode 0600 and its
+directory (one level only) with 0700; an existing file must be a regular file owned by the running user with no group or
+other bit, an existing directory must be a real directory (not a link) owned by the running user or root that group
+and others cannot write; otherwise it is refused naming the path. WAL's `-wal` and `-shm` files take the database file's
+mode. Only the server's account and root can read the register. A busy database is `Error::Storage("the database is
+busy")`, not a refusal, and nothing was written. Stored text is not validated again on reading (the file is the
+server's own); a resource definition is read back through `p_ermit::json` and a damaged row is an error that names no
+value.
+
+**The same suites against both stores:** `tests/suites/{core,import,host}.rs` are included by `tests/store_mem.rs` and
+`tests/store_sqlite.rs` (a new temporary directory, with a database of its own, per test, removed afterwards): 76 tests
+each, plus 14 that are SQLite's own (modes of file, directory and WAL files under every umask; refusals of a file or
+directory others can reach, a link, a directory in place of the file; reopening; every field round trip; migrations,
+newer and foreign databases; events cannot be changed even by someone with the file; the unique index and the foreign
+key without the checks; **two reserves at once on separate connections of one file** (16 threads for capacity 1 and 3,
+and 12 presses by one person: exactly `capacity`, one event each); a reserve racing a release; **`SQLITE_BUSY`:** a
+connection holding the write lock makes a reserve fail with "busy" after the timeout with nothing written, and the same
+reserve works once the lock is gone, and a writer that arrives while a lock is held waits and succeeds; a time the
+database cannot hold; damaged rows). Two *processes* were not used: threads with a connection each take the same file
+locks, and a child process needs a helper binary; not done.
+
+**Reads take the write lock too** (`Store` has only `transaction`): a read waits for a write. Fine at this scale; not
+a decision anyone made.
+
+**`links.rs`, link templates (SPEC 3.4):** `minijinja` with strict undefined, a custom auto-escape whose formatter
+percent-encodes **every** inserted value (only `A-Za-z0-9-._~` kept) whatever the filter: `|safe` and `|e` do not lift
+it; a work limit (`fuel`, 5000) stops a template that loops. A template that does not **parse** is refused when the
+resource is defined (create, edit, import; naming `resources[N]`, never the template) and when the configuration is
+read (`links.<kind>.<title>`); one that parses but does not render, or gives something that is not an `http(s)` URL
+with a host (no control or bidirectional character, no white space, at most 2000 bytes) is **dropped**: not shown,
+listed by `Core::links` and in `Plan::dropped_links` (also with `--check`, and again on every import until it is
+fixed). The stored definition keeps every link as given, so importing the same file twice is no change. Server-wide
+`[links.<kind>]` templates are rendered for every resource of the kind, after the resource's own. `status.query` and
+`status.facts` are only syntax-checked as templates; they are **not** rendered yet (status sources are not built), and
+what escaping they need is unsettled (`spec-changes.md` B8).
+
+## The command line
+
+`place` (`src/bin/place.rs`, `src/cli.rs`) with `clap` derive; every command builds one `api::Request` and runs
+`api::execute`, which is the one place that turns a request into core operations and records (`schema_version` in every
+JSON body, one `type` per record). The HTTP API and the socket will parse into the same `Request`s. Commands: `list`,
+`show`, `who`, `reserve`, `extend`, `release`, `share`, `unshare`, `hand-over`, `adopt`, `note`, `busy`, `import
+[--check]`, `resource add|edit|retire`, `me`; `--format json`, `--config`, `--database`. Exit codes 0, 1 (refused or failed),
+2 (usage), 3 (`busy` found it reserved). Text from the register is escaped when printed. **Direct mode:** until the API
+exists the command line opens the database itself as the running account (see `spec-changes.md` B11). Not built:
+`host`, `adapter`, `act`, and `--server` (HTTP to another machine with a person token).
+
+`Core::overview`, `view` and `open_reservation` (`views.rs`) are the reads the command line needed.
+
+Found by the tests: `jiff::civil::Date::at` panics on `25:00`; the time parser validates through `Time::new` first. The
+civil parser also drops an offset (`+05:00`), so an RFC 3339 time is read as such first.
+
+Run: `cargo test -p p-lace --offline` (17 tests in `tests/cli.rs`: every command as different people against a real
+SQLite database in a new directory with a fixed clock; usage and exit codes; JSON records; times and durations;
+text from the database escaped; a database or settings file others can reach refused; and the real binary as the
+running account: `me`, `resource add`, `reserve`, `busy` exit 3, refusal exit 1, usage exit 2, `--help`, the database
+mode) and the rest of the crate, under umask 022, 002 and 077; `cargo clippy -p p-lace --offline --all-targets --
+-D warnings` clean. Not verified: the binary as another user or as root; direct mode on a database written by a running
+server (concurrent use works by SQLite's locks, but no server exists to test with); the system time zone (tests use UTC
+and a fixed offset).
+
+## The HTTP API, the local socket and tokens
+
+**Built** (`server.rs`, `client.rs`, `tokenops.rs`, `api.rs`): one axum router that parses a request into an
+`api::Request`, learns who is calling in the one way its entrance allows, checks the credential's scope
+(`Scope::permits`) and runs `api::execute`; the routes of SPEC 11.1 plus the additions of `spec-changes.md` B13; Server-Sent
+Events from the event table; entrances `Tcp(peer)` and `Unix{uid, gid}` attached by the accept loops (identity headers only
+from a trusted peer by the TCP peer address, `X-Forwarded-For` never read; on the socket only the kernel's identity;
+bearer tokens only on TCP; a bearer token together with identity headers refused); `Content-Type: application/json`
+required on every request that changes anything (B12, cross-site requests); bodies read through `p_ermit::json`
+into typed structs that refuse unknown members; token create/list/revoke/authenticate over both stores (migration 2),
+`person` token groups with the age bound, host tokens naming login and groups, never an administrator; a `header_read_timeout` of 10 s (no other
+timeouts), at most 256 connections per listener; `bind_unix` (directory
+0755, socket 0666 set explicitly, a stale socket replaced, anything else at the path refused); the 30-second sweep;
+`place serve` (SIGTERM stops it and removes the socket). The command line now goes through the socket by default
+(`client.rs`: one request becomes one or more API calls, the answer is read back into the same records); `--direct` is the
+explicit fallback for the server's account and root. `place token create|list|revoke` and `place serve` exist.
+
+**Run:** `cargo test -p p-lace --offline`, all three umasks: `tests/api.rs` (18: every route, statuses and codes, strict
+bodies and queries, the content-type rule, identity from the proxy, the peer rule, malformed headers, per-request groups,
+the socket entrance in process, token scopes for read, host and person tokens, ETag/304, the event stream with backlog
+and a later change), `tests/socket.rs` (7: the command line through a **real Unix socket** under /tmp/claude as
+different people, the same answers as `--direct`, a failing group lookup is "unavailable", one person pressing
+`reserve` on ten connections at once gets one, the socket's mode and directory and a stale socket, an unreachable server,
+`place serve` as a **process** with the kernel's real credentials over the socket and a clean SIGTERM), `tests/suites/tokens.rs`
+(5 per store) and the rest. `cargo clippy -p p-lace --offline --all-targets -- -D warnings` is clean.
+
+**Not verified, and what a real listener still needs:**
+- **TCP was never bound** (blocked here). The router is called in process with the entrance attached; the same router
+  serves the socket for real. A real TCP listener has not seen a real proxy, a real `Remote-User`, HTTP/1.1 keep-alive
+  across requests, chunked or slow bodies, or the 10-second header timeout. To try it: set `server.listen`, run `place
+  serve`, `curl -H 'Remote-User: x' -H 'Remote-Groups: g' http://127.0.0.1:8470/api/v1/me`; put the real proxy in front
+  (it must remove these headers from the client's request, SPEC 5.1).
+- Body limits are tested with whole bodies; a streamed body that is larger than `MAX_BODY_BYTES` on a real connection is
+  limited by axum's `DefaultBodyLimit` (set to the import limit) and by the route check, not tested over a connection.
+- The event stream is tested in process; slow or many listeners (a `broadcast` channel of 64 lags a slow one: it then
+  catches up by reading the events table) are not load-tested.
+- No TLS (the proxy ends it), no systemd unit (`contrib/` does not exist yet), no rate limiting, the `tracing`
+  subscriber writes to stderr only.
+- Direct mode and a running server on one database work by SQLite's locks; not tested under load.
+
+## The web UI (first version, without htmx)
+
+`ui.rs`, `templates/*.html` (askama), `assets/` (rust-embed with `debug-embed`: the bytes are in the binary in every build).
+Pages: list with filters and "mine" first, resource page (reserve, extend, share, hand over, release, note, history,
+retire), administration (tokens, new virtual resource), the page for "the proxy sent no identity". Everything shown is read
+through `api::execute` as the person who looks; every string from outside goes through `p_ermit::text` and then askama's
+HTML escaping. Changes are API calls sent by our own `assets/app.js` as JSON (B12); the page works without htmx. Strict
+Content-Security-Policy, no inline script or style (tested on every page), cache headers and ETags for assets, an asset
+URL carries the file's hash. The vendored htmx and `sse.js` are expected in `assets/vendor/` with `MANIFEST` lines
+(`file version sha256`); a test compares the embedded bytes with them and says SKIPPED while there are no files.
+
+**Run:** `tests/ui.rs` (15): policy headers; no inline script/style/handler/external origin on any page; assets (types,
+hash in the URL, immutable cache, 304, path traversal); `app.js` passes `node --check`; the vendored-hash test
+(SKIPPED: no files yet); the list (holders, links, mine first, filters); the resource page for a holder, a sharee, another
+person, a person who may not reserve, an administrator, a resource administrator, a retired resource; the admin page;
+no identity, a token, another peer, the local socket; only GET reaches pages; `<script>`, attribute break-outs and a hostile
+display name escaped; control and bidirectional characters in the register made visible; a 100 000-character text cut; and that
+**every form and button of the pages names an existing route and members the API accepts** (a stand-in for the browser
+that builds the body the way `app.js` does). All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** **no browser was used**, so `app.js` has never run (only syntax-checked with `node --check`): the
+form-to-JSON conversion, `datetime-local` handling, the confirm dialogs, the secret display, the reload on events and the
+rendering and layout are untested. The pages were never seen by a person. htmx and its SSE extension are not there.
+Accessibility, small screens (the CSS is responsive by construction, not by look) and dark mode were not looked at.
+
+## The host side (SPEC 8, phase 2)
+
+`hostcmd.rs`, `host.rs` (decisions), `contrib/` (the host and server units, a sudoers example). `place host sync|claim|unclaim|
+notice|gate|busy|install|uninstall`, and `place reserve`/`release` on a host through `sudo -n ... host claim|unclaim`. The
+network sits behind `HostApi`; the real implementation is `ureq` with rustls, https only (or loopback http), the token from a
+0600 file. Details and the decisions I had to take: `spec-changes.md` B18.
+
+**Run:** `tests/host_cmd.rs` (20): `sync` against the **real router** in process (first write, 304 renews `fetched_at`, a change,
+a wiped copy, a damaged copy, the server down leaves the copy as it was, revoked and wrong-resource tokens, a 5xx, answers that are
+another resource's, not a notice, with a repeated key, with an unknown member, with hostile text: none is written), the loop's two
+log lines with the poll interval passed and no real waiting, `caller_from_sudo` (every way `SUDO_UID`/`SUDO_USER` can be wrong; a
+failing group lookup refuses), `claim`/`unclaim` through the server by the register's rules and recorded with surface `host`
+(`not-allowed`, `held`, a host naming `site-admins` cannot release another's place, another resource), the server down refuses and
+names it, the commands through `run()` (claim then a refreshed copy, refusals, `notice`/`gate`/`busy` matrix over fixture copies
+including stale, unreadable, groups that cannot be read, `PAM_TYPE`), `install`/`uninstall` against fixture PAM files
+(order, marks, idempotent, byte-for-byte restore, modes, a missing service skipped, other services untouched), the token file's
+modes and that no token is in an error, https/loopback only, the host's resource name, and `place reserve`/`release` through a
+fake `sudo` that records its arguments (argv names no user) into the real binary, which refuses because nothing listens.
+All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** the real TCP and TLS connection (`UreqApi`: certificate validation, redirects, timeouts, proxies) was never made:
+blocked here, so `sync` and `claim` have not talked to a real server over the network. Not run: PAM (`pam_exec` with `sshd`/`gdm`),
+`sudo` itself and a sudoers rule, systemd units (`systemd-analyze verify` was not run), `systemd-tmpfiles`, a desktop notification,
+`gate` as root on a real login, `install` on a real `/etc`. The sync loop's real sleep. `notify-rust` is not used.
+`sync_once`'s write-failure test is skipped when run by an account a read-only directory does not stop (root).
+
+**The vendored htmx files arrived** (`assets/vendor/htmx.min.js`, `sse.js`; I recorded their SHA-256 in `MANIFEST` and the
+embedded-bytes test now really runs). htmx reports version 2.0.4; `sse.js` carries no version, recorded as `unversioned` (to
+ask the owner). (Superseded: see the next section.) A `build.rs` now makes cargo rebuild when `assets/`
+changes (rust-embed bakes the folder in and cargo did not notice a new file).
+
+## The pages on htmx (the owner's answer to B17)
+
+htmx 2.0.4 and htmx-ext-sse 2.2.2 (versions and SHA-256 checked against what the owner reported and recorded in `assets/vendor/
+MANIFEST`; the embedded-bytes test runs). Every request of a page is now htmx (`hx-post|put|patch|delete`, `hx-confirm`,
+`hx-swap="none"`), and the page refreshes `#content` on the server's events and after its own changes. `assets/app.js` shrank to
+what htmx cannot do: the extension `place-json` (JSON body, typed members, the `Content-Type` header of B12), showing a refusal
+or a token's secret, localising times, and holding a refresh back while someone types. No third vendored file (json-enc could not
+convert types). htmx is configured without eval, inline styles and history, same-origin only; the CSP is unchanged.
+
+**Run:** `tests/ui.rs` (16) now also checks the wiring on every page (script order, `hx-ext` on the body, the SSE connection, the
+content refresh address, the htmx settings, none of the htmx features that need eval, every request `hx-swap="none"` and only to
+the API) and that every form and **button** names an existing route with members the API takes. New `tests/app_js.rs` runs
+`tests/app_js_test.js` under **node** against stand-ins for the browser: typed members (time to ISO, list, int, bool, json, prefix,
+null-empty), what a form or button stands for, the extension (JSON and header except for GET), what happens with an answer
+(success refreshes, a refusal is shown as text, a secret is shown once, goto, ignoring elements that are not ours), the typing
+guard, the dirty mark. All crate tests under umask 022, 002 and 077; clippy clean.
+
+**Not verified:** still no browser. Real htmx has not processed these pages (attribute inheritance of `hx-ext` from `<body>`
+merged with `hx-ext="sse"` on `<main>`, the SSE extension reconnecting, `hx-select`/`outerHTML` swaps of `#content`, the
+`DELETE` with a JSON body, `htmx:afterRequest`'s `detail.successful`), nor have layout, dark mode or small screens been seen.
+The node test stands in for the DOM and for htmx's event objects as I read the 2.0.4 source and docs, not as I watched them run.
+
+## Outgoing URLs and TLS (the host side's `UreqApi` and the workspace's rule)
+
+Closed: `UreqApi` now uses the workspace's two shared pieces from p-act, depending on `p-act` with **only** `https-client` (`default-features =
+false`): `p_act::url_rule::check_url` (https with a DNS name, or plain http only to a strict loopback literal; never `localhost`, never an IP
+literal off loopback; no credentials, fragment, control or non-ASCII character, 2048 bytes at most) and `p_act::https::agent` (TLS 1.3 only, `ring`,
+exactly one root from a PEM, https only, no redirect, no proxy from the environment). `ureq` is `=3.5.2` like p-act's.
+
+- **Nothing of `formats` comes along:** `cargo tree -p p-lace -e normal` shows p-act with feature `https-client` only and under it `libc`, `p-ermit`, `rustls`,
+  `ureq`; no `tempfile`, `thiserror`; `base64` is in the tree only through `ureq` itself.
+- **`[host] tls_root`:** a PEM file (a settings file's rules: regular, owned by root or the running user, no group or other write bit; a certificate is not secret),
+  the site's one root, **required when `host.server` is https; there are no public roots.** `Config::check` refuses a `host.server` that fails `check_url` and an
+  https server without `tls_root` (naming the member, never the value); `HostEnv::api` reads the file and builds the agent.
+- **Plain http (loopback literal):** the shared `agent` is https only, so for `http://127.0.0.1` p-lace builds a plain `ureq` agent itself, with the same
+  hygiene: no redirect, no proxy from the environment, timeouts.
+- **The stopgap is removed.** What it covered beyond the rule: nothing that matters. It refused a space, control or non-ASCII character, `@` and `#` anywhere in the
+  string; `check_url` refuses those in the host part (credentials, fragment) and anywhere for space, control and non-ASCII; the one difference is an `@` in a path or
+  query, which `check_url` allows and which is harmless.
+- **Tested:** `host_cmd.rs` (22): every way a URL can be off the rule (a name over http, an IP literal over https, credentials, fragment, space, non-ASCII, a
+  strict-literal check `0x7f.1`), https without a root, a root that is not one certificate (not echoed), the root file's modes, the commands refusing an https server
+  without a root and a server off the rule, and a good root and token reaching the network and failing with "cannot reach the server". `config.rs`: `host.server` and
+  `host.tls_root`. **Not tested here:** a real TLS handshake (TCP is blocked): that the server's certificate must chain to the root, that TLS 1.2 is refused and that a
+  redirect is not followed are p-act's tests of `p_act::https`, not re-run here.
 
 ## Assumed, for the owner to confirm
 
@@ -97,10 +312,10 @@ the owner check of `p_ermit` (root or the running user), which I have not run as
 `TokenRecord`) needs the database. `Core::notice` does not write: reservations that are over are left out of the
 body, the sweep still has to run.
 
-**To be moved:** `identity::SystemAccounts::groups` calls `libc::getgrouplist` (unsafe) and `nix` for group names.
-Both belong in `p_ermit::peer` (requested from the team-lead: `account_groups(login, gid) -> Result<Vec<String>,
-PeerError>`, names, bounded, sorted, lookup failure as `Err`). Once it exists, p-lace drops `libc` and `nix`, and gets
-`#![forbid(unsafe_code)]`. Until then a failed lookup yields no groups (fail-safe for rights, but silent).
+**Moved:** `identity::SystemAccounts` now uses `p_ermit::peer::account_of` and `account_groups`; `libc` and `nix` are
+gone from the manifest and the crate has `#![forbid(unsafe_code)]`. `LocalAccounts::groups` returns a `Result`; an
+`Err` makes `socket_identity` fail with `SocketError::GroupsUnavailable` (see `spec-changes.md` B7). `account_groups`
+is tested here only through my own account (its Linux typing is uncompiled and unrun on this machine).
 
 ## What was run in S1 and S2, and passed
 
@@ -129,12 +344,10 @@ also reports refusals; a hostile or 5000-character id appears escaped and cut.
 
 ## What was not verified
 
-- **Persistence and real concurrency.** The only store is in memory. "Two people at once" is proven for the rules and
-  a mutex-serialised store, not for SQLite `BEGIN IMMEDIATE` or the partial unique index: that needs `rusqlite`,
-  which is not in the local registry.
+- **Real concurrency across processes.** "Two at once" is tested on the in-memory store and on SQLite with a connection
+  per thread; not with separate processes.
 - No time passes in any test (time is a parameter); the 30-second sweep task does not exist yet.
-- Link templates are not validated (needs `minijinja`); capability settings are only checked to be objects with clean
-  strings (no `jsonschema`, no `notice` settings schema: undefined in the SPEC). See "S2" above.
+- Capability settings are only checked to be objects with clean strings (adapters: no `jsonschema` yet).
 - The outbox (adapter events in the same transaction) is not built: it needs `describe` (phase 3).
 - Surfaces, identity (proxy headers, socket, tokens), the `place import` command and `PUT import/<source>`, CLI, hosts, adapters, MCP: not started.
 - The crate is not a workspace member in the commits of this branch (the team-lead adds the member line in the merge); I build with that one line as an uncommitted change to the root `Cargo.toml` and do not commit it or `Cargo.lock`.

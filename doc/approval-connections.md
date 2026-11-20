@@ -179,6 +179,7 @@ rules), `line-too-long`, `unsupported-version`, `unknown-type`,
 `too-many-open` (more open requests than the transport allows). The broker's
 own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
 (sections 4 and 5; `timeout` is the answer to silence on either transport).
+What a service does on each code from the broker is in section 4.
 
 ### 3.6 Rules for every receiver
 
@@ -189,7 +190,10 @@ own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
   approval and clearance as `approval-formats.md` section 7 and `approvals.md`
   section 5 say. The clearance names the approval it cleared (`approval`: the
   hash of the armoured approval signature, `approval-formats.md` section 6),
-  and the service checks that this is the approval it holds. `declined`, `refused` and `expired` it passes on to the agent as
+  and the service checks that this is the approval it holds. An `approved`
+  whose approval or clearance does not verify is not an approval: the
+  service acts on nothing and tells its agent `unavailable` (section 4).
+  `declined`, `refused` and `expired` it passes on to the agent as
   those and acts on none. A service that never gets an answer answers its agent
   "expired" at the call's deadline by itself (R7).
 - **The deadline is the call's.** Whoever holds a request (service, broker,
@@ -206,7 +210,8 @@ own, on its transports: `signin`, `blocked`, `superseded`, `busy`, `timeout`
   A `submit` whose
   `request` is not base64 has no hash and is an `error`.
 - **An `answer` whose `result` the receiver does not know** is no answer: a
-  service acts on nothing and goes on waiting until the deadline.
+  service acts on nothing, sends no `ack` for it and goes on waiting until
+  the deadline.
 - **A request is answered once** by each party that answers. The broker forgets
   a request after its answer (apart from the wait for an `ack`, section 4) or
   its `cancel`; pledge keeps its answer under the rule of 3.7.
@@ -238,7 +243,7 @@ whatever the broker's state.
 | `deadline` | check 0 of `SPEC.md`: the call's deadline is past, or more than 10 minutes ahead (the tolerated difference applies to the second only). A limit that bounds what the broker holds, not a trust |
 | `delegation` | the call is not signed under a delegation that is registered and not ended or withdrawn (check 2). One code for the three: the agent is not told which |
 | `person` | the person is not enabled for the broker (in the site file and active, section 5), or is blocked (check 3). One code |
-| `not-entitled` | R10 (check 4): none of the delegation's groups (the extension of its certificate and nowhere else) is a group the person is in and that the service's binding names for this host. Stage 3: in stage 2 no binding is read, and this check is not made |
+| `not-entitled` | R10 (check 4): a group the delegation names (the extension of its certificate and nowhere else) is not a group the person is in at that moment (by `directory.json`'s `members`; a group the site file does not name counts as not a member), or none of them is a group the service's binding names for this host. Every named group must hold, not one: a delegation can only narrow, and the broker enforces it, so that a service may believe the certificate's groups under a verified clearance. Stage 3: in stage 2 no binding is read, and this check is not made |
 | `too-many-waiting` | the agent already has as many requests waiting as the site allows |
 | `busy` | the broker's own limits (section 4): too many open, try again soon. It has this one meaning |
 | `not-ready` | check 2a: the broker is up and cannot vouch for anything, because it has no valid certificate of its own (`crates/p-age/SPEC.md`). Also said when both this and `directory-stale` hold. One rule toward a service, the same for both codes: (i) a new `submit` passes checks 0, 1 and 2 and is then refused with the code; it is not held. (ii) A request already held when the state begins stays held to its deadline. (iii) An approval that comes back during the state is refused with that same code, there is no clearance, and the broker logs `approval-lost:<code>`. A service that hears the code does not send the same request again in a loop; it tells the agent `unavailable` and logs the exact code |
@@ -283,7 +288,9 @@ The transport of the exchange between a service and the broker.
 broker's TLS certificate against the site's TLS root (section 8). There is no
 client certificate and no sign-in: the request's signature is what identifies
 the service. The broker treats the connection as nobody's until the request on
-it verifies.
+it verifies. TLS is version 1.3 and nothing older. A service set up for the
+broker has no `person` setting: it verifies an approval under the site CA for
+the person the call's certificate names, whoever that is.
 
 **One address, and the first message says which exchange this is.** The broker
 listens for services and for pledges on the same address. A connection whose
@@ -311,7 +318,12 @@ address.
 3. The connection stays open until the answer or the deadline (about 10 minutes at
    most). After the answer the service sends `{"schema_version":1,"type":"ack","request":"..."}`
    so that the broker may drop the answer it held; the broker closes.
-   A service that wants to give up sends `cancel` and closes.
+   The `ack` follows any answer the service knows (`approved`, `declined`,
+   `refused`, `expired`) for its request, before the service verifies
+   anything, and is best effort: an `ack` that cannot be sent changes
+   nothing. A service that wants to give up sends `cancel` and closes, if a
+   connection is up. If none is, it sends nothing and the deadline ends the
+   request at the broker: no connection is opened to cancel.
 
 **Keeping the connection.** While it waits, the service sends
 `{"schema_version":1,"type":"ping"}` every 30 s, and the broker answers each
@@ -335,6 +347,33 @@ The broker keeps requests in memory only (section 5, "Reconnect"). A restart
 loses what waited, and the services' resubmissions put it back; nothing of it
 is on disk.
 
+**A new attempt is never immediate.** The service pauses 1 s before every
+new attempt. While nothing has been accepted yet (the connect, the
+handshake or the first `submit` fails), it tries again with that pause for
+10 s from its first attempt and then tells the agent `unavailable`: that
+rides out a restart of the broker and still says soon that nobody was
+asked. Once a `submit` has gone out whole on any connection, it tries again
+until the deadline, since the person may be answering; at the deadline with
+no answer the call is `expired` (R7).
+
+**What a service does when the broker says `error`** (3.5), on its
+connection:
+
+| Code | The service |
+|---|---|
+| `timeout` | closes, pauses, submits the same bytes again |
+| `busy` | on the first attempt, with nothing accepted before: tells the agent `refused`, try later, at once. On a resubmission: pauses and tries again until the deadline |
+| `superseded` | does not submit again and tells the agent `unavailable`. A call has one thread and closes its old connection before it opens the next, so on a live connection this code means that someone else submitted the same bytes, or a bug; two submitters would take the place from each other in turn. The service logs it as a line for an operator |
+| any other, known or not | tells the agent `unavailable` and does not try again. A code it does not know is logged as unknown, never repeated |
+
+**What a service does with a line it cannot use.** A line that does not
+parse: it sends `error` `malformed-line`, closes and tells the agent
+`unavailable`, without trying again, because a resubmission would fetch the
+same held line. An `approved` that lacks either clearance member (3.3), or
+whose approval or clearance does not verify: `unavailable`, without trying
+again. An `answer` with a `result` it does not know is no answer (3.6): no
+`ack`, and it goes on waiting.
+
 **Whoever submits the same bytes gets the held answer**, approval and clearance
 included; nothing binds it to the connection that first asked. That is safe
 because of three rules, which this rests on. An approval authorises only the
@@ -354,6 +393,18 @@ the broker holds an approval; the designer accepted it and `SPEC.md` says so
 ("What it keeps"). It is memory only, never on disk, never past the deadline.
 An approval is not a secret and is of use only to the service whose request it
 signs. Without it a lost connection costs the person a second dialog.
+
+**A held approval is cleared anew when it is delivered.** The silence that
+shows a dead connection is 90 s; a clearance is good for 60 s
+(`approval-formats.md`, section 6). So when the broker delivers a held
+`approved` to a resubmission, it runs its checks for that request again at
+that moment and issues a new clearance with `at` set to then, whatever the
+age of the first one. The approval's bytes are pledge's and are not touched.
+If a check no longer passes (the person was blocked meanwhile, the broker
+is not ready), the answer is `refused` with that check's reason, there is
+no clearance, and the broker logs `approval-lost:<code>`, as under 3.7 for
+`not-ready`. The first delivery, on the connection that was waiting, is
+cleared once, as the approval comes back.
 
 **Limits** (the port is open to anyone who can reach it). The signature is
 checked after the cheap checks (size, parse, deadline, host and service
@@ -884,10 +935,11 @@ would otherwise need an X.509 form of it too.
 
 **Two anchors, each for one purpose** (`approvals.md` section 5). The site CA's
 key says **who signed what**: persons, the broker, the list of hosts' keys. The
-TLS root, or on a site without a certificate authority a pinned certificate of
-the broker, is only for **reaching the broker**: it keeps a stranger from
-standing in the broker's place on the network, and decides nothing that is
-signed. An SSH CA key cannot verify an X.509 server certificate, so they are two
+TLS root is only for **reaching** the broker and the services: it keeps a
+stranger from standing in their place on the network, and decides nothing that
+is signed. Every site has a certificate authority for its hosts, and there is
+one TLS root per site (`approvals.md` section 10); a pinned certificate is not
+used. An SSH CA key cannot verify an X.509 server certificate, so they are two
 small files that the provisioning writes.
 
 ## 8a. What the broker never says

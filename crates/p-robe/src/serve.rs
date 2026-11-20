@@ -9,14 +9,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use p_act::sign::{PublicKey, Signer};
-
 use crate::audit::{Audit, Syslog};
 use crate::config::Config;
-use crate::pledge::PledgeLink;
 use crate::runner::SudoRunner;
-use crate::service::{Service, Settings};
-use crate::store::UsedStore;
+use crate::service::Service;
 
 const DEFAULT_CONFIG: &str = crate::config::DEFAULT_FILE;
 
@@ -31,9 +27,6 @@ fn shown(message: &str) -> String {
 /// # Errors
 /// What is missing or wrong, in words.
 pub fn build(config: &Config) -> Result<Service, String> {
-    let key = |path: &Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    let signer =
-        Signer::certified(&config.service_key).map_err(|e| format!("{}: {e}", config.service_key.display()))?;
     let uid = match config.pledge_uid {
         Some(uid) => uid,
         None => config
@@ -43,33 +36,21 @@ pub fn build(config: &Config) -> Result<Service, String> {
             .map(|meta| meta.uid())
             .ok_or("pledge_uid is not set and the socket's directory cannot be read")?,
     };
-    let store = UsedStore::new(&config.used_dir);
-    store.ensure().map_err(|e| format!("{}: {e}", config.used_dir.display()))?;
-    if let Some(now) = p_act::Timestamp::now() {
-        store.purge(now);
-    }
+    // The service resolves its own defaults (the host, the user of the socket); the shared rules are `p_act`'s.
+    let settings = config.settings(config.host.clone().unwrap_or_else(crate::kit::hostname), uid)?;
     let syslog = Syslog::new();
     let log = Box::new(move |line: &str| {
         let _ = syslog.write(line);
     });
-    Ok(Service::new(
-        Settings {
-            host: config.host.clone().unwrap_or_else(crate::kit::hostname),
-            person: config.person.clone(),
-            confirmed: key(&config.confirmed_key)?,
-            automatic: key(&config.automatic_key)?,
-            max_waiting: config.max_waiting,
-        },
-        signer,
-        store,
-        PledgeLink { socket: config.pledge_socket.clone(), uid },
-        Box::new(SudoRunner {
+    Service::open(
+        &settings,
+        crate::service::ProbeActions::new(Box::new(SudoRunner {
             sudo: PathBuf::from("/usr/bin/sudo"),
             probe: config.probe.clone(),
             limit: crate::runner::RUN_LIMIT,
-        }),
+        })),
         log,
-    ))
+    )
 }
 
 /// `probe serve [--config <file>]`. Returns the exit code.
@@ -93,13 +74,20 @@ pub fn serve(args: &[&str]) -> u8 {
     eprintln!(
         "probe serve: for {}, pledge {}",
         config.person,
-        if crate::pledge::reachable(&service.pledge) {
+        if service.pledge().is_some_and(crate::pledge::reachable) {
             "reachable"
         } else {
             "not reachable (calls will be unavailable until it is)"
         }
     );
-    match run(&config.listen, Arc::new(service)) {
+    let listener = match config.http_settings() {
+        Ok(settings) => settings,
+        Err(why) => {
+            eprintln!("probe serve: {}", shown(&why));
+            return 64;
+        }
+    };
+    match run(&listener, Arc::new(service)) {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("probe serve: {}", shown(&why));
@@ -108,20 +96,15 @@ pub fn serve(args: &[&str]) -> u8 {
     }
 }
 
-/// Listens on `listen` (an address like `127.0.0.1:8765`) and serves until the process ends.
+/// Listens where `settings` say (loopback only) and serves until the process ends. `probe` has no runtime of its own, so it
+/// uses `serve`, which makes one.
 ///
 /// # Errors
 /// The address cannot be used.
-pub fn run(listen: &str, service: Arc<Service>) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let listener =
-            tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
-        eprintln!("probe serve: listening on {}", shown(listen));
-        // The sender is kept for as long as the process runs: dropping it would stop the loop.
-        let (_keep, shutdown) = tokio::sync::oneshot::channel();
-        crate::http::accept_loop(listener, service, crate::http::Limits::default(), shutdown).await;
-        Ok(())
+pub fn run(settings: &crate::http::HttpSettings, service: Arc<Service>) -> Result<(), String> {
+    // The listener is the shared one (`p_act::service::http`); what it says on the terminal when it is bound is probe's.
+    crate::http::serve(settings, service, |bound| {
+        eprintln!("probe serve: listening on {}", shown(bound));
     })
 }
 

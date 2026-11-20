@@ -10,23 +10,62 @@ publish = false
 [lib]
 name = "p_lace"
 
+[[bin]]
+name = "place"
+path = "src/bin/place.rs"
+
 [dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "toml"] }
 # Which source networks may assert identity headers (server.trusted_proxies).
 ipnet = "2"
-# The groups of a local account for the Unix-socket entrance (getgrouplist, group names).
-nix = { version = "0.30", default-features = false, features = ["user"] }
 # Tokens: SHA-256 of 32 random bytes, compared in constant time; the notice's ETag.
 sha2 = "0.10"
 subtle = "2"
 getrandom = "0.3"
-# getgrouplist for the Unix-socket entrance (nix has none on macOS).
-libc = "0.2"
+# The command line (SPEC 11.3).
+clap = { version = "4", features = ["derive"] }
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 
+# --- Fetched by the owner. Declared `rust-version`s from `cargo metadata`: askama 1.83, minijinja 1.70, rust-embed 1.80; rusqlite
+# --- and libsqlite3-sys declare none (MSRV 1.91 of the workspace is not checked by compiling: only rustc 1.97 is here).
+# The register: SQLite, WAL, one writer, `BEGIN IMMEDIATE` per operation (SPEC 12). `bundled` compiles SQLite in (needs
+# a C compiler). Migrations are written by hand: no rusqlite_migration.
+rusqlite = { version = "0.37", features = ["bundled"] }
+# Link templates over id, kind, name, labels, attributes with a URL-encoding formatter (SPEC 3.4); `fuel` bounds the work
+# one template may do (no new crate).
+minijinja = { version = "2", features = ["fuel"] }
+# Server-rendered web UI (SPEC 11.2).
+askama = "0.14"
+# The templates and assets embedded into the binary (SPEC 11.2).
+rust-embed = { version = "8", features = ["debug-embed"] }
+
+# --- The HTTP API and the local socket (SPEC 11.1, 5.2).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service", "server", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
+serde_urlencoded = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+futures-util = { version = "0.3", default-features = false }
+
+# --- The host side (SPEC 8): the server's answer over https with the host token (blocking, no runtime); the host's
+# --- own name and the passwd entry of a sudo caller (no unsafe in this crate).
+# The one URL rule and the one https client (TLS 1.3 only, one root from a PEM) of the workspace: only the `https-client` feature, so
+# nothing of `formats` (the approval formats, signing) comes along.
+p-act = { path = "../p-act", version = "0.0.0", default-features = false, features = ["https-client"] }
+# Pinned like p-act's (`=3.5.2`): the workspace has one version of `ureq`.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+nix = { version = "0.30", default-features = false, features = ["user", "hostname"] }
+
 [dev-dependencies]
+# A throw-away root certificate for the tests of `host.tls_root`.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["test-support"] }
 tempfile = "3"

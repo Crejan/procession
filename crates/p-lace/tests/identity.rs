@@ -125,13 +125,15 @@ impl LocalAccounts for Fake {
             0 => Some("root".into()),
             1000 => Some("alice".into()),
             2000 => Some("bad login".into()),
+            3000 => Some("carol".into()),
             _ => None,
         }
     }
-    fn groups(&self, login: &str, _gid: u32) -> Vec<String> {
+    fn groups(&self, login: &str, _gid: u32) -> Result<Vec<String>, std::io::Error> {
         match login {
-            "alice" => vec!["users".into(), "bad group".into(), "wheel".into()],
-            _ => vec![],
+            "alice" => Ok(vec!["users".into(), "bad group".into(), "wheel".into()]),
+            "carol" => Err(std::io::Error::other("directory down")),
+            _ => Ok(vec![]),
         }
     }
 }
@@ -145,6 +147,19 @@ fn a_local_account_is_its_passwd_name_with_its_groups_and_root_administers() {
     assert!(a.is_root && a.login == "root" && a.surface == Surface::Cli);
     assert_eq!(socket_actor(4242, 0, &Fake).unwrap_err(), SocketError::NoAccount);
     assert_eq!(socket_actor(2000, 0, &Fake).unwrap_err(), SocketError::BadLogin);
+    // a database that cannot answer is not "no groups": the request is refused as unavailable
+    assert_eq!(socket_actor(3000, 0, &Fake).unwrap_err(), SocketError::GroupsUnavailable);
+    // but root with a failing group lookup is not special-cased either
+    struct Down;
+    impl LocalAccounts for Down {
+        fn login(&self, _: u32) -> Option<String> {
+            Some("root".into())
+        }
+        fn groups(&self, _: &str, _: u32) -> Result<Vec<String>, std::io::Error> {
+            Err(std::io::Error::other("x"))
+        }
+    }
+    assert_eq!(socket_actor(0, 0, &Down).unwrap_err(), SocketError::GroupsUnavailable);
 }
 
 #[test]
@@ -168,8 +183,6 @@ fn the_identity_of_a_real_unix_peer_is_the_kernels() {
     let actor = socket_actor(peer.uid(), peer.gid(), &SystemAccounts).unwrap();
     assert_eq!(actor.login, login);
     assert_eq!(actor.is_root, peer.uid() == 0);
-    // the primary group, by name, is among the groups
-    if let Ok(Some(g)) = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(peer.gid())) {
-        assert!(actor.groups.contains(&g.name), "{:?} in {:?}", g.name, actor.groups);
-    }
+    // the groups are those p-ermit reads for the account, and the account is in at least its primary group's list
+    assert_eq!(actor.groups, p_ermit::peer::account_groups(&login, peer.gid()).unwrap_or_default().into_iter().filter(|g| !g.contains(char::is_whitespace)).collect::<Vec<_>>());
 }

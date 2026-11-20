@@ -5,9 +5,9 @@
 //! then plans (read only) and applies in one transaction; with `check_only` it stops after the plan and writes
 //! nothing.
 //!
-//! **Gap, stated:** link templates (SPEC 3.4) are not checked here, because the template engine (`minijinja`) is not
-//! available; a link's `url` is only text-checked. A capability's settings are checked to be an object, not against
-//! the adapter's JSON Schema (`jsonschema`, phase 3).
+//! Link templates (SPEC 3.4) are checked for syntax when the resource is defined (refused, naming the resource) and
+//! rendered here: a link that does not render to an `http(s)` URL is listed in [`Plan::dropped_links`]. A capability's
+//! settings are checked to be an object, not against the adapter's JSON Schema (`jsonschema`, phase 3).
 
 use std::collections::BTreeSet;
 
@@ -62,16 +62,16 @@ pub fn parse(bytes: &[u8]) -> Result<ImportFile> {
 }
 
 /// One changed resource of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     /// The resource.
     pub id: String,
     /// The members of its definition that differ (`note` is never one: it is not part of the import).
-    pub fields: Vec<&'static str>,
+    pub fields: Vec<String>,
 }
 
 /// What an import does (or, with `check_only`, would do).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Plan {
     /// Resources not in the register.
     pub created: Vec<String>,
@@ -83,6 +83,20 @@ pub struct Plan {
     pub retired: Vec<String>,
     /// Resources in the file that are as they were.
     pub unchanged: usize,
+    /// Links that parse but cannot be shown (an unknown name, a result that is not an `http(s)` URL). They stay in the
+    /// definition as given and are listed every time, until the file or the server's templates change.
+    pub dropped_links: Vec<DroppedInPlan>,
+}
+
+/// A dropped link of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroppedInPlan {
+    /// The resource.
+    pub resource: String,
+    /// The link's title, escaped and cut.
+    pub title: String,
+    /// Why (a fixed phrase).
+    pub why: String,
 }
 
 enum Step {
@@ -145,7 +159,7 @@ fn summarize(steps: &[Step], in_file: usize) -> Plan {
             Step::Update { def, fields, unretire } => {
                 touched += 1;
                 if !fields.is_empty() {
-                    plan.changed.push(Changed { id: def.id.clone(), fields: fields.clone() });
+                    plan.changed.push(Changed { id: def.id.clone(), fields: fields.iter().map(|f| (*f).to_owned()).collect() });
                 }
                 if *unretire {
                     plan.unretired.push(def.id.clone());
@@ -179,7 +193,12 @@ impl<S: Store> Core<S> {
         }
         self.store.transaction(|tx| {
             let steps = plan_steps(tx, file)?;
-            let plan = summarize(&steps, file.resources.len());
+            let mut plan = summarize(&steps, file.resources.len());
+            for def in &file.resources {
+                for d in crate::links::render_links(def, &self.policy.kind_links).dropped {
+                    plan.dropped_links.push(DroppedInPlan { resource: def.id.clone(), title: d.title, why: d.why });
+                }
+            }
             if !check_only {
                 for step in steps {
                     Self::apply(tx, actor, &file.source, step, now)?;

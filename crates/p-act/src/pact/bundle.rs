@@ -29,7 +29,6 @@ const KEY_END: &str = "\n-----END OPENSSH PRIVATE KEY-----\n";
 const KEY_MAGIC: &[u8] = b"openssh-key-v1\0";
 const CERT_TYPE: &str = "ssh-ed25519-cert-v01@openssh.com";
 const MAX_SERVICES: usize = 16;
-const MAX_URL: usize = 2048;
 
 /// Why a bundle was refused.
 #[derive(Debug, Error)]
@@ -312,46 +311,7 @@ fn parse_config(line: &str) -> Result<Config, BundleError> {
     Ok(Config { services, deadline_seconds, tls_root })
 }
 
-/// `http` on loopback, or `https`; no credentials, no control characters, no fragment.
-fn check_url(url: &str) -> Result<(), &'static str> {
-    if url.len() > MAX_URL || url.bytes().any(|b| b <= b' ' || b == 0x7f || !b.is_ascii()) {
-        return Err("it is too long or has a space, control or non-ASCII character");
-    }
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err("it is not an http or https url");
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    if rest[end..].contains('#') {
-        return Err("it has a fragment");
-    }
-    if authority.contains('@') {
-        return Err("it has credentials");
-    }
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or("")
-    } else {
-        authority
-            .rsplit_once(':')
-            .map_or(authority, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { authority })
-    };
-    if host.is_empty() {
-        return Err("it has no host");
-    }
-    if !https {
-        let loopback = host == "localhost"
-            || host == "::1"
-            || host.strip_prefix("127.").is_some_and(|r| r.split('.').count() == 3);
-        if !loopback {
-            return Err("plain http is for loopback only");
-        }
-    }
-    Ok(())
-}
+pub use crate::url_rule::check_url;
 
 fn parse_key_and_certificate(rest: &str, now: Timestamp) -> Result<AgentKey, BundleError> {
     let body = rest.strip_prefix(KEY_BEGIN).ok_or(BundleError::KeyMalformed)?;
@@ -491,7 +451,7 @@ mod tests {
         let call = f.call("probe", "a.example", vec![], 1);
         assert_eq!(b.key.sign_call(&call), f.signer().sign_call(&call));
         // Reading from a stream is the same.
-        assert!(Bundle::read(&f.bundle(&config("http://localhost:1/x"))[..], now()).is_ok());
+        assert!(Bundle::read(&f.bundle(&config("http://localhost:1/x"))[..], now()).is_err(), "a name needs https");
         // Without a trailing newline after the certificate, and with settings.
         let mut bytes = f.bundle(r#"{"v":1,"services":[{"host":"h","name":"probe","url":"https://h.example/mcp"}],"deadline_seconds":600,"tls_root":"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}"#);
         assert_eq!(parse(&bytes).unwrap().config.deadline_seconds, 600);
@@ -560,12 +520,95 @@ mod tests {
     }
 
     #[test]
+    fn the_https_rules_loopback_literals_dns_names_and_nothing_else() {
+        let f = Fixture::new("alice", &[]);
+        let root = r#","tls_root":"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n""#;
+        for (url, ok) in [
+            ("https://place.example/mcp", true),
+            ("https://place.example:8443/mcp", true),
+            ("https://a.b.c.example/mcp?x=1", true),
+            ("https://broker/mcp", true),
+            ("https://localhost/mcp", true),
+            ("https://PLACE-1.Example/mcp", true),
+            ("https://127.0.0.1:8443/mcp", true),
+            ("https://[::1]:8443/mcp", true),
+            // An IP literal off loopback, in every spelling, is not a name.
+            ("https://10.0.0.1/mcp", false),
+            ("https://192.168.1.10:8443/mcp", false),
+            ("https://[2001:db8::1]/mcp", false),
+            ("https://[::ffff:127.0.0.1]/mcp", false),
+            ("https://[0:0:0:0:0:0:0:1]/mcp", false),
+            ("https://127.1/mcp", false),
+            ("https://0x7f.1/mcp", false),
+            ("https://2130706433/mcp", false),
+            ("https://127.0.0.256/mcp", false),
+            ("https://127.000.000.001/mcp", false),
+            ("https://1.2.3/mcp", false),
+            // Not a name: a trailing dot, an empty or hyphen-edged label, a character a name cannot have, too long.
+            ("https://place.example./mcp", false),
+            ("https://a..example/mcp", false),
+            ("https://-a.example/mcp", false),
+            ("https://a-.example/mcp", false),
+            ("https://a_b.example/mcp", false),
+            ("https://*.example/mcp", false),
+            (&format!("https://{}.example/mcp", "a".repeat(64)), false),
+            (&format!("https://{}/mcp", vec!["a".repeat(60); 5].join(".")), false),
+            // Plain http is for the loopback literals only, whatever the name.
+            ("http://place.example/mcp", false),
+            ("http://localhost/mcp", false),
+            ("http://[::ffff:127.0.0.1]/mcp", false),
+            ("http://127.1/mcp", false),
+            ("http://2130706433/mcp", false),
+            ("http://0.0.0.0/mcp", false),
+        ] {
+            let cfg = format!(r#"{{"v":1,"services":[{{"host":"a","name":"p","url":"{url}"}}]{root}}}"#);
+            let r = parse(&f.bundle(&cfg));
+            assert_eq!(r.is_ok(), ok, "{url}: {:?}", r.as_ref().err());
+            assert_eq!(check_url(url).is_ok(), ok, "{url}: the one function says what the bundle says");
+            if !ok {
+                assert!(matches!(r, Err(BundleError::BadUrl { .. })), "{url}");
+            }
+        }
+        // One bad service refuses the whole bundle, and the message names its entry and the rule, never the URL.
+        let cfg = format!(
+            r#"{{"v":1,"services":[{{"host":"good.example","name":"probe","url":"https://good.example/mcp"}},{{"host":"bad.example","name":"kit","url":"https://10.9.8.7:4443/secret-path"}}]{root}}}"#
+        );
+        let message = parse(&f.bundle(&cfg)).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "configuration: the url of kit on bad.example is not allowed: an https url off loopback must name a DNS name, not an IP address or any other form"
+        );
+        assert!(!message.contains("10.9.8.7") && !message.contains("secret-path"), "{message}");
+        let plain = r#"{"v":1,"services":[{"host":"a","name":"p","url":"http://place.example/secret-path"}]}"#;
+        let message = parse(&f.bundle(plain)).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "configuration: the url of p on a is not allowed: plain http is for an IP address of loopback only (127.0.0.0/8 or ::1)"
+        );
+    }
+
+    #[test]
+    fn a_bundle_to_write_is_checked_by_the_same_function() {
+        let f = Fixture::new("alice", &[]);
+        let mut config = written_config();
+        config.services[0].url = "http://place.example/mcp".into();
+        let key = KeyBlock::new(f.key_file_text().into_bytes()).unwrap();
+        let error = Bundle::write(&config, &key, &f.cert_line(), now()).err();
+        assert!(
+            matches!(&error, Some(BundleError::Write(inner)) if matches!(**inner, BundleError::BadUrl { .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn refuses_urls_that_are_not_the_documents() {
         let f = Fixture::new("alice", &[]);
         for (url, ok) in [
             ("http://127.0.0.1:8443/mcp", true),
             ("http://127.1.2.3/mcp", true),
-            ("http://localhost:1/", true),
+            ("http://localhost:1/", false),
+            ("http://[::1]/mcp", true),
+            ("http://127.255.255.254:9/mcp", true),
             ("http://[::1]:8080/mcp", true),
             ("http://a.example/mcp", false),
             ("http://10.0.0.1/mcp", false),

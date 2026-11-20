@@ -13,9 +13,7 @@
 //! to check. `carried` is ignored in this step (stage 2 reads hosts from its own configuration).
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -26,12 +24,9 @@ use p_act::Document;
 use p_act::broker::{
     ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, ToPledge,
 };
-use p_act::broker::{TLS_EXPORTER_CONTEXT, TLS_EXPORTER_LABEL, TLS_EXPORTER_LENGTH};
-use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, LineBuffer, Message, PledgeReason};
+use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
 use p_act::sign::{Fingerprint, Namespace, PublicKey};
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::json;
 
 use crate::approvals::Responder;
@@ -49,31 +44,9 @@ pub const RESEND_WITHDRAWALS: Duration = Duration::from_secs(60);
 // The transport
 // ---------------------------------------------------------------------------
 
-/// A stream with timeouts: what the link needs of a TCP or Unix socket.
-pub trait Wire: Read + Write + Send + 'static {
-    /// Reads wait at most this long (`None`: for ever).
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    /// Writes wait at most this long.
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-}
-
-impl Wire for TcpStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_read_timeout(self, timeout)
-    }
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_write_timeout(self, timeout)
-    }
-}
-
-impl Wire for UnixStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_read_timeout(self, timeout)
-    }
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_write_timeout(self, timeout)
-    }
-}
+// The stream with its two timeouts and the TLS client configuration are the shared ones of `p_act::broker_tls` (TLS 1.3 only,
+// the `ring` provider, the site's TLS root as the only anchor, no client certificate).
+pub use p_act::broker_tls::{TlsLines, Wire, client_config};
 
 /// What the session needs of a connection.
 pub trait Transport {
@@ -97,89 +70,22 @@ pub trait Transport {
     fn read_line(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
 }
 
-/// TLS 1.3 over `W`, with the line framing of the exchange.
-pub struct TlsTransport<W: Wire> {
-    stream: StreamOwned<ClientConnection, W>,
-    lines: LineBuffer,
-}
+/// How long a write to the broker may wait.
+const WRITE_WITHIN: Duration = Duration::from_secs(10);
 
-/// The TLS client configuration: TLS 1.3 only, the `ring` provider, the roots in `root_pem` and nothing else.
-/// (A small copy of what p-age builds for its own use; what both ends must agree on, the exporter's label, its
-/// 32 bytes and the version, comes from `p_act`.)
-///
-/// # Errors
-///
-/// A sentence if the roots do not read.
-pub fn client_config(root_pem: &str) -> Result<Arc<ClientConfig>, String> {
-    use rustls::pki_types::pem::PemObject as _;
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(root_pem.as_bytes()) {
-        roots.add(cert.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
-}
-
-impl<W: Wire> TlsTransport<W> {
-    /// Runs the handshake on `wire`, within `handshake`.
-    ///
-    /// # Errors
-    ///
-    /// If the handshake fails or takes too long.
-    pub fn connect(
-        config: Arc<ClientConfig>,
-        name: ServerName<'static>,
-        mut wire: W,
-        handshake: Duration,
-    ) -> io::Result<Self> {
-        wire.set_read_timeout(Some(handshake))?;
-        wire.set_write_timeout(Some(handshake))?;
-        let mut conn = ClientConnection::new(config, name).map_err(io::Error::other)?;
-        while conn.is_handshaking() {
-            conn.complete_io(&mut wire)?;
-        }
-        Ok(Self { stream: StreamOwned::new(conn, wire), lines: LineBuffer::new() })
-    }
-}
-
-impl<W: Wire> Transport for TlsTransport<W> {
+/// The shared TLS connection of `p_act::broker_tls` is the transport: its exporter is the sign-in binding, its lines are
+/// the exchange's framing.
+impl<W: Wire + 'static> Transport for TlsLines<W> {
     fn binding(&mut self) -> io::Result<Secret32> {
-        let mut out = [0_u8; TLS_EXPORTER_LENGTH];
-        self.stream
-            .conn
-            .export_keying_material(&mut out, TLS_EXPORTER_LABEL, TLS_EXPORTER_CONTEXT)
-            .map_err(io::Error::other)?;
-        Ok(out)
+        self.export_binding()
     }
 
     fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
-        self.stream.sock.set_write_timeout(Some(Duration::from_secs(10)))?;
-        self.stream.write_all(line)?;
-        self.stream.flush()
+        TlsLines::write_line(self, line, WRITE_WITHIN)
     }
 
     fn read_line(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-        loop {
-            match self.lines.next_line() {
-                Ok(Some(line)) => return Ok(Some(line)),
-                Ok(None) => {}
-                Err(e) => return Err(io::Error::other(e.to_string())),
-            }
-            self.stream.sock.set_read_timeout(Some(wait))?;
-            let mut chunk = [0_u8; 8192];
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Ok(n) => self.lines.push(&chunk[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
+        TlsLines::read_line(self, wait)
     }
 }
 

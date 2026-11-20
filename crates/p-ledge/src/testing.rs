@@ -110,6 +110,17 @@ mod rig {
             Self::build(answers, false, |_| {})
         }
 
+        /// A rig whose clock gives `first`, then one second more at each reading: every reading is later than the one before,
+        /// so what an entry's time says is when it was read, in order.
+        pub fn stepping(first: i64) -> Self {
+            let mut rig = Self::build([], false, |_| {});
+            let counter = Arc::new(std::sync::atomic::AtomicI64::new(first));
+            Arc::get_mut(&mut rig.shared).expect("not shared yet").clock = Box::new(move || {
+                Timestamp::from_unix(counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).expect("time")
+            });
+            rig
+        }
+
         /// A rig on the real clock (signatures are checked by `ssh-keygen`, which uses it),
         /// after `setup` has put files into the state directory.
         pub fn live(answers: impl IntoIterator<Item = Outcome<Answer>>, setup: impl FnOnce(&std::path::Path)) -> Self {
