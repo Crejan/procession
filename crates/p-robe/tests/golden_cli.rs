@@ -166,11 +166,6 @@ fn golden_the_settings_members_and_their_defaults() {
         ("broker: an unknown member", format!(r#"{{{block},"nonsense":1}}"#)),
         ("broker: a block member that is not known", r#"{"broker":{"nonsense":1}}"#.to_string()),
         ("broker: a block member missing", r#"{"broker":{"address":"b:1"}}"#.to_string()),
-        ("broker: a relative root", r#"{"broker":{"address":"b:1","tls_root":"r.pem","site_ca":"/a"}}"#.to_string()),
-        (
-            "broker: a relative site key",
-            r#"{"broker":{"address":"b:1","tls_root":"/r","site_ca":"a.pub"}}"#.to_string(),
-        ),
         ("broker: a member given twice", format!(r#"{{{block},"broker":{{}}}}"#)),
     ] {
         let _ = writeln!(out, "{what}: {}", p_robe::config::Form::parse(&text).unwrap_err());

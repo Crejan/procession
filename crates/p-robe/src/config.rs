@@ -141,19 +141,6 @@ impl Config {
 /// them (the two forms are never mixed).
 const LOCAL_FORM: [&str; 5] = ["person", "confirmed_key", "automatic_key", "pledge_socket", "pledge_uid"];
 
-/// What `broker` holds in the file (as in pledge's file): where the site's broker is, the name its certificate must have
-/// (the host part of `address` if absent), and the **paths** of the two anchors, each read once at the start: the site's TLS
-/// root (one PEM certificate) and the site CA's public key (one line).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BrokerBlock {
-    pub address: String,
-    #[serde(default)]
-    pub server_name: Option<String>,
-    pub tls_root: PathBuf,
-    pub site_ca: PathBuf,
-}
-
 /// The settings of a service whose approvals come from the site's broker (`broker` is in the file). The members that are not
 /// about who approves are the local form's.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -174,7 +161,8 @@ pub struct BrokerFile {
     pub tls_key: Option<PathBuf>,
     #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
-    pub broker: BrokerBlock,
+    /// The block is `p_act`'s: the same for every service on the shared code.
+    pub broker: p_act::service::BrokerBlock,
     #[serde(default = "default_probe")]
     pub probe: PathBuf,
     #[serde(default = "default_host_key")]
@@ -190,23 +178,10 @@ pub enum Form {
     Broker(BrokerFile),
 }
 
-/// The members the broker form's errors name, as the file does: `broker.<member>`.
-fn in_block(error: &p_act::service::SettingsError) -> String {
-    let member = error.member();
-    if p_act::service::settings::BROKER_MEMBERS.contains(&member) {
-        error.to_string().replacen(member, &format!("broker.{member}"), 1)
-    } else {
-        error.to_string()
-    }
-}
-
 impl BrokerFile {
+    /// What can be said of the file alone: the listener's members. The block's own rules, and the files it names, are
+    /// `p_act`'s, applied when the settings are made ([`BrokerFile::settings`]).
     fn checked(self) -> Result<BrokerFile, String> {
-        for (member, path) in [("broker.tls_root", &self.broker.tls_root), ("broker.site_ca", &self.broker.site_ca)] {
-            if !path.is_absolute() {
-                return Err(format!("{member}: not an absolute path"));
-            }
-        }
         self.http_settings()?;
         Ok(self)
     }
@@ -220,40 +195,21 @@ impl BrokerFile {
             .map_err(|e| e.to_string())
     }
 
-    /// The shared settings of the broker form: the two anchor files are read here, once, under the settings rules (a regular
-    /// file owned by root or the running user that nobody else can write); `Settings::broker` checks what was read.
+    /// The shared settings of the broker form: `p_act` reads the block's two files once, under the settings rules, and checks
+    /// them and the rest; an error names the member (`broker.tls_root`), never what a file holds.
     ///
     /// # Errors
-    /// The first member that breaks a rule, as `broker.<member>`; never the content of a file.
+    /// The first member that breaks a rule, by name.
     pub fn settings(&self, host: String) -> Result<p_act::service::Settings, String> {
-        let tls_root = anchor_text("broker.tls_root", &self.broker.tls_root)?;
-        let site_ca = anchor_text("broker.site_ca", &self.broker.site_ca)?;
-        if tls_root.matches("-----BEGIN CERTIFICATE-----").count() != 1 {
-            return Err("broker.tls_root: not exactly one certificate".into());
-        }
-        if site_ca.trim_end_matches('\n').contains('\n') || site_ca.trim().is_empty() {
-            return Err("broker.site_ca: not exactly one public key line".into());
-        }
-        p_act::service::Settings::broker(p_act::service::BrokerParts {
-            host,
-            service_key: self.service_key.clone(),
-            used_dir: self.used_dir.clone(),
-            max_waiting: self.max_waiting,
-            address: self.broker.address.clone(),
-            server_name: self.broker.server_name.clone(),
-            tls_root,
-            site_ca: site_ca.trim_end_matches('\n').trim().to_string(),
-        })
-        .map_err(|e| in_block(&e))
+        self.broker
+            .settings(p_act::service::CommonParts {
+                host,
+                service_key: self.service_key.clone(),
+                used_dir: self.used_dir.clone(),
+                max_waiting: self.max_waiting,
+            })
+            .map_err(|e| e.to_string())
     }
-}
-
-/// The text of an anchor file, read under the settings rules and bounded; an error names the member, never the content.
-// This reading is the same for every service on the shared code and is to move into `p_act` (one implementation).
-fn anchor_text(member: &str, path: &Path) -> Result<String, String> {
-    const MAX: u64 = 64 * 1024;
-    let bytes = p_act::settings::read_checked(path, MAX).map_err(|e| format!("{member}: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{member}: not UTF-8 text"))
 }
 
 impl Form {
@@ -571,15 +527,15 @@ mod tests {
         }
 
         #[test]
-        fn the_anchors_are_absolute_paths_and_the_tls_members_are_the_listeners() {
-            let relative = r#"{"broker":{"address":"b:1","tls_root":"root.pem","site_ca":"/a"}}"#;
-            assert_eq!(Form::parse(relative).unwrap_err(), "broker.tls_root: not an absolute path");
-            let relative = r#"{"broker":{"address":"b:1","tls_root":"/a","site_ca":"ca.pub"}}"#;
-            assert_eq!(Form::parse(relative).unwrap_err(), "broker.site_ca: not an absolute path");
+        fn the_listeners_members_are_probes_and_the_blocks_rules_are_p_acts_when_the_settings_are_made() {
             let error = Form::parse(&broker_file(r#""listen":"10.1.2.3:8443""#)).unwrap_err();
             assert!(error.starts_with("listen: not a loopback address"), "{error}");
             let both = r#""listen":"10.1.2.3:8443", "tls_cert":"/c", "tls_key":"/k""#;
             assert!(Form::parse(&broker_file(both)).is_ok());
+            // The block is read as it is (a relative path is refused when the settings are made, by `p_act`, naming the member).
+            let relative = r#"{"broker":{"address":"b:1","tls_root":"root.pem","site_ca":"/a"}}"#;
+            let Form::Broker(file) = Form::parse(relative).unwrap() else { panic!("the broker form") };
+            assert_eq!(file.settings("a.example".into()).unwrap_err(), "broker.tls_root: not an absolute path");
         }
 
         /// A TLS root of one certificate and, as one public key line, a **different** key; and a key line made from the
@@ -640,9 +596,9 @@ mod tests {
             let (other_root, other_ca, _) = anchors();
             let secret = "SECRET-CONTENT-OF-A-FILE";
             for (root_text, ca_text, member) in [
-                (format!("{root}{other_root}"), ca.clone(), "broker.tls_root: not exactly one certificate"),
-                (secret.to_string(), ca.clone(), "broker.tls_root: not exactly one certificate"),
-                (root.clone(), format!("{ca}\n{other_ca}\n"), "broker.site_ca: not exactly one public key line"),
+                (format!("{root}{other_root}"), ca.clone(), "broker.tls_root: must hold exactly one certificate"),
+                (secret.to_string(), ca.clone(), "broker.tls_root: must hold exactly one certificate"),
+                (root.clone(), format!("{ca}\n{other_ca}\n"), "broker.site_ca: must hold exactly one public-key line"),
                 (root.clone(), secret.to_string(), "broker.site_ca: not a public key line"),
                 (root.clone(), same_as_root, "broker.site_ca"),
             ] {
@@ -659,7 +615,7 @@ mod tests {
             let mut file = form_for(&dir, &root, &ca, "");
             file.broker.tls_root = dir.join("absent.pem");
             assert!(file.settings("a.example".into()).unwrap_err().starts_with("broker.tls_root: "));
-            let mut file = form_for(&dir, &root, &ca, "");
+            let file = form_for(&dir, &root, &ca, "");
             std::fs::set_permissions(&file.broker.site_ca, std::fs::Permissions::from_mode(0o666)).unwrap();
             assert!(file.settings("a.example".into()).unwrap_err().starts_with("broker.site_ca: "));
         }

@@ -73,6 +73,4 @@ broker with two local members: broker: not together with confirmed_key, a member
 broker: an unknown member: unknown field `nonsense`, expected one of `host`, `service_key`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `broker`, `probe`, `host_key` at line 1 column 122
 broker: a block member that is not known: unknown field `nonsense`, expected one of `address`, `server_name`, `tls_root`, `site_ca` at line 1 column 21
 broker: a block member missing: missing field `tls_root` at line 1 column 27
-broker: a relative root: broker.tls_root: not an absolute path
-broker: a relative site key: broker.site_ca: not an absolute path
 broker: a member given twice: not one JSON object: member `broker` appears twice
