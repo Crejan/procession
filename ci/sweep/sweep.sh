@@ -1,6 +1,6 @@
 #!/bin/sh
-# Sweep of the merge result in the scratch checkout: build, tests under three umasks, clippy, p-act guard.
-cd /Users/jancre/dev/ws/procession/.worktrees/check2 || exit 2
+# Sweep of the checkout this script lies in: build, tests under three umasks, clippy, p-act guard.
+cd "$(dirname "$0")/../.." || exit 2
 out="$TMPDIR/sweep"
 mkdir -p "$out"
 git log --oneline -1
