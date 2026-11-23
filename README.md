@@ -101,14 +101,6 @@ are its three parts, and `p-act` is what they share.
 - `ci/`: the sweep (`ci/sweep/sweep.sh`) and the Linux test run
   ([`ci/linux/README.md`](ci/linux/README.md)).
 
-## Order of work
-
-1. Extract `p-roc` from `p-usher`; `p-usher` depends on it, behaviour unchanged.
-2. `p-usher` watchdog.
-3. `p-rover` phases (static observe subcommands first).
-4. `p-layer` phases (read-only views first).
-5. `p-lumber` phases (independent of 2-4; can start any time after 1).
-
 ## Build
 
 ```sh
