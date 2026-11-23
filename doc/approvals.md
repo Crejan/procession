@@ -706,3 +706,5 @@ Open:
   ([`crates/p-ledge/SPEC.md`](../crates/p-ledge/SPEC.md), sections 6 and 7).
   The agent-side signer is
   [`crates/p-act/doc/pact.md`](../crates/p-act/doc/pact.md).
+  The administrator's socket to the broker, `admin.sock`, is in
+  [`crates/p-age/SPEC.md`](../crates/p-age/SPEC.md).
