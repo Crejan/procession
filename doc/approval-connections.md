@@ -10,7 +10,7 @@ three transports:
 
 | Stage | Hop | Sends `submit` | Sends `answer` | Who connects | Specified in |
 |---|---|---|---|---|---|
-| 1 | service to pledge, `service.sock` | the service | pledge | the service | `crates/p-ledge/proposals/service-sock.md`. It stays there: stage 1 is frozen (`approval-formats.md`, section 1) |
+| 1 | service to pledge, `service.sock` | the service | pledge | the service | section 2 for its parameters; who may connect: `crates/p-ledge/SPEC.md` section 7. Stage 1 is frozen (`approval-formats.md`, section 1) |
 | 2 | service to broker | the service | the broker | the service | section 4 |
 | 2 | broker to pledge | the broker | pledge | pledge | section 5 |
 
@@ -257,7 +257,7 @@ that store, not a new decision:
 
 | Stored, and answered again | Not stored; the same bytes may be submitted again |
 |---|---|
-| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`. It says nothing about the request, only about now |
+| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`, `presence-failed` (the presence check could not be completed; only where a key enforces it). It says nothing about the request, only about now |
 
 - Two more kinds complete the lists. **Recomputed**, not stored, and the
   same again without a store: `deadline-past` (the clock gives it) and
