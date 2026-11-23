@@ -1,5 +1,7 @@
 # The Linux test run, on the Mac
 
+*Runbook.*
+
 One command, a fresh Linux each time, one result:
 
 ```
@@ -105,11 +107,11 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs and the guard.
 
 | Switch | What it guards |
 |---|---|
-| `PACT_REQUIRE_TCP=1` | p-act `src/pact/http.rs`: binding a TCP port (the http and https tests). p-act `tests/pact_cli.rs`: binding a Unix socket (`pact serve`). p-ermit `src/peer.rs`: binding a Unix socket (the kernel's list of a peer's groups, SO_PEERGROUPS) |
-| `P_ERMIT_REQUIRE_PTY=1` | p-ermit `src/pty.rs`: opening a pseudo-terminal (and every test of another crate that goes through it) |
-| `PLEDGE_REQUIRE_SSHD=1` | p-ledge `tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
-| `PRESERVE_TESTS_STRICT=1` | p-reserve `tests/repo.rs`: file names that are not UTF-8. p-reserve-core `tests/engine.rs`: the `restic` binary |
-| `PLACE_TESTS_STRICT=1` | p-lace `tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
+| `PACT_REQUIRE_TCP=1` | `crates/p-act/src/pact/http.rs`: binding a TCP port (the http and https tests). `crates/p-act/tests/pact_cli.rs`: binding a Unix socket (`pact serve`). `crates/p-ermit/src/peer.rs`: binding a Unix socket (the kernel's list of a peer's groups, SO_PEERGROUPS) |
+| `P_ERMIT_REQUIRE_PTY=1` | `crates/p-ermit/src/pty.rs`: opening a pseudo-terminal (and every test of another crate that goes through it) |
+| `PLEDGE_REQUIRE_SSHD=1` | `crates/p-ledge/tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
+| `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary |
+| `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
 
 **There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`
 and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
@@ -120,9 +122,9 @@ workspace run, so every crate that has a strict mode runs in it. A sixth variabl
 until it is added to `STRICT_ENV`: the list is kept by hand, checked against `grep -rn 'REQUIRE\|_STRICT' crates` (last on
 integration at 5c4c5af: these five and no other).
 
-p-lace in strict mode (all `PLACE_TESTS_STRICT`): `tests/app_js.rs` and `tests/ui.rs` need `node` (in the image: Debian's
-`nodejs`, no npm); `tests/socket.rs` needs a directory `/tmp/claude` it can write in and has no other place (see "What the
-first runs showed"); `tests/identity.rs`, `host_cmd.rs` and `cli.rs` need the running uid to have an account and groups
+p-lace in strict mode (all `PLACE_TESTS_STRICT`): `crates/p-lace/tests/app_js.rs` and `crates/p-lace/tests/ui.rs` need `node` (in the image: Debian's
+`nodejs`, no npm); `crates/p-lace/tests/socket.rs` needs a directory `/tmp/claude` it can write in and has no other place (see "What the
+first runs showed"); `crates/p-lace/tests/identity.rs`, `host_cmd.rs` and `cli.rs` need the running uid to have an account and groups
 with usable names, and peer credentials.
 
 **Clippy per feature set.** The step `clippy` is the workspace as one build, where cargo unifies features: it does not show
@@ -137,14 +139,14 @@ the first set that fails.
 p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only part is the ignored test `stage1_sudo`
 (`PROBE_STAGE1_SUDO=1`), which is `stage-a3`; p-age's is the administrators' check.
 
-**`SKIPPED` without a switch.** Two tests print `SKIPPED` and have no strict mode: p-ermit `src/peer.rs` ("this account has no
-name in the user database"; `builder` has one, so it runs) and p-rover `tests/ethtool_captures.rs` ("no ethtool captures in
+**`SKIPPED` without a switch.** Two tests print `SKIPPED` and have no strict mode: `crates/p-ermit/src/peer.rs` ("this account has no
+name in the user database"; `builder` has one, so it runs) and `crates/p-rover/tests/ethtool_captures.rs` ("no ethtool captures in
 tests/captures/": only a README is there, so **this one says SKIPPED on every run**). `--show-output` puts what passing tests
 printed into the log, the driver lists every `SKIPPED` line it finds, and `RESULT.txt` shows them as a `WARN`. They do not
 fail the run.
 
 **What the sshd test starts, and that it needs no systemd.** `ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped`
-(p-ledge `tests/real_programs.rs`) starts its own daemon, as the user who runs the test (`builder`), in the foreground of the
+(`crates/p-ledge/tests/real_programs.rs`) starts its own daemon, as the user who runs the test (`builder`), in the foreground of the
 test: `/usr/sbin/sshd -D -e -f <its own sshd_config>`, with a host key it makes with `ssh-keygen`, a port on 127.0.0.1 it
 picked, its own `AuthorizedKeysFile` and `PidFile` in a temporary directory, `UsePAM no`, `StrictModes no`. Then the real
 `ssh` logs in to it through pledge's agent. No unit, no `systemctl`, no socket activation, no service account: the package
@@ -154,7 +156,7 @@ container is one of the things a first run shows.
 
 ### Not covered
 
-- p-reserve-core's engine tests (`tests/engine.rs`: repositories written by `rustic_core` and by `restic`). They need the
+- p-reserve-core's engine tests (`crates/p-reserve-core/tests/engine.rs`: repositories written by `rustic_core` and by `restic`). They need the
   feature `engine-rustic` and are not part of `cargo test --workspace`; no step of tier 1 runs them. `restic` is in the image
   so that a step can be added without a new image.
 - p-rover's `ethtool_captures` (above): it has nothing to run on until captures exist.
@@ -344,7 +346,7 @@ as the person. What must be decided with the scripts' author: how the driver kno
 - `inside/step.sh` (the result line), `inside/common.sh` (names, the strict switches), `inside/prepare.sh`,
   `inside/facts.sh`, `inside/clone-bundle.sh`, `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh`
   (the two root checks, their undos, syslog, collect).
-- `tests/run-tests.sh`: what can be tested without the tool; `tests/fake-container.sh`: a stand-in for the tool, for those tests.
+- `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
 
@@ -355,14 +357,14 @@ the three test runs, each failing in p-lace only, for three different reasons. N
 
 1. **node was not in the image.** `the_script_does_what_the_pages_expect_of_it` (app_js) and `the_script_is_valid_javascript`
    (ui) said "SKIPPED: node is not installed" and failed in strict mode. Now in the image (`nodejs`).
-2. **`/tmp/claude` does not exist in the container, and p-lace's `tests/socket.rs` has no other place.** Six tests said
+2. **`/tmp/claude` does not exist in the container, and `crates/p-lace/tests/socket.rs` has no other place.** Six tests said
    "SKIPPED: cannot make a directory under /tmp/claude" and failed in strict mode. The other crates fall back to the system's
    temporary directory when `/tmp/claude` is not there (p-act `PACT_TEST_DIR`, p-age `PAGE_TEST_DIR`); p-lace's socket tests
    name `/tmp/claude` alone. **Not added here:** making that directory in `prepare` would hide that these tests cannot run on
    any Linux host that is not this sandbox. It is one line (`install -d -o builder -g builder -m 0700 /tmp/claude`) if the
    decision is that the container should have it; the other way is a fallback in the test, as its neighbours have.
 3. **A test of the workspace that fails on Debian for a reason of its own:** `reserve_and_release_on_a_host_run_the_helper_through_sudo`
-   (p-lace `tests/host_cmd.rs`). Its stand-in for sudo is a `#!/bin/sh` script that records its arguments with
+   (`crates/p-lace/tests/host_cmd.rs`). Its stand-in for sudo is a `#!/bin/sh` script that records its arguments with
    `echo "$@"`, and the first argument is `-n`. Debian's sh (dash) takes that `-n` as echo's own option: no `-n` in the line
    and no newline, so the log is one line where the test expects two. macOS's sh prints `-n ...` and a newline. `printf '%s\n'
    "$*"` in that script would say the same on both. This is in `crates/`, not mine to change.
@@ -378,7 +380,7 @@ container, the copy in and out, the clone, the fetch, the three test runs (faili
 node and `clippy-sets` were added.
 
 Not run since those were added, or never: the image with `nodejs` (the package name is Debian's; whether its node is new
-enough for `tests/app_js_test.js` is not known); the step `clippy-sets`; `--only` and `--keep` (unless the owner used them);
+enough for `crates/p-lace/tests/app_js_test.js` is not known); the step `clippy-sets`; `--only` and `--keep` (unless the owner used them);
 `--rust 1.91.0`; the Ctrl-C path; everything of tier 2. The list below is the one written before the first run and is kept
 as it was.
 
@@ -387,7 +389,7 @@ as it was.
 Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
 219 checks at the time of the last change, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
 `inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
-against `tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
+against `ci/linux/tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
 with its commands, deletion, `--keep`, `--only`, the refusals, and that the checkout is unchanged afterwards).
 
 Everything else has never been executed:

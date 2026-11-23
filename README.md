@@ -19,7 +19,7 @@ of conventions, and the realtime tools one library.
 | `p-act` | - | The formats the approval system's programs share: call, request, approval, clearance, rating, and their signatures through `ssh-keygen` | [`doc/approval-formats.md`](doc/approval-formats.md) |
 | `p-lace` | `place` | Resources and who holds them: reserve, release, share; hosts pull their reservation and warn at login; remote desktops through adapters (executables, JSON in and out); web UI, CLI, MCP. Phases 1 and 2 (register, import, web UI, HTTP API, CLI, the host side) | [`crates/p-lace/SPEC.md`](crates/p-lace/SPEC.md) |
 
-Each name reads twice: an usher who seats threads (pusher), a rover who
+Each name reads twice: an usher who seats threads, a rover who
 explores (prover), a player on stage (player), a plumber for the pipes
 between processes (plumber), a reserve that keeps (preserve), a ledge to hold
 on to and a signature given (pledge), a page who carries messages and pages
@@ -30,20 +30,18 @@ What spans several tools has a document of its own:
 agrees to an action their agent asked for. `p-ledge`, `p-age` and `p-robe`
 are its three parts, and `p-act` is what they share.
 
-The crates from `p-reserve` to `p-lace` are skeletons or first versions with
-specifications and are not published (`publish = false`).
-
 ## Conventions
 
-- License MIT OR Apache-2.0; edition 2024; MSRV 1.91; published on
-  crates.io, so `cargo install p-usher` etc. needs nothing but cargo.
+- License MIT OR Apache-2.0; edition 2024; MSRV 1.91. A crate whose
+  `Cargo.toml` does not say `publish = false` is published on crates.io, so
+  `cargo install <crate>` needs nothing but cargo.
 - Linux at runtime; p-lumber also on macOS. Readers take a root (`/proc`,
   `/sys`) so tests run against fixture trees on any OS.
 - Configuration: two classes of settings file, by who writes them. A file
   that a roll-out renders and that carries trust decisions (keys, anchors,
   who may connect) is JSON: `pledge`, `probe`, `page`. A file a person
   writes by hand for a tool, with lists that want comments, is TOML in
-  `/etc/<crate>.toml`: `pusher`, `preserve`, `prover`. Every key optional;
+  `/etc/<crate>.toml`: `p-usher`, `preserve`, `prover`. Every key optional;
   defaults work. The strictness does not differ: a regular file, owned by
   root or the running user, no group or other write bit, an unknown key
   refused, a key given twice refused, a size limit, and error texts that
@@ -90,22 +88,13 @@ specifications and are not published (`publish = false`).
 
 ## Layout
 
-```
-Cargo.toml          workspace
-crates/p-roc/
-crates/p-usher/     contrib/ (unit file, example config)
-crates/p-rover/     bpf/ (BPF sources and the shipped objects)
-crates/p-layer/     templates/, assets/ (embedded into the binary)
-crates/p-lumber/
-xtask/              maintainer tasks: build and check the BPF objects
-```
-
-p-lumber depends on iceoryx2, which needs clang to build. It is left out of
-the workspace's `default-members`, so `cargo build` and `cargo test` in the
-root need no clang; `cargo build -p p-lumber` builds it, in its own CI job.
-
-`xtask` is a small, unpublished binary crate run as `cargo xtask <task>`
-(alias in `.cargo/config.toml`); it replaces shell scripts and a Makefile.
+- `Cargo.toml`: the workspace; its `members` are the crates that build.
+- `crates/<crate>/`: one directory per crate (the table above), with the
+  crate's own pages beside the code: `SPEC.md`, `README.md`, `doc/`, `adr/`.
+- `doc/`: what spans several crates; `doc/generated/` is written by
+  `docslint generate`.
+- `ci/`: the sweep (`ci/sweep/sweep.sh`) and the Linux test run
+  ([`ci/linux/README.md`](ci/linux/README.md)).
 
 ## Order of work
 
@@ -118,7 +107,6 @@ root need no clang; `cargo build -p p-lumber` builds it, in its own CI job.
 ## Build
 
 ```sh
-cargo build              # default members: everything but p-lumber
+cargo build
 cargo test
-cargo build -p p-lumber  # needs clang
 ```

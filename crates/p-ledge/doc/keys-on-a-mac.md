@@ -1,8 +1,8 @@
 # pledge on a Mac: where the keys are, and what protects them
 
-Status: design, decided by the owner on 2026-11-20 (handles in the keychain,
-pledge signed with the developer identity, user presence for the asking
-keys). **Not built.** What this text says about the keychain rests on Apple's
+*Explanation.*
+
+What this text says about the keychain rests on Apple's
 documentation and is not yet shown on a Mac: every such statement carries the
 hand check that must show it, as (K1) to (K8)
 (`../proposals/stage2-mac-checks/`), or says that no check exists yet. What

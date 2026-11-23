@@ -1,4 +1,6 @@
-# Approvals - connections (draft)
+# Approvals - connections
+
+*Explanation.*
 
 Who sends what to whom, over which connection, in the approval system
 ([`approvals.md`](approvals.md), whose terms this document uses; the signed
@@ -716,7 +718,7 @@ the issuer is that key and no other, the rules are those of
 only in `groups@procession`, no other extension, no critical option, Ed25519 or
 ECDSA P-256), and the validity is at most 24 hours. It registers the delegation
 under its identifier, the SHA-256 fingerprint of the agent's public key, with the
-person, the end and the groups read from the certificate (`src/register.rs`).
+person, the end and the groups read from the certificate (`crates/p-age/src/register.rs`).
 What pledge says about groups is never used; there is no such member.
 Registering a certificate that is known **changes nothing**: a withdrawn
 delegation stays withdrawn, an ended one stays ended.

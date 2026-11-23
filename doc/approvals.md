@@ -1,4 +1,6 @@
-# Approvals - design (draft)
+# Approvals - design
+
+*Explanation.*
 
 How a service learns that a person agrees to an action their agent asked for.
 This document is about the whole system: several programs on several

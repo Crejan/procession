@@ -1,4 +1,6 @@
-# Approvals - formats (draft)
+# Approvals - formats
+
+*Explanation.*
 
 The four things that are signed in the approval system
 ([`approvals.md`](approvals.md), whose terms this document uses): the call,
