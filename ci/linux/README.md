@@ -117,8 +117,8 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs and the guard.
 and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
 socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
 p-reserve-core `PRESERVE_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
-empty and `0` as not set, the other three count any value as set. The test steps set all five to `1` for the whole
-workspace run, so every crate that has a strict mode runs in it. A sixth variable added in a crate would not be set here
+empty and `0` as not set, the others count any value as set. The test steps set every variable of `STRICT_ENV` to `1` for
+the whole workspace run, so every crate that has a strict mode runs in it. A variable added in a crate would not be set here
 until it is added to `STRICT_ENV` (`inside/common.sh`): the list is kept by hand, checked against
 `grep -rn 'REQUIRE\|_STRICT' crates`.
 
