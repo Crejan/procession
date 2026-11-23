@@ -39,6 +39,10 @@ hand-over and was rejected: it would put the whole service under root.
   through that rule run every verb of the table; what holds it back is the
   service's own checks. Taking over that account is taking over the
   service, which the design trusts anyway.
+- The sudo rule is written with sudoers wildcards, which pin only the shape
+  of the prefix (`*` matches spaces too); the dispatcher parses every flag
+  itself, each once, and refuses anything after them that starts with `-`.
+  A tighter rule as a sudoers regular expression is possible and not used.
 - A person's record can say `approved` for a call that did not run, because
   the dispatcher's rating was higher. The service's log and the
   dispatcher's audit line are what say so, under the call's identifier.
