@@ -950,51 +950,124 @@ async fn every_ping_is_answered_with_a_pong_on_both_kinds_of_connection() {
     }
 }
 
-#[tokio::test]
-async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and_a_pinging_one_is_not_cut() {
+#[test]
+fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and_a_pinging_one_is_not_cut() {
     let quick = Timeouts {
         line: Duration::from_millis(300),
         first_line: Duration::from_millis(300),
         signin: Duration::from_millis(300),
         silence: Duration::from_millis(1500),
     };
-    let w = World::with(Settings::default(), quick);
-    let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
-    pledge.connect_as("jan", &w.jan_connection).await;
-    register(&w, &mut pledge).await;
-    let submit = w.submit(1, 120);
-    let mut silent = open_service_on(&w.broker, quick);
-    silent.send(&submit_line(&submit)).await;
-    wait_held(&w, 1).await;
-    // a service that says nothing more is closed after the silence, told `timeout`, as a pledge is
-    assert_eq!(silent.recv().await["error"], "timeout");
-    silent.expect_closed().await;
-    // a broken connection does not cancel: the request is still held
-    assert_eq!(w.broker.held_count(), 1);
-    // the same bytes again attach to it; a service that pings is never cut, though what the broker sends does not count
-    let mut waiting = open_service_on(&w.broker, quick);
-    waiting.send(&submit_line(&submit)).await;
-    let pong = serde_json::json!({"schema_version":1,"type":"pong"});
-    for _ in 0..8 {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    with_directory_outliving_the_broker(World::with(Settings::default(), quick), async |w| {
+        let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
+        pledge.connect_as("jan", &w.jan_connection).await;
+        register(w, &mut pledge).await;
+        let submit = w.submit(1, 120);
+        let mut silent = open_service_on(&w.broker, quick);
+        silent.send(&submit_line(&submit)).await;
+        wait_held(w, 1).await;
+        // a service that says nothing more is closed after the silence, told `timeout`, as a pledge is
+        assert_eq!(silent.recv().await["error"], "timeout");
+        silent.expect_closed().await;
+        // a broken connection does not cancel: the request is still held
+        assert_eq!(w.broker.held_count(), 1);
+        // the same bytes again attach to it; a service that pings is never cut, though what the broker sends does not count
+        let mut waiting = open_service_on(&w.broker, quick);
+        waiting.send(&submit_line(&submit)).await;
+        let pong = serde_json::json!({"schema_version":1,"type":"pong"});
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+            assert_eq!(waiting.recv().await, pong);
+        }
+        assert_eq!(w.broker.held_count(), 1, "past the silence, and still connected: it pinged");
+        // and it is answered when the approval comes (the pledge's own connection was cut by the same rule: sign in again)
+        let mut again = open_pledge_on(&w.broker, BINDING, quick).await;
+        again.sign_in("jan", &w.jan_connection).await;
+        assert_eq!(again.recv_type().await, "ready");
+        assert_eq!(again.recv_type().await, "notice");
+        assert_eq!(again.recv_type().await, "submit");
+        // the service pings while it waits (the machine may be slow: what is checked is the silence rule, not the speed of
+        // the steps in between)
         waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
         assert_eq!(waiting.recv().await, pong);
-    }
-    assert_eq!(w.broker.held_count(), 1, "past the silence, and still connected: it pinged");
-    // and it is answered when the approval comes (the pledge's own connection was cut by the same rule: sign in again)
-    let mut again = open_pledge_on(&w.broker, BINDING, quick).await;
-    again.sign_in("jan", &w.jan_connection).await;
-    assert_eq!(again.recv_type().await, "ready");
-    assert_eq!(again.recv_type().await, "notice");
-    assert_eq!(again.recv_type().await, "submit");
-    // the service pings while it waits (the machine may be slow: what is checked is the silence rule, not the speed of
-    // the steps in between)
-    waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
-    assert_eq!(waiting.recv().await, pong);
+        let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
+        again.send(&approval_line(hash_of(&submit), &approval)).await;
+        let answer = service_answer(&mut waiting).await;
+        assert!(matches!(answer.outcome, Outcome::Approved(_)), "{answer:?}");
+    });
+}
+
+/// jan's pledge approves a request while the broker's private key is moved away (so `ssh-keygen -Y sign` runs and
+/// fails, as with a key it cannot read); returns, with the key still away, once the broker has taken the approval.
+async fn approved_while_the_broker_cannot_sign(w: &World) -> (Client, Client, p_act::exchange::Submit) {
+    let mut pledge = open_pledge(w).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+    register(w, &mut pledge).await;
+    let submit = w.submit(1, 120);
+    let mut service = open_service(w);
+    service.send(&submit_line(&submit)).await;
+    assert_eq!(pledge.recv_type().await, "submit");
+    std::fs::rename(&w.broker_key, w.keys.path("broker.away")).unwrap();
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
-    again.send(&approval_line(hash_of(&submit), &approval)).await;
-    let answer = service_answer(&mut waiting).await;
-    assert!(matches!(answer.outcome, Outcome::Approved(_)), "{answer:?}");
+    pledge.send(&approval_line(hash_of(&submit), &approval)).await;
+    // the pledge's lines are taken in order: the pong comes after the approval was
+    pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(pledge.recv_type().await, "pong");
+    (pledge, service, submit)
+}
+
+/// One second on, and the broker's sweep.
+async fn one_sweep_later(w: &World) {
+    w.clock.advance(1);
+    w.broker.sweep().await;
+}
+
+fn approval_lost(w: &World) -> Vec<String> {
+    w.log.entries().into_iter().map(|e| e.result).filter(|r| r.starts_with("approval-lost")).collect()
+}
+
+#[test]
+fn a_clearance_that_fails_to_sign_and_then_signs_within_the_window_is_a_normal_approved_and_nothing_is_said_before() {
+    with_directory_outliving_the_broker(World::new(), async |w| {
+        let (_pledge, mut service, submit) = approved_while_the_broker_cannot_sign(w).await;
+        let pong = serde_json::json!({"schema_version":1,"type":"pong"});
+        for _ in 0..8 {
+            one_sweep_later(w).await;
+            service.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+            assert_eq!(service.recv().await, pong, "the service hears nothing while the signature fails");
+        }
+        std::fs::rename(w.keys.path("broker.away"), &w.broker_key).unwrap();
+        one_sweep_later(w).await;
+        let answer = service_answer(&mut service).await;
+        let Outcome::Approved(approved) = &answer.outcome else { panic!("approved: {answer:?}") };
+        let clearance = approved.clearance.as_ref().expect("a clearance");
+        verify_clearance(&clearance.clearance, clearance.clearance_sig(), &w.ca(), approved.approval()).unwrap();
+        assert!(clearance.clearance.covers(submit.request()));
+        assert!(approval_lost(w).is_empty());
+        assert_eq!(w.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("approval-returned"));
+    });
+}
+
+#[test]
+fn a_clearance_that_keeps_failing_to_sign_is_refused_not_ready_after_the_window_logged_and_held_for_the_service() {
+    with_directory_outliving_the_broker(World::new(), async |w| {
+        let (_pledge, service, submit) = approved_while_the_broker_cannot_sign(w).await;
+        // the service's connection breaks: the answer, when there is one, waits for it
+        drop(service);
+        for _ in 0..9 {
+            one_sweep_later(w).await;
+        }
+        assert!(approval_lost(w).is_empty(), "9 s after the first failure the broker still tries");
+        one_sweep_later(w).await;
+        assert_eq!(approval_lost(w), ["approval-lost:sign"]);
+        // the approval was dropped with that answer: a broker that can sign again does not bring it back
+        std::fs::rename(w.keys.path("broker.away"), &w.broker_key).unwrap();
+        one_sweep_later(w).await;
+        let mut again = open_service(w);
+        again.send(&submit_line(&submit)).await;
+        assert_eq!(refusal(&service_answer(&mut again).await), BrokerReason::NotReady);
+    });
 }
 
 /// A test that fails leaves nothing behind: the world's directory (the configuration file, the socket and the keys are

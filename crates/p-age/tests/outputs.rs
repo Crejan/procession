@@ -258,18 +258,23 @@ async fn the_log_and_the_json_status_cannot_carry_what_the_rule_refuses() {
 }
 
 #[test]
-fn what_ssh_keygen_said_goes_to_the_log_line_escaped_and_never_to_a_peer() {
-    use p_age::crypto::CryptoError;
-    let error = CryptoError::Sign(p_act::sign::SignError::Tool {
-        status: "exit status: 255".into(),
-        stderr: "Couldn't load private key /x/broker: No such file or directory\u{1b}[31m\u{202e}".into(),
-    });
-    // `Display` (what a peer could ever be shown) carries the class and the status only
-    assert!(!error.to_string().contains("Couldn't"), "{error}");
-    // the log line has the program's own words, escaped
+fn a_failed_clearance_signature_is_logged_with_the_exit_status_and_never_with_what_ssh_keygen_printed() {
+    use p_age::crypto::{Crypto, CryptoError};
+    let keys = Keys::new();
+    let ca = keys.key("site-ca");
+    let broker = keys.certified("broker", &ca, "broker", VALID, &[]);
+    // the private key gone, the certificate still there: `ssh-keygen -Y sign` runs and fails
+    std::fs::remove_file(&broker).unwrap();
+    let clearance = p_act::Clearance::compose(
+        p_act::DocumentHash::of(b"a request"),
+        p_act::clearance::approval_hash("an approval"),
+        p_act::Timestamp::from_unix(1_800_000_000).unwrap(),
+    )
+    .unwrap();
+    let error = SshCrypto::new(&broker).sign_clearance(&clearance).unwrap_err();
+    let CryptoError::Sign(p_act::sign::SignError::Tool { status, stderr }) = &error else { panic!("{error:?}") };
+    assert!(!stderr.is_empty(), "ssh-keygen said nothing, so the test shows nothing");
     let line = error.for_the_log();
-    assert!(line.contains("exit status: 255") && line.contains("ssh-keygen said: Couldn't load private key"), "{line}");
-    clean("the log line for a signing failure", &line);
-    // an error with nothing to say adds nothing
-    assert_eq!(CryptoError::Sign(p_act::sign::SignError::NotCertified).log_detail(), None);
+    assert!(line.contains(status.as_str()), "{line}");
+    assert!(!line.contains(stderr.as_str()) && !line.contains(&broker.display().to_string()), "{line}");
 }

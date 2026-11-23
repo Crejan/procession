@@ -558,6 +558,18 @@ pub async fn wait_logged(w: &World, n: usize) {
     }
 }
 
+/// Run `body` on a runtime of its own, and drop `world` (and with it its directory) only after that runtime is shut
+/// down, which waits for the broker's blocking work (an `ssh-keygen` run included): also when `body` fails.
+pub fn with_directory_outliving_the_broker(world: World, body: impl AsyncFnOnce(&World)) {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(body(&world))));
+    drop(runtime);
+    drop(world);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// A certificate of the key in `pub_of` (a key file whose `.pub` is certified), issued by `ca` as the signing step
 /// does (`-O clear`) with the principals, validity and extra options given: its line. The certificate is made from a
 /// copy of the public key, so that the key's own certificate file is not touched.

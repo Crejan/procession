@@ -345,7 +345,29 @@ struct Held {
     conn: Option<ConnId>,
     /// The answer, held in memory until the service's `ack` or the deadline.
     answer: Option<Answer>,
+    /// An approval whose clearance could not be signed yet; the sweep tries again.
+    unsigned: Option<Unsigned>,
 }
+
+impl Held {
+    /// Whether the pledge's answer is still to come (an approval waiting for its clearance has come).
+    fn awaits_pledge(&self) -> bool {
+        self.answer.is_none() && self.unsigned.is_none()
+    }
+}
+
+/// An approval that came back, or was held, and whose clearance the broker failed to sign.
+#[derive(Debug, Clone)]
+struct Unsigned {
+    approval: String,
+    /// The first failed attempt.
+    since: SystemTime,
+    /// The log's result for the delivery: `approval-returned` the first time, none for a held answer given again.
+    delivered_as: Option<&'static str>,
+}
+
+/// How long a failed clearance signature is tried again (on the sweep, every second) before the approval is lost.
+const SIGN_RETRY_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 struct Link {
@@ -782,6 +804,7 @@ impl Core {
                 seq: self.seq,
                 conn: Some(conn),
                 answer: None,
+                unsigned: None,
             },
         );
         fx
@@ -895,7 +918,7 @@ impl Core {
             }
         }
         let mut waiting: Vec<&Held> =
-            self.held.values().filter(|h| h.person == person && h.answer.is_none() && now < h.deadline).collect();
+            self.held.values().filter(|h| h.person == person && h.awaits_pledge() && now < h.deadline).collect();
         waiting.sort_by_key(|h| h.seq);
         fx.extend(waiting.into_iter().map(|h| Effect::Pledge(conn, PledgeOut::Submit(Box::new(h.submit.clone())))));
         fx
@@ -934,12 +957,20 @@ impl Core {
 
     /// The outcome of a request is final: held in memory for the service, and logged.
     fn finish(&mut self, hash: DocumentHash, outcome: Outcome, result: &str, now: SystemTime) -> Vec<Effect> {
+        self.settle(hash, outcome, Some(result), now)
+    }
+
+    /// As [`Core::finish`], logged only if `result` is given.
+    fn settle(&mut self, hash: DocumentHash, outcome: Outcome, result: Option<&str>, now: SystemTime) -> Vec<Effect> {
         let Some(h) = self.held.get_mut(&hash) else { return Vec::new() };
         let answer = Answer { request: hash, outcome };
         h.answer = Some(answer.clone());
+        h.unsigned = None;
         let conn = h.conn;
         let info = HeldInfo::of(h, hash);
-        self.log(now, &info, result);
+        if let Some(result) = result {
+            self.log(now, &info, result);
+        }
         conn.map(|c| Effect::Service(c, ServiceOut::Answer(answer))).into_iter().collect()
     }
 
@@ -949,31 +980,62 @@ impl Core {
     /// run again at this moment (a clearance is accepted for 60 s, and the connection that died was noticed only after
     /// 90 s of silence, so the old one could be too old on delivery). If a check no longer passes the answer is
     /// `refused` with that reason, held in place of the approval, and the log has `approval-lost:<code>`. No age test on
-    /// the old clearance: one rule.
+    /// the old clearance: one rule. A clearance that cannot be signed follows [`Core::sign_and_deliver`]. The caller has
+    /// made `conn` the connection that holds the request.
     fn answer_again(&mut self, hash: DocumentHash, conn: ConnId, now: SystemTime) -> Vec<Effect> {
         let Some(answer) = self.held.get(&hash).and_then(|h| h.answer.clone()) else { return Vec::new() };
         let Outcome::Approved(approved) = &answer.outcome else {
             return vec![Effect::Service(conn, ServiceOut::Answer(answer))];
         };
-        let approval = approved.approval().to_owned();
-        let renewed = match self.recheck(&hash, &approval, now) {
-            Ok(()) => self.clearance_for(hash, &approval, now).map_err(|()| BrokerReason::NotReady),
-            Err(reason) => Err(reason),
-        };
-        let (outcome, lost) = match renewed {
-            Ok(outcome) => (outcome, None),
-            Err(reason) => {
-                (Outcome::Refused(Refused::Broker(reason)), Some(format!("approval-lost:{}", reason.wire())))
-            }
-        };
-        let renewed = Answer { request: hash, outcome };
-        let Some(h) = self.held.get_mut(&hash) else { return Vec::new() };
-        h.answer = Some(renewed.clone());
-        let info = HeldInfo::of(h, hash);
-        if let Some(result) = lost {
-            self.log(now, &info, &result);
+        self.clear_held(hash, approved.approval(), None, now)
+    }
+
+    /// The checks for a held approval run again, then its clearance signed and delivered.
+    fn clear_held(
+        &mut self,
+        hash: DocumentHash,
+        approval: &str,
+        delivered_as: Option<&'static str>,
+        now: SystemTime,
+    ) -> Vec<Effect> {
+        match self.recheck(&hash, approval, now) {
+            Ok(()) => self.sign_and_deliver(hash, approval, delivered_as, now),
+            Err(reason) => self.finish(
+                hash,
+                Outcome::Refused(Refused::Broker(reason)),
+                &format!("approval-lost:{}", reason.wire()),
+                now,
+            ),
         }
-        vec![Effect::Service(conn, ServiceOut::Answer(renewed))]
+    }
+
+    /// The clearance for an approval, signed and delivered with it. If the signature fails the approval stays held and
+    /// nothing is said to the service; the sweep tries again (each failure is a line on standard error) until
+    /// [`SIGN_RETRY_FOR`] after the first failure. Then the answer is `refused` `not-ready`, held like any other, the
+    /// approval is dropped, and the log has `approval-lost:sign`.
+    fn sign_and_deliver(
+        &mut self,
+        hash: DocumentHash,
+        approval: &str,
+        delivered_as: Option<&'static str>,
+        now: SystemTime,
+    ) -> Vec<Effect> {
+        if let Ok(outcome) = self.clearance_for(hash, approval, now) {
+            return self.settle(hash, outcome, delivered_as, now);
+        }
+        let Some(h) = self.held.get_mut(&hash) else { return Vec::new() };
+        let since = h.unsigned.as_ref().map_or(now, |u| u.since);
+        if now < since + SIGN_RETRY_FOR {
+            h.answer = None;
+            h.unsigned = Some(Unsigned { approval: approval.to_owned(), since, delivered_as });
+            return Vec::new();
+        }
+        eprintln!(
+            "page: an approval by {} was lost: no clearance could be signed for {} s",
+            h.person,
+            SIGN_RETRY_FOR.as_secs()
+        );
+        self.finish(hash, Outcome::Refused(Refused::Broker(BrokerReason::NotReady)), "approval-lost:sign", now)
     }
 
     /// The checks for a held request, again, at `now`: in the order of the first time. The approval's key is not
@@ -1007,7 +1069,7 @@ impl Core {
     /// and still holds; anything else is ignored. The approval is not checked here: it is the service's.
     pub fn pledge_answer(&mut self, person: &str, answer: Answer, now: SystemTime) -> Vec<Effect> {
         let hash = answer.request;
-        let held = self.held.get(&hash).is_some_and(|h| h.person == person && h.answer.is_none());
+        let held = self.held.get(&hash).is_some_and(|h| h.person == person && h.awaits_pledge());
         if !held {
             return self.ignore(now, Some(person), hash, "answer");
         }
@@ -1033,12 +1095,7 @@ impl Core {
                 if let Some(reason) = self.not_ready(now) {
                     return self.approval_lost(hash, person, reason, now);
                 }
-                match self.clearance_for(hash, approved.approval(), now) {
-                    Ok(outcome) => self.finish(hash, outcome, "approval-returned", now),
-                    Err(()) => {
-                        self.finish(hash, Outcome::Refused(Refused::Broker(BrokerReason::Busy)), "refused:busy", now)
-                    }
-                }
+                self.sign_and_deliver(hash, approved.approval(), Some("approval-returned"), now)
             }
             Outcome::Declined => self.finish(hash, Outcome::Declined, "declined", now),
             Outcome::Refused(refused) => {
@@ -1362,7 +1419,7 @@ impl Core {
     }
 
     /// At the deadline the broker forgets the request: an unanswered one is answered `expired`, and an answer
-    /// still held for an `ack` is dropped.
+    /// still held for an `ack` is dropped. A clearance that could not be signed is tried again.
     pub fn sweep(&mut self, now: SystemTime) -> Vec<Effect> {
         let due: Vec<_> = self.held.iter().filter(|(_, h)| now >= h.deadline).map(|(k, _)| *k).collect();
         let mut fx = Vec::new();
@@ -1376,6 +1433,10 @@ impl Core {
         }
         self.recheck_broker_certificate(now);
         fx.extend(self.track_readiness(now));
+        let unsigned: Vec<_> = self.held.iter().filter_map(|(k, h)| Some((*k, h.unsigned.clone()?))).collect();
+        for (hash, u) in unsigned {
+            fx.extend(self.clear_held(hash, &u.approval, u.delivered_as, now));
+        }
         fx.extend(self.reload_certificates(now));
         // Forgetting a registration restricts: in force in memory, stored if it can be.
         if self.register.forget_ended(now) > 0 {

@@ -106,6 +106,21 @@ signature over the same request, with the time) and both go to the service.
 A refusal or a decline goes back as it is. At the deadline the broker
 forgets the request.
 
+**A clearance that cannot be signed.** When `ssh-keygen` fails to sign a
+clearance, the approval stays held and nothing is said to the service. The
+sweep (every second) tries the signature again, after running the checks of a
+held answer given again (below), for at most 10 seconds from the first
+failure; a later success is delivered as a normal `approved`. Still failing
+after 10 seconds, the answer is `refused` with the reason `not-ready` (`busy`
+is not used for this), held and delivered like any other answer, and the
+approval is dropped with it; the log has `approval-lost:sign`. Each failed
+attempt is one line on standard error with `ssh-keygen`'s exit status, never
+its output. While the signature is tried again the pledge's answer has come:
+another answer for the request is ignored, and the request is not put to a
+pledge that signs in again. A deadline that passes meanwhile ends it
+`expired`. The same holds when the clearance of a held answer given again
+cannot be signed.
+
 **A held answer given again.** An answer that was not delivered (the service's
 connection broke, and a dead one is noticed only after 90 seconds of silence) is
 held, and given again when the same bytes are submitted. A held **`approved`** is
@@ -116,7 +131,9 @@ blocked; the delegation is registered, not ended or withdrawn, its person not
 blocked, no blocked key behind it; the broker is ready; the person is enabled).
 If one no longer passes, the answer is `refused` with that reason, held in place
 of the approval, and the log has `approval-lost:<code>` (the not-ready rule is
-the same: `not-ready` or `directory-stale`). One rule, with no age test on the old
+the same: `not-ready` or `directory-stale`). If the new clearance cannot be
+signed, the rule above applies: the service is told nothing until it is signed
+or the 10 seconds are over. One rule, with no age test on the old
 clearance: a resubmission within the 60 seconds a service accepts a clearance for
 gets a new one as well. The first delivery, to a connection that holds the
 request, is as it always was.
@@ -214,6 +231,8 @@ the same state to a pledge, and the message says which (`reason`):
 - **if both hold at once the reason is `certificate`**: without its certificate
   the broker could not sign a standing anyway.
 `not-ready` is a code of its own; `busy` keeps its one meaning (too many open).
+A clearance that cannot be signed for 10 seconds is answered `not-ready` as
+well, logged `approval-lost:sign` (above).
 What stays refused with its own reason is a request that needs a clearance:
 `refused` `directory-stale`.
 
