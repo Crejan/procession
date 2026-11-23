@@ -14,10 +14,6 @@ exclude = [
   "crates/p-reserve/trial/README.md",
   "crates/p-robe/tests/golden/README.md",
   "crates/p-rover/tests/captures/README.md",
-  # Not converted yet; each leaves the list when it is.
-  "crates/p-lace/proposals/service-needs.md",
-  "crates/p-lace/proposals/spec-changes.md",
-  "crates/p-lace/proposals/TRYOUT.md",
 ]
 
 [adr]
