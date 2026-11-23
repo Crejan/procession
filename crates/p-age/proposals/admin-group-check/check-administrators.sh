@@ -1,6 +1,6 @@
 #!/bin/sh
-# The owner's two-account check of `administrators_group`, steps 2 to 9 of "For the owner" in
-# `git show 2f9dfbc:crates/p-age/proposals/REPORT.md` (kept in git only).
+# The owner's two-account check of `administrators_group` (crates/p-age/SPEC.md, "Who may use the socket"), steps 2 to 9
+# below.
 #   sh check-administrators.sh /path/to/CHECKOUT        (as root, on Debian; Linux only)
 # Step 1 (cargo test -p p-ermit, cargo test -p p-age) stays a command for you. Undo: sh undo-administrators.sh.
 #

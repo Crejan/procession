@@ -1,6 +1,6 @@
 //! The workspace's rule on strings from outside (`README.md`, "Strings from outside"): a C1 control character
 //! (U+0085, U+009B) and a bidirectional mark (U+202E) are fed through every output the broker has, and none comes out
-//! raw. The sites are the audit's (`proposals/REPORT.md`, "Audit"). `serde_json` escapes controls but writes
+//! raw. Each test below is one site. `serde_json` escapes controls but writes
 //! bidirectional marks raw, so what is pinned for the log and the JSON status is that their *inputs* cannot carry one.
 
 mod common;

@@ -1,7 +1,7 @@
 //! `page`: the broker of the approval system.
 //!
 //! The verbs are declared in [`VERBS`]; `serve` runs the broker, `init` makes its register, and `block`,
-//! `unblock`, `withdraw` and `status` speak to the running broker (`proposals/admin-socket.md`). The others do
+//! `unblock`, `withdraw` and `status` speak to the running broker over `admin.sock` (`p_age::admin`). The others do
 //! nothing yet. What each will do is in `SPEC.md`.
 
 use std::process::ExitCode;

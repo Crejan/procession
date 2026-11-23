@@ -1,6 +1,6 @@
 //! The administrator's verbs and how they reach the running broker
-//! (`proposals/admin-socket.md`): a Unix socket `admin.sock` in the state
-//! directory, one JSON line in, one JSON line out.
+//! (`adr/admin-verbs-speak-to-the-running-broker.md`): a Unix socket
+//! `admin.sock` in the state directory, one JSON line in, one JSON line out.
 //!
 //! The rules of the register (a restricting command is in force at once and
 //! says whether it is stored; a permitting one is refused while the register
@@ -762,7 +762,7 @@ pub const EXIT_UNCOVERED: u8 = 6;
 /// The broker has no valid certificate of its own and issues no clearances; only `status` returns it, and before 5 and 6.
 pub const EXIT_NO_BROKER_CERTIFICATE: u8 = 7;
 
-/// What a verb prints and exits with for an answer (`proposals/admin-socket.md`, section 3; [`EXIT_TABLE`]).
+/// What a verb prints and exits with for an answer ([`EXIT_TABLE`]).
 #[must_use]
 pub fn render(command: &Command, reply: &Reply) -> (String, u8) {
     let (verb, past) = match command {
