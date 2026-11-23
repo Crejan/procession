@@ -406,6 +406,16 @@ no clearance, and the broker logs `approval-lost:<code>`, as under 3.7 for
 `not-ready`. The first delivery, on the connection that was waiting, is
 cleared once, as the approval comes back.
 
+**A clearance that cannot be signed.** When the broker's signature of a
+clearance fails, the approval stays held and the service is told nothing.
+The broker tries the signature again on its 1 s sweep, for at most 10 s from
+the first failure; a success is delivered as a normal `approved`. If it
+still fails after 10 s, the answer is `refused` with the reason `not-ready`
+(the broker is up and cannot vouch for anything; `busy` keeps its one
+meaning), held and delivered like any other answer, the approval is dropped
+with it, and the broker logs `approval-lost:sign`. Each failed attempt is a
+log line with `ssh-keygen`'s exit status, never its output.
+
 **Limits** (the port is open to anyone who can reach it). The signature is
 checked after the cheap checks (size, parse, deadline, host and service
 known), so that a stranger's line costs little. The numbers, for both
