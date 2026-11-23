@@ -18,6 +18,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
 | [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
 | [p-reserve - specification (draft)](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
+| [The daemon's socket protocol](../../crates/p-reserve/doc/socket-protocol.md) | Explanation | `crates/p-reserve/doc/socket-protocol.md` |
 | [p-robe - specification (draft)](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
 | [Finding what ran for a call](../../crates/p-robe/doc/finding-what-ran.md) | Runbook | `crates/p-robe/doc/finding-what-ran.md` |
 | [Rating a call by its parameters](../../crates/p-robe/doc/rating-a-call.md) | Explanation | `crates/p-robe/doc/rating-a-call.md` |
