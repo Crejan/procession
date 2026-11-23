@@ -19,6 +19,8 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
 | [p-reserve - specification (draft)](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
 | [p-robe - specification (draft)](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
+| [Finding what ran for a call](../../crates/p-robe/doc/finding-what-ran.md) | Runbook | `crates/p-robe/doc/finding-what-ran.md` |
+| [Rating a call by its parameters](../../crates/p-robe/doc/rating-a-call.md) | Explanation | `crates/p-robe/doc/rating-a-call.md` |
 | [p-roc - specification (draft)](../../crates/p-roc/SPEC.md) | - | `crates/p-roc/SPEC.md` |
 | [p-rover - specification (draft)](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
 | [p-usher](../../crates/p-usher/README.md) | - | `crates/p-usher/README.md` |

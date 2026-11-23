@@ -15,7 +15,6 @@ exclude = [
   "crates/p-robe/tests/golden/README.md",
   "crates/p-rover/tests/captures/README.md",
   # Not converted yet; each leaves the list when it is.
-  "doc/fundament-approvals-note.md",
   "crates/p-age/proposals/admin-socket.md",
   "crates/p-lace/proposals/service-needs.md",
   "crates/p-lace/proposals/spec-changes.md",
@@ -27,10 +26,6 @@ exclude = [
   "crates/p-ledge/proposals/stage2-mac.md",
   "crates/p-ledge/proposals/stage2-mac-checks/README.md",
   "crates/p-reserve/proposals/socket-protocol.md",
-  "crates/p-robe/proposals/rating-rule.md",
-  "crates/p-robe/proposals/agent-to-service.md",
-  "crates/p-robe/proposals/RUNBOOK-stage1-linux.md",
-  "crates/p-rover/proposals/RUNBOOK-phase2-linux.md",
 ]
 
 [adr]
