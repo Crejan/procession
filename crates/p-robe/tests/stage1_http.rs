@@ -8,7 +8,7 @@
 //! binary with its HTTP client (p-act's `ureq` one, `--features p-act/pact`). It has **never been run**;
 //! it compiles against p-act's merged client, and its gate works.
 //!
-//! With `PROBE_STAGE1_SUDO=1` too, the verb is run by `SudoRunner` (as `RUNBOOK-stage1-linux.md` sets
+//! With `PROBE_STAGE1_SUDO=1` too, the verb is run by `SudoRunner` (as `proposals/stage1/a1-prepare.sh` sets
 //! it up, as `probe-svc`); otherwise by `InProcess`, as a simulated root, on any machine with TCP.
 #![allow(unused_imports)]
 

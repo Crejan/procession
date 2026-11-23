@@ -1,7 +1,7 @@
 //! Running the dispatcher for an approved call: `sudo -n probe --within
 //! <rating> <noun> <verb> [args]`, with the rating the service signed.
 //! `--within` only restricts: the dispatcher rates again where it opens the
-//! file and refuses if it is above (`proposals/rating-rule.md`, section 5).
+//! file and refuses if it is above (`doc/rating-a-call.md`).
 
 use std::io::Read;
 use std::path::PathBuf;

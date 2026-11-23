@@ -3,8 +3,8 @@
 //! binary (`main.rs`) is thin: it reads the command line and calls these.
 //! What both parts do is in `SPEC.md`.
 //!
-//! The HTTP transport that carries [`mcp::Mcp`] is not built (see
-//! `proposals/REPORT.md`); everything else of the service is.
+//! The HTTP transport that carries [`mcp::Mcp`] is `p_act::service::http`'s,
+//! re-exported in [`http`].
 
 pub use p_act::service::answer;
 pub mod audit;

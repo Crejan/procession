@@ -1,5 +1,5 @@
 //! Rating a call by its parameters: the one generic function that reads the
-//! data beside a verb (`proposals/rating-rule.md`).
+//! data beside a verb (`doc/rating-a-call.md`).
 //!
 //! A row without parameter rules (`Args::None`, `Args::Some`) is rated at the
 //! row's worst case. A row with `Args::Params` is rated at the worst of its

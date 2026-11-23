@@ -5,7 +5,7 @@
 //! is still in process.
 //!
 //! **Ignored, and it does nothing unless `PROBE_STAGE1_SUDO=1`.** It needs a Linux host
-//! prepared as `proposals/RUNBOOK-stage1-linux.md` says (the account `probe-svc`, the
+//! prepared by `proposals/stage1/a1-prepare.sh` (the account `probe-svc`, the
 //! sudoers rule, the installed `probe` built with `--features test-verbs`), and it is
 //! run **as that account**: person and service account are one user here, a
 //! simplification of this trial (the real shape has the person on another machine's

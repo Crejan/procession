@@ -1,7 +1,8 @@
 //! What only `ethtool` knows: driver-specific counters, rings, coalescing,
 //! channels, EEE, offloads. A trait, so the subcommands are tested against a
-//! fake; the real transport is an open decision (`REPORT.md`) and until it is
-//! made [`Unavailable`] says so in the report's `unreadable`.
+//! fake; the real transport is the `ethtool` binary (`crate::ethtool_cli`,
+//! `SPEC.md`, Requirements), and [`Unavailable`] says in the report's
+//! `unreadable` that nothing could be read.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
