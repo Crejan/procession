@@ -44,7 +44,7 @@ pub fn valid_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// One of a person's four keys, as the fundament note has the row: `{key, verified_on?}`.
+/// One of a person's four keys, as the site file has the row: `{key, verified_on?}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyRow {

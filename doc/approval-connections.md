@@ -640,9 +640,8 @@ How pledge uses it:
   renew or issue anything: it carries what it was given.
 - `groups`: only to offer them to the person when they start an agent. They
   decide nothing: R3 is enforced by the broker's R10 at every request. The
-  broker's data for them is `directory.json`, beside the site file
-  (`fundament-approvals-note.md`, point 4): its writer differs by the kind of
-  site, and the broker reads the one form. If it names no group for the
+  broker's data for them is `directory.json`, beside the site file: its
+  writer differs by the kind of site, and the broker reads the one form. If it names no group for the
   person, `groups` is empty and nothing else changes.
 
 The broker sends a new standing whenever any of these changes (an
@@ -979,7 +978,7 @@ message on its connections, and none is to be added.
   limit per person and none in total on held requests, for the reason given
   there.
 - How group memberships reach the broker: `directory.json` beside the site
-  file, on every kind of site (`fundament-approvals-note.md`, point 4).
+  file, on every kind of site.
 - The dependency choice (section 8).
 
 **Open:**
