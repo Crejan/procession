@@ -262,7 +262,7 @@ impl<S: Store> Core<S> {
 
     /// An administrator makes a reservation for a holder an adapter reported (drift, SPEC 10.3): the rules of
     /// `reserve` except `reserve_groups`. The holder need not have been seen; the administrator vouches for the
-    /// login and the person is recorded (open question 4 in `proposals/REPORT.md`).
+    /// login and the person is recorded (an assumption; the SPEC does not say).
     ///
     /// # Errors
     /// As `reserve`, with `not-allowed` for a caller who is not an administrator of the resource.

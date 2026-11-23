@@ -3,8 +3,8 @@
 
 use std::fmt;
 
-/// The closed list of refusal codes (SPEC 11.1; `unknown-reservation` and `unknown-person` are proposed additions,
-/// see `proposals/REPORT.md`).
+/// The closed list of refusal codes (SPEC 11.1; `unknown-reservation` and `unknown-person` are proposed additions
+/// to it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Code {
     /// Taken by someone else on an exclusive resource, or the person already holds a place of it.

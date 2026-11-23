@@ -335,7 +335,7 @@ pub fn gate(file: Option<&NoticeFile>, pam_user: &str, user_groups: &[String], n
     Gate::Deny(holders.iter().map(holder_line).collect::<Vec<_>>().join("; "))
 }
 
-/// The answer of `place host busy`: an exit code (table in `proposals/spec-changes.md`) and what to print.
+/// The answer of `place host busy`: an exit code (SPEC 8.3) and what to print.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Busy {
     /// The exit code: [`EXIT_FREE`], [`EXIT_HELD`] or [`EXIT_UNKNOWN`].

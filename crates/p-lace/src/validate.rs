@@ -66,7 +66,7 @@ pub(crate) fn word(s: &str, member: &'static str) -> Result<(), Refusal> {
 }
 
 /// A group name, or a login read back from place's own records: 1-64 characters, nothing that [`plain`] refuses, no
-/// whitespace, none of `, : /`. (The charset is a proposal; the SPEC names none. See `proposals/REPORT.md`.)
+/// whitespace, none of `, : /`. (The group charset is a proposal; the SPEC names none.)
 pub fn account(s: &str, member: &'static str) -> Result<(), Refusal> {
     plain_nonempty(s, member, MAX_ACCOUNT)?;
     if s.chars().any(|c| c.is_whitespace() || matches!(c, ',' | ':' | '/')) {

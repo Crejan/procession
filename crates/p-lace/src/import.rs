@@ -176,7 +176,7 @@ impl<S: Store> Core<S> {
     /// Import `file`: create and update the resources in it, retire the resources of its source that are not, un-retire
     /// those that came back. Resources of other sources and of `ui` are not touched; an id that belongs to another
     /// source refuses the whole import. All or nothing. With `check_only`, returns the plan and writes nothing.
-    /// Only a server administrator may import (assumed; see `proposals/REPORT.md`).
+    /// Only a server administrator may import (assumed: the SPEC does not say who imports).
     ///
     /// # Errors
     /// `not-allowed`; `invalid`, with `at` naming the resource (its index and escaped id) and the member.
