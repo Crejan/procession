@@ -185,8 +185,8 @@ sequenceDiagram
   Note over X,E: without a handle there is nothing to present to the enclave
 ```
 
-Before the keychain, this was a file read with no dialog, and for the keys
-that do not ask, a signature with no trace in pledge's record (shown: 3c).
+Why the handle is not in a file is
+[`mac-key-handles-in-the-keychain`](../adr/mac-key-handles-in-the-keychain.md).
 
 ### 3.5 Retiring a key
 
