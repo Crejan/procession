@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::limits::{MAX_CLAIM_CHARS, MAX_PARAM_BYTES, MAX_PARAMS};
 use crate::rating::{Damage, Rating};
 
-/// The longest a tool's description is, in characters (`agent-to-service.md`, section 5).
+/// The longest a tool's description is, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 600;
 /// The longest a tool's title is, in characters.
 pub const MAX_TITLE_CHARS: usize = 100;

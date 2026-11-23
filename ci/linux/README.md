@@ -82,7 +82,7 @@ leftovers until their undo step (`--only admin-undo`, `--only stage-a-undo`) has
 
 - `target/`, and every other untracked or ignored file, never goes in: nothing is excluded by a list that could miss something.
 - The clone has a real `.git` directory. The workspace's root scripts want `CHECKOUT/.git` to be a directory; a linked work
-  tree (`.worktrees/...`) has a `.git` file, and copying its files would be refused.
+  tree (a worktree under `.claude/worktrees/`) has a `.git` file, and copying its files would be refused.
 - **Tracked files that differ from the commit are not tested.** By default the run refuses such a checkout (`STOP`).
   `--head-only` tests the commit without the changes, and `RESULT.txt` says so. Untracked files are never tested;
   `RESULT.txt` counts them.
@@ -119,8 +119,8 @@ socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`;
 p-reserve-core `PRESERVE_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
 empty and `0` as not set, the other three count any value as set. The test steps set all five to `1` for the whole
 workspace run, so every crate that has a strict mode runs in it. A sixth variable added in a crate would not be set here
-until it is added to `STRICT_ENV`: the list is kept by hand, checked against `grep -rn 'REQUIRE\|_STRICT' crates` (last on
-integration at 5c4c5af: these five and no other).
+until it is added to `STRICT_ENV` (`inside/common.sh`): the list is kept by hand, checked against
+`grep -rn 'REQUIRE\|_STRICT' crates`.
 
 p-lace in strict mode (all `PLACE_TESTS_STRICT`): `crates/p-lace/tests/app_js.rs` and `crates/p-lace/tests/ui.rs` need `node` (in the image: Debian's
 `nodejs`, no npm); `crates/p-lace/tests/socket.rs` needs a directory `/tmp/claude` it can write in and has no other place (see "What the
@@ -129,12 +129,7 @@ with usable names, and peer credentials.
 
 **Clippy per feature set.** The step `clippy` is the workspace as one build, where cargo unifies features: it does not show
 what only one feature set shows. The step `clippy-sets` runs the workspace's own `crates/p-act/proposals/clippy-sets.sh`
-unchanged, so the list of sets is in one place, there. On integration at 5c4c5af that list has, for p-act: default,
-`--no-default-features`, `service`, `service-http`, `https-client`, `--no-default-features --features https-client`,
-`broker-tls`, `service-broker`, `pact`, `pact-tls`, `toml`, `guard-preserve-order`, and two combinations; for p-ermit: default,
-`toml`, `json`, `test-support`, and all three. It has no `broker-test-support`, and p-act's `Cargo.toml` at that commit has
-no feature of that name: if the sweep on the Mac runs that set, it is not in the script this step runs. The script stops at
-the first set that fails.
+unchanged, so the list of sets is in one place, there. The script stops at the first set that fails.
 
 p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only part is the ignored test `stage1_sudo`
 (`PROBE_STAGE1_SUDO=1`), which is `stage-a3`; p-age's is the administrators' check.
@@ -161,7 +156,7 @@ container is one of the things a first run shows.
   so that a step can be added without a new image.
 - p-rover's `ethtool_captures` (above): it has nothing to run on until captures exist.
 - Stage B of p-robe (tier 2, below).
-- `crates/p-rover/proposals/RUNBOOK-phase2-linux.md`: not looked at for this.
+- p-rover's phase 2 subcommands on Linux: a hand check, not a step of this run.
 - x86-64. Every result of this run is an arm64 result.
 
 ## Steps 4 and 5 without systemd

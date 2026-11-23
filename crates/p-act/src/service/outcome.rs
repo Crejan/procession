@@ -1,4 +1,4 @@
-//! What an agent is told (`proposals/agent-to-service.md`, section 6): a coarse
+//! What an agent is told (the ADR `agent-learns-a-coarse-outcome`): a coarse
 //! closed list. The exact code, with who said it, goes to the service's log.
 //! The mapping from pledge's and the broker's codes is here, in one place; a
 //! string received is never copied into what an agent reads.

@@ -1,6 +1,5 @@
 [Unit]
 Description=probe: renew the certificate of the service's key when it is due (the host key certifies it)
-Documentation=file:///usr/local/share/doc/probe/RUNBOOK-stage1-linux.md
 
 [Service]
 Type=oneshot

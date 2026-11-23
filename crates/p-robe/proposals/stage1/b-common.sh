@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stage B, shared by b1, b2, b3 and undo-b: names, checks, the artifacts found from cargo's own output.
-# Sourced (`. "$HERE/b-common.sh"`), never run. Everything it needs is in RUNBOOK-stage1-linux.md, part B.
+# Sourced (`. "$HERE/b-common.sh"`), never run.
 # It needs POSIX sh, id, stat, getent, grep, sed, awk: nothing else (no jq, no interpreter).
 
 SVC=probe-svc

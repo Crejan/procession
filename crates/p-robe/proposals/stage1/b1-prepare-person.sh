@@ -1,9 +1,8 @@
 #!/bin/sh
 # Stage B, step 1: the person's side and the places the service and pledge share. Run as root, after Stage A passed.
 #   sh b1-prepare-person.sh /path/to/CHECKOUT
-# The person is the user who owns the checkout (he builds it and runs pledge). Everything this changes is in
-# RUNBOOK-stage1-linux.md, section 3, and is undone by undo-b.sh; what it made is written to a marker so that undo-b
-# removes only that. Everything that can fail is checked BEFORE the first change.
+# The person is the user who owns the checkout (he builds it and runs pledge). Everything this changes is undone by
+# undo-b.sh; what it made is written to a marker so that undo-b removes only that. Everything that can fail is checked BEFORE the first change.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/b-common.sh"

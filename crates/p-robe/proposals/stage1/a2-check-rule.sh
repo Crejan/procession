@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stage A, step 2: does the sudo rule do what the runbook says? Run as root, after a1-prepare.sh.
+# Stage A, step 2: does the sudo rule a1-prepare.sh installed do what it says? Run as root, after a1-prepare.sh.
 # It runs `sudo -n /usr/local/bin/probe ...` as the account probe-svc, the way the service will.
 set -u
 

@@ -39,7 +39,7 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs the host of RUNBOOK-stage1-linux.md, run as probe-svc, with PROBE_STAGE1_SUDO=1"]
+#[ignore = "needs a host prepared by proposals/stage1/a1-prepare.sh, run as probe-svc, with PROBE_STAGE1_SUDO=1"]
 fn the_cases_through_a_real_sudo_rule() {
     // First, so that the output says what ran, and an old binary is not mistaken for the checkout's.
     check_build();

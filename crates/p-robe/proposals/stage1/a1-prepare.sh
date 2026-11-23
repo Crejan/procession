@@ -4,7 +4,7 @@
 # CHECKOUT is the checkout of the repository, owned by the person who builds it (as for a3 and b1 to b3). a1 BUILDS
 # `probe` with `--features test-verbs` there, as that user, takes the path of the binary from cargo's own messages and
 # installs that: no binary is named by hand, so none can be an old one.
-# Everything it changes is listed in RUNBOOK-stage1-linux.md, section 3, and undone by undo.sh.
+# Everything it changes is undone by undo.sh.
 set -eu
 # Order matters: everything that can fail, the build and the rule's `visudo -cf` included, is checked BEFORE the first change
 # to the machine. If a run stops after a change, it takes back what it did (the EXIT trap below): it leaves nothing behind.

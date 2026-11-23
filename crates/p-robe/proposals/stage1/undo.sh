@@ -24,5 +24,5 @@ else
 fi
 root_only "$STATEDIR" d && rmdir "$STATEDIR" 2>/dev/null
 # Leftovers of runs made before the files moved out of the world-writable temporary directory are not touched here (a name in
-# such a directory is not root's to obey): the runbook says how to look for them and remove them by hand.
+# such a directory is not root's to obey): look for them with `ls -ld /var/tmp/probe-*` and remove them by hand.
 echo "left alone: the audit lines already in syslog or the journal (they are history), /etc/probe (Stage B), anything under your own checkout"

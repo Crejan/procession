@@ -15,7 +15,7 @@ struct CancelState {
 }
 
 /// Set when the model cancels a call: the transport then closes its connection to the service,
-/// which is the service's cancel (agent-to-service.md section 7). A transport that is blocked in a read
+/// which is the service's cancel (ADR `agent-learns-a-coarse-outcome`). A transport that is blocked in a read
 /// registers a hook ([`CancelToken::on_cancel`]) that closes the connection.
 #[derive(Clone, Default)]
 pub struct CancelToken(Arc<CancelState>);

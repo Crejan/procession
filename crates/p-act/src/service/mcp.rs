@@ -1,7 +1,7 @@
 //! The MCP layer of a service: JSON-RPC over HTTP, as a function from a request to a
 //! response. It knows nothing of sockets, so it is tested in-process, and the
 //! transport that carries it (an HTTP server) is a separate piece
-//! (`proposals/agent-to-service.md`).
+//! (`crate::service::http`; the exchange is the ADR `signed-call-rides-in-the-mcp-tool-call`).
 //!
 //! **What a refusal says, and to whom.** Toward a model's client, `pact` names what is wrong (a member's path, the rule). Toward
 //! its caller, a service says only that the message was not accepted: a message that is not one JSON object, or has a key
