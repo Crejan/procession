@@ -100,9 +100,10 @@ description; built in `[server]`. Durations are written `<digits>` and one of `s
 
 ### B6. 5.1, repeated and malformed identity headers
 
-A repeated login, groups, name or mail header, or a value with a control character or bidirectional mark, is refused
-with 400 like an identity header from an untrusted peer; an empty login header from a trusted peer is "no identity"
-(401). Built in `identity::ProxyTrust::identify`.
+A repeated login, groups, name or mail header, or a login, name or mail value with a control character or bidirectional
+mark, is refused with 400 like an identity header from an untrusted peer; a group entry that the register cannot carry
+is left out, as on the socket (B7); an empty login header from a trusted peer is "no identity" (401). Built in
+`identity::ProxyTrust::identify`.
 
 ### B7. 5.2, a group lookup that fails
 

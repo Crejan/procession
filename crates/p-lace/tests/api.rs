@@ -14,11 +14,16 @@ use jiff::Timestamp;
 use p_lace::config::ServerConfig;
 use p_lace::identity::{LocalAccounts, ProxyTrust};
 use p_lace::server::{router, AppState, Entrance};
-use p_lace::{Core, MemStore, Policy};
+use p_lace::model::Person;
+use p_lace::token::{generate, Scope};
+use p_lace::{Core, MemStore, Policy, Store};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const NOW: i64 = 1_800_000_000;
+
+/// Logins outside `[A-Za-z0-9._@-]`, or starting with `-`; uid 5000 + i is the local account `BAD_LOGINS[i]`.
+const BAD_LOGINS: [&str; 6] = ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", ""];
 
 struct Fake;
 impl LocalAccounts for Fake {
@@ -27,6 +32,7 @@ impl LocalAccounts for Fake {
             0 => Some("root".into()),
             1000 => Some("alice".into()),
             2000 => Some("carol".into()),
+            5000..5006 => Some(BAD_LOGINS[(uid - 5000) as usize].into()),
             _ => None,
         }
     }
@@ -355,7 +361,6 @@ async fn malformed_identity_headers_are_400() {
     for h in [
         vec![("Remote-User", "alice"), ("Remote-User", "bob")],
         vec![("Remote-User", "a b")],
-        vec![("Remote-User", "alice"), ("Remote-Groups", "ok,bad group")],
         vec![("Remote-User", "alice"), ("Remote-Name", "x\u{202e}y")],
     ] {
         let r = api.raw(tcp(PROXY), "GET", "/api/v1/me", &h, None).await;
@@ -379,6 +384,40 @@ async fn the_groups_are_taken_at_each_request() {
     assert_eq!(reserve("users").await.status, StatusCode::CREATED);
     api.as_("erin", "users", "DELETE", &format!("{V1}/reservations/{}", api.as_("erin", "users", "GET", "/api/v1/resources/ws01", None).await.body["reservations"][0]["id"].as_str().unwrap()), Some(json!({}))).await;
     assert_eq!(reserve("").await.status, StatusCode::FORBIDDEN, "a login with no groups is a person in no group");
+}
+
+#[tokio::test]
+async fn a_login_outside_the_charset_is_refused_at_every_entrance() {
+    let api = Api::with_ws01(1).await;
+    let host = make_token(&api, "host:ws01").await;
+    let rid = api.as_("alice", "users", "POST", "/api/v1/resources/ws01/reservations", Some(json!({}))).await.body["id"].as_str().unwrap().to_owned();
+    let p = format!("{V1}/reservations/{rid}");
+    for (uid, bad) in (5000..).zip(BAD_LOGINS) {
+        // identity entrances answer as for any identity they cannot take
+        let r = api.raw(tcp(PROXY), "GET", "/api/v1/me", &[("Remote-User", bad)], None).await;
+        assert_eq!(r.status, if bad.is_empty() { StatusCode::UNAUTHORIZED } else { StatusCode::BAD_REQUEST }, "proxy {bad:?}");
+        let r = api.raw(Entrance::Unix { uid, gid: 100 }, "GET", "/api/v1/me", &[], None).await;
+        assert_eq!((r.status, code(&r)), (StatusCode::FORBIDDEN, "not-allowed"), "socket {bad:?}");
+        // a named login is invalid input
+        for r in [
+            api.token(&host, "POST", "/api/v1/resources/ws01/reservations", Some(json!({"login": bad, "groups": ["users"]}))).await,
+            api.as_("alice", "users", "PATCH", &p, Some(json!({"share": [bad]}))).await,
+            api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": [bad]}))).await,
+            api.as_("alice", "users", "PATCH", &p, Some(json!({"hand_over": bad}))).await,
+            api.boss("POST", "/api/v1/resources/ws01/adopt", Some(json!({"login": bad}))).await,
+        ] {
+            assert_eq!((r.status, code(&r)), (StatusCode::BAD_REQUEST, "invalid"), "{bad:?}: {:?}", r.body);
+        }
+    }
+    // a row stored before the rule can no longer act through its person token
+    let (secret, mut rec) = generate(Scope::Person { login: "alice".into() }, "alice", Timestamp::from_second(NOW).unwrap(), None).unwrap();
+    rec.scope = Scope::Person { login: "x;reboot".into() };
+    let old = Person { login: "x;reboot".into(), name: String::new(), mail: String::new(), groups: vec!["users".into()], groups_at: None, last_seen: Timestamp::from_second(NOW).unwrap() };
+    api.state.core.store().transaction(|tx| {
+        tx.put_person(old)?;
+        tx.put_token(rec)
+    }).unwrap();
+    assert_eq!(api.token(&secret, "GET", "/api/v1/me", None).await.status, StatusCode::UNAUTHORIZED);
 }
 
 // --- the local socket ------------------------------------------------------------------------------------------------

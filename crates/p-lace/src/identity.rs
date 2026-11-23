@@ -100,7 +100,8 @@ impl ProxyTrust {
     /// - No identity header: `Ok(None)` (the entrance answers 401, or looks at a bearer token).
     /// - An identity header from an untrusted peer: [`ProxyError::UntrustedPeer`], never "anonymous".
     /// - A trusted peer without a login header: `Ok(None)`.
-    /// - A trusted peer with the login: the person; groups are split at commas, trimmed, empty entries dropped.
+    /// - A trusted peer with the login: the person; groups are split at commas, trimmed, empty entries and
+    ///   entries the register cannot carry left out.
     ///
     /// # Errors
     /// [`ProxyError`], see above.
@@ -122,19 +123,23 @@ impl ProxyTrust {
             return Err(ProxyError::Malformed("identity header repeated"));
         }
         // Whole values first: `trim` would otherwise swallow a control character such as U+0085 that counts as space.
-        for (member, vals) in [("login", &user), ("groups", &groups), ("name", &name), ("mail", &email)] {
+        for (member, vals) in [("login", &user), ("name", &name), ("mail", &email)] {
             if vals.iter().any(|v| validate::plain(v, member, 8192).is_err()) {
                 return Err(ProxyError::Malformed(member));
             }
+        }
+        if groups.iter().any(|v| v.chars().count() > 8192) {
+            return Err(ProxyError::Malformed("groups"));
         }
         let login = user.first().map_or("", |s| s.trim());
         if login.is_empty() {
             return Ok(None);
         }
-        validate::account(login, "login").map_err(|_| ProxyError::Malformed("login"))?;
+        validate::login(login, "login").map_err(|_| ProxyError::Malformed("login"))?;
         let mut list: Vec<String> = Vec::new();
-        for g in groups.first().map_or("", |s| *s).split(',').map(str::trim).filter(|g| !g.is_empty()) {
-            validate::account(g, "groups").map_err(|_| ProxyError::Malformed("groups"))?;
+        // A group the register cannot carry is left out, as on the socket; each entry is checked before `trim`.
+        let fit = groups.first().map_or("", |s| *s).split(',').filter(|g| validate::plain(g, "groups", 8192).is_ok()).map(str::trim);
+        for g in fit.filter(|g| validate::account(g, "groups").is_ok()) {
             if !list.iter().any(|x| x == g) {
                 list.push(g.to_owned());
             }
@@ -184,7 +189,7 @@ impl LocalAccounts for SystemAccounts {
 pub enum SocketError {
     /// The uid has no login.
     NoAccount,
-    /// The login is not one the register can carry (see `validate::account`).
+    /// The login is not one the register can carry (see `validate::login`).
     BadLogin,
     /// The groups of the account could not be read. The request is refused as "unavailable to decide": answering it
     /// with no groups would silently take away what the person's groups allow, and for a rule that denies by group
@@ -200,7 +205,7 @@ pub enum SocketError {
 /// [`SocketError`].
 pub fn socket_identity(uid: u32, gid: u32, accounts: &dyn LocalAccounts) -> Result<(Identity, bool), SocketError> {
     let login = accounts.login(uid).ok_or(SocketError::NoAccount)?;
-    validate::account(&login, "login").map_err(|_| SocketError::BadLogin)?;
+    validate::login(&login, "login").map_err(|_| SocketError::BadLogin)?;
     let groups: Vec<String> = accounts
         .groups(&login, gid)
         .map_err(|_| SocketError::GroupsUnavailable)?

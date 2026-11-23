@@ -94,7 +94,10 @@ impl Client {
             Which::Id(id) => Ok(id.to_string()),
             Which::Held { resource, holder } => {
                 let who = match holder {
-                    Some(h) => h.clone(),
+                    Some(h) => {
+                        crate::validate::login(h, "holder").map_err(|r| ClientError::Api(r.into()))?;
+                        h.clone()
+                    }
                     None => self.call("GET", "/api/v1/me", None).await?["login"].as_str().unwrap_or_default().to_owned(),
                 };
                 let rec: ResourceRecord = match self.reply("GET", &format!("/api/v1/resources/{}", enc(resource)), None).await? {

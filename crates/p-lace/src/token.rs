@@ -154,10 +154,10 @@ fn digest(secret: &[u8; BYTES]) -> [u8; 32] {
 pub fn generate(scope: Scope, created_by: &str, now: Timestamp, expires: Option<Timestamp>) -> Result<(String, TokenRecord)> {
     match &scope {
         Scope::Host { resource } => validate::word(resource, "resource")?,
-        Scope::Person { login } => validate::account(login, "login")?,
+        Scope::Person { login } => validate::login(login, "login")?,
         Scope::Read => {}
     }
-    validate::account(created_by, "created_by")?;
+    validate::login(created_by, "created_by")?;
     let mut secret = [0_u8; BYTES];
     getrandom::fill(&mut secret).map_err(|_| crate::Error::Storage("no source of randomness".into()))?;
     let hash = digest(&secret);
@@ -186,7 +186,7 @@ pub fn verify<'a>(presented: &str, records: &'a [TokenRecord], now: Timestamp) -
 /// # Errors
 /// `invalid` for a login or group that fails the rule for strings from outside.
 pub fn host_actor(resource: &str, login: &str, groups: &[String]) -> Result<Actor> {
-    validate::account(login, "login")?;
+    validate::login(login, "login")?;
     groups.iter().try_for_each(|g| validate::account(g, "groups"))?;
     if groups.len() > crate::identity::MAX_ASSERTED_GROUPS {
         return Err(Refusal::invalid("groups", "has too many entries").into());

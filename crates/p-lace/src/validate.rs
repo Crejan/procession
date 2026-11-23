@@ -65,12 +65,22 @@ pub(crate) fn word(s: &str, member: &'static str) -> Result<(), Refusal> {
     }
 }
 
-/// A login or a group name: 1-64 characters, nothing that [`plain`] refuses, no whitespace, none of `, : /`.
-/// (The charset is a proposal; the SPEC names none. See `proposals/REPORT.md`.)
+/// A group name, or a login read back from place's own records: 1-64 characters, nothing that [`plain`] refuses, no
+/// whitespace, none of `, : /`. (The charset is a proposal; the SPEC names none. See `proposals/REPORT.md`.)
 pub fn account(s: &str, member: &'static str) -> Result<(), Refusal> {
     plain_nonempty(s, member, MAX_ACCOUNT)?;
     if s.chars().any(|c| c.is_whitespace() || matches!(c, ',' | ':' | '/')) {
         return Err(Refusal::invalid(member, "contains whitespace, ',', ':' or '/'"));
+    }
+    Ok(())
+}
+
+/// A login: 1-64 characters of `[A-Za-z0-9._@-]`, not starting with `-`. Every login that enters place passes this;
+/// group names keep [`account`].
+pub fn login(s: &str, member: &'static str) -> Result<(), Refusal> {
+    let charset = s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'));
+    if s.is_empty() || s.len() > MAX_ACCOUNT || !charset || s.starts_with('-') {
+        return Err(Refusal::invalid(member, "is not a login: [A-Za-z0-9._@-], not starting with '-'"));
     }
     Ok(())
 }

@@ -154,6 +154,19 @@ fn extend_share_unshare_hand_over_and_the_administrators_way() {
 }
 
 #[test]
+fn a_login_outside_the_charset_named_on_the_command_line_is_invalid() {
+    let w = World::with_ws01("1");
+    ok(&w.as_("alice", &["users"], &["reserve", "ws01"]));
+    for bad in ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", ""] {
+        for args in [["share", "ws01", "--", bad], ["unshare", "ws01", "--", bad], ["hand-over", "ws01", "--", bad]] {
+            refused(&w.as_("alice", &["users"], &args), "invalid");
+        }
+        refused(&w.boss(&["adopt", "ws01", "--", bad]), "invalid");
+        refused(&w.boss(&["release", "ws01", &format!("--holder={bad}")]), "invalid");
+    }
+}
+
+#[test]
 fn the_note() {
     let w = World::with_ws01("1");
     assert_eq!(ok(&w.as_("alice", &["users"], &["note", "ws01", "new driver"])), "note changed\n");

@@ -95,8 +95,6 @@ fn malformed_values_are_refused_whole() {
         vec![("Remote-User", "a b")],
         vec![("Remote-User", "a\u{7}")],
         vec![("Remote-User", "a\u{202e}")],
-        vec![("Remote-User", "a"), ("Remote-Groups", "ok,bad group")],
-        vec![("Remote-User", "a"), ("Remote-Groups", "ok,\u{85}")],
         vec![("Remote-User", "a"), ("Remote-Name", "x\u{85}y")],
         vec![("Remote-User", "a"), ("Remote-Name", "\u{202e}")],
         vec![("Remote-User", "a"), ("Remote-Email", "m\ny")],
@@ -108,6 +106,13 @@ fn malformed_values_are_refused_whole() {
     }
     let many: String = (0..300).map(|i| format!("g{i}")).collect::<Vec<_>>().join(",");
     assert_eq!(t.identify(from, &[("Remote-User", "a"), ("Remote-Groups", &many)]), Err(ProxyError::Malformed("groups")));
+}
+
+#[test]
+fn a_group_that_does_not_fit_is_left_out_on_the_proxy_path() {
+    let h = [("Remote-User", "alice"), ("Remote-Groups", "users,bad group,a:b,staff\u{85},\u{202e}x,wheel")];
+    let id = trust().identify(ip("127.0.0.1"), &h).unwrap().unwrap();
+    assert_eq!((id.login.as_str(), id.groups), ("alice", vec!["users".to_owned(), "wheel".to_owned()]), "left out, never trimmed into a fit");
 }
 
 #[test]

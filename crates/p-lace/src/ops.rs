@@ -173,7 +173,7 @@ impl<S: Store> Core<S> {
     /// # Errors
     /// `invalid` for a login, name, mail or group that fails the rule for strings from outside.
     pub fn see(&self, login: &str, name: &str, mail: &str, groups: &[String], surface: Surface, now: Timestamp) -> Result<()> {
-        validate::account(login, "login")?;
+        validate::login(login, "login")?;
         validate::plain(name, "name", validate::MAX_NAME)?;
         validate::plain(mail, "mail", validate::MAX_LABEL_VALUE)?;
         groups.iter().try_for_each(|g| validate::account(g, "groups"))?;
@@ -283,7 +283,7 @@ impl<S: Store> Core<S> {
             if !self.is_admin(actor, &res) {
                 return Err(Refusal::not_allowed("only an administrator adopts").into());
             }
-            validate::account(holder, "holder")?;
+            validate::login(holder, "holder")?;
             let r = self.place(tx, &res, &claim, now)?;
             if tx.person(holder)?.is_none() {
                 tx.put_person(Person {
@@ -367,7 +367,7 @@ impl<S: Store> Core<S> {
             let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
             let mut changed = Vec::new();
             for l in logins {
-                validate::account(l, "logins")?;
+                validate::login(l, "logins")?;
                 if *l == rsv.holder {
                     return Err(Refusal::invalid("logins", "names the holder").into());
                 }
@@ -399,7 +399,7 @@ impl<S: Store> Core<S> {
         self.expire(now)?;
         self.store.transaction(|tx| {
             let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
-            logins.iter().try_for_each(|l| validate::account(l, "logins"))?;
+            logins.iter().try_for_each(|l| validate::login(l, "logins"))?;
             let before = rsv.shared_with.len();
             let removed: Vec<&str> = logins.iter().filter(|l| rsv.shared_with.contains(l)).map(String::as_str).collect();
             let detail = removed.join(" ");
@@ -423,7 +423,7 @@ impl<S: Store> Core<S> {
         self.expire(now)?;
         self.store.transaction(|tx| {
             let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
-            validate::account(to, "to")?;
+            validate::login(to, "to")?;
             if to == rsv.holder {
                 return Err(Refusal::invalid("to", "is the holder already").into());
             }

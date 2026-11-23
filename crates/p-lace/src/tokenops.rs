@@ -105,11 +105,14 @@ impl<S: Store> Core<S> {
     }
 
     /// The caller of a person token: its owner with the groups of their last proxy visit if recent enough (SPEC 5.3).
-    /// `None` if the owner is not known any more.
+    /// `None` if the owner is not known any more, or their login is not one place takes.
     ///
     /// # Errors
     /// `Storage` only.
     pub fn person_token_actor(&self, login: &str, now: Timestamp) -> Result<Option<Actor>> {
+        if crate::validate::login(login, "login").is_err() {
+            return Ok(None);
+        }
         let max = self.policy.groups_max_age;
         Ok(self.store.transaction(|tx| tx.person(login))?.map(|p| person_actor(&p, now, max)))
     }

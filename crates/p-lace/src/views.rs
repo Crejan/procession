@@ -74,8 +74,9 @@ impl<S: Store> Core<S> {
     /// The open reservation of `login` on `resource`.
     ///
     /// # Errors
-    /// `unknown-resource`; `unknown-reservation` if that person holds none.
+    /// `invalid` for a login that is not one; `unknown-resource`; `unknown-reservation` if that person holds none.
     pub fn open_reservation(&self, resource: &str, login: &str, now: Timestamp) -> Result<Reservation> {
+        crate::validate::login(login, "holder")?;
         let v = self.view(resource, now)?;
         v.held
             .into_iter()
