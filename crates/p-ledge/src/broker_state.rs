@@ -1,4 +1,4 @@
-//! What pledge keeps of the broker across restarts (`proposals/broker-connection.md`, section 4;
+//! What pledge keeps of the broker across restarts (`SPEC.md`, section 4, "Stage 2";
 //! the designer's rules): `broker-state.json` in the state directory.
 //!
 //! - **Restrictions** (anything in a standing that takes something away: `blocked`, `blocked_keys`,

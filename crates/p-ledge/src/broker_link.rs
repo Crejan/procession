@@ -1,4 +1,4 @@
-//! pledge's connection to the broker (`doc/approval-connections.md`, section 5; `proposals/broker-connection.md`).
+//! pledge's connection to the broker (`doc/approval-connections.md`, section 5; `adr/broker-link-on-a-thread.md`).
 //!
 //! A dedicated thread with blocking rustls and no runtime. One thread owns the stream: every 50 ms it writes
 //! what the outgoing channel holds and reads with a 50 ms timeout, so that no other thread ever touches the

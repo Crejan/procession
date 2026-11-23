@@ -1,4 +1,4 @@
-//! `control.sock`: what a person tells their pledge (`proposals/control-sock.md`).
+//! `control.sock`: what a person tells their pledge (`adr/control-sock-client-holds-no-decision.md`).
 //!
 //! One JSON object per line, `schema_version` and `type` on every message.
 //! The client sends a `command` with a `ref`, the server answers with a

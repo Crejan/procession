@@ -1,6 +1,6 @@
 //! One sweep: strings that came from outside (a C1 control, a CSI, an ESC sequence, a bidirectional mark) are
-//! put through every output pledge has. The audit's list of sites in `proposals/REPORT.md` is the checklist; what
-//! a person is asked about is refused at entry and tested where it is refused (`agent_conn`, `approvals`).
+//! put through every output pledge has. The list of sites in `SPEC.md` section 11 ("Strings from outside") is the
+//! checklist; what a person is asked about is refused at entry and tested where it is refused (`agent_conn`, `approvals`).
 
 use serde_json::{Value, json};
 

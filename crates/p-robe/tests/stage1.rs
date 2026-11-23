@@ -284,7 +284,7 @@ fn the_real_parts_against_each_other() {
             p.history().iter().filter(|e| e["type"] == "request").count()
         });
 
-    // 10. The agent goes away while the dialog is open. EXPECTED (service-sock.md section 4, connections
+    // 10. The agent goes away while the dialog is open. EXPECTED (connections
     //     3.4 and section 2): the service's connection closes, which cancels; pledge closes the dialog and
     //     records `cancelled`; no approval, the verb does not run.
     hold(true);
@@ -313,7 +313,7 @@ fn the_real_parts_against_each_other() {
     // 11. `pledge serve` is killed and started again with a request open. EXPECTED: the service's
     //     connection ends, so it tells the agent `unavailable` and does not submit again; pledge,
     //     killed, wrote nothing for the open request (no entry); after the restart pledge knows
-    //     the request neither as used nor as answered (service-sock.md section 6: only approved and declined
+    //     the request neither as used nor as answered (connections 3.7: only approved and declined
     //     are stored), so the same bytes submitted by hand are asked about again; the same call
     //     through the service is refused by its own store (`call-used`); a new call works.
     hold(true);

@@ -1,4 +1,4 @@
-//! The record (`proposals/record.md`, `SPEC.md` section 6): a file of JSON
+//! The record (`SPEC.md` section 6, `adr/record-is-a-chain-of-raw-lines.md`): a file of JSON
 //! lines, each entry carrying the hash of the line before it.
 //!
 //! The hash of an entry is SHA-256 over the bytes of its line as they are in

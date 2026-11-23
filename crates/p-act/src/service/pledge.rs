@@ -49,7 +49,7 @@ pub struct PledgeLink {
 }
 
 impl PledgeLink {
-    /// The door seen from this side (`service-sock.md`, section 3): neither
+    /// The door seen from this side (`crates/p-ledge/SPEC.md`, section 7): neither
     /// the directory nor the socket is a symlink, both belong to the person,
     /// and the socket is a socket.
     fn check_door(&self) -> Result<(), String> {
@@ -108,7 +108,8 @@ impl PledgeLink {
         loop {
             // At the deadline the call is over: nothing is waited for after it. Whether pledge then
             // records `expired` or `cancelled` for a submitter that goes away is pledge's to settle
-            // (`record.md` section 9: at or after the deadline, or within 2 seconds before it, `expired`).
+            // (`crates/p-ledge/SPEC.md` section 6: at or after the deadline, or within 2 seconds before
+            // it, `expired`).
             if now() >= deadline.unix() {
                 return Waited::Deadline;
             }

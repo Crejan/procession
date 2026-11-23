@@ -1,5 +1,5 @@
 //! Delegations: `pledge agents start`, `list`, `withdraw` (`SPEC.md`, section
-//! 4; `doc/approval-formats.md`, section 3.1; `proposals/review-pact-bundle.md`).
+//! 4; `doc/approval-formats.md`, section 3.1).
 //!
 //! `start` has the agent's key pair and certificate made by OpenSSH through
 //! the one seam, [`issue`](crate::issue), composes the bundle with p-act, and

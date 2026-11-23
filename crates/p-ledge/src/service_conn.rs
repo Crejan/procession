@@ -1,5 +1,5 @@
 //! One connection on `service.sock`: pledge's transport for the shared
-//! exchange (`proposals/service-sock.md`).
+//! exchange (`doc/approval-connections.md`, sections 2 and 3).
 //!
 //! Reads `submit`, `cancel` (and ignores anything else a service sends),
 //! hands each `submit` to [`approvals::submit`] on a thread of its own, since a

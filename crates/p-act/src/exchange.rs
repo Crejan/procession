@@ -81,7 +81,7 @@ closed_code! {
 }
 
 closed_code! {
-    /// pledge's reasons for a refusal (`service-sock.md` section 5, and `blocked`).
+    /// pledge's reasons for a refusal (`crates/p-ledge/SPEC.md` section 4, and `blocked`).
     PledgeReason {
         Malformed => "malformed",
         UnknownDelegation => "unknown-delegation",
