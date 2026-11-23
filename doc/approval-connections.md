@@ -21,17 +21,7 @@ blocks, certificates, group names, a signed document the broker only carries.
 Not here: agent to service (MCP over HTTP; `approval-formats.md` section 9) and
 the Unix-socket transport of stage 1.
 
-Status: a draft, written by the p-age agent, reconciled with p-ledge's and
-p-robe's sides, and decided by the designer in its open points (section 9
-says which). The designer read it whole, against `crates/p-age/SPEC.md` and
-section 4 of `crates/p-ledge/SPEC.md`, at commit c1df089 on 2026-11-19.
-Built through stage 2 in `p-act` (the codec), `p-age` (the broker) and
-`p-ledge` (pledge's side). The service's side of the broker transport
-(section 4) is not yet built in `p-robe`. The forms of stage 2 are not
-frozen (`approval-formats.md`, section 1). It was checked against
-`crates/p-age/SPEC.md` ("What it must not be able to do") and against the table
-"Who checks what" of `approvals.md` section 5; section 7 gives the result,
-message by message. Numbers are proposals, like those of `approvals.md`
+Numbers in this document are proposals, like those of `approvals.md`
 section 7.
 
 ## 1. Principles

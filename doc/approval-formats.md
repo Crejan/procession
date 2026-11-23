@@ -7,10 +7,6 @@ The four things that are signed in the approval system
 the request, the approval, the clearance. Who sends what to whom over which
 connection is not here; that is the next document.
 
-Status: a draft until stage 1 is declared done (section 1, "the freeze").
-Every signature and verification below was run with OpenSSH 10.2 and keys in
-files (section 7). The crate `p-act` implements these formats.
-
 ## 1. Principles
 
 - **What is signed is bytes, and nobody re-creates them.** A signer writes a
