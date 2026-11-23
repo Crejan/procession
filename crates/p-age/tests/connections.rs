@@ -956,7 +956,7 @@ async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_he
         line: Duration::from_millis(300),
         first_line: Duration::from_millis(300),
         signin: Duration::from_millis(300),
-        silence: Duration::from_millis(600),
+        silence: Duration::from_millis(1500),
     };
     let w = World::with(Settings::default(), quick);
     let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
@@ -976,7 +976,7 @@ async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_he
     waiting.send(&submit_line(&submit)).await;
     let pong = serde_json::json!({"schema_version":1,"type":"pong"});
     for _ in 0..8 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
         assert_eq!(waiting.recv().await, pong);
     }
@@ -987,6 +987,10 @@ async fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_he
     assert_eq!(again.recv_type().await, "ready");
     assert_eq!(again.recv_type().await, "notice");
     assert_eq!(again.recv_type().await, "submit");
+    // the service pings while it waits (the machine may be slow: what is checked is the silence rule, not the speed of
+    // the steps in between)
+    waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+    assert_eq!(waiting.recv().await, pong);
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
     again.send(&approval_line(hash_of(&submit), &approval)).await;
     let answer = service_answer(&mut waiting).await;
