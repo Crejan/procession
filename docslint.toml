@@ -19,12 +19,6 @@ exclude = [
   "crates/p-lace/proposals/service-needs.md",
   "crates/p-lace/proposals/spec-changes.md",
   "crates/p-lace/proposals/TRYOUT.md",
-  "crates/p-ledge/proposals/broker-connection.md",
-  "crates/p-ledge/proposals/control-sock.md",
-  "crates/p-ledge/proposals/record.md",
-  "crates/p-ledge/proposals/service-sock.md",
-  "crates/p-ledge/proposals/stage2-mac.md",
-  "crates/p-ledge/proposals/stage2-mac-checks/README.md",
   "crates/p-reserve/proposals/socket-protocol.md",
 ]
 
