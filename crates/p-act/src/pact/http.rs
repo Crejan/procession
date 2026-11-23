@@ -1,4 +1,4 @@
-//! The HTTP transport of `pact` (`proposals/pact.md` section 7), on `ureq` 3, blocking: one agent and one
+//! The HTTP transport of `pact` (`crates/p-act/doc/pact.md`, "Toward a service"), on `ureq` 3, blocking: one agent and one
 //! connection per call, a thread per waiting call.
 //!
 //! What it does, and what `ureq`'s defaults would otherwise do and are switched off: only the configured

@@ -1,4 +1,4 @@
-//! `pact`: the agent's signer. See `proposals/pact.md`.
+//! `pact`: the agent's signer. See `crates/p-act/doc/pact.md`.
 //!
 //! `pact serve --socket PATH` reads the bundle from standard input and serves MCP on a Unix socket;
 //! `pact stdio --socket PATH` is the model's client's stdio server, a shim to that socket;

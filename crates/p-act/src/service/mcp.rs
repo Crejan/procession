@@ -127,7 +127,7 @@ fn send(out: &mut dyn ResponseWriter, response: &HttpResponse) {
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 /// How often the wait looks at the clock and the cancel flag.
 const TICK: Duration = Duration::from_millis(50);
-/// What `pact` reads as one message at most (`pact.md`, section 7). A verb's
+/// What `pact` reads as one message at most (`crates/p-act/doc/pact.md`, "Toward a service"). A verb's
 /// answer is capped at the dispatcher's 1 MiB; wrapped in JSON every byte
 /// is at most doubled.
 #[doc(hidden)]

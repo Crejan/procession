@@ -1,4 +1,4 @@
-//! What arrives on standard input (`proposals/pact.md` (d), option B):
+//! What arrives on standard input (ADR `agent-bundle-on-standard-input`):
 //!
 //! 1. one line: the configuration as one JSON object with `v`;
 //! 2. the key, an unmodified unencrypted OpenSSH private key block (Ed25519);

@@ -56,7 +56,7 @@ const CHANNEL: usize = 16;
 /// seconds and a header time of 1 to 60.
 ///
 /// **Why the keep-alive must stay under 45 seconds:** `pact` ends a call when its stream is silent for 45 seconds (its idle
-/// timeout, `proposals/pact.md` section 7), and the keep-alive comment is the only thing a stream carries while a call waits
+/// timeout, `crates/p-act/doc/pact.md`, "Toward a service"), and the keep-alive comment is the only thing a stream carries while a call waits
 /// for a person's answer; a keep-alive of 45 seconds or more would have `pact` read a live, waiting call as a dead
 /// connection and answer the model `unknown`.
 #[doc(hidden)]

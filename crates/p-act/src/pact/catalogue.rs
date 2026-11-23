@@ -1,5 +1,5 @@
 //! The tools the model is offered: what the services list, checked
-//! (`proposals/pact.md` section 5). The service's schema passes through; what
+//! (`crates/p-act/doc/pact.md`, "The tools"). The service's schema passes through; what
 //! `pact` adds is only that no bound is ever widened and that `wait_seconds` is
 //! its own.
 

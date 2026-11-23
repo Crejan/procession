@@ -1,4 +1,4 @@
-//! A tool call becomes a call (`proposals/pact.md` section 6): identifier,
+//! A tool call becomes a call (`crates/p-act/doc/pact.md`, "A tool call becomes a call"): identifier,
 //! deadline from the setting (the model may only shorten), signature, and the
 //! `tools/call` request with `_meta`.
 

@@ -1,4 +1,4 @@
-//! What `pact serve` checks of its surroundings (`proposals/pact.md`, "What `pact` must be given"): the file the
+//! What `pact serve` checks of its surroundings (`crates/p-act/doc/pact-in-a-sandbox.md`): the file the
 //! bundle is read from, who may connect, and the directories its socket and its program are in. The decisions are
 //! pure functions of owner, mode and user ids so that they are tested without a second user.
 

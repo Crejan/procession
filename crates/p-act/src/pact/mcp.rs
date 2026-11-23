@@ -1,5 +1,5 @@
 //! The MCP server toward the model's client, newline-delimited JSON-RPC on a
-//! byte stream (`proposals/pact.md` section 4): `initialize`, `ping`,
+//! byte stream (`crates/p-act/doc/pact.md`, "Toward the model"): `initialize`, `ping`,
 //! `tools/list`, `tools/call` and `notifications/cancelled`. Anything else is
 //! `method not found`. What it does with a call is `compose` and `outcome`; how
 //! the request reaches a service is the [`Transport`].

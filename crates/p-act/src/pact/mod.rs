@@ -1,4 +1,4 @@
-//! `pact`, the agent's signer (`proposals/pact.md`): holds the agent's key and
+//! `pact`, the agent's signer (`crates/p-act/doc/pact.md`): holds the agent's key and
 //! certificate, turns the model's tool calls into signed calls, and sends them.
 //! Behind the cargo feature `pact`; the library the three programs use does not
 //! contain any of it.
@@ -63,7 +63,7 @@ impl Settings {
     }
 }
 
-/// While a call waits, a progress notification goes to the model's client this often (proposals/pact.md (e)).
+/// While a call waits, a progress notification goes to the model's client this often (`doc/approvals.md` section 10).
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 /// The one text of every progress notification. Nothing a service sent is ever relayed.
 pub const PROGRESS_TEXT: &str = "waiting for an answer";

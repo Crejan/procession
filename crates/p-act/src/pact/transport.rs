@@ -64,7 +64,7 @@ pub enum TransportError {
 
 /// Sends one JSON-RPC request to a service and returns its one JSON-RPC response.
 ///
-/// An implementation applies the rules of `proposals/pact.md` section 7: only the service's URL,
+/// An implementation applies the rules of `crates/p-act/doc/pact.md`, "Toward a service": only the service's URL,
 /// no redirect, no proxy, the headers named there, an idle timeout of 45 seconds on the stream and
 /// none counted from the deadline, a 4 MiB limit on the response message; and it stops and returns
 /// when `cancel` is set.
