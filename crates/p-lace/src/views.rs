@@ -101,4 +101,19 @@ impl<S: Store> Core<S> {
     pub fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<crate::model::Event>> {
         self.store.transaction(|tx| tx.events_after(seq, limit))
     }
+
+    /// Releases by an administrator of reservations `holder` held, in the [`RELEASE_NOTICE_DAYS`] before `now`,
+    /// oldest first: what the holder is shown on their next visit (SPEC 3.3).
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn released_by_admin(&self, holder: &str, now: Timestamp) -> Result<Vec<crate::model::Event>> {
+        let since = now.checked_sub(jiff::SignedDuration::from_hours(RELEASE_NOTICE_DAYS * 24)).unwrap_or(Timestamp::MIN);
+        self.store.transaction(|tx| tx.admin_releases_of(holder, since))
+    }
 }
+
+/// How long the holder is shown that an administrator ended their reservation.
+// ASSUMED, for the owner to confirm: SPEC 3.3 says "on their next visit"; a visit is not recorded apart from the
+// request that makes it, so the notice stands for this many days.
+pub const RELEASE_NOTICE_DAYS: i64 = 7;

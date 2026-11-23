@@ -360,3 +360,110 @@ also reports refusals; a hostile or 5000-character id appears escaped and cut.
 - Surfaces, identity (proxy headers, socket, tokens), the `place import` command and `PUT import/<source>`, CLI, hosts, adapters, MCP: not started.
 - The crate is not a workspace member in the commits of this branch (the team-lead adds the member line in the merge); I build with that one line as an uncommitted change to the root `Cargo.toml` and do not commit it or `Cargo.lock`.
 - Not run: workspace-wide tests, `cargo fmt` (not asked, not run).
+
+## The second implementation compared (the WIP of 2026-11-19, commit 0109109)
+
+Another agent wrote phase 1 against the same SPEC on 2026-11-19 (branch `wip/p-lace-main-checkout`, about 5,200 lines, axum,
+askama and rusqlite used directly, never known to build). It was read, not built (axum and hyper are not in the offline
+registry). Each difference was decided as taken into this design or not. Outside `crates/p-lace` the WIP changed only the
+root `Cargo.toml` (the member line, which is in place here) and `README.md`.
+
+**Taken (5):**
+
+- **An administrator's release is shown to the holder** (SPEC 3.3: "the holder sees it on their next visit"; the confirmation
+  of the release already promised "They will see that it was ended."). A `Released` event now names the holder in `detail` (every
+  reason); `Tx::admin_releases_of` (both stores; SQLite migration 3, a partial index); `Core::released_by_admin`;
+  `GET me` carries `released_by_admin` (the last `views::RELEASE_NOTICE_DAYS` = 7 days); the list page shows each as a notice
+  and `place me` prints a line. Test: `a_holder_is_shown_an_administrators_release_on_the_next_visit` (tests/ui.rs), and
+  the socket test's `me` line.
+- **A retired resource stays in view of whoever still holds it** (SPEC 4: "the holder is shown that it is retired"). Before,
+  the default list and even `state=mine` hid it from its holder. Test: `a_holder_still_finds_a_retired_resource_they_hold`.
+- **`place busy` with the server unreachable exits 4 (unknown)**, not 1 (SPEC 8.3: "the same answers" as `place host busy`;
+  a lifecycle play that tells 4 from 3 and 0 must not read a dead server as a refusal). `spec-changes.md` B1 updated. Test:
+  `place_busy_is_unknown_when_the_server_cannot_be_reached` (tests/socket.rs).
+- **The resource page of a resource with `notice` says that hosts learn of a change at their next poll** (SPEC 8.1: "the web
+  UI says so on a resource with `notice`"). No test (a sentence on a page).
+- **Retiring a retired `ui` resource, or bringing back one that is not retired, changes nothing** (no new time, no event), as
+  the import already does for an absent resource. No test.
+
+| Area | Difference (WIP against this crate) | Taken | Reason |
+|---|---|---|---|
+| model, validation | Login charset `[A-Za-z0-9._@-]`, 1-64, no leading `-`; here any text without whitespace, `, : /`, control or bidi | no | Q11 is the owner's; question 1 |
+| model, validation | Group names may hold spaces, `/` and `:` (only a comma and edge spaces refused); here whitespace, `, : /` refused | no | Q11; question 2 |
+| model, validation | No upper bound on `capacity`, list sizes or JSON depth | no | this crate bounds them (Q11) |
+| model, validation | `name` stored as the id when empty | no | equal: `display_name()` here |
+| core | Hand-over target may be an administrator of the resource, by cached groups without an age bound | no | SPEC 3.3 says `reserve_groups`; the age bound is decided (A3) |
+| core | Hand-over refused on a retired resource | no | not in the SPEC; question 3 |
+| core | Retire and un-retire idempotent | **yes** | see above |
+| core | `edit_resource` writes no event when nothing changed and names the changed fields | no | equal worth; the import here names fields, a `ui` edit names none |
+| core | The note's text in the event | no | the history here names logins only; the note is on the page |
+| core | Release events carry the holder | **yes** | needed for SPEC 3.3; see above |
+| core | A person row is written only when something changed or a minute passed | no | an optimisation nobody asked for; reads take the write lock anyway (B10) |
+| SQL schema | One column per field; seconds; end reason and who on the reservation row | no | equal: the definition as JSON, nanoseconds, the reason in the event |
+| SQL schema | `rusqlite_migration` | no | a dependency; migrations here are by hand with `user_version` and `application_id` |
+| SQL schema | No check of the database file's or directory's mode | no | the 0600/0700 rules here are stricter |
+| SQL schema | Tokens keep a `label` and are kept when revoked | no | SPEC 5.3 asks for neither; revoke deletes here |
+| SQL schema | Token creation and revocation as events (with no resource) | no | events here are a resource's history (`resource NOT NULL`); question 4 |
+| import | The stored definition drops links that render to nothing | no | B9: kept as given, reported on every import |
+| import | A summary event `imported` with counts | no | goes with the imports view (question 5) |
+| import, links | `\|safe` in a link template lifts the percent-encoding | no | every value is encoded here whatever the filter (stricter) |
+| import, links | URL checked by `http::Uri` | no | the check here is stricter (no white space, control, bidi; 2000 bytes) |
+| tokens | `place_<id>_<secret>`, looked up by id, one constant-time compare | no | equal: every record compared here |
+| tokens | A person token acts with the cached groups, no age bound | no | decided (A2) |
+| tokens | A person token only through the proxy; a read token refused for non-GET by method | no | B14 (the socket too); the scope table decides here |
+| identity | Header values trimmed before checking | no | whole values are checked first here (the U+0085 trap) |
+| identity | Repeated identity headers not refused | no | refused here (B6) |
+| identity | Root on the socket an administrator; peer credentials through axum's connect info | no | same here (`p_ermit::peer`) |
+| HTTP API | `schema_version` accepted (optional, must be 1) in request bodies; here an unknown member (400) | no | whether SPEC 11.1's "in every body" covers requests is open; question 6 |
+| HTTP API | SSE from a broadcast channel with a `resync` event on lag | no | a lagging listener catches up from the events table here |
+| HTTP API | The import's path source must equal the file's | no | same here |
+| HTTP API | History newest first with `before`; error code `internal` (500) | no | equal: oldest first with `next_before`; `unavailable` (503) |
+| HTTP API | `busy` lists the holders | no | equal: a `busy` record with the printed line here |
+| web UI | Notice of an administrator's release on the list page | **yes** | SPEC 3.3; see above |
+| web UI | Retired resources the viewer holds in the default list and in "mine" | **yes** | SPEC 4; see above |
+| web UI | Hint about the hosts' poll on a resource with `notice` | **yes** | SPEC 8.1; see above |
+| web UI | A `datalist` of every person seen for share and hand-over | no | it shows every login to everyone who manages a reservation; question 7 |
+| web UI | Administration: sources with counts of active and retired resources, the last 20 imports | no | B17 left it out; what SPEC 11.2 "imports" should show is open; question 5 |
+| web UI | A page of its own for tokens, with labels | no | tokens are on the administration page here |
+| web UI | Changes as form posts guarded by `HX-Request` | no | JSON with the content-type rule here (B12, B19): one rule for the API and the pages |
+| web UI | State `partly-held` for capacity above 1; "mine" includes sharees | no | SPEC 11.1's state list; SPEC 2: a sharee holds nothing |
+| web UI | Assets cached an hour without a hash in the URL; dark mode | no | hashed URLs, immutable, here; dark mode exists here |
+| CLI | `place busy` with the server unreachable: exit 4 | **yes** | SPEC 8.3; see above |
+| CLI | Times shown in the local zone | no | B11: UTC with `Z` on the command line |
+| CLI | `resource restore`, `--attr`, `--link`; `token create --read --label` | no | equal: `retire --undo`, `--json` for a whole definition; `--host`, `--person` exist here |
+| config | Durations through `jiff::Span` (`1h30m`) | no | B5: `<digits><unit>` only |
+| config, contrib | `contrib/p-lace.toml` and a test that it parses | no | SPEC 12 holds the example and `TRYOUT.md` a working one; a third copy to keep in step |
+| contrib | `p-lace.service` | no | the unit here is the same with more hardening; the host unit and the sudoers example exist only here |
+| outside the crate | `README.md`: the p-lace row says "Phase 1 (...)" and the paragraph counts p-lace among the first versions | no | outside `crates/p-lace`; question 8 |
+| time formatting | `18:00`, `2026-11-20T09:00`, RFC 3339, `3h`, `2d` | no | the same forms here (with the `25:00` panic guarded) |
+| error texts | Messages name the id or login (`no resource ws01`) | no | a message here names the member, never a value |
+| tests | Properties the WIP tests: the reserve matrix; capacity and one place per person; `until` bounds; holder and administrator operations; note; `ui` resources; release with reason `ended`; 16 threads on one file give exactly `capacity`; events append-only; identity headers only from a trusted peer (else 400); no identity 401; control and bidi characters refused and not echoed; a non-ASCII group and name accepted; tokens by scope; a revoked token refused; import over the API with `check` and with a path naming another source; the pages; the `HX-Request` guard; the socket identity and a socket end to end; link values staying in their parameter; non-http links dropped; per-kind links; the default and the shipped config valid; durations | no | each is covered here (`tests/suites/*`, `api.rs`, `ui.rs`, `socket.rs`, `links.rs`, `config.rs`) or belongs to a part not taken |
+
+**Questions for the designer or the owner:**
+
+1. **The login charset before phase 3.** A login here is any text without whitespace, `, : /`, control or bidi character, so
+   `x;reboot`, `$(id)` or `-x` is a login. Through the proxy it comes from the identity provider, through `adopt` from an
+   administrator, through a host token from the host's root. Phase 3 hands logins to `ssh <manager>@<host> sudo -n
+   <claim_helper> --user <login>`, and ssh joins its arguments into one shell command line on the far host. The WIP used
+   `[A-Za-z0-9._@-]`, not starting with `-`. Proposal: a POSIX-like login charset (Q11) before the `dcv` adapter is built.
+2. **Group names from an identity provider.** A group with a space (`Domain Users`) or a full path (`/lab/ws-users`, a
+   common default of group mappers) makes `identify` refuse the whole request with 400, so that person cannot use place at
+   all. The socket leaves such a group out instead (B7). Either widen the group charset (the WIP allowed spaces and `/`) or
+   leave such groups out on the proxy path too (no `reserve_groups` can name them). Not changed: it is Q11 and a decision
+   about what a misconfiguration looks like.
+3. Hand-over of a reservation of a retired resource: allowed here, refused by the WIP. The SPEC says a retired resource
+   "takes no new reservation"; a hand-over makes a new holder, not a new reservation.
+4. Token creation and revocation are in no history (only the `tracing` log). Should they be events (the table then needs
+   events without a resource)?
+5. What the administration page should show for "imports" (SPEC 11.2). The WIP showed sources with counts and the last 20
+   imports (from a summary event). Nothing is built here beyond a pointer to `place import`.
+6. Does SPEC 11.1's "`schema_version` in every body" include request bodies? Here a request body with it is refused (unknown
+   member); the WIP accepted it when it was 1.
+7. A list of the persons seen, to pick sharees and new holders (SPEC 5.4, "for picking sharees"): everyone who may manage a
+   reservation would see every login the server has seen. Wanted, or only by typing?
+8. The root `README.md` still says p-lace is "Spec only, no crate yet" (the WIP had updated it). For whoever lands.
+9. `RELEASE_NOTICE_DAYS` (7): SPEC 3.3 says "on their next visit"; a visit is not recorded apart from the request that makes
+   it, so the notice stands for 7 days. One constant in `views.rs`.
+
+**Not verified:** no browser (the notice and the hint are tested as HTML only). Migration 3 ran on the tests' fresh databases
+and on reopening them, not on a copy of a register written by the version before.

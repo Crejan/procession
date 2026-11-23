@@ -32,7 +32,7 @@ pub enum StateFilter {
     Held,
     /// The caller holds it.
     Mine,
-    /// Retired (retired resources are hidden unless asked for).
+    /// Retired (otherwise hidden, except from whoever still holds one).
     Retired,
 }
 
@@ -469,6 +469,9 @@ pub enum Reply {
         groups: Vec<String>,
         /// Whether the caller is an administrator of the server.
         admin: bool,
+        /// The caller's reservations an administrator ended lately (`views::RELEASE_NOTICE_DAYS`), oldest first.
+        #[serde(default)]
+        released_by_admin: Vec<EventRecord>,
     },
 }
 
@@ -576,14 +579,16 @@ fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) ->
 fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
     let res = &v.resource;
     let retired = res.retired.is_some();
+    let mine = v.held.iter().any(|h| h.reservation.holder == actor.login);
     f.kind.as_ref().is_none_or(|k| *k == res.def.kind)
         && f.labels.iter().all(|(k, val)| res.def.labels.get(k) == Some(val))
         && match f.state {
             Some(StateFilter::Retired) => retired,
             Some(StateFilter::Free) => !retired && v.held.is_empty(),
             Some(StateFilter::Held) => !retired && !v.held.is_empty(),
-            Some(StateFilter::Mine) => !retired && v.held.iter().any(|h| h.reservation.holder == actor.login),
-            None => !retired,
+            // A retired resource stays in view of whoever still holds it (SPEC 4).
+            Some(StateFilter::Mine) => mine,
+            None => !retired || mine,
         }
 }
 
@@ -745,7 +750,12 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             core.set_retired(actor, &id, retire, now)?;
             Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
         }
-        Request::Me => Ok(Reply::Me { login: actor.login.clone(), groups: actor.groups.clone(), admin: core.is_server_admin_actor(actor) }),
+        Request::Me => Ok(Reply::Me {
+            login: actor.login.clone(),
+            groups: actor.groups.clone(),
+            admin: core.is_server_admin_actor(actor),
+            released_by_admin: core.released_by_admin(&actor.login, now)?.iter().map(event_record).collect(),
+        }),
     }
 }
 

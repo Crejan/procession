@@ -110,6 +110,13 @@ struct Card {
     holders: Vec<HolderV>,
 }
 
+/// A reservation of the viewer that an administrator ended.
+struct ReleasedV {
+    resource: String,
+    by: String,
+    at: TimeV,
+}
+
 #[derive(Template)]
 #[template(path = "index.html")]
 struct IndexPage {
@@ -118,6 +125,7 @@ struct IndexPage {
     kind: String,
     label: String,
     state: String,
+    released: Vec<ReleasedV>,
     cards: Vec<Card>,
 }
 
@@ -134,6 +142,7 @@ struct ResV {
     labels: Vec<(String, String)>,
     attributes: Vec<(String, String)>,
     capabilities: Vec<String>,
+    notice: bool,
     reserve_groups: Vec<String>,
     links: Vec<LinkV>,
     dropped: Vec<String>,
@@ -257,11 +266,12 @@ fn refresh_of(kind: &str, label: &str, state: &str) -> String {
     if pairs.is_empty() { "/".to_owned() } else { format!("/?{}", serde_urlencoded::to_string(&pairs).unwrap_or_default()) }
 }
 
-fn list_page(site: Site, core_reply: Reply, kind: &str, label: &str, state: &str) -> UiAnswer {
+fn list_page(site: Site, core_reply: Reply, released: &[crate::api::EventRecord], kind: &str, label: &str, state: &str) -> UiAnswer {
     let Reply::Resources { resources } = core_reply else { return message(site, StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer") };
     let mut cards: Vec<Card> = resources.iter().map(card).collect();
     cards.sort_by_key(|c| !c.mine); // "mine" first; the order of the register otherwise (stable)
-    html(StatusCode::OK, &IndexPage { site, refresh: refresh_of(kind, label, state), kind: shown(kind, 64), label: shown(label, 200), state: state.to_owned(), cards })
+    let released = released.iter().map(|e| ReleasedV { resource: shown(&e.resource, 64), by: shown(&e.by, 64), at: time_v(e.at) }).collect();
+    html(StatusCode::OK, &IndexPage { site, refresh: refresh_of(kind, label, state), kind: shown(kind, 64), label: shown(label, 200), state: state.to_owned(), released, cards })
 }
 
 fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, history: &[crate::api::EventRecord], server_admin: bool) -> UiAnswer {
@@ -309,6 +319,7 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
             labels: r.labels.iter().map(|(k, v)| (shown(k, 63), shown(v, 200))).collect(),
             attributes: r.attributes.iter().map(|(k, v)| (shown(k, 63), shown(&v.to_string(), 400))).collect(),
             capabilities: r.capabilities.keys().map(|k| shown(k, 64)).collect(),
+            notice: r.capabilities.contains_key("notice"),
             reserve_groups: r.reserve_groups.iter().map(|g| shown(g, 64)).collect(),
             links: r.links.iter().map(|l| link_v(&l.title, &l.url)).collect(),
             dropped: r.dropped_links.iter().map(|d| format!("{}: {}", shown(&d.title, 64), shown(&d.why, 100))).collect(),
@@ -428,8 +439,13 @@ pub fn answer<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, Str
                 "retired" => Some(StateFilter::Retired),
                 _ => return message(site(false), StatusCode::BAD_REQUEST, "Not possible", "state is free, held, mine or retired"),
             };
+            let released = match run(Request::Me) {
+                Ok(Reply::Me { released_by_admin, .. }) => released_by_admin,
+                Ok(_) => Vec::new(),
+                Err(e) => return api_error(site(false), &e),
+            };
             match run(Request::List(ListFilter { kind: (!kind.is_empty()).then_some(kind.clone()), labels, state: state_f })) {
-                Ok(reply) => list_page(site(true), reply, &kind, &label, &state),
+                Ok(reply) => list_page(site(true), reply, &released, &kind, &label, &state),
                 Err(e) => api_error(site(false), &e),
             }
         }

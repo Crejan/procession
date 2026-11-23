@@ -3,6 +3,8 @@
 {% block content %}
 <div id="content" hx-get="{{ refresh }}" hx-trigger="sse:change, place:changed from:body" hx-select="#content" hx-target="this" hx-swap="outerHTML">
 <h1>Resources</h1>
+{% for e in released %}<p class="notice">Your reservation of {{ e.resource }} was ended by an administrator ({{ e.by }}) at <time datetime="{{ e.at.iso }}">{{ e.at.text }}</time>.</p>
+{% endfor %}
 <form class="filters" method="get" action="/">
 <label>Kind <input name="kind" value="{{ kind }}"></label>
 <label>Label <input name="label" value="{{ label }}" placeholder="room=r101"></label>

@@ -176,7 +176,9 @@ async fn the_command_line_through_the_socket() {
     assert!(ok(&w.boss(&["resource", "edit", "inst1", "--json", &def.display().to_string()]).await).contains("tool"));
     // usage, me, history
     assert_eq!(w.cli("alice", &["users"], &["reserve"]).await.code, 2);
-    assert_eq!(ok(&w.cli("alice", &["users", "b"], &["me"]).await), "alice (groups: users, b)\n");
+    let me = w.cli("alice", &["users", "b"], &["me"]).await;
+    let me = ok(&me);
+    assert!(me.starts_with("alice (groups: users, b)\n") && me.contains("your reservation of ws01 was ended by an administrator (boss)"), "{me}");
     w.shutdown();
 }
 
@@ -266,6 +268,14 @@ fn an_unreachable_server_is_exit_1_with_the_way_out() {
     // `--database` without `--direct` is a usage error
     let out = run(["place", "--database", "/x", "list"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
     assert_eq!(out.code, 2);
+}
+
+#[test]
+fn place_busy_is_unknown_when_the_server_cannot_be_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(["place", "--config", &dir.path().join("none.toml").display().to_string(), "--socket", &dir.path().join("nothing").display().to_string(), "busy", "ws01"], &Env { now: Timestamp::now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
+    assert_eq!(out.code, 4, "{out:?}");
+    assert!(out.stderr.contains("cannot reach the server"), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

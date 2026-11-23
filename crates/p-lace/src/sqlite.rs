@@ -67,6 +67,8 @@ const MIGRATIONS: &[&str] = &[
          id TEXT PRIMARY KEY, hash BLOB NOT NULL, scope TEXT NOT NULL, created_by TEXT NOT NULL,
          created INTEGER NOT NULL, expires INTEGER
      ) STRICT;",
+    // 3: an administrator's releases by holder (shown to the holder on the next visit)
+    "CREATE INDEX events_admin_releases ON events(detail, at) WHERE kind = 'Released' AND reason = 'Admin';",
 ];
 
 /// The register in a SQLite file.
@@ -411,6 +413,11 @@ impl Tx for SqlTx<'_> {
         let seq = i64::try_from(seq).map_err(|_| storage("a sequence number is out of range"))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.events("WHERE seq > ?1 ORDER BY seq LIMIT ?2", &[&seq, &limit])
+    }
+
+    fn admin_releases_of(&self, holder: &str, since: Timestamp) -> Result<Vec<Event>> {
+        let since = ts(since)?;
+        self.events("WHERE kind = 'Released' AND reason = 'Admin' AND detail = ?1 AND at >= ?2 ORDER BY seq", &[&holder, &since])
     }
 
     fn put_token(&mut self, t: TokenRecord) -> Result<()> {

@@ -27,6 +27,7 @@
 </form>
 
 <h2>Held by</h2>
+{% if r.notice %}<p class="muted">The host learns of a change at its next poll (every 30 seconds by default), not at once.</p>{% endif %}
 {% if holders.is_empty() %}<p class="muted">Nobody.</p>{% endif %}
 {% for h in holders %}
 <div class="card{% if h.mine %} mine{% endif %}">

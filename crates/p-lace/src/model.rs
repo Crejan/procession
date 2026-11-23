@@ -228,7 +228,7 @@ pub enum EventKind {
     Unshared,
     /// The holder changed; `detail` is the new holder.
     HandedOver,
-    /// A reservation ended; see [`ReleaseReason`].
+    /// A reservation ended; see [`ReleaseReason`]; `detail` is the holder.
     Released,
     /// An administrator made a reservation for a holder an adapter reported.
     Adopted,
@@ -278,6 +278,6 @@ pub struct Event {
     pub call_id: Option<String>,
     /// For a release.
     pub reason: Option<ReleaseReason>,
-    /// A login concerned (new holder, sharees, adopted holder), comma-free logins joined by a space.
+    /// A login concerned (new holder, sharees, adopted or released holder), comma-free logins joined by a space.
     pub detail: Option<String>,
 }

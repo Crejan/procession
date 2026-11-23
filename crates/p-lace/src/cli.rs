@@ -8,7 +8,7 @@
 //! commands go through it with the same [`crate::api::Request`]s.
 //!
 //! Exit codes: 0 done, 1 refused or failed (the reason on standard error, or the error record on standard output with
-//! `--format json`), 2 usage, 3 `busy` found something reserved.
+//! `--format json`), 2 usage, 3 `busy` found something reserved, 4 `busy` could not reach the server.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -198,7 +198,7 @@ pub enum Command {
         /// The note (empty removes it).
         text: String,
     },
-    /// Is it reserved? Exit 0 free, 3 reserved.
+    /// Is it reserved? Exit 0 free, 3 reserved, 4 unknown (the server cannot be reached).
     Busy {
         /// The resources.
         ids: Vec<String>,
@@ -583,6 +583,10 @@ fn show_text_history(history: &[crate::api::EventRecord]) -> String {
         .collect()
 }
 
+fn admin_release_line(e: &crate::api::EventRecord) -> String {
+    format!("your reservation of {} was ended by an administrator ({}) at {}", shown(&e.resource, 64), shown(&e.by, 64), e.at)
+}
+
 fn reservation_text(r: &ReservationRecord) -> String {
     let mut s = format!("{} holds {}: {}", shown(&r.holder, 64), shown(&r.resource, 64), holder_line(&holder_of(r)).replacen("reserved by ", "", 1));
     if !r.shared_with.is_empty() {
@@ -658,11 +662,12 @@ pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
             }
             ok(table(&rows))
         }
-        Reply::Me { login, groups, admin } => ok(format!(
-            "{} (groups: {}){}\n",
+        Reply::Me { login, groups, admin, released_by_admin } => ok(format!(
+            "{} (groups: {}){}\n{}",
             shown(login, 64),
             groups.iter().map(|g| shown(g, 64)).collect::<Vec<_>>().join(", "),
-            if *admin { ", administrator" } else { "" }
+            if *admin { ", administrator" } else { "" },
+            released_by_admin.iter().map(|e| format!("{}\n", admin_release_line(e))).collect::<String>()
         )),
     }
 }
@@ -870,7 +875,11 @@ where
                 Outcome { code, stdout, stderr: String::new() }
             }
             Err(ClientError::Api(e)) => error_outcome(format, &e),
-            Err(ClientError::Unreachable(why)) => fail(1, &format!("cannot reach the server: {why} (is `place serve` running? as the server's account or root, `--direct` opens the database itself)")),
+            // `busy` answers as on a host (SPEC 8.3): a register that cannot be asked is "unknown", not "refused".
+            Err(ClientError::Unreachable(why)) => fail(
+                if matches!(request, Request::Busy { .. }) { crate::host::EXIT_UNKNOWN } else { 1 },
+                &format!("cannot reach the server: {why} (is `place serve` running? as the server's account or root, `--direct` opens the database itself)"),
+            ),
         };
     }
     let database = cli.database.unwrap_or_else(|| PathBuf::from(&config.server.database));

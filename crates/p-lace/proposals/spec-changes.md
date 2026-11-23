@@ -69,7 +69,7 @@ Add to 8.3 / 11.3 (the code in `host.rs` has these constants):
 
 | Verb | 0 | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|---|
-| `place busy`, `place host busy` | free | (refused: the server said no) | usage | reserved | unknown (no copy, or stale; `--fail-open` turns it into 0 with the reason on stderr) |
+| `place busy`, `place host busy` | free | (refused: the server said no) | usage | reserved | unknown (host: no copy, or stale; `--fail-open` turns it into 0 with the reason on stderr. `place busy`: the server cannot be reached) |
 | `place host gate` | login may go on | login refused (reason printed) | usage | - | - |
 | `place host notice` | printed or nothing to print | - | usage | - | - |
 

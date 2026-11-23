@@ -273,6 +273,33 @@ async fn the_list_shows_resources_holders_links_and_puts_mine_first() {
 }
 
 #[tokio::test]
+async fn a_holder_is_shown_an_administrators_release_on_the_next_visit() {
+    let ui = Ui::world().await;
+    let r = ui.api("bob", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "q"})).await;
+    let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
+    ui.boss("DELETE", &format!("/api/v1/reservations/{rid}"), json!({})).await;
+    let bob = ui.get("bob", "users", "/").await.body;
+    assert!(bob.contains("Your reservation of ws01 was ended by an administrator (boss)"), "{bob}");
+    assert!(!ui.get("alice", "users", "/").await.body.contains("ended by an administrator"), "only the holder is told");
+    let r = ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({})).await;
+    let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
+    ui.api("alice", "users", "DELETE", &format!("/api/v1/reservations/{rid}"), json!({})).await;
+    assert!(!ui.get("alice", "users", "/").await.body.contains("ended by an administrator"), "one's own release is no news");
+}
+
+#[tokio::test]
+async fn a_holder_still_finds_a_retired_resource_they_hold() {
+    let ui = Ui::world().await;
+    ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({})).await;
+    ui.boss("DELETE", "/api/v1/resources/ws01", json!({})).await;
+    for path in ["/", "/?state=mine"] {
+        let b = ui.get("alice", "users", path).await.body;
+        assert!(b.contains("Workstation 01") && b.contains("badge retired"), "{path}: {b}");
+    }
+    assert!(!ui.get("bob", "users", "/").await.body.contains("Workstation 01"), "hidden from everyone else");
+}
+
+#[tokio::test]
 async fn the_resource_page_offers_what_the_person_may_do() {
     let ui = Ui::world().await;
     let r = ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "p"})).await;

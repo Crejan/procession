@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
-use crate::model::{Event, Person, Reservation, Resource};
+use crate::model::{Event, EventKind, Person, ReleaseReason, Reservation, Resource};
 use crate::token::TokenRecord;
 
 /// What one transaction may do. Every method may fail with [`Error::Storage`].
@@ -43,6 +43,8 @@ pub trait Tx {
     fn last_event_seq(&self) -> Result<u64>;
     /// Events of every resource with a sequence number above `seq`, oldest first, at most `limit`.
     fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>>;
+    /// Releases by an administrator of reservations `holder` held, at or after `since`, oldest first.
+    fn admin_releases_of(&self, holder: &str, since: Timestamp) -> Result<Vec<Event>>;
     /// Insert or replace a token record.
     fn put_token(&mut self, t: TokenRecord) -> Result<()>;
     /// Every token record.
@@ -158,6 +160,17 @@ impl Tx for MemTx<'_> {
     }
     fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>> {
         Ok(self.0.events.iter().filter(|e| e.seq > seq).take(limit).cloned().collect())
+    }
+    fn admin_releases_of(&self, holder: &str, since: Timestamp) -> Result<Vec<Event>> {
+        Ok(self
+            .0
+            .events
+            .iter()
+            .filter(|e| {
+                e.kind == EventKind::Released && e.reason == Some(ReleaseReason::Admin) && e.detail.as_deref() == Some(holder) && e.at >= since
+            })
+            .cloned()
+            .collect())
     }
     fn put_token(&mut self, t: TokenRecord) -> Result<()> {
         self.0.tokens.insert(t.id.clone(), t);

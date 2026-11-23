@@ -219,7 +219,7 @@ impl<S: Store> Core<S> {
             let due = tx.reservations_due(now, None)?;
             for r in &due {
                 tx.close_reservation(r.id, now)?;
-                Ev::new(EventKind::Released, &r.resource).rsv(r.id).reason(ReleaseReason::Ended).write(
+                Ev::new(EventKind::Released, &r.resource).rsv(r.id).reason(ReleaseReason::Ended).detail(r.holder.clone()).write(
                     tx,
                     "server",
                     Surface::Server,
@@ -464,7 +464,7 @@ impl<S: Store> Core<S> {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
             };
             tx.close_reservation(id, now)?;
-            log(tx, actor, now, Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason))?;
+            log(tx, actor, now, Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()))?;
             Ok(reason)
         })
     }
@@ -532,7 +532,7 @@ impl<S: Store> Core<S> {
     }
 
     /// Retire (`true`) or un-retire (`false`) a `ui` resource. A retired resource keeps its open reservations and
-    /// takes no new one.
+    /// takes no new one. Asking for the state it is in changes nothing: the retirement keeps its time, no event.
     ///
     /// # Errors
     /// As `edit_resource`.
@@ -540,6 +540,9 @@ impl<S: Store> Core<S> {
         self.require_server_admin(actor)?;
         self.store.transaction(|tx| {
             let mut res = Self::ui_resource(tx, id)?;
+            if res.retired.is_some() == retire {
+                return Ok(res);
+            }
             res.retired = retire.then_some(now);
             tx.put_resource(res.clone())?;
             let kind = if retire { EventKind::ResourceRetired } else { EventKind::ResourceUnretired };
