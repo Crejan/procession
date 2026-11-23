@@ -118,7 +118,7 @@ From stage 2 on, a sandbox runs the signer (`pact`, section 10) under an
 account or in a container of its own: the model reaches it only through
 `pact`'s interface and can read neither the key nor the bundle. That is a
 requirement on how a sandbox is built (what `pact` must be given is in
-`crates/p-act/proposals/pact.md`); how it is built is a proposal of its own
+`crates/p-act/doc/pact-in-a-sandbox.md`); how it is built is a proposal of its own
 when stage 2's sandbox is taken up. In stage 1 the model and `pact` may run
 as one user in one sandbox. What that leaves open: the model can read the
 agent's key, so it can sign calls itself, past `pact`'s list of tools, and
@@ -702,5 +702,5 @@ Open:
   request and its answer, and the broker's two connections, are in
   [`approval-connections.md`](approval-connections.md), a draft. Still
   proposals of the crates: agent to service (p-robe), the stage-1 socket,
-  the record and the control socket (p-ledge), the agent-side signer
-  (p-act).
+  the record and the control socket (p-ledge). The agent-side signer is
+  [`crates/p-act/doc/pact.md`](../crates/p-act/doc/pact.md).
