@@ -317,7 +317,7 @@ service: MCP over HTTP at `POST /mcp`, stateless, the signed call in the
 tool call's `_meta` (`procession/call`, `procession/call_sig`), the tool's
 arguments equal to the signed call, nothing done without an approval from
 the agent's person and, from stage 2, the broker's clearance
-([`crates/p-robe/proposals/agent-to-service.md`](../p-robe/proposals/agent-to-service.md)).
+([`signed-call-rides-in-the-mcp-tool-call`](../../doc/adr/signed-call-rides-in-the-mcp-tool-call.md)).
 The service name in a call is `place`. place does not implement that
 exchange itself: the service side (checking approval and clearance, used
 identifiers on disk, the request to the broker) is the code `probe serve`
