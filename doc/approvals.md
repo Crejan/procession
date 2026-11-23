@@ -700,7 +700,9 @@ Open:
 - **The interfaces.** The formats of call, request, approval and clearance
   are in [`approval-formats.md`](approval-formats.md); the exchange of a
   request and its answer, and the broker's two connections, are in
-  [`approval-connections.md`](approval-connections.md), a draft. Still
-  proposals of the crates: agent to service (p-robe), the stage-1 socket,
-  the record and the control socket (p-ledge). The agent-side signer is
+  [`approval-connections.md`](approval-connections.md), a draft, which also
+  holds the parameters of the stage-1 socket. Still proposals of the crates:
+  agent to service (p-robe). The record and the control socket are pledge's
+  ([`crates/p-ledge/SPEC.md`](../crates/p-ledge/SPEC.md), sections 6 and 7).
+  The agent-side signer is
   [`crates/p-act/doc/pact.md`](../crates/p-act/doc/pact.md).
