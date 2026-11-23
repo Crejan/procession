@@ -11,5 +11,15 @@ reads every directory here. File names, for NIC `eth0`:
     --show-eee.txt  --json_--show-eee.txt  -k.txt  --json_-k.txt
 
 Next to each, `<name>.code` holds the exit code (one number, no newline needed)
-and `<name>.err` the standard error, when either is not empty/zero. Collect all with the loop in
-`proposals/RUNBOOK-phase2-linux.md`.
+and `<name>.err` the standard error, when either is not empty/zero. Collect all on the host,
+as any user (these only read), with `eth0` the NIC:
+
+    ethtool --version
+    mkdir cap
+    cd cap
+    for opt in -i -S -g -c -l --show-eee -k; do ethtool $opt eth0 > "$opt.txt" 2> "$opt.err"; echo $? > "$opt.code"; ethtool --json $opt eth0 > "--json_$opt.txt" 2> "--json_$opt.err"; echo $? > "--json_$opt.code"; done
+
+Then copy `cap` here as the directory named by the version `ethtool --version`
+printed. A command the NIC or the ethtool version refuses leaves a nonzero
+`.code` and a message in `.err`; that is wanted, the parser must handle it.
+Until a directory is here the test prints `SKIPPED` and counts as not run.
