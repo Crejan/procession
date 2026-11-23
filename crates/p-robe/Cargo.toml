@@ -37,6 +37,8 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time", "macros"] }
 # `pact`'s own parser, composer and in-process signer, for the stage-1 cross run.
 p-act = { path = "../p-act", version = "0.0.0", features = ["pact", "broker-test-support"] }
+# The site file, the TLS root and server certificates, the certificates directory, for the stage-2 run against `page`.
+p-age = { path = "../p-age", features = ["test-support"] }
 
 [[test]]
 name = "stage1"
@@ -51,6 +53,11 @@ required-features = ["test-verbs"]
 [[test]]
 name = "stage1_http"
 path = "tests/stage1_http.rs"
+required-features = ["test-verbs"]
+
+[[test]]
+name = "stage2_broker"
+path = "tests/stage2_broker.rs"
 required-features = ["test-verbs"]
 
 [[test]]

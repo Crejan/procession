@@ -140,7 +140,7 @@ pub fn resolve_binary(given: Option<std::ffi::OsString>, classic: PathBuf, varia
         }
         None if classic.exists() => Ok(classic),
         None => Err(format!(
-            "{} is not there: build it with `cargo build --workspace --features p-robe/test-verbs,p-act/pact`, or name it in {variable}",
+            "{} is not there: build it with `cargo build --workspace --features p-robe/test-verbs,p-act/pact-tls`, or name it in {variable}",
             classic.display()
         )),
     }
@@ -175,7 +175,9 @@ fn build_fresh(name: &str) {
     }
     let (package, extra): (&str, &[&str]) = match name {
         "pledge" => ("p-ledge", &[]),
-        "pact" => ("p-act", &["--features", "pact"]),
+        // With its https client: stage 2 reaches `probe serve` over TLS; plain http is unchanged.
+        "pact" => ("p-act", &["--features", "pact-tls"]),
+        "page" => ("p-age", &[]),
         other => panic!("no package is known for the program {other}"),
     };
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -199,19 +201,111 @@ pub fn pledge_binary() -> PathBuf {
     workspace_binary("PROBE_PLEDGE_BIN", "pledge")
 }
 
+/// `pact`: `PROBE_PACT_BIN`, or the one built beside `probe` (with `pact-tls`).
+pub fn pact_binary() -> PathBuf {
+    workspace_binary("PROBE_PACT_BIN", "pact")
+}
+
+/// `page`: `PROBE_PAGE_BIN`, or the one built beside `probe`.
+pub fn page_binary() -> PathBuf {
+    workspace_binary("PROBE_PAGE_BIN", "page")
+}
+
+/// `pact call TOOL ARGUMENTS < bundle`: the normalised result, as a JSON value.
+pub fn pact_call(bundle: &[u8], tool: &str, arguments: &Value) -> Value {
+    let mut child = Command::new(pact_binary())
+        .args(["call", tool, &arguments.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start pact: {e}"));
+    child.stdin.take().unwrap().write_all(bundle).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "pact {tool}: {}\n  standard output: {}\n  standard error: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `N` different loopback ports nobody holds, for programs that bind them themselves (the settings refuse port 0): bound
+/// together and let go. `None`, with SKIPPED said, where no TCP port can be bound; under `PACT_REQUIRE_TCP=1` that fails
+/// instead.
+pub fn free_ports<const N: usize>() -> Option<[u16; N]> {
+    let held: Vec<std::net::TcpListener> = match (0..N).map(|_| std::net::TcpListener::bind("127.0.0.1:0")).collect() {
+        Ok(held) => held,
+        Err(e) => {
+            assert!(
+                std::env::var_os("PACT_REQUIRE_TCP").is_none_or(|v| v.is_empty() || v == "0"),
+                "PACT_REQUIRE_TCP is set and this environment does not allow binding a TCP port: {e}"
+            );
+            eprintln!("SKIPPED: this environment does not allow binding a TCP port: {e}");
+            return None;
+        }
+    };
+    Some(std::array::from_fn(|i| held[i].local_addr().unwrap().port()))
+}
+
+/// Starts `command` with standard output and error read line by line (`out: ` and `err: ` before each) into the receiver.
+pub fn spawn_reading(command: &mut Command, program: &Path) -> (Child, Receiver<String>) {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {}: {e}", program.display()));
+    let (tx, lines) = mpsc::channel();
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let tx2 = tx.clone();
+    std::thread::spawn(move || {
+        BufReader::new(out).lines().map_while(Result::ok).for_each(|l| drop(tx.send(format!("out: {l}"))))
+    });
+    std::thread::spawn(move || {
+        BufReader::new(err).lines().map_while(Result::ok).for_each(|l| drop(tx2.send(format!("err: {l}"))))
+    });
+    (child, lines)
+}
+
+/// Waits (up to 30 seconds) for a line of the program's output that contains `needle` (its readiness line); if it exits
+/// or the time passes first, panics with everything it wrote.
+pub fn wait_for_line(child: &mut Child, lines: &Receiver<String>, needle: &str, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    loop {
+        if let Ok(line) = lines.recv_timeout(Duration::from_millis(100)) {
+            if line.contains(needle) {
+                return;
+            }
+            seen.push(line);
+        }
+        if child.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
+            start_failed_after(child, lines, seen, what);
+        }
+    }
+}
+
 /// Panics with everything a program that did not start said: its exit status (or that it is still running)
 /// and every line it wrote to standard output and standard error. A start failure always comes with the
 /// program's own words.
 pub fn start_failed(child: &mut Child, lines: &Receiver<String>, what: &str) -> ! {
+    start_failed_after(child, lines, Vec::new(), what)
+}
+
+/// As [`start_failed`], with the lines already read from `lines` (`seen`) put first.
+fn start_failed_after(child: &mut Child, lines: &Receiver<String>, seen: Vec<String>, what: &str) -> ! {
     std::thread::sleep(Duration::from_millis(300)); // what it wrote last, and its readers, get a moment
     let status = match child.try_wait() {
         Ok(Some(status)) => format!("exited: {status}"),
         Ok(None) => "still running".to_string(),
         Err(e) => format!("status unknown: {e}"),
     };
-    let written: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok()).collect();
+    let mut written = seen;
+    written.extend(std::iter::from_fn(|| lines.try_recv().ok()));
     panic!(
-        "pledge serve did not start: {what}\n  the process: {status}\n  what it wrote ({} lines):\n{}",
+        "{what}\n  the process: {status}\n  what it wrote ({} lines):\n{}",
         written.len(),
         if written.is_empty() {
             "    (nothing)".to_string()
@@ -232,44 +326,46 @@ pub struct Pledge {
 
 impl Pledge {
     pub fn start(dir: &Path) -> Pledge {
+        let host = fs::read_to_string(dir.join("host.pub")).unwrap();
+        Pledge::start_with(
+            dir,
+            &json!({
+                "person": "jan",
+                "hosts": [{"host": HOST, "key": host.trim()}],
+                "services": [{"host": HOST, "name": "probe", "url": std::env::var("PROBE_STAGE1_URL").unwrap_or_else(|_| "http://127.0.0.1:8443/mcp".into())}],
+            }),
+        )
+    }
+
+    /// `pledge serve` with `config` as its `config.json`.
+    pub fn start_with(dir: &Path, config: &Value) -> Pledge {
         let (state, sockets) = (dir.join("state"), dir.join("run"));
         fs::create_dir_all(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let host = fs::read_to_string(dir.join("host.pub")).unwrap();
-        let config = json!({
-            "person": "jan",
-            "hosts": [{"host": HOST, "key": host.trim()}],
-            "services": [{"host": HOST, "name": "probe", "url": std::env::var("PROBE_STAGE1_URL").unwrap_or_else(|_| "http://127.0.0.1:8443/mcp".into())}],
-        });
         write_private(&state.join("config.json"), config.to_string().as_bytes());
         let binary = pledge_binary();
         let (child, stdin, lines) = Pledge::spawn(&binary, dir, &state, &sockets);
         Pledge { child, stdin, lines, state, sockets, binary }
     }
 
+    /// Replaces `config.json`; read at the next start.
+    pub fn configure(&self, config: &Value) {
+        write_private(&self.state.join("config.json"), config.to_string().as_bytes());
+    }
+
     pub fn spawn(binary: &Path, dir: &Path, state: &Path, sockets: &Path) -> (Child, ChildStdin, Receiver<String>) {
-        let mut child = Command::new(binary)
-            .args(["serve", "--state-dir"])
-            .arg(state)
-            .arg("--socket-dir")
-            .arg(sockets)
-            .arg("--known-hosts")
-            .arg(dir.join("known_hosts"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("cannot start {}: {e}", binary.display()));
+        let (mut child, lines) = spawn_reading(
+            Command::new(binary)
+                .args(["serve", "--state-dir"])
+                .arg(state)
+                .arg("--socket-dir")
+                .arg(sockets)
+                .arg("--known-hosts")
+                .arg(dir.join("known_hosts"))
+                .stdin(Stdio::piped()),
+            binary,
+        );
         let stdin = child.stdin.take().unwrap();
-        let (tx, lines) = mpsc::channel();
-        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let tx2 = tx.clone();
-        std::thread::spawn(move || {
-            BufReader::new(out).lines().map_while(Result::ok).for_each(|l| drop(tx.send(format!("out: {l}"))))
-        });
-        std::thread::spawn(move || {
-            BufReader::new(err).lines().map_while(Result::ok).for_each(|l| drop(tx2.send(format!("err: {l}"))))
-        });
         // `pledge serve` binds agent.sock, control.sock and service.sock one after another and prints
         // "pledge: serving." only after all three: ready means all three answer (the CLI talks to control.sock,
         // the service to service.sock), not the first one that does.
@@ -282,7 +378,10 @@ impl Pledge {
                     start_failed(
                         &mut child,
                         &lines,
-                        &format!("{socket} does not answer ({})", sockets.join(socket).display()),
+                        &format!(
+                            "pledge serve did not start: {socket} does not answer ({})",
+                            sockets.join(socket).display()
+                        ),
                     );
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -357,6 +456,18 @@ impl Pledge {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    /// Waits (up to `within`) until the record has an event named `event`; else panics with what pledge wrote.
+    pub fn wait_for_event(&self, event: &str, within: Duration) {
+        let deadline = Instant::now() + within;
+        while !self.history().iter().any(|e| e["event"] == event) {
+            if Instant::now() > deadline {
+                let written: Vec<String> = std::iter::from_fn(|| self.lines.try_recv().ok()).collect();
+                panic!("pledge recorded no {event} in {within:?}; it wrote:\n{}", written.join("\n"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// `pledge agents start` into a file: the bundle's bytes and the delegation's identifier.
@@ -465,6 +576,8 @@ pub fn pact(bundle: &[u8], transport: &Arc<InProcessMcp>, settings: Settings) ->
 #[derive(Debug, PartialEq, Eq)]
 pub struct Told {
     pub outcome: String,
+    /// The call's identifier, as `pact` names it.
+    pub id: Option<String>,
     pub reason: Option<String>,
     pub rc: Option<i64>,
     pub rest: Vec<String>,
@@ -480,6 +593,7 @@ pub fn told(result: &Value) -> Told {
     let line: Value = serde_json::from_str(texts[0]).unwrap_or_else(|_| panic!("not an outcome line: {result}"));
     Told {
         outcome: line["outcome"].as_str().unwrap().to_owned(),
+        id: line["id"].as_str().map(str::to_owned),
         reason: line["reason"].as_str().map(str::to_owned),
         rc: line["rc"].as_i64(),
         // `pact` frames the records in `structuredContent`; the text blocks after the outcome line are only for a
