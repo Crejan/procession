@@ -14,6 +14,9 @@ pub mod answer;
 pub mod audit;
 #[cfg(feature = "service-broker")]
 pub mod broker_link;
+#[cfg(any(feature = "broker-test-support", all(test, feature = "service-broker")))]
+#[doc(hidden)]
+pub mod broker_testkit;
 pub mod catalogue;
 #[doc(hidden)]
 pub mod certificate;
@@ -44,5 +47,6 @@ pub use broker_link::{BrokerLink, Timing};
 pub use catalogue::{ParamSpec, ToolSpec};
 pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
 pub use settings::{
-    Approver, BROKER_MEMBERS, Broker, BrokerParts, Local, LocalParts, Settings, SettingsError, certificate_path,
+    Approver, BROKER_MEMBERS, Broker, BrokerBlock, BrokerParts, CommonParts, Local, LocalParts, Settings,
+    SettingsError, certificate_path,
 };

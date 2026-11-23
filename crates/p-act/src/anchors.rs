@@ -82,6 +82,13 @@ fn pem_certificates(pem: &str) -> Option<Vec<Vec<u8>>> {
     (!leftover.contains("-----")).then_some(found)
 }
 
+/// How many certificates `pem` holds, or `None` if it is not certificates in PEM (a block that does not read, or something else
+/// beside them: a key must not ride along).
+#[cfg(feature = "service")]
+pub(crate) fn certificate_count(pem: &str) -> Option<usize> {
+    pem_certificates(pem).map(|found| found.len())
+}
+
 /// The raw public key bytes inside an SSH public key line: the 32 bytes of an Ed25519 key, or the uncompressed point of a
 /// P-256 key; `None` for any other kind.
 fn raw_key_bytes(key: &crate::sign::PublicKey) -> Option<Vec<u8>> {

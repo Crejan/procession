@@ -49,3 +49,28 @@ listen: port 0: listen: port 0 is not a port to listen on
 listen: every address: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
 listen: an IPv4-mapped IPv6 address: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
 listen: another machine: listen: not a loopback address (127.0.0.0/8 or ::1); a listener without TLS is loopback only
+broker form: Broker(
+    BrokerFile {
+        host: None,
+        service_key: "/etc/probe/service-key",
+        used_dir: "/var/lib/probe/used",
+        listen: "127.0.0.1:8765",
+        tls_cert: None,
+        tls_key: None,
+        max_waiting: 16,
+        broker: BrokerBlock {
+            address: "broker.example:8443",
+            server_name: None,
+            tls_root: "/etc/probe/root.pem",
+            site_ca: "/etc/probe/site-ca.pub",
+        },
+        probe: "/usr/local/bin/probe",
+        host_key: "/etc/ssh/ssh_host_ed25519_key",
+    },
+)
+broker with a local member: broker: not together with person, a member of the local form
+broker with two local members: broker: not together with confirmed_key, a member of the local form
+broker: an unknown member: unknown field `nonsense`, expected one of `host`, `service_key`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `broker`, `probe`, `host_key` at line 1 column 122
+broker: a block member that is not known: unknown field `nonsense`, expected one of `address`, `server_name`, `tls_root`, `site_ca` at line 1 column 21
+broker: a block member missing: missing field `tls_root` at line 1 column 27
+broker: a member given twice: not one JSON object: member `broker` appears twice

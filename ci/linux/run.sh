@@ -17,6 +17,7 @@
 #   test-umask-022, test-umask-002, test-umask-077
 #                  builder: cargo test --workspace --offline --no-fail-fast, with every strict switch set
 #   clippy         builder: cargo clippy --workspace --all-targets --offline -- -D warnings
+#   clippy-sets    builder: crates/p-act/proposals/clippy-sets.sh (clippy per feature set of p-act and p-ermit; the list is the workspace's)
 #   pact-guard     builder: cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order
 #   admin-check    root: crates/p-age/proposals/admin-group-check/check-administrators.sh
 #   admin-undo     root: its undo, and a look for leftovers
@@ -53,7 +54,7 @@ usage: sh ci/linux/run.sh [OPTIONS] [CHECKOUT]
                     run ONE step again in a container that an earlier run kept (--keep; NAME is the name that run printed).
                     The scripts of inside/ are copied in afresh first, so a script that was corrected is the one that runs;
                     the checkout inside stays the commit of the kept run. Nothing is built, started or deleted.
-                    STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy pact-guard
+                    STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard
                     admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect
   -h, --help        this text
 The result: DIR/RESULT.txt (PASS or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
@@ -123,7 +124,8 @@ for f in Cargo.lock Cargo.toml \
   crates/p-age/proposals/admin-group-check/check-administrators.sh crates/p-age/proposals/admin-group-check/undo-administrators.sh \
   crates/p-age/proposals/admin-group-check/common.sh \
   crates/p-robe/proposals/stage1/a1-prepare.sh crates/p-robe/proposals/stage1/a2-check-rule.sh \
-  crates/p-robe/proposals/stage1/a3-run-cross.sh crates/p-robe/proposals/stage1/undo.sh crates/p-robe/proposals/stage1/b-common.sh; do
+  crates/p-robe/proposals/stage1/a3-run-cross.sh crates/p-robe/proposals/stage1/undo.sh crates/p-robe/proposals/stage1/b-common.sh \
+  crates/p-act/proposals/clippy-sets.sh; do
   git -C "$CHECKOUT" cat-file -e "HEAD:$f" 2>/dev/null || stop "the commit $COMMIT of $CHECKOUT has no $f: this is not the workspace, or an older commit than the steps need"
 done
 # (With --only nothing of the checkout goes in, so its changes are not a reason to refuse.)
@@ -358,6 +360,7 @@ for mask in 022 002 077; do
   [ -z "$GATE" ] && note_skipped
 done
 gated clippy
+gated clippy-sets
 gated pact-guard
 [ -z "$GATE" ] && note_skipped
 

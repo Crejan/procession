@@ -109,7 +109,8 @@ crates/p-robe/proposals/stage1/a1-prepare.sh
 crates/p-robe/proposals/stage1/a2-check-rule.sh
 crates/p-robe/proposals/stage1/a3-run-cross.sh
 crates/p-robe/proposals/stage1/undo.sh
-crates/p-robe/proposals/stage1/b-common.sh"
+crates/p-robe/proposals/stage1/b-common.sh
+crates/p-act/proposals/clippy-sets.sh"
 g init -q "$REPO"
 for f in $NEEDED; do mkdir -p "$REPO/$(dirname "$f")"; echo "stands for $f" > "$REPO/$f"; done
 echo /target > "$REPO/.gitignore"
@@ -189,7 +190,7 @@ has "RESULT.txt says that the earlier runs were on x86-64" "$OUTDIR/RESULT.txt" 
 has "RESULT.txt names the image" "$OUTDIR/RESULT.txt" "image:         procession-linux-ci:rust-1.97.0-c"
 has "RESULT.txt counts the untracked file that was not tested" "$OUTDIR/RESULT.txt" "untracked:     1 file(s)"
 has "RESULT.txt holds the logs whole" "$OUTDIR/RESULT.txt" "==================== test-umask-077: PASS"
-STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy pact-guard admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect copy-out cleanup"
+STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect copy-out cleanup"
 same "the steps, in order" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "$STEPS "
 [ ! -e "$STATE/container" ] && [ ! -e "$STATE/volume" ] && ok "the container and the volume were deleted" || bad "the container or the volume is still there"
 [ ! -e "$OUTDIR/stage" ] && ok "the staging directory was removed" || bad "the staging directory is still there"
@@ -199,6 +200,13 @@ has "what was copied in holds the bundle" "$T/in.list" "head.bundle"
 has "what was copied in holds the steps' scripts" "$T/in.list" "inside/step.sh"
 hasnot "what was copied in holds no Apple metadata file" "$T/in.list" "._"
 has "the test run was asked for with umask 077" "$STATE/calls" "user-step.sh test 077"
+has "clippy per feature set is its own step, after the workspace's clippy" "$STATE/calls" "step.sh clippy-sets sh /ci/inside/user-step.sh clippy-sets"
+same "step_script: clippy-sets" "$(step_script clippy-sets)" "user-step.sh clippy-sets"
+has "the image is asked to have node: the Containerfile installs nodejs" "$CI/Containerfile" " nodejs "
+has "prepare refuses an image without node" "$CI/inside/prepare.sh" "restic cc node; do"
+has "the facts say node's version" "$CI/inside/facts.sh" "fact node node --version"
+has "the clippy sets are the workspace's own script, not a list kept here" "$CI/inside/user-step.sh" "SETS=crates/p-act/proposals/clippy-sets.sh"
+hasnot "no feature set is named in ci/linux's step" "$CI/inside/user-step.sh" "https-client"
 has "the container was started with --init and the work volume" "$STATE/calls" "--init"
 before > "$T/after"
 if cmp -s "$T/before" "$T/after"; then ok "the checkout is as it was: no file added, removed or reported changed by git"; else bad "the run changed the checkout"; diff "$T/before" "$T/after" | sed 's/^/    | /'; fi

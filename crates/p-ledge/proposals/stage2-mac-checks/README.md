@@ -170,16 +170,16 @@ them. No target of the Makefile signs anything or raises Touch ID.
 | 5b | 5 | `./sechecks reason touch 200` | The same; if cut, the last word shown | **Owner, 2026-11-18:** shown through `END` |
 | 5c | 5 | `./sechecks reason touch 600` | The same; whether the prompt grows, scrolls or cuts | **Owner, 2026-11-18:** cut inside `word67` (characters 511 to 516 of the text) |
 | 6 | 6 | `./sechecks pub touch > touch.pub; ssh-keygen -l -f touch.pub` | No prompt for `pub`; a fingerprint, `(ECDSA)`, 256 | **Owner, 2026-11-20:** `256 SHA256:T96KIL0X8TJboXIFaW2esQjMzaXP2UqmdLEz2fX/7Yw sechecks-touch (ECDSA)`; no prompt reported |
-| 7a | 7 | `echo hello > msg; ./sechecks sshsig touch approval-v1@procession msg`, touch; then `echo "jan:confirmed namespaces=\"approval-v1@procession\" $(cat touch.pub)" > allowed; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg` | `Good "approval-v1@procession" signature for jan:confirmed` | **Owner, 2026-11-20:** `SIGNED touch after 1.7 s`, `WROTE msg.sig`. Signed; **the result of `ssh-keygen -Y verify` was not reported** (asked) |
-| 7b | 7 | `echo hellp > msg2; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg2` | Refused | **Owner, 2026-11-20:** `Signature verification failed: error in libcrypto` / `Could not verify signature.` Refused. Without 7a's `Good` this alone does not show that the encoding is right |
-| 7c | 7 | Repeat 7a twenty times with the key `plain` (no touch needed): `./sechecks pub plain > plain.pub`, an `allowed` line for it, then a loop over `sshsig plain …` and `ssh-keygen -Y verify` | Twenty times `Good`. One failure means the number encoding is wrong for some signatures | not run |
-| 10a | 10 | `./sechecks sign plain --delay 15`, lock the screen within the 15 s (Ctrl-Cmd-Q), unlock after 30 s and read | `SIGNED`: a key "after first unlock" works behind the lock | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s`. **Screen lock: not stated by the owner** (asked) |
-| 10b | 10 | The same with `locked` | `SIGNED` or `NOT SIGNED`: whether "when unlocked" means the screen lock on a Mac at all | **Owner, 2026-11-20:** `SIGNED locked after 0.0 s`. Screen lock: not stated by the owner (asked) |
-| 10c | 10 | The same with `touch`; do not touch while locked | Whether it failed at once (seconds in the line), waited for the unlock and then prompted, or showed a prompt on the lock screen | **Owner, 2026-11-20:** `NOT SIGNED touch after 0.0 s: error domain=com.apple.LocalAuthentication code=-4 ... "System authentication is running."` Screen lock: not stated by the owner (asked); the text suggests the screen was locked |
+| 7a | 7 | `echo hello > msg; ./sechecks sshsig touch approval-v1@procession msg`, touch; then `echo "jan:confirmed namespaces=\"approval-v1@procession\" $(cat touch.pub)" > allowed; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg` | `Good "approval-v1@procession" signature for jan:confirmed` | **Owner, 2026-11-20:** `SIGNED touch after 1.7 s`, `WROTE msg.sig`. Signed; the result of `ssh-keygen -Y verify` was not reported at first. **The owner's answer, through the designer, 2026-11-20:** "good". The encoding is shown correct |
+| 7b | 7 | `echo hellp > msg2; ssh-keygen -Y verify -f allowed -I jan:confirmed -n approval-v1@procession -s msg.sig < msg2` | Refused | **Owner, 2026-11-20:** `Signature verification failed: error in libcrypto` / `Could not verify signature.` Refused. With 7a's "good" the pair is complete; the designer reads "error in libcrypto" as `ssh-keygen`'s wording for an ECDSA signature that does not verify |
+| 7c | 7 | Repeat 7a twenty times with the key `plain` (no touch needed): `./sechecks pub plain > plain.pub`, an `allowed` line for it, then a loop over `sshsig plain …` and `ssh-keygen -Y verify` | Twenty times `Good`. One failure means the number encoding is wrong for some signatures | not run; not mentioned; open, of low weight |
+| 10a | 10 | `./sechecks sign plain --delay 15`, lock the screen within the 15 s (Ctrl-Cmd-Q), unlock after 30 s and read | `SIGNED`: a key "after first unlock" works behind the lock | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s`. **The owner's answer, through the designer, 2026-11-20:** yes, the screen was locked |
+| 10b | 10 | The same with `locked` | `SIGNED` or `NOT SIGNED`: whether "when unlocked" means the screen lock on a Mac at all | **Owner, 2026-11-20:** `SIGNED locked after 0.0 s`. **The owner's answer, through the designer, 2026-11-20:** yes, the screen was locked |
+| 10c | 10 | The same with `touch`; do not touch while locked | Whether it failed at once (seconds in the line), waited for the unlock and then prompted, or showed a prompt on the lock screen | **Owner, 2026-11-20:** `NOT SIGNED touch after 0.0 s: error domain=com.apple.LocalAuthentication code=-4 ... "System authentication is running."` The owner's answer about the lock was given for 10a and 10b, the same run |
 | 11 | 11 | From another machine: `ssh <this Mac>`, `cd` here, `./sechecks sign plain`, then `./sechecks sign touch` | For `plain`: `SIGNED` or not. For `touch`: whether a prompt appears on the Mac's screen, or `NOT SIGNED` with which `code` | not run. The owner asks whether `ssh localhost` is enough: see below the table |
-| 12 | 12 | Lid closed, external display and a keyboard without Touch ID: `./sechecks sign touch`, then `./sechecks sign touchpw` | `touch`: `NOT SIGNED`, which `code`, at once or after a wait. `touchpw`: a password prompt | **Owner, 2026-11-20:** `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". **Setup not stated** (lid closed, keyboard without Touch ID?), and no line for `touch` |
+| 12 | 12 | Lid closed, external display and a keyboard without Touch ID: `./sechecks sign touch`, then `./sechecks sign touchpw` | `touch`: `NOT SIGNED`, which `code`, at once or after a wait. `touchpw`: a password prompt | **Owner, 2026-11-20:** `SIGNED touchpw after 8.4 s`; his words: "fragt nach passwort". **The owner's answer, through the designer, 2026-11-20:** the lid was closed; the password was asked and it signed. The line for `touch` in that setup is still not given |
 | 14 | 14 | `rm sechecks-keys/plain.blob; ./sechecks --dir copy-keys sign plain` | `SIGNED` means: deleting a key file does not end the key while a copy exists | **Owner, 2026-11-20:** `SIGNED plain after 0.0 s` |
-| 15 | 15 | Add a finger in System Settings, then `./sechecks sign touch` and `./sechecks sign touchset` | `touch` signs; `touchset` does not: its `code` | **Owner, 2026-11-20:** `NOT SIGNED touchset after 0.0 s: error domain=CryptoTokenKit code=-3 ... "<sepk:p256(u) kid=...>: unable to sign digest" ... AKSError=-536362999`. **Precondition not stated** (a finger added before?), and no line for `touch` |
+| 15 | 15 | Add a finger in System Settings, then `./sechecks sign touch` and `./sechecks sign touchset` | `touch` signs; `touchset` does not: its `code` | **Owner, 2026-11-20:** `NOT SIGNED touchset after 0.0 s: error domain=CryptoTokenKit code=-3 ... "<sepk:p256(u) kid=...>: unable to sign digest" ... AKSError=-536362999`. **The owner's answer, through the designer, 2026-11-20:** yes, he had added a finger. No line for `touch` |
 | 16 | 16 | Restart, log in with the password, then `./sechecks sign plain` and `./sechecks sign touch` | Whether each signs, and whether `touch` asks for the password before it accepts a finger | not possible now (no restart) |
 
 Check 15 changes your enrolled fingers; do it last or leave it out. Check
@@ -215,9 +215,9 @@ appeared on the screen and the line printed.
 Run by the owner on his Mac on 2026-11-18 and 2026-11-20, from this source
 as it is on `integration` (on the second day built with `make`); relayed
 by the designer. They are his observations, not the author's. Not yet run:
-7c, 11, 16, and 8, 9, 13, which this program does not cover. Reported
-incompletely, and asked again: 7a's verify result, whether the screen was
-locked in 10, the setup of 12, the precondition of 15.
+7c, 11, 16, and 8, 9, 13, which this program does not cover. Four things
+first left unsaid were answered by the owner on 2026-11-20 and are in the
+table. Still not given: a line for `touch` with the lid closed (check 12).
 
 - **Check 0.** An ad-hoc signed command line program without a bundle and
   without entitlements can make and use Secure Enclave keys through
@@ -250,17 +250,26 @@ locked in 10, the setup of 12, the precondition of 15.
   a copy of a blob still signs after the original file is deleted.
 - **Check 6.** `pub` raised no reported prompt; `ssh-keygen` reads the key
   as ECDSA, 256 bits.
-- **Check 7.** A signature was made; whether `ssh-keygen` accepts it is
-  not yet known.
+- **Check 7.** A signature made with a Secure Enclave key verifies with
+  `ssh-keygen -Y verify` ("good"), and a changed message is refused.
+- **Checks 10a, 10b.** Keys without a presence check sign behind a locked
+  screen, whether made "after first unlock" or "when unlocked".
 - **Check 10c.** A key with Touch ID failed at once with code -4, "System
-  authentication is running"; whether the screen was locked is not stated.
+  authentication is running", in the same run.
+- **Check 12, in part.** With the lid closed, a `.userPresence` key asks
+  for the password and signs.
 - **Check 15.** The `.biometryCurrentSet` key failed with an error from
-  another domain (`CryptoTokenKit`, code -3); whether a finger had been
-  added is not stated.
+  another domain (`CryptoTokenKit`, code -3), after a finger had been
+  added.
 
 What follows from them is in `../stage2-mac.md`: section 1.6 (the results),
 section 2.2 (the rule that no context is kept, the four endings, the
 budget for the prompt's words) and section 6.5 (what must be tested).
+
+### The checks K1 to K11
+
+Where a key's handle is kept so that only pledge's own signature can use
+it: section 8, with its own program, table and clean-up.
 
 ## 5. What it leaves on the machine, and how to remove it
 
@@ -357,3 +366,227 @@ work with an Apple developer account, not a variation of Atticus's build.
 It is worth doing only if check 3a comes out as expected (`SIGNED`), and
 then as its own check with its own small app, after the designer has
 decided question 2.
+
+## 8. The checks K1 to K11: where a key's handle is kept
+
+Checks 3a, 3c and 14 showed that a handle in a plain file can be used by
+any program of the person, and that a copy outlives the file. The owner
+decided on 2026-11-20: handles live in the keychain, and pledge on a Mac is
+signed with his developer identity (`../stage2-mac.md`, section 1.7, M7).
+These checks show which of two ways it is to be.
+
+In both ways the private key never leaves the Secure Enclave. What a
+program can hold is the **handle** the enclave returns when it makes a key.
+The enclave stores no keys itself; the handle is usable only by this Mac's
+enclave, and by whoever on this Mac can read it.
+
+- **Way A.** The handle is the secret of a generic password item in the
+  login keychain, with an access list that names only the program that
+  made it.
+- **Way B.** The key is made as a permanent key of the data protection
+  keychain, in the Secure Enclave, under an access group. The program
+  holds no handle.
+
+**What decides:** way A is taken if K1, K2, K4, K5 and K6 come out as
+expected. K3 and K8 are findings that shape the text.
+
+The program is `kcchecks.swift`, beside `sechecks.swift` (which is
+unchanged byte for byte). **Nothing of it is part of pledge.** Everything
+it makes carries the fixed test prefix `procession-kcchecks-test`, and its
+last command removes all of it and says what it removed. It was
+type-checked only (section 8.5); it was never built, signed or run by its
+author. The whole list is meant for one sitting: about fifteen minutes
+once the two programs are built.
+
+### 8.1 Build: two programs from one source
+
+First look up your code signing identities. This only lists them:
+
+```
+security find-identity -v -p codesigning
+```
+
+It prints lines like `1) 0123…ABCD "Developer ID Application: Your Name
+(TEAMID)"`. Pick the Developer ID Application line. Put the text between
+the quotes of that line into a variable, once:
+
+```
+SIGN_ID='the text between the quotes of the line you picked'
+```
+
+Then, in this directory:
+
+```
+swiftc -Onone kcchecks.swift -o kcchecks
+swiftc -Onone -D OTHER kcchecks.swift -o kcchecks-other
+codesign --force --options runtime --sign "$SIGN_ID" --identifier de.procession.kcchecks kcchecks
+codesign --force --sign - --identifier de.procession.kcchecks-other kcchecks-other
+```
+
+The first `codesign` line is the one that uses your identity; the second
+signs ad hoc. There is no default and nothing guesses an identity. (`make
+kc SIGN_ID="$SIGN_ID"` runs the same four lines.) Each `swiftc` prints two
+warnings that `SecTrustedApplicationCreateFromPath` and `SecAccessCreate`
+are deprecated. They are expected: section 8.5.
+
+Both programs print their own code signature at every start: identifier,
+team, and the designated requirement, which is the rule by which a later
+build counts as the same program. `kcchecks` should show your team and a
+requirement that names the identifier and your team; `kcchecks-other`
+should show no team.
+
+### 8.2 The table
+
+Lines to copy start with `MADE`, `HANDLE READ`, `HANDLE NOT READ`,
+`SIGNED`, `NOT SIGNED`, `DELETED`, `MAKE B REFUSED`, `KEY NOT FOUND`,
+`REMOVED`. A failure prints `error domain=… code=… text=…`.
+
+**In every keychain dialog: press Deny. Never press "Always Allow".**
+
+**Way A.** K1 to K6 use a Secure Enclave key **without** a presence check:
+the case that matters, because nothing else stands between a program and
+such a key. Every dialog in K1 to K6 is the keychain's; none is Touch ID.
+
+| # | Do | Expected | What happened |
+|---|---|---|---|
+| K1 | `./kcchecks a-make none` then `./kcchecks a-sign none` | `MADE A …`; `HANDLE READ … after 0.0 s`; `SIGNED A …`. **No dialog at all** | |
+| K2 | `./kcchecks-other a-sign none`; press **Deny** | A dialog of the system that asks for the keychain password. After Deny: `HANDLE NOT READ`, with the error's domain and code. **Write down the dialog's exact text and its buttons** | |
+| K3 | `./kcchecks-other a-sign none` again; only look, then **Deny** | Is there an "Always Allow" button? Yes or no. (If yes: do not press it. It goes into the design as a limit: the person can let another program in for good) | |
+| K4 | `security find-generic-password -s procession-kcchecks-test -a procession-kcchecks-test-none -w`; press **Deny** | The same dialog, now naming `security`. After Deny: an error, and no line of letters printed | |
+| K5 | Build again after a one-line change and sign with the same identity: `swiftc -Onone -D REBUILT kcchecks.swift -o kcchecks` and `codesign --force --options runtime --sign "$SIGN_ID" --identifier de.procession.kcchecks kcchecks`; then `./kcchecks a-sign none` | The start line says `build: rebuilt` and the same designated requirement as before. `HANDLE READ … after 0.0 s`, `SIGNED A …`, **no dialog**. If a dialog appears, the access list is bound to the hash of the first build and not to the identity: write down the requirement both builds printed | |
+| K6 | `./kcchecks a-delete none`; then `./kcchecks a-sign none`, `./kcchecks-other a-sign none`, and K4's command | `DELETED A …` and the line that the handle was never written to a file or to standard output. Then **"not found" three times** (code -25300 from the two programs; "could not be found" from `security`), no dialog | |
+| K7 | The same for a key **with** user presence: `./kcchecks a-make presence`; `./kcchecks a-sign presence` and touch; then `./kcchecks-other a-sign presence` and **Deny** | For `kcchecks`: no keychain dialog, **one** presence prompt for the signature, `SIGNED A …`. For `kcchecks-other`: the keychain dialog comes **before** any presence prompt; after Deny, `HANDLE NOT READ` and no presence prompt | |
+
+**Way B.** If K8 is refused, way B would need an entitlement for the access
+group; for a command line program that means a bundle and a provisioning
+profile that you make in your developer account. That is information, not
+a step: K8's refusal alone is the finding, and K9 to K11 are then left
+out.
+
+| # | Do | Expected | What happened |
+|---|---|---|---|
+| K8 | `./kcchecks b-make none` | `MAKE B REFUSED …` with `code=-34018` and words about a missing entitlement. **That alone is the finding.** Copy status and message | |
+| K9 | Only if K8 printed `MADE B`: `./kcchecks b-sign none` | `SIGNED B …`, no prompt | |
+| K10 | Only then: `./kcchecks-other b-sign none` | `KEY NOT FOUND`, **no dialog** | |
+| K11 | Only then: `./kcchecks b-delete none`, then `./kcchecks b-sign none` | `DELETED B …`, then `KEY NOT FOUND` | |
+
+### 8.3 Clean-up
+
+```
+./kcchecks remove-all
+rm -f kcchecks kcchecks-other
+```
+
+`remove-all` removes every keychain item and key with the test prefix and
+prints one `REMOVED …` line for each, then how many in all. Run it before
+the `rm`. After K6 and K7 it should find one item left (the key with
+presence) and remove it. If it should ask in a keychain dialog (it can if
+K5 came out wrong), this does the same from Terminal:
+
+```
+security delete-generic-password -s procession-kcchecks-test -a procession-kcchecks-test-presence
+security delete-generic-password -s procession-kcchecks-test -a procession-kcchecks-test-none
+```
+
+What the checks leave if you stop half way:
+
+| Step | Leaves | Removed by |
+|---|---|---|
+| build | the files `kcchecks`, `kcchecks-other` here | the `rm` line; `make kc-clean` |
+| `a-make` | a Secure Enclave key, and one generic password item in your **login keychain**: service `procession-kcchecks-test`, account `procession-kcchecks-test-none` or `-presence`. Visible in Keychain Access | `remove-all` |
+| a dialog answered with "Always Allow" (the table says never) | an entry for the other program in that item's access list | deleting the item |
+| `b-make`, only if K8 was not refused | a Secure Enclave key listed in the data protection keychain under the access group `<team>.procession-kcchecks-test` | `remove-all` |
+
+Nothing else is made: no file, no setting. With an item removed, its
+handle is gone and the Secure Enclave key behind it cannot be used again.
+
+### 8.4 The commands in order
+
+```
+cd crates/p-ledge/proposals/stage2-mac-checks
+
+# build
+security find-identity -v -p codesigning
+SIGN_ID='the text between the quotes of the line you picked'
+swiftc -Onone kcchecks.swift -o kcchecks
+swiftc -Onone -D OTHER kcchecks.swift -o kcchecks-other
+codesign --force --options runtime --sign "$SIGN_ID" --identifier de.procession.kcchecks kcchecks
+codesign --force --sign - --identifier de.procession.kcchecks-other kcchecks-other
+
+# K1   expected: no dialog
+./kcchecks a-make none
+./kcchecks a-sign none
+# K2   expected: a keychain dialog; press Deny; note its text and buttons
+./kcchecks-other a-sign none
+# K3   look for "Always Allow"; press Deny
+./kcchecks-other a-sign none
+# K4   expected: the same dialog; press Deny
+security find-generic-password -s procession-kcchecks-test -a procession-kcchecks-test-none -w
+# K5   expected: no dialog
+swiftc -Onone -D REBUILT kcchecks.swift -o kcchecks
+codesign --force --options runtime --sign "$SIGN_ID" --identifier de.procession.kcchecks kcchecks
+./kcchecks a-sign none
+# K6   expected: deleted, then "not found" three times
+./kcchecks a-delete none
+./kcchecks a-sign none
+./kcchecks-other a-sign none
+security find-generic-password -s procession-kcchecks-test -a procession-kcchecks-test-none -w
+# K7   expected: one presence prompt for kcchecks; for the other, the keychain dialog first (Deny)
+./kcchecks a-make presence
+./kcchecks a-sign presence
+./kcchecks-other a-sign presence
+# K8   expected: refused, code -34018. If refused, skip K9 to K11
+./kcchecks b-make none
+# K9
+./kcchecks b-sign none
+# K10
+./kcchecks-other b-sign none
+# K11
+./kcchecks b-delete none
+./kcchecks b-sign none
+
+# clean-up
+./kcchecks remove-all
+rm -f kcchecks kcchecks-other
+```
+
+### 8.5 What was done by the author, and what is not verified
+
+- **Type-checked:** `swiftc -typecheck kcchecks.swift`, and with `-D
+  OTHER`, `-D SAMETEAM`, `-D REBUILT`: exit 0 each time, with exactly two
+  warnings each, both that a call is deprecated since macOS 10.10 "with
+  SecKeychain": `SecTrustedApplicationCreateFromPath` and `SecAccessCreate`.
+  Never built into a binary, never signed, never run.
+- **The two deprecated calls are a finding in themselves.** An access list
+  that names a program is made with the old keychain interface, which
+  Apple has marked as deprecated for years and still ships. Way A as the
+  list describes it rests on that interface. (Without those two calls a new
+  item gets the system's default access list, which I believe is the same
+  one entry; the program sets it explicitly so that nothing rests on a
+  default.)
+- **The designated requirement is printed, not set, by the program.** A
+  program cannot hand the keychain a requirement text through a public
+  call that I know of; the access list takes "this program" and the system
+  records the program's designated requirement. That requirement comes from
+  the signature. For code signed with a Developer ID it names the
+  identifier and the team, not the build, which is why K5 is expected to
+  pass. If you want it stated at signing time and not left to `codesign`'s
+  default, the `codesign` line takes `-r='designated => …'`; I did not put
+  that in, because the text needs your team identifier and the default is
+  expected to be the same.
+- **Not verified**, from memory and not looked up: everything in the
+  "Expected" column; the numbers -25300 (not found) and -34018 (missing
+  entitlement); that a bare signed command line program is refused in K8.
+  If a row comes out otherwise, the row is right and this text is wrong.
+
+### 8.6 Optional, after K11
+
+Not in the designer's list. Nothing depends on them; leave them out if the
+sitting is over.
+
+| # | Do | What it would tell | What happened |
+|---|---|---|---|
+| X1 | `make kc-sameteam SIGN_ID="$SIGN_ID"`, then with a key made as in K1: `./kcchecks-sameteam a-sign none` (Deny if asked) | Whether another program signed with **your own identity** under another identifier is asked or let in. "Let in" would mean every program of yours can use pledge's keys | |
+| X2 | With a key made as in K1: `./kcchecks-other a-sign none` and press **Allow** (once, not "Always Allow"); then the same line again | Whether "Allow" holds for one reading only | |
+| X3 | Way B with the entitlement, only if K8 was refused and you want to see it work: an App ID `de.procession.kcchecks` and a macOS provisioning profile for it in your developer account (Developer ID type), then `make kc-bundle SIGN_ID="$SIGN_ID" TEAM_ID=<ten characters> PROFILE=<the .provisionprofile file>` and K8 to K11 with `./KCChecks.app/Contents/MacOS/kcchecks` in the place of `./kcchecks` | Whether way B can be had at all for a program like pledge's key holder, and at what price. Untried in every part: the bundle's layout, the three entitlements the Makefile writes, and whether a bundle's program started from a Terminal counts as the bundle. Remove with `./KCChecks.app/Contents/MacOS/kcchecks remove-all` **before** `make kc-clean`; the App ID and the profile stay in your account until you delete them there | |
+| X4 | The hardened runtime, which `../../doc/keys-on-a-mac.md` (section 5, point 7) counts on and no other check covers. Uses the two programs as built in 8.1; no key is made or used (without a verb the program prints its signature and its usage, and stops). **A library by environment variable:** `printf '#include <unistd.h>\n__attribute__((constructor)) static void injected(void) { write(2, "INJECTED\\n", 9); }\n' > inject.c`, then `clang -dynamiclib inject.c -o inject.dylib`, then `DYLD_INSERT_LIBRARIES="$PWD/inject.dylib" ./kcchecks-other` and `DYLD_INSERT_LIBRARIES="$PWD/inject.dylib" ./kcchecks`. **A debugger:** `lldb --batch -o "process launch" ./kcchecks-other` and `lldb --batch -o "process launch" ./kcchecks` (the system may first ask once for permission to use developer tools; that is not the finding). Afterwards `rm -f inject.c inject.dylib` | For `kcchecks-other` (ad hoc, no hardened runtime), the control: the line `INJECTED` appears before the program's own lines, and `lldb` runs it to its usage text. For `kcchecks` (your identity, `--options runtime`): **no** `INJECTED` line, and `lldb` reports that it could not launch or attach. If `kcchecks` shows `INJECTED` or runs under `lldb`, the hardened runtime does not protect a program signed this way, and attack 4 of that document stands open. Untried: I did not compile the library or run either line | |

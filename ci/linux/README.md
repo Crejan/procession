@@ -14,8 +14,8 @@ The result is `RESULT.txt` in the result directory (default: a new directory und
 `--out DIR` to choose): PASS or FAIL per step, the commit, the image, kernel and architecture, and every log whole. The logs
 are also files in `logs/`.
 
-**The container part of this has never run.** It was written where the tool answers "Operation not permitted". Read
-"NEVER RUN" at the end before trusting anything here.
+It was written where the tool answers "Operation not permitted". The owner has since run it (2026-11-20, three runs; see
+"What has run, and what never has" at the end). What was added after those runs has not run.
 
 ## What a run does
 
@@ -27,7 +27,8 @@ are also files in `logs/`.
 | `prepare` | root | checks the image tool by tool, clones the commit as the user `builder`, writes kernel, architecture and versions |
 | `fetch` | builder | `cargo fetch --locked`: the only step inside that uses the network |
 | `test-umask-022`, `-002`, `-077` | builder | `cargo test --workspace --offline --no-fail-fast -- --show-output` under that umask, every strict switch set |
-| `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings` |
+| `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings`: the workspace as one build, features unified |
+| `clippy-sets` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of p-act and of p-ermit on its own |
 | `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
 | `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
 | `admin-undo` | root | its `undo-administrators.sh`, then a look for leftovers (accounts, group, directories) |
@@ -109,6 +110,29 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs and the guard.
 | `PLEDGE_REQUIRE_SSHD=1` | p-ledge `tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
 | `PRESERVE_TESTS_STRICT=1` | p-reserve `tests/repo.rs`: file names that are not UTF-8. p-reserve-core `tests/engine.rs`: the `restic` binary |
 | `PLACE_TESTS_STRICT=1` | p-lace `tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
+
+**There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`
+and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
+socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
+p-reserve-core `PRESERVE_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
+empty and `0` as not set, the other three count any value as set. The test steps set all five to `1` for the whole
+workspace run, so every crate that has a strict mode runs in it. A sixth variable added in a crate would not be set here
+until it is added to `STRICT_ENV`: the list is kept by hand, checked against `grep -rn 'REQUIRE\|_STRICT' crates` (last on
+integration at 5c4c5af: these five and no other).
+
+p-lace in strict mode (all `PLACE_TESTS_STRICT`): `tests/app_js.rs` and `tests/ui.rs` need `node` (in the image: Debian's
+`nodejs`, no npm); `tests/socket.rs` needs a directory `/tmp/claude` it can write in and has no other place (see "What the
+first runs showed"); `tests/identity.rs`, `host_cmd.rs` and `cli.rs` need the running uid to have an account and groups
+with usable names, and peer credentials.
+
+**Clippy per feature set.** The step `clippy` is the workspace as one build, where cargo unifies features: it does not show
+what only one feature set shows. The step `clippy-sets` runs the workspace's own `crates/p-act/proposals/clippy-sets.sh`
+unchanged, so the list of sets is in one place, there. On integration at 5c4c5af that list has, for p-act: default,
+`--no-default-features`, `service`, `service-http`, `https-client`, `--no-default-features --features https-client`,
+`broker-tls`, `service-broker`, `pact`, `pact-tls`, `toml`, `guard-preserve-order`, and two combinations; for p-ermit: default,
+`toml`, `json`, `test-support`, and all three. It has no `broker-test-support`, and p-act's `Cargo.toml` at that commit has
+no feature of that name: if the sweep on the Mac runs that set, it is not in the script this step runs. The script stops at
+the first set that fails.
 
 p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only part is the ignored test `stage1_sudo`
 (`PROBE_STAGE1_SUDO=1`), which is `stage-a3`; p-age's is the administrators' check.
@@ -324,10 +348,44 @@ as the person. What must be decided with the scripts' author: how the driver kno
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
 
-## NEVER RUN
+## What the first runs showed
+
+The owner's run of 2026-11-20 at 807ccc2 (Rust 1.97.0, kernel 6.18.15, aarch64, about 19 minutes): every step PASS except
+the three test runs, each failing in p-lace only, for three different reasons. None of them is changed silently here.
+
+1. **node was not in the image.** `the_script_does_what_the_pages_expect_of_it` (app_js) and `the_script_is_valid_javascript`
+   (ui) said "SKIPPED: node is not installed" and failed in strict mode. Now in the image (`nodejs`).
+2. **`/tmp/claude` does not exist in the container, and p-lace's `tests/socket.rs` has no other place.** Six tests said
+   "SKIPPED: cannot make a directory under /tmp/claude" and failed in strict mode. The other crates fall back to the system's
+   temporary directory when `/tmp/claude` is not there (p-act `PACT_TEST_DIR`, p-age `PAGE_TEST_DIR`); p-lace's socket tests
+   name `/tmp/claude` alone. **Not added here:** making that directory in `prepare` would hide that these tests cannot run on
+   any Linux host that is not this sandbox. It is one line (`install -d -o builder -g builder -m 0700 /tmp/claude`) if the
+   decision is that the container should have it; the other way is a fallback in the test, as its neighbours have.
+3. **A test of the workspace that fails on Debian for a reason of its own:** `reserve_and_release_on_a_host_run_the_helper_through_sudo`
+   (p-lace `tests/host_cmd.rs`). Its stand-in for sudo is a `#!/bin/sh` script that records its arguments with
+   `echo "$@"`, and the first argument is `-n`. Debian's sh (dash) takes that `-n` as echo's own option: no `-n` in the line
+   and no newline, so the log is one line where the test expects two. macOS's sh prints `-n ...` and a newline. `printf '%s\n'
+   "$*"` in that script would say the same on both. This is in `crates/`, not mine to change.
+
+So with node in the image, the test steps will still fail until 2 and 3 are decided. The only `SKIPPED` left as a warning
+was p-rover's `ethtool_captures`.
+
+## What has run, and what never has
+
+Run by the owner on 2026-11-20 with the real tool (three runs, the last at 807ccc2): the image build, the volume and the
+container, the copy in and out, the clone, the fetch, the three test runs (failing as above), `clippy`, `pact-guard`,
+`admin-check` and its undo, `syslog`, Stage A a1 to a3 and its undo, `collect`, `cleanup`. All of that was the state before
+node and `clippy-sets` were added.
+
+Not run since those were added, or never: the image with `nodejs` (the package name is Debian's; whether its node is new
+enough for `tests/app_js_test.js` is not known); the step `clippy-sets`; `--only` and `--keep` (unless the owner used them);
+`--rust 1.91.0`; the Ctrl-C path; everything of tier 2. The list below is the one written before the first run and is kept
+as it was.
+
+## NEVER RUN (as written before the first run)
 
 Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
-211 checks, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
+219 checks at the time of the last change, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
 `inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
 against `tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
 with its commands, deletion, `--keep`, `--only`, the refusals, and that the checkout is unchanged afterwards).

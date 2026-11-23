@@ -157,6 +157,19 @@ fn golden_the_settings_members_and_their_defaults() {
     ] {
         let _ = writeln!(out, "{what}: {}", p_robe::config::Config::parse(text).unwrap_err());
     }
+    // The broker form (a `broker` member): what it is made of, and the refusals that are its own.
+    let block = r#""broker":{"address":"broker.example:8443","tls_root":"/etc/probe/root.pem","site_ca":"/etc/probe/site-ca.pub"}"#;
+    let _ = writeln!(out, "broker form: {:#?}", p_robe::config::Form::parse(&format!("{{{block}}}")).unwrap());
+    for (what, text) in [
+        ("broker with a local member", format!(r#"{{{block},"person":"jan"}}"#)),
+        ("broker with two local members", format!(r#"{{{block},"pledge_socket":"/c","confirmed_key":"/a"}}"#)),
+        ("broker: an unknown member", format!(r#"{{{block},"nonsense":1}}"#)),
+        ("broker: a block member that is not known", r#"{"broker":{"nonsense":1}}"#.to_string()),
+        ("broker: a block member missing", r#"{"broker":{"address":"b:1"}}"#.to_string()),
+        ("broker: a member given twice", format!(r#"{{{block},"broker":{{}}}}"#)),
+    ] {
+        let _ = writeln!(out, "{what}: {}", p_robe::config::Form::parse(&text).unwrap_err());
+    }
     check("settings.txt", &out);
 }
 

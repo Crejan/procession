@@ -90,9 +90,10 @@ pub fn judge(lock_problem: Option<&str>, euid: u32, test_verbs: bool, certificat
 pub fn run(env: &Env, _args: &[String], answer: &mut Answer<'_>) -> Result<u8, Full> {
     let test_verbs = cfg!(feature = "test-verbs");
     let lock_problem = lock::directory_problem(&env.lock_dir);
-    let cert_path = config::certificate_path(
-        config::Config::load_optional(std::path::Path::new(config::DEFAULT_FILE)).ok().flatten().as_ref(),
-    );
+    let cert_path = config::Form::load_optional(std::path::Path::new(config::DEFAULT_FILE))
+        .ok()
+        .flatten()
+        .map_or_else(|| config::certificate_path(None), |form| form.certificate_path());
     let certificate = look_at_certificate(&cert_path, Timestamp::now().map_or(0, Timestamp::unix));
     let prover = crate::prover::program(env);
     let prover_problem = prover.check().err().map(|failure| failure.code());

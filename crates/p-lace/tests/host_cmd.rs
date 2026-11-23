@@ -775,7 +775,7 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     let sudo = write_script(
         d.path(),
         "sudo",
-        &format!("#!/bin/sh\necho \"$@\" >> '{}'\nshift\nshift\nSUDO_UID={uid} SUDO_USER={login} exec '{}' --config '{}' \"$@\"\n", log.display(), env!("CARGO_BIN_EXE_place"), cfg.display()),
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nshift\nshift\nSUDO_UID={uid} SUDO_USER={login} exec '{}' --config '{}' \"$@\"\n", log.display(), env!("CARGO_BIN_EXE_place"), cfg.display()),
     );
     // a server that nobody listens on: the helper must refuse and say which server
     std::fs::write(&cfg, "[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\nstate_dir_is_not_a_key = 1\n").unwrap();

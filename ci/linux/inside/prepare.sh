@@ -17,7 +17,7 @@ need_root
 [ "$(uname -s)" = Linux ] || stop "this is not Linux: $(uname -s)"
 # Every tool a later step needs, so that a missing one is said here, once, by name, and not in the middle of a check.
 for tool in id stat getent awk sed grep su mktemp install pgrep pkill sleep date tr wc tar git hostname \
-  groupadd useradd userdel groupdel usermod ssh ssh-keygen openssl sudo visudo logger flock rsyslogd restic cc; do
+  groupadd useradd userdel groupdel usermod ssh ssh-keygen openssl sudo visudo logger flock rsyslogd restic cc node; do
   command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed in the image (ci/linux/Containerfile names what each package is for)"
 done
 [ -x /usr/sbin/sshd ] || [ -x /usr/bin/sshd ] || stop "sshd is not installed in the image (p-ledge's login test, PLEDGE_REQUIRE_SSHD, looks for /usr/sbin/sshd or /usr/bin/sshd)"

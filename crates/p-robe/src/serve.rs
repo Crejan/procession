@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::audit::{Audit, Syslog};
-use crate::config::Config;
+use crate::config::Form;
 use crate::runner::SudoRunner;
 use crate::service::Service;
 
@@ -22,22 +22,28 @@ fn shown(message: &str) -> String {
     crate::text_rule::visible(message, 600).0
 }
 
-/// Builds the service a configuration describes.
+/// Builds the service a configuration describes, of either form.
 ///
 /// # Errors
 /// What is missing or wrong, in words.
-pub fn build(config: &Config) -> Result<Service, String> {
-    let uid = match config.pledge_uid {
-        Some(uid) => uid,
-        None => config
-            .pledge_socket
-            .parent()
-            .and_then(|dir| dir.metadata().ok())
-            .map(|meta| meta.uid())
-            .ok_or("pledge_uid is not set and the socket's directory cannot be read")?,
-    };
+pub fn build(form: &Form) -> Result<Service, String> {
     // The service resolves its own defaults (the host, the user of the socket); the shared rules are `p_act`'s.
-    let settings = config.settings(config.host.clone().unwrap_or_else(crate::kit::hostname), uid)?;
+    let host = form.host().map_or_else(crate::kit::hostname, str::to_string);
+    let settings = match form {
+        Form::Local(config) => {
+            let uid = match config.pledge_uid {
+                Some(uid) => uid,
+                None => config
+                    .pledge_socket
+                    .parent()
+                    .and_then(|dir| dir.metadata().ok())
+                    .map(|meta| meta.uid())
+                    .ok_or("pledge_uid is not set and the socket's directory cannot be read")?,
+            };
+            config.settings(host, uid)?
+        }
+        Form::Broker(file) => file.settings(host)?,
+    };
     let syslog = Syslog::new();
     let log = Box::new(move |line: &str| {
         let _ = syslog.write(line);
@@ -46,7 +52,7 @@ pub fn build(config: &Config) -> Result<Service, String> {
         &settings,
         crate::service::ProbeActions::new(Box::new(SudoRunner {
             sudo: PathBuf::from("/usr/bin/sudo"),
-            probe: config.probe.clone(),
+            probe: form.probe().to_path_buf(),
             limit: crate::runner::RUN_LIMIT,
         })),
         log,
@@ -63,24 +69,28 @@ pub fn serve(args: &[&str]) -> u8 {
             return 64;
         }
     };
-    let built = Config::load(Path::new(path)).and_then(|config| build(&config).map(|service| (config, service)));
-    let (config, service) = match built {
+    let built = Form::load(Path::new(path)).and_then(|form| build(&form).map(|service| (form, service)));
+    let (form, service) = match built {
         Ok(built) => built,
         Err(why) => {
             eprintln!("probe serve: {}", shown(&why));
             return 64;
         }
     };
-    eprintln!(
-        "probe serve: for {}, pledge {}",
-        config.person,
-        if service.pledge().is_some_and(crate::pledge::reachable) {
-            "reachable"
-        } else {
-            "not reachable (calls will be unavailable until it is)"
-        }
-    );
-    let listener = match config.http_settings() {
+    match &form {
+        Form::Local(config) => eprintln!(
+            "probe serve: for {}, pledge {}",
+            config.person,
+            if service.pledge().is_some_and(crate::pledge::reachable) {
+                "reachable"
+            } else {
+                "not reachable (calls will be unavailable until it is)"
+            }
+        ),
+        // Nothing is tried at start: the first call finds out whether the broker is there (its own pacing and the not-ready rules).
+        Form::Broker(file) => eprintln!("probe serve: approvals from the broker at {}", shown(&file.broker.address)),
+    }
+    let listener = match form.http_settings() {
         Ok(settings) => settings,
         Err(why) => {
             eprintln!("probe serve: {}", shown(&why));
@@ -113,17 +123,18 @@ pub fn run(settings: &crate::http::HttpSettings, service: Arc<Service>) -> Resul
 ///
 /// # Errors
 /// A settings file that exists and does not parse: a renewal does not guess then.
-pub fn setup_defaults(config: Option<&Config>, hostname: &str) -> Result<(PathBuf, String, PathBuf), String> {
+pub fn setup_defaults(config: Option<&Form>, hostname: &str) -> Result<(PathBuf, String, PathBuf), String> {
     let Some(config) = config else {
         return Ok((PathBuf::from(crate::config::DEFAULT_HOST_KEY), hostname.to_string(), PathBuf::from("/etc/probe")));
     };
-    let out = config.service_key.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    if config.service_key.file_name().and_then(|n| n.to_str()) != Some("service-key") {
+    let service_key = config.service_key();
+    let out = service_key.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    if service_key.file_name().and_then(|n| n.to_str()) != Some("service-key") {
         return Err(
             "service_key must be named service-key: setup keeps the key and the certificate beside each other".into()
         );
     }
-    Ok((config.host_key.clone(), config.host.clone().unwrap_or_else(|| hostname.to_string()), out))
+    Ok((config.host_key().to_path_buf(), config.host().map_or_else(|| hostname.to_string(), str::to_string), out))
 }
 
 /// `probe setup [--host-key <file>] [--host <name>] [--out <dir>]`. With no arguments it renews, from
@@ -148,7 +159,7 @@ pub fn setup(args: &[&str]) -> u8 {
         }
     }
     let hostname = crate::kit::hostname();
-    let config = match Config::load_optional(Path::new(crate::config::DEFAULT_FILE)) {
+    let config = match Form::load_optional(Path::new(crate::config::DEFAULT_FILE)) {
         Ok(config) => config,
         Err(why) => {
             eprintln!("probe setup: {}", shown(&why));
@@ -202,8 +213,8 @@ mod tests {
 
     const MINIMAL: &str = r#"{"person":"jan","confirmed_key":"/k/c.pub","automatic_key":"/k/a.pub","pledge_socket":"/run/p/service.sock"}"#;
 
-    fn with(extra: &str) -> Config {
-        Config::parse(&format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))).unwrap()
+    fn with(extra: &str) -> Form {
+        Form::parse(&format!("{}, {extra}}}", MINIMAL.trim_end_matches('}'))).unwrap()
     }
 
     #[test]
@@ -216,7 +227,7 @@ mod tests {
         let config = with(r#""host":"a.example","host_key":"/k/host","service_key":"/srv/probe/service-key""#);
         let (key, host, out) = setup_defaults(Some(&config), "h.example").unwrap();
         assert_eq!((key, host.as_str(), out), (PathBuf::from("/k/host"), "a.example", PathBuf::from("/srv/probe")));
-        let minimal = Config::parse(MINIMAL).unwrap();
+        let minimal = Form::parse(MINIMAL).unwrap();
         assert_eq!(setup_defaults(Some(&minimal), "h.example").unwrap().2, PathBuf::from("/etc/probe"));
     }
 

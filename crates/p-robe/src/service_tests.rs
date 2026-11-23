@@ -29,6 +29,7 @@ use crate::runner::InProcess;
 use crate::service::{Handled, SERVICE_NAME, Service, Settings, ToolCall};
 use crate::store::UsedStore;
 
+mod broker;
 mod golden;
 
 const HOST: &str = "testhost";

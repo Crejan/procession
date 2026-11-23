@@ -3250,6 +3250,7 @@ dependencies = [
  "libc",
  "p-act",
  "p-ermit",
+ "rcgen",
  "serde",
  "serde_json",
  "tempfile",

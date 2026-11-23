@@ -7,21 +7,16 @@
 //! resolution, `connect_timeout`, a real listener), which is the last test, **skipped unless a port can be bound**, and
 //! failing instead under `PACT_REQUIRE_TCP=1`. The real broker, `p-age`, is exercised in `p-age`'s tests.
 
-use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::AtomicUsize;
-
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
 use super::*;
 use crate::DocumentHash;
-use crate::broker::{FromService, ToService};
-use crate::clearance::{Clearance, approval_hash};
-use crate::exchange::{Answer, Approved as ApprovedAnswer, ClearanceAnswer, LineBuffer, Submit};
+use crate::broker::FromService;
+use crate::exchange::{LineBuffer, Message};
+use crate::service::broker_testkit::{
+    Conn, DECLINED, Got, Offer, ScriptedBroker, Site, TestTls, error_line as error, raw_answer as raw,
+};
 use crate::service::{Approver, BrokerLink, BrokerParts, Timing};
-use crate::sign::sign_clearance;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 
 /// The times, scaled so that a test does not wait ninety seconds.
 /// The times of the two tests that are about silence itself (3 s, not 90): the only ones that wait for it.
@@ -39,343 +34,36 @@ const TIMING: Timing = Timing {
 };
 
 // ---------------------------------------------------------------------------
-// The scripted broker
-// ---------------------------------------------------------------------------
-
-struct Tls {
-    root_pem: String,
-    server: Arc<rustls::ServerConfig>,
-}
-
-impl Tls {
-    /// A test CA and a server certificate for the DNS name `name`.
-    fn new(name: &str) -> Tls {
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
-        let server_key = KeyPair::generate().unwrap();
-        let params = CertificateParams::new(vec![name.to_owned()]).unwrap();
-        let server = params.signed_by(&server_key, &Issuer::new(ca_params, &ca_key)).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(server.pem().as_bytes()).collect::<Result<_, _>>().unwrap();
-        let key = PrivateKeyDer::from_pem_slice(server_key.serialize_pem().as_bytes()).unwrap();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .unwrap();
-        Tls { root_pem: ca.pem(), server: Arc::new(config) }
-    }
-}
-
-/// What one read on a scripted connection came to.
-enum Got {
-    Line(String),
-    Quiet,
-    Closed,
-}
-
-/// One connection, seen from the broker's end.
-struct Conn {
-    tls: rustls::StreamOwned<rustls::ServerConnection, UnixStream>,
-    lines: LineBuffer,
-    /// How many connections came before this one.
-    index: usize,
-    seen: Arc<Mutex<Vec<(usize, String)>>>,
-}
-
-impl Conn {
-    fn read(&mut self, wait: Duration) -> Got {
-        loop {
-            if let Ok(Some(line)) = self.lines.next_line() {
-                let line = String::from_utf8_lossy(&line).into_owned();
-                self.seen.lock().unwrap().push((self.index, line.clone()));
-                return Got::Line(line);
-            }
-            let _ = self.tls.sock.set_read_timeout(Some(wait));
-            let mut chunk = [0_u8; 4096];
-            match self.tls.read(&mut chunk) {
-                Ok(0) => return Got::Closed,
-                Ok(n) => self.lines.push(&chunk[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    return Got::Quiet;
-                }
-                Err(_) => return Got::Closed,
-            }
-        }
-    }
-
-    /// The service's first line, which is its `submit`.
-    fn submit(&mut self) -> Submit {
-        let Got::Line(line) = self.read(Duration::from_secs(30)) else { panic!("no submit") };
-        match FromService::parse(line.as_bytes()) {
-            Ok(FromService::Exchange(message)) => match *message {
-                Message::Submit(submit) => submit,
-                other => panic!("the first line is not a submit: {other:?}"),
-            },
-            other => panic!("the first line is not a submit: {other:?}"),
-        }
-    }
-
-    /// What the broker's side exports from this connection: the same label, no context, the same length as `p-age` derives.
-    fn binding(&self) -> [u8; crate::broker::TLS_EXPORTER_LENGTH] {
-        let mut out = [0_u8; crate::broker::TLS_EXPORTER_LENGTH];
-        self.tls
-            .conn
-            .export_keying_material(&mut out, crate::broker::TLS_EXPORTER_LABEL, crate::broker::TLS_EXPORTER_CONTEXT)
-            .expect("the handshake is complete");
-        out
-    }
-
-    fn send(&mut self, bytes: &[u8]) {
-        let _ = self.tls.write_all(bytes);
-        let _ = self.tls.flush();
-    }
-
-    /// Answers every `ping` with a `pong` for `how_long`, and returns what was read besides.
-    fn pong_for(&mut self, how_long: Duration) {
-        let until = Instant::now() + how_long;
-        while Instant::now() < until {
-            if let Got::Line(line) = self.read(Duration::from_millis(10))
-                && line.contains("\"type\":\"ping\"")
-            {
-                self.send(b"{\"schema_version\":1,\"type\":\"pong\"}\n");
-            }
-        }
-    }
-
-    /// Reads until a line containing `needle` arrives or the connection ends; whether it came.
-    fn wait_for(&mut self, needle: &str, within: Duration) -> bool {
-        let until = Instant::now() + within;
-        while Instant::now() < until {
-            match self.read(Duration::from_millis(10)) {
-                Got::Line(line) if line.contains(needle) => return true,
-                Got::Closed => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-}
-
-type Script = Arc<dyn Fn(&mut Conn) + Send + Sync>;
-
-struct Scripted {
-    dir: PathBuf,
-    socket: PathBuf,
-    stop: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<(usize, String)>>>,
-    connections: Arc<AtomicUsize>,
-}
-
-impl Scripted {
-    fn start(server: Arc<rustls::ServerConfig>, script: Script) -> Scripted {
-        let base = if Path::new("/tmp/claude").is_dir() { PathBuf::from("/tmp/claude") } else { std::env::temp_dir() };
-        let dir = base.join(format!("pb{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("broker.sock");
-        let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
-        listener.set_nonblocking(true).unwrap();
-        let (stop, seen, connections) =
-            (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicUsize::new(0)));
-        let (st, sn, cn) = (stop.clone(), seen.clone(), connections.clone());
-        std::thread::spawn(move || {
-            while !st.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        stream.set_nonblocking(false).unwrap();
-                        let index = cn.fetch_add(1, Ordering::SeqCst);
-                        let (server, script, seen) = (server.clone(), script.clone(), sn.clone());
-                        std::thread::spawn(move || {
-                            let Ok(conn) = rustls::ServerConnection::new(server) else { return };
-                            let mut conn = Conn {
-                                tls: rustls::StreamOwned::new(conn, stream),
-                                lines: LineBuffer::new(),
-                                index,
-                                seen,
-                            };
-                            script(&mut conn);
-                        });
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
-                }
-            }
-        });
-        Scripted { dir, socket, stop, seen, connections }
-    }
-
-    fn connections(&self) -> usize {
-        self.connections.load(Ordering::SeqCst)
-    }
-
-    /// What the service sent on connection `index`.
-    fn lines(&self, index: usize) -> Vec<String> {
-        self.seen.lock().unwrap().iter().filter(|(i, _)| *i == index).map(|(_, l)| l.clone()).collect()
-    }
-
-    /// As [`Scripted::count`] after waiting up to two seconds for at least `at_least`: the broker's thread reads what the
-    /// service wrote a moment after the service has gone on.
-    fn count_soon(&self, kind: &str, at_least: usize) -> usize {
-        let started = Instant::now();
-        while self.count(kind) < at_least && started.elapsed() < Duration::from_secs(15) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.count(kind)
-    }
-
-    /// How many lines of this `type` the service sent, on any connection.
-    fn count(&self, kind: &str) -> usize {
-        let needle = format!("\"type\":\"{kind}\"");
-        self.seen.lock().unwrap().iter().filter(|(_, l)| l.contains(&needle)).count()
-    }
-}
-
-impl Drop for Scripted {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The site: its CA, the person's approval keys, the broker's key
-// ---------------------------------------------------------------------------
-
-#[derive(Clone)]
-struct Keys {
-    confirmed: PathBuf,
-    broker: PathBuf,
-    /// A key of the person that the site CA never certified.
-    uncertified: PathBuf,
-    site_ca_line: String,
-    /// **The one clock**: the scripted broker dates a clearance by it and the service reads it (`Service::with_clock`), so
-    /// that no real time passes between the two and a boundary (60 s ahead, 60 s behind) is exact on any machine. It is
-    /// frozen at the time the rig was made; a test that needs time to pass moves it.
-    clock: Arc<std::sync::atomic::AtomicI64>,
-}
-
-impl Keys {
-    /// What time it is for the site, in seconds.
-    fn now(&self) -> i64 {
-        self.clock.load(Ordering::SeqCst)
-    }
-}
-
-impl Keys {
-    fn new(base: &Path) -> Keys {
-        // Beside the Pki's own keys, which have the same names.
-        let dir = &base.join("site");
-        std::fs::create_dir_all(dir).unwrap();
-        let site = key(dir, "site-ca");
-        let certified = |name: &str, principal: &str| {
-            let path = key(dir, name);
-            keygen(&[
-                "-q",
-                "-s",
-                site.to_str().unwrap(),
-                "-I",
-                name,
-                "-n",
-                principal,
-                "-V",
-                "20200101Z:20990101Z",
-                "-O",
-                "clear",
-                &format!("{}.pub", path.display()),
-            ]);
-            path
-        };
-        Keys {
-            confirmed: certified("confirmed", "jan:confirmed"),
-            broker: certified("broker-key", "broker"),
-            uncertified: key(dir, "uncertified"),
-            site_ca_line: std::fs::read_to_string(dir.join("site-ca.pub")).unwrap().trim().to_owned(),
-            clock: Arc::new(std::sync::atomic::AtomicI64::new(Timestamp::now().unwrap().unix())),
-        }
-    }
-}
-
-/// What a scripted broker says for an `approved`: the defaults are a good approval by the confirmed key and a good, fresh
-/// clearance by the broker's key over exactly that request and approval; a test changes one thing.
-struct Offer {
-    /// The site's time when the offer was made (`Keys::now`).
-    now: i64,
-    approval: String,
-    clearer: Signer,
-    /// Seconds from now.
-    at: i64,
-    request: DocumentHash,
-    names: String,
-}
-
-impl Offer {
-    fn new(keys: &Keys, submit: &Submit) -> Offer {
-        let approval = sign_approval(&Signer::certified(&keys.confirmed).unwrap(), submit.request()).unwrap();
-        Offer {
-            now: keys.now(),
-            clearer: Signer::certified(&keys.broker).unwrap(),
-            at: 0,
-            request: submit.hash(),
-            names: approval.clone(),
-            approval,
-        }
-    }
-
-    fn line(&self, submit: &Submit) -> Vec<u8> {
-        let at = Timestamp::from_unix(self.now + self.at).unwrap();
-        let clearance = Clearance::compose(self.request, approval_hash(&self.names), at).unwrap();
-        let sig = sign_clearance(&self.clearer, &clearance).unwrap();
-        let approved =
-            ApprovedAnswer::new(&self.approval, Some(ClearanceAnswer::new(clearance, &sig).unwrap())).unwrap();
-        let answer = Answer { request: submit.hash(), outcome: Answered::Approved(approved) };
-        ToService::Exchange(Box::new(Message::Answer(answer))).encode(ClearancePolicy::Required).unwrap()
-    }
-}
-
-/// An `answer` line written by hand, for what the codec would not write.
-fn raw(submit: &Submit, tail: &str) -> Vec<u8> {
-    format!("{{\"schema_version\":1,\"type\":\"answer\",\"request\":\"{}\",{tail}}}\n", submit.hash()).into_bytes()
-}
-
-fn error(code: &str) -> Vec<u8> {
-    format!("{{\"schema_version\":1,\"type\":\"error\",\"error\":\"{code}\"}}\n").into_bytes()
-}
-
-const DECLINED: &str = "\"result\":\"declined\"";
-
-// ---------------------------------------------------------------------------
 // The rig: the service for the broker, over a Unix socket
 // ---------------------------------------------------------------------------
 
 struct BrokerRig {
-    keys: Keys,
+    keys: Site,
     pki: Pki,
-    broker: Scripted,
+    broker: ScriptedBroker,
     service: Service<Demo>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
 impl BrokerRig {
-    fn new<S>(script: impl FnOnce(&Keys) -> S) -> BrokerRig
+    fn new<S>(script: impl FnOnce(&Site) -> S) -> BrokerRig
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
         BrokerRig::timed(script, TIMING)
     }
 
-    fn timed<S>(script: impl FnOnce(&Keys) -> S, timing: Timing) -> BrokerRig
+    fn timed<S>(script: impl FnOnce(&Site) -> S, timing: Timing) -> BrokerRig
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
-        let tls = Tls::new("broker.test");
-        BrokerRig::with(script, &tls.root_pem.clone(), tls.server, timing, "broker.test")
+        let tls = TestTls::new("broker.test");
+        BrokerRig::with(script, tls.root_pem(), tls.server(), timing, "broker.test")
     }
 
     /// `root` is what the service trusts, `server` what the broker presents, `name` what the service checks it for.
     fn with<S>(
-        script: impl FnOnce(&Keys) -> S,
+        script: impl FnOnce(&Site) -> S,
         root: &str,
         server: Arc<rustls::ServerConfig>,
         timing: Timing,
@@ -385,8 +73,8 @@ impl BrokerRig {
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
         let pki = Pki::new();
-        let keys = Keys::new(pki.dir.path());
-        let broker = Scripted::start(server, Arc::new(script(&keys)));
+        let keys = Site::new("jan");
+        let broker = ScriptedBroker::start_with(server, root.to_owned(), script(&keys));
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
         let settings = Settings::broker(BrokerParts {
@@ -397,11 +85,11 @@ impl BrokerRig {
             address: "broker.test:8443".into(),
             server_name: Some(name.into()),
             tls_root: root.into(),
-            site_ca: keys.site_ca_line.clone(),
+            site_ca: keys.site_ca_line().to_owned(),
         })
         .unwrap();
         let Approver::Broker(settled) = settings.approver() else { panic!("broker") };
-        let socket = broker.socket.clone();
+        let socket = broker.socket().to_path_buf();
         let connector =
             Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn crate::broker_tls::Wire>));
         let link = BrokerLink::with_connector(settled, connector, timing).unwrap();
@@ -409,10 +97,7 @@ impl BrokerRig {
             Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
                 .unwrap()
                 .with_broker_link(link)
-                .with_clock({
-                    let clock = Arc::clone(&keys.clock);
-                    Box::new(move || Timestamp::from_unix(clock.load(Ordering::SeqCst)).expect("a time"))
-                });
+                .with_clock(keys.service_clock());
         BrokerRig { keys, pki, broker, service, log }
     }
 
@@ -472,7 +157,7 @@ fn a_good_approval_and_a_fresh_clearance_are_performed_and_acknowledged_after_on
 
 #[test]
 fn what_is_wrong_with_the_approval_or_the_clearance_ends_the_call_unavailable_with_the_exact_reason_and_no_retry() {
-    type Change = fn(&Keys, &mut Offer);
+    type Change = fn(&Site, &mut Offer);
     let cases: [(&str, i64, Change, &str); 4] = [
         (
             "signed by the person's key, not the broker's",
@@ -514,20 +199,14 @@ fn what_is_wrong_with_the_approval_or_the_clearance_ends_the_call_unavailable_wi
             (rig.broker.connections(), rig.broker.count("submit")),
             (1, 1),
             "{what}: no retry: {line} {:?}",
-            rig.broker
-                .seen
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(i, l)| format!("{i}:{}", &l[..l.len().min(60)]))
-                .collect::<Vec<_>>()
+            rig.broker.seen().iter().map(|(i, l)| format!("{i}:{}", &l[..l.len().min(60)])).collect::<Vec<_>>()
         );
         assert_eq!(rig.broker.count_soon("ack", 1), 1, "{what}: acknowledged before it was verified");
         assert!(rig.service.actions.performed.lock().unwrap().is_empty(), "{what}: nothing was performed");
     }
 }
 
-/// The boundaries, **exact**: the scripted broker and the service read one frozen clock (`Keys::clock`), so nothing depends on
+/// The boundaries, **exact**: the scripted broker and the service read one frozen clock (`Site::now`), so nothing depends on
 /// how fast the machine is. A clearance is good while -60 <= now - at <= 60; 60 s ahead is the tolerated clock difference.
 #[test]
 fn a_clearance_is_good_from_sixty_seconds_behind_to_sixty_ahead_and_not_a_second_beyond() {
@@ -865,7 +544,7 @@ fn a_broker_that_only_pongs_until_the_deadline_ends_the_call_expired_at_it() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             std::thread::sleep(Duration::from_millis(300));
-            rig.keys.clock.fetch_add(10, Ordering::SeqCst);
+            rig.keys.advance(10);
         });
         rig.run(2)
     });
@@ -906,9 +585,9 @@ fn cancel_on_a_live_connection_is_sent_and_the_connection_closed() {
 #[test]
 fn a_broker_that_cannot_be_reached_is_tried_for_the_window_and_then_unavailable_with_the_reason() {
     // No server is listening: the socket does not exist.
-    let tls = Tls::new("broker.test");
-    let rig = BrokerRig::with(|_| |_: &mut Conn| {}, &tls.root_pem, tls.server.clone(), TIMING, "broker.test");
-    std::fs::remove_file(&rig.broker.socket).unwrap();
+    let tls = TestTls::new("broker.test");
+    let rig = BrokerRig::with(|_| |_: &mut Conn| {}, tls.root_pem(), tls.server(), TIMING, "broker.test");
+    std::fs::remove_file(rig.broker.socket()).unwrap();
     let started = Instant::now();
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
@@ -921,15 +600,15 @@ fn a_broker_that_cannot_be_reached_is_tried_for_the_window_and_then_unavailable_
 #[test]
 fn a_certificate_that_is_not_the_roots_or_not_for_the_name_is_refused_and_nothing_is_submitted() {
     // The broker presents a certificate of another CA.
-    let (ours, theirs) = (Tls::new("broker.test"), Tls::new("broker.test"));
+    let (ours, theirs) = (TestTls::new("broker.test"), TestTls::new("broker.test"));
     let rig = BrokerRig::with(
         |_| {
             |c: &mut Conn| {
                 let _ = c.read(Duration::from_millis(300));
             }
         },
-        &ours.root_pem,
-        theirs.server,
+        ours.root_pem(),
+        theirs.server(),
         TIMING,
         "broker.test",
     );
@@ -938,15 +617,15 @@ fn a_certificate_that_is_not_the_roots_or_not_for_the_name_is_refused_and_nothin
     assert!(exact_starts(&line, "no-route:broker-connect:tls:certificate"), "{line}");
     assert_eq!(rig.broker.count("submit"), 0, "nothing of the request went to a broker that could not prove itself");
     // The right CA, a certificate for another name.
-    let other = Tls::new("someone-else.test");
+    let other = TestTls::new("someone-else.test");
     let rig = BrokerRig::with(
         |_| {
             |c: &mut Conn| {
                 let _ = c.read(Duration::from_millis(300));
             }
         },
-        &other.root_pem,
-        other.server,
+        other.root_pem(),
+        other.server(),
         TIMING,
         "broker.test",
     );
@@ -973,11 +652,10 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
         }
     };
     let port = listener.local_addr().unwrap().port();
-    let tls = Tls::new("broker.test");
+    let tls = TestTls::new("broker.test");
     let pki = Pki::new();
-    // Made once: a second `Keys::new` in the same directory would ask `ssh-keygen` to overwrite the CA's key.
-    let keys = Keys::new(pki.dir.path());
-    let server = tls.server.clone();
+    let site = Site::new("jan");
+    let server = tls.server();
     std::thread::spawn(move || {
         let Ok((stream, _)) = listener.accept() else { return };
         let Ok(conn) = rustls::ServerConnection::new(server) else { return };
@@ -1006,8 +684,8 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
         max_waiting: 4,
         address: format!("localhost:{port}"),
         server_name: Some("broker.test".into()),
-        tls_root: tls.root_pem.clone(),
-        site_ca: keys.site_ca_line.clone(),
+        tls_root: tls.root_pem().to_owned(),
+        site_ca: site.site_ca_line().to_owned(),
     })
     .unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -1030,22 +708,19 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
 #[test]
 fn both_ends_of_one_connection_export_the_same_32_bytes_and_two_connections_export_different_ones() {
     use crate::broker_tls::{TlsLines, Wire, client_config};
-    let tls = Tls::new("broker.test");
+    let tls = TestTls::new("broker.test");
     let exported = Arc::new(Mutex::new(Vec::new()));
     let sink = exported.clone();
-    let broker = Scripted::start(
-        tls.server.clone(),
-        Arc::new(move |conn: &mut Conn| {
-            // Reading drives the handshake; the client sends a line once it is through.
-            if matches!(conn.read(Duration::from_secs(5)), Got::Line(_)) {
-                sink.lock().unwrap().push(conn.binding());
-            }
-        }),
-    );
-    let config = client_config(&tls.root_pem).unwrap();
+    let broker = ScriptedBroker::start_with(tls.server(), tls.root_pem().to_owned(), move |conn: &mut Conn| {
+        // Reading drives the handshake; the client sends a line once it is through.
+        if matches!(conn.read(Duration::from_secs(5)), Got::Line(_)) {
+            sink.lock().unwrap().push(conn.binding());
+        }
+    });
+    let config = client_config(tls.root_pem()).unwrap();
     let mut client_side = Vec::new();
     for _ in 0..2 {
-        let wire: Box<dyn Wire> = Box::new(UnixStream::connect(&broker.socket).unwrap());
+        let wire: Box<dyn Wire> = Box::new(UnixStream::connect(broker.socket()).unwrap());
         let mut lines = TlsLines::connect(config.clone(), "broker.test", wire, Duration::from_secs(5)).unwrap();
         client_side.push(lines.export_binding().unwrap());
         lines.write_line(b"x\n", Duration::from_secs(5)).unwrap();
@@ -1059,4 +734,34 @@ fn both_ends_of_one_connection_export_the_same_32_bytes_and_two_connections_expo
     assert_eq!(client_side, server_side, "one connection, one value at both ends");
     assert_ne!(client_side[0], client_side[1], "two connections, two values");
     assert_ne!(client_side[0], [0_u8; 32], "and it is not nothing");
+}
+
+// ---------------------------------------------------------------------------
+// The kit's own promises
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_kit_makes_new_directories_and_removes_them_when_what_made_them_is_dropped() {
+    let broker = ScriptedBroker::start(|_: &mut Conn| {});
+    let socket_dir = broker.socket().parent().unwrap().to_path_buf();
+    assert!(socket_dir.is_dir());
+    let other = ScriptedBroker::start(|_: &mut Conn| {});
+    assert_ne!(other.socket(), broker.socket(), "each broker has a directory of its own");
+    drop(broker);
+    assert!(!socket_dir.exists(), "the broker's directory is gone with it");
+    let site = Site::new("jan");
+    let clone = site.clone();
+    let key_dir = site.confirmed.parent().unwrap().to_path_buf();
+    assert!(key_dir.is_dir() && clone.confirmed.is_file());
+    drop(site);
+    assert!(key_dir.is_dir(), "a clone keeps it");
+    drop(clone);
+    assert!(!key_dir.exists(), "the site's directory is gone with the last clone");
+    // The clock is one: frozen until it is moved, and every clone and the service's reader see the same.
+    let site = Site::new("jan");
+    let (clone, read) = (site.clone(), site.service_clock());
+    let before = site.now();
+    assert_eq!((clone.now(), read().unix()), (before, before));
+    clone.advance(90);
+    assert_eq!((site.now(), read().unix()), (before + 90, before + 90));
 }
