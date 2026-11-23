@@ -1,0 +1,25 @@
+# procession
+
+Tools for diagnosing, operating and administering hosts and workstations, one
+Rust crate each in `crates/`; the crate table is in `README.md`.
+
+## Docs
+
+- The doc check, from the repository root: `docslint check`. Before a doc
+  commit: `docslint generate`, then `docslint check`. The config is
+  `docslint.toml`; `doc/generated/` is written by the generator only.
+- A page or a decision lives in the lowest directory that contains every
+  crate it concerns. One crate: `crates/<crate>/SPEC.md`, its `README.md`,
+  `crates/<crate>/doc/<topic>.md`, ADRs in `crates/<crate>/adr/`. Several
+  crates: `doc/<topic>.md`, ADRs in `doc/adr/`.
+- A `SPEC.md` is its crate's contract, including what is not built yet.
+
+## Tracker
+
+- Comment on an item: `bd comments add <id> -f <file>`.
+- File a new item: `bd create "<title>" -l proj:procession --body-file <file>`
+  (only the orchestrator files).
+
+## Code changes
+
+Run the sweep in the foreground: `sh ci/sweep/sweep.sh`.

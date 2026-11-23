@@ -1,0 +1,80 @@
+# docslint.toml - the documentation linter of procession (plugin docratchet).
+# A page or a decision lives in the lowest directory that contains every
+# crate it concerns: a crate's own pages under crates/<c>/, what spans
+# crates under doc/.
+
+extensions = ["ci.docslint_procession"]
+
+[tree]
+roots = ["doc", "crates/*", "ci/*"]
+exclude = [
+  # Data notes beside fixtures and vendored files, for good.
+  "crates/p-lace/assets/vendor/README.md",
+  "crates/p-ledge/testdata/README.md",
+  "crates/p-reserve/trial/README.md",
+  "crates/p-robe/tests/golden/README.md",
+  "crates/p-rover/tests/captures/README.md",
+  # Not converted yet; each leaves the list when it is.
+  "doc/fundament-approvals-note.md",
+  "crates/p-act/proposals/pact.md",
+  "crates/p-act/proposals/broker-service-side.md",
+  "crates/p-act/proposals/ssh-keygen.md",
+  "crates/p-age/proposals/admin-socket.md",
+  "crates/p-lace/proposals/service-needs.md",
+  "crates/p-lace/proposals/spec-changes.md",
+  "crates/p-lace/proposals/TRYOUT.md",
+  "crates/p-ledge/proposals/broker-connection.md",
+  "crates/p-ledge/proposals/control-sock.md",
+  "crates/p-ledge/proposals/record.md",
+  "crates/p-ledge/proposals/service-sock.md",
+  "crates/p-ledge/proposals/stage2-mac.md",
+  "crates/p-ledge/proposals/stage2-mac-checks/README.md",
+  "crates/p-reserve/proposals/socket-protocol.md",
+  "crates/p-robe/proposals/rating-rule.md",
+  "crates/p-robe/proposals/agent-to-service.md",
+  "crates/p-robe/proposals/RUNBOOK-stage1-linux.md",
+  "crates/p-rover/proposals/RUNBOOK-phase2-linux.md",
+]
+
+[homes]
+adr = ["doc/adr", "crates/*/adr"]
+concepts = ["doc", "crates/*/SPEC.md", "crates/*/README.md", "crates/*/doc", "ci/*/README.md"]
+incidents = ""
+generated = "doc/generated"
+
+[markers]
+# SPEC.md and README.md state their purpose by name.
+scope = ["doc", "crates/*/doc", "ci/*/README.md"]
+require = ["doc", "crates/*/doc", "ci/*/README.md"]
+
+[links]
+anchors = "github"
+
+[paths]
+# The top directories of the repository and of the crates.
+prefixes = ["doc/", "crates/", "ci/", "src/", "tests/", "contrib/", "assets/", "templates/",
+            "testdata/", "proposals/", "trial/"]
+relative_to = ["crates/*"]
+
+[review]
+contract = ["crates/*/SPEC.md"]
+
+[report]
+path = "doc/generated/warn-report.md"
+
+[checks]
+every_doc_file_is_adr_concept_incident_or_generated = "enforce"
+generated_docs_match_generator_output = "enforce"
+accepted_adr_is_not_modified = "enforce"
+every_adr_is_well_formed = "enforce"
+accepted_adr_carries_no_test_status = "enforce"
+every_adr_draft_link_resolves = "enforce"
+every_incident_record_is_well_formed = "off"
+incident_record_is_not_rewritten = "off"
+published_tree_matches_site_nav = "off"
+every_page_link_resolves = "enforce"
+concept_marker_names_only_its_purpose = "enforce"
+every_cited_path_exists = "warn"
+no_citation_names_a_line_number = "enforce"
+every_suppression_states_its_reason = "enforce"
+page_stays_within_its_budget = "warn"

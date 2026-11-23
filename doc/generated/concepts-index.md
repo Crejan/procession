@@ -1,0 +1,26 @@
+<!-- Machine-written by `docslint generate`. Edit what it is derived from, never this file. -->
+
+# Concepts
+
+One concept per topic, in the lowest directory that holds
+everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates/*/doc`, `ci/*/README.md`).
+
+| Concept | Purpose | Page |
+|---|---|---|
+| [The Linux test run, on the Mac](../../ci/linux/README.md) | Runbook | `ci/linux/README.md` |
+| [p-age - specification (draft)](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
+| [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
+| [p-lace - specification (draft)](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
+| [p-layer - specification (draft)](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
+| [p-ledge - specification (draft)](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
+| [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
+| [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
+| [p-reserve - specification (draft)](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
+| [p-robe - specification (draft)](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
+| [p-roc - specification (draft)](../../crates/p-roc/SPEC.md) | - | `crates/p-roc/SPEC.md` |
+| [p-rover - specification (draft)](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
+| [p-usher](../../crates/p-usher/README.md) | - | `crates/p-usher/README.md` |
+| [p-usher - specification (draft)](../../crates/p-usher/SPEC.md) | - | `crates/p-usher/SPEC.md` |
+| [Approvals - connections](../approval-connections.md) | Explanation | `doc/approval-connections.md` |
+| [Approvals - formats](../approval-formats.md) | Explanation | `doc/approval-formats.md` |
+| [Approvals - design](../approvals.md) | Explanation | `doc/approvals.md` |

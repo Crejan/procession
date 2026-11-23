@@ -5,19 +5,24 @@ It began with the processes of a realtime Linux host, and most of it is
 still about those. Each tool is its own crate and binary; they share one set
 of conventions, and the realtime tools one library.
 
-| Crate | Binary | Role | Spec |
+<!-- generated:crates BEGIN -->
+| Crate | Binary | Description | Page |
 |---|---|---|---|
-| `p-roc` | - | Library: reads and writes what the kernel knows about CPUs, threads, IRQs, sockets and devices (`/proc`, `/sys`) | [`crates/p-roc/SPEC.md`](crates/p-roc/SPEC.md) |
-| `p-usher` | `pusher` | Daemon: keeps unprivileged RT threads off the housekeeping CPUs; watchdog for starved housekeeping CPUs | [`crates/p-usher/SPEC.md`](crates/p-usher/SPEC.md) |
-| `p-rover` | `prover` | Diagnosis: one command per question, and `analyze`, which explores one process per cycle | [`crates/p-rover/SPEC.md`](crates/p-rover/SPEC.md) |
-| `p-layer` | `player` | Starts, places and tunes the processes of a host and shows them running; web UI | [`crates/p-layer/SPEC.md`](crates/p-layer/SPEC.md) |
-| `p-lumber` | `plumber` | Lists and subscribes to iceoryx2 services, decodes samples, measures rate, jitter and loss, benchmarks pub/sub | [`crates/p-lumber/SPEC.md`](crates/p-lumber/SPEC.md) |
-| `p-reserve` | `preserve` | Backups into a restic-format repository: runs them, keeps them fresh, browses and restores them; with `p-reserve-core` (library) and `p-reserve-gui` (desktop app); also on macOS | [`crates/p-reserve/SPEC.md`](crates/p-reserve/SPEC.md) |
-| `p-ledge` | `pledge` | Holds a person's keys on their own machine: an SSH agent with a rule per program, and the person's end of the approval system; macOS first | [`crates/p-ledge/SPEC.md`](crates/p-ledge/SPEC.md) |
-| `p-age` | `page` | The broker of the approval system: checks that a request may be put to a person, carries it there and back, registers delegations | [`crates/p-age/SPEC.md`](crates/p-age/SPEC.md) |
-| `p-robe` | `probe` | A host's diagnostics as a fixed table of rated verbs built on the tools above, offered to agents as a service that asks before it acts | [`crates/p-robe/SPEC.md`](crates/p-robe/SPEC.md) |
-| `p-act` | - | The formats the approval system's programs share: call, request, approval, clearance, rating, and their signatures through `ssh-keygen` | [`doc/approval-formats.md`](doc/approval-formats.md) |
-| `p-lace` | `place` | Resources and who holds them: reserve, release, share; hosts pull their reservation and warn at login; remote desktops through adapters (executables, JSON in and out); web UI, CLI, MCP. Phases 1 and 2 (register, import, web UI, HTTP API, CLI, the host side) | [`crates/p-lace/SPEC.md`](crates/p-lace/SPEC.md) |
+| `p-act` | `pact` | The formats the approval system's programs share: call, request, approval, clearance, rating, and their signatures | - |
+| `p-age` | `page` | The broker of the approval system: checks that a request may be asked, carries it to the person's machine and back, registers delegations | [`crates/p-age/SPEC.md`](crates/p-age/SPEC.md) |
+| `p-ermit` | - | Checks a settings file (regular, owned by root or the running user, not writable by group or others, size-limited) and reads who is on the other end of a Unix socket | [`crates/p-ermit/README.md`](crates/p-ermit/README.md) |
+| `p-lace` | `place` | Resources and who holds them: the register of things people reserve (core) | [`crates/p-lace/SPEC.md`](crates/p-lace/SPEC.md) |
+| `p-layer` | - | - | [`crates/p-layer/SPEC.md`](crates/p-layer/SPEC.md) |
+| `p-ledge` | `pledge` | Holds a person's keys on their own machine: an SSH agent with a rule per program, and the person's end of the approval system | [`crates/p-ledge/SPEC.md`](crates/p-ledge/SPEC.md) |
+| `p-lumber` | - | - | [`crates/p-lumber/SPEC.md`](crates/p-lumber/SPEC.md) |
+| `p-reserve` | `preserve` | Backups of a host or a workstation into a restic-format repository: runs them, keeps them fresh, browses and restores them | [`crates/p-reserve/SPEC.md`](crates/p-reserve/SPEC.md) |
+| `p-reserve-core` | - | Library behind p-reserve: named outcomes, freshness, the ledger and the engine seam | - |
+| `p-reserve-gui` | `preserve-gui` | Desktop app of p-reserve: the tray icon and the window onto the daemon | - |
+| `p-robe` | `probe` | Diagnostics of a host as a fixed table of rated verbs, offered to agents as a service that asks before it acts | [`crates/p-robe/SPEC.md`](crates/p-robe/SPEC.md) |
+| `p-roc` | - | Reads, and where asked writes, what the Linux kernel exposes about CPUs, threads, IRQs, sockets and devices | [`crates/p-roc/SPEC.md`](crates/p-roc/SPEC.md) |
+| `p-rover` | `prover` | Diagnoses realtime behaviour of a Linux host: threads, scheduling, IRQs, NICs, clocks, boot configuration; one command per question | [`crates/p-rover/SPEC.md`](crates/p-rover/SPEC.md) |
+| `p-usher` | `p-usher` | Keeps unprivileged SCHED_FIFO/SCHED_RR threads off the housekeeping CPUs of a realtime Linux host | [`crates/p-usher/SPEC.md`](crates/p-usher/SPEC.md) |
+<!-- generated:crates END -->
 
 Each name reads twice: an usher who seats threads, a rover who
 explores (prover), a player on stage (player), a plumber for the pipes
