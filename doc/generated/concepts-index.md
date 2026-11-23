@@ -8,6 +8,8 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | Concept | Purpose | Page |
 |---|---|---|
 | [The Linux test run, on the Mac](../../ci/linux/README.md) | Runbook | `ci/linux/README.md` |
+| [pact in a sandbox](../../crates/p-act/doc/pact-in-a-sandbox.md) | Explanation | `crates/p-act/doc/pact-in-a-sandbox.md` |
+| [pact, the agent's signer](../../crates/p-act/doc/pact.md) | Explanation | `crates/p-act/doc/pact.md` |
 | [p-age - specification (draft)](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
 | [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
 | [p-lace - specification (draft)](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
