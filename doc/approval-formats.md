@@ -232,7 +232,7 @@ call's deadline and the identifier being single-use, not the time of
 signing.
 
 **The bundle** an agent is given (its key, its certificate and one line of
-configuration; `crates/p-act/proposals/pact.md`) is under no signature. It
+configuration; `crates/p-act/doc/pact.md`) is under no signature. It
 is a file pledge writes with mode 0600 for one agent; whoever can alter it
 has the agent's key beside it, so a signature over the configuration line
 would protect nothing the key does not already need protected.
