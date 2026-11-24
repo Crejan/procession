@@ -269,8 +269,11 @@ pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
 }
 
 /// The socket's directory: a real directory, owned by `uid`, not writable by group or others. Nobody else
-/// can write to such a directory, so it cannot change between this check and the bind.
-fn check_socket_dir(dir: &Path, uid: u32) -> std::io::Result<()> {
+/// can write to such a directory, so it cannot change between this check and the bind. Changes nothing.
+///
+/// # Errors
+/// The directory cannot be looked at, or fails one of the checks (the path and the check).
+pub fn check_socket_dir(dir: &Path, uid: u32) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     let refuse = |what: &str| {
         let what = format!("{}: the socket's directory {what}", dir.display());

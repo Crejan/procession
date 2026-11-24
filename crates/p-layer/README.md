@@ -16,6 +16,10 @@ The read-only daemon of phase 1:
   and not writable by group or others; otherwise `player serve` refuses to
   start and names the path and the check. A missing directory is made 0755,
   so use a directory of its own, such as `/run/p-layer`, not `/tmp` itself.
+- `player check [--config PATH]`: reads and checks the settings as `serve`
+  does, and the socket's directory with `serve`'s check if it is there;
+  binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
+  what it did not check: what only binding shows.
 - `GET /api/host`, `/api/threads`, `/api/irqs`, `/api/kernel`: JSON records
   with `schema_version`, read through p-roc.
 - `GET /`, `/threads`, `/irqs`, `/kernel`: the pages Host, Threads, IRQs
@@ -50,7 +54,7 @@ The read-only daemon of phase 1:
 - Tuning, workspaces and units, logs, debug wrappers, the change journal,
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
-- Every CLI command but `serve`, and the TUI.
+- Every CLI command but `serve` and `check`, and the TUI.
 - Any privilege code, acting as a user, and the systemd unit. The keys
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
   checked and have no effect.
@@ -62,6 +66,7 @@ The read-only daemon of phase 1:
 ```sh
 player serve                      # /etc/p-layer.toml, or the defaults if it is missing
 player serve --config ./p-layer.toml
+player check --config ./p-layer.toml   # what serve would refuse, nothing bound
 ```
 
 `player serve` exits 0 on SIGTERM or SIGINT and removes its socket; it
