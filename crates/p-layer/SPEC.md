@@ -144,7 +144,7 @@ p-usher's state comes from its status file (`/run/p-usher/state.json`).
 
 ## Web UI
 
-- Server-rendered HTML (`maud`), `htmx` with its WebSocket extension for
+- Server-rendered HTML (`askama`), `htmx` with its WebSocket extension for
   live updates, the topology map as SVG rendered by the server. No Node, no
   build step: templates and the few vendored files (`htmx`, its WebSocket
   extension, a stylesheet) live in `crates/p-layer/templates/` and
@@ -275,8 +275,3 @@ Multi-host overview, system units, `SCHED_DEADLINE`, cgroup cpusets,
 traced `analyze` from the UI, commands over the WebSocket, the iceoryx2
 services of a unit (from `plumber nodes --format json`, matched by pid,
 without linking iceoryx2 into p-layer).
-
-## Open decisions
-
-- **Template library.** `maud` (Rust syntax, checked at compile time) or
-  `askama` (HTML files, closer to what a web designer edits).
