@@ -426,6 +426,35 @@ mod tests {
     }
 
     #[test]
+    fn p_roc_reads_allowed_cpus_and_mode_as_p_usher_does() {
+        let example = include_str!("../contrib/p-usher.toml");
+        let full = "mode = \"report\"\nallowed_cpus = \"8-15\"\nexempt_users = [1234]\n[notify]\nrestrict = false\n\
+                    [email]\nrelay = \"r\"\nfrom = \"f@x\"\nadmin = \"a@x\"\n[email.users]\nbob = \"b@x\"\n";
+        for text in [
+            "",
+            example,
+            full,
+            "allowed_cpus = \"0,2-3\"\n",
+            "allowed_cpus = \"\"\n",
+            "allowed_cpus = \"8-\"\n",
+            "allowed_cpus = \"15-8\"\n",
+            "allowed_cpus = 8\n",
+            "mode = \"off\"\n",
+        ] {
+            let (_d, p) = file(0o644, text);
+            let ours = Config::load(&p, true);
+            let theirs = p_ermit::settings::read_toml::<p_roc::usher::Keys>(&p);
+            assert_eq!(ours.is_ok(), theirs.is_ok(), "{text:?}");
+            if let (Ok(ours), Ok(theirs)) = (ours, theirs) {
+                assert_eq!(ours.allowed_cpus, theirs.allowed_cpus, "{text:?}");
+                let their_mode = theirs.mode.map(|m| serde_json::to_string(&m).unwrap());
+                let their_mode = their_mode.unwrap_or_else(|| serde_json::to_string(&Mode::default()).unwrap());
+                assert_eq!(serde_json::to_string(&ours.mode).unwrap(), their_mode, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_bad_input() {
         for bad in [
             "mode = \"off\"",

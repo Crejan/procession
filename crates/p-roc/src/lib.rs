@@ -22,6 +22,7 @@ pub mod stats;
 pub mod sys;
 pub mod task;
 pub mod text;
+pub mod usher;
 
 pub use cpuset::{CpuSet, CpuSetError, MAX_CPU};
 pub use error::Error;
