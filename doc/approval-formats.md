@@ -240,7 +240,10 @@ signing.
 configuration; `crates/p-act/doc/pact.md`) is under no signature. It
 is a file pledge writes with mode 0600 for one agent; whoever can alter it
 has the agent's key beside it, so a signature over the configuration line
-would protect nothing the key does not already need protected.
+would protect nothing the key does not already need protected. pledge keeps
+the pairs of host and service name of that line with the delegation and
+approves under it for no other service (approvals.md, R8); a holder that
+alters its line gains no service by it.
 
 ## 6. The clearance
 

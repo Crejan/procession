@@ -247,7 +247,7 @@ that store, not a new decision:
 
 | Stored, and answered again | Not stored; the same bytes may be submitted again |
 |---|---|
-| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`, `presence-failed` (the presence check could not be completed; only where a key enforces it). It says nothing about the request, only about now |
+| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-not-delegated`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`, `presence-failed` (the presence check could not be completed; only where a key enforces it). It says nothing about the request, only about now |
 
 - Two more kinds complete the lists. **Recomputed**, not stored, and the
   same again without a store: `deadline-past` (the clock gives it) and
@@ -259,6 +259,9 @@ that store, not a new decision:
   well-formed call that is not under a delegation this pledge will answer
   for (a fingerprint it did not issue, a delegation not yet delivered, a
   certificate naming another person, an issuing key pledge no longer has).
+  `service-not-delegated` is a call under a delegation this pledge does
+  answer for, naming a service that delegation was not issued for
+  (`approvals.md`, R8).
   `unavailable` also covers pledge's own stored data being unusable; that is
   pledge's fault, not the caller's, and it writes an event to the record.
 - The store lives to the call's deadline, not past it, and at most 11

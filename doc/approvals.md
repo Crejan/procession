@@ -50,7 +50,7 @@ word stands for that instead.
 | deadline | the moment after which a call, and the request made from it, is void: nobody may approve it, and nothing is started for it. The agent sets it in the call; there is no other time in the exchange |
 | approval | pledge's signature over a request. `confirmed` if the person was asked, `automatic` if not |
 | clearance | the broker's signature saying a request passed its checks |
-| delegation | the certificate pledge issues for an agent's key when the person starts the agent, together with the two ceilings, which stay in pledge |
+| delegation | the certificate pledge issues for an agent's key when the person starts the agent, together with the two ceilings and the services it is for, which stay in pledge |
 | grant | fundament's rule that a group may run named commands on hosts of named classes. Nothing else is called a grant |
 
 **How bad, and what follows**
@@ -237,8 +237,10 @@ run time.
 
 **R8. Only a person's own agents reach that person.** A request reaches a
 dialog, or an automatic approval, only if its call is signed by an agent
-whose delegation this pledge issued, not past its end and not withdrawn.
-Everything else is refused without a dialog.
+whose delegation this pledge issued, not past its end and not withdrawn,
+and only for a service that delegation is for: the hosts and service names
+the person gave when issuing it. Everything else is refused without a
+dialog.
 
 **R9. pledge signs only what it shows, and shows it as it is.** A dialog is
 built from the request's fields and nothing else. No field is shortened or
@@ -314,7 +316,7 @@ request in front of a person that is not from that person's agent.
 | Threat | Goal | What stops it | What remains |
 |---|---|---|---|
 | An agent asks for something harmful (a bug, an injected instruction) | G1 | R2: it can only ask. R3: only inside its delegation. R4: anything at the top of a scale needs the person; by default so does everything but a harmless query. Limits on how much it may ask (section 7) | A harmful action under a ceiling the person raised. A person who approves a plausible request. A service that rated too low |
-| An agent's key is copied (the sandbox's host, a leak) | G2 | The key is short-lived and narrow. R1: every use passes the person's machine and is recorded there. The person withdraws the delegation in pledge, which stops signing for it at once | Until someone notices: whatever lies under the automatic ceiling. By default harmless queries. Where the sandbox does not keep the signer apart from what the model runs (R2), the model's own code can be the one that copies it |
+| An agent's key is copied (the sandbox's host, a leak) | G2 | The key is short-lived and narrow: pledge approves under it only for the services it was issued for (R8). R1: every use passes the person's machine and is recorded there. The person withdraws the delegation in pledge, which stops signing for it at once | Until someone notices: whatever lies under the automatic ceiling, at the services it was issued for. By default harmless queries. Where the sandbox does not keep the signer apart from what the model runs (R2), the model's own code can be the one that copies it |
 | A call is captured and sent again | G1, G6 | R5: one request per call, enforced by pledge | Nothing known |
 | A request says something else than the call | G1 | R6 | Nothing known; the service is trusted anyway |
 | The sandbox leaks: the agent gets its person's account | G1 | Nothing in this design (trusted, above) | Everything the person can do on that host. R1 does not apply any more |
@@ -410,6 +412,7 @@ skipped.
 |---|---|---|---|
 | the call is signed under a delegation that is registered, not ended, not withdrawn | | yes | yes (its own) |
 | the call names this service; its deadline has not passed and is not further away than allowed | yes | | yes |
+| the call is for a service its delegation was issued for (R8) | | | yes |
 | the call's identifier was not used before (R5) | | | yes |
 | the request is signed by a service key that a known host certified, and host and service are the ones the call names | | yes | yes |
 | request and call agree on action and parameters (R6) | | | yes |
