@@ -19,7 +19,7 @@ pub struct Row {
     pub counts: Vec<u64>,
     /// Interrupt chip (`IR-PCI-MSIX-0000:04:00.0`), numbered rows only.
     pub chip: Option<String>,
-    /// Hardware number and trigger (`0-edge`), when the row has one.
+    /// Hardware number and trigger (`0-edge` on x86, `30 Level` on ARM GIC), when the row has one.
     pub hwirq: Option<String>,
     /// Device names (`lan0-TxRx-0`) for a numbered row; the description for a named one.
     pub name: String,
@@ -68,6 +68,12 @@ pub fn parse_interrupts(s: &str) -> Result<Interrupts, Error> {
         let tail = &rest[n..];
         let numbered = id.bytes().all(|b| b.is_ascii_digit());
         let (chip, hwirq, name) = match tail {
+            // ARM GIC: hardware number and trigger are two tokens (`30 Level`).
+            [chip, hw, trigger, name @ ..]
+                if numbered && hw.bytes().all(|b| b.is_ascii_digit()) && matches!(*trigger, "Level" | "Edge") =>
+            {
+                (Some((*chip).to_string()), Some(format!("{hw} {trigger}")), name.join(" "))
+            }
             [chip, hw, name @ ..] if numbered && looks_like_hwirq(hw) => {
                 (Some((*chip).to_string()), Some((*hw).to_string()), name.join(" "))
             }
@@ -177,8 +183,30 @@ ERR:          0
         assert_eq!(r.name, "lan0-TxRx-0");
         assert_eq!(i.row("LOC").unwrap().name, "Local timer interrupts");
         assert_eq!(i.row("ERR").unwrap().counts, [0]);
-        assert_eq!(i.row("30").unwrap().name, "30 Level arch_timer");
         assert!(parse_interrupts("garbage").is_err());
+    }
+
+    // Hand-written in the kernel's layout (chip, hardware IRQ with trigger, actions), no capture.
+    const SHAPES: &str = "           CPU0       CPU1
+  0:         12          0   IO-APIC   2-edge      timer
+ 24:          0          0   PCI-MSI 458752-edge      PCIe PME, pciehp
+ 45:       1234       5678   PCI-MSI 524288-edge      nvme0q0
+ 30:       1234       5678     GICv3  30 Level     arch_timer
+";
+
+    #[test]
+    fn hardware_irq_and_trigger_stay_out_of_the_action_names() {
+        let i = parse_interrupts(SHAPES).unwrap();
+        let fields = |id: &str| {
+            let r = i.row(id).unwrap();
+            (r.chip.clone().unwrap(), r.hwirq.clone().unwrap(), r.name.clone())
+        };
+        let own = |c: &str, h: &str, n: &str| (c.to_string(), h.to_string(), n.to_string());
+        assert_eq!(fields("0"), own("IO-APIC", "2-edge", "timer"));
+        assert_eq!(fields("24"), own("PCI-MSI", "458752-edge", "PCIe PME, pciehp"));
+        assert_eq!(fields("45"), own("PCI-MSI", "524288-edge", "nvme0q0"));
+        assert_eq!(fields("30"), own("GICv3", "30 Level", "arch_timer"));
+        assert_eq!(i.row("30").unwrap().counts, [1234, 5678]);
     }
 
     #[test]
