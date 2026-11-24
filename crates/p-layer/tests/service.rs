@@ -284,6 +284,30 @@ fn an_argument_outside_the_allowed_set_is_refused_before_anybody_is_asked() {
     assert_eq!(rig.broker.connections(), 0, "the broker was not asked");
 }
 
+/// The socket file a daemon that died leaves: bound, never listened on, closed. Not a dropped `UnixListener`: on macOS std
+/// sets close-on-exec only after `socket()`, so a child that another test's thread spawns in that window inherits the
+/// listener and keeps it listening after the drop. A socket that never listened refuses whoever holds a copy of it.
+fn stale_socket(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: plain calls on a descriptor of our own; the address is zeroed and filled within its bounds.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        assert!(bytes.len() < address.sun_path.len(), "{} is too long for a socket", path.display());
+        for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+            *to = *from as libc::c_char;
+        }
+        let length = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        let bound = libc::bind(fd, (&raw const address).cast(), length);
+        let error = std::io::Error::last_os_error();
+        libc::close(fd);
+        assert_eq!(bound, 0, "bind {}: {error}", path.display());
+    }
+}
+
 #[test]
 fn a_dead_daemon_socket_fails_the_call_with_the_socket_in_the_log_and_the_service_stays_up() {
     let Some(rig) = Rig::new(approving) else { return };
@@ -291,8 +315,9 @@ fn a_dead_daemon_socket_fails_the_call_with_the_socket_in_the_log_and_the_servic
     assert_eq!(outcome, Outcome::Failed, "{line}");
     assert!(line.contains(&format!("daemon:{}:connect:", rig.sock.display())), "{line}");
     // A socket file that nobody listens on: refused, not absent.
-    drop(std::os::unix::net::UnixListener::bind(&rig.sock).unwrap());
-    assert!(UnixStream::connect(&rig.sock).is_err());
+    stale_socket(&rig.sock);
+    let refused = UnixStream::connect(&rig.sock).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
     let (outcome, line) = rig.call("player kernel", &[]);
     assert_eq!(outcome, Outcome::Failed, "{line}");
     // The same service, once the daemon is there.
