@@ -57,7 +57,7 @@ accepted by fundament on 2026-11-24.
 | What | Name | Owner, group, mode | From |
 |---|---|---|---|
 | binary | `/usr/local/bin/page` | root, root, 0755 | `ExecStart` of the unit |
-| unpacked archive | `/usr/local/lib/page` | root, root | kept there by the roll-out; nothing in the binaries looks for it |
+| unpacked archive | under `/usr/local/lib/releases`, the release root of both roles | root, root | kept there by the roll-out; nothing in the binaries looks for it |
 | account | `page-svc`, a system account, no login shell, no home; primary group `page-svc` | | the unit; the broker refuses its own primary group as the administrators' group |
 | administrators' group | the site's group of administrators; `page-admins` in the examples. Members: the administrators. The broker's process carries it as a supplementary group; `page-svc` is no member in the group database | | `administrators_group` in the settings, and the same name in the drop-in below |
 | drop-in for that group | `/etc/systemd/system/page.service.d/administrators.conf`: the two lines `[Service]` and `SupplementaryGroups=<the group>`; only where the settings name a group | root, root, 0644 | written by the roll-out, or by hand (section 9); the shipped unit names no group, since a unit that names a group the host lacks does not start |
@@ -899,7 +899,7 @@ root-owned key at 0600 could not be read by it.
    has another owner or mode, or the account cannot read it.
 
 3. The release. The roll-out fetches the archive named in the binding,
-   checks its sha256 and keeps it unpacked under `/usr/local/lib/page`; by
+   checks its sha256 and keeps it unpacked under `/usr/local/lib/releases`; by
    hand, unpack it there and `cd` into its directory for the steps below.
 
 4. The binary and the unit.
@@ -1061,7 +1061,28 @@ restart. The order of a first roll-out:
 
 ## 10. The p-layer guest, in order
 
-As root on the guest, in the unpacked archive.
+As root on the guest, in the unpacked archive (the roll-out keeps it under
+`/usr/local/lib/releases`, as on the broker guest).
+
+The roll-out's role for this guest, its first half, the root daemon
+(written from the deploying side's description, not run on a host):
+
+- The binary and the unit come from the release unchanged.
+- `/etc/p-layer.toml` is written with keys the daemon reads. `Config` in
+  `crates/p-layer/src/config.rs` accepts six: `socket`, `listen` and
+  `sample_interval`, which take effect, and `admin_group`,
+  `max_user_priority` and `[[debug_wrapper]]`, which are read, checked and
+  without effect. The role writes two of the first three; which two is to
+  be confirmed with the deploying side.
+- The new file is checked with `player check --config <new file>` before it
+  replaces the old one.
+- After the start, a request over the view socket is repeated until it
+  answers.
+- The hardening drop-in is not installed. The shipped unit carries no
+  sandboxing directive, so nothing in it asks for nesting in an
+  unprivileged container (section 13).
+
+The hand form:
 
 1. The binary, the unit, optionally the settings.
 
