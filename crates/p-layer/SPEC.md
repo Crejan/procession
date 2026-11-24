@@ -235,6 +235,14 @@ Both run on the host, as the user, and can do everything the pages can.
 
 - `player <command> [--format text|json]`. Exit codes as in p-rover (0 ok,
   3 failed, 4 refused); `player serve` exits 3 when it cannot start.
+  - `player check [--config PATH]` loads and validates the configuration
+    as `player serve` does and, if the socket's directory exists, applies
+    the same directory check as `serve`; if it does not exist, it says that
+    `serve` makes it (under systemd, `RuntimeDirectory=` does). It binds,
+    makes and writes nothing, exits 0 or 3 with `serve`'s message, and says
+    in one line what only binding shows.
+  - `player --version` prints the crate's version and the commit the binary
+    was built from: `player 0.0.0 (built from <commit>)`.
   - Views: `host`, `threads [--kind] [--cpu] [--policy] [--unit] [--text]`,
     `irqs`, `kernel`; the records of the HTTP routes.
   - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
