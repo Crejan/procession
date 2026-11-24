@@ -90,14 +90,12 @@ fn rt_options_are_refused_off_linux_from_the_command_line_and_from_the_settings(
 fn rt_priority_on_linux_is_refused_exactly_outside_the_host_s_p_usher_set() {
     // The host's set, read as plumber reads it: whatever its source and mode.
     let root = p_roc::Root::system();
-    let a = match p_roc::usher::from_status(&root).unwrap() {
-        Some(a) => a,
-        None => {
-            let keys: Option<p_roc::usher::Keys> =
-                p_ermit::settings::read_toml_optional(Path::new(p_roc::usher::CONFIG_PATH)).unwrap();
-            p_roc::usher::from_config(&root, keys.as_ref()).unwrap()
-        }
-    };
+    let a = p_roc::usher::allowed_set(
+        &root,
+        || p_ermit::settings::read_toml_optional(Path::new(p_roc::usher::CONFIG_PATH)).map_err(|e| e.to_string()),
+        |e| e.to_string(),
+    )
+    .unwrap();
     let outside = (0..).find(|c| !a.cpus.contains(*c)).unwrap().to_string();
     let o = plumber(&["stat", "a", "--cpu", &outside, "--priority", "80"]);
     if a.cpus.is_empty() {

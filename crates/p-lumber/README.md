@@ -40,12 +40,14 @@ cargo build -p p-lumber --release     # the binary is target/release/plumber
   the same keys in `[stat]`) are refused. On Linux an RT priority is refused
   for a thread whose affinity reaches outside p-usher's allowed set, in
   either mode; the refusal names the set, its source and the mode. The set
-  comes from p-roc's reader (`p_roc::usher`): the running daemon's
-  `/run/p-usher/state.json` when it exists, else what p-usher computes from
-  `/etc/p-usher.toml` (`allowed_cpus`) or, without the key or the file,
-  `/sys/devices/system/cpu/isolated`. An empty set refuses nothing, since
-  p-usher then evaluates no thread. A status file that exists but cannot be
-  read or parsed fails (exit 3), as does an unreadable `/etc/p-usher.toml`.
+  comes from p-roc's reader (`p_roc::usher`): p-usher's
+  `/run/p-usher/state.json` when it is there and well-formed (the
+  configuration the daemon last used, also after it stopped), else what
+  p-usher computes from `/etc/p-usher.toml` (`allowed_cpus`) or, without the
+  key or the file, `/sys/devices/system/cpu/isolated`; a refusal then says
+  that a faulty status file was skipped. An empty set refuses nothing, since
+  p-usher then evaluates no thread. An unreadable `/etc/p-usher.toml` fails
+  (exit 3).
 - **The CLI frame**: `list [<glob>]`, `nodes`, `inspect <service>`,
   `echo <service> [--pattern] [--count]`, `stat <service> [--duration]
   [--period] [--cpu] [--priority]`, with `--format text|json`.
