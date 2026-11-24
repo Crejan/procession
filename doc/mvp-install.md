@@ -172,7 +172,7 @@ and the name in a TLS certificate are separate and may differ.
 | state | none | | |
 | TLS files | none; the root daemon reads no TLS file | | |
 | a person's account | `jan`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
-| needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`) | | not used by the root daemon; `player service` signs and verifies with it through the shared service layer, at the same fixed path |
+| needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`); `sudo`, through which commands run as `player-svc` | | not used by the root daemon; `player service` signs and verifies with it through the shared service layer, at the same fixed path |
 
 What the root daemon can do in this guest, from a hand check in an
 unprivileged Debian 13 container on the node (2026-11-24): a root process
@@ -193,6 +193,17 @@ under its own account beside the root daemon, alone listens with TLS and
 dials the broker, and offers views only; the change socket is reserved and
 not built.
 
+Which account runs which: `serve`, `check` and `status` run as
+`player-svc` (`sudo -u player-svc /usr/local/bin/player service check
+--config /etc/player.json`, and the same for `status`; `serve` through
+its unit's `User=`); `setup` runs as root. Why: the TLS key
+`/etc/player/tls/host.key` is `player-svc`'s at 0600, and the shared layer
+reads it with `read_secret_checked` (in `read_pair`,
+`crates/p-act/src/service/http_tls.rs`), whose rule
+(`check_secret_owner_and_mode` in `crates/p-ermit/src/settings.rs`) takes
+a key owned by root or by the running user only, so root is refused a key
+it does not own; `setup` reads the host key, which is root's at 0600.
+
 - `player service serve [-c PATH]` (default `/etc/player.json`): the
   service. It refuses to start as root (real or effective uid 0), reads the
   settings, the two anchors and the service key, sets the used-identifier
@@ -205,8 +216,7 @@ not built.
 - `player service check [-c PATH]`: reads and checks what `serve` would,
   the settings file, the two anchors, the TLS pair and the service key with
   its certificate, and that the used-identifier directory exists; binds and
-  makes nothing; exit 0 or 3. Run it as `player-svc`, whose TLS key it
-  reads under the secret rule. It says in one line what it did not check:
+  makes nothing; exit 0 or 3. It says in one line what it did not check:
   binding `listen`, reaching the broker, the daemon's socket, the account
   it runs as and whether that account owns the used directory.
 - `player service status [-c PATH]`: whether the service is ready, asked
@@ -282,7 +292,10 @@ The names below were reserved by this document; the service confirms them.
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
 No sudo rule exists or is needed on either guest: the roll-out's
-`sudo -u page-svc` runs as root, which Debian's default rule covers.
+`sudo -u page-svc` and `sudo -u player-svc` run as root, which Debian's
+default rule covers. A command run as a service account always takes the
+form `sudo -u <account> /usr/local/bin/<binary> ...`, without `-g`; the
+roll-out's roles refuse `runuser` and `su`.
 
 ### The person's Mac
 
@@ -431,7 +444,8 @@ x86-64 until the gate runs.
    install -d -o root -g root -m 0755 /work
    install -d -o builder -g builder -m 0755 /work/cargo-home /work/procession
    chmod 0644 /tmp/procession.bundle
-   su - builder -c 'rustc --version && cargo --version'
+   sudo -i -u builder rustc --version
+   sudo -i -u builder cargo --version
    ```
 
    Expect at the end `rustc 1.97.0 (...)` and `cargo 1.97.0 (...)`. The
@@ -443,7 +457,7 @@ x86-64 until the gate runs.
    are those of `ci/linux/inside/clone-bundle.sh`):
 
    ```
-   su - builder
+   sudo -i -u builder
    cd /work/procession
    git -c init.defaultBranch=build init -q .
    git bundle verify -q /tmp/procession.bundle
@@ -1211,16 +1225,16 @@ The hand form:
       install -o root -g root -m 0644 ./contrib/p-layer/player.json /etc/player.json
       # edit /etc/player.json: host, broker.address, broker.server_name
       # the TLS files of section 6 under /etc/player/tls (host.key player-svc's, 0600), and /etc/player/site-ca.pub
-      player service setup --config /etc/player.json
+      /usr/local/bin/player service setup --config /etc/player.json
       chown player-svc: /etc/player/service-key
       chmod 0600 /etc/player/service-key
-      runuser -u player-svc -- player service check --config /etc/player.json
+      sudo -u player-svc /usr/local/bin/player service check --config /etc/player.json
       for u in p-layer-agents.service p-layer-agents-setup.service p-layer-agents-setup.timer; do
         install -o root -g root -m 0644 ./contrib/p-layer/$u /etc/systemd/system/$u
       done
       systemctl daemon-reload
       systemctl enable --now p-layer-agents.service p-layer-agents-setup.timer
-      player service status --config /etc/player.json
+      sudo -u player-svc /usr/local/bin/player service status --config /etc/player.json
       ```
 
       Expect from `setup` the line that it made the service's key and a
