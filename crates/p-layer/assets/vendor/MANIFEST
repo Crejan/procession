@@ -1,0 +1,5 @@
+# Files not written by us: file version sha256 (of the file as it is embedded); `tests/daemon.rs` compares.
+# htmx.min.js: htmx.org 2.0.4 (`dist/htmx.min.js`), copied from crates/p-lace/assets/vendor/ with the same SHA-256;
+# the version is the one the file itself reports (`version:"2.0.4"`).
+# To come from the operator: ws.js (htmx-ext-ws). With a line here it is embedded and the pages load it.
+htmx.min.js 2.0.4 e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447
