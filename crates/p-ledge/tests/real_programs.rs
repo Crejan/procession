@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{Dir, PLEDGE, Server, run, text};
+use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, finish, pty_usable, run, text};
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
 #[test]
@@ -192,6 +192,54 @@ fn a_blocked_program_stays_blocked_and_a_second_pledge_serve_is_refused() {
         "the block is a decline of that signing request, later ones are refused: blocked"
     );
     assert!(history.iter().any(|e| e["event"] == "program-blocked"), "and the block itself is an event");
+}
+
+/// Admitting a program generally takes its name typed on a terminal; the same name from a file is refused, so a
+/// program that can only write cannot admit.
+#[test]
+fn admitting_generally_takes_the_name_only_from_a_terminal() {
+    if !pty_usable() {
+        return;
+    }
+    let server = Server::start("admit-terminal", None);
+    let typed = server._dir.join("typed");
+    fs::write(&typed, "/usr/bin/git\n").expect("write");
+    let piped = server
+        .command(&["programs", "admit", "/usr/bin/git"])
+        .stdin(fs::File::open(&typed).expect("open"))
+        .output()
+        .expect("run");
+    assert_eq!(piped.status.code(), Some(4), "{}", text(&piped));
+    assert!(text(&piped).contains("there is no terminal"), "{}", text(&piped));
+    assert!(!server.ok(&["programs", "list"]).contains("/usr/bin/git"));
+
+    let mut terminal = server.on_terminal(&["programs", "admit", "/usr/bin/git"]);
+    terminal.read_until("generally (/usr/bin/git): ", PATIENCE).expect("the question");
+    terminal.type_line("/usr/bin/git").expect("type");
+    let status = terminal.wait(PATIENCE).expect("ends");
+    assert_eq!(status.code(), Some(0), "{}", terminal.read_available());
+    assert!(server.ok(&["programs", "list"]).contains("admitted /usr/bin/git"));
+}
+
+/// `pledge serve` on a terminal asks there, and the line typed while the dialog is open answers it.
+#[test]
+fn a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open() {
+    if !pty_usable() {
+        return;
+    }
+    let mut server = ServerOnTerminal::start("serve-terminal");
+    let client = server
+        .command(&["keys", "create", "shared"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("pledge keys create");
+    server.terminal.read_until("Allow? [y/N] ", PATIENCE).expect("the dialog");
+    server.terminal.type_line("y").expect("type");
+    let made = finish(client);
+    assert!(made.status.success(), "{}", text(&made));
+    assert!(String::from_utf8_lossy(&made.stdout).starts_with("ssh-ed25519 AAAA"), "{}", text(&made));
 }
 
 /// Says that the sshd login test did not run. With `PLEDGE_REQUIRE_SSHD=1` in the

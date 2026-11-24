@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{Dir, Server, text};
+use common::{Dir, PATIENCE, Server, pty_usable, text};
 use p_act::exchange::{
     Answer, ClearancePolicy, LineReader, Message, Outcome, PledgeReason, Refused, Submit, write_message,
 };
@@ -316,6 +316,30 @@ fn agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_n
     assert!(events.iter().any(|(e, _)| e == "delegation-not-delivered"), "{events:?}");
     assert!(!events.iter().any(|(e, _)| e == "delegation-withdrawn"));
     assert!(!events.iter().any(|(e, _)| e == "delegation-issued"));
+}
+
+/// The bundle holds the agent's private key: with a terminal as standard output `agents start` refuses before
+/// anything is issued; through a pipe it writes the bundle.
+#[test]
+fn a_bundle_is_never_written_to_a_terminal() {
+    if !pty_usable() {
+        return;
+    }
+    let mut server = start("bundle-terminal", true);
+    make_keys(&mut server);
+    // A yes is waiting: without the guard the delegation would be issued and its key shown on the terminal.
+    server.answer("y\n");
+    let mut terminal = server.on_terminal(&["agents", "start", "--groups", "admins"]);
+    terminal.read_until("it is not written to a terminal", PATIENCE).expect("the refusal");
+    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    terminal.read_available();
+    assert!(!String::from_utf8_lossy(terminal.raw()).contains("PRIVATE KEY"));
+    assert!(server.ok(&["agents", "list"]).is_empty(), "nothing was issued");
+
+    let bundle = server.command(&["agents", "start", "--groups", "admins"]).stdin(Stdio::null()).output().expect("run");
+    assert!(bundle.status.success(), "{}", text(&bundle));
+    assert!(String::from_utf8_lossy(&bundle.stdout).contains("-----BEGIN OPENSSH PRIVATE KEY-----\n"));
+    assert!(server.ok(&["agents", "list"]).starts_with("active"));
 }
 
 #[test]
