@@ -58,7 +58,8 @@ The read-only daemon of phase 1:
   nobody's); its `unreadable` list is emptied and `person` names whose view
   it is. The other views are host-wide, as on the socket. A
   daemon that is not there fails the call, and the service stays up.
-  `player service check` reads what `serve` would and binds nothing, and
+  `player service check` (run as the service's account: it reads the TLS
+  key under the secret rule) reads what `serve` would and binds nothing, and
   refuses a missing used-identifier directory (`serve` runs as its account
   and cannot make it under a root-owned parent); `player service status`
   exits 0 when the daemon answers `/api/host`, the broker settings load and

@@ -31,16 +31,18 @@ flowchart LR
   end
   subgraph p["p-layer guest"]
     player["player serve (root)"]
-    svc["service process (reserved, not built)"]
+    svc["player service serve (player-svc)"]
   end
   pledge -- "TLS 1.3, port 8443" --> page
-  svc -. "TLS 1.3, port 8443" .-> page
-  pact -. "TLS, port 8444 (reserved)" .-> svc
+  svc -- "TLS 1.3, port 8443" --> page
+  pact -- "TLS, port 8444" --> svc
+  svc -- "GET of the views, /run/p-layer/p-layer.sock" --> player
   svc -. "change socket (reserved)" .-> player
   browser -- "ssh -L to /run/p-layer/p-layer.sock" --> player
 ```
 
-A dotted line needs the service process, which is not built. Both guests
+The dotted line, the change socket, is not built: the service offers views
+only. Both guests
 are unprivileged Debian 13 containers. The person is the login `jan`: the
 same string in the site file, in `directory.json`, in the certificates'
 principals, and as the Unix account on the p-layer guest.
@@ -170,7 +172,7 @@ and the name in a TLS certificate are separate and may differ.
 | state | none | | |
 | TLS files | none; the root daemon reads no TLS file | | |
 | a person's account | `jan`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
-| needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`) | | not used by the root daemon; the service process (reserved) verifies with it through the shared service layer, at the same fixed path |
+| needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`) | | not used by the root daemon; `player service` signs and verifies with it through the shared service layer, at the same fixed path |
 
 What the root daemon can do in this guest, from a hand check in an
 unprivileged Debian 13 container on the node (2026-11-24): a root process
@@ -184,10 +186,61 @@ as `"1s"`); `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are
 read, checked and without effect. An unknown key is refused. The file is
 owned by root or the daemon's user with no write bit for group or others.
 
-**Reserved, not built.** The service process through which signed calls
-reach p-layer does not exist at this commit; neither does its settings
-reader, its socket to the daemon, or its setup. Fixed already:
+**The service `player`.** Signed calls reach p-layer through
+`player service`, a subcommand group of the same binary: the archive's
+`player` is built with the cargo feature `service` (section 4). It runs
+under its own account beside the root daemon, alone listens with TLS and
+dials the broker, and offers views only; the change socket is reserved and
+not built.
 
+- `player service serve [-c PATH]` (default `/etc/player.json`): the
+  service. It refuses to start as root (real or effective uid 0), reads the
+  settings, the two anchors and the service key, sets the used-identifier
+  directory to 0700 and purges its old entries (it would make a missing one
+  only where its account may write the parent, which under a root-owned
+  `/var/lib/player` it may not: the roll-out makes it for the account),
+  binds `listen`, and serves MCP over
+  HTTP, over HTTPS with `tls_cert` and `tls_key`. Approvals come from the
+  broker only. Exit 3 when it cannot start.
+- `player service check [-c PATH]`: reads and checks what `serve` would,
+  the settings file, the two anchors, the TLS pair and the service key with
+  its certificate, and that the used-identifier directory exists; binds and
+  makes nothing; exit 0 or 3. Run it as `player-svc`, whose TLS key it
+  reads under the secret rule. It says in one line what it did not check:
+  binding `listen`, reaching the broker, the daemon's socket, the account
+  it runs as and whether that account owns the used directory.
+- `player service status [-c PATH]`: whether the service is ready, asked
+  from outside the process: the daemon answers `GET /api/host` with 200 on
+  `daemon_socket`, the broker settings load, and something accepts on
+  `listen` (on loopback for an unspecified address). `serve` binds only
+  after it has loaded its settings and built its broker link. Exit 0 ready,
+  3 not ready with the first reason. Whether the broker can be reached is
+  not known before a call: the link connects per call.
+- `player service setup [--if-due] [-c PATH]`: as root, makes the service
+  key `/etc/player/service-key` (0600, root's when made) and its
+  certificate as `player@<host>` from the host key `host_key`, valid 30
+  days; with `--if-due` only when 10 or fewer days remain or there is no
+  valid certificate for the key. A renewal keeps the key and gives the new
+  certificate (0644) to the key's owner, so after the first setup one
+  `chown player-svc: /etc/player/service-key` holds for good. The running
+  service needs no restart after a renewal: it reads the certificate from
+  disk at every signature, and the TLS pair again every 60 seconds.
+- **The tools.** `player_host`, `player_irqs`, `player_kernel`, rated
+  exposure open, damage none, disruption none: under the default ceilings
+  pledge approves them with the automatic key, without a dialog.
+  `player_threads`, rated exposure internal, damage none, disruption none:
+  asked, unless the person raised the automatic ceiling's exposure to
+  internal. None is at the top of a scale, so none needs a confirmed
+  approval. `player_threads` takes `kind=`, `cpu=`, `policy=`, `text=`,
+  each at most once; the others take nothing; any other argument is refused
+  before anybody is asked. An approved call is a `GET` of the daemon's
+  route over its socket. **Through the service the threads view holds only
+  the threads of the person's own processes**: those whose uid's account
+  name is the call's person, byte for byte; a uid with no account name is
+  nobody's, its `unreadable` list is emptied, and `person` names whose view
+  it is. Host, IRQs and kernel are host-wide. A daemon that is not there
+  fails the call (`failed`), the socket is named in the service's journal,
+  and the service stays up.
 - The service's name. A service names itself in code, not in a settings
   file: it is what the service gives as its name to the shared layer
   (`Actions::name` in `crates/p-act/src/service/core.rs`; probe's is the
@@ -195,32 +248,36 @@ reader, its socket to the daemon, or its setup. Fixed already:
   of a call, the principal `<name>@<host>` of the service's certificate,
   the `name` of the entry in pledge's `services`, and the MCP server name.
   For p-layer it is `player`.
-- It is a second process under its own account beside the root daemon; it
-  alone listens with TLS and dials the broker.
-- The shared part of its settings file: the members every service on the
-  shared layer has (`host`, `service_key`, `used_dir`, `listen`,
-  `tls_cert`, `tls_key`, `max_waiting`) and the block `broker` with
-  `address`, `server_name`, `tls_root`, `site_ca`.
-  `crates/p-act/contrib/service-broker-form.json` is an example of exactly
-  that: **the shape the service layer fixes; player's own members are not
-  built**, and its reader will refuse what it does not know. In the block,
-  `tls_root` is the path of a PEM file with exactly one certificate and
-  `site_ca` the path of a file with exactly one public key line; both are
-  read once at start. `host` is the name the site file has for the host.
+- **The settings, `/etc/player.json`**, one JSON object read under p-act's
+  rules (root's or the reader's, no write bit for group or others; an
+  unknown member refused, every member of the local form included). The
+  broker form of the shared layer and p-layer's own two members;
+  `crates/p-layer/contrib/player.json` is the example:
 
-The names below are reserved by this document so that a roll-out can be
-prepared; the piece that builds each one confirms or changes it.
+  | Member | Default | What |
+  |---|---|---|
+  | `host` | none: required | the site file's name for this host, byte for byte; no fallback to the system's name |
+  | `service_key` | `/etc/player/service-key` | the key; its certificate is `service-key-cert.pub` beside it |
+  | `used_dir` | `/var/lib/player/used` | the used-identifier directory |
+  | `listen` | `127.0.0.1:8444` | an IP literal and a port; anything but loopback is refused without both `tls_cert` and `tls_key` (the shared layer's rule, `HttpSettings::configured`, naming `listen`) |
+  | `tls_cert`, `tls_key` | none | both or neither, absolute paths |
+  | `max_waiting` | 16 | calls rated, waiting or performed at once |
+  | `broker` | none: required | `address` (`host:port`), `server_name`, `tls_root` (a PEM file of one certificate), `site_ca` (a file of one public key line); both files read once at start |
+  | `daemon_socket` | `/run/p-layer/p-layer.sock` | the daemon's socket whose `GET` routes the views are |
+  | `host_key` | `/etc/ssh/ssh_host_ed25519_key` | the host key `setup` certifies the service key with |
 
-| What | Reserved name |
+The names below were reserved by this document; the service confirms them.
+
+| What | Name |
 |---|---|
-| account | `player-svc`, a system account, primary group `player-svc`; member of the change socket's group, of no other group |
-| unit | `p-layer-agents.service` |
-| setup unit and timer (the service key's certificate, from the host key) | `p-layer-agents-setup.service`, `p-layer-agents-setup.timer` |
-| settings | `/etc/player.json`, JSON |
-| service key and its certificate | `/etc/player/service-key`, the certificate beside it |
+| account | `player-svc`, a system account, primary group `player-svc`; member of the change socket's group (reserved), of no other group |
+| unit | `p-layer-agents.service` (`crates/p-layer/contrib/p-layer-agents.service`; drop-in `p-layer-agents-hardening.conf`): `player service serve` as `player-svc`, after `p-layer.service` |
+| setup unit and timer (the service key's certificate, from the host key) | `p-layer-agents-setup.service`, `p-layer-agents-setup.timer` (drop-in `p-layer-agents-setup-hardening.conf`): `player service setup --if-due` as root, daily |
+| settings | `/etc/player.json`, JSON, root's, 0644 |
+| service key and its certificate | `/etc/player/service-key`, `player-svc`'s after the first setup, 0600; the certificate beside it, 0644 |
 | site CA, public half | `/etc/player/site-ca.pub` |
-| used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700 |
-| change socket | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group, looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
+| used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out |
+| change socket (reserved, not built) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group, looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
@@ -245,7 +302,8 @@ checkout (`cargo build --release -p p-ledge` and
   group or others.
 - So three public values are handed to the Mac: the broker's address, the
   TLS root, the site CA's public half. A service's `url` is `https` with a
-  DNS name; its entry for p-layer waits for the service process.
+  DNS name; the entry for p-layer is `{host: <the guest's name in the site
+  file>, name: "player", url: "https://<its DNS name>:8444"}`.
 - pact has no settings file. `pact serve` reads one bundle from standard
   input, which `pledge agents start` writes; the bundle carries the
   services, the deadline and the TLS root from pledge's settings.
@@ -267,7 +325,8 @@ template that renders the same shape is known to be accepted.
 | `crates/p-age/contrib/page.json` | `page` | `the_shipped_example_settings_are_read_by_page` |
 | `crates/p-age/contrib/site.json`, `crates/p-age/contrib/directory.json` | `page` | `the_shipped_example_site_file_and_directory_are_read_by_page` |
 | `crates/p-layer/contrib/p-layer.toml` | `player` | `the_shipped_example_settings_are_read_by_player` |
-| `crates/p-act/contrib/service-broker-form.json` | no program of p-layer yet; probe's reader, which is built on the same layer | `the_service_layers_broker_form_example_is_read_by_probe` |
+| `crates/p-layer/contrib/player.json` | `player service` | `the_shipped_example_settings_are_read_by_the_player_service` |
+| `crates/p-act/contrib/service-broker-form.json` | probe's reader, which is built on the same layer; the shape every service on it shares | `the_service_layers_broker_form_example_is_read_by_probe` |
 | `crates/p-ledge/contrib/config.json` | `pledge` | `the_shipped_example_settings_are_read_by_pledge` |
 
 **The keys in the examples are placeholders and certify nothing.** They are
@@ -291,7 +350,11 @@ and `SHA256SUMS` (`ci/package/README.md`); the architecture is what
 `uname -m` says there (`x86_64`, `aarch64`). No build happens on a guest.
 In the archive: the two binaries under `bin`, the unit files, drop-ins and
 examples under `contrib`, one directory per crate (`p-layer`, `p-age`, `p-act`),
-`BUILD-INFO` with the commit, and a `SHA256SUMS` of its content.
+`BUILD-INFO` with the commit, and a `SHA256SUMS` of its content. The
+archive's `player` is built with the feature `service`, so it carries
+`player service` (`BUILD-INFO` says `features: service`); the archive's
+p-layer directory under `contrib` holds `player.json` and the units of the service and its renewal with
+their drop-ins. A build with the test feature `service-tests` is refused.
 
 ```
 sha256sum -c SHA256SUMS
@@ -459,7 +522,7 @@ commands; it holds no key.
 | SSH certificates | a person's `confirmed` and `automatic` keys | issued with the site CA | `/etc/page/certificates/jan-confirmed-cert.pub`, `jan-automatic-cert.pub` |
 | SSH, the host key of the p-layer guest | certifies the service's key | the guest's own, Ed25519 or ECDSA P-256 | the guest; the public half in the site file's `hosts` |
 | X.509, the TLS root | what pledge, pact and the service verify a TLS certificate with | the operator, by hand, on their own machine: a throwaway (section 6) | private half: never on a guest. Certificate: `/etc/page/tls/ca.pem`; pledge's `tls_root` on the Mac |
-| X.509, a guest's TLS pair | the broker's listener (and the service's, reserved) | the key on the guest, the certificate signed with the root by the operator (section 6) | `/etc/page/tls/host.key`, `host.pem` |
+| X.509, a guest's TLS pair | the broker's listener and the listener of `player service` | the key on the guest, the certificate signed with the root by the operator (section 6) | `/etc/page/tls/host.key`, `host.pem`; `/etc/player/tls/host.key`, `host.pem` |
 
 What the code asks of the site CA and its certificates:
 
@@ -534,7 +597,10 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
   `tls_root`.
 - **The name.** The client checks the server's certificate for the name it
   dials: pledge for `broker.server_name`, or the host part of
-  `broker.address` if that is absent; pact for the host of the service's
+  `broker.address` if that is absent; `player service` the same from
+  `/etc/player.json`: it dials `broker.address` and verifies
+  `broker.server_name`, the broker guest's DNS name, which the hand-made
+  broker certificate must carry in its subject alternative name; pact for the host of the service's
   `url`. The name must be in the certificate's subject alternative name;
   the common name is not looked at. pact takes a DNS name only (an `https`
   URL with an IP address is refused before anything is sent). pledge would
@@ -670,9 +736,11 @@ Expect `host.key` as `-rw------- page-svc page-svc`, the two others
   `broker.tls_root` (for the broker) and as the top-level `tls_root` (for
   `https` services, from where pact gets it in the bundle). pact has no
   file of its own.
-- On the p-layer guest: nothing until the service process exists. Its
-  pair is made the same way under `/etc/player/tls` with its own name,
-  the key owned by `player-svc`, 0600.
+- On the p-layer guest, for `player service`: its pair is made the same
+  way under `/etc/player/tls` with its own name (the guest's DNS name that
+  pact dials, the host of the service's `url`), the key owned by
+  `player-svc`, 0600; `root.pem` as `/etc/player/tls/ca.pem`, the
+  `broker.tls_root` of `/etc/player.json`.
 
 ### Checking the pair by hand
 
@@ -1072,8 +1140,9 @@ The roll-out's role for this guest, its first half, the root daemon
   `crates/p-layer/src/config.rs` accepts six: `socket`, `listen` and
   `sample_interval`, which take effect, and `admin_group`,
   `max_user_priority` and `[[debug_wrapper]]`, which are read, checked and
-  without effect. The role writes two of the first three; which two is to
-  be confirmed with the deploying side.
+  without effect. The role writes exactly `socket` and `sample_interval`
+  (confirmed by the deploying side from its landed template); `listen` is
+  not written, so no TCP listener opens.
 - The new file is checked with `player check --config <new file>` before it
   replaces the old one.
 - After the start, a request over the view socket is repeated until it
@@ -1113,8 +1182,60 @@ The hand form:
 3. The account of the person: `jan`, an ordinary login, with the uid the
    site's person row states.
 
-4. The service process, its unit, settings, key and timer: **reserved**,
-   section 2. Not built.
+4. The service, `player service` (section 2), in this order. The heavy
+   point: `player service setup` certifies the service key with the
+   guest's **live** host key (`host_key`, `/etc/ssh/ssh_host_ed25519_key`),
+   and the broker verifies the service's requests against the public half
+   the site file's `hosts` lists for this host. So these must be
+   byte-identical, as our code compares them: the host's name (`host` in
+   `/etc/player.json`, the `host` of the site file's entry, the host part
+   of the certificate's principal `player@<host>`, and `service.host` of
+   every call), and the key (the site file's public half for the host is
+   the public half of the live `/etc/ssh/ssh_host_ed25519_key`).
+
+   1. The guest exists, with its live SSH host key.
+   2. The deploying side imports the live host key's **public half** into
+      the model's slot for this host's key (it is not generated anew) and
+      commits it. *Their commands, not ours.*
+   3. The broker is converged again and restarted, so that its site file's
+      `hosts` now names this guest with that key (section 9, the hosts
+      list). *Their commands.* The role compares the live public half with
+      the committed one before setup and refuses on a difference.
+   4. The service half, as root on the guest (the role's form is theirs;
+      the hand form here):
+
+      ```
+      useradd --system --user-group --no-create-home --shell /usr/sbin/nologin player-svc
+      install -d -o root -g root -m 0755 /etc/player /etc/player/tls /var/lib/player
+      install -d -o player-svc -g player-svc -m 0700 /var/lib/player/used
+      install -o root -g root -m 0644 ./contrib/p-layer/player.json /etc/player.json
+      # edit /etc/player.json: host, broker.address, broker.server_name
+      # the TLS files of section 6 under /etc/player/tls (host.key player-svc's, 0600), and /etc/player/site-ca.pub
+      player service setup --config /etc/player.json
+      chown player-svc: /etc/player/service-key
+      chmod 0600 /etc/player/service-key
+      runuser -u player-svc -- player service check --config /etc/player.json
+      for u in p-layer-agents.service p-layer-agents-setup.service p-layer-agents-setup.timer; do
+        install -o root -g root -m 0644 ./contrib/p-layer/$u /etc/systemd/system/$u
+      done
+      systemctl daemon-reload
+      systemctl enable --now p-layer-agents.service p-layer-agents-setup.timer
+      player service status --config /etc/player.json
+      ```
+
+      Expect from `setup` the line that it made the service's key and a
+      certificate valid 30 days; from `check` the line that `serve` would
+      start and the line of what it did not check (`check` runs as
+      `player-svc`: the TLS key is `player-svc`'s, and the shared layer
+      reads a key only as its owner or when root owns it, so as root `check`
+      refuses `tls_key`); from `status`
+      `player service status: ready: ...` and exit 0. Exit 3 from `status`
+      names the first thing not ready (the daemon, the broker settings, or
+      nothing accepting on `listen`). `serve` refuses to start as root and
+      exits 3 on refused settings; the unit does not restart on 3. The
+      chown is needed once: a renewal by the timer keeps the key and gives
+      the new certificate to the key's owner, and the running service reads
+      the certificate at every signature, so it needs no restart.
 
 ## 11. The first checks a person does
 
@@ -1139,9 +1260,12 @@ The hand form:
    `blocked and stored: jan`, pledge on the Mac shows the block,
    `page unblock jan` lifts it. `/var/lib/page/register.json` names the uid
    and the account that blocked.
-4. A call through `pact` to p-layer: waits for the service process. When
-   it is there, the change a person approves is the affinity of a thread
-   of their own, or its nice value upward (section 2).
+4. A call through `pact` to p-layer: `pact tools` lists `player_host`,
+   `player_threads`, `player_irqs`, `player_kernel`; `player_host` runs
+   without a dialog under the default ceilings, `player_threads` asks and
+   returns the person's own threads only. Changes are not built: when they
+   are, the change a person approves is the affinity of a thread of their
+   own, or its nice value upward (section 2).
 
 ## 12. Undo
 
@@ -1163,11 +1287,19 @@ owned it. The log stays in the journal until the journal's own retention
 drops it. p-layer guest, as root:
 
 ```
-systemctl disable --now p-layer.service
+systemctl disable --now p-layer-agents.service p-layer-agents-setup.timer p-layer.service
+rm -f /etc/systemd/system/p-layer-agents.service /etc/systemd/system/p-layer-agents-setup.service /etc/systemd/system/p-layer-agents-setup.timer
+rm -rf /etc/systemd/system/p-layer-agents.service.d /etc/systemd/system/p-layer-agents-setup.service.d
+rm -rf /etc/player /etc/player.json /var/lib/player
+userdel player-svc
 rm -f /etc/systemd/system/p-layer.service /etc/p-layer.toml /usr/local/bin/player
 rm -rf /etc/systemd/system/p-layer.service.d
 systemctl daemon-reload
 ```
+
+`/etc/player` holds the service key and the TLS key: removing it ends
+that key; the site file's entry for the host stays until the deploying
+side removes it.
 
 `/run/p-layer` goes with the unit. The account `jan` is not this
 installation's and stays. The TLS files went with `/etc/page`; what to
@@ -1191,7 +1323,7 @@ point is open. Neither side is bent here.
 1. **The owner and mode of a TLS key.** Settled for this installation,
    and confirmed by the roll-out's side, whose roles assert the same rule
    and take no read group: the key is owned by the service's account, mode
-   0600, on both guests (`page-svc` on the broker guest; reserved,
+   0600, on both guests (`page-svc` on the broker guest,
    `player-svc` on the p-layer guest); certificates and the root are
    root's, 0644. Open for later:
    the roll-out's host TLS gives the key to a group at 0640, which the
@@ -1263,6 +1395,11 @@ built from (section 4).
 
 - The instruction for the first x86_64 archive (section 4): written from
   the scripts, never run.
+- `player service` never ran on a host or on Linux: its tests run on a Mac
+  against a scripted broker and the daemon's own code on a fixture tree.
+  No real broker, pledge, pact or agent; no TCP or TLS listener of it was
+  bound; `setup`, `check` and `status` were not run by hand; the order of
+  section 10, step 4, and its commands were not run.
 - No unit was started; `systemd-analyze verify` was not available where
   the units were written. The example files are read by their programs'
   readers in tests (section 3), on a Mac.
