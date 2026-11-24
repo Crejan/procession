@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::core::{Core, Settings, Trust};
 use crate::crypto::SshCrypto;
-use crate::log::FileLog;
+use crate::log::{FileLog, LogSink, MemoryLog};
 use crate::net::{Broker, SystemClock, Timeouts};
 use crate::site::Site;
 
@@ -106,12 +106,34 @@ impl Config {
 
     /// The broker this configuration describes, not yet listening.
     pub fn build(&self) -> Result<Arc<Broker>, ConfigError> {
+        self.assemble(true)
+    }
+
+    /// As [`Config::build`], with the same refusals in the same order, but nothing made, written or changed: a
+    /// missing state directory is not made (the register is missing then), the log is not made and nothing is
+    /// written to it. `page check`.
+    pub fn check(&self) -> Result<Arc<Broker>, ConfigError> {
+        self.assemble(false)
+    }
+
+    fn assemble(&self, effects: bool) -> Result<Arc<Broker>, ConfigError> {
         let group = self.administrators_group.as_deref().map(crate::admin::resolve_group).transpose()?;
         let now = std::time::SystemTime::now();
         let site = Arc::new(Site::load(&self.site, &Site::directory_path(&self.site), now)?);
-        let register = Core::read_state_for(&self.state_dir.join("register.json"), group.as_ref().map(|g| g.gid))?;
-        let log = FileLog::open(&self.log)
-            .map_err(|source| ConfigError::Log { path: self.log.display().to_string(), source })?;
+        let register_path = self.state_dir.join("register.json");
+        let gid = group.as_ref().map(|g| g.gid);
+        let register = if effects {
+            Core::read_state_for(&register_path, gid)?
+        } else {
+            Core::look_at_state_for(&register_path, gid)?
+        };
+        let log_error = |source| ConfigError::Log { path: self.log.display().to_string(), source };
+        let log: Box<dyn LogSink> = if effects {
+            Box::new(FileLog::open(&self.log).map_err(log_error)?)
+        } else {
+            FileLog::check(&self.log).map_err(log_error)?;
+            Box::new(MemoryLog::default())
+        };
         let crypto = Arc::new(SshCrypto::new(&self.broker_key));
         // The CA key is trust material: read with the same rule as a settings file.
         let sa = |why: String| ConfigError::SiteCa { path: self.site_ca.display().to_string(), why };
@@ -124,7 +146,7 @@ impl Config {
             register,
             Some(self.state_dir.join("register.json")),
             crypto.clone(),
-            Box::new(log),
+            log,
             Trust { site_ca: site_ca.clone(), now },
         );
         let core = core.with_administrators(group);

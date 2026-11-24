@@ -1,6 +1,7 @@
 //! `page`: the broker of the approval system.
 //!
-//! The verbs are declared in [`VERBS`]; `serve` runs the broker, `init` makes its register, and `block`,
+//! The verbs are declared in [`VERBS`]; `serve` runs the broker, `check` builds it as `serve` would and binds
+//! nothing, `init` makes its register, and `block`,
 //! `unblock`, `withdraw` and `status` speak to the running broker over `admin.sock` (`p_age::admin`). The others do
 //! nothing yet. What each will do is in `SPEC.md`.
 
@@ -16,6 +17,10 @@ const VERBS: &[Verb] = &[
     Verb {
         name: "serve",
         summary: "run the broker: the connections of pledges and services, the checks, the register",
+    },
+    Verb {
+        name: "check",
+        summary: "build the broker as `serve` would; bind nothing, change nothing; exit as `serve` would",
     },
     Verb { name: "init", summary: "the first start: make the empty register; refused if there is one" },
     Verb { name: "load", summary: "take the site project's data: persons, groups, rules, hosts, keys" },
@@ -173,16 +178,48 @@ fn serve(args: &[&str]) -> ExitCode {
     }
 }
 
-fn run(path: &std::path::Path) -> Result<(), String> {
+/// What a successful `page check` did not look at: what only binding, or acting on, the sockets can show.
+const NOT_CHECKED: &str = "page check: not checked: binding the `listen` addresses and admin.sock (an address in \
+                           use, a port that cannot be bound, another broker on admin.sock), giving admin.sock and the \
+                           state directory to `administrators_group`, and whether a log that is not there can be made";
+
+/// `page check [--config FILE]`: everything `serve` reads and refuses before it binds, in its order, with nothing
+/// bound, made or written; the exit code and the message of a fault are `serve`'s.
+fn check(args: &[&str]) -> ExitCode {
+    let Some(path) = config_path("check", args) else { return ExitCode::from(2) };
+    let result = prepare(std::path::Path::new(path), false)
+        .and_then(|(config, _, _)| p_age::admin::check_bind_for(&config.state_dir).map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => {
+            println!("page check: `page serve` would start with {path}\n{NOT_CHECKED}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("page check: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+type Prepared = (p_age::config::Config, tokio_rustls::TlsAcceptor, std::sync::Arc<p_age::net::Broker>);
+
+/// The configuration, the TLS acceptor and the broker, not yet listening; `effects` false for `page check`.
+fn prepare(path: &std::path::Path, effects: bool) -> Result<Prepared, String> {
     use p_age::config::Config;
-    use p_age::net::{ConnLimits, listen, sweep_forever};
     use p_age::tls::server_config;
 
     let config = Config::read(path).map_err(|e| e.to_string())?;
     let read = |p: &std::path::Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let tls = server_config(&read(&config.tls_cert)?, &read(&config.tls_key)?).map_err(|e| e.to_string())?;
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
-    let broker = config.build().map_err(|e| e.to_string())?;
+    let broker = if effects { config.build() } else { config.check() }.map_err(|e| e.to_string())?;
+    Ok((config, acceptor, broker))
+}
+
+fn run(path: &std::path::Path) -> Result<(), String> {
+    use p_age::net::{ConnLimits, listen, sweep_forever};
+
+    let (config, acceptor, broker) = prepare(path, true)?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     runtime.block_on(async {
         let limits = ConnLimits::new(config.max_connections, config.max_connections_per_address);
@@ -220,6 +257,7 @@ fn main() -> ExitCode {
         }
         ["serve", rest @ ..] => serve(rest),
         ["init", rest @ ..] => init(rest),
+        ["check", rest @ ..] => check(rest),
         [verb @ ("block" | "unblock" | "withdraw" | "status"), rest @ ..] => admin(verb, rest),
         [verb, ..] if VERBS.iter().any(|known| known.name == *verb) => {
             eprintln!("page {verb}: not implemented yet");

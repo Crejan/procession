@@ -608,6 +608,12 @@ pub fn bind_for(state_dir: &Path, group: Option<&AdminGroup>) -> Result<UnixList
     bind_for_watched(state_dir, group, &mut |_| {})
 }
 
+/// The first step of [`bind_for`] as a look only: what it would refuse in the state directory, with nothing changed
+/// (a 0710 is left as it is). `page check`.
+pub fn check_bind_for(state_dir: &Path) -> Result<(), BindError> {
+    crate::perm::check_state_dir(state_dir).map(|_| ()).map_err(|e| BindError::Group(e.to_string()))
+}
+
 /// As [`bind_for`], calling `watch` after each step.
 pub fn bind_for_watched(
     state_dir: &Path,

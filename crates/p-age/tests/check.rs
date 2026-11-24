@@ -1,0 +1,113 @@
+//! `page check`: what `serve` would read and refuse before it binds, with nothing bound, made or written. Run
+//! through the built binary; `serve` is run only on files it refuses before it binds anything.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use p_age::site::Site;
+use p_age::testing::{PersonSpec, SiteBuilder, TestPki};
+
+const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+fn write(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn dir(path: &Path, mode: u32) {
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A complete set of files under `root`; the settings file's path. `state` is the state directory's name.
+fn files(root: &Path, state: &str, extra: &str) -> PathBuf {
+    let etc = root.join("etc");
+    dir(&etc, 0o755);
+    let site = SiteBuilder::new().person(PersonSpec::new("jan"));
+    site.write(&etc.join("site.json")).unwrap();
+    site.write_directory(&Site::directory_path(&etc.join("site.json"))).unwrap();
+    let pki = TestPki::new(&["broker.example"]);
+    write(&etc.join("tls.pem"), &pki.server_cert_pem, 0o644);
+    write(&etc.join("tls.key"), &pki.server_key_pem, 0o600);
+    write(&etc.join("site-ca.pub"), KEY, 0o644);
+    dir(&root.join("state"), 0o700);
+    p_age::core::Core::init_state(&root.join("state/register.json")).unwrap();
+    dir(&root.join("log"), 0o700);
+    let (e, r) = (etc.display(), root.display());
+    let text = format!(
+        r#"{{"site":"{e}/site.json","listen":["127.0.0.1:0"],"tls_cert":"{e}/tls.pem","tls_key":"{e}/tls.key",
+            "broker_key":"{e}/broker","state_dir":"{r}/{state}","site_ca":"{e}/site-ca.pub",
+            "log":"{r}/log/page.jsonl"{extra}}}"#
+    );
+    let path = etc.join("page.json");
+    write(&path, &text, 0o644);
+    path
+}
+
+/// Every path under `root` with its kind, mode, size and modification time.
+fn listing(root: &Path) -> BTreeMap<PathBuf, (u32, u64, i64, i64)> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(p) = todo.pop() {
+        let m = std::fs::symlink_metadata(&p).unwrap();
+        out.insert(p.clone(), (m.mode(), m.len(), m.mtime(), m.mtime_nsec()));
+        if m.is_dir() {
+            todo.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+    out
+}
+
+fn page(verb: &str, config: &Path) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_page")).args([verb, "--config"]).arg(config).output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    root
+}
+
+#[test]
+fn page_check_accepts_what_serve_would_start_and_changes_nothing() {
+    let root = root();
+    let config = files(root.path(), "state", "");
+    let before = listing(root.path());
+    let (code, out, err) = page("check", &config);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("not checked: binding"), "{out}");
+    assert_eq!(listing(root.path()), before, "page check changed the directories");
+    assert!(!root.path().join("log/page.jsonl").exists() && !root.path().join("state/admin.sock").exists());
+}
+
+#[test]
+fn page_check_refuses_what_serve_refuses_with_its_message_and_code() {
+    // an unknown settings member
+    let root = root();
+    let config = files(root.path(), "state", r#","colour":"blue""#);
+    let before = listing(root.path());
+    let (code, _, err) = page("check", &config);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.starts_with("page check: ") && err.contains("colour"), "{err}");
+    assert_eq!(listing(root.path()), before);
+    let (serve_code, _, serve_err) = page("serve", &config);
+    assert_eq!((serve_code, serve_err.replacen("page serve: ", "page check: ", 1)), (code, err));
+
+    // no register: the state directory is not there, and check does not make it (serve does)
+    let root = self::root();
+    let config = files(root.path(), "none", "");
+    let before = listing(root.path());
+    let (code, _, err) = page("check", &config);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("there is no register"), "{err}");
+    assert_eq!(listing(root.path()), before);
+    let (serve_code, _, serve_err) = page("serve", &config);
+    assert_eq!((serve_code, serve_err.replacen("page serve: ", "page check: ", 1)), (code, err));
+}

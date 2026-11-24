@@ -582,9 +582,22 @@ impl Core {
 
     /// As [`Core::read_state`]; with the administrators' group the directory may also be 0710 for that group.
     pub fn read_state_for(path: &std::path::Path, group: Option<u32>) -> Result<Register, StateError> {
+        Core::read_state_in(path, group, true)
+    }
+
+    /// As [`Core::read_state_for`], but a missing state directory is not made: the register is missing then.
+    pub fn look_at_state_for(path: &std::path::Path, group: Option<u32>) -> Result<Register, StateError> {
+        Core::read_state_in(path, group, false)
+    }
+
+    fn read_state_in(path: &std::path::Path, group: Option<u32>, make_dir: bool) -> Result<Register, StateError> {
         let shown = path.display().to_string();
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            perm::ensure_dir(dir, group)?;
+            if make_dir {
+                perm::ensure_dir(dir, group)?;
+            } else if dir.exists() {
+                perm::check_dir(dir, group)?;
+            }
         }
         if !path.exists() {
             return Err(StateError::Missing { path: shown });

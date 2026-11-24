@@ -39,6 +39,19 @@ impl FileLog {
     pub fn open(path: &Path) -> std::io::Result<FileLog> {
         OpenOptions::new().create(true).append(true).open(path).map(FileLog)
     }
+
+    /// What [`FileLog::open`] would refuse, with nothing made or written: a file that is there is opened for
+    /// appending and closed; for one that is not, its directory must be there. Whether it can be made there is not
+    /// looked at.
+    pub fn check(path: &Path) -> std::io::Result<()> {
+        match OpenOptions::new().append(true).open(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                if std::fs::metadata(dir)?.is_dir() { Ok(()) } else { Err(std::io::ErrorKind::NotADirectory.into()) }
+            }
+            other => other.map(|_| ()),
+        }
+    }
 }
 
 impl LogSink for FileLog {
