@@ -1,6 +1,8 @@
 //! The workspace's rule for anything that is shown to a person or written to a log: **no control characters and no
 //! bidirectional marks**. A control character can rewrite a terminal or a log line; a bidirectional mark can make
 //! text read as something else than it is. One definition, so that every program refuses the same set.
+//!
+//! Also the one syntax of a person's name, [`is_login`].
 
 use std::fmt;
 
@@ -43,6 +45,21 @@ pub fn check(s: &str) -> Result<(), Refused> {
         }
     }
     Ok(())
+}
+
+// --- A person's name ----------------------------------------------------------------------------------------------
+
+/// The rule [`is_login`] checks, in words for a refusal.
+pub const LOGIN_RULE: &str = "1 to 32 characters [a-z_][a-z0-9_-], the first not a digit or '-'";
+
+/// Whether `s` is a person's name: the login of their Unix account, `[a-z_][a-z0-9_-]{0,31}`, the whole string
+/// (`doc/approval-formats.md`, section 2).
+#[must_use]
+pub fn is_login(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && s.len() <= 32
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
 // --- Escaping: for data that came from elsewhere and is shown or passed on, not refused -------------------------
@@ -232,6 +249,42 @@ pub fn unescape(escaped: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_is_never_an_option_a_path_step_or_a_pattern() {
+        for good in ["a", "_", "alice", "_svc", "a-b_c9", "x-", &"a".repeat(32)] {
+            assert!(is_login(good), "{good:?}");
+        }
+        let too_long = "a".repeat(33);
+        for bad in [
+            "",
+            "Alice",
+            "aLice",
+            "a.b",
+            ".",
+            "..",
+            "a@b",
+            "1a",
+            "9",
+            "-a",
+            too_long.as_str(),
+            "a:b",
+            "a b",
+            "a/b",
+            "a,b",
+            "a*",
+            "a?",
+            "!a",
+            "a\"b",
+            "a'b",
+            "a%b",
+            "\u{e9}",
+            "a\n",
+            "a\u{202e}",
+        ] {
+            assert!(!is_login(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn controls_and_bidi_marks_are_told_apart_and_never_echoed() {
