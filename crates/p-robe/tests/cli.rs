@@ -207,6 +207,10 @@ mod with_test_verbs {
         assert_eq!(out.status.code(), Some(75));
         assert!(out.stdout.is_empty());
         assert!(audit(&dir)[0].starts_with("event=busy "));
+        // Unlocked, not only closed: a child another test has forked and not yet exec'd holds a copy of the
+        // descriptor, and the lock is the open file's, so a close alone would leave it held for that moment.
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) }, 0);
         drop(held);
         assert_eq!(probe(&["test", "echo"], Some(&dir)).status.code(), Some(0));
     }
