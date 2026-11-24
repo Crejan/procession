@@ -38,18 +38,25 @@ Decided by the owner on 2026-11-20:
   possible or fails. No key is made with Touch ID only, and none is bound to
   the current set of fingers.
 
-Which of two ways holds the handle is left to the keychain hand checks: an item
-in the login keychain whose access list names pledge's signature (way A), or a
-permanent Secure Enclave key in the data-protection keychain under an access
-group, where pledge holds no handle at all (way B, which needs an entitlement
-and likely a bundle with a provisioning profile). Way A is taken if the checks
-show that pledge reads its item unasked, that another program and Apple's
-`security` tool are asked by the system and can be denied, that a rebuild under
-the same identity still reads unasked, and that nothing finds the item after
-pledge deletes it.
+Decided by the owner on 2026-11-24, after the keychain hand checks:
+
+- **The handle is an item in the login keychain whose access list names the
+  one program that made it** (way A). Not a permanent Secure Enclave key in
+  the data-protection keychain under an access group (way B).
+
+The hand checks of 2026-11-24 (commit 7f1680d, macOS 27.2.1): the program
+that made an item reads it unasked; another program and Apple's `security`
+tool get the keychain's password dialog and no handle; a rebuild under the
+same identity reads unasked; after the delete nothing finds the item; a
+program of the same team under another identifier gets the dialog too; a key
+with presence whose handle lies in the keychain signs with Touch ID. Way B is
+refused for a plain program with -34018: it needs an entitlement and a bundle
+with a provisioning profile.
 
 ## Consequences
 
+- Only the key holder program touches the keychain: it makes each item and
+  is the only program on its access list.
 - The keys that do not ask are protected by the item's access list: another
   program of the person meets the system's dialog and, denied, gets no handle.
   The person can still let it in at that dialog.
@@ -59,7 +66,8 @@ pledge deletes it.
 - A build without the identity and the hardened runtime makes and uses no key.
 - With user presence, a confirmed approval can be given by whoever is at the
   Mac and knows the login password; a touch is no longer the only way.
-- Way A rests on keychain calls deprecated since macOS 10.10; way B is the way
-  to move to if they are removed.
+- Way A rests on two keychain calls deprecated since macOS 10.10; way B,
+  with an entitlement and a bundle, is the way to move to if they are
+  removed.
 - How the keys are kept and what stands against each attack is
   [`doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md).
