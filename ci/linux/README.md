@@ -38,7 +38,7 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
 | `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
 | `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
-| `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set, its own target directory `/work/target-root`; SKIP if a test skipped itself |
+| `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set (not `PUSHER_TESTS_STRICT`), its own target directory `/work/target-root`; SKIP if a test skipped itself |
 | `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
 | `cleanup` | Mac | the container and the volume deleted (`--keep` leaves them and prints how to enter and delete) |
 
@@ -50,7 +50,8 @@ because as root it shares their `CARGO_HOME`.
 
 A step whose command passed while its tests did not run is `SKIP`: it says so with a line `CI-LINUX-SKIP <reason>`
 (`say_skip` in `inside/common.sh`). Only `usher-linux-rt` does: the tests of `crates/p-usher/tests/linux_rt.rs` print
-`skipped: needs CAP_SYS_NICE` (or `needs two online CPUs`) and pass, and have no strict switch. A `SKIP` counts as not
+`SKIPPED: needs CAP_SYS_NICE` (or `needs two online CPUs`) and pass, since the step does not set their switch
+`PUSHER_TESTS_STRICT`. A `SKIP` counts as not
 passed; if no step failed, `RESULT.txt` says `RESULT: INCOMPLETE` and the exit code is 1. The step also prints root's
 `CapEff` and the online CPUs, so that the cause is in its log.
 
@@ -122,11 +123,12 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 | `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary |
 | `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
 | `PLAYER_TESTS_STRICT=1` | `crates/p-layer/tests/daemon.rs`: binding a Unix socket (the daemon on a real socket, the peer's identity) |
+| `PUSHER_TESTS_STRICT=1` | `crates/p-usher/tests/linux_rt.rs`: CAP_SYS_NICE and two online CPUs. **Not in `STRICT_ENV`**: the test runs as `builder` have no CAP_SYS_NICE and would fail, and `usher-linux-rt` records a skip as `SKIP` instead |
 
 **There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`
 and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
 socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
-p-reserve-core `PRESERVE_TESTS_STRICT`; p-layer `PLAYER_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
+p-reserve-core `PRESERVE_TESTS_STRICT`; p-layer `PLAYER_TESTS_STRICT`; p-usher `PUSHER_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
 empty and `0` as not set, the others count any value as set. The test steps set every variable of `STRICT_ENV` to `1` for
 the whole workspace run, so every crate that has a strict mode runs in it. A variable added in a crate would not be set here
 until it is added to `STRICT_ENV` (`inside/common.sh`): the list is kept by hand, checked against
@@ -148,7 +150,8 @@ p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only par
 name in the user database"; `builder` has one, so it runs) and `crates/p-rover/tests/ethtool_captures.rs` ("no ethtool captures in
 tests/captures/": only a README is there, so **this one says SKIPPED on every run**). `--show-output` puts what passing tests
 printed into the log, the driver lists every `SKIPPED` line it finds, and `RESULT.txt` shows them as a `WARN`. They do not
-fail the run.
+fail the run. The same holds for `crates/p-usher/tests/linux_rt.rs` in the test runs as `builder` (no CAP_SYS_NICE): its
+switch `PUSHER_TESTS_STRICT` is not in `STRICT_ENV`, so its `SKIPPED` lines are a `WARN` there.
 
 **What the sshd test starts, and that it needs no systemd.** `ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped`
 (`crates/p-ledge/tests/real_programs.rs`) starts its own daemon, as the user who runs the test (`builder`), in the foreground of the

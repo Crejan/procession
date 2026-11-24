@@ -32,9 +32,10 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 say_command() { echo "CI-LINUX-COMMAND $*"; }
 # say_skip REASON: what the step was to test did not run, although its command passed. The driver records SKIP, not PASS.
 say_skip() { echo "CI-LINUX-SKIP $*"; }
-# usher_rt_skips LOG: the lines with which a test of crates/p-usher/tests/linux_rt.rs said that it did not run ("skipped: ...").
-# That test has no strict switch; this is the only way to see its skip.
-usher_rt_skips() { grep '^skipped: ' "$1" 2>/dev/null; }
+# usher_rt_skips LOG: the reasons with which a test of crates/p-usher/tests/linux_rt.rs said that it did not run
+# ("SKIPPED: <reason>", before its strict switch "skipped: <reason>"). The step does not set PUSHER_TESTS_STRICT, so this is
+# how its skip is seen.
+usher_rt_skips() { sed -n -e 's/^SKIPPED: //p' -e 's/^skipped: //p' "$1" 2>/dev/null; }
 
 # as_builder COMMAND: as the builder in a login shell, so that cargo is on the PATH as /etc/profile.d puts it.
 as_builder() { su - "$BUILDER" -c "$1"; }

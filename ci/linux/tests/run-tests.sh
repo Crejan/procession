@@ -87,11 +87,13 @@ refuse "only_skipped: every step PASS is no skip" only_skipped "$T/skip.tsv" one
 record_step "$T/skip.tsv" two SKIP "the tests skipped themselves" /log/2
 refuse "all_passed: SKIP is not a pass" all_passed "$T/skip.tsv" one two
 check "only_skipped: PASS and SKIP" only_skipped "$T/skip.tsv" one two
-printf 'x\nCI-LINUX-SKIP linux_rt: skipped: needs CAP_SYS_NICE\nCI-LINUX-SKIP second\n' > "$T/skipmark"
-same "skip_reason reads the first skip line" "$(skip_reason "$T/skipmark")" "linux_rt: skipped: needs CAP_SYS_NICE"
+printf 'x\nCI-LINUX-SKIP linux_rt: needs CAP_SYS_NICE\nCI-LINUX-SKIP second\n' > "$T/skipmark"
+same "skip_reason reads the first skip line" "$(skip_reason "$T/skipmark")" "linux_rt: needs CAP_SYS_NICE"
 same "skip_reason of a log without one is empty" "$(skip_reason "$T/r0")" ""
-printf -- '---- fifo_thread_on_housekeeping_cpu_is_moved stdout ----\nskipped: needs CAP_SYS_NICE\ntest not_skipped ... ok\n' > "$T/rtlog"
-same "usher_rt_skips finds linux_rt's own skip line (inside/common.sh)" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog")" "skipped: needs CAP_SYS_NICE"
+printf -- '---- fifo_thread_on_housekeeping_cpu_is_moved stdout ----\nSKIPPED: needs CAP_SYS_NICE\ntest not_skipped ... ok\n' > "$T/rtlog"
+same "usher_rt_skips reads linux_rt's skip reason (inside/common.sh)" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog")" "needs CAP_SYS_NICE"
+printf 'skipped: needs two online CPUs\n' > "$T/rtlog-old"
+same "usher_rt_skips reads the old lowercase form too" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog-old")" "needs two online CPUs"
 print_steps "$TABLE" > "$T/printed"
 has "print_steps says why a step was not run" "$T/printed" "(two did not pass)"
 

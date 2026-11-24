@@ -1,6 +1,7 @@
 //! Real kernel: a SCHED_FIFO thread pinned to a housekeeping CPU is moved, and
 //! one that starves a canary is demoted.
-//! Needs Linux, CAP_SYS_NICE and at least two online CPUs; skipped otherwise.
+//! Needs Linux, CAP_SYS_NICE and at least two online CPUs. Without them a test says SKIPPED, and fails when
+//! PUSHER_TESTS_STRICT is set.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -33,6 +34,11 @@ fn has_cap_sys_nice() -> bool {
         .is_some_and(|caps| caps & (1 << CAP_SYS_NICE) != 0)
 }
 
+fn skipped(why: &str) {
+    eprintln!("SKIPPED: {why}");
+    assert!(std::env::var_os("PUSHER_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
+}
+
 fn one(cpu: u32) -> CpuSet {
     [cpu].into_iter().collect()
 }
@@ -40,13 +46,13 @@ fn one(cpu: u32) -> CpuSet {
 #[test]
 fn fifo_thread_on_housekeeping_cpu_is_moved() {
     if !has_cap_sys_nice() {
-        eprintln!("skipped: needs CAP_SYS_NICE");
+        skipped("needs CAP_SYS_NICE");
         return;
     }
     let procfs = ProcFs::system();
     let online = procfs.online_cpus().unwrap();
     if online.len() < 2 {
-        eprintln!("skipped: needs two online CPUs");
+        skipped("needs two online CPUs");
         return;
     }
     let housekeeping_cpu = online.first().unwrap();
@@ -108,12 +114,12 @@ fn fifo_thread_on_housekeeping_cpu_is_moved() {
 #[test]
 fn a_starved_canary_gets_its_fifo_hog_demoted() {
     if !has_cap_sys_nice() {
-        eprintln!("skipped: needs CAP_SYS_NICE");
+        skipped("needs CAP_SYS_NICE");
         return;
     }
     let online = ProcFs::system().online_cpus().unwrap();
     if online.len() < 2 {
-        eprintln!("skipped: needs two online CPUs");
+        skipped("needs two online CPUs");
         return;
     }
     let starved = online.first().unwrap();

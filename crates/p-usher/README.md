@@ -249,8 +249,9 @@ The `linux_rt` tests start a `SCHED_FIFO` thread pinned to a housekeeping CPU
 and check that the kernel moved it into A, and start a busy `SCHED_FIFO`
 thread (it ends itself after 15 s) beside a canary on the first CPU and check
 that the watchdog demoted it to `SCHED_OTHER`. They need Linux,
-`CAP_SYS_NICE` and two online CPUs, and skip themselves otherwise. They only
-touch their own threads.
+`CAP_SYS_NICE` and two online CPUs; otherwise they print `SKIPPED: <reason>`
+and pass, or fail when `PUSHER_TESTS_STRICT` is set. They only touch their
+own threads.
 
 ### On a running host
 

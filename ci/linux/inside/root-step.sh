@@ -178,7 +178,7 @@ case "$WHICH" in
   usher-linux-rt)
     # As root: the tests make SCHED_FIFO threads and need CAP_SYS_NICE. A target directory of its own, so that nothing of
     # root's lands in the builder's target/. CARGO_HOME is the builder's: this step runs after every step that builds as
-    # the builder.
+    # the builder. PUSHER_TESTS_STRICT is not in STRICT_ENV: a container without CAP_SYS_NICE makes this a SKIP, not a FAIL.
     need_checkout
     COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$WORK/target-root $STRICT_ENV cargo test -p p-usher --offline --test linux_rt -- --show-output"
     say_command "su - root -c '$COMMAND'"
