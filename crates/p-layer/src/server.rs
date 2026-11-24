@@ -91,6 +91,33 @@ pub(crate) fn refusal(status: StatusCode, check: &str, message: &str) -> Respons
     json(status, body.to_string())
 }
 
+/// Whether `value` is the authority of a loopback name: `localhost` (any case), `127.0.0.1` or `[::1]`,
+/// alone or with a port.
+fn is_loopback_authority(value: &str) -> bool {
+    let (name, rest) = match value.strip_prefix("[::1]") {
+        Some(rest) => ("[::1]", rest),
+        None => value.split_at(value.find(':').unwrap_or(value.len())),
+    };
+    let port_ok = match rest.strip_prefix(':') {
+        Some(port) => port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok(),
+        None => rest.is_empty(),
+    };
+    port_ok && (name == "[::1]" || name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
+}
+
+/// The one `Host` must be a loopback name: a page whose own name was rebound to this machine is
+/// same-origin to itself, and only `Host` tells it from a page opened under a loopback name.
+fn check_host(headers: &HeaderMap) -> Result<(), &'static str> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return Err("not exactly one Host");
+    };
+    match host.to_str() {
+        Ok(h) if is_loopback_authority(h) => Ok(()),
+        _ => Err("Host is not localhost, 127.0.0.1 or [::1]"),
+    }
+}
+
 /// An `Origin` that is present must name the host of `Host`: a page of another site, open in the same
 /// browser, must not reach a forwarded port. A request without `Origin` is not from a browser page.
 fn check_origin(headers: &HeaderMap) -> Result<(), &'static str> {
@@ -108,6 +135,9 @@ fn check_origin(headers: &HeaderMap) -> Result<(), &'static str> {
 }
 
 async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if let Err(why) = check_host(req.headers()) {
+        return refusal(StatusCode::FORBIDDEN, "host", why);
+    }
     if let Err(why) = check_origin(req.headers()) {
         return refusal(StatusCode::FORBIDDEN, "origin", why);
     }

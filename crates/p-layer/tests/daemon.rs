@@ -185,6 +185,36 @@ impl World {
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
+    /// A GET of `path` with exactly these `Host` headers, one per entry, and nothing a client library adds;
+    /// `/ws` is asked as the WebSocket upgrade. The status, and the check of a refusal.
+    async fn get_as(&self, path: &str, hosts: &[&str], origin: Option<&str>) -> (StatusCode, Value) {
+        let stream = UnixStream::connect(&self.sock).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder().method("GET").uri(path);
+        for host in hosts {
+            req = req.header("host", *host);
+        }
+        if let Some(origin) = origin {
+            req = req.header("origin", origin);
+        }
+        if path == "/ws" {
+            req = req
+                .header("connection", "Upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        }
+        let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
+        let status = resp.status();
+        if status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS {
+            return (status, Value::Null);
+        }
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        (status, v["error"]["check"].clone())
+    }
+
     async fn get(&self, path: &str) -> Value {
         let (status, body) = self.request("GET", path, None).await;
         assert_eq!(status, StatusCode::OK, "{path}: {body}");
@@ -234,6 +264,43 @@ async fn hear(ws: &mut Ws) -> (String, Value) {
 
 fn row<'a>(list: &'a Value, key: &str, id: i64) -> &'a Value {
     list.as_array().unwrap().iter().find(|r| r[key] == id).unwrap_or_else(|| panic!("no row with {key} {id}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_host_name_is_served_nothing() {
+    let Some(w) = World::start().await else { return };
+    let refused = (StatusCode::FORBIDDEN, json!("host"));
+    let rebound = Some("http://evil.example:8080");
+    for path in ["/api/host", "/ws"] {
+        let served = if path == "/ws" { StatusCode::SWITCHING_PROTOCOLS } else { StatusCode::OK };
+        for host in ["localhost", "LocalHost:8080", "127.0.0.1", "127.0.0.1:3100", "[::1]", "[::1]:8080"] {
+            assert_eq!(w.get_as(path, &[host], None).await.0, served, "{path} as {host}");
+        }
+        let same = Some("http://localhost:8080");
+        assert_eq!(w.get_as(path, &["localhost:8080"], same).await.0, served, "{path} with its own Origin");
+
+        assert_eq!(w.get_as(path, &["evil.example:8080"], None).await, refused, "{path}, foreign");
+        assert_eq!(w.get_as(path, &["evil.example:8080"], rebound).await, refused, "{path}, rebound");
+        assert_eq!(w.get_as(path, &[], None).await, refused, "{path}, no Host");
+        assert_eq!(w.get_as(path, &["localhost", "localhost"], None).await, refused, "{path}, Host twice");
+        assert_eq!(w.get_as(path, &["localhost:8080", "evil.example:8080"], rebound).await, refused, "{path}");
+        for alike in [
+            "",
+            "localhost.",
+            "localhost.evil.example",
+            "evil.localhost",
+            "127.0.0.2",
+            "0.0.0.0",
+            "::1",
+            "[::1].evil.example",
+            "localhost:",
+            "localhost:80a",
+            "localhost:8080:evil.example",
+            "evil.example@localhost",
+        ] {
+            assert_eq!(w.get_as(path, &[alike], None).await, refused, "{path} as {alike:?}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,6 +17,10 @@ The read-only daemon of phase 1, without the HTML pages:
 - `GET /ws`: the WebSocket of the SPEC, with `subscribe`, `unsubscribe` and
   `ping` in, `snapshot`, `error` and `pong` out, the topics `host`,
   `threads`, `threads?<filter>` and `irqs`, and `format: "json"`.
+- A request is refused unless it carries exactly one `Host` header and that
+  header names `localhost`, `127.0.0.1` or `[::1]`, with or without a port,
+  on every route and both listeners. A page whose own name was rebound to
+  this machine is thereby served nothing.
 - A request that carries an `Origin` is refused unless the origin names the
   host of its `Host` header. A request without `Origin` passes: it is not
   from a browser page.
@@ -61,6 +65,11 @@ curl http://localhost:8080/api/host
 Anyone who can open the forwarded port on the client machine reads what the
 logged-in user may read.
 
+The daemon answers only under a loopback name. In a browser, open the
+forward as `http://localhost:<port>` (or `127.0.0.1`, `[::1]`), not under
+another name of the client machine. curl on the socket needs a loopback
+host in its URL: `curl --unix-socket /run/p-layer/p-layer.sock http://localhost/api/host`.
+
 ## Configuration
 
 ```toml
@@ -77,7 +86,7 @@ one, so many clients cost one sample per interval.
 
 Every answer is JSON. An error is
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
-with the check that refused the request: `origin` (403), `path` (404),
+with the check that refused the request: `host` (403), `origin` (403), `path` (404),
 `method` (405), `filter` (400), `websocket` (400), `read` (500).
 
 | Route | Record |
