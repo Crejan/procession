@@ -61,12 +61,20 @@ pub fn take_waiting(dir: &Path, identity: &str, max: std::time::Duration) -> Res
     let started = std::time::Instant::now();
     loop {
         match take(dir, identity) {
-            Err(Fault::Busy) if started.elapsed() < max => {
-                std::thread::sleep(std::time::Duration::from_millis(20).min(max - started.elapsed()));
-            }
+            Err(Fault::Busy) => match pause(max, started.elapsed()) {
+                Some(pause) => std::thread::sleep(pause),
+                None => return Err(Fault::Busy),
+            },
             other => return other,
         }
     }
+}
+
+/// How long to sleep before asking again, `elapsed` into a wait of `max`: `None` once the time is up.
+/// One clock reading decides both whether and how long.
+fn pause(max: std::time::Duration, elapsed: std::time::Duration) -> Option<std::time::Duration> {
+    let left = max.saturating_sub(elapsed);
+    (!left.is_zero()).then(|| left.min(std::time::Duration::from_millis(20)))
 }
 
 /// Why a directory or file that root executes from is not safe, or `None`:
@@ -139,6 +147,18 @@ mod tests {
         // (Refused at once: with a wait of 60 s the test would not end otherwise.)
         assert!(matches!(take_waiting(&dir, "eva", Duration::from_secs(60)), Err(Fault::Refused(_))));
         assert!(matches!(take_waiting(&dir.join("absent"), "jan", Duration::from_secs(5)), Ok(Taken::NoDirectory)));
+    }
+
+    #[test]
+    fn a_wait_whose_time_is_up_ends_wherever_the_clock_stands() {
+        use std::time::Duration;
+        let max = Duration::from_millis(300);
+        assert_eq!(pause(max, Duration::ZERO), Some(Duration::from_millis(20)));
+        assert_eq!(pause(max, Duration::from_millis(295)), Some(Duration::from_millis(5)));
+        // At the limit and past it (the clock moved on since the lock was asked for): no pause, no underflow.
+        assert_eq!(pause(max, max), None);
+        assert_eq!(pause(max, max + Duration::from_nanos(1)), None);
+        assert_eq!(pause(Duration::ZERO, Duration::from_secs(1)), None);
     }
 
     #[test]
