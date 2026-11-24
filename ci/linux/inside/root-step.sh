@@ -8,6 +8,7 @@
 #   sh /ci/inside/root-step.sh stage-a3       a3-run-cross.sh CHECKOUT; then the audit lines of probe, as syslog has them
 #   sh /ci/inside/root-step.sh stage-a-undo   undo.sh, then: is anything of Stage A left?
 #   sh /ci/inside/root-step.sh usher-linux-rt cargo test -p p-usher --test linux_rt as root; a test that skipped itself is a SKIP
+#   sh /ci/inside/root-step.sh package        ci/package/package.sh as the builder; the archive and its digests go to /ci/out/package
 #   sh /ci/inside/root-step.sh collect        what goes back to the Mac, as one tar file, and printed
 # The names of accounts, groups and directories are never repeated here: where this script needs them (to see what an undo
 # left behind) it reads them from the workspace's own common.sh and b-common.sh. The exit code is the script's own; a
@@ -15,7 +16,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
-WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|collect}
+WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|package|collect}
 AGC=$CHECKOUT/crates/p-age/proposals/admin-group-check
 ST1=$CHECKOUT/crates/p-robe/proposals/stage1
 
@@ -197,6 +198,25 @@ case "$WHICH" in
       printf '%s\n' "$SKIPS" | sed 's/^/SKIPPED: linux_rt: /'
       say_skip "linux_rt: $(printf '%s\n' "$SKIPS" | head -n 1)"
     fi
+    exit 0
+    ;;
+
+  package)
+    # Built by the builder outside the checkout's tracked files; root copies the result to where collect packs it.
+    need_checkout; need_script "$CHECKOUT/ci/package/package.sh"
+    PACKAGE_DIR=$WORK/package
+    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never sh ci/package/package.sh --offline --out $PACKAGE_DIR"
+    say_command "su - $BUILDER -c '$COMMAND'"
+    as_builder "$COMMAND"
+    RC=$?
+    echo "exit code of package.sh: $RC"
+    [ "$RC" = 0 ] || exit "$RC"
+    install -d -o root -g root -m 0755 "$OUT/package"
+    for f in "$PACKAGE_DIR"/*.tar.gz "$PACKAGE_DIR"/SHA256SUMS; do
+      [ -f "$f" ] || stop "package.sh passed and $f is not there"
+      install -o root -g root -m 0644 "$f" "$OUT/package/" || stop "cannot copy $f to $OUT/package"
+    done
+    ls -l "$OUT/package"
     exit 0
     ;;
 

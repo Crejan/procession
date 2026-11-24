@@ -28,6 +28,7 @@
 #                  root: crates/p-robe/proposals/stage1/a1-prepare.sh, a2-check-rule.sh, a3-run-cross.sh
 #   stage-a-undo   root: its undo.sh, and a look for leftovers
 #   usher-linux-rt root: cargo test -p p-usher --offline --test linux_rt (SCHED_FIFO, CAP_SYS_NICE); a test that skipped itself is SKIP
+#   package        only with --package: builder: ci/package/package.sh (release binaries as an archive with digests, into the result)
 #   collect        root: what the container holds for the result, packed
 #   copy-out       the packed file copied to the Mac
 #   cleanup        the container and the volume deleted (not with --keep)
@@ -53,13 +54,16 @@ usage: sh ci/linux/run.sh [OPTIONS] [CHECKOUT]
   --work-size SIZE  size of the work volume that holds the checkout, the crates and target/ (default 60g)
   --head-only       test the commit although tracked files differ from it (the changes are NOT tested; the result says so).
                     Without this, a checkout with such changes is refused.
+  --package         also run the step `package` after the tests: ci/package/package.sh as the builder, release binaries of
+                    the commit for the container's architecture as an archive with digests. It comes back in results.tar
+                    under out/package/. Without this the step is not part of a run.
   --keep            keep the container and the volume afterwards, for looking; the commands to enter and delete are printed
   --only STEP --container NAME
                     run ONE step again in a container that an earlier run kept (--keep; NAME is the name that run printed).
                     The scripts of inside/ are copied in afresh first, so a script that was corrected is the one that runs;
                     the checkout inside stays the commit of the kept run. Nothing is built, started or deleted.
                     STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs
-                    admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect
+                    admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect
   -h, --help        this text
 The result: DIR/RESULT.txt (PASS, SKIP or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
 logs also as files in DIR/logs/.
@@ -75,6 +79,7 @@ MEMORY=8g
 WORK_SIZE=60g
 HEAD_ONLY=0
 KEEP=0
+PACKAGE=0
 ONLY=
 KEPT=
 CHECKOUT=
@@ -87,6 +92,7 @@ while [ "$#" -gt 0 ]; do
     --work-size) [ "$#" -ge 2 ] || stop "--work-size needs a size"; WORK_SIZE=$2; shift 2 ;;
     --head-only) HEAD_ONLY=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --package) PACKAGE=1; shift ;;
     --only) [ "$#" -ge 2 ] || stop "--only needs the name of a step"; ONLY=$2; shift 2 ;;
     --container) [ "$#" -ge 2 ] || stop "--container needs the name of a kept container"; KEPT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -132,6 +138,9 @@ for f in Cargo.lock Cargo.toml \
   crates/p-act/proposals/clippy-sets.sh ci/clippy-sets.txt; do
   git -C "$CHECKOUT" cat-file -e "HEAD:$f" 2>/dev/null || stop "the commit $COMMIT of $CHECKOUT has no $f: this is not the workspace, or an older commit than the steps need"
 done
+if [ "$PACKAGE" = 1 ] || [ "$ONLY" = package ]; then
+  [ -n "$ONLY" ] || git -C "$CHECKOUT" cat-file -e "HEAD:ci/package/package.sh" 2>/dev/null || stop "the commit $COMMIT of $CHECKOUT has no ci/package/package.sh: --package needs it"
+fi
 # (With --only nothing of the checkout goes in, so its changes are not a reason to refuse.)
 if [ "$DIRTY" != 0 ] && [ "$HEAD_ONLY" != 1 ] && [ -z "$ONLY" ]; then
   stop "$DIRTY tracked file(s) in $CHECKOUT differ from the commit, and only the commit is tested: commit them, or give --head-only to test the commit without them (git -C $CHECKOUT status --short)"
@@ -329,6 +338,7 @@ copy_out() {
   "$CONTAINER" cp "$NAME:/ci/results.tar" "$OUT/" || return 1
   [ -s "$OUT/results.tar" ] || { echo "the copy reported success, and $OUT/results.tar is not there or is empty"; ls -la "$OUT"; return 1; }
   ls -l "$OUT/results.tar"
+  [ "$PACKAGE" = 0 ] || echo "the archive of the package step:  tar -xf $OUT/results.tar -C $OUT out/package"
 }
 
 # unpack: as root; --no-same-owner: the files are root's, not the Mac user's number. The listing is there for the case that the
@@ -395,6 +405,9 @@ if [ "$A1_STARTED" = 1 ]; then step stage-a-undo; else not_run stage-a-undo "sta
 # As root, and after every step that builds as the builder: it shares CARGO_HOME with them.
 gated usher-linux-rt
 [ -z "$GATE" ] && note_skipped
+
+# Opt-in (--package): the release archive of the commit, after everything that tests; it lands in what collect packs.
+[ "$PACKAGE" = 1 ] && gated package
 
 # -- what the container holds, and the end --------------------------------------------------------------------------------
 COLLECT_GATE=$GATE

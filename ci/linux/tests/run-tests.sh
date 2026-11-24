@@ -125,7 +125,8 @@ crates/p-robe/proposals/stage1/a3-run-cross.sh
 crates/p-robe/proposals/stage1/undo.sh
 crates/p-robe/proposals/stage1/b-common.sh
 crates/p-act/proposals/clippy-sets.sh
-ci/clippy-sets.txt"
+ci/clippy-sets.txt
+ci/package/package.sh"
 g init -q "$REPO"
 for f in $NEEDED; do mkdir -p "$REPO/$(dirname "$f")"; echo "stands for $f" > "$REPO/$f"; done
 echo /target > "$REPO/.gitignore"
@@ -286,6 +287,14 @@ same "collect still ran" "$(state_of collect)" PASS
 drive "linux_rt skips and fails" FAKE_SKIP_STEP=usher-linux-rt FAKE_FAIL_STEP=usher-linux-rt -- "$REPO"
 same "a skip line with a failed command is FAIL" "$(state_of usher-linux-rt)" FAIL
 has "RESULT.txt says FAILED" "$OUTDIR/RESULT.txt" "RESULT: FAILED"
+
+drive "--package: the archive step is asked for" -- --package "$REPO"
+same "exit code 0" "$RC" 0
+same "package runs after the tests and before collect" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "${STEPS%collect copy-out cleanup}package collect copy-out cleanup "
+has "the step ran through root-step.sh" "$STATE/calls" "step.sh package sh /ci/inside/root-step.sh package"
+drive "--package: the archive step fails" FAKE_FAIL_STEP=package -- --package "$REPO"
+same "exit code 1" "$RC" 1
+same "collect still ran" "$(state_of collect)" PASS
 
 drive "the copy out fails" FAKE_FAIL_STEP=copy-out -- "$REPO"
 same "exit code 1" "$RC" 1

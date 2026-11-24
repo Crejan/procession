@@ -39,6 +39,7 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
 | `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
 | `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set (not `PUSHER_TESTS_STRICT`), its own target directory `/work/target-root`; SKIP if a test skipped itself |
+| `package` | builder, root | only with `--package`: `sh ci/package/package.sh --offline --out /work/package`, then the archive and its `SHA256SUMS` copied to where `collect` packs them (`out/package/`) |
 | `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
 | `cleanup` | Mac | the container and the volume deleted (`--keep` leaves them and prints how to enter and delete) |
 
@@ -47,6 +48,12 @@ and the administrators' check runs whatever the others said. `a1` runs only afte
 only after `a2` (the runbook's rule: no script after one that did not end well). An undo runs whenever its check was started.
 A step that was not run is `NOT-RUN` and counts as not passed. `usher-linux-rt` runs after every step that builds as `builder`,
 because as root it shares their `CARGO_HOME`.
+
+`package` is not part of a run unless `--package` is given; then it runs after every test step, and its failure fails
+the run like any other step. The archive comes back inside `results.tar`: `tar -xf DIR/results.tar -C DIR out/package`.
+In a kept container, `--only package` makes it again and `container cp NAME:/ci/out/package/FILE DIR/` fetches a file
+(the step's log lists the names). The archive is for the container's architecture, aarch64 (`ci/package/README.md`).
+The step has never run.
 
 A step whose command passed while its tests did not run is `SKIP`: it says so with a line `CI-LINUX-SKIP <reason>`
 (`say_skip` in `inside/common.sh`). Only `usher-linux-rt` does: the tests of `crates/p-usher/tests/linux_rt.rs` print
@@ -389,7 +396,7 @@ container, the copy in and out, the clone, the fetch, the three test runs (faili
 node and `clippy-sets` were added.
 
 Not run since those were added, or never: the image with `nodejs` (the package name is Debian's; whether its node is new
-enough for `crates/p-lace/tests/app_js_test.js` is not known); the step `clippy-sets`; `--only` and `--keep` (unless the owner used them);
+enough for `crates/p-lace/tests/app_js_test.js` is not known); the step `clippy-sets`; the step `package` (`--package`); `--only` and `--keep` (unless the owner used them);
 `--rust 1.91.0`; the Ctrl-C path; the step `usher-linux-rt` (whether the tool gives root CAP_SYS_NICE, and so whether
 it passes or is SKIP); everything of tier 2. The list below is the one written before the first run and is kept
 as it was.
