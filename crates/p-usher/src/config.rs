@@ -455,6 +455,28 @@ mod tests {
     }
 
     #[test]
+    fn p_roc_reads_allowed_and_mode_from_the_status_file_p_usher_writes() {
+        use crate::status::{Snapshot, StatusFile};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("p-usher")).unwrap();
+        let root = p_roc::Root::new("/nonexistent", "/nonexistent", "/nonexistent").with_run(d.path());
+        let mut status = StatusFile::new(p_roc::usher::status_path(&root));
+        let full = Snapshot {
+            mode: Mode::Report,
+            allowed: "8-11,14".parse().unwrap(),
+            housekeeping: "0-7".parse().unwrap(),
+            watched: Some("0-3".parse().unwrap()),
+            staleness: [(1, Duration::from_millis(250))].into(),
+        };
+        for snapshot in [Snapshot::default(), full] {
+            status.write(&snapshot).unwrap();
+            let theirs = p_roc::usher::from_status(&root).unwrap().unwrap();
+            assert_eq!(theirs.cpus, snapshot.allowed);
+            assert_eq!(serde_json::to_string(&theirs.mode).unwrap(), serde_json::to_string(&snapshot.mode).unwrap());
+        }
+    }
+
+    #[test]
     fn rejects_bad_input() {
         for bad in [
             "mode = \"off\"",

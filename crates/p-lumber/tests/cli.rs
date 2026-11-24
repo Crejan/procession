@@ -87,13 +87,28 @@ fn rt_options_are_refused_off_linux_from_the_command_line_and_from_the_settings(
 
 #[cfg(target_os = "linux")]
 #[test]
-fn rt_priority_is_refused_on_linux_while_p_usher_has_no_file() {
-    // Assumes no /etc/p-usher.toml on the test host.
-    let o = plumber(&["stat", "a", "--cpu", "3", "--priority", "80"]);
-    assert_eq!(o.status.code(), Some(4));
-    assert!(stderr(&o).contains("p-usher's allowed set"), "{}", stderr(&o));
-    let o = plumber(&["stat", "a", "--cpu", "3"]);
-    assert!(stderr(&o).contains("no iceoryx2 transport"), "{}", stderr(&o));
+fn rt_priority_on_linux_is_refused_exactly_outside_the_host_s_p_usher_set() {
+    // The host's set, read as plumber reads it: whatever its source and mode.
+    let root = p_roc::Root::system();
+    let a = match p_roc::usher::from_status(&root).unwrap() {
+        Some(a) => a,
+        None => {
+            let keys: Option<p_roc::usher::Keys> =
+                p_ermit::settings::read_toml_optional(Path::new(p_roc::usher::CONFIG_PATH)).unwrap();
+            p_roc::usher::from_config(&root, keys.as_ref()).unwrap()
+        }
+    };
+    let outside = (0..).find(|c| !a.cpus.contains(*c)).unwrap().to_string();
+    let o = plumber(&["stat", "a", "--cpu", &outside, "--priority", "80"]);
+    if a.cpus.is_empty() {
+        assert!(stderr(&o).contains("no iceoryx2 transport"), "{}", stderr(&o));
+    } else {
+        assert_eq!(o.status.code(), Some(4));
+        assert!(stderr(&o).contains(&format!("p-usher's allowed set is {} (from ", a.cpus)), "{}", stderr(&o));
+        let inside = a.cpus.first().unwrap().to_string();
+        let o = plumber(&["stat", "a", "--cpu", &inside, "--priority", "80"]);
+        assert!(stderr(&o).contains("no iceoryx2 transport"), "{}", stderr(&o));
+    }
 }
 
 #[test]

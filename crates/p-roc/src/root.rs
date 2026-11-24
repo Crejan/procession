@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::error::Error;
 
-/// Where `/proc`, `/sys` and `/dev` live. The default is the real ones;
+/// Where `/proc`, `/sys`, `/dev` and `/run` live. The default is the real ones;
 /// tests point it at fixture trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Root {
@@ -17,12 +17,20 @@ pub struct Root {
     pub sys: PathBuf,
     /// `/dev`.
     pub dev: PathBuf,
+    /// `/run`, where daemons keep their state.
+    pub run: PathBuf,
 }
 
 impl Root {
-    /// A root from three directories.
+    /// A root from three directories; `/run` stays the real one (see [`Root::with_run`]).
     pub fn new(proc: impl Into<PathBuf>, sys: impl Into<PathBuf>, dev: impl Into<PathBuf>) -> Self {
-        Self { proc: proc.into(), sys: sys.into(), dev: dev.into() }
+        Self { proc: proc.into(), sys: sys.into(), dev: dev.into(), run: PathBuf::from("/run") }
+    }
+
+    /// This root with `/run` at `run`.
+    #[must_use]
+    pub fn with_run(self, run: impl Into<PathBuf>) -> Self {
+        Self { run: run.into(), ..self }
     }
 
     /// The live system.

@@ -37,9 +37,15 @@ cargo build -p p-lumber --release     # the binary is target/release/plumber
   the types the views need (service, static configuration, node, sample,
   how samples are noticed). No implementation.
 - **The realtime options** (`rt`): off Linux `--cpu` and `--priority` (and
-  the same keys in `[stat]`) are refused. `check_placement` refuses an RT
-  thread whose affinity reaches outside p-usher's allowed set and names the
-  set.
+  the same keys in `[stat]`) are refused. On Linux an RT priority is refused
+  for a thread whose affinity reaches outside p-usher's allowed set, in
+  either mode; the refusal names the set, its source and the mode. The set
+  comes from p-roc's reader (`p_roc::usher`): the running daemon's
+  `/run/p-usher/state.json` when it exists, else what p-usher computes from
+  `/etc/p-usher.toml` (`allowed_cpus`) or, without the key or the file,
+  `/sys/devices/system/cpu/isolated`. An empty set refuses nothing, since
+  p-usher then evaluates no thread. A status file that exists but cannot be
+  read or parsed fails (exit 3), as does an unreadable `/etc/p-usher.toml`.
 - **The CLI frame**: `list [<glob>]`, `nodes`, `inspect <service>`,
   `echo <service> [--pattern] [--count]`, `stat <service> [--duration]
   [--period] [--cpu] [--priority]`, with `--format text|json`.
@@ -52,10 +58,6 @@ cargo build -p p-lumber --release     # the binary is target/release/plumber
   checks its arguments and settings, then refuses with exit code 4 and
   `this build has no iceoryx2 transport`. The JSON output records are not
   defined yet for the same reason.
-- **An RT priority without `/etc/p-usher.toml`, or with `mode = "report"`
-  in it**: the SPEC does not say what holds then, so on Linux `--priority`
-  is refused in both cases. Otherwise the set comes from p-roc's reader of
-  p-usher's allowed set (`p_roc::usher`).
 - **`bench`** (phase 2) and **`tui`** (phase 3): refused, `not built in this
   version`. The benchmark payload is not fixed far enough by the SPEC (field
   widths and order, whether `--size` includes them, how the service records
