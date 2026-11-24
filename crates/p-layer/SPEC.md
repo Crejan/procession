@@ -76,8 +76,9 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
 
 Tuning limits for non-admins:
 - A FIFO or RR setting needs an affinity inside p-usher's allowed set (read
-  from `/etc/p-usher.toml` through p-roc); otherwise it is refused with the
-  reason, since p-usher would move the thread anyway.
+  through p-roc from p-usher's status file when present, else from
+  `/etc/p-usher.toml`); otherwise it is refused with the reason, since
+  p-usher would move the thread anyway.
 - RT priority at most `max_user_priority` (default 90), and never above the
   user's `RLIMIT_RTPRIO` when that is lower.
 

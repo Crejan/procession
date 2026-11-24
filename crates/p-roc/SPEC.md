@@ -50,6 +50,7 @@ differently, and each has its own idea of which CPUs are isolated.
 | `change` | `Change` (below), apply with a check of `from` against the live value, revert; `Ledger`: the on-disk record of applied changes and children, fsynced before each change, restored in reverse | p-rover spec, aidxdiag `Probe` |
 | `describe` | one-line explanations and documentation links for thread comms, IRQ names and kernel parameters, so a report and a web page say the same | clockwork `descriptions` |
 | `stats` | percentiles, log2 histograms | p-rover, clockwork |
+| `usher` | p-usher's allowed set A and mode: from the running daemon's status file `/run/p-usher/state.json` when present, else as p-usher computes them from `/etc/p-usher.toml` (`allowed_cpus`, else `sysfs_isolated`); beside it the source | p-usher config, status file |
 
 Not in p-roc: the decision logic of p-usher, the analyses and rules of
 p-rover, systemd and the web server of p-layer, the cyclictest parser (only
@@ -96,8 +97,8 @@ spec says which it uses:
 | `cmdline`, `irq`, `describe`, `stats` | watchdog | ✓ | ✓ |
 | `fd`, `net`, `pci`, `fieldbus` | | ✓ | ✓ |
 
-p-lumber uses `cpuset`, `sys`, `stats` and the reader for p-usher's allowed
-set; it builds on macOS, so these modules must compile there (writers
+p-lumber uses `cpuset`, `sys`, `stats` and `usher` (the reader for
+p-usher's allowed set); it builds on macOS, so these modules must compile there (writers
 return `Unsupported`).
 
 ## Host strings: bytes, not text
