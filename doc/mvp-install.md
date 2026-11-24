@@ -70,12 +70,12 @@ accepted by fundament on 2026-11-24.
 | broker key | `/etc/page/private/broker`, with `broker.pub` and `broker-cert.pub` beside it | directory `page-svc`, `page-svc`, 0700; the key 0600, the two others 0644 | `broker_key`; the two other names are derived from it |
 | TLS directory | `/etc/page/tls` | root, root, 0755 | made by hand, section 6 |
 | TLS certificate | `/etc/page/tls/host.pem`, PEM, the chain, the server's certificate first | root, root, 0644 | `tls_cert` |
-| TLS key | `/etc/page/tls/host.key`, PEM, one private key | root, `page-svc`, 0640 | `tls_key`; the broker reads it as `page-svc` through the group |
+| TLS key | `/etc/page/tls/host.key`, PEM, one private key | `page-svc`, `page-svc`, 0600 | `tls_key`; the service account's own file, on both guests (settled for this installation; section 14, point 1) |
 | TLS root | `/etc/page/tls/ca.pem`, PEM | root, root, 0644 | not read by the broker; the third path a roll-out takes, and what `openssl s_client` checks with |
-| state directory | `/var/lib/page` | `page-svc`, `page-svc`, 0700 before a start; `page-svc`, `page-admins`, 0710 while the broker runs | `StateDirectory` of the unit, `state_dir` |
+| state directory | `/var/lib/page` | `page-svc`, `page-svc`, 0700 as the installer makes it; `page-svc`, the administrators' group, 0710 once the broker has run | `state_dir`; made once by the installer, by no line of the unit, so that systemd leaves its mode and group alone |
 | register | `/var/lib/page/register.json` | `page-svc`, `page-svc`, 0600 | made by `page init`, once |
 | administrators' socket | `/var/lib/page/admin.sock` | `page-svc`, `page-admins`, 0660 | made by the broker at each start |
-| log | `/var/log/page/log.jsonl`, one JSON line per request | directory `page-svc`, `page-svc`, 0750 | `LogsDirectory` of the unit, `log` |
+| log | `/var/log/page/log.jsonl`, one JSON line per request | directory `page-svc`, `page-svc`, 0750 | `LogsDirectory` of the unit, `log`; the broker never changes that directory's mode or group, so the unit may own it |
 | listener | TCP 8443 on every address, TLS 1.3 only | | `listen` in the settings, a list of `host:port`; the port is this document's choice, the code has no default |
 | needs | `/usr/bin/ssh-keygen`, OpenSSH 8.9 or later, owned by root with every directory above it | | the broker signs and verifies with it and with nothing else |
 
@@ -194,7 +194,7 @@ prepared; the piece that builds each one confirms or changes it.
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700 |
 | change socket | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group; the daemon also checks the peer's uid. Pending the designer's confirmation on ws-u3v |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
-| TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key must be `player-svc`'s own, 0600 (section 14, point 1) |
+| TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
 No sudo rule exists or is needed on either guest.
 
@@ -394,9 +394,13 @@ x86-64 until the gate runs.
    Expect `procession-<commit12>-x86_64-linux.tar.gz: OK`. The line of
    `SHA256SUMS` is the digest the roll-out pins.
 
-7. Where the archive then lies for the roll-out: its pin names an address
-   and the digest; no place is named yet (section 14, point 6). Until it
-   is, the file stays in `~/procession-archives` on the controller.
+7. Where the archive lies for the roll-out: its roles take the release
+   as a path on the controller, from where it is copied to the guest, or
+   as an https address, each with the sha256, stated by the site as a
+   parameter of the binding. So the directory of step 6 is of the
+   operator's choice, outside any tracked files (`~/procession-archives`
+   is the example); state its path with the archive's name, and the digest
+   from `SHA256SUMS`, in the hosting site's binding.
 
 8. Delete the build container the way the site deletes a guest. On the
    Mac, `rm /tmp/procession.bundle`.
@@ -512,8 +516,7 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
   signs directly it holds one certificate. The key file is PEM. `page`
   takes the first private key in it and applies **no rule on owner or
   mode** to either file (`prepare` in `crates/p-age/src/main.rs` reads
-  them as plain files): a key owned by root with the group `page-svc`,
-  0640, is read. The shared service layer is stricter (`read_pair` in
+  them as plain files): whatever `page-svc` can open is read. The shared service layer is stricter (`read_pair` in
   `crates/p-act/src/service/http_tls.rs`): exactly one private key, which
   must belong to the first certificate; the certificate file under the
   settings rule (owned by root or the service's account, no write bit for
@@ -530,7 +533,7 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
 |---|---|---|
 | the root's key | ECDSA P-256 | the operator's machine; never on a guest, never in the site's store; destroyed afterwards |
 | the root's certificate | self-signed, CA:TRUE, valid a few weeks | the operator's machine; the only thing that leaves it |
-| the guest's key | ECDSA P-256 | on the guest, where it stays |
+| the guest's key | ECDSA P-256; owned by the service's account, 0600 | on the guest, where it stays |
 | the guest's certificate | subject alternative name `DNS:<the name clients dial>`, CA:FALSE, server authentication, valid a few weeks | signed on the operator's machine from the guest's signing request |
 
 `<broker name>` below is the DNS name of the broker guest exactly as
@@ -574,7 +577,7 @@ On the broker guest, as root, the key and the signing request:
 install -d -o root -g root -m 0755 /etc/page/tls
 cd /etc/page/tls
 ( umask 077; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out host.key )
-chown root:page-svc host.key && chmod 0640 host.key
+chown page-svc:page-svc host.key && chmod 0600 host.key
 openssl req -new -key host.key -subj "/CN=<broker name>" -out /root/page.csr
 ```
 
@@ -610,8 +613,9 @@ rm -f /root/page.csr
 ls -l /etc/page/tls
 ```
 
-Expect `host.key` as `-rw-r----- root page-svc`, the two others
-`-rw-r--r-- root root`.
+Expect `host.key` as `-rw------- page-svc page-svc`, the two others
+`-rw-r--r-- root root`. The key is the service account's own file, mode
+0600, on both guests; the certificate and the root are root's, 0644.
 
 ### Who reads what
 
@@ -622,8 +626,8 @@ Expect `host.key` as `-rw-r----- root page-svc`, the two others
   `https` services, from where pact gets it in the bundle). pact has no
   file of its own.
 - On the p-layer guest: nothing until the service process exists. Its
-  pair is made the same way under `/etc/player/tls` with its own name;
-  the key's owner and mode there are point 1 of section 14.
+  pair is made the same way under `/etc/player/tls` with its own name,
+  the key owned by `player-svc`, 0600.
 
 ### Checking the pair by hand
 
@@ -839,6 +843,12 @@ form.
    install -d -o page-svc -g page-svc -m 0700 /var/lib/page
    ```
 
+   The last line makes the state directory, once. The unit does not make
+   it: a unit that named it would have systemd set its group back at every
+   start, and the broker refuses its own 0710 under another group. A
+   roll-out makes the directory only when it is not there, and never
+   changes the mode or group of one that is.
+
 4. The files, each with the owner and mode of section 2: the settings
    (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
    the site file, `directory.json`, the site CA's public half, the persons'
@@ -900,40 +910,33 @@ group `page-admins`, and `admin.sock` in it `srw-rw----`.
 
 ### A second start
 
-A stopped broker leaves `/var/lib/page` as it had it: `page-svc`,
-`page-admins`, 0710, with `register.json` (0600) and a stale `admin.sock`.
-The unit says 0700 and the group `page-svc`. What the broker does with what
-it finds at the next start, in this order:
+A stopped broker leaves `/var/lib/page` as it had it: `page-svc`, the
+administrators' group, 0710, with `register.json` (0600) and a stale
+`admin.sock`. Nothing else touches the directory: the unit does not name
+it, so systemd changes neither its mode nor its group. What the broker
+does with what it finds at the next start, in this order:
 
 1. It reads the register, and before that looks at the directory: 0700 is
    taken; 0710 is taken only if the directory's group is the
-   administrators' group of the settings; 0710 with any other group, or
-   with no group in the settings, is refused, and the start ends with
-   `page serve: /var/lib/page can be read or written by someone but its owner (mode 710); it must be 700`.
-   The group of `register.json` plays no part (its mode must have no bit
-   for group or others), nor does that of the stale socket.
-2. Then it binds: a directory of its own at 0700 or 0710 is made 0700,
-   whatever its group; a stale `admin.sock` that nobody answers on is
-   removed; the new socket is given to the group (0660), then the directory
-   (0710).
+   administrators' group of the settings. The group of `register.json`
+   plays no part (its mode must have no bit for group or others), nor does
+   that of the stale socket.
+2. Then it binds: a directory of its own at 0700 or 0710 is made 0700; a
+   stale `admin.sock` that nobody answers on is removed; the new socket is
+   given to the group (0660), then the directory (0710).
 
-So whether a restart works rests on what systemd does to an existing
-state directory whose mode and group differ from the unit's, which was not
-verified in Debian 13's systemd:
+| What the broker finds | The start |
+|---|---|
+| what it left: 0710 with the administrators' group; or 0700 | works |
+| 0710 with another group, or with no group in the settings; any other mode | fails with `page serve: /var/lib/page can be read or written by someone but its owner (mode 710); it must be 700` (the mode it found) |
 
-| systemd at the restart | The directory the broker finds | The start |
-|---|---|---|
-| sets the mode of the unit (0700) | 0700 | works |
-| leaves mode and group alone | 0710, `page-admins` | works |
-| leaves the mode, sets the unit's group again (also on the files in it) | 0710, `page-svc` | **fails**, with the line of step 1 |
+The second row needs a hand on the directory or on the settings: someone
+changed the directory's group, or `administrators_group` was changed or
+removed while the directory stayed at 0710. Then, as root,
+`chmod 0700 /var/lib/page` and start again; the broker gives the directory
+to the group of the settings itself.
 
-The third row is what a reading of systemd's patch notes suggests: no
-change of the mode, a warning in the journal of the form
-`StateDirectory 'page' already exists but the mode is different`, and a
-recursive change of owner and group where they differ from `User` and
-`Group`.
-
-The first thing to look at on a real guest, therefore:
+The first thing to look at on a real guest:
 
 ```
 systemctl restart page.service
@@ -941,17 +944,14 @@ journalctl -u page.service --no-pager -n 20
 ls -ld /var/lib/page
 ```
 
-Expect the ready line again and `drwx--x--- page-svc page-admins`. If
-instead the journal has the line of step 1 and the unit is failed, the
-third row holds; `chmod 0700 /var/lib/page` and a start help once, and
-section 14, point 9, has the change that settles it.
+Expect the ready line again and `drwx--x--- page-svc page-admins`.
 
 Two tests show the broker's side:
 `a_state_directory_left_at_0710_by_the_last_run_is_accepted_at_start` (the
-second row: the register is read and the socket bound) and
+register is read and the socket bound) and
 `the_directory_is_the_guard_at_every_step_of_bind` (a 0710 directory is
-made 0700 before anything is bound). The refusal of the third row was
-measured once with the same call and another group.
+made 0700 before anything is bound). The refusal was measured once with
+the same call and another group.
 
 What needs a restart (`systemctl restart page.service`): a changed
 settings file, site file or `directory.json`, a renewed TLS pair. What
@@ -1036,7 +1036,8 @@ groupdel page-admins
 ```
 
 This removes the register with every block and delegation in it, and the
-broker's key. p-layer guest, as root:
+broker's key. `/var/lib/page` is removed by hand here, since the unit never
+owned it; `/var/log/page` is the unit's and is removed here too. p-layer guest, as root:
 
 ```
 systemctl disable --now p-layer.service
@@ -1064,24 +1065,32 @@ remove the drop-in. Neither drop-in has been tried anywhere.
 Where the code today and what the roll-out's side asks do not meet, or a
 point is open. Neither side is bent here.
 
-1. **The TLS key of a service on the shared layer.** The roll-out's
-   layout is the key owned by root with the service account's group, 0640.
-   `page` takes that: it applies no rule on owner or mode to the two TLS
-   files (`prepare` in `crates/p-age/src/main.rs`). The shared service
-   layer, on which p-layer's service process will be built and probe is,
-   does not: `read_pair` in `crates/p-act/src/service/http_tls.rs` reads
-   the key with `read_secret_checked` (`crates/p-ermit/src/settings.rs`),
-   which wants the file owned by root or the running user with no
-   permission bit for group or others. For the service's account that
-   leaves one form: its own file, 0600. Either the layout differs per
-   program, or the rule of the layer changes.
+1. **The owner and mode of a TLS key.** Settled for this installation,
+   and confirmed by the roll-out's side, whose roles assert the same rule
+   and take no read group: the key is owned by the service's account, mode
+   0600, on both guests (`page-svc` on the broker guest; reserved,
+   `player-svc` on the p-layer guest); certificates and the root are
+   root's, 0644. Open for later:
+   the roll-out's host TLS gives the key to a group at 0640, which the
+   shared service layer refuses. `read_pair` in
+   `crates/p-act/src/service/http_tls.rs` reads the key with
+   `read_secret_checked`, and `check_secret_owner_and_mode` in
+   `crates/p-ermit/src/settings.rs` refuses a file with any permission bit
+   for group or others, and one owned by neither root nor the running
+   user; a key owned by root at 0600 passes the rule and cannot be opened
+   by the service's account at all, so the account's own file at 0600 (or
+   0400) is the one form it takes. Whether the roll-out delivers a key
+   file per service or the rule is widened is not decided, and nothing is
+   widened meanwhile. `page` itself applies no rule to `tls_key` today
+   (`prepare` in `crates/p-age/src/main.rs` reads it as a plain file) and
+   gets the same secret rule later.
 2. **Section 6 against the roll-out's text on the hand-made TLS**, where
    the code decides. `page` takes the first private key of a key file
    that holds several; only the shared layer refuses a second one and a
    key that does not belong to the first certificate. `page` has no rule
    on the owner or mode of its TLS files at all, so a key that others can
-   read is not refused by it; the roll-out's own assertion is the only
-   guard. One self-signed certificate as both root and server certificate
+   read is not refused by it today; the roll-out's own assertion is the
+   only guard until it gets the rule of point 1. One self-signed certificate as both root and server certificate
    is not possible when it is a CA: the library refuses a CA certificate
    as a server's.
 3. **The anchors are paths for a service and values for pledge.** A
@@ -1099,29 +1108,23 @@ point is open. Neither side is bent here.
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
    forms freeze with stage 3.
-6. **Where the archive lies for the roll-out.** Its pin is an address and
-   a digest; no place for the file is named on either side (section 4).
-7. **The log is a file the broker appends to and never rotates**
+6. **The log is a file the broker appends to and never rotates**
    (`FileLog` in `crates/p-age/src/log.rs`). It opens the file once at
    start, so a rotation needs a restart.
-8. **`--version` does not name the commit** (`crates/p-age/src/main.rs`,
+7. **`--version` does not name the commit** (`crates/p-age/src/main.rs`,
    `crates/p-layer/src/bin/player.rs`). The roll-out needs no version; the
    digest of the installed file tells builds apart.
-9. **A restart with the administrators' group may be refused** (section
-   9, "A second start"): `ensure_dir` in `crates/p-age/src/perm.rs`, called
-   when the register is read, takes 0710 only with the administrators'
-   group, and runs before `seal_state_dir` makes the directory 0700.
-   Proposed, not made: one line in the unit,
-   `ExecStartPre=/bin/chmod 0700 /var/lib/page`, which runs as `page-svc`
-   and makes every start begin from 0700 whatever systemd did. The other
-   way is in the code: seal the directory before the register is read.
 
 Settled on 2026-11-24 and built here: the administrators' group reaches
 the unit through a drop-in, not through the shipped unit; both programs
 have a `check` verb; the names of section 2, the ports 8443 and 8444 and
-`/usr/local/bin` are accepted; a changed settings file, site file,
+`/usr/local/bin` are accepted; the archive reaches the roll-out as a path
+on the controller or an https address with its sha256; a changed settings
+file, site file,
 `directory.json` or TLS pair needs a restart, which the roll-out does;
-the unit stops the broker with SIGINT, the one signal it ends in order on.
+the unit stops the broker with SIGINT, the one signal it ends in order on;
+the state directory is made by the installer and named by no line of the
+unit, so that a restart finds it as the broker left it.
 
 ## 15. Not verified
 
@@ -1130,10 +1133,10 @@ the unit stops the broker with SIGINT, the one signal it ends in order on.
 - No unit was started; `systemd-analyze verify` was not available where
   the units were written. The example files are read by their programs'
   readers in tests (section 3), on a Mac.
-- What systemd does to `/var/lib/page` at a second start (section 9, "A
-  second start"): the broker's side is read in the code and tested, the
-  systemd side is not verified, and one of the three possible behaviours
-  makes the restart fail.
+- No unit was started, so neither the first start nor a restart of
+  `page.service` was seen: that systemd leaves `/var/lib/page` alone when
+  no line of the unit names it is how such a unit is expected to behave,
+  not something observed.
 - The smoke step of `page` (section 8).
 - Everything of section 6: no openssl command there was run, no certificate was made, no TLS connection was tried.
 - The archive was never made on Linux, and no check of this repository has
