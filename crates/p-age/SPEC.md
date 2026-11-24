@@ -15,7 +15,8 @@ Status: stage 2 is built: the register, the two connections over TLS
 (`doc/approval-connections.md`), passing a request through with persons and
 hosts from two files (the site file and `directory.json`), the queue, the
 clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
-(`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`;
+(`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`,
+and `check`;
 blocking a person, a key or a delegation; the certificates the broker carries
 and its own certificate. Not built: check 4 (R10; the membership is read, the
 rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
@@ -158,6 +159,19 @@ a register that cannot be written holds for them: a restricting verb prints
 "blocked and stored" or "blocked, NOT stored: <why>" and exits non-zero in the
 second case; unblocking is refused while the register cannot be written.
 `page delegations` (a list) is not built.
+
+**`page check [--config FILE]`** reads and builds everything `page serve`
+would, in the same order and with the same refusals, and looks at the state
+directory as the first step of binding `admin.sock` does, but binds nothing,
+makes no file or directory, writes nothing to the log and leaves the register
+and the state directory's mode as they are. It exits 0 when `serve` would
+start, otherwise with `serve`'s exit code and message for the first fault. A
+missing register is a fault (`page init` makes it), and a missing state
+directory is reported as the missing register. A successful check says in one
+line what only binding shows.
+
+**`page --version`** prints the crate's version and the commit the binary was
+built from: `page 0.0.0 (built from <commit>)`.
 
 The verbs' exit codes have one meaning each; each verb's `--help` and usage
 print this table:
@@ -353,8 +367,9 @@ clearance (the sign-in is not stopped, and the key is in the standing's
 next sign-in is refused `blocked`.
 
 **From the site**, in two files (`page load`, "What `page load` reads"): the site
-file (hosts with their keys, service bindings, the groups they name, persons =
-name and approval keys) and `directory.json` beside it (who is active, who is
+file (persons = name and approval keys, hosts with their keys, the groups the
+site names; service bindings with the groups they name are stage 3, not built)
+and `directory.json` beside it (who is active, who is
 in which group). The first comes from the site project when the broker's host
 is converged; the second from the same converge on a local site, from the job
 `page-sync` on a directory site (stage 3). The broker does not know what a
@@ -416,7 +431,11 @@ directory is. It holds a copy and nothing else: no rule is made here.
 - Blocks, until lifted.
 - A log of every request: when, from which host, for which person, what
   became of it. Not the parameters of the action; those are in the person's
-  record and the service's.
+  record and the service's. The setting `log` names a file the lines are
+  appended to, or is `stderr`: the same JSON lines on standard error, and no
+  file made (a file of that name is written `./stderr`). There an entry is a
+  line that starts with `{`; what the broker says to the operator starts
+  with `page`.
 
 - Requests waiting for a pledge to connect, each until its deadline.
 
@@ -455,10 +474,13 @@ them. A person who is in it and not active is as `enabled: false` once was: no
 sign-in and no clearance (their row stays; blocks and withdrawals still
 work).
 
-**The site file** (from the model, by the converge of the broker's host) holds
-hosts with their keys, service bindings, the groups they name, and persons =
-name and approval keys. **It carries neither `enabled` nor `members`**, on any
-kind of site; either is refused as an unknown member. `v` is `1`.
+**The site file** (from the model, by the converge of the broker's host) has
+the members `v`, `persons` (name and approval keys), `hosts` (with their keys)
+and `groups` (the groups the site names). **It carries neither `enabled` nor
+`members`**, on any kind of site; either is refused as an unknown member. `v`
+is `1`. Service bindings, the groups each service names for a host, are what
+check 4 needs: stage 3, not built, and there is no `services` member today
+(below).
 
 **A person's `name` is the login of that person's Unix account** on every host
 of the site, in the one syntax of `doc/approval-formats.md`, section 2. The
@@ -514,8 +536,8 @@ person or a group from the site file must not be held back until a fitting
   first ten) the names of the three kinds: `names not in the site file`,
   `groups not in the site file`, `groups of the site file without members key`;
   the audit log gets one line, `directory-sets:names=N,groups=N,empty=N`, **when
-  the view is made at start** and these sets are not all empty, and so does
-  standard error. A line when the sets *change* comes with `page load` (not
+  the view is made at start** and these sets are not all empty (on standard
+  error when `log` is `stderr`; there is no line of its own there). A line when the sets *change* comes with `page load` (not
   built). **The exit code is unchanged by them.**
 - **At start:** the site file is required (missing or refused, there is no
   broker). `directory.json` is not: without a valid one (missing, or refused on
