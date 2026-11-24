@@ -10,7 +10,7 @@
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -501,6 +501,16 @@ impl Rig {
         Rig { pki, pledge, service, log, used, audit, dispatcher_dir }
     }
 
+    /// The same rig, its service's clock `ahead` seconds ahead: a waiting call ends at its deadline when the test
+    /// moves the clock, not when the machine is slow.
+    fn with_clock_ahead(mut self, ahead: &Arc<AtomicI64>) -> Rig {
+        let ahead = ahead.clone();
+        self.service = self.service.with_clock(Box::new(move || {
+            Timestamp::from_unix(Timestamp::now().unwrap().unix() + ahead.load(Ordering::SeqCst)).unwrap()
+        }));
+        self
+    }
+
     fn handle(&self, sent: &Sent) -> Handled {
         self.service.handle(&sent.tool(), &AtomicBool::new(false))
     }
@@ -885,8 +895,9 @@ fn a_store_that_cannot_be_written_means_no_call() {
 fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_service_unrated() {
     // Everything the service's own code does for a call happens inside a slot: a full service answers busy before it rates, so
     // a call that `rate` would have refused as invalid is told busy while the service is full (and the refusal when it is not).
-    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
-    let first = Arc::new(sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None).with_clock_ahead(&ahead));
+    let first = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
     let waiting = {
         let (rig, first) = (rig.clone(), first.clone());
         std::thread::spawn(move || rig.outcome(&first))
@@ -894,14 +905,19 @@ fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_serv
     rig.pledge.wait_for("submit");
     let bad = rig.jan("test read", &["not-absolute"]);
     assert_eq!(rig.handle(&bad), Handled::Busy, "full: busy, not refused");
+    ahead.store(120, Ordering::SeqCst);
     assert_eq!(waiting.join().unwrap(), Outcome::Expired);
+    ahead.store(0, Ordering::SeqCst);
     assert_eq!(word(&rig.outcome(&bad)), "refused/invalid", "not full: the refusal it always was");
 }
 
 #[test]
 fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() {
-    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
-    let first = Arc::new(sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    // The first waits until the test moves the service's clock past its deadline: with a real 3 s deadline a loaded
+    // machine let it expire, freeing its place, before the second was handled.
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None).with_clock_ahead(&ahead));
+    let first = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
     let waiting = {
         let (rig, first) = (rig.clone(), first.clone());
         std::thread::spawn(move || rig.outcome(&first))
@@ -909,7 +925,9 @@ fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() 
     rig.pledge.wait_for("submit");
     let second = rig.jan("sys kit", &[]);
     assert_eq!(rig.handle(&second), Handled::Busy);
+    ahead.store(120, Ordering::SeqCst);
     assert_eq!(waiting.join().unwrap(), Outcome::Expired);
+    ahead.store(0, Ordering::SeqCst);
     // The refused one may be asked again.
     rig.pledge.set(Plan::Decline);
     assert_eq!(rig.outcome(&second), Outcome::Declined);
