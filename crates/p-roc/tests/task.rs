@@ -124,6 +124,21 @@ fn start_time_is_field_22_counted_from_the_last_parenthesis() {
 }
 
 #[test]
+fn scheduling_is_read_for_a_non_realtime_task_too() {
+    let t = tempfile::tempdir().unwrap();
+    let proc = t.path().join("proc");
+    task_dir(&proc, 20, &full_stat(20, "worker", 0, 5, 1000, 0, 0), None);
+    task_dir(&proc, 21, &full_stat(21, "rt", 0, 0, 1001, 50, 1), None);
+    let root = Root::new(&proc, t.path(), t.path());
+    let sched = |tid| task::read_scheduling(&root, tid, tid);
+    let other = task::Scheduling { policy: Policy::Other, rt_priority: 0, nice: 5 };
+    assert_eq!(sched(20).unwrap(), other);
+    assert_eq!(sched(21).unwrap(), task::Scheduling { policy: Policy::Fifo, rt_priority: 50, nice: 0 });
+    fs::remove_dir_all(proc.join("20")).unwrap();
+    assert!(sched(20).unwrap_err().is_gone());
+}
+
+#[test]
 fn a_user_thread_named_like_a_kernel_thread_is_a_user_thread() {
     assert_eq!(task::ThreadKind::of("irq/9-fake", false), task::ThreadKind::User);
     assert_eq!(task::ThreadKind::of("irq/9-acpi", true), task::ThreadKind::Irq);

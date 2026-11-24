@@ -369,6 +369,36 @@ pub fn read_thread(root: &Root, tgid: i32, tid: i32) -> Result<Option<ThreadInfo
     }))
 }
 
+/// How a task is scheduled, whatever its policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scheduling {
+    /// `stat` field 41.
+    pub policy: Policy,
+    /// `stat` field 40 for `SCHED_FIFO` and `SCHED_RR`; 0 for any other policy.
+    pub rt_priority: u8,
+    /// `stat` field 19, -20 to 19. A soft `RLIMIT_NICE` of L, as [`crate::limits::Limits::nice`] gives it raw,
+    /// lets an unprivileged caller lower the nice value down to 20 - L.
+    pub nice: i32,
+}
+
+impl Stat {
+    /// The scheduling fields.
+    #[must_use]
+    pub fn scheduling(&self) -> Scheduling {
+        let rt_priority = if self.policy.is_rt() { u8::try_from(self.rt_priority).unwrap_or(u8::MAX) } else { 0 };
+        Scheduling { policy: self.policy, rt_priority, nice: self.nice }
+    }
+}
+
+/// The scheduling of any task, realtime or not, from its `stat` alone. Beside [`read_thread`], which
+/// returns `None` for a task that is neither realtime nor `SCHED_DEADLINE`.
+///
+/// # Errors
+/// When `stat` cannot be read (see [`Error::is_gone`]) or parsed.
+pub fn read_scheduling(root: &Root, tgid: i32, tid: i32) -> Result<Scheduling, Error> {
+    Ok(parse_stat(&read(&task_dir(root, tgid, tid).join("stat"))?)?.scheduling())
+}
+
 /// All RT and `SCHED_DEADLINE` tasks. Tasks that vanish mid-scan are
 /// skipped silently; unreadable or unparsable ones are listed in
 /// [`Scan::unreadable`].
