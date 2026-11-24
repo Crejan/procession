@@ -58,7 +58,8 @@ text|json` with `schema_version`, exit codes 0 ok, 3 failed, 4 refused.
 - **Realtime thread.** The measuring thread's affinity and priority are
   set through p-roc. On Linux it refuses an RT priority on a CPU outside
   p-usher's allowed set (p-usher would move it mid-measurement) and names
-  the set. On macOS the options are refused.
+  the set. The allowed set is the one p-usher computes, with or without its
+  file and in either mode. On macOS the options are refused.
 - **Benchmark payload.** A fixed `#[repr(C)]` struct (sequence, timestamp,
   padding to `--size`), written in place. labcommander serialised the
   benchmark sample as JSON into a 4 KiB buffer, which put allocation and
