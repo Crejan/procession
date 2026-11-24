@@ -27,7 +27,7 @@ word stands for that instead.
 
 | Term | Meaning |
 |---|---|
-| person | a human with a row in the site project |
+| person | a human with a row in the site project. The person's name there is the login of their Unix account on every host of the site ([`approval-formats.md`](approval-formats.md), section 2) |
 | administrator | a person who maintains the site project and may block others at the broker |
 | agent | an AI program a person started to act for them. Never the SSH agent: that is always written "SSH agent" |
 | sandbox | where an agent runs. It gives the agent no account, no shell and no key of its person; the agent's only way to the outside is calling services |

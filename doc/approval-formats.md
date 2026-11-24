@@ -80,6 +80,15 @@ reader refuses a `v` it does not know.
   always so (such a document was never a valid one); the rule is written
   down so that a second implementation does not depend on what the first
   happened to do.
+- **A person's name** is the login of that person's Unix account on every
+  host of the site: 1 to 32 characters, the first a lower-case letter or
+  `_`, every other a lower-case letter, a digit, `_` or `-`
+  (`[a-z_][a-z0-9_-]{0,31}`). It is the site project's grammar for a login.
+  A program that needs the account looks the name up as it is. Whatever
+  names a person otherwise (a certificate's principal, a member of a
+  document, a setting) is refused. This is the one definition: every
+  specification that names a person refers to it. A host's name has its own
+  rule (section 3).
 - **Size**: a call is at most 16 KiB; a request at most 32 KiB; a clearance
   at most 1 KiB; a connection document at most 1 KiB; a standing at most
   64 KiB (both in `approval-connections.md`, section 5).
@@ -129,9 +138,9 @@ The certificate pledge issues for an agent's key with the person's
 delegation key (approvals.md, section 5), and which every call's signature
 contains.
 
-- **The person is its only principal.** A person's name is
-  `[A-Za-z0-9._-]+`, at most 64 characters. A certificate with no principal
-  or more than one is refused.
+- **The person is its only principal**, a person's name by section 2. A
+  certificate with no principal, with more than one, or with one that is
+  not such a name is refused.
 - **The delegation's groups are in the extension `groups@procession`**: the
   group names joined by commas, sorted, without spaces. A delegation without
   groups has no such extension. A value that is not sorted, has a duplicate
@@ -362,7 +371,9 @@ must never write one with more.
 
 **Names that the site CA must never certify for a person:** `broker`,
 `hosts`, and anything without the `:confirmed` or `:automatic` ending. A person's name
-never contains `:` (section 3.1), which these endings rely on.
+never contains `:` or `@` (section 2): the endings rely on the first, and
+by the second no person's name has the form of a service's,
+`<service>@<host>`.
 
 ## 8. In the first stage
 
