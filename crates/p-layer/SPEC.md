@@ -56,6 +56,9 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   (HTTP commands and the WebSocket upgrade), against cross-site requests to
   a forwarded port.
 - The CLI and the TUI use the same socket and the same API.
+- **No account exhausts the daemon.** The connections of one uid are
+  capped, and the work of one tick is bounded. The numbers are set after a
+  measurement on a real host; they are not fixed yet.
 
 ## Authorization
 
