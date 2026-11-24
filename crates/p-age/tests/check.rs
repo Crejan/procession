@@ -111,3 +111,40 @@ fn page_check_refuses_what_serve_refuses_with_its_message_and_code() {
     let (serve_code, _, serve_err) = page("serve", &config);
     assert_eq!((serve_code, serve_err.replacen("page serve: ", "page check: ", 1)), (code, err));
 }
+
+#[test]
+fn the_log_goes_to_standard_error_when_the_settings_say_so_and_no_file_is_made() {
+    let root = root();
+    let config = files(root.path(), "state", "");
+    let log = format!("{}/log/page.jsonl", root.path().display());
+    // An address nobody can bind: `serve` stops after the broker is built and has written its first entry.
+    let text = std::fs::read_to_string(&config).unwrap().replace(&log, "stderr").replace("127.0.0.1:0", "256.0.0.1:1");
+    write(&config, &text, 0o644);
+    // A name of `directory.json` that the site file does not have: one entry at start.
+    let directory = r#"{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["jan","zed"],"members":{}}"#;
+    write(&root.path().join("etc/directory.json"), directory, 0o644);
+    let run = |verb: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_page"))
+            .args([verb, "--config"])
+            .arg(&config)
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let before = listing(root.path());
+    let (code, err) = run("check");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(listing(root.path()), before, "page check changed the directories");
+
+    let (code, err) = run("serve");
+    assert_eq!(code, Some(1), "{err}");
+    let (entries, said): (Vec<&str>, Vec<&str>) = err.lines().partition(|l| l.starts_with('{'));
+    assert!(said.iter().all(|l| l.starts_with("page")), "{err}");
+    let [entry] = entries.as_slice() else { panic!("one entry wanted: {err}") };
+    let entry: serde_json::Value = serde_json::from_str(entry).unwrap();
+    assert_eq!(entry["result"], "directory-sets:names=1,groups=0,empty=0", "{err}");
+    assert!(!root.path().join("stderr").exists(), "a file named stderr was made");
+    assert_eq!(std::fs::read_dir(root.path().join("log")).unwrap().count(), 0, "a log file was made");
+}

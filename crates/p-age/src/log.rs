@@ -54,16 +54,32 @@ impl FileLog {
     }
 }
 
+/// The entry as it is written: one JSON object and a newline.
+fn line(e: &LogEntry) -> String {
+    let object = serde_json::json!({
+        "at": e.at.to_string(), "host": e.host, "service": e.service, "person": e.person,
+        "request": e.request.map(|h| h.to_string()), "delegation": e.delegation, "result": e.result,
+    });
+    format!("{object}\n")
+}
+
 impl LogSink for FileLog {
     fn write(&mut self, e: &LogEntry) {
-        let line = serde_json::json!({
-            "at": e.at.to_string(), "host": e.host, "service": e.service, "person": e.person,
-            "request": e.request.map(|h| h.to_string()), "delegation": e.delegation, "result": e.result,
-        });
         // A log that cannot be written must not stop the broker: say so on standard error.
-        if let Err(err) = writeln!(self.0, "{line}") {
+        if let Err(err) = self.0.write_all(line(e).as_bytes()) {
             eprintln!("page: cannot write the log: {err}");
         }
+    }
+}
+
+/// The same lines on standard error, for a journal to keep. An entry starts with `{`; what the broker says to the
+/// operator starts with `page:`. Written whole in one call; a failure is not said anywhere.
+#[derive(Debug, Default)]
+pub struct StderrLog;
+
+impl LogSink for StderrLog {
+    fn write(&mut self, e: &LogEntry) {
+        let _ = std::io::stderr().lock().write_all(line(e).as_bytes());
     }
 }
 

@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::core::{Core, Settings, Trust};
 use crate::crypto::SshCrypto;
-use crate::log::{FileLog, LogSink, MemoryLog};
+use crate::log::{FileLog, LogSink, MemoryLog, StderrLog};
 use crate::net::{Broker, SystemClock, Timeouts};
 use crate::site::Site;
 
@@ -36,6 +36,9 @@ pub enum ConfigError {
     #[error("cannot open the log {path}: {source}")]
     Log { path: String, source: std::io::Error },
 }
+
+/// The value of `log` that sends the entries to standard error, not to a file.
+pub const LOG_TO_STDERR: &str = "stderr";
 
 fn five() -> usize {
     5
@@ -68,7 +71,8 @@ pub struct Config {
     pub broker_key: PathBuf,
     /// Where the register is kept across restarts.
     pub state_dir: PathBuf,
-    /// The log: a JSON line per request.
+    /// The log: a JSON line per request, appended to this file; or, with the value [`LOG_TO_STDERR`], written to
+    /// standard error (a file of that name is written `./stderr`).
     pub log: PathBuf,
     /// The site CA's public key, one `.pub` line: what the broker's own certificate (`<broker_key>-cert.pub`, beside the
     /// key: there is no member for it) and the approval-key certificates are checked against. Required: there is no mode
@@ -128,11 +132,14 @@ impl Config {
             Core::look_at_state_for(&register_path, gid)?
         };
         let log_error = |source| ConfigError::Log { path: self.log.display().to_string(), source };
-        let log: Box<dyn LogSink> = if effects {
-            Box::new(FileLog::open(&self.log).map_err(log_error)?)
-        } else {
-            FileLog::check(&self.log).map_err(log_error)?;
-            Box::new(MemoryLog::default())
+        let log: Box<dyn LogSink> = match (self.log.as_os_str() == LOG_TO_STDERR, effects) {
+            (true, true) => Box::new(StderrLog),
+            (false, true) => Box::new(FileLog::open(&self.log).map_err(log_error)?),
+            (true, false) => Box::new(MemoryLog::default()),
+            (false, false) => {
+                FileLog::check(&self.log).map_err(log_error)?;
+                Box::new(MemoryLog::default())
+            }
         };
         let crypto = Arc::new(SshCrypto::new(&self.broker_key));
         // The CA key is trust material: read with the same rule as a settings file.
