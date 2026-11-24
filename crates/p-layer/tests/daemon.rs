@@ -762,3 +762,18 @@ fn a_settings_file_is_read_whole_or_refused() {
         assert!(e.contains(name) && !e.contains("0.0.0.0") && !e.contains("red"), "{e}");
     }
 }
+
+#[test]
+fn sample_interval_under_100ms_is_refused_naming_key_value_and_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        path
+    };
+    let e = Config::load(&file("fast.toml", "sample_interval = \"99ms\"\n"), true).unwrap_err();
+    assert!(e.contains("sample_interval") && e.contains("99ms") && e.contains("100ms"), "{e}");
+    let cfg = Config::load(&file("floor.toml", "sample_interval = \"100ms\"\n"), true).unwrap();
+    assert_eq!(cfg.sample_interval, Duration::from_millis(100));
+}

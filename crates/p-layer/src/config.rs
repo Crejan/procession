@@ -8,6 +8,9 @@ use serde::{Deserialize, Deserializer};
 
 pub const DEFAULT_PATH: &str = "/etc/p-layer.toml";
 
+/// The shortest `sample_interval` accepted.
+pub const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -54,7 +57,7 @@ impl Config {
     /// What the keys must satisfy beyond their type.
     ///
     /// # Errors
-    /// The key and what is wrong with it, without its value.
+    /// The key and what is wrong with it; only `sample_interval` names its value.
     pub fn validate(&self) -> Result<(), String> {
         if self.listen.is_some_and(|a| !a.ip().is_loopback()) {
             return Err("listen: only a loopback address; the TCP listener has no peer identity".into());
@@ -62,8 +65,12 @@ impl Config {
         if !(1..=99).contains(&self.max_user_priority) {
             return Err("max_user_priority: a realtime priority is 1 to 99".into());
         }
-        if self.sample_interval.is_zero() {
-            return Err("sample_interval: must be longer than zero".into());
+        if self.sample_interval < MIN_SAMPLE_INTERVAL {
+            return Err(format!(
+                "sample_interval: {} is under the floor of {}",
+                humantime::format_duration(self.sample_interval),
+                humantime::format_duration(MIN_SAMPLE_INTERVAL)
+            ));
         }
         Ok(())
     }

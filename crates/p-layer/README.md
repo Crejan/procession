@@ -136,7 +136,8 @@ socket = "/run/p-layer/p-layer.sock"
 sample_interval = "1s"
 ```
 
-`sample_interval` is the time between two snapshots of a subscribed topic.
+`sample_interval` is the time between two snapshots of a subscribed topic,
+at least 100ms; a shorter one is refused when the file is read.
 A reading younger than half of it is given again instead of taking a new
 one, so many clients cost one sample per interval.
 
