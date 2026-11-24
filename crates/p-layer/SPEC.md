@@ -58,9 +58,16 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   `ProtectProc` would hide it from the caller.
 - An optional TCP listener (`listen`, default off, loopback only) serves
   read-only: it has no peer identity.
-- Requests from a browser must carry an `Origin` that matches `Host`
-  (HTTP commands and the WebSocket upgrade), against cross-site requests to
-  a forwarded port.
+- **Which requests are served.** A request is served only when it carries
+  exactly one `Host` and that is a loopback name (`localhost`, `127.0.0.1`
+  or `[::1]`, with or without a port), on every route and both listeners:
+  a page whose own name was rebound to this machine is served nothing. An
+  `Origin`, when present, must name the authority of `Host`; this refuses
+  the WebSocket of a page from another site. A request whose
+  `Sec-Fetch-Site` is present and neither `same-origin` nor `none` is
+  refused, so a page of another site, or of another port of the same
+  machine, cannot time a view. No CORS header is sent and no preflight is
+  answered. No `GET` changes state.
 - The CLI and the TUI use the same socket and the same API.
 - **No account exhausts the daemon.** The connections of one uid are
   capped, and the work of one tick is bounded. The numbers are set after a
