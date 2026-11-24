@@ -11,6 +11,7 @@ pub mod cpus;
 pub mod cpuset;
 pub mod error;
 pub mod fd;
+pub mod fieldbus;
 pub mod irq;
 pub mod net;
 pub mod pci;
