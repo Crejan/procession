@@ -252,7 +252,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["--version"] | ["-V"] => {
-            println!("page {}", env!("CARGO_PKG_VERSION"));
+            println!("page {} (built from {})", env!("CARGO_PKG_VERSION"), env!("BUILT_FROM"));
             ExitCode::SUCCESS
         }
         ["serve", rest @ ..] => serve(rest),

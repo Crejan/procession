@@ -9,7 +9,7 @@ use p_layer::view::Sampler;
 use p_roc::Root;
 
 #[derive(Parser)]
-#[command(name = "player", version, about = "A player for realtime hosts")]
+#[command(name = "player", version = concat!(env!("CARGO_PKG_VERSION"), " (built from ", env!("BUILT_FROM"), ")"), about = "A player for realtime hosts")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
