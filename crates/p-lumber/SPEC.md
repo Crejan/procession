@@ -82,9 +82,10 @@ text|json` with `schema_version`, exit codes 0 ok, 3 failed, 4 refused.
 To subscribe without the publisher's Rust type, plumber opens the service
 with the type details it reads from the service's static configuration.
 labcommander did this with `__internal_set_payload_type_details`, an
-internal iceoryx2 API. p-lumber pins the iceoryx2 version, has a test that
-fails when the API changes, and tracks a public way upstream (see Open
-decisions).
+internal iceoryx2 API. p-lumber uses the internal API of the newest
+iceoryx2 release at the time of the build, re-read on that release, pins
+that version exactly, has a test that fails when the API changes, and
+tracks a public way upstream.
 
 ## Configuration
 
@@ -157,8 +158,6 @@ pids of `plumber nodes --format json`.
 
 ## Open decisions
 
-- **Untyped subscription.** Stay on the internal API with a pinned version,
-  or ask iceoryx2 upstream for a public one before release.
 - **ard-rs.** If ard-rs is a middleware the lab uses for application data,
   not only for labcommander's agent, it becomes a second `Transport`; it
   then needs to be on crates.io first.
