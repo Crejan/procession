@@ -460,6 +460,16 @@ hosts with their keys, service bindings, the groups they name, and persons =
 name and approval keys. **It carries neither `enabled` nor `members`**, on any
 kind of site; either is refused as an unknown member. `v` is `1`.
 
+**A person's `name` is the login of that person's Unix account** on every host
+of the site, in the one syntax of `doc/approval-formats.md`, section 2. The
+broker checks the syntax; that the name is the account's is the site's to
+guarantee. A host's name keeps its own rule (`[A-Za-z0-9._-]`, 1 to 64). The
+same wider rule is what the broker asks of a name it only reads back or
+restricts by: a name of `directory.json`, a person in the register on disk,
+the person `page block` and `page unblock` name. A name there that is no
+person of the site file admits nobody, and a block must reach a name written
+before the syntax held.
+
 **`directory.json`** (beside the site file; written 0644 by write-then-rename
 by its writer, read with the usual file checks of `p_act::settings`):
 
@@ -483,12 +493,12 @@ person or a group from the site file must not be held back until a fitting
 
 - **Refused whole, the file the broker holds standing** (the file contradicts
   itself or its form): the site file: a missing or unknown `v`, an unknown
-  member of the object (`enabled` and `members` among them), a name outside the
-  character rules, a person's keys that are not four different Ed25519 or
+  member of the object (`enabled` and `members` among them), a person's name that
+  is not a login (above), a host's name outside its character rule, a person's keys that are not four different Ed25519 or
   ECDSA P-256 keys, a name or a group twice. `directory.json`: a missing or
   unknown `v`; an unknown member of the object; a `source` outside the three;
   an `as_of` that is not a UTC time to the second, or is more than 60 seconds
-  ahead of the clock; a name outside the character rules; a name repeated
+  ahead of the clock; a name outside the wider character rule (above); a name repeated
   within one list (`active`, or one group's); a key of `members` repeated; a
   name under `members` that is not in `active`.
 - **What the broker decides from is the intersection, computed at load.** A
