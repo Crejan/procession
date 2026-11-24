@@ -131,7 +131,8 @@ when the thread on H is exempt (root, `exempt_*`), when the move failed
 (`failed`, e.g. a cgroup cpuset), when the thread is `SCHED_DEADLINE`, or
 when an IRQ thread on H floods. The watchdog notices the result instead:
 a housekeeping CPU that no longer runs ordinary work. Ported from
-clockwork's watchdog, with the changes noted below.
+clockwork's watchdog, with the changes noted below. The canaries and the
+control socket exist only with `[watchdog] enabled = true`.
 
 **Canaries.** One thread per watched CPU, pinned there, `SCHED_OTHER`
 at nice 0 (the class of `ksoftirqd` and the kworkers it stands in for),
@@ -140,7 +141,8 @@ waking every `canary_interval` and stamping a monotonic time.
   `"all"`, or a CPU list (`"0-3,9"`). Default only H: on the isolated CPUs
   an RT thread owns its CPU by design and a starved canary there is the
   normal case. (clockwork ran canaries on every CPU and would demote the
-  user's own cyclic thread on an isolated CPU.)
+  user's own cyclic thread on an isolated CPU.) `"housekeeping"` is
+  resolved to a CPU list once, at start.
 - Canaries on isolated CPUs are opt-in, for diagnosis (does the cyclic
   thread ever yield?). There they only report: `starvation` and
   `recovered` events and the staleness gauge, never an action.
@@ -155,8 +157,8 @@ own housekeeping CPU, every `check_interval`:
   per episode; ≥ `starvation_act` → action (below); back under
   `starvation_warn` → `recovered`;
 - attribution: from two thread-table snapshots (p-roc `task` rates), the
-  threads with the most runtime on that CPU in the window, RT first, with
-  policy, priority, owner and whether they are exempt;
+  threads with the most runtime on that CPU in the window, at most five, RT
+  first, with policy, priority, owner and whether they are exempt;
 - IRQ threads (`irq/<n>-<name>`) on a housekeeping CPU above
   `irq_warn_percent` → `irq-flood` event, above `irq_act_percent` → action.
 - The sentinel cannot watch the CPU it runs on when that CPU is the one
@@ -203,7 +205,9 @@ trait Notifier: Send {
 ```
 
 Email: `demoted` goes to the thread's owner (as interventions do),
-`starvation`, `irq-flood` and `irq-moved` to `admin`. Prometheus adds:
+`starvation`, `irq-flood` and `irq-moved` to `admin`. Watchdog events are
+notified at most once per `notify_throttle` per (cpu, kind). Prometheus
+adds:
 
 ```
 p_usher_watchdog_staleness_seconds{cpu}             gauge
@@ -291,7 +295,8 @@ irq_move = false
 
 ## Shipped with the crate
 
-- `contrib/p-usher.service` (systemd, `Restart=always`).
+- `contrib/p-usher.service` (systemd, `Restart=always`,
+  `RuntimeDirectory=p-usher`).
 - `contrib/p-usher.toml` (the example above).
 - README: what it does, what it deliberately does not do, pairing with stalld.
 

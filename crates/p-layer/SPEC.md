@@ -152,6 +152,13 @@ From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
 Values are sampled at 1 Hz, and only for what some client subscribes to.
 p-usher's state comes from its status file (`/run/p-usher/state.json`).
 
+Role per CPU: isolated when sysfs isolated or `isolcpus=` names it, else
+housekeeping; `isolated_by` lists every source that names the CPU.
+
+The thread filter takes `kind`, `cpu` (a CPU in the thread's allowed set),
+`policy`, `unit` and `text`, as a query string on `/api/threads` and in the
+topic `threads?<filter>`.
+
 ## Web UI
 
 - Server-rendered HTML (`askama`), `htmx` with its WebSocket extension for
@@ -187,6 +194,12 @@ envelope:
   matching `result`, so commands can move onto the socket later without a
   new protocol version.
 
+`topics` and `format` stand inside `data`; `format` is required. A
+subscribe is not acknowledged. The first subscribe on a connection gets a
+snapshot at once, a later one at the next tick. Unknown members are
+refused. Limits: 32 topics per connection, 64 KiB per message, 128
+characters for `id` and 256 for a topic.
+
 ## HTTP API
 
 ```
@@ -204,13 +217,17 @@ GET  /ws
 Responses carry `schema_version`; an error names the check that refused it
 (authorization, allowed set, priority limit, value moved since it was read).
 
+Rates over plain GET: `null` in the first reading, then relative to the
+previous reading, whoever asked for it; a reading younger than half
+`sample_interval` is returned again.
+
 ## CLI and TUI
 
 - `player <command> [--format text|json]`: `ws list`, `status [<unit>]`,
   `start|stop|restart|enable|disable <unit>`, `tune <unit> | --tid <tid>
   [--cpus] [--policy] [--priority] [--nice]`, `irq <n> --cpus`, `debug
   <unit> <preset> | --clear`, `logs <unit> [-f]`. Exit codes as in p-rover
-  (0 ok, 3 failed, 4 refused).
+  (0 ok, 3 failed, 4 refused); `player serve` exits 3 when it cannot start.
 - `player tui`: view only (units, threads, CPU map), JSON over the
   WebSocket.
 
@@ -223,7 +240,7 @@ socket = "/run/p-layer/p-layer.sock"
 # listen = "127.0.0.1:3100"          # read-only TCP, off by default
 admin_group = "wheel"
 max_user_priority = 90
-sample_interval = "1s"
+sample_interval = "1s"               # at least 100ms
 
 [[debug_wrapper]]                    # in addition to the presets
 id = "ltrace-net"

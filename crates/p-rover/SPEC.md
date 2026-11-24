@@ -68,11 +68,12 @@ its own output and none that puts it together for one process.
 
 | Probe | What it does | Restores |
 |---|---|---|
-| `jitter [--duration 60s]` | cyclictest on the isolated set at the configured priority and interval, one thread per isolated CPU, its main thread pinned to the housekeeping CPUs: min/avg/max per thread, count over threshold | cyclictest stopped |
+| `jitter [--duration 60s]` | cyclictest on the isolated set at the configured priority and interval, one thread per isolated CPU, its main thread pinned to the housekeeping CPUs: min/avg/max per thread, count at or over threshold | cyclictest stopped |
 | `nic-sweep <if> [--matrix quick\|full] [--cell 5s]` | Loopback harness on the configured cabled pair: `<if>` is the measured receiver, the peer the sender. Cyclic bursts of synthetic frames (EtherCAT's ethertype, a magic and a sequence number, no protocol payload) under a matrix of ring size × coalescing × IRQ core × RT hog; `quick` is the fault cell plus one knob flipped at a time, `full` all 16 cells. Needs two isolated CPUs (dirty: IRQ and hog; clean: IRQ and sink) and one housekeeping CPU (sender). A pre-flight of 50 frames proves the loop is closed before the sweep spends minutes on it. Per cell: `rx_missed`, `rx_fifo`, `rx_no_buffer`, application losses, with the knobs as actually applied | ring, coalescing, IRQ affinity, link admin state (IFF_UP, not operstate), child processes |
 
 Limits (maximum durations, priorities, matrix axes) come from the config;
-a probe refuses arguments outside them.
+a probe refuses arguments outside them. Probes need explicit limits: a
+probe refuses unless every key of its section is set.
 
 **Guards.** Every probe refuses, before it touches anything, when
 
@@ -92,18 +93,26 @@ a probe refuses arguments outside them.
 
 The lock is an exclusive `flock` on `<ledger_dir>/lock`.
 
+A thread runs on a target CPU when its allowed set intersects the target
+CPUs. A DEADLINE thread counts at any priority. Any network device bound to
+a bypass driver refuses. Packet sockets are read from `/proc/net/packet`;
+only the caller's network namespace is seen. A guard that cannot read its
+source refuses. `guard_processes` are unanchored regexes on the comm.
+
 The result lists what each guard checked, also when nothing matched.
 
 **Ledger.** A probe records everything it changes or starts as an entry in
-`<ledger_dir>/<id>/plan.json`. An entry is a value (a p-roc `Change` with
-`from` and `to`, and the value read back after the write) or a child (pid,
-start time, comm), each with a state. A value entry is written and fsynced
-before the knob is changed and completed after it; a child entry is written
-right after the spawn, and a child is started so that it ends with the
-probe and after its own duration. Restore stops the children, then puts the values back last to first; it
-runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the wall-clock cap, is
-idempotent (a `restored` marker), re-reads every knob afterwards and prints
-the diff against the recorded values, with the side effects a value does
+`<ledger_dir>/<id>/plan.json`. `<id>` is the UTC start time and the pid,
+for example `20261124T101500Z-4711`; its directory is created exclusively.
+An entry is a value (a p-roc `Change` with `from` and `to`, and the value
+read back after the write) or a child (pid, start time, comm), each with a
+state. A value entry is written and fsynced before the knob is changed and
+completed after it; a child entry is written right after the spawn, and a
+child is started so that it ends with the probe and after its own
+duration. Restore stops the children, then puts the values back last to
+first; it runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the
+wall-clock cap, is idempotent (a `restored` marker), re-reads every knob
+afterwards and prints the diff against the recorded values, with the side effects a value does
 not undo (a device that restarted, counters that moved). A value is
 written back only while the live value is the one the probe left;
 otherwise it is left alone and reported, and `probe restore --force`

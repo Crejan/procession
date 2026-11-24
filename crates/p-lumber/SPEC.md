@@ -37,7 +37,7 @@ but does not decode payloads or measure timing.
 | `nodes` | Nodes with name, pid, comm and state (alive, dead, inaccessible) |
 | `inspect <service>` | The static configuration of one service: type details, buffer and history sizes, max publishers and subscribers, attributes |
 | `echo <service> [--pattern <fmt>] [--count <n>]` | Samples as they arrive: arrival time, size, user header, payload decoded by a pattern or as hex |
-| `stat <service> [--duration 10s] [--period <us>] [--cpu <n>] [--priority <p>]` | Arrival statistics: rate, interval min/avg/max/stddev, jitter (deviation from the nominal period, `--period` or the median) p50/p90/p99/max as histogram, payload sizes; loss and the longest gap in sequence numbers when the pattern names a sequence field |
+| `stat <service> [--pattern <fmt>] [--duration 10s] [--period <us>] [--cpu <n>] [--priority <p>]` | Arrival statistics: rate, interval min/avg/max/stddev, jitter (deviation from the nominal period, `--period` or the median) p50/p90/p99/max as histogram, payload sizes; loss and the longest gap in sequence numbers when the pattern names a sequence field |
 | `bench pub\|sub\|pair <service> [--rate <hz>] [--size <bytes>] [--duration] [--cpu] [--priority]` | Benchmark with its own payload (sequence number, publisher timestamp): latency publisher → subscriber, jitter, loss, longest loss run, throughput; `pair` runs both ends in one process on two CPUs |
 | `tui` | Live view: service tree, a subscription with decoded samples and running statistics |
 
@@ -59,17 +59,23 @@ text|json` with `schema_version`, exit codes 0 ok, 3 failed, 4 refused.
   set through p-roc. On Linux it refuses an RT priority on a CPU outside
   p-usher's allowed set (p-usher would move it mid-measurement) and names
   the set. The allowed set is the one p-usher computes, with or without its
-  file and in either mode. On macOS the options are refused.
+  file and in either mode. On macOS the options and the keys are refused.
 - **Benchmark payload.** A fixed `#[repr(C)]` struct (sequence, timestamp,
   padding to `--size`), written in place. labcommander serialised the
   benchmark sample as JSON into a 4 KiB buffer, which put allocation and
   formatting into the measured path.
+- **Definitions** (as labcommander's, so results stay comparable). Jitter
+  is the absolute deviation from the period. A percentile is the element at
+  index round((n-1)p). Rate is the number of intervals over the span from
+  the first to the last sample. A step back in `seq` counts as out of order
+  and restarts the count there.
 
 ## Decoding payloads
 
 - Format strings in the style of Python's `struct` (from labcommander's
   `binary_pattern`): byte order `< > =`, `b B h H i I q Q f d`, `Ns` bytes,
-  `Nx` padding, optional field names (`seq:Q ts:Q x:f y:f`).
+  `Nx` padding, optional field names (`seq:Q ts:Q x:f y:f`). Without a byte
+  order the native one applies; no alignment is inserted.
 - Field roles by name: a field named `seq` drives loss detection, `ts_ns`
   publisher-side latency.
 - Patterns per service glob in `~/.config/p-lumber/types.toml` (the
@@ -103,6 +109,10 @@ duration = "10s"
 service = "robot/*/joint_state"
 pattern = "<seq:Q ts_ns:Q 6d"
 ```
+
+`/etc/p-lumber.toml` takes `[stat]` and `[[type]]`; `types.toml` takes
+`[[type]]` only. The person's rules come first; the first matching glob
+wins.
 
 ## Build
 
