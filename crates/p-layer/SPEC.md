@@ -228,6 +228,11 @@ the hardening that leaves `/proc/irq` writable. It needs `CAP_SYS_NICE`
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
 
+One root daemon serves every user and acts as the user in a short-lived
+child (see Acting as the user). labcommander ran an agent per workspace as
+the user, with `CAP_SYS_NICE` set on the binary, which lets any user
+re-prioritise any process.
+
 ## Porting source
 
 - clockwork (`backend/`): readers and writers → p-roc; routes → HTTP API;
@@ -273,10 +278,5 @@ without linking iceoryx2 into p-layer).
 
 ## Open decisions
 
-- **One root daemon or one daemon per user.** labcommander ran an agent per
-  workspace as the user, with `CAP_SYS_NICE` set on the binary, which lets
-  any user re-prioritise any process. One root daemon that acts as the user
-  for user things is proposed above; it is the larger attack surface in one
-  process.
 - **Template library.** `maud` (Rust syntax, checked at compile time) or
   `askama` (HTML files, closer to what a web designer edits).
