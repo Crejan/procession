@@ -459,6 +459,72 @@ pub fn parse_switches(s: &str) -> Result<Switches, Error> {
     }
 }
 
+/// What a thread is, from its `comm` and the kthread flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThreadKind {
+    /// Not a kernel thread.
+    User,
+    /// A kernel thread of no other kind.
+    Kernel,
+    /// `kworker/...`.
+    Kworker,
+    /// `irq/<n>-<name>`.
+    Irq,
+    /// Another thread with `softirq` in its name.
+    Softirq,
+    /// `ksoftirqd/<cpu>`.
+    Ksoftirqd,
+    /// `rcu_...`, `rcuo...`.
+    Rcu,
+    /// `migration/<cpu>`.
+    Migration,
+}
+
+impl ThreadKind {
+    /// The kind of a thread named `comm`. A user thread is `User` whatever its name.
+    #[must_use]
+    pub fn of(comm: &str, kthread: bool) -> Self {
+        if !kthread {
+            Self::User
+        } else if comm.starts_with("irq/") {
+            Self::Irq
+        } else if comm.starts_with("kworker/") || comm == "kworker" {
+            Self::Kworker
+        } else if comm.starts_with("ksoftirqd/") {
+            Self::Ksoftirqd
+        } else if comm.starts_with("migration/") {
+            Self::Migration
+        } else if comm.starts_with("rcu_") || comm.starts_with("rcuo") {
+            Self::Rcu
+        } else if comm.contains("softirq") {
+            Self::Softirq
+        } else {
+            Self::Kernel
+        }
+    }
+
+    /// The lowercase name used in JSON and in filters.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Kernel => "kernel",
+            Self::Kworker => "kworker",
+            Self::Irq => "irq",
+            Self::Softirq => "softirq",
+            Self::Ksoftirqd => "ksoftirqd",
+            Self::Rcu => "rcu",
+            Self::Migration => "migration",
+        }
+    }
+}
+
+impl serde::Serialize for ThreadKind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
 /// The IRQ number of an IRQ thread, from a comm such as `irq/125-lan0-TxRx-0`.
 #[must_use]
 pub fn irq_thread(comm: &str) -> Option<(u32, &str)> {

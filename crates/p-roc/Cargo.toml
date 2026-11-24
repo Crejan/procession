@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

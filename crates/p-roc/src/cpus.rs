@@ -81,3 +81,45 @@ impl Isolation {
         (Self { sysfs_isolated, isolcpus, nohz_full, rcu_nocbs, irqaffinity }, bad)
     }
 }
+
+/// Where one online CPU sits. A value sysfs does not give stays `None`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Cpu {
+    /// The CPU number.
+    pub cpu: u32,
+    /// `topology/physical_package_id`.
+    pub package: Option<u32>,
+    /// `topology/core_id`.
+    pub core: Option<u32>,
+    /// `topology/thread_siblings_list`, the CPU itself included.
+    pub siblings: CpuSet,
+    /// The NUMA node, from the `node<n>` link in the CPU's directory.
+    pub node: Option<u32>,
+}
+
+/// The topology of the online CPUs, in CPU order.
+///
+/// # Errors
+/// When `online` cannot be read.
+pub fn topology(root: &Root) -> Result<Vec<Cpu>, Error> {
+    let base = root.sys.join("devices/system/cpu");
+    let number = |path: std::path::PathBuf| read(&path).ok().and_then(|s| s.trim().parse().ok());
+    Ok(online(root)?
+        .iter()
+        .map(|cpu| {
+            let dir = base.join(format!("cpu{cpu}"));
+            let topo = dir.join("topology");
+            let siblings = read(&topo.join("thread_siblings_list")).ok().and_then(|s| CpuSet::parse_list(&s).ok());
+            let node = std::fs::read_dir(&dir).ok().and_then(|rd| {
+                rd.filter_map(|e| crate::text::entry_name(&e.ok()?).strip_prefix("node")?.parse().ok()).min()
+            });
+            Cpu {
+                cpu,
+                package: number(topo.join("physical_package_id")),
+                core: number(topo.join("core_id")),
+                siblings: siblings.unwrap_or_default(),
+                node,
+            }
+        })
+        .collect())
+}

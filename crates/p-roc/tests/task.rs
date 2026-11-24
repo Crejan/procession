@@ -59,3 +59,37 @@ fn a_vanished_task_is_gone() {
     let root = Root::new(t.path(), t.path(), t.path());
     assert!(task::read_thread(&root, 1, 1).unwrap_err().is_gone());
 }
+
+#[test]
+fn topology_gives_what_sysfs_has_and_none_for_what_it_lacks() {
+    let t = tempfile::tempdir().unwrap();
+    let cpu = t.path().join("devices/system/cpu");
+    for (n, core, siblings) in [(0, "0", "0,2"), (2, "0", "0,2")] {
+        let topo = cpu.join(format!("cpu{n}/topology"));
+        fs::create_dir_all(&topo).unwrap();
+        fs::write(topo.join("physical_package_id"), "1\n").unwrap();
+        fs::write(topo.join("core_id"), core).unwrap();
+        fs::write(topo.join("thread_siblings_list"), siblings).unwrap();
+        fs::create_dir(cpu.join(format!("cpu{n}/node1"))).unwrap();
+    }
+    fs::create_dir_all(cpu.join("cpu3")).unwrap(); // online, no topology directory
+    fs::write(cpu.join("online"), "0,2-3\n").unwrap();
+    let topo = cpus::topology(&Root::new(t.path(), t.path(), t.path())).unwrap();
+    let seen: Vec<_> = topo.iter().map(|c| (c.cpu, c.package, c.core, c.siblings.to_string(), c.node)).collect();
+    assert_eq!(
+        seen,
+        [
+            (0, Some(1), Some(0), "0,2".into(), Some(1)),
+            (2, Some(1), Some(0), "0,2".into(), Some(1)),
+            (3, None, None, String::new(), None)
+        ]
+    );
+}
+
+#[test]
+fn a_user_thread_named_like_a_kernel_thread_is_a_user_thread() {
+    assert_eq!(task::ThreadKind::of("irq/9-fake", false), task::ThreadKind::User);
+    assert_eq!(task::ThreadKind::of("irq/9-acpi", true), task::ThreadKind::Irq);
+    assert_eq!(task::ThreadKind::of("rcuop/3", true), task::ThreadKind::Rcu);
+    assert_eq!(task::ThreadKind::of("kthreadd", true), task::ThreadKind::Kernel);
+}
