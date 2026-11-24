@@ -391,15 +391,16 @@ impl<S: Store> Core<S> {
         })
     }
 
-    /// Remove sharees. Idempotent: a login not shared with is ignored; no event if nothing changed.
+    /// Remove sharees. Idempotent: a login not shared with is ignored; no event if nothing changed. A sharee is
+    /// removed by name even if its login, stored before the login rule, does not fit it.
     ///
     /// # Errors
-    /// `unknown-reservation`, `not-allowed`, `invalid` (a bad login).
+    /// `unknown-reservation`, `not-allowed`, `invalid` (a bad login that is not a sharee).
     pub fn unshare(&self, actor: &Actor, id: Uuid, logins: &[String], now: Timestamp) -> Result<Reservation> {
         self.expire(now)?;
         self.store.transaction(|tx| {
             let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
-            logins.iter().try_for_each(|l| validate::login(l, "logins"))?;
+            logins.iter().filter(|l| !rsv.shared_with.contains(l)).try_for_each(|l| validate::login(l, "logins"))?;
             let before = rsv.shared_with.len();
             let removed: Vec<&str> = logins.iter().filter(|l| rsv.shared_with.contains(l)).map(String::as_str).collect();
             let detail = removed.join(" ");

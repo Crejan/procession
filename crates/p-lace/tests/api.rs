@@ -420,6 +420,28 @@ async fn a_login_that_does_not_fit_is_refused_at_every_entrance() {
     assert_eq!(api.token(&secret, "GET", "/api/v1/me", None).await.status, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn an_old_sharee_that_does_not_fit_is_removed_by_name_and_cannot_be_added() {
+    let api = Api::with_ws01(1).await;
+    let rid = api.as_("alice", "users", "POST", "/api/v1/resources/ws01/reservations", Some(json!({}))).await.body["id"].as_str().unwrap().to_owned();
+    let p = format!("{V1}/reservations/{rid}");
+    // sharees stored before the login rule
+    api.state.core.store().transaction(|tx| {
+        let mut r = tx.reservations_of("ws01")?.remove(0);
+        r.shared_with = vec!["x;reboot".into(), "bob".into(), "..".into()];
+        tx.put_reservation(r)
+    }).unwrap();
+    for old in ["x;reboot", ".."] {
+        let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"share": [old]}))).await;
+        assert_eq!((r.status, code(&r)), (StatusCode::BAD_REQUEST, "invalid"), "share {old:?}");
+    }
+    let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": ["x;reboot", ".."]}))).await;
+    assert_eq!((r.status, r.body["shared_with"].clone()), (StatusCode::OK, json!(["bob"])), "{:?}", r.body);
+    // once gone, it is a login that does not fit like any other
+    let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": ["x;reboot"]}))).await;
+    assert_eq!((r.status, code(&r)), (StatusCode::BAD_REQUEST, "invalid"));
+}
+
 // --- the local socket ------------------------------------------------------------------------------------------------
 
 #[tokio::test]
