@@ -139,6 +139,51 @@ fn scheduling_is_read_for_a_non_realtime_task_too() {
 }
 
 #[test]
+fn thread_facts_are_read_as_found_and_a_half_read_task_is_gone() {
+    let t = tempfile::tempdir().unwrap();
+    let proc = t.path().join("proc");
+    let thread = |tgid: i32, tid: i32, stat: &str, status: Option<&str>| {
+        let d = proc.join(tgid.to_string()).join("task").join(tid.to_string());
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("stat"), stat).unwrap();
+        if let Some(s) = status {
+            fs::write(d.join("status"), s).unwrap();
+        }
+    };
+    let status = |tgid, tid, name: &str, uid: &str| {
+        format!(
+            "Name:\t{name}\nTgid:\t{tgid}\nPid:\t{tid}\nUid:\t{uid}\nGid:\t100\t100\t100\t100\nCpus_allowed_list:\t1-2\n"
+        )
+    };
+    thread(
+        30,
+        31,
+        &full_stat(31, "worker", 0x0040_0040, 5, 777, 0, 0),
+        Some(&status(30, 31, "worker", "1000\t0\t0\t1000")),
+    );
+    thread(
+        40,
+        40,
+        &full_stat(40, "stat name", task::PF_KTHREAD, 0, 5, 50, 1),
+        Some(&status(40, 40, "status name", "0\t0\t0\t0")),
+    );
+    thread(50, 50, &full_stat(50, "half", 0, 0, 9, 0, 0), None);
+    let root = Root::new(&proc, t.path(), t.path());
+
+    let f = task::read_thread_facts(&root, 30, 31).unwrap();
+    assert_eq!((f.tgid, f.tid, f.start_time, f.kthread), (30, 31, 777, false));
+    assert_eq!(f.uids, task::Ids { real: 1000, effective: 0, saved: 0, filesystem: 1000 });
+    assert_eq!(f.scheduling, task::Scheduling { policy: Policy::Other, rt_priority: 0, nice: 5 });
+    assert_eq!(f.cpus.to_string(), "1-2");
+
+    let k = task::read_thread_facts(&root, 40, 40).unwrap();
+    assert_eq!((k.stat_comm.as_str(), k.status_name.as_str(), k.kthread), ("stat name", "status name", true));
+    assert_eq!(k.scheduling, task::Scheduling { policy: Policy::Fifo, rt_priority: 50, nice: 0 });
+
+    assert!(task::read_thread_facts(&root, 50, 50).unwrap_err().is_gone());
+}
+
+#[test]
 fn a_user_thread_named_like_a_kernel_thread_is_a_user_thread() {
     assert_eq!(task::ThreadKind::of("irq/9-fake", false), task::ThreadKind::User);
     assert_eq!(task::ThreadKind::of("irq/9-acpi", true), task::ThreadKind::Irq);

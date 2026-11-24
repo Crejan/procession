@@ -249,6 +249,8 @@ pub struct Status {
     pub tgid: i32,
     /// `Pid`.
     pub pid: i32,
+    /// `Name`, as the file prints it (the kernel escapes some characters here, not in `stat`).
+    pub name: Option<String>,
     /// Real uid, the same as `uids.real`.
     pub uid: u32,
     /// Real gid, the same as `gids.real`.
@@ -270,9 +272,14 @@ pub struct Status {
 /// # Errors
 /// When a needed field is missing or malformed.
 pub fn parse_status(s: &str) -> Result<Status, Error> {
-    let (mut tgid, mut pid, mut uids, mut gids, mut groups, mut cpus) = (None, None, None, None, None, None);
+    let (mut tgid, mut pid, mut name, mut uids, mut gids, mut groups, mut cpus) =
+        (None, None, None, None, None, None, None);
     for line in s.lines() {
         let Some((key, value)) = line.split_once(':') else { continue };
+        if key == "Name" {
+            name = Some(value.strip_prefix('\t').unwrap_or(value).to_string());
+            continue;
+        }
         let value = value.trim();
         match key {
             "Tgid" => tgid = Some(num("status: Tgid", value)?),
@@ -298,6 +305,7 @@ pub fn parse_status(s: &str) -> Result<Status, Error> {
     Ok(Status {
         tgid: tgid.ok_or_else(|| missing("Tgid"))?,
         pid: pid.ok_or_else(|| missing("Pid"))?,
+        name,
         uid: uids.real,
         gid: gids.real,
         uids,
@@ -397,6 +405,53 @@ impl Stat {
 /// When `stat` cannot be read (see [`Error::is_gone`]) or parsed.
 pub fn read_scheduling(root: &Root, tgid: i32, tid: i32) -> Result<Scheduling, Error> {
     Ok(parse_stat(&read(&task_dir(root, tgid, tid).join("stat"))?)?.scheduling())
+}
+
+/// What is known of one task for a decision about it, each field named with the file and field it
+/// came from. A plain record: it decides nothing, and fields that may disagree are kept apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadFacts {
+    /// The thread group asked for: the `<tgid>` of `/proc/<tgid>/task/<tid>`.
+    pub tgid: i32,
+    /// The thread asked for.
+    pub tid: i32,
+    /// `status` `Uid:`.
+    pub uids: Ids,
+    /// `stat` field 22, clock ticks since boot.
+    pub start_time: u64,
+    /// `stat` field 2.
+    pub stat_comm: String,
+    /// `status` `Name:`.
+    pub status_name: String,
+    /// `stat` fields 41, 40 and 19.
+    pub scheduling: Scheduling,
+    /// `status` `Cpus_allowed_list`.
+    pub cpus: CpuSet,
+    /// `stat` field 9 has `PF_KTHREAD`.
+    pub kthread: bool,
+}
+
+/// Reads `stat`, then `status`, of `/proc/<tgid>/task/<tid>`. The two files are read one after the
+/// other, so a caller that must know the task was not replaced between them reads the start time again.
+///
+/// # Errors
+/// When either file cannot be read: [`Error::is_gone`] holds when the task vanished at either read, for
+/// the whole record. When either cannot be parsed, or `status` has no `Name:`.
+pub fn read_thread_facts(root: &Root, tgid: i32, tid: i32) -> Result<ThreadFacts, Error> {
+    let dir = task_dir(root, tgid, tid);
+    let stat = parse_stat(&read(&dir.join("stat"))?)?;
+    let status = parse_status(&read(&dir.join("status"))?)?;
+    Ok(ThreadFacts {
+        tgid,
+        tid,
+        uids: status.uids,
+        start_time: stat.start_time,
+        scheduling: stat.scheduling(),
+        kthread: stat.flags & PF_KTHREAD != 0,
+        stat_comm: stat.comm,
+        status_name: status.name.ok_or_else(|| Error::parse("status: missing Name", "field absent"))?,
+        cpus: status.cpus_allowed,
+    })
 }
 
 /// All RT and `SCHED_DEADLINE` tasks. Tasks that vanish mid-scan are
