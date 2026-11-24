@@ -16,6 +16,7 @@ pub mod irq;
 pub mod net;
 pub mod pci;
 pub mod root;
+pub mod stats;
 pub mod sys;
 pub mod task;
 pub mod text;
