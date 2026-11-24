@@ -106,6 +106,11 @@ async fn with_a_group_configured_the_brokers_own_user_is_dropped_unread_and_noth
     let mut answer = Vec::new();
     let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
     assert!(read.is_ok(), "the connection was closed");
+    if p_ermit::peer::own_uid() == 0 {
+        // the premise (a non-root broker user) is not met: root is always admitted and answered
+        assert!(!answer.is_empty(), "root is admitted and answered");
+        return;
+    }
     assert!(answer.is_empty(), "dropped without an answer");
     let p_age::admin::Reply::Status(s) = p_age::admin::execute(&broker, p_age::admin::Command::Status).await else {
         panic!("status")
@@ -220,6 +225,9 @@ fn linux_the_peers_supplementary_groups_are_read_from_the_kernel() {
 #[test]
 fn linux_a_connection_of_the_brokers_own_user_is_refused_even_when_its_group_is_the_configured_one() {
     let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+    if p_ermit::peer::own_uid() == 0 {
+        return;
+    }
     let groups = p_ermit::peer::peer_groups(&a).unwrap();
     let Some(gid) = groups.first().copied().filter(|g| *g != 0) else { return };
     let mut throttle = p_act::peer::Throttle::new("page", Duration::from_secs(1));
