@@ -6,13 +6,11 @@ What the linter tracks without failing the run. A check is warn-only
 while its backlog is red; when its section reaches zero it flips to
 `enforce` in `docslint.toml`.
 
-## every_cited_path_exists (13)
+## every_cited_path_exists (11)
 
 - crates/p-age/SPEC.md: `proposals/admin-socket.md` does not resolve to a repo path
 - crates/p-age/SPEC.md: `doc/fundament-approvals-note.md` does not resolve to a repo path
 - crates/p-age/SPEC.md: `proposals/REPORT.md` does not resolve to a repo path
-- crates/p-layer/SPEC.md: `crates/p-layer/templates/` does not resolve to a repo path
-- crates/p-layer/SPEC.md: `assets/` does not resolve to a repo path
 - crates/p-layer/SPEC.md: `contrib/p-layer.service` does not resolve to a repo path
 - crates/p-ledge/SPEC.md: `src/rating.rs` does not resolve to a repo path
 - crates/p-ledge/SPEC.md: `proposals/stage2-mac.md` does not resolve to a repo path

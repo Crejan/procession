@@ -6,7 +6,7 @@ today.
 
 ## What is built
 
-The read-only daemon of phase 1, without the HTML pages:
+The read-only daemon of phase 1:
 
 - `player serve`: a daemon on a Unix socket (`socket`, default
   `/run/p-layer/p-layer.sock`, mode 0666). It reads who connects from the
@@ -14,9 +14,14 @@ The read-only daemon of phase 1, without the HTML pages:
   everything, and there is nothing else to do.
 - `GET /api/host`, `/api/threads`, `/api/irqs`, `/api/kernel`: JSON records
   with `schema_version`, read through p-roc.
+- `GET /`, `/threads`, `/irqs`, `/kernel`: the pages Host, Threads, IRQs
+  and Kernel, each the record of its JSON route written as HTML by the
+  server, in a light and a dark scheme. See [Pages](#pages).
+- `GET /assets/...`: the stylesheet and htmx, embedded into the binary.
 - `GET /ws`: the WebSocket of the SPEC, with `subscribe`, `unsubscribe` and
   `ping` in, `snapshot`, `error` and `pong` out, the topics `host`,
-  `threads`, `threads?<filter>` and `irqs`, and `format: "json"`.
+  `threads`, `threads?<filter>` and `irqs`, and both formats, `"json"` and
+  `"html"`.
 - A request is refused unless it carries exactly one `Host` header and that
   header names `localhost`, `127.0.0.1` or `[::1]`, with or without a port,
   on every route and both listeners. A page whose own name was rebound to
@@ -32,8 +37,12 @@ The read-only daemon of phase 1, without the HTML pages:
 
 ## What is not built
 
-- HTML pages, templates, htmx and assets; `format: "html"` on the WebSocket
-  is answered with an `error` envelope that says so.
+- Live updates in the browser. The server side is there (`format: "html"`
+  on the WebSocket), the browser side waits for htmx's WebSocket extension,
+  which is not vendored yet. Until then a page shows the reading of the
+  moment it was asked for; reload it for a new one.
+- The Units and Logs pages, and p-usher's state and p-rover's findings on
+  the Host page.
 - Tuning, workspaces and units, logs, debug wrappers, the change journal,
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
@@ -42,6 +51,7 @@ The read-only daemon of phase 1, without the HTML pages:
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
   checked and have no effect.
 - p-usher's state and p-rover's findings in the host view (phase 5).
+- No test opens a page in a browser.
 
 ## Run
 
@@ -55,10 +65,12 @@ exits 3 when the configuration is refused or a listener cannot be bound.
 Reading needs no privilege; what the running user cannot read is listed in
 the `unreadable` member of a record.
 
-From another machine, forward a local port to the socket and use that:
+From another machine, forward a local port to the socket, then open the
+pages in a browser on that machine, or ask for a record:
 
 ```sh
 ssh -L 8080:/run/p-layer/p-layer.sock host
+# in a browser: http://localhost:8080/
 curl http://localhost:8080/api/host
 ```
 
@@ -69,6 +81,48 @@ The daemon answers only under a loopback name. In a browser, open the
 forward as `http://localhost:<port>` (or `127.0.0.1`, `[::1]`), not under
 another name of the client machine. curl on the socket needs a loopback
 host in its URL: `curl --unix-socket /run/p-layer/p-layer.sock http://localhost/api/host`.
+
+## Pages
+
+| Page | Shows |
+|---|---|
+| `/` Host | the topology map, the load average and the run queue, the isolation sources |
+| `/threads` Threads | every thread, or those a filter admits: the form sends `text`, `kind`, `policy`, `cpu` as the query string |
+| `/irqs` IRQs | every IRQ with its affinity, IRQ thread and rate per CPU; the timer and inter-processor rows |
+| `/kernel` Kernel | the command line with descriptions, the isolation sources, RT throttling, irqbalance |
+
+- A page is written from the record its JSON route returns, by the
+  templates in `templates/` (askama). It reads nothing a second way.
+- The topology map is an SVG the server draws: a frame per package and NUMA
+  node, in it a frame per core, in it the core's CPUs side by side. A CPU
+  shows its number, its role (`ISO` or `HK`) and its busy share as a bar
+  and a percentage.
+- A rate is the change since the previous reading of that view, whoever
+  asked for it; the first reading has none and shows a dash.
+- The scheme follows the browser (`prefers-color-scheme`). There is no
+  switch.
+- Text from the host (a thread name, a command line, an IRQ name, a kernel
+  parameter) is escaped by the rule of p-ermit in the record and for HTML
+  by the template. No template marks a value safe.
+- A page and an asset carry `X-Content-Type-Options: nosniff`, a
+  `Content-Security-Policy` that allows this origin only and no inline
+  script or style, `X-Frame-Options: DENY` and `Referrer-Policy:
+  same-origin`. An asset's URL in a page carries the hash of the file
+  (`?v=`); under that URL it may be cached for good.
+- `assets/style.css` is ours. `assets/vendor/` holds what is not:
+  `htmx.min.js`, with its version and SHA-256 in `assets/vendor/MANIFEST`,
+  which a test compares with the embedded bytes. Only a `.css` or `.js`
+  file is served.
+- Without JavaScript the pages work as they are: links and one `GET` form.
+
+Each page keeps its changing part in one element (`#host-live`,
+`#threads-live`, `#irqs-live`, `#kernel-live`). That element is one
+template; the WebSocket sends the same template with `hx-swap-oob="true"`.
+Once htmx's WebSocket extension is in `assets/vendor/` as `ws.js`, with
+its MANIFEST line, every page loads it and its `<main>` carries
+`hx-ext="ws" ws-connect="/ws"`. What
+then still has to send the `subscribe` message and hand the `html` of a
+snapshot to htmx is not built and not decided.
 
 ## Configuration
 
@@ -84,10 +138,14 @@ one, so many clients cost one sample per interval.
 
 ## HTTP
 
-Every answer is JSON. An error is
+A page is HTML, an asset a stylesheet or a script, every other answer
+JSON. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
 with the check that refused the request: `host` (403), `origin` (403), `path` (404),
 `method` (405), `filter` (400), `websocket` (400), `read` (500).
+The form of `/threads` sends its empty fields; the page takes an empty
+field as absent, and refuses a `text` with a control character or a
+bidirectional mark, since it shows the text again.
 
 | Route | Record |
 |---|---|
@@ -124,9 +182,12 @@ One JSON object per text message:
   `data.format`. Neither is acknowledged. A topic that is refused gets one
   `error` with `topic`; the other topics of the message are subscribed.
 - `ping` is answered with `pong` and the same `id`.
-- Every sample interval, each subscribed topic gets a `snapshot` whose
-  `data` is the record of the HTTP route. A view nobody subscribes to is
-  not sampled.
+- Every sample interval, each subscribed topic gets a `snapshot`. With
+  `format: "json"` its `data` is the record of the HTTP route. With
+  `format: "html"` its `data` is `{ "html": "..." }`: the changing part of
+  the topic's page, its outer element marked `hx-swap-oob="true"`
+  (`#host-live`, `#threads-live`, `#irqs-live`). A view nobody subscribes
+  to is not sampled.
 - `error` carries `data.check`: `envelope`, `type`, `format`, `topic`,
   `filter`, `read`.
 - At most 32 topics per connection and 64 KiB per message; an `id` of at
