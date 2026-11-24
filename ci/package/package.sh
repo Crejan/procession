@@ -10,7 +10,7 @@
 #   BUILD-INFO                      the commit, each binary with its package and features, the toolchain, the machine
 #   SHA256SUMS                      the digests of the files below
 #   bin/<binary>                    mode 0755
-#   contrib/<crate>/<file>          the crate's units and example settings, mode 0644
+#   contrib/<crate>/<file>          units and example files, under the crate they lie in, mode 0644
 #
 # What is the same on every run of one commit: the names, the order and the modes of the entries, their owner (0:0) and
 # their time (the commit's). What is not known to be the same: the binaries' bytes (toolchain, C compiler, the path
@@ -47,11 +47,13 @@ spec() {
   FEATURES=
   CONTRIB=
   case "$1" in
+    # With player: the example of what the shared service layer fixes for a service's settings (its service is not built).
     player) PKG=p-layer
-      CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml" ;;
+      CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml crates/p-act/contrib/service-broker-form.json" ;;
     page) PKG=p-age
-      CONTRIB="crates/p-age/contrib/page.service crates/p-age/contrib/page-hardening.conf crates/p-age/contrib/page.json" ;;
-    pledge) PKG=p-ledge ;;
+      CONTRIB="crates/p-age/contrib/page.service crates/p-age/contrib/page-hardening.conf crates/p-age/contrib/page.json crates/p-age/contrib/site.json crates/p-age/contrib/directory.json" ;;
+    pledge) PKG=p-ledge
+      CONTRIB="crates/p-ledge/contrib/config.json" ;;
     pact) PKG=p-act; FEATURES=pact,pact-tls ;;
     # Without test-verbs: real verbs only.
     probe) PKG=p-robe ;;
@@ -174,10 +176,12 @@ for bin in $BINS; do
   [ -x "$EXE" ] || fail "$EXE is not an executable"
   cp "$EXE" "$WORK/$NAME/bin/$bin" || fail "cannot copy $EXE"
   echo "binary: $bin (package $PKG, features: ${FEATURES:-default})" >> "$INFO"
-  if [ -n "$CONTRIB" ]; then
-    mkdir "$WORK/$NAME/contrib/$PKG" || fail "cannot make contrib/$PKG"
-    for f in $CONTRIB; do cp "$f" "$WORK/$NAME/contrib/$PKG/" || fail "cannot copy $f"; done
-  fi
+  # Each file under the name of the crate it lies in: crates/<crate>/contrib/<file> becomes contrib/<crate>/<file>.
+  for f in $CONTRIB; do
+    crate=${f#crates/}; crate=${crate%%/*}
+    mkdir -p "$WORK/$NAME/contrib/$crate" || fail "cannot make contrib/$crate"
+    cp "$f" "$WORK/$NAME/contrib/$crate/" || fail "cannot copy $f"
+  done
 done
 
 # -- the archive: sorted names, fixed modes, owner 0:0, the commit's time ----------------------------------------------------

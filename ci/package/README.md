@@ -47,11 +47,11 @@ the script itself; the archive's name then says the system.
 
 ## What is built
 
-| Binary | Package | Features | Ships with it (from the crate's contrib directory) |
+| Binary | Package | Features | Ships with it (from the contrib directory of the crate, or of the crate named) |
 |---|---|---|---|
-| `player` | p-layer | default | `p-layer.service`, `p-layer-hardening.conf`, `p-layer.toml` |
-| `page` | p-age | default | `page.service`, `page-hardening.conf`, `page.json` |
-| `pledge` | p-ledge | default | |
+| `player` | p-layer | default | `p-layer.service`, `p-layer-hardening.conf`, `p-layer.toml`; from p-act `service-broker-form.json` |
+| `page` | p-age | default | `page.service`, `page-hardening.conf`, `page.json`, `site.json`, `directory.json` |
+| `pledge` | p-ledge | default | `config.json` |
 | `pact` | p-act | `pact,pact-tls` | |
 | `probe` | p-robe | default, so without `test-verbs` | |
 | `prover` | p-rover | default | |
@@ -83,7 +83,9 @@ under one directory named like it:
 - `SHA256SUMS`: the digests of the other files.
 - a directory `bin` with the binaries, mode 0755.
 - a directory `contrib` with one directory per crate (`p-layer`, `p-age`,
-  ...) that holds the files of the table above, mode 0644.
+  `p-act`, ...) that holds the files of the table above under the crate
+  they lie in, mode 0644. What each file is, and which of them are examples
+  with placeholder keys, is in `doc/mvp-install.md`.
 
 Check an archive, then its content:
 

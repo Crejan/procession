@@ -620,4 +620,21 @@ mod tests {
             assert!(file.settings("a.example".into()).unwrap_err().starts_with("broker.site_ca: "));
         }
     }
+
+    /// The example of what the shared service layer fixes for the broker form (`p-act`'s `contrib/`): read by this
+    /// service's reader, and made of the common members and the `broker` block, with no member of a service's own.
+    #[test]
+    fn the_service_layers_broker_form_example_is_read_by_probe() {
+        use p_act::service::settings::{BROKER_MEMBERS, COMMON_MEMBERS};
+        use std::collections::BTreeSet;
+        let text = include_str!("../../p-act/contrib/service-broker-form.json");
+        assert!(matches!(Form::parse(text), Ok(Form::Broker(_))));
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        let names = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
+        let wanted = |members: &[&str]| members.iter().map(|m| (*m).to_owned()).collect::<BTreeSet<String>>();
+        let mut file = wanted(&COMMON_MEMBERS);
+        file.insert("broker".to_owned());
+        assert_eq!(names(&value), file);
+        assert_eq!(names(&value["broker"]), wanted(&BROKER_MEMBERS));
+    }
 }

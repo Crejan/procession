@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "persons": [
+    {
+      "name": "jan",
+      "keys": {
+        "confirmed": {
+          "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+          "verified_on": "2026-11-24"
+        },
+        "automatic": {
+          "key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPOvSPp/aJL7Xhl4/aXG4xbYpZsGAUP2cGculOIPKVWkwJ/D5UWxOAb++Ul3sKB0oMEGvI96xjetPJEpjHnEqTY="
+        },
+        "delegation": {
+          "key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOxUamtKi6xJoyfZY2IdWGt6Fo4Vg1bu0biNKUrSpk21UDK1/QgX02g5URaC2srX2aHIIxG3KKOVPHKItZidpyU="
+        },
+        "connection": {
+          "key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEUJ7JpPKVAdj2FNHTvuG7TA/eI/zTjL6bzMqYwAX+j73MgXzB1TBBpC7Fv1A3zLnFbAFmizzJP4P+mHe6sC+mI="
+        }
+      }
+    }
+  ],
+  "hosts": [
+    {
+      "name": "player.example",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINrrY2cYwa0G4rWvXYKuvNuJfJTwXhBsGMjR8XF5SU9N"
+    }
+  ],
+  "groups": [
+    "rt-users"
+  ]
+}

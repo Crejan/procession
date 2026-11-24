@@ -1,0 +1,15 @@
+{
+  "host": "player.example",
+  "service_key": "/etc/player/service-key",
+  "used_dir": "/var/lib/player/used",
+  "listen": "0.0.0.0:8444",
+  "tls_cert": "/etc/fundament/tls/host.pem",
+  "tls_key": "/etc/fundament/tls/host.key",
+  "max_waiting": 16,
+  "broker": {
+    "address": "page.example:8443",
+    "server_name": "page.example",
+    "tls_root": "/etc/fundament/tls/ca.pem",
+    "site_ca": "/etc/player/site-ca.pub"
+  }
+}

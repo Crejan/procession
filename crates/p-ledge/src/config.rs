@@ -394,4 +394,12 @@ mod tests {
             assert!(load(&text).is_ok(), "{url}");
         }
     }
+
+    #[test]
+    fn the_shipped_example_settings_are_read_by_pledge() {
+        let config = load(include_str!("../contrib/config.json")).expect("loads");
+        assert_eq!(config.person.as_deref(), Some("jan"));
+        assert!(config.host_key("player.example").is_some());
+        assert_eq!(config.broker.as_ref().map(BrokerEntry::name), Some("page.example"));
+    }
 }

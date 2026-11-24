@@ -79,7 +79,8 @@ As a service: `contrib/p-layer.service` runs `player serve` as root with
 file with its defaults. The unit carries no sandboxing lines, so that it
 starts in an unprivileged container; `contrib/p-layer-hardening.conf` is
 the drop-in for a host where they work. None of the three has run under
-systemd yet.
+systemd yet. The names, modes and the order of a first start are in
+[`doc/mvp-install.md`](../../doc/mvp-install.md).
 
 From another machine, forward a local port to the socket, then open the
 pages in a browser on that machine, or ask for a record:

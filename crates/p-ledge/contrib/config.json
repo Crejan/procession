@@ -1,0 +1,25 @@
+{
+  "person": "jan",
+  "hosts": [
+    {
+      "host": "player.example",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINrrY2cYwa0G4rWvXYKuvNuJfJTwXhBsGMjR8XF5SU9N"
+    }
+  ],
+  "services": [
+    {
+      "host": "player.example",
+      "name": "player",
+      "url": "https://player.example:8444/mcp"
+    }
+  ],
+  "tls_root": "-----BEGIN CERTIFICATE-----\nMIIBXzCCAQSgAwIBAgIUCfK5LxRURq2246Egj8NT26Kq8WYwCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJVGVzdCByb290MCAXDTI2MTExODEyMDgwM1oYDzIxMjYxMDI1\nMTIwODAzWjAUMRIwEAYDVQQDDAlUZXN0IHJvb3QwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAARFCeyaTylQHY9hTR077hu0wP3iP804y+m8zKmMAF/o+9zIF8wdUwQa\nQuxb9QN8y5xWwBZos8yT+D/ph3urAvpiozIwMDAdBgNVHQ4EFgQUBOELFZCNZk72\nUW57nabXvnQUsjcwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNJADBGAiEA\n2/RQMdQfhbwGwDn2t0Oy+I4BHivdlWCMgmozkpkBcg8CIQCEKGDUvG4ku0mCQb1c\nzk8NssWUpFMv8oqYKzXd82akCg==\n-----END CERTIFICATE-----\n",
+  "deadline_seconds": 120,
+  "max_waiting": 5,
+  "broker": {
+    "address": "page.example:8443",
+    "server_name": "page.example",
+    "tls_root": "-----BEGIN CERTIFICATE-----\nMIIBXzCCAQSgAwIBAgIUCfK5LxRURq2246Egj8NT26Kq8WYwCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJVGVzdCByb290MCAXDTI2MTExODEyMDgwM1oYDzIxMjYxMDI1\nMTIwODAzWjAUMRIwEAYDVQQDDAlUZXN0IHJvb3QwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAARFCeyaTylQHY9hTR077hu0wP3iP804y+m8zKmMAF/o+9zIF8wdUwQa\nQuxb9QN8y5xWwBZos8yT+D/ph3urAvpiozIwMDAdBgNVHQ4EFgQUBOELFZCNZk72\nUW57nabXvnQUsjcwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNJADBGAiEA\n2/RQMdQfhbwGwDn2t0Oy+I4BHivdlWCMgmozkpkBcg8CIQCEKGDUvG4ku0mCQb1c\nzk8NssWUpFMv8oqYKzXd82akCg==\n-----END CERTIFICATE-----\n",
+    "site_ca": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO07qxqnO71uS902lxbzDIgGymyLcMXeMjBCXxY/QM60"
+  }
+}
