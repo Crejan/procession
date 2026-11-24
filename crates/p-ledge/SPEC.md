@@ -161,7 +161,8 @@ What pledge does with a request, which arrives from the broker or, in stage
 1, from a service on the same machine (section 7):
 
 1. It checks the call inside the request: signed under a delegation pledge
-   issued itself, not ended, not withdrawn; the call's deadline has not
+   issued itself, not ended, not withdrawn; the host and service the call
+   names are among those the delegation is for; the call's deadline has not
    passed and is not further away than the longest allowed; pledge has not
    decided on this call's identifier before (`doc/approvals.md`, R5: the
    same request again gets the same answer again, from a store on disk; a
@@ -236,16 +237,30 @@ inherited ACL on macOS is not removed by chmod and is not checked. The key's byt
 printed or logged. Which services the bundle names is the person's own file
 or options; never the broker's word.
 
-Issuing: the person picks groups and the two ceilings; a
-presence check; pledge creates the agent's key pair, issues its certificate
+**The services a delegation is for** are those its bundle names: pledge
+keeps their hosts and names in its entry of the delegation, beside the
+ceilings. A request whose call names any other service is refused with
+`service-not-delegated`, whatever its rating, so also where it would have
+been signed without asking. The record entry has the service and the host.
+The first such refusal under a delegation is told to the person once: a
+holder that got its bundle from pledge never asks for another service, so
+the delegation's key may be in other hands, and `pledge agents withdraw`
+ends it. A delegation is not issued without a service, and an entry of
+`delegations.json` that names none is for none. Like the ceilings, this is
+pledge's own store and check: no key enforces it, and neither the broker
+nor a service learns it.
+
+Issuing: the person picks groups, the two ceilings and the services; a
+presence check, whose question lists all three; pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
 the extension `groups@procession`; `doc/approval-formats.md`, section 3.1),
 registers it with the broker, and writes key and
 certificate to where the person's start of the sandbox reads them (standard
 output of `pledge agents start`, for a pipe into an SSH connection, or a
-file only the person can read). pledge keeps the ceilings and the
-certificate, not the agent's private key. `pledge agents list` shows the
-delegations pledge issued and when each last asked; pledge cannot know
+file only the person can read). pledge keeps the ceilings, the services
+and the certificate, not the agent's private key. `pledge agents list` shows
+the delegations pledge issued, the services each is for and when each last
+asked; pledge cannot know
 whether an agent still runs.
 
 The person is the `person` member of `config.json`: the person's name in the
