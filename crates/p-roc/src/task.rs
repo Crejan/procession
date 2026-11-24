@@ -431,16 +431,38 @@ pub struct ThreadFacts {
     pub kthread: bool,
 }
 
-/// Reads `stat`, then `status`, of `/proc/<tgid>/task/<tid>`. The two files are read one after the
-/// other, so a caller that must know the task was not replaced between them reads the start time again.
+/// Reads `stat`, then `status`, then `stat` again, of `/proc/<tgid>/task/<tid>`, and builds the record
+/// from the first `stat`. A start time that differs between the two `stat` reads means the tid was
+/// reused in between, and is the gone error, so a record is never mixed from two tasks. The task can
+/// still die or be replaced after the record is returned: a caller compares the start time again when
+/// it acts.
 ///
 /// # Errors
-/// When either file cannot be read: [`Error::is_gone`] holds when the task vanished at either read, for
-/// the whole record. When either cannot be parsed, or `status` has no `Name:`.
+/// When a file cannot be read: [`Error::is_gone`] holds when the task vanished or was replaced at any
+/// read, for the whole record. When a file cannot be parsed, or `status` has no `Name:`.
 pub fn read_thread_facts(root: &Root, tgid: i32, tid: i32) -> Result<ThreadFacts, Error> {
     let dir = task_dir(root, tgid, tid);
-    let stat = parse_stat(&read(&dir.join("stat"))?)?;
-    let status = parse_status(&read(&dir.join("status"))?)?;
+    let stat_path = dir.join("stat");
+    let first = read(&stat_path)?;
+    let status = read(&dir.join("status"))?;
+    let again = read(&stat_path)?;
+    thread_facts(tgid, tid, &stat_path, &first, &status, &again)
+}
+
+/// [`read_thread_facts`] on texts already read; `stat_path` only names the file in the gone error.
+fn thread_facts(
+    tgid: i32,
+    tid: i32,
+    stat_path: &std::path::Path,
+    first: &str,
+    status: &str,
+    again: &str,
+) -> Result<ThreadFacts, Error> {
+    let stat = parse_stat(first)?;
+    let status = parse_status(status)?;
+    if parse_stat(again)?.start_time != stat.start_time {
+        return Err(Error::io(stat_path, std::io::Error::from_raw_os_error(libc::ESRCH)));
+    }
     Ok(ThreadFacts {
         tgid,
         tid,
@@ -771,6 +793,22 @@ mod tests {
         assert!(parse_schedstat("10 20").is_err());
         assert_eq!(irq_thread("irq/125-lan0-TxRx-0"), Some((125, "lan0-TxRx-0")));
         assert_eq!(irq_thread("kworker/0:1"), None);
+    }
+
+    #[test]
+    fn a_tid_reused_between_the_reads_is_reported_as_gone_not_mixed() {
+        // Hand-written from the kernel's format; field 22 is the start time.
+        let stat = |comm: &str, start: u64| {
+            format!(
+                "9 ({comm}) S 1 9 9 0 -1 0 1 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0\n"
+            )
+        };
+        let status = "Name:\tnew\nTgid:\t9\nPid:\t9\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nCpus_allowed_list:\t0\n";
+        let path = std::path::Path::new("9/task/9/stat");
+        let reused = thread_facts(9, 9, path, &stat("old", 100), status, &stat("new", 200)).unwrap_err();
+        assert!(reused.is_gone(), "{reused}");
+        let same = thread_facts(9, 9, path, &stat("old", 100), status, &stat("old", 100)).unwrap();
+        assert_eq!((same.start_time, same.stat_comm.as_str()), (100, "old"));
     }
 
     #[test]
