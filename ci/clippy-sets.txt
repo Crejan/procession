@@ -22,3 +22,5 @@ p-ermit|--features json
 p-ermit|--features test-support
 p-ermit|--features toml,json,test-support
 p-usher|--no-default-features
+p-layer|--features service
+p-layer|--features service-tests

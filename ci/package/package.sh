@@ -23,7 +23,7 @@ set -u
 DEFAULT_BINS="player page"
 ALL_BINS="player page pledge pact probe prover p-usher place plumber"
 # A feature that must never be in a packaged build.
-FORBIDDEN_FEATURES="test-verbs test-support broker-test-support guard-preserve-order"
+FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order"
 
 stop() { echo "STOP: $*" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -47,9 +47,9 @@ spec() {
   FEATURES=
   CONTRIB=
   case "$1" in
-    # With player: the example of what the shared service layer fixes for a service's settings (its service is not built).
-    player) PKG=p-layer
-      CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml crates/p-act/contrib/service-broker-form.json" ;;
+    # With the service (`player service`), its example settings, and the example of what the shared service layer fixes.
+    player) PKG=p-layer; FEATURES=service
+      CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml crates/p-layer/contrib/player.json crates/p-layer/contrib/p-layer-agents.service crates/p-layer/contrib/p-layer-agents-hardening.conf crates/p-layer/contrib/p-layer-agents-setup.service crates/p-layer/contrib/p-layer-agents-setup.timer crates/p-layer/contrib/p-layer-agents-setup-hardening.conf crates/p-act/contrib/service-broker-form.json" ;;
     page) PKG=p-age
       CONTRIB="crates/p-age/contrib/page.service crates/p-age/contrib/page-hardening.conf crates/p-age/contrib/page.json crates/p-age/contrib/site.json crates/p-age/contrib/directory.json" ;;
     pledge) PKG=p-ledge

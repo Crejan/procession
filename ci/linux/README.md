@@ -129,7 +129,7 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 | `PLEDGE_REQUIRE_SSHD=1` | `crates/p-ledge/tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
 | `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary |
 | `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
-| `PLAYER_TESTS_STRICT=1` | `crates/p-layer/tests/daemon.rs`: binding a Unix socket (the daemon on a real socket, the peer's identity) |
+| `PLAYER_TESTS_STRICT=1` | `crates/p-layer/tests/daemon.rs`: binding a Unix socket (the daemon on a real socket, the peer's identity). Also `crates/p-layer/tests/service.rs` behind the feature `service-tests`, which no step of this run builds; `ci/sweep/sweep.sh` runs it, and the step `clippy-sets` lints both feature sets of p-layer |
 | `PUSHER_TESTS_STRICT=1` | `crates/p-usher/tests/linux_rt.rs`: CAP_SYS_NICE and two online CPUs. **Not in `STRICT_ENV`**: the test runs as `builder` have no CAP_SYS_NICE and would fail, and `usher-linux-rt` records a skip as `SKIP` instead |
 
 **There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`

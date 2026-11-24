@@ -8,12 +8,18 @@ date
 cargo build --workspace --offline --all-targets > "$out/build.log" 2>&1
 echo "build exit $?"
 grep -E '^error' "$out/build.log" | head -20
+# The service of p-layer is behind a feature that no workspace build turns on.
+cargo build -p p-layer --offline --all-targets --features service-tests > "$out/build-player-service.log" 2>&1
+echo "build player-service exit $?"
+grep -E '^error' "$out/build-player-service.log" | head -20
 # Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
 # PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE).
 strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
 for m in 022 002 077; do
   ( umask $m; env $strict cargo test --workspace --offline --no-fail-fast > "$out/test-$m.log" 2>&1; echo "umask $m exit $?" )
   grep -E 'FAILED|^error|panicked at' "$out/test-$m.log" | head -30
+  ( umask $m; env $strict cargo test -p p-layer --offline --no-fail-fast --features service-tests > "$out/test-player-service-$m.log" 2>&1; echo "umask $m player-service exit $?" )
+  grep -E 'FAILED|^error|panicked at' "$out/test-player-service-$m.log" | head -30
 done
 cargo clippy --workspace --all-targets --offline -- -D warnings > "$out/clippy.log" 2>&1
 echo "clippy exit $?"

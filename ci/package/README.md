@@ -40,7 +40,7 @@ the script itself; the archive's name then says the system.
 - A binary name that is none of `player`, `page`, `pledge`, `pact`,
   `probe`, `prover`, `p-usher`, `place`, `plumber`.
 - A build in which a package of this workspace has one of the features
-  `test-verbs`, `test-support`, `broker-test-support`,
+  `test-verbs`, `test-support`, `broker-test-support`, `service-tests`,
   `guard-preserve-order`. It reads the features from cargo's own messages
   of the build, and each binary is built by its own cargo call, so that no
   package's features reach another's build.
@@ -49,7 +49,7 @@ the script itself; the archive's name then says the system.
 
 | Binary | Package | Features | Ships with it (from the contrib directory of the crate, or of the crate named) |
 |---|---|---|---|
-| `player` | p-layer | default | `p-layer.service`, `p-layer-hardening.conf`, `p-layer.toml`; from p-act `service-broker-form.json` |
+| `player` | p-layer | `service` (`player service`) | `p-layer.service`, `p-layer-hardening.conf`, `p-layer.toml`, `player.json`, `p-layer-agents.service`, `p-layer-agents-hardening.conf`, `p-layer-agents-setup.service`, `p-layer-agents-setup.timer`, `p-layer-agents-setup-hardening.conf`; from p-act `service-broker-form.json` |
 | `page` | p-age | default | `page.service`, `page-hardening.conf`, `page.json`, `site.json`, `directory.json` |
 | `pledge` | p-ledge | default | `config.json` |
 | `pact` | p-act | `pact,pact-tls` | |

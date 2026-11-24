@@ -7,6 +7,7 @@
 #    checkout and from a LINKED WORK TREE of it (whose .git is a file), and cloned the way the prepare step does.
 # 4. run.sh's own flow against tests/fake-container.sh, a stand-in that runs no container: which step runs after which, what a
 #    failure stops, what the exit code is, what is deleted, and that the checkout is not changed.
+# Also ci/package/package.sh's guard against test features, its own function on hand-written cargo message lines.
 # WHAT THIS DOES NOT TEST: anything of the real tool, the image, or any step inside Linux. See README.md, "NEVER RUN".
 # It writes only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
 set -u
@@ -378,6 +379,22 @@ env FAKE_STATE="$STATE" CONTAINER_BIN="$T/no-such-tool" sh "$CI/run.sh" --cpus 4
 same "exit code 2 when the tool is not installed" "$?" 2
 has "and the STOP line names the tool" "$T/screen-tool" "the container tool is not on the PATH"
 check "--help" sh "$CI/run.sh" --help
+
+# -- the package script's guard against test features, its own function on cargo's message lines -----------------------
+echo "== package.sh: no test feature in a packaged build"
+PKG_SCRIPT=$CI/../package/package.sh
+guard() (
+  eval "$(grep '^FORBIDDEN_FEATURES=' "$PKG_SCRIPT")"
+  eval "$(sed -n '/^features_of_line()/p' "$PKG_SCRIPT")"
+  eval "$(sed -n '/^forbidden_in() {/,/^}/p' "$PKG_SCRIPT")"
+  forbidden_in "$1"
+)
+artifact() { printf '{"reason":"compiler-artifact","package_id":"path+file:///w/crates/%s#0.0.0","features":[%s]}\n' "$1" "$2"; }
+{ artifact p-layer '"default","service"'; artifact p-act '"formats","service"'; } > "$T/msg-service"
+same "player with the feature service passes" "$(guard "$T/msg-service")" ""
+{ artifact p-layer '"service","service-tests"'; artifact p-act '"broker-test-support","service"'; } > "$T/msg-tests"
+same "player with service-tests is refused, by its own name and through p-act's broker-test-support" \
+  "$(guard "$T/msg-tests" | sed 's/.*#0.0.0 //' | sort | tr '\n' ' ')" "broker-test-support service-tests "
 
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi
