@@ -2,7 +2,7 @@
 //! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`.
 
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -240,17 +240,20 @@ where
     let _ = http.serve_connection(TokioIo::new(io), service).with_upgrades().await;
 }
 
-/// Binds the socket: its directory is made (0755) if missing, a stale socket file is removed (anything
-/// else at that path is an error), and the socket is mode 0666: every local account may connect, the
-/// identity is the kernel's.
+/// Binds the socket: its directory is made (0755) if missing and must then be a real directory (not a
+/// symlink), owned by the uid the daemon runs as and not writable by group or others. A stale socket file
+/// is removed (anything else at that path is an error), and the socket is mode 0666: every local account
+/// may connect, the identity is the kernel's.
 ///
 /// # Errors
-/// I/O, or something that is not a socket at `path`.
+/// I/O, a directory that fails one of its checks, or something that is not a socket at `path`.
 pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists()) {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if !dir.exists() {
         std::fs::DirBuilder::new().mode(0o755).create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
     }
+    check_socket_dir(dir, p_ermit::peer::own_uid())?;
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
         Ok(_) => {
@@ -263,6 +266,27 @@ pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     Ok(listener)
+}
+
+/// The socket's directory: a real directory, owned by `uid`, not writable by group or others. Nobody else
+/// can write to such a directory, so it cannot change between this check and the bind.
+fn check_socket_dir(dir: &Path, uid: u32) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    let refuse = |what: &str| {
+        let what = format!("{}: the socket's directory {what}", dir.display());
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, what))
+    };
+    if !meta.file_type().is_dir() {
+        return refuse("is not a directory (a symlink is refused)");
+    }
+    if meta.uid() != uid {
+        return refuse(&format!("is owned by uid {}, not by the daemon's uid {uid}", meta.uid()));
+    }
+    let mode = meta.permissions().mode() & 0o7777;
+    if mode & 0o022 != 0 {
+        return refuse(&format!("is writable by group or others (mode {mode:04o})"));
+    }
+    Ok(())
 }
 
 /// Accepts one connection and reads who it is from the kernel (`SO_PEERCRED` on Linux). `None` for a

@@ -11,7 +11,11 @@ The read-only daemon of phase 1:
 - `player serve`: a daemon on a Unix socket (`socket`, default
   `/run/p-layer/p-layer.sock`, mode 0666). It reads who connects from the
   kernel (`SO_PEERCRED`). Nothing uses the identity yet: everyone may view
-  everything, and there is nothing else to do.
+  everything, and there is nothing else to do. The socket's directory must
+  be a real directory (not a symlink), owned by the user the daemon runs as
+  and not writable by group or others; otherwise `player serve` refuses to
+  start and names the path and the check. A missing directory is made 0755,
+  so use a directory of its own, such as `/run/p-layer`, not `/tmp` itself.
 - `GET /api/host`, `/api/threads`, `/api/irqs`, `/api/kernel`: JSON records
   with `schema_version`, read through p-roc.
 - `GET /`, `/threads`, `/irqs`, `/kernel`: the pages Host, Threads, IRQs

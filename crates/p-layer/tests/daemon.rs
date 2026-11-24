@@ -700,6 +700,34 @@ async fn the_peer_of_a_real_socket_is_the_calling_user() {
     assert_eq!(caller, Caller::Local { uid: p_ermit::peer::own_uid(), gid: p_ermit::peer::own_gid() });
 }
 
+#[tokio::test]
+async fn the_socket_directory_is_writable_only_by_the_daemon() {
+    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let refusal = |dir: &Path| bind_unix(&dir.join("s")).err().map(|e| e.to_string()).unwrap_or_default();
+    for (name, mode) in [("g", 0o775), ("o", 0o757)] {
+        let dir = base.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(refusal(&dir).contains("writable by group or others"), "{mode:o}: {}", refusal(&dir));
+        assert!(!dir.join("s").exists());
+    }
+    let own = base.path().join("own");
+    let link = base.path().join("l");
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    let made = own.join("new");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refusal(&link).contains("is not a directory"), "{}", refusal(&link));
+    if p_ermit::peer::own_uid() != 0 {
+        assert!(refusal(Path::new("/")).contains("is owned by uid 0"), "{}", refusal(Path::new("/")));
+    }
+    let Some(_listener) = bind_unix(&made.join("s")).ok().or_else(|| skipped("cannot bind a Unix socket here")) else {
+        return;
+    };
+    assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(fs::metadata(made.join("s")).unwrap().permissions().mode() & 0o777, 0o666);
+}
+
 #[test]
 fn a_settings_file_is_read_whole_or_refused() {
     let dir = tempfile::tempdir().unwrap();
