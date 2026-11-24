@@ -104,7 +104,10 @@ probe and after its own duration. Restore stops the children, then puts the valu
 runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the wall-clock cap, is
 idempotent (a `restored` marker), re-reads every knob afterwards and prints
 the diff against the recorded values, with the side effects a value does
-not undo (a device that restarted, counters that moved).
+not undo (a device that restarted, counters that moved). A value is
+written back only while the live value is the one the probe left;
+otherwise it is left alone and reported, and `probe restore --force`
+writes it regardless.
 
 - A value counts as restored when it reads back as recorded; a side effect
   it does not undo is named by a fixed text per `Change` variant.
@@ -116,7 +119,7 @@ not undo (a device that restarted, counters that moved).
 A probe that dies without restoring (SIGKILL, abort) leaves its ledger:
 
 - `p-rover probe status` lists ledgers and whether they are restored;
-- `p-rover probe restore [<id> | --all]` applies them;
+- `p-rover probe restore [--force] [<id> | --all]` applies them;
 - every subcommand, observe included, emits the finding `stale-probe`
   while an unrestored ledger exists;
 - the next probe restores stale ledgers before it writes its own.
