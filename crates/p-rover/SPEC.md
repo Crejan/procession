@@ -467,8 +467,8 @@ its phases reach it. Specific to p-rover and kept here: the collectors and
 analyses, the BPF programs, the protocol decoders, the rule engine, the
 cmdline replay of the bootloader config, the cyclictest parser. Isolation
 for p-rover is `sysfs_isolated` ∪ `nohz_full`. `apply` reads p-usher's
-allowed set through p-roc, from p-usher's status file when present, else
-from `/etc/p-usher.toml`.
+allowed set through p-roc, from p-usher's status file when present and
+well-formed, else from `/etc/p-usher.toml`.
 
 ## Tests
 

@@ -215,8 +215,11 @@ p_usher_watchdog_events_total{kind, enforced}       counter
 `/run/p-usher/state.json`, written atomically after every change of state:
 mode, allowed and housekeeping sets, the watchdog's staleness per CPU, the
 last 100 events. Read by p-layer, and by every tool that takes p-usher's
-allowed set and mode: through p-roc, from this file when it is present,
-else from `/etc/p-usher.toml`. p-usher has no network API.
+allowed set and mode: through p-roc, from this file when it is present and
+well-formed, else from `/etc/p-usher.toml`. A file a stopped daemon left
+behind is used as well: it holds the last configuration p-usher used. There
+is no staleness test; the configuration file counts only when this file is
+absent or faulty. p-usher has no network API.
 
 ## Control
 
