@@ -2,7 +2,7 @@
 
 A player for realtime hosts: starts, places and tunes the processes of a
 host and shows them running. One daemon per host, a web UI, a script-friendly
-CLI and a view-only TUI. Binary `player`.
+CLI and a TUI. Binary `player`.
 
 It merges two earlier tools: clockwork (host view and tuning: CPU topology,
 threads, IRQs, kernel parameters) and the process lifecycle of labcommander
@@ -217,6 +217,7 @@ POST /api/units/<ws>/<unit>/tuning        { affinity?, policy?, priority?, nice?
 POST /api/units/<ws>/<unit>/debug         { preset | command } / DELETE
 POST /api/threads/<tid>/tuning            { affinity?, policy?, priority?, nice? }
 POST /api/irqs/<n>/affinity               { cpus }
+GET  /api/changes
 POST /api/changes/<id>/revert
 GET  /ws
 ```
@@ -230,13 +231,25 @@ previous reading, whoever asked for it; a reading younger than half
 
 ## CLI and TUI
 
-- `player <command> [--format text|json]`: `ws list`, `status [<unit>]`,
-  `start|stop|restart|enable|disable <unit>`, `tune <unit> | --tid <tid>
-  [--cpus] [--policy] [--priority] [--nice]`, `irq <n> --cpus`, `debug
-  <unit> <preset> | --clear`, `logs <unit> [-f]`. Exit codes as in p-rover
-  (0 ok, 3 failed, 4 refused); `player serve` exits 3 when it cannot start.
-- `player tui`: view only (units, threads, CPU map), JSON over the
-  WebSocket.
+Both run on the host, as the user, and can do everything the pages can.
+
+- `player <command> [--format text|json]`. Exit codes as in p-rover (0 ok,
+  3 failed, 4 refused); `player serve` exits 3 when it cannot start.
+  - Views: `host`, `threads [--kind] [--cpu] [--policy] [--unit] [--text]`,
+    `irqs`, `kernel`; the records of the HTTP routes.
+  - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
+    (a thread, and as admin a kernel thread or an IRQ thread), `irq <n>
+    --cpus`, `changes` (the caller's recent changes, each with its id),
+    `undo [<id>]` (reverts one, by default the caller's last).
+  - Units: `ws list`, `ws add|remove <dir>`, `status [<unit>]`,
+    `start|stop|restart|enable|disable <unit>`, `enable <unit> --replace`
+    (replaces a conflicting link), `tune <unit> [--cpus] [--policy]
+    [--priority] [--nice]`, `debug <unit> <preset> | --clear`, `logs <unit>
+    [-f]`. `ws add` and `ws remove` write the user's `workspaces.toml`
+    themselves, without the daemon.
+- `player tui`: the views live (CPU map, threads, IRQs, units, a unit's
+  log), JSON over the WebSocket, and on the selected row every action the
+  CLI has for it, sent as the request the CLI sends.
 
 ## Configuration
 
@@ -298,10 +311,12 @@ re-prioritise any process.
 
 1. Read-only daemon: socket, identity, WebSocket, Host, Threads, IRQs and
    Kernel pages.
-2. Tuning of threads and IRQs with authorization and the change journal.
-3. Workspaces and lifecycle, logs, debug wrappers.
-4. CLI and the view-only TUI.
-5. p-rover findings and p-usher state in the UI.
+2. The CLI on the views; tuning of threads and IRQs with authorization,
+   the change journal and undo, in the CLI.
+3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
+4. The controls in the pages, for the acts the CLI has.
+5. The TUI: the views and the actions of the CLI.
+6. p-rover findings and p-usher state in the UI.
 
 ## Later
 
