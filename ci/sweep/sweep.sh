@@ -18,7 +18,7 @@ grep -E '^(error|warning)' "$out/clippy.log" | sort | uniq -c | head -20
 cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order > "$out/guard.log" 2>&1
 echo "guard exit $?"
 grep -E 'FAILED|^error' "$out/guard.log" | head
-# Clippy per feature set of p-act and p-ermit: a workspace run unifies features and hides what shows with one set only.
+# Clippy per feature set of p-act, p-ermit and p-usher: a workspace run unifies features and hides what shows with one set only.
 sets=0
 : > "$out/clippy-sets.log"
 for f in "" "--no-default-features" "--features service" "--features service-http" "--features broker-tls" "--features service-broker" \
@@ -32,6 +32,10 @@ done
 for f in "" "--features toml" "--features json" "--features test-support" "--features toml,json,test-support"; do
   echo "== p-ermit [$f]" >> "$out/clippy-sets.log"
   cargo clippy -p p-ermit --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-ermit [$f]"; }
+done
+for f in "--no-default-features"; do
+  echo "== p-usher [$f]" >> "$out/clippy-sets.log"
+  cargo clippy -p p-usher --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-usher [$f]"; }
 done
 echo "clippy-sets exit $sets"
 git status --short | head
