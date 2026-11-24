@@ -16,10 +16,11 @@ RestartSec=5
 # An account of its own, never root: the broker holds a signing key and needs no privilege.
 User=page-svc
 Group=page-svc
-# The administrators' group: the same name as administrators_group in /etc/page.json. The broker must
-# be in it to give admin.sock to it, and it must not be the account's primary group (the broker
-# refuses that). Remove the line where the settings name no group.
-SupplementaryGroups=page-admins
+# The administrators' group (administrators_group in /etc/page.json) is not named here: a unit that
+# names a group the host lacks does not start. The broker's process must carry that group to give
+# admin.sock to it, and it must not be the account's primary group (the broker refuses that). A
+# drop-in supplies it: /etc/systemd/system/page.service.d/administrators.conf with
+# SupplementaryGroups=<the group> under [Service].
 # state_dir: /var/lib/page (register.json and admin.sock), made 0700 for page-svc. While it runs the
 # broker has it 0710 for the administrators' group, and leaves it so. At a start the broker takes 0700,
 # or 0710 with that group, and refuses 0710 with any other group ("... (mode 710); it must be 700").

@@ -48,7 +48,9 @@ principals, and as the Unix account on the p-layer guest.
 ## 2. The names
 
 One place for both guests: binaries in `/usr/local/bin`, units in
-`/etc/systemd/system`, copied unchanged from the archive (section 4).
+`/etc/systemd/system`, copied unchanged from the archive (section 4). The
+names of this section, the reserved ones and the two ports included, were
+accepted by fundament on 2026-11-24.
 
 ### The broker guest
 
@@ -56,7 +58,8 @@ One place for both guests: binaries in `/usr/local/bin`, units in
 |---|---|---|---|
 | binary | `/usr/local/bin/page` | root, root, 0755 | `ExecStart` of the unit |
 | account | `page-svc`, a system account, no login shell, no home; primary group `page-svc` | | the unit; the broker refuses its own primary group as the administrators' group |
-| administrators' group | `page-admins`, a system group; members: the administrators and `page-svc` | | `administrators_group` in the settings, `SupplementaryGroups` in the unit: the same name in both |
+| administrators' group | the site's group of administrators; `page-admins` in the examples. Members: the administrators. The broker's process carries it as a supplementary group; `page-svc` is no member in the group database | | `administrators_group` in the settings, and the same name in the drop-in below |
+| drop-in for that group | `/etc/systemd/system/page.service.d/administrators.conf`: the two lines `[Service]` and `SupplementaryGroups=<the group>`; only where the settings name a group | root, root, 0644 | written by the roll-out, or by hand (section 9); the shipped unit names no group, since a unit that names a group the host lacks does not start |
 | unit | `page.service` | root, root, 0644 | `crates/p-age/contrib/page.service` |
 | drop-in, optional | `/etc/systemd/system/page.service.d/hardening.conf` | root, root, 0644 | `crates/p-age/contrib/page-hardening.conf` |
 | settings | `/etc/page.json`, JSON, one object | root, root, 0644 | the default of `page serve` and of the administrator's verbs; `--config FILE` names another |
@@ -113,6 +116,17 @@ stage 2 form, the only form the built broker reads.
 - A person is enabled exactly if the site file has the row and `active` has
   the name. Without a valid `directory.json` the broker starts, admits
   nobody, and `page status` exits 5.
+- `as_of` never ages the file. `Directory::from_file` in
+  `crates/p-age/src/site.rs` refuses the file only if `as_of` is not a UTC
+  time to the second or lies more than 60 seconds ahead of the broker's
+  clock; no setting for a greatest age exists in the code. The file is
+  read once at start (`Site::load`), nothing reads it again, and `as_of`
+  is only shown by `page status`. So a value that stays while the content
+  stays is taken, an `as_of` weeks old needs nothing, and a changed file
+  needs a restart. An `as_of` more than 60 seconds ahead makes the file
+  refused, not the start: the broker then runs as without a directory
+  (nobody admitted, `page status` exits 5). The time a roll-out writes
+  must therefore not be ahead of the guest's clock.
 
 ### The p-layer guest
 
@@ -178,7 +192,7 @@ prepared; the piece that builds each one confirms or changes it.
 | service key and its certificate | `/etc/player/service-key`, the certificate beside it |
 | site CA, public half | `/etc/player/site-ca.pub` |
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700 |
-| change socket | `/run/p-layer/change.sock`, group `player-change` |
+| change socket | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group; the daemon also checks the peer's uid. Pending the designer's confirmation on ws-u3v |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key must be `player-svc`'s own, 0600 (section 14, point 1) |
 
@@ -259,6 +273,133 @@ Expect `OK` for the archive, then for every file. Whether an installed
 binary is the archive's is decided by its digest: `page --version` and
 `player --version` print the crate version (`page 0.0.0`, `player 0.0.0`),
 not the commit.
+
+### The first archive for x86_64
+
+The node is x86-64. Every Linux build of this repository so far ran in the
+container of `ci/linux` on a Mac, which is aarch64, and a cross build on
+the Mac is out: `ring` and `libsqlite3-sys` compile C, and there is no C
+cross compiler for Linux there. So the archive is built once in a
+throwaway Debian 13 container on the node, set up by the recipe of
+`ci/linux/Containerfile` (the same packages, the same toolchain, the
+commit brought in as a git bundle).
+
+**Written from the scripts, never run.** The first run is the first build
+of this code for x86-64 Linux at all: a compile error or an assumption
+that fails there is to be reported, not worked around. The test suite is
+no condition of this step; the binaries in the archive are untested on
+x86-64 until the gate runs.
+
+1. On the Mac, in the checkout of this repository that is at the commit to
+   package:
+
+   ```
+   git status --short
+   git rev-parse HEAD
+   git bundle create /tmp/procession.bundle HEAD
+   ```
+
+   Expect no output from the first, the commit from the second (write it
+   down: it is `<commit>` below, and its first 12 characters are
+   `<commit12>`), and `/tmp/procession.bundle` from the third. The bundle
+   holds the commit with its history and nothing that is not committed.
+
+2. The container: a fresh unprivileged Debian 13 container on the node,
+   made the way the site makes a guest, with at least 4 processors, 8 GiB
+   of memory, 20 GiB of disk and outbound network. It is deleted at the
+   end; nothing of the installation depends on it. What it reaches over
+   the network: Debian's mirrors (`deb.debian.org`, `security.debian.org`)
+   for the packages, `sh.rustup.rs` and `static.rust-lang.org` for the
+   toolchain, and crates.io (`index.crates.io`, `static.crates.io`) for
+   the one `cargo fetch`. Copy the bundle in, from the Mac:
+
+   ```
+   scp /tmp/procession.bundle root@<build container>:/tmp/procession.bundle
+   ```
+
+3. In the container, as root, the environment of `ci/linux/Containerfile`:
+
+   ```
+   apt-get update
+   apt-get install -y --no-install-recommends build-essential ca-certificates curl git openssh-client openssh-server openssl sudo util-linux bsdutils procps passwd login hostname rsyslog restic nodejs
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+   RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.97.0 --component clippy
+   rm -f /tmp/rustup-init.sh
+   chmod -R go+rX,go-w /opt/rust
+   printf '%s\n' 'export RUSTUP_HOME=/opt/rust/rustup' 'export CARGO_HOME=/work/cargo-home' 'PATH=/opt/rust/cargo/bin:$PATH' 'export PATH' > /etc/profile.d/ci-rust.sh
+   chmod 0644 /etc/profile.d/ci-rust.sh
+   useradd --create-home --shell /bin/bash --uid 1000 --user-group builder
+   install -d -o root -g root -m 0755 /work
+   install -d -o builder -g builder -m 0755 /work/cargo-home /work/procession
+   chmod 0644 /tmp/procession.bundle
+   su - builder -c 'rustc --version && cargo --version'
+   ```
+
+   Expect at the end `rustc 1.97.0 (...)` and `cargo 1.97.0 (...)`. The
+   toolchain is the one version the container run names by default; the
+   package list is the image's, whole, so that the two environments differ
+   in the architecture only.
+
+4. In the container, as the builder, the checkout (the four git commands
+   are those of `ci/linux/inside/clone-bundle.sh`):
+
+   ```
+   su - builder
+   cd /work/procession
+   git -c init.defaultBranch=build init -q .
+   git bundle verify -q /tmp/procession.bundle
+   git fetch -q /tmp/procession.bundle HEAD
+   git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+   git rev-parse HEAD
+   git status --short
+   ```
+
+   Expect `<commit>` from `git rev-parse` and nothing from `git status`.
+   Anything else: stop, the bundle is not of that commit.
+
+5. Still as the builder, in `/work/procession`, the fetch and the archive:
+
+   ```
+   cargo fetch --locked
+   sh ci/package/package.sh --offline
+   ```
+
+   The fetch is the only step that uses the network. `package.sh` prints
+   `packaging the commit <commit> for x86_64 linux: player page`, a line
+   `== cargo build --release --locked --offline -p ... --bin ...` before
+   each of the two builds with cargo's own output after it, and at the
+   end:
+
+   ```
+   packaged the commit <commit>
+     archive: /work/procession/target/package/procession-<commit12>-x86_64-linux.tar.gz
+     digests: /work/procession/target/package/SHA256SUMS
+     holds:
+   ```
+
+   followed by the list of the archive's entries and the line that says
+   how to check them. Its exit code is 0. A line that starts with `STOP:`
+   (it could not begin) or `FAIL:` (a build or the packing failed) says
+   why; report it with everything above it.
+
+6. On the Mac (the controller), fetch the two files and check the digest:
+
+   ```
+   mkdir -p ~/procession-archives && cd ~/procession-archives
+   scp root@<build container>:/work/procession/target/package/procession-<commit12>-x86_64-linux.tar.gz .
+   scp root@<build container>:/work/procession/target/package/SHA256SUMS .
+   shasum -a 256 -c SHA256SUMS
+   ```
+
+   Expect `procession-<commit12>-x86_64-linux.tar.gz: OK`. The line of
+   `SHA256SUMS` is the digest the roll-out pins.
+
+7. Where the archive then lies for the roll-out: its pin names an address
+   and the digest; no place is named yet (section 14, point 6). Until it
+   is, the file stays in `~/procession-archives` on the controller.
+
+8. Delete the build container the way the site deletes a guest. On the
+   Mac, `rm /tmp/procession.bundle`.
 
 ## 5. Keys and certificates
 
@@ -366,10 +507,20 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
   P-256 and P-384 with SHA-256 or SHA-384, Ed25519, and RSA of 2048 to
   8192 bits with SHA-256, SHA-384 or SHA-512. This page uses ECDSA P-256
   for both keys.
+- **The two files of a server.** The certificate file is PEM, the
+  server's certificate first, then any intermediates; with a root that
+  signs directly it holds one certificate. The key file is PEM. `page`
+  takes the first private key in it and applies **no rule on owner or
+  mode** to either file (`prepare` in `crates/p-age/src/main.rs` reads
+  them as plain files): a key owned by root with the group `page-svc`,
+  0640, is read. The shared service layer is stricter (`read_pair` in
+  `crates/p-act/src/service/http_tls.rs`): exactly one private key, which
+  must belong to the first certificate; the certificate file under the
+  settings rule (owned by root or the service's account, no write bit for
+  group or others); the key file under the secret rule (owned by root or
+  the service's account, **no permission bit for group or others**).
 - **When the files are read.** `page` reads `tls_cert` and `tls_key` once,
-  at start, as plain files: no rule on owner or mode, the first private
-  key of the key file, the whole chain of the certificate file; a pair
-  that does not fit ends the start. pledge reads its settings at the start
+  at start. pledge reads its settings at the start
   of `pledge serve`. A service on the shared layer reads its pair at start
   and again every 60 seconds, and its two anchors once at start.
 
@@ -476,10 +627,12 @@ Expect `host.key` as `-rw-r----- root page-svc`, the two others
 
 ### Checking the pair by hand
 
-There is no command of `page` that checks its files without serving at
-this commit; a `page check` is planned and will be the first thing to run
-here. Until then, with the broker started (section 9), on the broker
-guest:
+Before any start, `page check` (section 7) reads the pair exactly as
+`page serve` would: a pair it cannot use is named in a line
+`page check: certificate or key file: ...` or `page check: tls: ...`, a file
+it cannot read in `page check: cannot read <path>: ...`. It does not prove
+that a client accepts the certificate. For that, with the broker started
+(section 9), on the broker guest:
 
 ```
 openssl s_client -connect <broker name>:8443 -servername <broker name> -CAfile /etc/page/tls/ca.pem -tls1_3 </dev/null
@@ -500,20 +653,62 @@ root's text out of pledge's `config.json`. When the certificates end
 before that (30 days), the broker keeps running and clients stop
 connecting; make new ones the same way and restart `page.service`.
 
-## 7. Checking a settings file without serving
+## 7. Checking the files without serving
 
-No such command exists for the two programs of the guests.
+Both programs of the guests have a verb that reads and refuses what
+`serve` would, in its order, and binds, makes and writes nothing. They are
+in the build this page describes. Run one after each file is written and
+before a start.
 
-- `page` has the verbs `serve`, `init`, `block`, `unblock`, `withdraw`,
-  `status` (and `load`, `delegations`, `log`, which answer "not implemented
-  yet"). `status` asks a running broker.
-- `player` has the one subcommand `serve`.
-- `p-usher` has one (`p-usher --check`); it is not part of this
-  installation.
+`page check [--config FILE]` (default `/etc/page.json`). Exit 0 with two
+lines on standard output:
 
-What can be run after writing the files: the smoke step of section 8 before
-the units exist, and after a start `systemctl is-active`, the journal line
-and `page status` with its exit code.
+```
+page check: `page serve` would start with /etc/page.json
+page check: not checked: binding the `listen` addresses and admin.sock (an address in use, a port that cannot be bound, another broker on admin.sock), giving admin.sock and the state directory to `administrators_group`, and whether a log that is not there can be made
+```
+
+Exit 1 with one line `page check: <what serve would say>` on standard
+error; exit 2 for a wrong command line.
+
+`player check [-c|--config PATH]` (default `/etc/p-layer.toml`, or the
+defaults if it is missing). Exit 0 with:
+
+```
+player check: `player serve` would start with /etc/p-layer.toml or the defaults
+player check: /run/p-layer is not there: `player serve` makes it (0755); under systemd, RuntimeDirectory= makes it
+player check: not checked: binding the socket and `listen` (an address in use, a port that cannot be bound, a path too long for a socket), what is at the socket's path, and whether a missing socket directory can be made
+```
+
+The middle line appears only while the socket's directory does not exist,
+as before the unit's first start. Exit 3 with one line `player: ...` as
+`serve` would end.
+
+Who runs `page check`. Run as the service account outside the unit
+(`runuser -u page-svc -- /usr/local/bin/page check`), it passes or fails
+exactly as under the unit, whether or not that process carries the
+administrators' group: it reads neither the process's supplementary
+groups nor the environment, a runtime directory or `admin.sock`. The
+group's name is looked up in the group database only and refused if
+unknown, if its gid is 0, or if it is the caller's primary group
+(`resolve_group` in `crates/p-age/src/admin.rs`). What it needs of the
+caller: its uid owns the state directory (`check_state_dir` in
+`crates/p-age/src/perm.rs`); `register.json` is there, 0600 and readable;
+the settings, the site file and the site CA's public half are owned by
+root or the caller, not writable by group or others, and readable, as are
+`tls_cert` and `tls_key`; the log can be opened for appending, or, if it
+is not there, its directory exists (`FileLog::check` in
+`crates/p-age/src/log.rs`). A missing or refused `directory.json` is no
+refusal. The limit: after binding, `serve` gives `admin.sock` and the
+state directory to the administrators' group (`open_socket_to_group`,
+`open_dir_to_group` in `crates/p-age/src/perm.rs`), which needs the
+process to carry that group; `check` does not try this and says so in its
+second line. So a passing check does not prove that the drop-in gave the
+unit the group: after the start, look for the ready line in the journal or
+run `page status` as an administrator.
+
+`p-usher` has a check of its own (`p-usher --check`); it is not part of
+this installation.
 
 ## 8. The smoke step: each binary once, by hand
 
@@ -527,10 +722,13 @@ archive. Nothing is installed, and everything made is removed at the end.
 mkdir -m 0700 /root/player-smoke
 sed 's|^socket = .*|socket = "/root/player-smoke/run/p-layer.sock"|' ./contrib/p-layer/p-layer.toml > /root/player-smoke/p-layer.toml
 bin/player --version
+bin/player check --config /root/player-smoke/p-layer.toml
 bin/player serve --config /root/player-smoke/p-layer.toml
 ```
 
 - `--version` prints `player 0.0.0`.
+- `check` prints the lines of section 7, with the throwaway path and the
+  line that `/root/player-smoke/run` is not there, and exits 0.
 - `serve` prints `player: serving on /root/player-smoke/run/p-layer.sock`
   and stays in the foreground. That line comes before the socket is bound;
   if it is followed by `player: ...: cannot bind the socket: ...` and the
@@ -543,8 +741,8 @@ bin/player serve --config /root/player-smoke/p-layer.toml
 
 ### `page`, on the broker guest
 
-Run it once the TLS pair of section 6 is in place. (Before that, `serve`
-ends with `page serve: cannot read /etc/page/tls/host.pem: ...`, which
+Run it once the TLS pair of section 6 is in place. (Before that, `check`
+and `serve` end with `cannot read /etc/page/tls/host.pem: ...`, which
 still shows that the binary runs and reads its settings.) The throwaway
 settings name the example site file and directory, the
 guest's own TLS pair, and, as a stand-in for the site CA's public half,
@@ -570,11 +768,16 @@ cat > /root/page-smoke/page.json <<'EOF'
 EOF
 bin/page --version
 bin/page init --config /root/page-smoke/page.json
+bin/page check --config /root/page-smoke/page.json
 bin/page serve --config /root/page-smoke/page.json
 ```
 
 - `--version` prints `page 0.0.0`.
 - `init` prints `page init: the register is made`.
+- `check` prints
+  ``page check: `page serve` would start with /root/page-smoke/page.json``
+  and its "not checked" line, and exits 0. If it exits 1, its one line
+  says what `serve` would refuse; `serve` then ends the same way.
 - `serve` prints, on standard error,
   `page: ready: the administrators' socket and the listeners are up` and
   stays in the foreground. Before that line it may print lines about the
@@ -589,8 +792,9 @@ bin/page serve --config /root/page-smoke/page.json
 - Remove: `rm -rf /root/page-smoke`.
 
 This step for `page` is written from the code and has not been run: that
-the broker starts without its key and certificate, and what `status` then
-prints, is read in `crates/p-age/src/core.rs` and `crates/p-age/SPEC.md`.
+`check` and the broker pass without the broker's key and certificate, and
+what `status` then prints, is read in `crates/p-age/src/core.rs` and
+`crates/p-age/SPEC.md`.
 
 ## 9. The broker guest, in order
 
@@ -603,20 +807,29 @@ form.
    ```
    groupadd --system page-admins
    useradd --system --no-create-home --shell /usr/sbin/nologin page-svc
-   usermod -aG page-admins page-svc
    usermod -aG page-admins jan
    ```
 
-   Expect no output. `id page-svc` then lists `page-svc` and
-   `page-admins`. The last line makes `jan` an administrator of the
-   broker; it needs the account `jan` on this guest.
+   Expect no output. `id page-svc` lists `page-svc` only. The last line
+   makes `jan` an administrator of the broker; it needs the account `jan`
+   on this guest. Where the site has its group of administrators already,
+   the first line falls away and that group's name stands wherever this
+   page says `page-admins`.
 
 2. The binary and the unit.
 
    ```
    install -o root -g root -m 0755 bin/page /usr/local/bin/page
    install -o root -g root -m 0644 ./contrib/p-age/page.service /etc/systemd/system/page.service
+   install -d -o root -g root -m 0755 /etc/systemd/system/page.service.d
+   printf '%s\n' '[Service]' 'SupplementaryGroups=page-admins' > /etc/systemd/system/page.service.d/administrators.conf
+   chmod 0644 /etc/systemd/system/page.service.d/administrators.conf
    ```
+
+   The drop-in gives the broker's process the administrators' group, which
+   it needs to hand `admin.sock` to that group. Its name is the one in
+   `administrators_group` of the settings. Without a group in the settings
+   there is no drop-in.
 
 3. The directories.
 
@@ -643,6 +856,15 @@ form.
 
    Expect `page init: the register is made`. A roll-out runs this only
    when `/var/lib/page/register.json` does not exist.
+
+   Then the check, as the service account:
+
+   ```
+   su -s /bin/sh -c "cd / && /usr/local/bin/page check" page-svc
+   ```
+
+   Expect the two lines of section 7 and exit code 0. A roll-out runs it
+   after every file it writes and does not start the unit on exit 1.
 
 6. Start.
 
@@ -722,7 +944,7 @@ ls -ld /var/lib/page
 Expect the ready line again and `drwx--x--- page-svc page-admins`. If
 instead the journal has the line of step 1 and the unit is failed, the
 third row holds; `chmod 0700 /var/lib/page` and a start help once, and
-section 14, point 14, has the change that settles it.
+section 14, point 9, has the change that settles it.
 
 Two tests show the broker's side:
 `a_state_directory_left_at_0710_by_the_last_run_is_accepted_at_start` (the
@@ -840,81 +1062,71 @@ remove the drop-in. Neither drop-in has been tried anywhere.
 ## 14. Differences to settle
 
 Where the code today and what the roll-out's side asks do not meet, or a
-choice of this page is not backed by a decision. Neither side is bent here.
+point is open. Neither side is bent here.
 
 1. **The TLS key of a service on the shared layer.** The roll-out's
-   layout is the key owned by root with the service's group, 0640. `page`
-   takes that (it applies no rule to the two TLS files: `run` in
-   `crates/p-age/src/main.rs`). The shared service layer, on which
-   p-layer's service process will be built and probe is, does not:
-   `read_pair` in `crates/p-act/src/service/http_tls.rs` reads the key with
-   `read_secret_checked` (`crates/p-ermit/src/settings.rs`), which wants
-   the file owned by root or the running user with no permission bit for
-   group or others. For the service's account that leaves one form: its
-   own file, 0600. Either the layout differs per program, or the rule of
-   the layer changes. Section 6 as a whole is to be reconciled with what
-   the roll-out's side states for the hand-made TLS.
-
-2. **No check or dry start** (section 7): `crates/p-age/src/main.rs`,
-   `crates/p-layer/src/bin/player.rs`. A roll-out can only start the unit
-   and read `page status` and the journal.
-3. **`--version` does not name the commit** (same two files). The digest
-   of the installed file against the archive's `SHA256SUMS` tells builds
-   apart.
-4. **The administrators' group in the unit.** `page.service` names
-   `page-admins` in `SupplementaryGroups`, and the settings name it in
-   `administrators_group` (`crates/p-age/src/config.rs`; `resolve_group`
-   in `crates/p-age/src/admin.rs` refuses an unknown name, group 0 and the
-   account's primary group). A site that wants another name cannot install
-   the unit unchanged: it needs a drop-in that sets `SupplementaryGroups`,
-   or the name is `page-admins` at every site. Membership of `page-svc`
-   through the group database alone has the same effect on the process.
-5. **A changed site file or `directory.json` needs a restart.** `page load`
-   is not built (`crates/p-age/src/main.rs`); the broker reads both at
-   start. The same holds for a renewed TLS pair: the two files are read
-   once at start.
-6. **The site file's form.** The built broker reads the stage 2 form of
-   section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
-   `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
-   forms freeze with stage 3.
-7. **The anchors are paths for a service and values for pledge.** A
+   layout is the key owned by root with the service account's group, 0640.
+   `page` takes that: it applies no rule on owner or mode to the two TLS
+   files (`prepare` in `crates/p-age/src/main.rs`). The shared service
+   layer, on which p-layer's service process will be built and probe is,
+   does not: `read_pair` in `crates/p-act/src/service/http_tls.rs` reads
+   the key with `read_secret_checked` (`crates/p-ermit/src/settings.rs`),
+   which wants the file owned by root or the running user with no
+   permission bit for group or others. For the service's account that
+   leaves one form: its own file, 0600. Either the layout differs per
+   program, or the rule of the layer changes.
+2. **Section 6 against the roll-out's text on the hand-made TLS**, where
+   the code decides. `page` takes the first private key of a key file
+   that holds several; only the shared layer refuses a second one and a
+   key that does not belong to the first certificate. `page` has no rule
+   on the owner or mode of its TLS files at all, so a key that others can
+   read is not refused by it; the roll-out's own assertion is the only
+   guard. One self-signed certificate as both root and server certificate
+   is not possible when it is a CA: the library refuses a CA certificate
+   as a server's.
+3. **The anchors are paths for a service and values for pledge.** A
    service's `broker.tls_root` and `broker.site_ca` name files
    (`BrokerBlock` in `crates/p-act/src/service/settings.rs`); pledge's
    hold the PEM text and the key line (`BrokerEntry` in
    `crates/p-ledge/src/config.rs`).
-8. **The change socket.** The roll-out's side asks for a socket owned by
-   root, mode 0660, with a group whose only member is the service account,
-   the names written into the daemon's settings. The daemon has no such
+4. **The change socket** of section 2 is the roll-out's form and is
+   pending the designer's confirmation on ws-u3v. The daemon has no such
    socket and no settings key for it: `Config` in
    `crates/p-layer/src/config.rs` refuses an unknown key, and
    `crates/p-layer/src/server.rs` binds the view socket only. The tool
-   side's own sketch was a socket owned by the service account, mode 0600.
-   Which of the two, and the key names, are open.
-9. **The ports.** 8443 for the broker is this page's choice (`listen` has
-   no default); 8444 for the service is reserved without a decision.
-10. **Every reserved name of section 2** is this page's proposal, not a
-   decision: the account `player-svc`, the group `player-change`, the unit
-   names, `/etc/player.json`, `/etc/player/`, `/var/lib/player/used`.
-11. **`page serve` ends in order on SIGINT only**
-    (`crates/p-age/src/main.rs`), so the unit sets `KillSignal=SIGINT`.
-12. **Where a binary is installed.** This page fixes `/usr/local/bin` for
-    `player` and `page`. The shipped units of the other crates are not
-    uniform: `crates/p-usher/contrib/p-usher.service` uses `/usr/local/bin`,
-    `crates/p-lace/contrib/p-lace.service` uses `/usr/bin`.
-13. **The log is a file the broker appends to and never rotates**
-    (`FileLog` in `crates/p-age/src/log.rs`). It opens the file once at
-    start, so a rotation needs a restart.
-14. **A restart with the administrators' group may be refused** (section
-    9, "A second start"): `ensure_dir` in `crates/p-age/src/perm.rs`, called
-    when the register is read, takes 0710 only with the administrators'
-    group, and runs before `seal_state_dir` makes the directory 0700.
-    Proposed, not made: one line in the unit,
-    `ExecStartPre=/bin/chmod 0700 /var/lib/page`, which runs as `page-svc`
-    and makes every start begin from 0700 whatever systemd did. The other
-    way is in the code: seal the directory before the register is read.
+   side's earlier sketch was a socket owned by the service account, 0600.
+5. **The site file's form.** The built broker reads the stage 2 form of
+   section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
+   `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
+   forms freeze with stage 3.
+6. **Where the archive lies for the roll-out.** Its pin is an address and
+   a digest; no place for the file is named on either side (section 4).
+7. **The log is a file the broker appends to and never rotates**
+   (`FileLog` in `crates/p-age/src/log.rs`). It opens the file once at
+   start, so a rotation needs a restart.
+8. **`--version` does not name the commit** (`crates/p-age/src/main.rs`,
+   `crates/p-layer/src/bin/player.rs`). The roll-out needs no version; the
+   digest of the installed file tells builds apart.
+9. **A restart with the administrators' group may be refused** (section
+   9, "A second start"): `ensure_dir` in `crates/p-age/src/perm.rs`, called
+   when the register is read, takes 0710 only with the administrators'
+   group, and runs before `seal_state_dir` makes the directory 0700.
+   Proposed, not made: one line in the unit,
+   `ExecStartPre=/bin/chmod 0700 /var/lib/page`, which runs as `page-svc`
+   and makes every start begin from 0700 whatever systemd did. The other
+   way is in the code: seal the directory before the register is read.
+
+Settled on 2026-11-24 and built here: the administrators' group reaches
+the unit through a drop-in, not through the shipped unit; both programs
+have a `check` verb; the names of section 2, the ports 8443 and 8444 and
+`/usr/local/bin` are accepted; a changed settings file, site file,
+`directory.json` or TLS pair needs a restart, which the roll-out does;
+the unit stops the broker with SIGINT, the one signal it ends in order on.
 
 ## 15. Not verified
 
+- The instruction for the first x86_64 archive (section 4): written from
+  the scripts, never run.
 - No unit was started; `systemd-analyze verify` was not available where
   the units were written. The example files are read by their programs'
   readers in tests (section 3), on a Mac.
