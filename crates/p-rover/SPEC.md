@@ -95,10 +95,12 @@ The lock is an exclusive `flock` on `<ledger_dir>/lock`.
 The result lists what each guard checked, also when nothing matched.
 
 **Ledger.** A probe records everything it changes or starts as an entry in
-`<ledger_dir>/<id>/plan.json`, fsynced before the knob is changed. An entry
-is a value (a p-roc `Change` with `from` and `to`, and the value read back
-after the write) or a child (pid, start time, comm), each with a state.
-Restore stops the children, then puts the values back last to first; it
+`<ledger_dir>/<id>/plan.json`. An entry is a value (a p-roc `Change` with
+`from` and `to`, and the value read back after the write) or a child (pid,
+start time, comm), each with a state. A value entry is written and fsynced
+before the knob is changed and completed after it; a child entry is written
+right after the spawn, and a child is started so that it ends with the
+probe and after its own duration. Restore stops the children, then puts the values back last to first; it
 runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the wall-clock cap, is
 idempotent (a `restored` marker), re-reads every knob afterwards and prints
 the diff against the recorded values, with the side effects a value does
