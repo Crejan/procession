@@ -1,0 +1,29 @@
+[Unit]
+Description=player: the views of this host for agents, with the approval of a person (player service serve)
+# The views come from the daemon's socket; without the daemon a call fails and the service stays up.
+After=network.target p-layer.service
+
+[Service]
+Type=simple
+# Never root: player service serve refuses to start as uid 0.
+User=player-svc
+# Needs, made by the roll-out before the first start: /etc/player.json; the TLS files it names
+# (/etc/player/tls/host.pem, ca.pem, and host.key owned by player-svc, 0600); /etc/player/site-ca.pub;
+# the service key /etc/player/service-key owned by player-svc, 0600, with its certificate beside it
+# (player service setup, then chown player-svc: /etc/player/service-key); /var/lib/player/used owned by
+# player-svc, 0700 (serve cannot make it under a root-owned /var/lib/player). `player service check`
+# finds what is missing; `player service status` says when it is ready.
+# A renewed certificate needs no restart: every signature reads it from disk (ssh-keygen -Y sign), and
+# the TLS pair is read again every 60 seconds.
+ExecStart=/usr/local/bin/player service serve --config /etc/player.json
+Restart=on-failure
+RestartSec=5
+# 3: the settings are refused, it was started as root, or the listener cannot be bound; a restart changes none.
+RestartPreventExitStatus=3
+# No sandboxing lines on purpose: they need mount namespaces, which an unprivileged LXC container gives
+# its units only with nesting, and a unit that asks for them there does not start. Where they work, add
+# p-layer-agents-hardening.conf as a drop-in:
+# /etc/systemd/system/p-layer-agents.service.d/hardening.conf
+
+[Install]
+WantedBy=multi-user.target

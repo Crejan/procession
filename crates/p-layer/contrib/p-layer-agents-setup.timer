@@ -1,0 +1,12 @@
+[Unit]
+Description=player: look daily whether the service's certificate is due for renewal
+
+[Timer]
+# Once a day, at a random moment within an hour of midnight; Persistent: a run missed while the host was
+# off happens at the next boot.
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
