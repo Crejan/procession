@@ -86,6 +86,26 @@ fn topology_gives_what_sysfs_has_and_none_for_what_it_lacks() {
     );
 }
 
+// Fixtures below are written by hand from the kernel's format, not captured on a host.
+
+#[test]
+fn status_keeps_all_four_uids_of_a_setuid_task() {
+    let s = task::parse_status(
+        "Name:\tsu\nTgid:\t7\nPid:\t7\nUid:\t1000\t0\t2000\t3000\nGid:\t100\t0\t200\t300\nCpus_allowed_list:\t0\n",
+    )
+    .unwrap();
+    let ids = |real, effective, saved, filesystem| task::Ids { real, effective, saved, filesystem };
+    assert_eq!((s.uids, s.gids), (ids(1000, 0, 2000, 3000), ids(100, 0, 200, 300)));
+    assert_eq!((s.uid, s.gid), (1000, 100));
+}
+
+#[test]
+fn a_uid_line_without_four_ids_is_an_error_naming_the_line() {
+    let e = task::parse_status("Tgid:\t7\nPid:\t7\nUid:\t1000\t1000\t1000\nGid:\t1\t1\t1\t1\nCpus_allowed_list:\t0\n")
+        .unwrap_err();
+    assert!(e.to_string().starts_with("status: Uid:"), "{e}");
+}
+
 #[test]
 fn a_user_thread_named_like_a_kernel_thread_is_a_user_thread() {
     assert_eq!(task::ThreadKind::of("irq/9-fake", false), task::ThreadKind::User);

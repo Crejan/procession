@@ -210,6 +210,38 @@ pub fn parse_start_time(s: &str) -> Result<u64, Error> {
     num("stat: starttime", field)
 }
 
+/// The four ids of a `Uid:` or `Gid:` line of `/proc/<pid>/status`, in the kernel's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    /// Real: the account that started the work.
+    pub real: u32,
+    /// Effective: the one permission checks use.
+    pub effective: u32,
+    /// Saved set: the one the task may switch its effective id back to.
+    pub saved: u32,
+    /// Filesystem: the one file access checks use.
+    pub filesystem: u32,
+}
+
+impl Ids {
+    /// Parses the value of a `Uid:` or `Gid:` line; `what` names the line in the error.
+    ///
+    /// # Errors
+    /// When the value is not exactly four numbers.
+    pub fn parse(what: &str, value: &str) -> Result<Self, Error> {
+        let v: Vec<&str> = value.split_whitespace().collect();
+        let [real, effective, saved, filesystem] = v[..] else {
+            return Err(Error::parse(what, format!("expected four ids, found {}", v.len())));
+        };
+        Ok(Self {
+            real: num(what, real)?,
+            effective: num(what, effective)?,
+            saved: num(what, saved)?,
+            filesystem: num(what, filesystem)?,
+        })
+    }
+}
+
 /// The fields of `/proc/<pid>/status` that are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -217,10 +249,14 @@ pub struct Status {
     pub tgid: i32,
     /// `Pid`.
     pub pid: i32,
-    /// Real uid (first of the four `Uid:` values).
+    /// Real uid, the same as `uids.real`.
     pub uid: u32,
-    /// Real gid (first of the four `Gid:` values).
+    /// Real gid, the same as `gids.real`.
     pub gid: u32,
+    /// All four ids of `Uid:`.
+    pub uids: Ids,
+    /// All four ids of `Gid:`.
+    pub gids: Ids,
     /// `Groups`.
     pub groups: Vec<u32>,
     /// `Cpus_allowed_list`.
@@ -234,16 +270,15 @@ pub struct Status {
 /// # Errors
 /// When a needed field is missing or malformed.
 pub fn parse_status(s: &str) -> Result<Status, Error> {
-    let (mut tgid, mut pid, mut uid, mut gid, mut groups, mut cpus) = (None, None, None, None, None, None);
+    let (mut tgid, mut pid, mut uids, mut gids, mut groups, mut cpus) = (None, None, None, None, None, None);
     for line in s.lines() {
         let Some((key, value)) = line.split_once(':') else { continue };
         let value = value.trim();
-        let first = || value.split_whitespace().next().unwrap_or_default();
         match key {
             "Tgid" => tgid = Some(num("status: Tgid", value)?),
             "Pid" => pid = Some(num("status: Pid", value)?),
-            "Uid" => uid = Some(num("status: Uid", first())?),
-            "Gid" => gid = Some(num("status: Gid", first())?),
+            "Uid" => uids = Some(Ids::parse("status: Uid", value)?),
+            "Gid" => gids = Some(Ids::parse("status: Gid", value)?),
             "Groups" => {
                 groups =
                     Some(value.split_whitespace().map(|g| num("status: Groups", g)).collect::<Result<Vec<u32>, _>>()?);
@@ -258,11 +293,15 @@ pub fn parse_status(s: &str) -> Result<Status, Error> {
         }
     }
     let missing = |f: &str| Error::parse(format!("status: missing {f}"), "field absent");
+    let uids: Ids = uids.ok_or_else(|| missing("Uid"))?;
+    let gids: Ids = gids.ok_or_else(|| missing("Gid"))?;
     Ok(Status {
         tgid: tgid.ok_or_else(|| missing("Tgid"))?,
         pid: pid.ok_or_else(|| missing("Pid"))?,
-        uid: uid.ok_or_else(|| missing("Uid"))?,
-        gid: gid.ok_or_else(|| missing("Gid"))?,
+        uid: uids.real,
+        gid: gids.real,
+        uids,
+        gids,
         groups: groups.unwrap_or_default(),
         cpus_allowed: cpus.ok_or_else(|| missing("Cpus_allowed_list"))?,
         switches: parse_switches(s).ok(),
