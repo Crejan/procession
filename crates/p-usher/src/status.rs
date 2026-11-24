@@ -85,8 +85,25 @@ impl StatusFile {
         }
         let tmp = self.path.with_extension("json.tmp");
         fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
+        // Other tools, also unprivileged ones, read the file; the umask does not decide that.
+        fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .with_context(|| format!("setting the mode of {}", tmp.display()))?;
         fs::rename(&tmp, &self.path).with_context(|| format!("renaming to {}", self.path.display()))?;
         self.written = Some(text);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_status_file_is_readable_by_every_user_whatever_the_umask() {
+        let d = tempfile::tempdir().unwrap();
+        let mut status = StatusFile::new(d.path().join("state.json"));
+        status.write(&Snapshot::default()).unwrap();
+        assert_eq!(fs::metadata(status.path()).unwrap().permissions().mode() & 0o777, 0o644);
     }
 }
