@@ -107,11 +107,11 @@ fn named_rates(
 }
 
 /// The names an IRQ goes by: its actions, then the device names of its row.
-fn names(actions: &[String], desc: &str) -> Vec<String> {
+fn names(actions: &[String], devices: &[String]) -> Vec<String> {
     let mut v: Vec<String> = actions.to_vec();
-    for n in desc.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if !v.iter().any(|x| x == n) {
-            v.push(n.to_string());
+    for n in devices {
+        if !v.contains(n) {
+            v.push(n.clone());
         }
     }
     v
@@ -200,7 +200,7 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
         let delta: u64 = moved.iter().map(|(_, d)| d).sum();
         let delta_on_isolated: u64 = moved.iter().filter(|(c, _)| cpus.isolated.contains(*c)).map(|(_, d)| d).sum();
         let desc = a.map(|r| r.name.clone()).unwrap_or_default();
-        let all_names = names(&i.actions, &desc);
+        let all_names = names(&i.actions, a.map(|r| r.devices.as_slice()).unwrap_or_default());
         let name =
             if i.actions.is_empty() { all_names.last().cloned().unwrap_or_default() } else { i.actions.join(",") };
         let effective_or_affinity = i.effective.as_ref().or(i.affinity.as_ref());

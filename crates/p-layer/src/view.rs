@@ -465,11 +465,7 @@ impl Sampler {
                 .into_iter()
                 .map(|i| {
                     let row = now.row(&i.irq.to_string());
-                    let devices: Vec<String> = row
-                        .map(|r| {
-                            r.name.split(',').map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned).collect()
-                        })
-                        .unwrap_or_default();
+                    let devices: Vec<String> = row.map(|r| r.devices.clone()).unwrap_or_default();
                     let name = devices.first().cloned().unwrap_or_else(|| format!("irq{}", i.irq));
                     let chip = row.and_then(|r| r.chip.clone());
                     let (description, doc_url) =

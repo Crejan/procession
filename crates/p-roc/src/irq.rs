@@ -23,6 +23,9 @@ pub struct Row {
     pub hwirq: Option<String>,
     /// Device names (`lan0-TxRx-0`) for a numbered row; the description for a named one.
     pub name: String,
+    /// The action names of a numbered row: `name` split on the comma, trimmed, empty ones dropped. Empty for a
+    /// named row.
+    pub devices: Vec<String>,
 }
 
 /// `/proc/interrupts`.
@@ -80,7 +83,13 @@ pub fn parse_interrupts(s: &str) -> Result<Interrupts, Error> {
             [chip, name @ ..] if numbered => (Some((*chip).to_string()), None, name.join(" ")),
             _ => (None, None, tail.join(" ")),
         };
-        rows.push(Row { id: id.to_string(), counts, chip, hwirq, name });
+        // An action name may contain a space (`PCIe PME`); only the comma separates.
+        let devices = if numbered {
+            name.split(',').map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned).collect()
+        } else {
+            Vec::new()
+        };
+        rows.push(Row { id: id.to_string(), counts, chip, hwirq, name, devices });
     }
     Ok(Interrupts { cpus, rows })
 }
@@ -210,8 +219,28 @@ ERR:          0
     }
 
     #[test]
+    fn devices_are_the_action_names_split_on_the_comma_only() {
+        let i = parse_interrupts(SHAPES).unwrap();
+        let devices = |id: &str| i.row(id).unwrap().devices.clone();
+        assert_eq!(devices("0"), ["timer"]);
+        assert_eq!(devices("24"), ["PCIe PME", "pciehp"]);
+        assert_eq!(devices("30"), ["arch_timer"]);
+        let odd =
+            parse_interrupts("  CPU0\n 7:  1  PCI-MSI 1-edge  a,, b ,\nLOC:  1  Local timer, interrupts\n").unwrap();
+        assert_eq!(odd.row("7").unwrap().devices, ["a", "b"]);
+        assert!(odd.row("LOC").unwrap().devices.is_empty());
+    }
+
+    #[test]
     fn delta_saturates() {
-        let a = Row { id: "1".into(), counts: vec![5, 9], chip: None, hwirq: None, name: String::new() };
+        let a = Row {
+            id: "1".into(),
+            counts: vec![5, 9],
+            chip: None,
+            hwirq: None,
+            name: String::new(),
+            devices: Vec::new(),
+        };
         let b = Row { counts: vec![8, 3], ..a.clone() };
         assert_eq!(delta(&[0, 1], &a, &b), [(0, 3), (1, 0)]);
     }
