@@ -3,7 +3,6 @@
 //! record, MCP over HTTPS) is `p_act::service`'s. What is p-layer's is here: the four view tools, their arguments and
 //! ratings, and what an approved call does: a `GET` of the daemon's route over its socket.
 
-pub mod daemon;
 pub mod run;
 pub mod settings;
 
@@ -251,7 +250,7 @@ impl Actions for PlayerActions {
         let left = u64::try_from(until.saturating_sub(now)).unwrap_or(0).max(1);
         let timeout = DAEMON_TIMEOUT.min(std::time::Duration::from_secs(left));
         let at = self.socket.display();
-        match daemon::get(&self.socket, &path, timeout) {
+        match crate::client::get(&self.socket, &path, timeout) {
             Err(why) => (Outcome::Failed, format!("daemon:{at}:{why}")),
             Ok(reply) if reply.status != 200 => {
                 (Outcome::Failed, format!("daemon:{at}:status:{}:{}", reply.status, reply.check()))

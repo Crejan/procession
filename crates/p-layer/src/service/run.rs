@@ -128,7 +128,7 @@ pub fn status(config: Option<PathBuf>) -> Result<String, String> {
 /// Not ready, and the first reason.
 pub fn readiness(settings: &Settings, accepts: &dyn Fn(std::net::SocketAddr) -> bool) -> Result<String, String> {
     let socket = settings.daemon_socket.display();
-    match super::daemon::get(&settings.daemon_socket, "/api/host", std::time::Duration::from_secs(5)) {
+    match crate::client::get(&settings.daemon_socket, "/api/host", std::time::Duration::from_secs(5)) {
         Ok(reply) if reply.status == 200 => {}
         Ok(reply) => return Err(format!("not ready: the daemon at {socket} answers /api/host with {}", reply.status)),
         Err(why) => return Err(format!("not ready: the daemon at {socket}: {why}")),

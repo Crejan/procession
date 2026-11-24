@@ -1,12 +1,12 @@
 //! One `GET` of the daemon's route over its Unix socket: HTTP/1.0, so the answer is the body up to the close, with the
-//! `Host` the daemon accepts. Blocking, bounded in time and size.
+//! `Host` the daemon accepts. Blocking, bounded in time and size. The CLI's views and the service read through it.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-/// The largest answer read from the daemon, in bytes; the service's answer cap applies after it.
+/// The largest answer read from the daemon, in bytes; for the service, its answer cap applies after it.
 pub const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What the daemon answered.
@@ -25,6 +25,16 @@ impl Reply {
             .and_then(|v| v["error"]["check"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "-".into());
         p_ermit::text::escape_clipped(&check, 32).text
+    }
+
+    /// The reason a refusal gives (`error.message`), escaped and clipped; empty if there is none.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let message = serde_json::from_str::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        p_ermit::text::escape_clipped(&message, 512).text
     }
 }
 
