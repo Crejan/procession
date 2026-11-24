@@ -20,9 +20,13 @@ Group=page-svc
 # be in it to give admin.sock to it, and it must not be the account's primary group (the broker
 # refuses that). Remove the line where the settings name no group.
 SupplementaryGroups=page-admins
-# state_dir: /var/lib/page, 0700 (register.json and admin.sock). The broker wants that mode at start
-# and makes it 0710 for the administrators' group itself. The register is not made here: a missing
-# one refuses the start, and the first start is "page init", by hand.
+# state_dir: /var/lib/page (register.json and admin.sock), made 0700 for page-svc. While it runs the
+# broker has it 0710 for the administrators' group, and leaves it so. At a start the broker takes 0700,
+# or 0710 with that group, and refuses 0710 with any other group ("... (mode 710); it must be 700").
+# So a restart rests on what systemd does to a directory it finds with another mode and group than
+# these lines say: not verified; doc/mvp-install.md, "A second start", says what to look at.
+# The register is not made here: a missing one refuses the start, and the first start is "page init",
+# by hand.
 StateDirectory=page
 StateDirectoryMode=0700
 # log: /var/log/page/log.jsonl

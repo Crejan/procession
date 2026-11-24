@@ -1,8 +1,8 @@
 {
   "site": "/etc/page/site.json",
   "listen": ["0.0.0.0:8443"],
-  "tls_cert": "/etc/fundament/tls/host.pem",
-  "tls_key": "/etc/fundament/tls/host.key",
+  "tls_cert": "/etc/page/tls/host.pem",
+  "tls_key": "/etc/page/tls/host.key",
   "broker_key": "/etc/page/private/broker",
   "site_ca": "/etc/page/site-ca.pub",
   "certificates": "/etc/page/certificates",

@@ -13,7 +13,9 @@ It states the tree at the commit that introduces this page. Nothing here
 has run on a host: no unit was started, no Linux binary was built.
 
 The gate (probe stage 1, once, in a container of its own) is not part of
-this document.
+this document. Its stage scripts build probe with test verbs, because the
+gate is a test; what stays installed for the user test is built without
+them, and `ci/package/package.sh` refuses to package a build that has them.
 
 ## 1. What runs where
 
@@ -55,7 +57,6 @@ One place for both guests: binaries in `/usr/local/bin`, units in
 | binary | `/usr/local/bin/page` | root, root, 0755 | `ExecStart` of the unit |
 | account | `page-svc`, a system account, no login shell, no home; primary group `page-svc` | | the unit; the broker refuses its own primary group as the administrators' group |
 | administrators' group | `page-admins`, a system group; members: the administrators and `page-svc` | | `administrators_group` in the settings, `SupplementaryGroups` in the unit: the same name in both |
-| TLS read group | `fundament-tls`; `page-svc` is a member in the group database | | the product's layout; the unit does not name it |
 | unit | `page.service` | root, root, 0644 | `crates/p-age/contrib/page.service` |
 | drop-in, optional | `/etc/systemd/system/page.service.d/hardening.conf` | root, root, 0644 | `crates/p-age/contrib/page-hardening.conf` |
 | settings | `/etc/page.json`, JSON, one object | root, root, 0644 | the default of `page serve` and of the administrator's verbs; `--config FILE` names another |
@@ -64,8 +65,10 @@ One place for both guests: binaries in `/usr/local/bin`, units in
 | site CA, public half | `/etc/page/site-ca.pub`, one public key line | root, root, 0644 | `site_ca` |
 | persons' certificates | `/etc/page/certificates/`, files `<login>-<purpose>-cert.pub` | root, root, 0755; files 0644 | `certificates`; only names ending in `-cert.pub` are read |
 | broker key | `/etc/page/private/broker`, with `broker.pub` and `broker-cert.pub` beside it | directory `page-svc`, `page-svc`, 0700; the key 0600, the two others 0644 | `broker_key`; the two other names are derived from it |
-| TLS certificate | `/etc/fundament/tls/host.pem`, PEM, the chain | root, root, 0644 | `tls_cert` |
-| TLS key | `/etc/fundament/tls/host.key`, PEM | root, `fundament-tls`, 0640 | `tls_key` |
+| TLS directory | `/etc/page/tls` | root, root, 0755 | made by hand, section 6 |
+| TLS certificate | `/etc/page/tls/host.pem`, PEM, the chain, the server's certificate first | root, root, 0644 | `tls_cert` |
+| TLS key | `/etc/page/tls/host.key`, PEM, one private key | root, `page-svc`, 0640 | `tls_key`; the broker reads it as `page-svc` through the group |
+| TLS root | `/etc/page/tls/ca.pem`, PEM | root, root, 0644 | not read by the broker; the third path a roll-out takes, and what `openssl s_client` checks with |
 | state directory | `/var/lib/page` | `page-svc`, `page-svc`, 0700 before a start; `page-svc`, `page-admins`, 0710 while the broker runs | `StateDirectory` of the unit, `state_dir` |
 | register | `/var/lib/page/register.json` | `page-svc`, `page-svc`, 0600 | made by `page init`, once |
 | administrators' socket | `/var/lib/page/admin.sock` | `page-svc`, `page-admins`, 0660 | made by the broker at each start |
@@ -127,6 +130,13 @@ stage 2 form, the only form the built broker reads.
 | TLS files | none; the root daemon reads no TLS file | | |
 | a person's account | `jan`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
 
+What the root daemon can do in this guest, from a hand check in an
+unprivileged Debian 13 container on the node (2026-11-24): a root process
+may set the affinity of another account's thread and raise its nice value;
+lowering nice ("Permission denied") and a realtime policy ("Operation not
+permitted") are refused. So the first user test changes affinity and nice
+upward only. That is accepted for this installation.
+
 The settings keys: `socket`, `listen`, `sample_interval` (a duration such
 as `"1s"`); `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are
 read, checked and without effect. An unknown key is refused. The file is
@@ -161,7 +171,7 @@ prepared; the piece that builds each one confirms or changes it.
 
 | What | Reserved name |
 |---|---|
-| account | `player-svc`, a system account, primary group `player-svc`; member of `fundament-tls` and of the change socket's group, of no other group |
+| account | `player-svc`, a system account, primary group `player-svc`; member of the change socket's group, of no other group |
 | unit | `p-layer-agents.service` |
 | setup unit and timer (the service key's certificate, from the host key) | `p-layer-agents-setup.service`, `p-layer-agents-setup.timer` |
 | settings | `/etc/player.json`, JSON |
@@ -170,7 +180,7 @@ prepared; the piece that builds each one confirms or changes it.
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700 |
 | change socket | `/run/p-layer/change.sock`, group `player-change` |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
-| TLS files | `/etc/fundament/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root` |
+| TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key must be `player-svc`'s own, 0600 (section 14, point 1) |
 
 No sudo rule exists or is needed on either guest.
 
@@ -263,8 +273,8 @@ commands; it holds no key.
 | SSH, a person's four keys | delegation, confirmed, automatic, connection | the person, with `pledge keys create` on the Mac | the Mac; the public halves in the site file |
 | SSH certificates | a person's `confirmed` and `automatic` keys | issued with the site CA | `/etc/page/certificates/jan-confirmed-cert.pub`, `jan-automatic-cert.pub` |
 | SSH, the host key of the p-layer guest | certifies the service's key | the guest's own, Ed25519 or ECDSA P-256 | the guest; the public half in the site file's `hosts` |
-| X.509, the TLS root | what pledge, pact and the service verify a TLS certificate with | the site's TLS authority | `/etc/fundament/tls/ca.pem` on the guests; pledge's `tls_root` on the Mac |
-| X.509, a host's TLS pair | the broker's listener (and the service's, reserved) | the site's TLS authority, the key made on the host | `/etc/fundament/tls/host.key`, `host.pem` |
+| X.509, the TLS root | what pledge, pact and the service verify a TLS certificate with | the operator, by hand, on their own machine: a throwaway (section 6) | private half: never on a guest. Certificate: `/etc/page/tls/ca.pem`; pledge's `tls_root` on the Mac |
+| X.509, a guest's TLS pair | the broker's listener (and the service's, reserved) | the key on the guest, the certificate signed with the root by the operator (section 6) | `/etc/page/tls/host.key`, `host.pem` |
 
 What the code asks of the site CA and its certificates:
 
@@ -306,12 +316,191 @@ ssh-keygen -q -s <site CA private key> -I jan-automatic -n jan:automatic -V <val
 Each writes `<name>-cert.pub` beside the public key given. `-O clear` is
 required: without it ssh-keygen adds extensions and the certificate is
 refused. `<validity>` is ssh-keygen's own form (the check script of the
-administrators' group uses `-1d:+30d`). The X.509 side has no command in
-this tree: the root and the host pairs come from the site's TLS authority.
-The broker's TLS certificate must be valid for the name pledge is given as
-`server_name` (the host part of `address` if that is absent).
+administrators' group uses `-1d:+30d`).
 
-## 6. Checking a settings file without serving
+None of this is TLS. The site CA above is an SSH key and signs approval
+certificates; the TLS root of section 6 is an X.509 certificate and lets a
+client reach the right server. They are two keys, made by two parties, and
+pledge refuses a configuration in which they are the same key.
+
+## 6. TLS by hand: a throwaway root and one pair per guest
+
+The site has no TLS authority for this installation. The operator makes
+one throwaway root on their own machine and signs one server certificate
+per guest with it. Nothing renews these; a file replaced by hand needs a
+restart by hand. This is not the site CA for approvals of section 5.
+
+### What the programs check
+
+Read in the code and in the TLS library the lock file names (rustls 0.23,
+its certificate verifier rustls-webpki 0.103, the `ring` provider).
+
+- **TLS 1.3 only**, on every connection of this system: the broker's
+  listener, pledge's and a service's connection to the broker, pact's to a
+  service.
+- **Server side only.** No program presents a client certificate and no
+  listener asks for one. Who a caller is, is settled by signatures inside
+  the connection. A server certificate needs no client authentication.
+- **One trust anchor, no system roots.** A client trusts the root it was
+  given and nothing else: pledge the certificates in `broker.tls_root`
+  (PEM text in `config.json`; one or more certificates and nothing else),
+  a service exactly one certificate in the file `broker.tls_root` names,
+  pact exactly one certificate, which it gets in the bundle from pledge's
+  `tls_root`.
+- **The name.** The client checks the server's certificate for the name it
+  dials: pledge for `broker.server_name`, or the host part of
+  `broker.address` if that is absent; pact for the host of the service's
+  `url`. The name must be in the certificate's subject alternative name;
+  the common name is not looked at. pact takes a DNS name only (an `https`
+  URL with an IP address is refused before anything is sent). pledge would
+  take an IP address as the name, which then needs an IP entry in the
+  subject alternative name; use the DNS name.
+- **The server's certificate** is an X.509 version 3 certificate, not a
+  CA (a certificate with CA:TRUE is refused as a server's), valid now. If
+  it has an extended key usage, that must include server authentication; a
+  certificate without the extension is taken. Key usage is not looked at.
+- **The root** is the anchor as given; chains of more than root and server
+  certificate are possible and not needed here.
+- **Key types.** For a server's key the library signs with ECDSA P-256 or
+  P-384, Ed25519, or RSA. For a certificate's signature it verifies ECDSA
+  P-256 and P-384 with SHA-256 or SHA-384, Ed25519, and RSA of 2048 to
+  8192 bits with SHA-256, SHA-384 or SHA-512. This page uses ECDSA P-256
+  for both keys.
+- **When the files are read.** `page` reads `tls_cert` and `tls_key` once,
+  at start, as plain files: no rule on owner or mode, the first private
+  key of the key file, the whole chain of the certificate file; a pair
+  that does not fit ends the start. pledge reads its settings at the start
+  of `pledge serve`. A service on the shared layer reads its pair at start
+  and again every 60 seconds, and its two anchors once at start.
+
+### What to make
+
+| File | Content | Made where |
+|---|---|---|
+| the root's key | ECDSA P-256 | the operator's machine; never on a guest, never in the site's store; destroyed afterwards |
+| the root's certificate | self-signed, CA:TRUE, valid a few weeks | the operator's machine; the only thing that leaves it |
+| the guest's key | ECDSA P-256 | on the guest, where it stays |
+| the guest's certificate | subject alternative name `DNS:<the name clients dial>`, CA:FALSE, server authentication, valid a few weeks | signed on the operator's machine from the guest's signing request |
+
+`<broker name>` below is the DNS name of the broker guest exactly as
+pledge's `broker.address` (or `server_name`) and a service's settings will
+name it.
+
+### The commands
+
+Written from the documentation of OpenSSL 3 (the `openssl` of Debian 13;
+on a Mac the system's `openssl` is LibreSSL, for which they were not
+checked: use an OpenSSL 3 there). **None of them was run.** The operator
+runs them; no agent does, and no key is made by one.
+
+On the operator's machine, the root, once:
+
+```
+mkdir -m 0700 ~/mvp-tls && cd ~/mvp-tls
+cat > root.cnf <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = v3_root
+[dn]
+CN = procession MVP throwaway TLS root
+[v3_root]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+EOF
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out root.key
+openssl req -x509 -new -config root.cnf -key root.key -sha256 -days 30 -out root.pem
+openssl x509 -in root.pem -noout -subject -dates -ext basicConstraints
+```
+
+Expect no output from the first two `openssl` calls, and from the third
+the subject, two dates 30 days apart and `CA:TRUE`.
+
+On the broker guest, as root, the key and the signing request:
+
+```
+install -d -o root -g root -m 0755 /etc/page/tls
+cd /etc/page/tls
+( umask 077; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out host.key )
+chown root:page-svc host.key && chmod 0640 host.key
+openssl req -new -key host.key -subj "/CN=<broker name>" -out /root/page.csr
+```
+
+The account `page-svc` must exist (section 9, step 1). Copy
+`/root/page.csr` to `~/mvp-tls` on the operator's machine; it holds no
+secret.
+
+On the operator's machine, in `~/mvp-tls`, the certificate:
+
+```
+cat > page.ext <<'EOF'
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:<broker name>
+EOF
+openssl x509 -req -in page.csr -CA root.pem -CAkey root.key -CAcreateserial -sha256 -days 30 -extfile page.ext -out page.pem
+openssl verify -CAfile root.pem page.pem
+openssl x509 -in page.pem -noout -dates -ext subjectAltName
+```
+
+Expect `Certificate request self-signature ok` and the subject from the
+signing, `page.pem: OK` from the verification, and the name under
+`X509v3 Subject Alternative Name`.
+
+Copy `page.pem` and `root.pem` to the broker guest and put them in place,
+as root there:
+
+```
+install -o root -g root -m 0644 page.pem /etc/page/tls/host.pem
+install -o root -g root -m 0644 root.pem /etc/page/tls/ca.pem
+rm -f /root/page.csr
+ls -l /etc/page/tls
+```
+
+Expect `host.key` as `-rw-r----- root page-svc`, the two others
+`-rw-r--r-- root root`.
+
+### Who reads what
+
+- On the broker guest: `page`, as `page-svc`, reads `host.pem` and
+  `host.key`. Nothing reads `ca.pem` there but a person checking.
+- On the Mac: the text of `root.pem` goes into pledge's `config.json`, as
+  `broker.tls_root` (for the broker) and as the top-level `tls_root` (for
+  `https` services, from where pact gets it in the bundle). pact has no
+  file of its own.
+- On the p-layer guest: nothing until the service process exists. Its
+  pair is made the same way under `/etc/player/tls` with its own name;
+  the key's owner and mode there are point 1 of section 14.
+
+### Checking the pair by hand
+
+There is no command of `page` that checks its files without serving at
+this commit; a `page check` is planned and will be the first thing to run
+here. Until then, with the broker started (section 9), on the broker
+guest:
+
+```
+openssl s_client -connect <broker name>:8443 -servername <broker name> -CAfile /etc/page/tls/ca.pem -tls1_3 </dev/null
+```
+
+Expect `Verify return code: 0 (ok)` and `TLSv1.3` in the output. A pair
+`page` cannot use ends its start instead, with a line
+`page serve: certificate or key file: ...` or `page serve: tls: ...`. From
+the Mac, `pledge serve` saying that it is connected is the same proof with
+the real client.
+
+### Afterwards
+
+When the installation is taken down: delete `~/mvp-tls` on the operator's
+machine (the root's key is in it and must not outlive the test), remove
+`/etc/page/tls` on the guest (section 12 removes `/etc/page`), and take the
+root's text out of pledge's `config.json`. When the certificates end
+before that (30 days), the broker keeps running and clients stop
+connecting; make new ones the same way and restart `page.service`.
+
+## 7. Checking a settings file without serving
 
 No such command exists for the two programs of the guests.
 
@@ -322,11 +511,11 @@ No such command exists for the two programs of the guests.
 - `p-usher` has one (`p-usher --check`); it is not part of this
   installation.
 
-What can be run after writing the files: the smoke step of section 7 before
+What can be run after writing the files: the smoke step of section 8 before
 the units exist, and after a start `systemctl is-active`, the journal line
 and `page status` with its exit code.
 
-## 7. The smoke step: each binary once, by hand
+## 8. The smoke step: each binary once, by hand
 
 After the guests exist and before anything is installed: does the binary
 run on this guest, and does it read its files. As root, in the unpacked
@@ -354,7 +543,10 @@ bin/player serve --config /root/player-smoke/p-layer.toml
 
 ### `page`, on the broker guest
 
-The throwaway settings name the example site file and directory, the
+Run it once the TLS pair of section 6 is in place. (Before that, `serve`
+ends with `page serve: cannot read /etc/page/tls/host.pem: ...`, which
+still shows that the binary runs and reads its settings.) The throwaway
+settings name the example site file and directory, the
 guest's own TLS pair, and, as a stand-in for the site CA's public half,
 the guest's SSH host public key (a public key file that is there; it
 certifies nothing here). No broker key is given, so the broker starts and
@@ -368,8 +560,8 @@ cat > /root/page-smoke/page.json <<'EOF'
 {
   "site": "/root/page-smoke/site.json",
   "listen": ["127.0.0.1:8443"],
-  "tls_cert": "/etc/fundament/tls/host.pem",
-  "tls_key": "/etc/fundament/tls/host.key",
+  "tls_cert": "/etc/page/tls/host.pem",
+  "tls_key": "/etc/page/tls/host.key",
   "broker_key": "/root/page-smoke/broker",
   "site_ca": "/etc/ssh/ssh_host_ed25519_key.pub",
   "state_dir": "/root/page-smoke/state",
@@ -400,7 +592,7 @@ This step for `page` is written from the code and has not been run: that
 the broker starts without its key and certificate, and what `status` then
 prints, is read in `crates/p-age/src/core.rs` and `crates/p-age/SPEC.md`.
 
-## 8. The broker guest, in order
+## 9. The broker guest, in order
 
 As root on the guest, with the archive unpacked and `cd` into its
 directory. Each step is what a roll-out does; the commands are the hand
@@ -412,12 +604,11 @@ form.
    groupadd --system page-admins
    useradd --system --no-create-home --shell /usr/sbin/nologin page-svc
    usermod -aG page-admins page-svc
-   usermod -aG fundament-tls page-svc
    usermod -aG page-admins jan
    ```
 
-   Expect no output. `id page-svc` then lists `page-svc`, `page-admins` and
-   `fundament-tls`. The last line makes `jan` an administrator of the
+   Expect no output. `id page-svc` then lists `page-svc` and
+   `page-admins`. The last line makes `jan` an administrator of the
    broker; it needs the account `jan` on this guest.
 
 2. The binary and the unit.
@@ -439,7 +630,9 @@ form.
    (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
    the site file, `directory.json`, the site CA's public half, the persons'
    certificates, the broker's key with its public half and its certificate.
-   The TLS files are at the product's paths already.
+   The three TLS files are made by hand as section 6 says, before this
+   step; a roll-out takes their paths, writes none of them, and stops if
+   one is missing or the account cannot read it.
 
 5. The register, once. A missing register refuses every start by design,
    and an existing one is never made again (`page init` refuses).
@@ -483,12 +676,67 @@ form.
 After the first start `ls -ld /var/lib/page` shows `drwx--x---` with the
 group `page-admins`, and `admin.sock` in it `srw-rw----`.
 
+### A second start
+
+A stopped broker leaves `/var/lib/page` as it had it: `page-svc`,
+`page-admins`, 0710, with `register.json` (0600) and a stale `admin.sock`.
+The unit says 0700 and the group `page-svc`. What the broker does with what
+it finds at the next start, in this order:
+
+1. It reads the register, and before that looks at the directory: 0700 is
+   taken; 0710 is taken only if the directory's group is the
+   administrators' group of the settings; 0710 with any other group, or
+   with no group in the settings, is refused, and the start ends with
+   `page serve: /var/lib/page can be read or written by someone but its owner (mode 710); it must be 700`.
+   The group of `register.json` plays no part (its mode must have no bit
+   for group or others), nor does that of the stale socket.
+2. Then it binds: a directory of its own at 0700 or 0710 is made 0700,
+   whatever its group; a stale `admin.sock` that nobody answers on is
+   removed; the new socket is given to the group (0660), then the directory
+   (0710).
+
+So whether a restart works rests on what systemd does to an existing
+state directory whose mode and group differ from the unit's, which was not
+verified in Debian 13's systemd:
+
+| systemd at the restart | The directory the broker finds | The start |
+|---|---|---|
+| sets the mode of the unit (0700) | 0700 | works |
+| leaves mode and group alone | 0710, `page-admins` | works |
+| leaves the mode, sets the unit's group again (also on the files in it) | 0710, `page-svc` | **fails**, with the line of step 1 |
+
+The third row is what a reading of systemd's patch notes suggests: no
+change of the mode, a warning in the journal of the form
+`StateDirectory 'page' already exists but the mode is different`, and a
+recursive change of owner and group where they differ from `User` and
+`Group`.
+
+The first thing to look at on a real guest, therefore:
+
+```
+systemctl restart page.service
+journalctl -u page.service --no-pager -n 20
+ls -ld /var/lib/page
+```
+
+Expect the ready line again and `drwx--x--- page-svc page-admins`. If
+instead the journal has the line of step 1 and the unit is failed, the
+third row holds; `chmod 0700 /var/lib/page` and a start help once, and
+section 14, point 14, has the change that settles it.
+
+Two tests show the broker's side:
+`a_state_directory_left_at_0710_by_the_last_run_is_accepted_at_start` (the
+second row: the register is read and the socket bound) and
+`the_directory_is_the_guard_at_every_step_of_bind` (a 0710 directory is
+made 0700 before anything is bound). The refusal of the third row was
+measured once with the same call and another group.
+
 What needs a restart (`systemctl restart page.service`): a changed
 settings file, site file or `directory.json`, a renewed TLS pair. What
 does not: a certificate added to or removed from `/etc/page/certificates`
 (read again within a minute).
 
-## 9. The p-layer guest, in order
+## 10. The p-layer guest, in order
 
 As root on the guest, in the unpacked archive.
 
@@ -524,7 +772,7 @@ As root on the guest, in the unpacked archive.
 4. The service process, its unit, settings, key and timer: **reserved**,
    section 2. Not built.
 
-## 10. The first checks a person does
+## 11. The first checks a person does
 
 1. On the Mac, as `jan`:
 
@@ -547,9 +795,11 @@ As root on the guest, in the unpacked archive.
    `blocked and stored: jan`, pledge on the Mac shows the block,
    `page unblock jan` lifts it. `/var/lib/page/register.json` names the uid
    and the account that blocked.
-4. A call through `pact` to p-layer: waits for the service process.
+4. A call through `pact` to p-layer: waits for the service process. When
+   it is there, the change a person approves is the affinity of a thread
+   of their own, or its nice value upward (section 2).
 
-## 11. Undo
+## 12. Undo
 
 Broker guest, as root:
 
@@ -573,10 +823,11 @@ rm -rf /etc/systemd/system/p-layer.service.d
 systemctl daemon-reload
 ```
 
-`/run/p-layer` goes with the unit. The TLS files, the group `fundament-tls`
-and the account `jan` are not this installation's and stay.
+`/run/p-layer` goes with the unit. The account `jan` is not this
+installation's and stays. The TLS files went with `/etc/page`; what to
+destroy off the guests is in section 6.
 
-## 12. Unit sandboxing
+## 13. Unit sandboxing
 
 The two units carry no sandboxing line, because such lines need mount
 namespaces and a unit that asks for them does not start in an unprivileged
@@ -586,18 +837,31 @@ nesting, then `systemctl daemon-reload` and restart the unit. If the unit
 then fails with `status=226/NAMESPACE`, the guest does not support them:
 remove the drop-in. Neither drop-in has been tried anywhere.
 
-## 13. Differences to settle
+## 14. Differences to settle
 
 Where the code today and what the roll-out's side asks do not meet, or a
 choice of this page is not backed by a decision. Neither side is bent here.
 
-1. **No check or dry start** (section 6): `crates/p-age/src/main.rs`,
+1. **The TLS key of a service on the shared layer.** The roll-out's
+   layout is the key owned by root with the service's group, 0640. `page`
+   takes that (it applies no rule to the two TLS files: `run` in
+   `crates/p-age/src/main.rs`). The shared service layer, on which
+   p-layer's service process will be built and probe is, does not:
+   `read_pair` in `crates/p-act/src/service/http_tls.rs` reads the key with
+   `read_secret_checked` (`crates/p-ermit/src/settings.rs`), which wants
+   the file owned by root or the running user with no permission bit for
+   group or others. For the service's account that leaves one form: its
+   own file, 0600. Either the layout differs per program, or the rule of
+   the layer changes. Section 6 as a whole is to be reconciled with what
+   the roll-out's side states for the hand-made TLS.
+
+2. **No check or dry start** (section 7): `crates/p-age/src/main.rs`,
    `crates/p-layer/src/bin/player.rs`. A roll-out can only start the unit
    and read `page status` and the journal.
-2. **`--version` does not name the commit** (same two files). The digest
+3. **`--version` does not name the commit** (same two files). The digest
    of the installed file against the archive's `SHA256SUMS` tells builds
    apart.
-3. **The administrators' group in the unit.** `page.service` names
+4. **The administrators' group in the unit.** `page.service` names
    `page-admins` in `SupplementaryGroups`, and the settings name it in
    `administrators_group` (`crates/p-age/src/config.rs`; `resolve_group`
    in `crates/p-age/src/admin.rs` refuses an unknown name, group 0 and the
@@ -605,20 +869,20 @@ choice of this page is not backed by a decision. Neither side is bent here.
    the unit unchanged: it needs a drop-in that sets `SupplementaryGroups`,
    or the name is `page-admins` at every site. Membership of `page-svc`
    through the group database alone has the same effect on the process.
-4. **A changed site file or `directory.json` needs a restart.** `page load`
+5. **A changed site file or `directory.json` needs a restart.** `page load`
    is not built (`crates/p-age/src/main.rs`); the broker reads both at
    start. The same holds for a renewed TLS pair: the two files are read
    once at start.
-5. **The site file's form.** The built broker reads the stage 2 form of
+6. **The site file's form.** The built broker reads the stage 2 form of
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
    forms freeze with stage 3.
-6. **The anchors are paths for a service and values for pledge.** A
+7. **The anchors are paths for a service and values for pledge.** A
    service's `broker.tls_root` and `broker.site_ca` name files
    (`BrokerBlock` in `crates/p-act/src/service/settings.rs`); pledge's
    hold the PEM text and the key line (`BrokerEntry` in
    `crates/p-ledge/src/config.rs`).
-7. **The change socket.** The roll-out's side asks for a socket owned by
+8. **The change socket.** The roll-out's side asks for a socket owned by
    root, mode 0660, with a group whose only member is the service account,
    the names written into the daemon's settings. The daemon has no such
    socket and no settings key for it: `Config` in
@@ -626,32 +890,40 @@ choice of this page is not backed by a decision. Neither side is bent here.
    `crates/p-layer/src/server.rs` binds the view socket only. The tool
    side's own sketch was a socket owned by the service account, mode 0600.
    Which of the two, and the key names, are open.
-8. **The ports.** 8443 for the broker is this page's choice (`listen` has
+9. **The ports.** 8443 for the broker is this page's choice (`listen` has
    no default); 8444 for the service is reserved without a decision.
-9. **Every reserved name of section 2** is this page's proposal, not a
+10. **Every reserved name of section 2** is this page's proposal, not a
    decision: the account `player-svc`, the group `player-change`, the unit
    names, `/etc/player.json`, `/etc/player/`, `/var/lib/player/used`.
-10. **`page serve` ends in order on SIGINT only**
+11. **`page serve` ends in order on SIGINT only**
     (`crates/p-age/src/main.rs`), so the unit sets `KillSignal=SIGINT`.
-11. **Where a binary is installed.** This page fixes `/usr/local/bin` for
+12. **Where a binary is installed.** This page fixes `/usr/local/bin` for
     `player` and `page`. The shipped units of the other crates are not
     uniform: `crates/p-usher/contrib/p-usher.service` uses `/usr/local/bin`,
     `crates/p-lace/contrib/p-lace.service` uses `/usr/bin`.
-12. **The log is a file the broker appends to and never rotates**
+13. **The log is a file the broker appends to and never rotates**
     (`FileLog` in `crates/p-age/src/log.rs`). It opens the file once at
     start, so a rotation needs a restart.
+14. **A restart with the administrators' group may be refused** (section
+    9, "A second start"): `ensure_dir` in `crates/p-age/src/perm.rs`, called
+    when the register is read, takes 0710 only with the administrators'
+    group, and runs before `seal_state_dir` makes the directory 0700.
+    Proposed, not made: one line in the unit,
+    `ExecStartPre=/bin/chmod 0700 /var/lib/page`, which runs as `page-svc`
+    and makes every start begin from 0700 whatever systemd did. The other
+    way is in the code: seal the directory before the register is read.
 
-## 14. Not verified
+## 15. Not verified
 
 - No unit was started; `systemd-analyze verify` was not available where
   the units were written. The example files are read by their programs'
   readers in tests (section 3), on a Mac.
-- How systemd treats `/var/lib/page` at a second start, after the broker
-  made it 0710 for `page-admins`: the unit asks for 0700, the broker
-  accepts 0700 and its own 0710, and refuses 0710 with another group. If a
-  restart fails with a message about the mode of `/var/lib/page`, this is
-  the place.
-- The smoke step of `page` (section 7).
+- What systemd does to `/var/lib/page` at a second start (section 9, "A
+  second start"): the broker's side is read in the code and tested, the
+  systemd side is not verified, and one of the three possible behaviours
+  makes the restart fail.
+- The smoke step of `page` (section 8).
+- Everything of section 6: no openssl command there was run, no certificate was made, no TLS connection was tried.
 - The archive was never made on Linux, and no check of this repository has
   built for x86-64 Linux.
 - TLS between the guests and from the Mac; pledge against a broker on

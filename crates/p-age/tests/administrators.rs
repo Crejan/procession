@@ -291,3 +291,19 @@ async fn the_directory_is_the_guard_at_every_step_of_bind() {
     std::os::unix::fs::symlink(&dir, &link).unwrap();
     assert!(bind_for(&link, None).is_err());
 }
+
+/// A second start: the last run left the state directory 0710 for the administrators' group. The register is read and
+/// the socket bound. (With another group on the directory the register is not read: the caller must make it 0700.)
+#[tokio::test]
+async fn a_state_directory_left_at_0710_by_the_last_run_is_accepted_at_start() {
+    let base = tempfile::tempdir_in(socket_base()).unwrap();
+    let dir = base.path().join("state");
+    let register = dir.join("register.json");
+    p_age::core::Core::init_state(&register).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o710)).unwrap();
+    let gid = std::fs::metadata(&dir).unwrap().gid();
+    p_age::core::Core::read_state_for(&register, Some(gid)).expect("the register is read");
+    let _listener = bind_for(&dir, Some(&group(gid))).expect("the socket is bound");
+    let d = std::fs::metadata(&dir).unwrap();
+    assert_eq!((d.gid(), d.mode() & 0o7777), (gid, 0o710));
+}
