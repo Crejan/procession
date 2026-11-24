@@ -9,6 +9,7 @@ pub mod error;
 pub mod ethtool;
 pub mod ethtool_cli;
 pub mod observe;
+pub mod probe;
 pub mod render;
 pub mod report;
 pub mod runner;

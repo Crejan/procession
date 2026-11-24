@@ -3279,6 +3279,7 @@ dependencies = [
  "libc",
  "p-ermit",
  "p-roc",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

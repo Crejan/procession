@@ -23,6 +23,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [Finding what ran for a call](../../crates/p-robe/doc/finding-what-ran.md) | Runbook | `crates/p-robe/doc/finding-what-ran.md` |
 | [Rating a call by its parameters](../../crates/p-robe/doc/rating-a-call.md) | Explanation | `crates/p-robe/doc/rating-a-call.md` |
 | [p-roc - specification (draft)](../../crates/p-roc/SPEC.md) | - | `crates/p-roc/SPEC.md` |
+| [p-rover](../../crates/p-rover/README.md) | - | `crates/p-rover/README.md` |
 | [p-rover - specification (draft)](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
 | [p-usher](../../crates/p-usher/README.md) | - | `crates/p-usher/README.md` |
 | [p-usher - specification (draft)](../../crates/p-usher/SPEC.md) | - | `crates/p-usher/SPEC.md` |

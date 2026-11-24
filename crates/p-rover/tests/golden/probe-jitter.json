@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "subcommand": "probe jitter",
+  "host": "testhost",
+  "started_at": "2026-11-06T21:20:00Z",
+  "mode": "probe",
+  "cost": "heavy",
+  "escaped_records": 0,
+  "clipped_records": 0,
+  "unreadable": [],
+  "records": [
+    {"type":"jitter_plan","program":"cyclictest","args":["--quiet","--mlockall","--policy=fifo","--priority=80","--interval=1000","--distance=0","--threads=2","--affinity=2-3","--mainaffinity=0-1","--duration=10s","--histogram=100"],"cpus":"2-3","main_cpus":"0-1","priority":80,"interval_us":1000,"threshold_us":100,"duration_s":10},
+    {"type":"guard","guard":"isolation","checked":["live isolated set: 2-3","declared isolated set (grub): 2-3"],"matched":[],"unreadable":[],"refuses":false},
+    {"type":"guard","guard":"rt-threads","checked":["userspace FIFO/RR threads with priority > 0 and DEADLINE threads allowed onto 2-3"],"matched":[],"unreadable":[],"refuses":false},
+    {"type":"guard","guard":"fieldbus-master","checked":["packet sockets with ethertype 0x88a4, 0x8892 or on an interface matching [\"lan*\"]","network devices bound to vfio-pci, uio_pci_generic, igb_uio","modules ec_master, ec_generic"],"matched":[],"unreadable":[],"refuses":false},
+    {"type":"guard","guard":"site","checked":["process comms against [\"^seat-holder$\"]","path /nonexistent/p-rover-seat"],"matched":[],"unreadable":[],"refuses":false},
+    {"type":"guard","guard":"lock","checked":[],"matched":[],"unreadable":["no probe lock exists: the probe ledger is not built"],"refuses":true},
+    {"type":"refusal","reasons":["guard lock"]}
+  ],
+  "restored": [],
+  "findings": []
+}

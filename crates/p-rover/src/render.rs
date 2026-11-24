@@ -23,7 +23,8 @@ fn scalar(v: &Value) -> String {
 #[must_use]
 pub fn text(r: &Report) -> String {
     let mut o = String::new();
-    let _ = writeln!(o, "{} on {} at {} (observe, cost {:?})", r.subcommand, r.host, r.started_at, r.cost);
+    let mode = serde_json::to_value(r.mode).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let _ = writeln!(o, "{} on {} at {} ({mode}, cost {:?})", r.subcommand, r.host, r.started_at, r.cost);
     for u in &r.unreadable {
         let _ = writeln!(o, "unreadable {}: {}", u.source, u.reason);
     }

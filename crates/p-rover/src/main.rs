@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_roc::{CpuSet, Root};
 use p_rover::analyze;
+use p_rover::probe::jitter;
 use p_rover::observe::{clock, cmdline, hung, irq, lastboot, nic, procs, sched, serial};
 use p_rover::{Config, Env, Error, Report, render};
 
@@ -19,7 +20,7 @@ enum Format {
 
 /// Diagnoses realtime behaviour of a Linux host. Exit codes: 0 nothing above
 /// info, 1 warnings, 2 critical findings, 3 the diagnostic failed, 4 refused
-/// (bad arguments or a limit).
+/// (bad arguments, a limit, a guard, a missing --arm).
 #[derive(Parser)]
 #[command(name = "prover", version)]
 struct Cli {
@@ -137,6 +138,30 @@ enum Cmd {
         #[arg(long, default_value_t = irq::DEFAULT_TOP)]
         top: usize,
     },
+    /// Probes load the host or change knobs; each refuses without --arm, outside the configured limits, or when a guard matches.
+    Probe {
+        #[command(subcommand)]
+        probe: ProbeCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProbeCmd {
+    /// cyclictest on the isolated CPUs: latency per CPU and the count over the threshold (cost: heavy).
+    Jitter {
+        /// Run it; without this the probe only reports its guards and refuses.
+        #[arg(long)]
+        arm: bool,
+        /// How long cyclictest runs, at most `[probe.jitter] max_duration`.
+        #[arg(long, default_value = "60s", value_parser = humantime::parse_duration)]
+        duration: Duration,
+    },
+    /// Loopback NIC sweep; refused: this version does not have it.
+    NicSweep {
+        /// Ignored.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
+    },
 }
 
 fn run(cli: &Cli) -> Result<Report, Error> {
@@ -173,6 +198,12 @@ fn run(cli: &Cli) -> Result<Report, Error> {
         }
         Cmd::Cmdline => cmdline::run(&env),
         Cmd::Irq { duration, top } => irq::run(&env, &irq::Args { duration: *duration, top: *top }),
+        Cmd::Probe { probe: ProbeCmd::Jitter { arm, duration } } => {
+            jitter::run(&env, &jitter::Args { arm: *arm, duration: *duration })
+        }
+        Cmd::Probe { probe: ProbeCmd::NicSweep { .. } } => {
+            Err(Error::Refused("probe nic-sweep is not built in this version".into()))
+        }
     }
 }
 

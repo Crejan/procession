@@ -55,6 +55,9 @@ fn irq_runs_the_shortest_window() {
 fn refusals_and_usage_errors_exit_4() {
     assert_eq!(prover(&["irq", "--duration", "5m"]).status.code(), Some(4));
     assert_eq!(prover(&["nosuch"]).status.code(), Some(4));
+    let sweep = prover(&["probe", "nic-sweep", "lan0", "--arm"]);
+    assert_eq!(sweep.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&sweep.stderr).contains("not built"));
     assert_eq!(prover(&["--help"]).status.code(), Some(0));
 }
 

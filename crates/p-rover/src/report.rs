@@ -30,6 +30,8 @@ pub enum Cost {
 pub enum Mode {
     /// Reads only.
     Observe,
+    /// Loads the host or changes knobs (`p-rover probe`).
+    Probe,
 }
 
 /// How serious a finding is.
@@ -115,7 +117,7 @@ pub struct Report {
     pub host: String,
     /// When the run started, RFC 3339 UTC.
     pub started_at: String,
-    /// Always `observe` for the subcommands outside `probe`.
+    /// `observe`, or `probe` for the subcommands under `probe`.
     pub mode: Mode,
     /// Light or heavy.
     pub cost: Cost,
@@ -138,6 +140,10 @@ pub struct Report {
     /// The findings as written: after the rule, with their flags. Filled by [`Report::sanitize`].
     #[serde(rename = "findings")]
     pub findings_json: Vec<Box<RawValue>>,
+    /// A probe refused (a guard, a limit, a missing `--arm`): exit code 4 (not serialized; the
+    /// reasons are a record).
+    #[serde(skip)]
+    pub refused: bool,
 }
 
 impl Report {
@@ -159,6 +165,7 @@ impl Report {
             restored: Vec::new(),
             findings: Vec::new(),
             findings_json: Vec::new(),
+            refused: false,
         }
     }
 
@@ -217,9 +224,13 @@ impl Report {
         }
     }
 
-    /// The process exit code the findings call for: 0 nothing above info, 1 warnings, 2 critical.
+    /// The process exit code: 4 when a probe refused, else what the findings call for: 0 nothing
+    /// above info, 1 warnings, 2 critical.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
+        if self.refused {
+            return 4;
+        }
         match self.findings.iter().map(|f| f.severity).max() {
             Some(Severity::Crit) => 2,
             Some(Severity::Warn) => 1,

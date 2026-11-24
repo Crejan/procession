@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 use p_roc::CpuSet;
+use regex::Regex;
 use serde::Deserialize;
 
 use crate::error::Error;
@@ -45,8 +46,7 @@ pub struct IrqConfig {
     pub expected: BTreeMap<String, String>,
 }
 
-/// `[probe]`. Only `ledger_dir` is used by the observe subcommands; the rest is
-/// read and checked now so a configuration written for the probes is not refused.
+/// `[probe]`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProbeConfig {
@@ -74,24 +74,18 @@ impl Default for ProbeConfig {
     }
 }
 
-/// `[probe.jitter]`.
-#[derive(Clone, Debug, Deserialize)]
+/// `[probe.jitter]`. Every key must be set for the probe to run: a probe needs explicit limits.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JitterConfig {
     /// Longest run accepted (`"5m"`).
-    pub max_duration: String,
-    /// SCHED_FIFO priority.
-    pub priority: u8,
+    pub max_duration: Option<String>,
+    /// SCHED_FIFO priority of the measuring threads.
+    pub priority: Option<u8>,
     /// cyclictest interval.
-    pub interval_us: u32,
+    pub interval_us: Option<u32>,
     /// Count samples over this latency.
-    pub threshold_us: u32,
-}
-
-impl Default for JitterConfig {
-    fn default() -> Self {
-        Self { max_duration: "5m".into(), priority: 80, interval_us: 1000, threshold_us: 100 }
-    }
+    pub threshold_us: Option<u32>,
 }
 
 /// `[probe.nic_sweep]`.
@@ -171,7 +165,20 @@ impl Config {
         let fail = |detail: String| Error::Config { path: p.display().to_string(), detail };
         let cfg = if explicit { read_toml(p)? } else { read_toml_optional(p)?.unwrap_or_default() };
         cfg.irq_expectations().map_err(fail)?;
+        cfg.guard_processes().map_err(fail)?;
         Ok(cfg)
+    }
+
+    /// The compiled `[probe] guard_processes`.
+    ///
+    /// # Errors
+    /// With the offending pattern when a regex is invalid.
+    pub fn guard_processes(&self) -> Result<Vec<Regex>, String> {
+        self.probe
+            .guard_processes
+            .iter()
+            .map(|p| Regex::new(p).map_err(|e| format!("[probe] guard_processes {p:?}: {e}")))
+            .collect()
     }
 
     /// The compiled `[irq] expected` table.
