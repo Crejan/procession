@@ -68,10 +68,10 @@ fn every_variant_that_holds_a_string_is_clean_whatever_it_holds() {
                 SignError::Rejected { stderr: s.into() },
             ] {
                 clean("SignError", &e);
-                // What the program said is not in `Display`; it is available escaped and bounded for a log.
-                if let Some(detail) = e.log_detail() {
-                    assert_clean_in("SignError::log_detail", &detail);
-                    assert!(detail.chars().count() <= p_act::sign::MAX_LOG_DETAIL_CHARS);
+                // What the program said is not in `Display`.
+                let carries_stderr = matches!(&e, SignError::Rejected { .. } | SignError::CertificateNotVerified(_))
+                    || matches!(&e, SignError::Tool { stderr, .. } if !stderr.is_empty());
+                if carries_stderr {
                     assert!(!e.to_string().contains("xxxxxxxx"), "stderr is not forwarded by Display");
                 }
             }

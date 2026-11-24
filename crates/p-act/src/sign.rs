@@ -159,7 +159,7 @@ pub enum SignError {
     Holder(String),
     #[error("the signature carries a certificate, and a plain key was expected")]
     UnexpectedCertificate,
-    #[error("ssh-keygen did not accept the certificate (its own words are in `SignError::log_detail`)")]
+    #[error("ssh-keygen did not accept the certificate")]
     CertificateNotVerified(String),
     #[error("ssh-keygen printed no signing key for the certificate")]
     NoIssuer,
@@ -177,32 +177,10 @@ pub enum SignError {
     Run(#[from] io::Error),
     #[error("ssh-keygen failed ({})", shown(status, 64))]
     Tool { status: String, stderr: String },
-    #[error("signature rejected by ssh-keygen (its own words are in `SignError::log_detail`)")]
+    #[error("signature rejected by ssh-keygen")]
     Rejected { stderr: String },
     #[error(transparent)]
     Document(#[from] ParseError),
-}
-
-/// The longest text of a child program's standard error that [`SignError::log_detail`] returns, in characters.
-pub const MAX_LOG_DETAIL_CHARS: usize = 512;
-
-impl SignError {
-    /// What the program that was run said (its standard error, or for a rejected signature what it printed), **escaped
-    /// and cut to [`MAX_LOG_DETAIL_CHARS`] characters**, for a log and for nobody else: it is not in `Display`, which
-    /// carries a class and the exit status only, so a caller that prints the error forwards nothing the program wrote.
-    #[must_use]
-    pub fn log_detail(&self) -> Option<String> {
-        match self {
-            SignError::Tool { stderr, .. }
-            | SignError::Rejected { stderr }
-            | SignError::CertificateNotVerified(stderr)
-                if !stderr.is_empty() =>
-            {
-                Some(shown(stderr, MAX_LOG_DETAIL_CHARS))
-            }
-            _ => None,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
