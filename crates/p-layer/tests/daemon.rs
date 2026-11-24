@@ -1,6 +1,6 @@
 //! The daemon on a real Unix socket, reading a p-roc fixture tree. (A Unix socket binds in a short directory of
 //! /tmp/claude, /tmp or the system's temporary directory, whichever exists and is writable. Where none can be made,
-//! a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.)
+//! or a sandbox refuses the bind with EPERM, a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.)
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -20,7 +20,7 @@ use p_layer::ui::Assets;
 use p_layer::view::{Sampled, Sampler};
 use p_roc::Root;
 use serde_json::{Value, json};
-use tokio::net::UnixStream;
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -122,14 +122,29 @@ fn fixture(base: &Path) -> Root {
     Root::new(proc, sys, base.join("dev"))
 }
 
-/// A new directory with a path short enough for a Unix socket; removed when dropped.
+/// A new directory with a path short enough for a Unix socket, mode 0700 whatever the umask; removed when dropped.
 fn socket_dir() -> Option<tempfile::TempDir> {
-    [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
+    let dir = [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
         .into_iter()
         .filter(|d| d.is_dir())
         .find_map(|d| {
             tempfile::Builder::new().prefix("py").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
-        })
+        })?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    Some(dir)
+}
+
+/// `EPERM`, 1 on Linux and macOS.
+const EPERM: i32 = 1;
+
+/// `bind_unix`, skipped only where the sandbox refuses the bind with EPERM. The daemon's own refusals are
+/// errors without an OS error number, so they and every other error fail the test.
+fn bind(sock: &Path) -> Option<UnixListener> {
+    match bind_unix(sock) {
+        Ok(listener) => Some(listener),
+        Err(e) if e.raw_os_error() == Some(EPERM) => skipped(&format!("cannot bind a Unix socket here: {e}")),
+        Err(e) => panic!("bind_unix {}: {e}", sock.display()),
+    }
 }
 
 fn skipped<T>(why: &str) -> Option<T> {
@@ -152,10 +167,9 @@ type Ws = tokio_tungstenite::WebSocketStream<UnixStream>;
 impl World {
     async fn start() -> Option<World> {
         let Some(base) = socket_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
-        fs::set_permissions(base.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = fixture(base.path());
         let sock = base.path().join("s");
-        let Ok(listener) = bind_unix(&sock) else { return skipped("cannot bind a Unix socket here") };
+        let listener = bind(&sock)?;
         let (moved, started) = (Arc::new(Mutex::new(Duration::ZERO)), Instant::now());
         let clock = {
             let moved = Arc::clone(&moved);
@@ -693,7 +707,7 @@ fn vendored_files_are_the_recorded_ones() {
 async fn the_peer_of_a_real_socket_is_the_calling_user() {
     let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
     let sock = base.path().join("s");
-    let Some(listener) = bind_unix(&sock).ok().or_else(|| skipped("cannot bind a Unix socket here")) else { return };
+    let Some(listener) = bind(&sock) else { return };
     assert_eq!(fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o666);
     let _client = UnixStream::connect(&sock).await.unwrap();
     let (_stream, caller) = accept_local(&listener).await.unwrap().expect("the kernel names the peer");
@@ -721,9 +735,7 @@ async fn the_socket_directory_is_writable_only_by_the_daemon() {
     if p_ermit::peer::own_uid() != 0 {
         assert!(refusal(Path::new("/")).contains("is owned by uid 0"), "{}", refusal(Path::new("/")));
     }
-    let Some(_listener) = bind_unix(&made.join("s")).ok().or_else(|| skipped("cannot bind a Unix socket here")) else {
-        return;
-    };
+    let Some(_listener) = bind(&made.join("s")) else { return };
     assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o755);
     assert_eq!(fs::metadata(made.join("s")).unwrap().permissions().mode() & 0o777, 0o666);
 }
