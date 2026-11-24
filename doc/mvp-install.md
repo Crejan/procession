@@ -103,19 +103,38 @@ stage 2 form, the only form the built broker reads.
   or ECDSA P-256; the four are different and none is another person's or a
   host's. `verified_on` is a date `YYYY-MM-DD`, read and not used.
 - `hosts` is a list of `{name, key}`: a host that runs a service, and its
-  SSH host public key.
+  SSH host public key. It may be empty (`"hosts": []`, the broker starts);
+  a missing `hosts` member is refused.
 - `groups` is a list of names and may be empty or absent.
 - A name is `[A-Za-z0-9._-]`, at most 64 characters, and appears once.
+
+The host's name. The broker takes the host from the call and looks it up in
+`hosts` exactly, byte for byte: no case folding, nothing done with a
+trailing dot. It verifies the request under the principal
+`<service>@<host>`, with that host's key as the authority. The service
+refuses a call whose host is not its own `host` setting. A host's name is
+1 to 64 bytes of `[A-Za-z0-9._-]`; a bare name without a dot is taken.
+Nothing compares it with a DNS or TLS name. So these four are the same
+bytes: the host's name in the site file, the service's `host` setting, the
+`@host` part of the principal of the service key's certificate, and the
+host the agent's bundle gives for the service. The DNS name clients dial
+and the name in a TLS certificate are separate and may differ.
 
 `directory.json`, `crates/p-age/contrib/directory.json` as the example:
 
 - All five members are required: `v` (1), `source` (`model`, `freeipa` or
   `hosted-ldap`), `as_of` (UTC to the second, not more than 60 seconds
   ahead of the broker's clock), `active` (a list of names), `members` (a
-  mapping from a group to names; a name there must be in `active`).
+  mapping from a group to names; a name there must be in `active`). No
+  other member: an unknown one is refused. `blocked` and `groups` are not
+  members, and a file that has either is invalid.
 - A person is enabled exactly if the site file has the row and `active` has
-  the name. Without a valid `directory.json` the broker starts, admits
-  nobody, and `page status` exits 5.
+  the name. A name in `active` that is no person of the site file is
+  ignored and only counted: `page status` lists it, and one log entry at
+  start counts it (`directory-sets:names=N,...`; with `log` `"stderr"` that
+  is a line on standard error, in the journal). So `active` holds only
+  persons of the site file. Without a valid `directory.json` the broker
+  starts, admits nobody, and `page status` exits 5.
 - `as_of` never ages the file. `Directory::from_file` in
   `crates/p-age/src/site.rs` refuses the file only if `as_of` is not a UTC
   time to the second or lies more than 60 seconds ahead of the broker's
@@ -192,7 +211,7 @@ prepared; the piece that builds each one confirms or changes it.
 | service key and its certificate | `/etc/player/service-key`, the certificate beside it |
 | site CA, public half | `/etc/player/site-ca.pub` |
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700 |
-| change socket | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group; the daemon also checks the peer's uid. Pending the designer's confirmation on ws-u3v |
+| change socket | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group, looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
@@ -972,6 +991,19 @@ settings file, site file or `directory.json`, a renewed TLS pair. What
 does not: a certificate added to or removed from `/etc/page/certificates`
 (read again within a minute).
 
+### The hosts list and the order of a first roll-out
+
+The broker starts with `"hosts": []`. A call for a host that is not in the
+list is refused `bad-request` when the broker vets it, before it is held:
+the person sees nothing, and the agent gets refused, invalid. The site file
+is read only at start, so a host added to the list counts only after a
+restart. The order of a first roll-out:
+
+1. The broker, with an empty hosts list.
+2. The service guest.
+3. Its SSH host key's public half into the site file's `hosts`.
+4. The broker again, with a restart.
+
 ## 10. The p-layer guest, in order
 
 As root on the guest, in the unpacked archive.
@@ -1113,16 +1145,28 @@ point is open. Neither side is bent here.
    (`BrokerBlock` in `crates/p-act/src/service/settings.rs`); pledge's
    hold the PEM text and the key line (`BrokerEntry` in
    `crates/p-ledge/src/config.rs`).
-4. **The change socket** of section 2 is the roll-out's form and is
-   pending the designer's confirmation on ws-u3v. The daemon has no such
-   socket and no settings key for it: `Config` in
-   `crates/p-layer/src/config.rs` refuses an unknown key, and
-   `crates/p-layer/src/server.rs` binds the view socket only. The tool
-   side's earlier sketch was a socket owned by the service account, 0600.
+4. **The change socket** of section 2 is the roll-out's form, confirmed by
+   the designer: root's socket in `/run/p-layer`, group `player-change`,
+   0660; the daemon admits exactly the uid of the configured account; two
+   settings, the account and the group, looked up by name at start, where
+   an unknown name, uid 0 or gid 0 stops the start and fails
+   `player check`; without them no change socket is bound. Reserved, not
+   built: the daemon has no such socket and no settings key for it today
+   (`Config` in `crates/p-layer/src/config.rs` refuses an unknown key, and
+   `crates/p-layer/src/server.rs` binds the view socket only).
 5. **The site file's form.** The built broker reads the stage 2 form of
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
    forms freeze with stage 3.
+6. **A TLS key from systemd's credentials**, after the first installation.
+   For a later switch to TLS from a site CA, the roll-out's side proposes
+   `LoadCredential=`. The secret rule (`check_secret_owner_and_mode` in
+   `crates/p-ermit/src/settings.rs`: a regular file, no permission bit for
+   group or others, owned by root or the running user) takes a file owned
+   by the service's account at 0400. Whether systemd delivers that, or a
+   root-owned file with an access list, is to be seen on a Debian 13 guest:
+   in a unit with `LoadCredential=` and `User=`, run `stat -c '%U %G %a'`
+   and `getfacl` on the file under `$CREDENTIALS_DIRECTORY`.
 
 Settled on 2026-11-24 and built here: the administrators' group reaches
 the unit through a drop-in, not through the shipped unit; both programs
