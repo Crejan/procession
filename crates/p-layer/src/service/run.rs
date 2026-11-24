@@ -66,8 +66,25 @@ pub fn serve(config: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// What a successful `player service check` did not look at.
-const NOT_CHECKED: &str = "player service check: not checked: binding `listen`, reaching the broker, the used-identifier \
-                           directory (`serve` makes it), the daemon's socket, and the account it runs as";
+const NOT_CHECKED: &str = "player service check: not checked: binding `listen`, reaching the broker, the daemon's \
+                           socket, the account it runs as, and whether that account owns the used-identifier directory";
+
+/// The used-identifier directory must be there: `serve` runs as its account and can make it only where that account may
+/// write the parent, and sets its mode to 0700, which only its owner may.
+///
+/// # Errors
+/// It is missing or not a directory.
+pub fn check_used_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(format!("used_dir: {} is not a directory", dir.display())),
+        Err(e) => Err(format!(
+            "used_dir: {}: {}; make it for the service's account, mode 0700 (serve does not run as root)",
+            dir.display(),
+            e.kind()
+        )),
+    }
+}
 
 /// `player service check`: reads and checks what `serve` would read, makes and binds nothing. The lines to print.
 ///
@@ -77,6 +94,7 @@ pub fn check(config: Option<PathBuf>) -> Result<Vec<String>, String> {
     let path = path_or_default(config);
     let settings = Settings::load(&path)?;
     settings.shared()?;
+    check_used_dir(&settings.used_dir)?;
     let listener = settings.http_settings()?;
     if let Some(files) = listener.tls() {
         p_act::service::http_tls::TlsServer::load(files).map_err(|e| e.to_string())?;
@@ -87,6 +105,49 @@ pub fn check(config: Option<PathBuf>) -> Result<Vec<String>, String> {
         format!("player service check: `player service serve` would start with {}", path.display()),
         NOT_CHECKED.into(),
     ])
+}
+
+/// `player service status`: whether the service on this host is ready, from outside the process (it has no control
+/// socket). The line to print.
+///
+/// # Errors
+/// Not ready, and the first reason.
+pub fn status(config: Option<PathBuf>) -> Result<String, String> {
+    let settings = Settings::load(&path_or_default(config))?;
+    readiness(&settings, &|address| {
+        std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2)).is_ok()
+    })
+}
+
+/// Ready when the daemon answers `GET /api/host` with 200 on `daemon_socket`, the broker settings load as `serve` loads
+/// them, and something accepts on `listen` (on the loopback address of its family for an unspecified one). `serve` binds
+/// only after it has loaded its settings and built its broker link, so a listener means those were done; whether the
+/// broker can be reached is known to nobody before a call (the link connects per call).
+///
+/// # Errors
+/// Not ready, and the first reason.
+pub fn readiness(settings: &Settings, accepts: &dyn Fn(std::net::SocketAddr) -> bool) -> Result<String, String> {
+    let socket = settings.daemon_socket.display();
+    match super::daemon::get(&settings.daemon_socket, "/api/host", std::time::Duration::from_secs(5)) {
+        Ok(reply) if reply.status == 200 => {}
+        Ok(reply) => return Err(format!("not ready: the daemon at {socket} answers /api/host with {}", reply.status)),
+        Err(why) => return Err(format!("not ready: the daemon at {socket}: {why}")),
+    }
+    settings.shared().map_err(|why| format!("not ready: the broker settings: {why}"))?;
+    let mut address = settings.http_settings().map_err(|why| format!("not ready: {why}"))?.listen();
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    if !accepts(address) {
+        return Err(format!("not ready: nothing accepts on {address}"));
+    }
+    Ok(format!(
+        "player service status: ready: the daemon answers on {socket}, the broker settings load, {address} accepts"
+    ))
 }
 
 /// The key, the host and the directory of the service's key for `settings`.
@@ -139,5 +200,16 @@ mod tests {
         assert!(refuse_root(1000, 0).is_err(), "an effective root is root");
         assert!(refuse_root(0, 1000).is_err(), "a real root can become root again");
         assert!(refuse_root(998, 998).is_ok());
+    }
+
+    #[test]
+    fn check_reports_a_missing_used_directory_as_a_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_used_dir(dir.path()).is_ok());
+        let missing = check_used_dir(&dir.path().join("used")).unwrap_err();
+        assert!(missing.starts_with("used_dir: "), "{missing}");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(check_used_dir(&file).is_err());
     }
 }

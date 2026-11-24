@@ -134,6 +134,20 @@ mod tests {
         assert_eq!(names(&value["broker"]), BROKER_MEMBERS.iter().map(|m| (*m).to_owned()).collect());
     }
 
+    /// The rule is p-act's (`HttpSettings::configured`); this is that the service's reader, and so `serve` and `check`,
+    /// applies it.
+    #[test]
+    fn a_listener_off_loopback_without_tls_is_refused() {
+        let mut value: serde_json::Value = serde_json::from_str(include_str!("../../contrib/player.json")).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("tls_cert");
+        object.remove("tls_key");
+        let error = Settings::parse(&value.to_string()).unwrap_err();
+        assert!(error.starts_with("listen: not a loopback address"), "{error}");
+        value["listen"] = "127.0.0.1:8444".into();
+        assert!(Settings::parse(&value.to_string()).is_ok());
+    }
+
     #[test]
     fn a_member_of_the_local_form_or_a_missing_host_is_refused() {
         let text = include_str!("../../contrib/player.json");

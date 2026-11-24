@@ -169,6 +169,7 @@ struct Rig {
     agent: Signer,
     log: Arc<Mutex<Vec<String>>>,
     sock: PathBuf,
+    settings: Settings,
     dir: tempfile::TempDir,
 }
 
@@ -208,7 +209,7 @@ impl Rig {
             .with_clock(site.service_clock());
         service.actions.names = Box::new(names);
         let agent = agent(p);
-        Some(Rig { site, broker, service, agent, log, sock, dir })
+        Some(Rig { site, broker, service, agent, log, sock, settings, dir })
     }
 
     /// One call of jan's agent: what the agent is told, and the service's log line for it.
@@ -318,4 +319,29 @@ fn the_threads_view_through_the_service_shows_only_the_persons_own_processes() {
     // A filter does not reach past the person: eva's thread by its own name is not there either.
     let (outcome, _) = rig.call("player threads", &["text=eva"]);
     assert_eq!(record(&outcome)["threads"], serde_json::json!([]));
+}
+
+/// The listener's part is the test's (no TCP port can be bound here): what is checked of it is the address asked.
+#[test]
+fn status_is_ready_only_when_the_daemon_answers_the_broker_settings_load_and_the_listener_accepts() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let asked = Mutex::new(Vec::new());
+    let accepts = |yes: bool| {
+        let asked = &asked;
+        move |address: std::net::SocketAddr| {
+            asked.lock().unwrap().push(address.to_string());
+            yes
+        }
+    };
+    let no_daemon = run::readiness(&rig.settings, &accepts(true)).unwrap_err();
+    assert!(no_daemon.starts_with("not ready: the daemon at "), "{no_daemon}");
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    let no_listener = run::readiness(&rig.settings, &accepts(false)).unwrap_err();
+    assert!(no_listener.starts_with("not ready: nothing accepts on 127.0.0.1:8444"), "{no_listener}");
+    assert!(run::readiness(&rig.settings, &accepts(true)).unwrap().contains("ready"));
+    let mut broken = rig.settings.clone();
+    broken.broker.site_ca = rig.dir.path().join("absent.pub");
+    let no_broker = run::readiness(&broken, &accepts(true)).unwrap_err();
+    assert!(no_broker.starts_with("not ready: the broker settings: broker.site_ca"), "{no_broker}");
+    assert_eq!(*asked.lock().unwrap(), ["127.0.0.1:8444", "127.0.0.1:8444"], "asked only once the rest was ready");
 }

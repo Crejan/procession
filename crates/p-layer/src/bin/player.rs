@@ -49,6 +49,12 @@ enum ServiceCommand {
         #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
+    /// Whether the service on this host is ready: the daemon answers, the broker settings load, `listen` accepts. Exit 0
+    /// or 3.
+    Status {
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
     /// Make the service's key and its certificate from the host key, or renew it.
     Setup {
         #[arg(short, long, value_name = "PATH")]
@@ -65,6 +71,7 @@ fn service(command: ServiceCommand) -> ExitCode {
     let done = match command {
         ServiceCommand::Serve { config } => run::serve(config).map(|()| Vec::new()),
         ServiceCommand::Check { config } => run::check(config),
+        ServiceCommand::Status { config } => run::status(config).map(|line| vec![line]),
         ServiceCommand::Setup { config, if_due } => run::setup(config, if_due).map(|line| vec![line]),
     };
     match done {
