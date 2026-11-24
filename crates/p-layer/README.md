@@ -20,6 +20,25 @@ The read-only daemon of phase 1:
   does, and the socket's directory with `serve`'s check if it is there;
   binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
   what it did not check: what only binding shows.
+- The views on the command line, from the running daemon over its socket,
+  as the calling user; each takes `-c/--config PATH` (the socket is the
+  file's `socket`, as for `serve`) and `--format text|json` (`text`
+  default: tables with a header line; `json`: the route's record as it
+  came):
+  - `player host`: the record of `/api/host`.
+  - `player threads [--kind K] [--cpu N] [--policy P] [--unit U] [--text T]`:
+    the record of `/api/threads` with the filter; the route checks it
+    (`--unit` is refused there: not built).
+  - `player irqs`: the record of `/api/irqs`.
+  - `player kernel`: the record of `/api/kernel`.
+
+  Exit 0, 3 when the daemon cannot be reached (the message names the
+  socket) or fails, 4 when it refuses the request (the message is its
+  `check` and `message`) or on a usage error. A string of a record is
+  printed as the daemon wrote it when it passes p-ermit's rule (no control
+  character, no bidirectional mark), else escaped by that rule
+  (`p_ermit::text::escape`); `--format json` prints nothing and exits 3
+  when the record fails the rule.
 - `GET /api/host`, `/api/threads`, `/api/irqs`, `/api/kernel`: JSON records
   with `schema_version`, read through p-roc.
 - `GET /`, `/threads`, `/irqs`, `/kernel`: the pages Host, Threads, IRQs
@@ -78,7 +97,8 @@ The read-only daemon of phase 1:
 - Tuning, workspaces and units, logs, debug wrappers, the change journal,
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
-- Every CLI command but `serve`, `check` and `service`, and the TUI.
+- Every CLI command but `serve`, `check`, `service` and the four views,
+  and the TUI.
 - The service's change tools and the change socket; the service's units.
 - Any privilege code and acting as a user. The keys
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
@@ -92,10 +112,13 @@ The read-only daemon of phase 1:
 player serve                      # /etc/p-layer.toml, or the defaults if it is missing
 player serve --config ./p-layer.toml
 player check --config ./p-layer.toml   # what serve would refuse, nothing bound
+player threads --kind irq              # the threads view of the running daemon, as a table
+player kernel --format json            # the record of /api/kernel
 ```
 
 `player serve` exits 0 on SIGTERM or SIGINT and removes its socket; it
 exits 3 when the configuration is refused or a listener cannot be bound.
+Every command exits 4 on a usage error.
 Reading needs no privilege; what the running user cannot read is listed in
 the `unreadable` member of a record.
 
