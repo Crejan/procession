@@ -84,14 +84,14 @@ stage_bundle() {
 
 # The steps that run inside the container, in the order of a full run. `--only STEP` takes one of these. `package` is in a
 # full run only with --package.
-INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect"
+INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect"
 # step_script STEP: the script of inside/ and its arguments for that step, as words (none has a space). Returns 1 for a name
 # that is not a step. prepare takes the commit and the Rust version from COMMIT and RUST. This is the one place that says
 # which script a step is; the full run, `--only` and the record of commands all read it.
 step_script() {
   case "$1" in
     prepare) echo "prepare.sh ${COMMIT:-} ${RUST:-}" ;;
-    fetch|clippy|clippy-sets|pact-guard|probe-test-verbs) echo "user-step.sh $1" ;;
+    fetch|clippy|clippy-sets|pact-guard|probe-test-verbs|player-service) echo "user-step.sh $1" ;;
     test-umask-022|test-umask-002|test-umask-077) echo "user-step.sh test ${1#test-umask-}" ;;
     admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|package|collect) echo "root-step.sh $1" ;;
     *) return 1 ;;
