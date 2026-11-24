@@ -106,6 +106,14 @@ by one path for a person's agent and for a person's browser.
   approved act to the daemon over a socket that only its account can
   open: the person, the call's identifier, the act. It decides nothing
   about who may what.
+- **The service's account and the change socket.** The account is
+  `player-svc`. Whoever holds it can act as any person with a login on the
+  host, within the table of what may be changed. The change socket is
+  root's, group `player-change`, mode 0660, in `/run/p-layer`; the daemon
+  admits exactly the uid of the configured account. Two settings of the
+  daemon, the account and the group, are looked up by name at start; an
+  unknown name, uid 0 or gid 0 stops the start and fails `player check`.
+  Without them no change socket is bound. Not built.
 - **The person becomes a uid.** The person named in the approval must be
   a POSIX login that resolves on the host to a uid that is neither root
   nor a system account. No such account, or no answer from the account
