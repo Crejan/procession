@@ -210,7 +210,7 @@ pub enum Applied {
 }
 
 impl Applied {
-    fn failed(e: &io::Error) -> Self {
+    pub(crate) fn failed(e: &io::Error) -> Self {
         if sys::is_gone(e) {
             return Self::Gone;
         }
