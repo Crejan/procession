@@ -302,19 +302,25 @@ pub fn read_thread(root: &Root, tgid: i32, tid: i32) -> Result<Option<ThreadInfo
 /// # Errors
 /// When the process list itself cannot be read.
 pub fn rt_threads(root: &Root) -> Result<Scan<ThreadInfo>, Error> {
-    let mut scan = Scan::default();
+    walk(root, |tgid, tid| read_thread(root, tgid, tid))
+}
+
+/// Calls `read` for every thread of every process: `Ok(None)` skips it, a thread that is gone is
+/// skipped silently, any other error is listed.
+fn walk<T>(root: &Root, mut read: impl FnMut(i32, i32) -> Result<Option<T>, Error>) -> Result<Scan<T>, Error> {
+    let mut out = Scan::default();
     for tgid in numeric_entries(&root.proc)? {
         let Ok(tids) = numeric_entries(&root.proc.join(tgid.to_string()).join("task")) else { continue };
         for tid in tids {
-            match read_thread(root, tgid, tid) {
-                Ok(Some(t)) => scan.items.push(t),
+            match read(tgid, tid) {
+                Ok(Some(t)) => out.items.push(t),
                 Ok(None) => {}
                 Err(e) if e.is_gone() => {}
-                Err(e) => scan.unreadable.push(Unreadable::new(format!("{tgid}/{tid}"), &e)),
+                Err(e) => out.unreadable.push(Unreadable::new(format!("{tgid}/{tid}"), &e)),
             }
         }
     }
-    Ok(scan)
+    Ok(out)
 }
 
 /// One thread as `procs` and `sched` need it: `stat` for every thread,
@@ -347,23 +353,54 @@ impl Task {
 /// # Errors
 /// When the process list itself cannot be read.
 pub fn scan(root: &Root, keep: impl Fn(&Stat) -> bool) -> Result<Scan<Task>, Error> {
-    let mut out = Scan::default();
-    for tgid in numeric_entries(&root.proc)? {
-        let Ok(tids) = numeric_entries(&root.proc.join(tgid.to_string()).join("task")) else { continue };
-        for tid in tids {
-            match read_task(root, tgid, tid, &keep) {
-                Ok(Some(t)) => out.items.push(t),
-                Ok(None) => {}
-                Err(e) if e.is_gone() => {}
-                Err(e) => out.unreadable.push(Unreadable::new(format!("{tgid}/{tid}"), &e)),
-            }
-        }
-    }
-    Ok(out)
+    walk(root, |tgid, tid| read_task(root, tgid, tid, &keep))
+}
+
+fn task_dir(root: &Root, tgid: i32, tid: i32) -> PathBuf {
+    root.proc.join(tgid.to_string()).join("task").join(tid.to_string())
+}
+
+/// `stat` of one thread, taken for rates: two samples of the same thread give its CPU share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sample {
+    /// Thread group id.
+    pub tgid: i32,
+    /// Thread id.
+    pub tid: i32,
+    /// What `stat` says.
+    pub stat: Stat,
+}
+
+/// `stat` of every thread of every process, nothing else, so a scan every half second stays cheap.
+///
+/// # Errors
+/// When the process list itself cannot be read.
+pub fn samples(root: &Root) -> Result<Scan<Sample>, Error> {
+    walk(root, |tgid, tid| {
+        Ok(Some(Sample { tgid, tid, stat: parse_stat(&read(&task_dir(root, tgid, tid).join("stat"))?)? }))
+    })
+}
+
+/// `status` of one thread.
+///
+/// # Errors
+/// When it cannot be read (see [`Error::is_gone`]) or parsed.
+pub fn read_status(root: &Root, tgid: i32, tid: i32) -> Result<Status, Error> {
+    parse_status(&read(&task_dir(root, tgid, tid).join("status"))?)
+}
+
+/// The share of one CPU, in percent, that a thread ran between two samples `elapsed` apart, from
+/// `utime + stime` in clock ticks (`ticks_per_second`, see [`crate::sys::clock_ticks`]). `None` when
+/// no time passed or the counters went backwards (the tid was reused).
+#[must_use]
+pub fn cpu_percent(before: &Stat, after: &Stat, elapsed: std::time::Duration, ticks_per_second: u64) -> Option<f64> {
+    let ran = (after.utime + after.stime).checked_sub(before.utime + before.stime)?;
+    let window = elapsed.as_secs_f64() * ticks_per_second as f64;
+    (window > 0.0).then(|| ran as f64 * 100.0 / window)
 }
 
 fn read_task(root: &Root, tgid: i32, tid: i32, keep: &impl Fn(&Stat) -> bool) -> Result<Option<Task>, Error> {
-    let dir = root.proc.join(tgid.to_string()).join("task").join(tid.to_string());
+    let dir = task_dir(root, tgid, tid);
     let stat = parse_stat(&read(&dir.join("stat"))?)?;
     if !keep(&stat) {
         return Ok(None);
@@ -509,6 +546,19 @@ mod tests {
         assert!(parse_schedstat("10 20").is_err());
         assert_eq!(irq_thread("irq/125-lan0-TxRx-0"), Some((125, "lan0-TxRx-0")));
         assert_eq!(irq_thread("kworker/0:1"), None);
+    }
+
+    #[test]
+    fn cpu_percent_of_a_reused_tid_is_none_not_a_huge_share() {
+        let st = |ticks| {
+            parse_stat(&format!(
+                "7 (t) R 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 3 0 0"
+            ))
+            .unwrap()
+        };
+        let s = std::time::Duration::from_secs(1);
+        assert_eq!(cpu_percent(&st(100), &st(150), s, 100), Some(50.0));
+        assert_eq!(cpu_percent(&st(150), &st(100), s, 100), None);
     }
 }
 
