@@ -17,6 +17,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-layer](../../crates/p-layer/README.md) | - | `crates/p-layer/README.md` |
 | [p-layer - specification (draft)](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
 | [p-ledge - specification (draft)](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
+| [The key holder protocol: what pledge and its key holder say to each other](../../crates/p-ledge/doc/holder-protocol.md) | Explanation | `crates/p-ledge/doc/holder-protocol.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
 | [p-lumber](../../crates/p-lumber/README.md) | - | `crates/p-lumber/README.md` |
 | [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
