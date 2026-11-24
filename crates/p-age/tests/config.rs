@@ -127,6 +127,35 @@ fn a_site_file_with_a_bad_key_a_bad_name_or_a_duplicate_is_refused() {
 }
 
 #[test]
+fn a_person_outside_the_login_grammar_is_not_admitted_but_can_still_be_blocked() {
+    use p_age::admin::{Command, Target};
+    use p_age::site::{LoadError, SiteError};
+    let site = |name: &str| format!(r#"{{"v":1,"persons":[{{"name":"{name}",{}}}],"hosts":[]}}"#, keys(1));
+    for name in ["Jan", "j.an", "1jan", "-jan", "jan@site", &"j".repeat(33)] {
+        match pair(&site(name), EMPTY_DIRECTORY) {
+            Err(LoadError::Site(e @ SiteError::BadPerson(_))) => {
+                assert!(e.to_string().contains("is not a person's name"), "{name}: {e}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        if name.contains('@') {
+            // Never a name under either rule.
+            continue;
+        }
+        let block = Command::Block(Target::Person(name.to_owned())).encode();
+        assert_eq!(Command::parse(&block[..block.len() - 1]), Some(Command::Block(Target::Person(name.to_owned()))));
+        let unblock = Command::Unblock(Target::Person(name.to_owned())).encode();
+        assert!(Command::parse(&unblock[..unblock.len() - 1]).is_some(), "{name}");
+        let directory =
+            format!(r#"{{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["{name}"],"members":{{}}}}"#);
+        assert!(p_age::site::Directory::from_text(&directory, std::time::SystemTime::now()).is_ok(), "{name}");
+    }
+    assert!(pair(&site("_j-1"), EMPTY_DIRECTORY).is_ok());
+    let host = format!(r#"{{"v":1,"persons":[],"hosts":[{{"name":"A.example","key":"{}"}}]}}"#, key_line(2));
+    assert!(pair(&host, EMPTY_DIRECTORY).is_ok(), "a host keeps its own rule");
+}
+
+#[test]
 fn a_persons_four_keys_are_one_object_all_present_and_all_different_and_the_site_file_says_nothing_of_enabled() {
     use p_age::site::{LoadError, SiteError};
     let site = |person: String| format!(r#"{{"v":1,"persons":[{person}],"hosts":[]}}"#);

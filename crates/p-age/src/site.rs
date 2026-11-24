@@ -22,6 +22,8 @@ pub enum SiteError {
     BadStanding { name: String, source: p_act::ParseError },
     #[error("`{}` is not a name ([A-Za-z0-9._-]+, at most 64 characters)", shown(.0))]
     BadName(String),
+    #[error("`{}` is not a person's name, the login of a Unix account ({})", shown(.0), p_ermit::text::LOGIN_RULE)]
+    BadPerson(String),
     #[error("{what} of `{}`: {}", shown(name), shown_error(source))]
     BadKey { what: &'static str, name: String, source: SignError },
     #[error("`{}` appears twice", shown(.0))]
@@ -36,7 +38,9 @@ pub enum SiteError {
     KeysClash { name: String, why: String },
 }
 
-/// A person's name or a host's name: `[A-Za-z0-9._-]+`, at most 64 characters.
+/// A host's name, and the wider rule for a person's name that is only read back or restricted by (a name of
+/// `directory.json`, the register on disk, `page block`): `[A-Za-z0-9._-]+`, at most 64 characters. A person of the
+/// site file is a login, `p_ermit::text::is_login`.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -266,8 +270,8 @@ impl SiteBase {
         }
         let mut base = SiteBase::default();
         for p in file.persons {
-            if !valid_name(&p.name) {
-                return Err(SiteError::BadName(p.name));
+            if !p_ermit::text::is_login(&p.name) {
+                return Err(SiteError::BadPerson(p.name));
             }
             let k = p.keys;
             for row in [&k.confirmed, &k.automatic, &k.delegation, &k.connection] {
