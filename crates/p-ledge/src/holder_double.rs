@@ -286,17 +286,24 @@ mod tests {
         let (mut lab, script, agent) = lab(&[Step::NotRecognised, Step::NotRecognised]);
         lab.rig.dialogs.push(hold());
         let (request, sig) = lab.make(&agent, &[], INTERNAL);
-        assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::Unavailable);
+        assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::PresenceFailed);
         assert_eq!(script.prompts().len(), 3, "asked once more after the first failure");
     }
 
     #[test]
-    fn an_ending_the_table_does_not_know_is_refused_never_a_decline() {
-        let (mut lab, _, agent) = lab(&[Step::Unknown]);
+    fn a_failed_presence_check_is_presence_failed_and_may_be_sent_again() {
+        // An ending the holder's table does not know.
+        let (mut lab, _, agent) = lab(&[Step::Unknown, Step::Yes]);
         lab.rig.dialogs.push(hold());
         let (request, sig) = lab.make(&agent, &[], INTERNAL);
-        assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::Unavailable);
-        assert_eq!(lab.results(), [("refused".to_owned(), Some("unavailable".to_owned()))]);
+        assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::PresenceFailed);
+        let failed = &lab.entries()[0];
+        assert_eq!((failed["result"].as_str(), failed["reason"].as_str()), (Some("refused"), Some("presence-failed")));
+        assert_eq!(failed["holder"], serde_json::json!({"domain": "com.apple.LocalAuthentication", "code": -1004}));
+        // Not stored: the same bytes are asked again, and the touch is the yes.
+        lab.rig.dialogs.push(hold());
+        let answer = lab.connect().ask(&request, &sig);
+        assert_eq!(lab.verifies(&request, approval(&answer)), ApprovalKind::Confirmed);
     }
 
     #[test]

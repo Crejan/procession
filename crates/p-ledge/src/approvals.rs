@@ -5,7 +5,7 @@
 //! pledge's answer to a request is final until the call's deadline. The same
 //! bytes submitted again get the same answer again from the store of answers
 //! (`answers.rs`); a verdict, an approval and a decline are kept, a passing
-//! condition (`limit`, `muted`, `unavailable`) is not. A call's identifier is
+//! condition (`limit`, `muted`, `unavailable`, `blocked`, `presence-failed`) is not. A call's identifier is
 //! used once pledge approved or the person declined; a different request under
 //! it is refused `call-used`. A request that was cancelled is over.
 //!
@@ -225,6 +225,8 @@ struct Facts {
     host_text: Option<bool>,
     /// Pledge's own exact reason for a refusal, for the person and the record; the agent hears the coarse class.
     why: Option<&'static str>,
+    /// The key holder's error domain and code of a failed presence check.
+    holder: Option<(String, i64)>,
 }
 
 /// Seconds from `now` that a stored entry is kept: to the call's deadline, but
@@ -391,6 +393,8 @@ enum OneStep {
     Declined,
     Expired(Option<&'static str>),
     Cancelled,
+    /// The presence check failed: the holder's error domain and code.
+    PresenceFailed(String, i64),
     Failed(&'static str),
 }
 
@@ -459,9 +463,13 @@ fn one_step(
         HolderEnding::Closed(Closed::Stopped) if said_no.load(Ordering::SeqCst) => OneStep::Declined,
         HolderEnding::Closed(Closed::Stopped) => OneStep::Cancelled,
         HolderEnding::Closed(Closed::Deadline) | HolderEnding::CannotAskNow => OneStep::Expired(why_not_asked),
+        HolderEnding::Failed(failure) if failure.reason == FailReason::Holder => {
+            eprintln!("pledge: the key holder failed: {}", failure.text);
+            OneStep::Failed("the key holder failed")
+        }
         HolderEnding::Failed(failure) => {
             eprintln!("pledge: the presence check failed: {} {} {}", failure.domain, failure.code, failure.text);
-            OneStep::Failed("the presence check failed")
+            OneStep::PresenceFailed(failure.domain, failure.code)
         }
         HolderEnding::KeyEnded => {
             OneStep::Failed("the confirmed approval key has ended: the hardware no longer signs with it")
@@ -671,8 +679,13 @@ fn process(
                         Dialog::Timeout
                     }
                     OneStep::Cancelled => Dialog::Cancelled,
+                    OneStep::PresenceFailed(domain, code) => {
+                        // A passing condition: not stored, not a decline, the same bytes may come again.
+                        facts.why = Some("the presence check on this machine failed: the request may be sent again");
+                        facts.holder = Some((domain, code));
+                        return refuse(PledgeReason::PresenceFailed);
+                    }
                     OneStep::Failed(why) => {
-                        // `presence-failed` is not yet a reason of p-act; until it is, `unavailable`.
                         facts.why = Some(why);
                         return refuse(PledgeReason::Unavailable);
                     }
@@ -830,6 +843,7 @@ fn entry(hash: &str, ending: &Ending, facts: &Facts) -> Value {
     put("via", facts.via_broker.then(|| Value::from("broker")));
     put("host_text", facts.host_text.map(Value::from));
     put("why", facts.why.map(Value::from));
+    put("holder", facts.holder.as_ref().map(|(domain, code)| json!({"domain": domain, "code": code})));
     Value::Object(entry)
 }
 
