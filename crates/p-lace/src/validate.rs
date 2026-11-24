@@ -75,12 +75,15 @@ pub fn account(s: &str, member: &'static str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A login: 1-64 characters of `[A-Za-z0-9._@-]`, not starting with `-`. Every login that enters place passes this;
-/// group names keep [`account`].
+/// A login: 1-64 characters of `[A-Za-z0-9._@-]`, not starting with `-`, neither `.` nor `..`. Every login that enters
+/// place passes this; group names keep [`account`].
 pub fn login(s: &str, member: &'static str) -> Result<(), Refusal> {
     let charset = s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'));
-    if s.is_empty() || s.len() > MAX_ACCOUNT || !charset || s.starts_with('-') {
-        return Err(Refusal::invalid(member, "is not a login: [A-Za-z0-9._@-], not starting with '-'"));
+    if s.is_empty() || s.len() > MAX_ACCOUNT || !charset || s.starts_with('-') || s == "." || s == ".." {
+        return Err(Refusal::invalid(
+            member,
+            "is not a login: [A-Za-z0-9._@-], not starting with '-', not '.' or '..'",
+        ));
     }
     Ok(())
 }

@@ -22,8 +22,8 @@ use tower::ServiceExt;
 
 const NOW: i64 = 1_800_000_000;
 
-/// Logins outside `[A-Za-z0-9._@-]`, or starting with `-`; uid 5000 + i is the local account `BAD_LOGINS[i]`.
-const BAD_LOGINS: [&str; 6] = ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", ""];
+/// Logins outside `[A-Za-z0-9._@-]`, starting with `-`, or `.` and `..`; uid 5000 + i is the local account `BAD_LOGINS[i]`.
+const BAD_LOGINS: [&str; 8] = ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", "", ".", ".."];
 
 struct Fake;
 impl LocalAccounts for Fake {
@@ -32,7 +32,7 @@ impl LocalAccounts for Fake {
             0 => Some("root".into()),
             1000 => Some("alice".into()),
             2000 => Some("carol".into()),
-            5000..5006 => Some(BAD_LOGINS[(uid - 5000) as usize].into()),
+            5000..5008 => Some(BAD_LOGINS[(uid - 5000) as usize].into()),
             _ => None,
         }
     }
@@ -387,7 +387,7 @@ async fn the_groups_are_taken_at_each_request() {
 }
 
 #[tokio::test]
-async fn a_login_outside_the_charset_is_refused_at_every_entrance() {
+async fn a_login_that_does_not_fit_is_refused_at_every_entrance() {
     let api = Api::with_ws01(1).await;
     let host = make_token(&api, "host:ws01").await;
     let rid = api.as_("alice", "users", "POST", "/api/v1/resources/ws01/reservations", Some(json!({}))).await.body["id"].as_str().unwrap().to_owned();

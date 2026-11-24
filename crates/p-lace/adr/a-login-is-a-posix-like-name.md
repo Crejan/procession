@@ -18,9 +18,10 @@ command line on the far host.
 
 ## Decision
 
-A login is 1 to 64 characters of `[A-Za-z0-9._@-]` and does not start
-with `-`. Every login that enters place is checked against it
-(`validate::login`); group names keep their own, wider rule.
+A login is 1 to 64 characters of `[A-Za-z0-9._@-]`, does not start
+with `-`, and is neither `.` nor `..`. Every login that enters place is
+checked against it (`validate::login`); group names keep their own,
+wider rule.
 
 ## Consequences
 
@@ -28,5 +29,7 @@ with `-`. Every login that enters place is checked against it
   option before the adapter that uses it exists.
 - A site whose logins hold other characters cannot use place until the
   rule is widened.
+- A login cannot name the current or the parent directory when a later
+  phase puts it in a path.
 - Rows written before the rule may hold logins that do not fit; how they
-  are treated, and whether `.` and `..` pass, are open.
+  are treated is open.
