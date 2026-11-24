@@ -887,8 +887,8 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
         site_ca: PublicKey::parse(&w.lab.material.ca_line()).expect("ca"),
     });
     let (_tx, rx) = mpsc::channel();
-    // The broker answers the sign-in, then says something every 100 ms for half a second (not `pong`: anything counts),
-    // then nothing. The limit is 300 ms here (90 s in the product).
+    // The broker answers the sign-in, then says something every 500 ms until past the limit (not `pong`: anything
+    // counts), then nothing. The limit is 2 s here (90 s in the product): handling one line under load took over 300 ms.
     let mut script = vec![(0, ToPledge::Challenge(NONCE)), (10, ToPledge::Ready), (50, ToPledge::Pong)];
     for i in 1..=5 {
         let content = StandingContent {
@@ -904,19 +904,19 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
         };
         let standing = Standing::compose(&content).expect("standing");
         let sig = standing.sign(&w.lab.material.signer("broker")).expect("signed");
-        script.push((100 * i, ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig })));
+        script.push((500 * i, ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig })));
     }
     let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
-    session.set_silence(Duration::from_millis(300));
+    session.set_silence(Duration::from_secs(2));
     let started = std::time::Instant::now();
     let result = session.run(&mut Timed::new(script), &rx);
     assert!(matches!(result, Err(End::Silent)), "{result:?}");
     let took = started.elapsed();
     assert!(
-        took >= Duration::from_millis(750),
-        "what was received kept it alive for 500 ms and then 300 ms of silence: {took:?}"
+        took >= Duration::from_millis(4500),
+        "what was received kept it alive for 2.5 s and then 2 s of silence: {took:?}"
     );
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
     drop(session);
     assert!(!w.link.is_ready(), "the connection is gone");
 }
