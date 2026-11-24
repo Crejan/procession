@@ -179,6 +179,12 @@ impl Approvals {
             self.cancel(hash, responder, now);
         }
     }
+
+    /// How many submitters hold the request `hash` open; `None` if pledge does not hold it.
+    #[cfg(test)]
+    pub(crate) fn holders(&self, hash: &str) -> Option<usize> {
+        self.inflight.lock().ok()?.get(hash).map(|entry| entry.responders.len())
+    }
 }
 
 /// What a request turned out to be.

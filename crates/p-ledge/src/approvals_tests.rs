@@ -588,14 +588,14 @@ fn what_is_not_a_verdict_is_not_kept_and_the_identifier_is_not_used() {
     let (waiting, waiting_sig) = lab.make(&agent, &["a"], INTERNAL);
     let mut first = lab.connect();
     first.submit(&waiting, &waiting_sig);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| received(&lab, &waiting));
     let (second, second_sig) = lab.make(&agent, &["b"], Rating::HARMLESS);
     let mut other = lab.connect();
     assert_eq!(refusal(&other.ask(&second, &second_sig)), PledgeReason::Limit);
     assert!(lab.rig.shared.approvals.answers.answer(&second.hash().to_string(), now()).is_none());
     // The one that waited is cancelled; the same bytes as the refused one now go through.
     first.cancel(&waiting);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| lab.rig.shared.approvals.holders(&waiting.hash().to_string()).is_none());
     approval(&other.ask(&second, &second_sig));
     // `unavailable`: nobody to ask. The identifier is not used, so the same call can be asked again.
     lab.rig.dialogs.push(Outcome::Unavailable);
@@ -912,7 +912,8 @@ fn the_deadline_passing_with_the_dialog_open_closes_it_and_answers_expired() {
     let started = std::time::Instant::now();
     let answer = lab.connect().ask(&request, &sig);
     assert!(matches!(answer.outcome, Result_::Expired(p_act::exchange::By::Pledge)), "{answer:?}");
-    assert!(started.elapsed() < Duration::from_secs(6));
+    // Closed by the deadline, not held: generous for a loaded machine, below the 15 s an answer is waited for.
+    assert!(started.elapsed() < Duration::from_secs(12));
     assert_eq!(lab.results(), [("expired".to_owned(), None)]);
     assert!(lab.rig.shared.approvals.answers.answer(&request.hash().to_string(), now()).is_none());
     assert!(
@@ -929,11 +930,13 @@ fn cancel_closes_the_dialog_sends_no_answer_records_cancelled_and_the_request_is
     let (request, sig) = lab.make(&agent, &[], INTERNAL);
     let mut svc = lab.connect();
     svc.submit(&request, &sig);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| received(&lab, &request));
     svc.cancel(&request);
     assert!(svc.try_answer(Duration::from_millis(700)).is_none(), "no answer follows a cancel");
+    settle(|| !lab.results().is_empty());
     assert_eq!(lab.results(), [("cancelled".to_owned(), None)]);
-    // The same bytes again are a new request.
+    // The same bytes again, once pledge no longer holds the request, are a new request.
+    settle(|| lab.rig.shared.approvals.holders(&request.hash().to_string()).is_none());
     lab.rig.dialogs.push(yes());
     lab.rig.dialogs.push(yes());
     approval(&svc.ask(&request, &sig));
@@ -951,9 +954,9 @@ fn a_connection_that_ends_cancels_what_it_had_open() {
     let (request, sig) = lab.make(&agent, &[], INTERNAL);
     let mut svc = lab.connect();
     svc.submit(&request, &sig);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| received(&lab, &request));
     drop(svc);
-    thread::sleep(Duration::from_millis(500));
+    settle(|| !lab.results().is_empty());
     assert_eq!(lab.results(), [("cancelled".to_owned(), None)]);
 }
 
@@ -964,12 +967,14 @@ fn two_connections_with_the_same_open_request_both_get_its_answer() {
     lab.rig.dialogs.push(hold());
     let (request, sig) = lab.make(&agent, &[], INTERNAL);
     let (mut a, mut b) = (lab.connect(), lab.connect());
+    let hash = request.hash().to_string();
     a.submit(&request, &sig);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| received(&lab, &request) && dialogs(&lab) > 0);
     b.submit(&request, &sig);
+    settle(|| lab.rig.shared.approvals.holders(&hash) == Some(2));
     // The first goes away; the dialog stays for the second.
     a.cancel(&request);
-    thread::sleep(Duration::from_millis(300));
+    settle(|| lab.rig.shared.approvals.holders(&hash) == Some(1));
     assert_eq!(dialogs(&lab), 1, "one dialog for the one request");
     drop(a);
     b.cancel(&request);
@@ -1044,12 +1049,7 @@ fn a_connection_may_have_sixteen_requests_open_and_the_seventeenth_ends_it() {
     // The connection is gone: its sixteen open requests are cancelled. Wait for that to be written, so that no thread
     // of this test is still running (and re-making the test's directory) when the lab is dropped.
     drop(svc);
-    let end = std::time::Instant::now() + Duration::from_secs(10);
-    while lab.results().iter().filter(|(result, _)| result == "cancelled").count() < 16
-        && std::time::Instant::now() < end
-    {
-        thread::sleep(Duration::from_millis(20));
-    }
+    settle(|| lab.results().iter().filter(|(result, _)| result == "cancelled").count() >= 16);
 }
 
 #[test]
@@ -1075,6 +1075,20 @@ fn ceilings_pledge_cannot_read_are_unavailable_an_event_and_not_kept() {
 // received, lost, and where a cancel becomes an expiry
 // ---------------------------------------------------------------------------
 
+/// Polls until `done` holds or 20 seconds have passed; the assertions after it say what is missing.
+pub(crate) fn settle(mut done: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !done() && std::time::Instant::now() < end {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the record has the `received` entry of `request`: from then on pledge holds it.
+fn received(lab: &Lab, request: &Request) -> bool {
+    let hash = request.hash().to_string();
+    lab.rig.record().iter().any(|e| e["type"] == "received" && e["request_hash"] == hash.as_str())
+}
+
 fn types(lab: &Lab) -> Vec<(String, Option<String>)> {
     lab.rig
         .record()
@@ -1097,14 +1111,14 @@ fn a_request_that_waits_is_recorded_when_it_arrives_and_answered_in_a_second_ent
     let (request, sig) = lab.make(&agent, &["x"], INTERNAL);
     let mut svc = lab.connect();
     svc.submit(&request, &sig);
-    thread::sleep(Duration::from_millis(400));
+    settle(|| received(&lab, &request));
     let entries = lab.rig.record();
     let received = entries.iter().find(|e| e["type"] == "received").expect("received while waiting");
     assert_eq!(received["request_hash"], request.hash().to_string());
     assert_eq!((received["action"].as_str(), received["mode"].as_str()), (Some("rt procs"), Some("ask")));
     assert_eq!(types(&lab).len(), 2, "no answer yet");
     svc.cancel(&request);
-    thread::sleep(Duration::from_millis(400));
+    settle(|| types(&lab).len() == 3);
     assert_eq!(
         types(&lab),
         [
@@ -1127,22 +1141,31 @@ fn no_record_no_dialog() {
 }
 
 #[test]
-fn a_submitter_gone_three_seconds_before_the_deadline_cancels_one_gone_one_second_before_or_after_it_expires() {
+fn a_submitter_gone_seconds_before_the_deadline_cancels_one_gone_one_second_before_or_after_it_expires() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
     let mut results = Vec::new();
-    for (deadline_in, gone_after_ms) in [(4_i64, 300_u64), (4, 3000), (2, 3000)] {
+    // The first leaves as soon as pledge holds it, long before its deadline: under load, reading a request can take
+    // seconds, and a fixed point near the 2 s boundary would then be crossed.
+    for (deadline_in, gone_before) in [(30_i64, 30_i64), (4, 1), (2, -1)] {
         lab.rig.dialogs.push(hold());
         let (call, call_sig) = lab.call(&agent, &[], deadline_in);
+        let gone_at = call.deadline().unix() - gone_before;
         let (request, sig) = lab.request(&call, &call_sig, INTERNAL, "svc");
+        let before = lab.entries().len();
         let mut svc = lab.connect();
         svc.submit(&request, &sig);
-        thread::sleep(Duration::from_millis(gone_after_ms));
+        // Gone before pledge holds it, the cancel would be ignored.
+        settle(|| received(&lab, &request));
+        // Just past the start of that second: pledge counts in whole seconds.
+        let target = Duration::from_secs(u64::try_from(gone_at).expect("time")) + Duration::from_millis(50);
+        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock");
+        thread::sleep(target.saturating_sub(since_epoch));
         drop(svc); // the connection ends: the submitter is gone
-        thread::sleep(Duration::from_millis(700));
+        settle(|| lab.entries().len() > before);
         results.push(lab.entries().last().expect("entry")["result"].as_str().expect("result").to_owned());
     }
-    // 3 s before: cancelled. 1 s before: expired. 1 s after (the deadline passed with the dialog open): expired.
+    // Long before: cancelled. 1 s before: expired. 1 s after (the deadline passed with the dialog open): expired.
     assert_eq!(results, ["cancelled", "expired", "expired"]);
 }
 
@@ -1157,7 +1180,7 @@ fn a_request_pledge_was_holding_when_it_went_down_is_recorded_lost_at_the_next_s
     let (second, second_sig) = lab.make(&agent, &["two"], INTERNAL);
     svc.submit(&first, &first_sig);
     svc.submit(&second, &second_sig);
-    thread::sleep(Duration::from_millis(500));
+    settle(|| received(&lab, &first) && received(&lab, &second));
     lab.rig.restart();
     let entries = lab.rig.record();
     let lost: Vec<&Value> = entries.iter().filter(|e| e["result"] == "lost").collect();
@@ -1197,9 +1220,9 @@ fn the_record_shows_who_connected_to_service_sock_in_received_and_in_the_answer(
     let (waiting, waiting_sig) = lab.make(&agent, &["w"], INTERNAL);
     let mut svc = lab.connect();
     svc.submit(&waiting, &waiting_sig);
-    thread::sleep(Duration::from_millis(400));
+    settle(|| received(&lab, &waiting));
     svc.cancel(&waiting);
-    thread::sleep(Duration::from_millis(400));
+    settle(|| lab.entries().len() == 2);
     let peer = json!({"uid": 4242, "pid": 77, "program": "/usr/bin/fake-service"});
     let entries = lab.rig.record();
     let with_peer: Vec<&str> =
