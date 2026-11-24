@@ -72,7 +72,7 @@ host ── place host sync / claim ────▶ ┘     └─ adapters (exe
 
 | Term | Meaning |
 |---|---|
-| person | a human, known by a login name: the name the auth proxy asserts, the name an approval names, and the POSIX login on hosts. All three must be the same name |
+| person | a human, known by a login name: the name the auth proxy asserts, the name an approval names, and the POSIX login on hosts. All three must be the same name, in the one syntax of a person's name (`doc/approval-formats.md`, section 2); a login that enters place in another form is refused |
 | group | a name the auth proxy asserts for a person, the delegation names for an agent (section 6), or a host reports for its local user (8.4) |
 | resource | a thing that can be reserved: an id, a kind, labels, attributes, links, an optional status source, who may reserve it, a capacity, its capabilities |
 | reservation | one person holding one place of one resource: holder, purpose, since, an optional end, the persons it is shared with |
