@@ -68,16 +68,27 @@ enum Change {                  // each carries the value it replaces
     Ethtool { ifname, setting: EthtoolSetting, from: String, to: String },
 }
 
-enum Applied { Done, Skipped { live: String }, Gone, Failed { errno } }
+enum Applied {
+    Done { read_back: String },   // the value read after the write
+    Skipped { live: String },     // not written: live != from
+    Gone,                         // not written: no such thread or IRQ
+    Failed { errno: i32 },
+}
 
 impl Change {
-    fn apply(&self, k: &mut dyn Knobs) -> Applied;   // Skipped when live != from
-    fn revert(&self) -> Change;                      // from and to swapped
+    fn apply(&self, k: &mut dyn Knobs) -> Applied;            // Skipped when live != from
+    fn apply_unchecked(&self, k: &mut dyn Knobs) -> Applied;  // writes `to` whatever is live
+    fn live(&self, k: &mut dyn Knobs) -> io::Result<String>;  // the live value as text
+    fn from_text(&self) -> String;                            // `from` in the same text form
+    fn revert(&self) -> Change;                               // from and to swapped
 }
 ```
 
-`apply` returns the value read back after the write; where a driver rounds,
+`apply` returns the value read back after the write, as text (a CPU list,
+`fifo 50`, a nice value, a priority); where the system cuts the value down
 it differs from `to`, and a later check compares against it.
+`revert().apply(k)` therefore skips after such a write; undo compares
+`live` against the read-back and then uses `revert().apply_unchecked(k)`.
 
 `Ethtool` needs netlink; it sits behind the feature `ethtool`, which p-usher
 does not enable.
