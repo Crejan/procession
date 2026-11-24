@@ -81,7 +81,7 @@ closed_code! {
 }
 
 closed_code! {
-    /// pledge's reasons for a refusal (`crates/p-ledge/SPEC.md` section 4, and `blocked`).
+    /// pledge's reasons for a refusal (`crates/p-ledge/SPEC.md` section 4, `blocked` and `presence-failed`).
     PledgeReason {
         Malformed => "malformed",
         UnknownDelegation => "unknown-delegation",
@@ -97,6 +97,7 @@ closed_code! {
         Ceiling => "ceiling",
         Unavailable => "unavailable",
         Blocked => "blocked",
+        PresenceFailed => "presence-failed",
     }
 }
 
@@ -1019,7 +1020,7 @@ mod tests {
         for w in &all {
             assert!(fits(w), "{w}");
         }
-        assert_eq!(PledgeReason::ALL.len(), 14);
+        assert_eq!(PledgeReason::ALL.len(), 15);
         assert_eq!(BrokerReason::ALL.len(), 9);
         assert_eq!(ErrorCode::ALL.len(), 10);
         for c in PledgeReason::ALL {

@@ -83,6 +83,8 @@ pub fn pledge(reason: PledgeReason) -> Outcome {
         P::Limit | P::Muted => Outcome::Refused(Why::TryLater),
         // This service's own key or certificate is wrong, or pledge could not ask or record.
         P::ServiceMismatch | P::Unavailable => Outcome::Unavailable,
+        // The presence check on the person's machine failed: nothing was signed, the same request may come again.
+        P::PresenceFailed => Outcome::Unavailable,
     }
 }
 
@@ -142,6 +144,7 @@ mod tests {
             ("ceiling", "refused/not-allowed"),
             ("unavailable", "unavailable"),
             ("blocked", "refused/not-allowed"),
+            ("presence-failed", "unavailable"),
         ];
         assert_eq!(PledgeReason::ALL.len(), expected.len(), "a code was added: say what an agent sees");
         for (wire, agent) in expected {

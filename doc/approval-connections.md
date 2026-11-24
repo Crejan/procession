@@ -217,7 +217,14 @@ Every reason is a code of a closed list; a reader maps an unknown one to
 of its checks). They are not repeated here, except for what matters to the
 exchange (below). `blocked` (the person or a key is
 blocked at the broker, learned from the standing) joins that list, as a
-passing condition.
+passing condition. So does `presence-failed`: the presence check that a key
+enforces on the person's machine could not be completed (not recognised
+twice, or an ending the key holder reports as failed, a pair of error domain
+and code its table does not know included;
+[`../crates/p-ledge/adr/mac-presence-check-per-signature.md`](../crates/p-ledge/adr/mac-presence-check-per-signature.md)).
+It is not the person's no and counts toward no muting; nothing was signed, and
+the same request may be submitted again. With keys in files nothing produces
+it.
 
 **A service gets the exact code**, of pledge or of the broker. What a service
 tells its agent is coarser; that is p-robe's document, not this one. The
