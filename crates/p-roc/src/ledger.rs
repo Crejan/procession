@@ -2,7 +2,8 @@
 //! back when the writer died. One ledger is a directory the caller names, holding `plan.json` and,
 //! once every entry is handled, the marker `restored`. A value entry is on disk before its knob is
 //! written and completed after; restore decides by the live value, so an entry whose change never
-//! happened is harmless.
+//! happened is harmless. A child entry is written right after the spawn and names the process by
+//! pid and start time.
 //!
 //! Whoever writes or restores holds the [`Lock`]; [`read`] needs none and changes nothing.
 
@@ -11,12 +12,12 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::change::{Applied, Change};
-use crate::sys::Knobs;
+use crate::sys::{self, Knobs};
 
 /// The version of `plan.json` this code writes and reads.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -143,6 +144,26 @@ pub enum Kind {
         /// the same id.
         subject_start: Option<u64>,
     },
+    /// A process that was started.
+    Child {
+        /// Its pid.
+        pid: i32,
+        /// Its start time, which tells it from a later process with the same pid.
+        start_time: u64,
+        /// Its name, for the reader only.
+        comm: String,
+        /// How it is stopped.
+        stop: Stop,
+    },
+}
+
+/// How a child is stopped: `signal`, then `SIGKILL` if it still runs after the grace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    /// The first signal, such as `SIGTERM`.
+    pub signal: i32,
+    /// How long the child gets to end after it, in milliseconds.
+    pub grace_ms: u64,
 }
 
 /// One entry of a ledger.
@@ -344,9 +365,10 @@ impl<'l> Ledger<'l> {
         let i = match known {
             Some(i) => {
                 let e = &mut self.plan.entries[i];
-                let Kind::Value { change: c, applied, .. } = &mut e.kind;
-                *c = c.then(change).unwrap_or_else(|| change.clone());
-                *applied = None;
+                if let Kind::Value { change: c, applied, .. } = &mut e.kind {
+                    *c = c.then(change).unwrap_or_else(|| change.clone());
+                    *applied = None;
+                }
                 e.state = State::Planned;
                 i
             }
@@ -390,8 +412,9 @@ impl<'l> Ledger<'l> {
         match (&outcome, before) {
             (Applied::Done { read_back }, _) => {
                 let e = &mut self.plan.entries[i];
-                let Kind::Value { applied, .. } = &mut e.kind;
-                *applied = Some(read_back.clone());
+                if let Kind::Value { applied, .. } = &mut e.kind {
+                    *applied = Some(read_back.clone());
+                }
                 e.state = State::Applied;
             }
             // A failed read-back may follow a write: the entry stays planned.
@@ -405,11 +428,33 @@ impl<'l> Ledger<'l> {
         Ok(outcome)
     }
 
-    /// Puts the values back, last to first. A value is written back only while the live value is
-    /// the one read back after the last write (for a planned entry: whenever it is not `from`);
-    /// otherwise the entry is skipped with the live value. With `force` such an entry is written
-    /// too, also in a ledger restored before. When no entry is left open the ledger is marked
-    /// restored, and a later restore without `force` does nothing.
+    /// Records a child right after the caller spawned it, synced. `false`: the child had already
+    /// ended and nothing was recorded.
+    ///
+    /// # Errors
+    /// When the child's start time cannot be read, so it could not be told from a later process,
+    /// or the ledger cannot be written. The child is then the caller's to stop.
+    pub fn child(&mut self, pid: i32, comm: &str, stop: Stop, k: &mut dyn Knobs) -> Result<bool, LedgerError> {
+        if self.plan.restored {
+            return Err(LedgerError::Closed(self.dir.clone()));
+        }
+        let start_time = match k.start_time(pid) {
+            Ok(start) => start,
+            Err(e) if sys::is_gone(&e) => return Ok(false),
+            Err(source) => return Err(LedgerError::Io { path: format!("pid {pid}").into(), source }),
+        };
+        let kind = Kind::Child { pid, start_time, comm: comm.into(), stop };
+        self.plan.entries.push(Entry { seq: self.next_seq(), state: State::Applied, kind });
+        self.save()?;
+        Ok(true)
+    }
+
+    /// Stops the children, then puts the values back, both last to first. A child is signalled
+    /// only while its pid still has the recorded start time. A value is written back only while
+    /// the live value is the one read back after the last write (for a planned entry: whenever it
+    /// is not `from`); otherwise the entry is skipped with the live value. With `force` such an
+    /// entry is written too, also in a ledger restored before. When no entry is left open the
+    /// ledger is marked restored, and a later restore without `force` does nothing.
     ///
     /// # Errors
     /// When the ledger cannot be written; what was handled until then is on disk.
@@ -418,16 +463,25 @@ impl<'l> Ledger<'l> {
         if self.plan.restored && !force {
             return Ok(out);
         }
-        for i in (0..self.plan.entries.len()).rev() {
-            let e = &self.plan.entries[i];
-            if !(e.state.is_open() || force && matches!(e.state, State::Skipped { .. })) {
-                continue;
+        for children in [true, false] {
+            for i in (0..self.plan.entries.len()).rev() {
+                let e = &self.plan.entries[i];
+                let due = e.state.is_open() || force && matches!(e.state, State::Skipped { .. });
+                if !due || matches!(e.kind, Kind::Child { .. }) != children {
+                    continue;
+                }
+                let state = match &e.kind {
+                    Kind::Value { change, applied, subject_start } => {
+                        restore_value(change, applied.as_deref(), *subject_start, k, force)
+                    }
+                    Kind::Child { pid, start_time, stop, .. } => {
+                        stop_child(*pid, *start_time, stop, k).unwrap_or_else(|e| state_of(&e))
+                    }
+                };
+                self.plan.entries[i].state = state;
+                self.save()?;
+                out.handled.push(self.plan.entries[i].clone());
             }
-            let Kind::Value { change, applied, subject_start } = &e.kind;
-            let state = restore_value(change, applied.as_deref(), *subject_start, k, force);
-            self.plan.entries[i].state = state;
-            self.save()?;
-            out.handled.push(self.plan.entries[i].clone());
         }
         if !self.plan.entries.iter().any(|e| e.state.is_open()) {
             let marker = self.dir.join(MARKER);
@@ -437,6 +491,47 @@ impl<'l> Ledger<'l> {
         }
         Ok(out)
     }
+}
+
+/// How long a child gets to disappear after `SIGKILL`.
+const KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether `pid` is still the process that started at `start`.
+fn runs(pid: i32, start: u64, k: &mut dyn Knobs) -> io::Result<bool> {
+    match k.start_time(pid) {
+        Ok(live) => Ok(live == start),
+        Err(e) if sys::is_gone(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn ended_within(pid: i32, start: u64, k: &mut dyn Knobs, wait: Duration) -> io::Result<bool> {
+    let begun = Instant::now();
+    loop {
+        if !runs(pid, start, k)? {
+            return Ok(true);
+        }
+        let left = wait.saturating_sub(begun.elapsed());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(10)));
+    }
+}
+
+/// `Gone` when the child had ended or its pid is another process now, `Restored` when a signal
+/// ended it.
+fn stop_child(pid: i32, start: u64, stop: &Stop, k: &mut dyn Knobs) -> io::Result<State> {
+    if !runs(pid, start, k)? {
+        return Ok(State::Gone);
+    }
+    for (signal, wait) in [(stop.signal, Duration::from_millis(stop.grace_ms)), (libc::SIGKILL, KILL_WAIT)] {
+        k.signal(pid, signal)?;
+        if ended_within(pid, start, k, wait)? {
+            return Ok(State::Restored);
+        }
+    }
+    Ok(State::Failed { errno: libc::ETIMEDOUT })
 }
 
 fn state_of(e: &io::Error) -> State {
@@ -657,6 +752,59 @@ mod tests {
         k.irqs.get_mut(&30).unwrap().affinity = set("1");
         assert_eq!(ledger.apply(&pin_irq(30, "0-3", "2"), &mut k).unwrap(), Applied::Skipped { live: "1".into() });
         assert_eq!(read(&dir).unwrap().entries, []);
+    }
+
+    const TERM: Stop = Stop { signal: libc::SIGTERM, grace_ms: 0 };
+
+    #[test]
+    fn children_are_stopped_before_values_are_restored_also_by_a_later_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        let mut k = host();
+        k.tasks.insert(40, FakeTask::new(500, set("0-3")));
+        {
+            let lock = Lock::take(tmp.path()).unwrap();
+            let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+            ledger.apply(&pin_irq(30, "0-3", "2"), &mut k).unwrap();
+            assert!(ledger.child(40, "hog", TERM, &mut k).unwrap());
+            ledger.apply(&pin_thread(), &mut k).unwrap();
+        }
+        k.log.clear();
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut ledger = Ledger::open(&dir, &lock).unwrap();
+        assert!(ledger.restore(&mut k, false).unwrap().clean());
+        assert_eq!(k.log, ["signal 40 15", "set_affinity 7 0-3", "set_irq_affinity 30 0-3"]);
+    }
+
+    #[test]
+    fn a_pid_another_process_carries_now_is_not_signalled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = host();
+        k.tasks.insert(40, FakeTask::new(500, set("0-3")));
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        ledger.child(40, "hog", TERM, &mut k).unwrap();
+        k.tasks.insert(40, FakeTask::new(999, set("0-3")));
+
+        let restore = ledger.restore(&mut k, true).unwrap();
+        assert_eq!(restore.handled[0].state, State::Gone);
+        assert_eq!(k.log, [] as [&str; 0]);
+        assert!(k.tasks.contains_key(&40));
+    }
+
+    #[test]
+    fn a_child_that_outlives_its_signal_is_killed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = host();
+        k.tasks.insert(40, FakeTask { ignores_signals: true, ..FakeTask::new(500, set("0-3")) });
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        ledger.child(40, "hog", TERM, &mut k).unwrap();
+
+        assert!(ledger.restore(&mut k, false).unwrap().clean());
+        assert_eq!(k.log, ["signal 40 15", "signal 40 9"]);
     }
 
     #[test]
