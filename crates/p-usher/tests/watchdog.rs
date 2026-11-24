@@ -53,6 +53,7 @@ fn stat(t: &T, ticks: u64) -> Stat {
         utime: ticks,
         stime: 0,
         nice: 0,
+        start_time: 0,
         processor: t.cpu,
         rt_priority: t.prio,
         policy: t.policy,

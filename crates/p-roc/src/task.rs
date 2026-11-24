@@ -153,6 +153,8 @@ pub struct Stat {
     pub stime: u64,
     /// Field 19.
     pub nice: i32,
+    /// Field 22: start time in clock ticks since boot (see [`parse_start_time`]).
+    pub start_time: u64,
     /// Field 39: the CPU the task last ran on.
     pub processor: u32,
     /// Field 40.
@@ -192,6 +194,7 @@ pub fn parse_stat(s: &str) -> Result<Stat, Error> {
         utime: num("stat: utime", field(14)?)?,
         stime: num("stat: stime", field(15)?)?,
         nice: num("stat: nice", field(19)?)?,
+        start_time: num("stat: starttime", field(22)?)?,
         processor: num("stat: processor", field(39)?)?,
         rt_priority: num("stat: rt_priority", field(40)?)?,
         policy: Policy::from_raw(num("stat: policy", field(41)?)?),
@@ -202,12 +205,9 @@ pub fn parse_stat(s: &str) -> Result<Stat, Error> {
 /// one task within a boot; a reused pid has another.
 ///
 /// # Errors
-/// When the field is missing or not a number.
+/// As [`parse_stat`].
 pub fn parse_start_time(s: &str) -> Result<u64, Error> {
-    let close = s.rfind(')').ok_or_else(|| Error::parse("stat", "missing ')'"))?;
-    // Field 3 follows the comm, so field 22 is the 20th word after it.
-    let field = s[close + 1..].split_whitespace().nth(19).ok_or_else(|| Error::parse("stat", "missing field 22"))?;
-    num("stat: starttime", field)
+    parse_stat(s).map(|st| st.start_time)
 }
 
 /// The four ids of a `Uid:` or `Gid:` line of `/proc/<pid>/status`, in the kernel's order.

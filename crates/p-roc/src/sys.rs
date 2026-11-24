@@ -306,11 +306,11 @@ impl Knobs for SystemKnobs {
     }
 
     fn start_time(&mut self, pid: i32) -> io::Result<u64> {
-        let stat = self.stat(pid)?;
-        if matches!(task::parse_stat(&stat).map_err(io::Error::other)?.state, 'Z' | 'X') {
+        let stat = task::parse_stat(&self.stat(pid)?).map_err(io::Error::other)?;
+        if matches!(stat.state, 'Z' | 'X') {
             return Err(esrch());
         }
-        task::parse_start_time(&stat).map_err(io::Error::other)
+        Ok(stat.start_time)
     }
 
     fn signal(&mut self, pid: i32, sig: i32) -> io::Result<()> {

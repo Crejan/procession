@@ -106,6 +106,23 @@ fn a_uid_line_without_four_ids_is_an_error_naming_the_line() {
     assert!(e.to_string().starts_with("status: Uid:"), "{e}");
 }
 
+/// A full `stat` line, fields 1 to 52 (man 5 proc).
+fn full_stat(pid: i32, comm: &str, flags: u32, nice: i32, start: u64, rt_prio: u32, policy: u32) -> String {
+    let prio = if rt_prio > 0 { -1 - i64::from(rt_prio) } else { 20 + i64::from(nice) };
+    format!(
+        "{pid} ({comm}) S 1 {pid} {pid} 0 -1 {flags} 101 0 0 0 7 3 0 0 {prio} {nice} 1 0 {start} 8388608 200 \
+         18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 {rt_prio} {policy} 0 0 0 0 0 0 0 0 0 0 0\n"
+    )
+}
+
+#[test]
+fn start_time_is_field_22_counted_from_the_last_parenthesis() {
+    assert_eq!(task::parse_start_time(&full_stat(42, "sleep", 0, 0, 123_456, 0, 0)).unwrap(), 123_456);
+    let odd = task::parse_stat(&full_stat(43, "a) (b c", 0, 0, 98_765, 0, 0)).unwrap();
+    assert_eq!((odd.comm.as_str(), odd.start_time), ("a) (b c", 98_765));
+    assert!(task::parse_start_time("42 (sleep) S 1 42 42 0 -1 0 101 0 0 0 7 3 0 0 20 0 1 0").is_err());
+}
+
 #[test]
 fn a_user_thread_named_like_a_kernel_thread_is_a_user_thread() {
     assert_eq!(task::ThreadKind::of("irq/9-fake", false), task::ThreadKind::User);
