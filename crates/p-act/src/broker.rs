@@ -107,7 +107,7 @@ impl ConnectionDocument {
         let nonce = decode32("nonce", &o.take_string("nonce")?)?;
         let tls = decode32("tls", &o.take_string("tls")?)?;
         o.finish()?;
-        if !text::is_name(&person) {
+        if !p_ermit::text::is_login(&person) {
             return Err(ParseError::MalformedName("person"));
         }
         Ok(ConnectionDocument { bytes, person, nonce, tls })
@@ -285,7 +285,7 @@ impl Standing {
                 return Err(ParseError::DuplicateEntry(member));
             }
         }
-        if !text::is_name(&to) {
+        if !p_ermit::text::is_login(&to) {
             return Err(ParseError::MalformedName("to"));
         }
         if certificates.iter().any(|c| certificate_line_blob(c).is_err()) {

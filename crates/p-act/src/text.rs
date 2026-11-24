@@ -12,9 +12,10 @@ pub(crate) fn check(member: &str, s: &str) -> Result<(), ParseError> {
     })
 }
 
-/// A name that can safely stand in an allowed-signers principal: it contains
-/// nothing that `ssh-keygen` would read as a separator, pattern or quote.
-pub(crate) fn is_name(s: &str) -> bool {
+/// A host's name (formats section 3): nothing that `ssh-keygen` would read as a separator, pattern or quote in an
+/// allowed-signers principal. A person's name is `p_ermit::text::is_login`.
+#[must_use]
+pub fn is_host_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
@@ -68,10 +69,10 @@ mod tests {
         }
         assert!(is_service_name("probe") && is_service_name("p-1"));
         assert!(!is_service_name("") && !is_service_name("-p") && !is_service_name("P"));
-        assert!(is_name(&"a".repeat(64)) && !is_name(&"a".repeat(65)));
-        assert!(is_name("a.example") && is_name("alice") && is_name("host-1_x"));
+        assert!(is_host_name(&"a".repeat(64)) && !is_host_name(&"a".repeat(65)));
+        assert!(is_host_name("a.example") && is_host_name("alice") && is_host_name("host-1_x"));
         for bad in ["", "a b", "a@b", "a,b", "a*", "a\"b", "a:b", "!a"] {
-            assert!(!is_name(bad), "{bad:?}");
+            assert!(!is_host_name(bad), "{bad:?}");
         }
     }
 }

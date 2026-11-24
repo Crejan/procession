@@ -249,7 +249,7 @@ fn parse_content(bytes: &[u8]) -> Result<CallContent, ParseError> {
     let host = s.take_string("host")?;
     let name = s.take_string("name")?;
     s.finish()?;
-    if !text::is_name(&host) {
+    if !text::is_host_name(&host) {
         return Err(ParseError::MalformedHost(host));
     }
     if !text::is_service_name(&name) {

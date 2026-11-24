@@ -274,7 +274,7 @@ fn parse_config(line: &str) -> Result<Config, BundleError> {
     for mut s in o.take_objects("services", "services.")? {
         let (host, name, url) = (s.take_string("host")?, s.take_string("name")?, s.take_string("url")?);
         s.finish()?;
-        if !text::is_name(&host) {
+        if !text::is_host_name(&host) {
             return Err(BundleError::BadHost(host));
         }
         if !text::is_service_name(&name) {

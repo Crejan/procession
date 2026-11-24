@@ -78,5 +78,8 @@ pub use error::ParseError;
 pub use hash::{Document, DocumentHash};
 #[cfg(feature = "formats")]
 pub use request::Request;
+/// A host's name (formats section 3); a person's name is `p_ermit::text::is_login`.
+#[cfg(feature = "formats")]
+pub use text::is_host_name;
 #[cfg(feature = "formats")]
 pub use time::Timestamp;

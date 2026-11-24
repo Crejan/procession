@@ -893,12 +893,12 @@ fn other_extensions_and_critical_options_are_refused() {
 }
 
 #[test]
-fn a_person_is_at_most_64_characters() {
+fn a_person_is_at_most_32_characters() {
     let keys = Keys::new();
     let ca = keys.key("ca");
-    let (sig, _) = agent_sig(&keys, &ca, &"a".repeat(64), &[]);
-    assert_eq!(signature_person(&sig).unwrap(), "a".repeat(64));
-    let (sig, _) = agent_sig(&keys, &ca, &"a".repeat(65), &[]);
+    let (sig, _) = agent_sig(&keys, &ca, &"a".repeat(32), &[]);
+    assert_eq!(signature_person(&sig).unwrap(), "a".repeat(32));
+    let (sig, _) = agent_sig(&keys, &ca, &"a".repeat(33), &[]);
     assert!(matches!(signature_person(&sig), Err(SignError::BadPrincipal(_))));
 }
 
@@ -1824,6 +1824,27 @@ fn an_approval_certificate_is_judged_at_the_time_the_caller_gives() {
     // "Forever".
     let (forever, _) = approval_cert(&keys, &ca, "forever", false, "alice:automatic", "always:forever", &[]);
     assert!(verify_approval_certificate(&forever, &ca_pub, at("9999-12-31T23:59:59Z")).is_ok());
+}
+
+#[test]
+fn a_principal_outside_the_login_grammar_names_no_person_while_a_host_keeps_its_wider_rule() {
+    let keys = Keys::new();
+    let ca = keys.key("ca");
+    let ca_pub = keys.public(&ca);
+    let now = at("2026-11-11T15:00:00Z");
+    let call = Call::compose(&call_content("probe", "A.example")).unwrap();
+    for (n, bad) in ["Alice", "a.b", "1a", "-a", "a@b"].into_iter().enumerate() {
+        let sig = sign_call(&keys.certified(&format!("agent-{n}"), &ca, bad, VALID), &call).unwrap();
+        assert!(matches!(signature_person(&sig), Err(SignError::BadPrincipal(p)) if p == bad), "{bad}");
+        let (line, _) =
+            approval_cert(&keys, &ca, &format!("approval-{n}"), true, &format!("{bad}:confirmed"), VALID, &[]);
+        assert!(
+            matches!(verify_approval_certificate(&line, &ca_pub, now), Err(SignError::NotAnApprovalName(_))),
+            "{bad}"
+        );
+    }
+    let sig = sign_call(&keys.certified("fits", &ca, "_a-1", VALID), &call).unwrap();
+    assert_eq!(signature_person(&sig).unwrap(), "_a-1");
 }
 
 #[test]

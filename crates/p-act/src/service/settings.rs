@@ -307,10 +307,10 @@ impl Settings {
             pledge_socket,
             pledge_uid,
         } = parts;
-        if !crate::text::is_name(&person) {
+        if !p_ermit::text::is_login(&person) {
             return Err(refused("person", "not a person's name"));
         }
-        if !crate::text::is_name(&host) {
+        if !crate::text::is_host_name(&host) {
             return Err(refused("host", "not a host's name"));
         }
         for (member, path) in [
@@ -349,7 +349,7 @@ impl Settings {
     /// The first member that breaks a rule, by name.
     pub fn broker(parts: BrokerParts) -> Result<Settings, SettingsError> {
         let BrokerParts { host, service_key, used_dir, max_waiting, address, server_name, tls_root, site_ca } = parts;
-        if !crate::text::is_name(&host) {
+        if !crate::text::is_host_name(&host) {
             return Err(refused("host", "not a host's name"));
         }
         for (member, path) in [("service_key", &service_key), ("used_dir", &used_dir)] {
@@ -479,8 +479,9 @@ mod tests {
         // The value is nowhere in the message, whatever it was.
         let error = with(&|p| p.person = "secret-person value".into());
         assert!(!error.to_string().contains("secret"), "{error}");
-        // The person's name is today's rule: letters, digits, dot, underscore, hyphen.
-        assert!(Settings::local(LocalParts { person: "A.b_c-1".into(), ..parts() }).is_ok());
+        // The person's name is a login (formats section 2).
+        assert!(Settings::local(LocalParts { person: "_b_c-1".into(), ..parts() }).is_ok());
+        assert!(Settings::local(LocalParts { person: "A.b_c-1".into(), ..parts() }).is_err());
         assert!(Settings::local(LocalParts { max_waiting: 1, ..parts() }).is_ok());
     }
 

@@ -683,7 +683,7 @@ pub(crate) fn agent_from_certificate(cert: Certificate) -> Result<Agent, SignErr
         }
     }
     let person = match <[String; 1]>::try_from(cert.principals) {
-        Ok([person]) if text::is_name(&person) => person,
+        Ok([person]) if p_ermit::text::is_login(&person) => person,
         Ok([other]) => return Err(SignError::BadPrincipal(other)),
         Err(many) => return Err(SignError::PrincipalCount { found: many.len() }),
     };
@@ -825,7 +825,7 @@ pub fn verify_approval(request: &Request, sig: &str, trust: ApprovalTrust<'_>) -
         if confirmed == automatic {
             return Err(SignError::SameApprovalKey);
         }
-        if !text::is_name(whose) {
+        if !p_ermit::text::is_login(whose) {
             return Err(SignError::BadPrincipal(whose.to_owned()));
         }
         // These keys are `whose`; the call must be `whose` too, or an approval by the right keys covers another person's request.
@@ -909,7 +909,7 @@ pub fn verify_connection(
     sig: &str,
     document: &[u8],
 ) -> Result<(), SignError> {
-    if !text::is_name(person) {
+    if !p_ermit::text::is_login(person) {
         return Err(SignError::BadPrincipal(person.to_owned()));
     }
     // `ssh-keygen` would match the certified key against a plain line; this key is not certified, so a certificate is refused.
@@ -1183,7 +1183,7 @@ pub fn check_approval_certificate(line: &str, site_ca: &PublicKey) -> Result<App
         Some((person, "automatic")) => (person, ApprovalKind::Automatic),
         _ => return Err(SignError::NotAnApprovalName(cut(&principal))),
     };
-    if !text::is_name(person) {
+    if !p_ermit::text::is_login(person) {
         return Err(SignError::NotAnApprovalName(cut(&principal)));
     }
     if RESERVED_PERSONS.contains(&person) {
