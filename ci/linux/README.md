@@ -32,6 +32,7 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings`: the workspace as one build, features unified |
 | `clippy-sets` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of p-act and of p-ermit on its own |
 | `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
+| `probe-test-verbs` | builder | `cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output`, strict switches set: the test targets that `cargo test --workspace` does not build |
 | `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
 | `admin-undo` | root | its `undo-administrators.sh`, then a look for leftovers (accounts, group, directories) |
 | `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
@@ -102,7 +103,7 @@ Mac's connection (the tool's documented examples pull and serve over it).
 
 ## The strict switches
 
-Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs and the guard. With a switch set, a test that would print
+Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard and `probe-test-verbs`. With a switch set, a test that would print
 `SKIPPED` and pass fails instead.
 
 | Switch | What it guards |

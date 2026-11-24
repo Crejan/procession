@@ -5,12 +5,13 @@
 #   sh /ci/inside/user-step.sh clippy           clippy over every target, warnings are errors
 #   sh /ci/inside/user-step.sh clippy-sets      crates/p-act/proposals/clippy-sets.sh: clippy per feature set of p-act and p-ermit
 #   sh /ci/inside/user-step.sh pact-guard       p-act with pact-tls,toml,guard-preserve-order, strict switches on
+#   sh /ci/inside/user-step.sh probe-test-verbs p-robe with test-verbs, strict switches on
 # Entered as root (container exec), run through `su - builder -c` so that the environment is a login shell's. The exit code
 # is the command's. Prints the command before running it, so that the log says what ran.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
-WHICH=${1:?usage: sh user-step.sh fetch|test UMASK|clippy|pact-guard}
+WHICH=${1:?usage: sh user-step.sh fetch|test UMASK|clippy|pact-guard|probe-test-verbs}
 
 # -- preconditions ------------------------------------------------------------------------------------------------------
 need_root
@@ -46,7 +47,10 @@ case "$WHICH" in
   pact-guard)
     COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output"
     ;;
-  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, clippy-sets, pact-guard)" ;;
+  probe-test-verbs)
+    COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output"
+    ;;
+  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, clippy-sets, pact-guard, probe-test-verbs)" ;;
 esac
 
 echo "as $BUILDER, in $CHECKOUT:"
