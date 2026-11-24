@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent::text::is_showable;
-use crate::config::{DEFAULT_DEADLINE_SECONDS, ServiceEntry, is_name};
+use crate::config::{DEFAULT_DEADLINE_SECONDS, ServiceEntry, is_group_name};
 use crate::control::Code;
 use crate::delegations::{Delegation, RatingWords};
 use crate::dialog::{Outcome, Wait};
@@ -78,7 +78,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         return Err(Code::Refused);
     }
     let mut groups = args.groups;
-    if !groups.iter().all(|g| is_name(g)) {
+    if !groups.iter().all(|g| is_group_name(g)) {
         return Err(Code::BadArguments);
     }
     groups.sort();

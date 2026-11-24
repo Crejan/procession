@@ -112,9 +112,10 @@ pub struct Config {
     pub service_group: Option<String>,
 }
 
-/// Whether `name` is a person's or host's name: `[A-Za-z0-9._-]+`, at most 64.
+/// Whether `name` is a group's name a delegation may carry: `[A-Za-z0-9._-]+`, at most 64. A person's name is
+/// `p_ermit::text::is_login`, a host's `p_act::is_host_name`.
 #[must_use]
-pub fn is_name(name: &str) -> bool {
+pub fn is_group_name(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
@@ -147,18 +148,21 @@ impl Config {
         if let Some(broker) = &self.broker {
             broker.check()?;
         }
-        if self.person.as_deref().is_some_and(|p| !is_name(p)) {
-            return Err("person is not a name ([A-Za-z0-9._-], at most 64)".into());
+        if self.person.as_deref().is_some_and(|p| !p_ermit::text::is_login(p)) {
+            return Err(format!(
+                "person is not a person's name, the login of a Unix account ({})",
+                p_ermit::text::LOGIN_RULE
+            ));
         }
         for host in &self.hosts {
-            if !is_name(&host.host) {
+            if !p_act::is_host_name(&host.host) {
                 return Err(format!("host {:?} is not a name", host.host));
             }
             PublicKey::parse(&host.key)
                 .map_err(|e| format!("the key of host {}: {e}", crate::outside::bounded(&host.host, 64)))?;
         }
         for (index, service) in self.services.iter().enumerate() {
-            if !is_name(&service.host) || service.name.is_empty() {
+            if !p_act::is_host_name(&service.host) || service.name.is_empty() {
                 return Err(format!("services[{index}] is not valid: a host name and a service name"));
             }
             // The rules of the hand-over (`pact` refuses a bundle that breaks them): said here, before anything is issued,
@@ -363,6 +367,22 @@ mod tests {
         ] {
             assert!(matches!(load(&text), Err(Error::Corrupt { .. })), "{text}");
         }
+    }
+
+    #[test]
+    fn a_person_outside_the_login_grammar_does_not_start_pledge_while_a_host_keeps_its_wider_rule() {
+        for person in ["Jan", "j.an", "1jan", "-jan", "jan@site", &"j".repeat(33)] {
+            match load(&format!(r#"{{"person":"{person}"}}"#)) {
+                Err(Error::Corrupt { problem, .. }) => {
+                    assert!(problem.starts_with("person is not a person's name"), "{person}: {problem}");
+                    assert!(!problem.contains(person), "{person}: {problem}");
+                }
+                other => panic!("{person}: {other:?}"),
+            }
+        }
+        let config =
+            load(&format!(r#"{{"person":"_j-1","hosts":[{{"host":"A.example","key":"{KEY}"}}]}}"#)).expect("loads");
+        assert!(config.host_key("A.example").is_some());
     }
 
     #[test]
