@@ -13,6 +13,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-age - specification (draft)](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
 | [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
 | [p-lace - specification (draft)](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
+| [p-layer](../../crates/p-layer/README.md) | - | `crates/p-layer/README.md` |
 | [p-layer - specification (draft)](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
 | [p-ledge - specification (draft)](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
