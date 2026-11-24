@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::accounts::Accounts;
 use crate::cpuset::CpuSet;
 use crate::decide::{Decision, Exemptions, Sets, decide};
-use crate::event::{Event, WatchdogEvent};
+use crate::event::{Event, WatchdogEvent, WatchdogKind};
 use crate::model::{Action, Intervention, Mode, ThreadInfo};
 use crate::notify::Notifier;
 use crate::procfs::ProcFs;
@@ -119,6 +119,7 @@ pub struct Engine {
     settings: Settings,
     env: Env,
     throttle: Throttle<(String, String, Action)>,
+    watchdog_throttle: Throttle<(u32, WatchdogKind)>,
     backoff: Backoff,
     /// Last seen (online, allowed); A changes are logged once.
     cpus: Option<(CpuSet, CpuSet)>,
@@ -134,6 +135,7 @@ impl Engine {
     pub fn new(settings: Settings, env: Env) -> Self {
         Self {
             throttle: Throttle::new(settings.notify_throttle),
+            watchdog_throttle: Throttle::new(settings.notify_throttle),
             backoff: Backoff::new(settings.backoff_initial, settings.backoff_max),
             settings,
             env,
@@ -330,10 +332,11 @@ impl Engine {
         }
     }
 
-    /// A watchdog event to every notifier. `notify_throttle` does not apply: the
-    /// watchdog emits one event per episode and one action per cooldown.
+    /// A watchdog event to every notifier; throttled ones at most once per
+    /// `notify_throttle` per (cpu, kind).
     pub fn publish_watchdog(&mut self, ev: &WatchdogEvent) {
-        self.dispatch(&Event::Watchdog(ev.clone()), true);
+        let fresh = self.watchdog_throttle.allow((ev.cpu, ev.kind), self.env.clock.now());
+        self.dispatch(&Event::Watchdog(ev.clone()), fresh);
     }
 
     /// The canaries' staleness to every notifier.

@@ -12,8 +12,8 @@ use crate::event::Event;
 pub trait Notifier: Send {
     fn notify(&mut self, ev: &Event) -> anyhow::Result<()>;
 
-    /// Whether `notify_throttle` applies to interventions. Notifiers addressed
-    /// to people (email) are throttled; metrics see every intervention.
+    /// Whether `notify_throttle` applies to interventions and watchdog events.
+    /// Notifiers addressed to people (email) are throttled; metrics see every event.
     fn throttled(&self) -> bool {
         true
     }

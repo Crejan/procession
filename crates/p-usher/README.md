@@ -144,7 +144,8 @@ CPU the watchdog says at start that it cannot watch the CPU it runs on.
 **Where the events go.** The same notifiers as interventions. Email:
 `demoted` to the thread's owner (resolved as for interventions),
 `starvation`, `irq-flood` and `irq-moved` to `admin`; `recovered` and
-`failed` are not mailed. `notify_throttle` does not apply to watchdog events.
+`failed` are not mailed. Mail goes out at most once per `notify_throttle`
+per (CPU, kind); the log and the metrics see every event.
 The Prometheus textfile adds, once the watchdog runs:
 
 ```

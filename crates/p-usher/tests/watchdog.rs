@@ -469,3 +469,40 @@ fn a_failing_notifier_never_blocks_the_watchdog() {
     assert_eq!(got, [WatchdogKind::Starvation, WatchdogKind::Demoted]);
     assert_eq!(act.0.lock().unwrap().len(), 1, "the action was taken");
 }
+
+#[test]
+fn watchdog_events_are_mailed_once_per_throttle_per_cpu_and_kind() {
+    let clock = clock();
+    let mail = Recorder::new(true);
+    let metrics = Recorder::new(false);
+    let mut engine = Engine::new(
+        settings(Mode::Enforce),
+        env(fixture_procfs(), FakeSetter::default(), &clock, vec![Box::new(mail.clone()), Box::new(metrics.clone())]),
+    );
+    let event = |cpu, kind| WatchdogEvent {
+        host: "rt-host".into(),
+        at: SystemTime::UNIX_EPOCH,
+        cpu,
+        kind,
+        staleness: Duration::from_secs(5),
+        offenders: Vec::new(),
+        change: None,
+        enforced: true,
+    };
+    let mailed =
+        || -> Vec<(u32, WatchdogKind)> { mail.watchdog.lock().unwrap().iter().map(|e| (e.cpu, e.kind)).collect() };
+    // A CPU that keeps starving and recovering, and a second one that starves.
+    for _ in 0..5 {
+        for (cpu, kind) in [(0, WatchdogKind::Starvation), (0, WatchdogKind::Recovered), (1, WatchdogKind::Starvation)]
+        {
+            engine.publish_watchdog(&event(cpu, kind));
+        }
+        clock.advance(Duration::from_secs(60));
+    }
+    assert_eq!(mailed(), [(0, WatchdogKind::Starvation), (0, WatchdogKind::Recovered), (1, WatchdogKind::Starvation)]);
+    assert_eq!(metrics.watchdog.lock().unwrap().len(), 15, "metrics see every event");
+
+    clock.advance(Duration::from_secs(3600));
+    engine.publish_watchdog(&event(0, WatchdogKind::Starvation));
+    assert_eq!(mailed().len(), 4);
+}
