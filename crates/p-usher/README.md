@@ -2,7 +2,9 @@
 
 An usher for realtime threads. p-usher keeps unprivileged `SCHED_FIFO` and
 `SCHED_RR` threads off the housekeeping CPUs of a realtime Linux host, and it
-tells the thread's owner when it had to step in.
+tells the thread's owner when it had to step in. Its watchdog (off by default)
+watches the housekeeping CPUs for starvation that moving threads cannot
+prevent, names the culprit and, as a last resort, demotes it.
 
 ```
 cargo install p-usher
@@ -90,12 +92,94 @@ If A is empty, p-usher evaluates nothing, logs an error and exports
 - **It does not cure starvation.** A thread that hogs an isolated CPU stays
   there. Detecting and boosting starved tasks is
   [stalld](https://gitlab.com/rt-linux-tools/stalld)'s job.
-- **It does not throttle, kill or demote.** Priorities and policies are left
-  alone. Only the affinity changes.
+- **It does not throttle or kill.** The affinity enforcement leaves
+  priorities and policies alone and only changes the affinity. Only the
+  watchdog demotes, and only a user RT thread that keeps a housekeeping CPU
+  starved past `starvation_act` (see [Watchdog](#watchdog)).
 - **It leaves `SCHED_DEADLINE` alone.** Those threads are bound to their root
   domain, so p-usher only logs them.
 - **It needs no network to enforce.** The notifiers are best effort: a failing
   relay or a full disk is logged and never delays a scan.
+
+## Watchdog
+
+Affinity enforcement cannot help when the thread on a housekeeping CPU is
+exempt (root, `exempt_*`), when the move failed (a cgroup cpuset), when the
+thread is `SCHED_DEADLINE`, or when an IRQ thread floods the CPU. The watchdog
+looks at the result instead: a housekeeping CPU that no longer runs ordinary
+work. It is off by default; `[watchdog] enabled = true` starts it.
+
+**Canaries.** One thread per watched CPU, pinned there, `SCHED_OTHER` at
+nice 0 (the class of `ksoftirqd` and the kworkers), waking every
+`canary_interval` and stamping the time. `canary_cpus` chooses the watched
+CPUs: `"housekeeping"` (the default, H), `"all"`, or a CPU list such as
+`"0-3,9"`. On the isolated CPUs an RT thread owns its CPU by design, so a
+canary there is for diagnosis only: it reports `starvation` and `recovered`
+and its staleness, and nothing is ever acted on for a CPU in A.
+
+**Sentinel.** The daemon's main loop, every `check_interval`:
+
+- a canary stale for `starvation_warn` or longer gives one `starvation`
+  event per episode, naming the threads that ran most on that CPU since the
+  last check (RT threads first, with policy, priority, owner, CPU share and
+  whether they are exempt or kernel threads); back under `starvation_warn`
+  gives one `recovered`;
+- stale for `starvation_act` or longer, with `demote = true` (the default):
+  if the top thread is a user RT thread (not a kernel thread, not exempt) it
+  is set to `SCHED_OTHER`, nice 0 (`demoted`). Exempt and kernel threads are
+  only named;
+- an IRQ thread (`irq/<n>-<name>`) on a housekeeping CPU above
+  `irq_warn_percent` of the CPU gives one `irq-flood` event per episode;
+  above `irq_act_percent`, with `irq_move = true` (off by default), the IRQ's
+  affinity is set to `irq_target` (`irq-moved`). `irq_move` needs
+  `irq_target`; IRQ affinity is host-wide and can fight irqbalance or NIC
+  tuning.
+
+At most one action per CPU per `cooldown`. A refused action is a `failed`
+event. With `mode = "report"` the same events are produced with
+`enforced = false` and nothing is changed; an unchanged thread or IRQ is
+reported once, as enforce would act on it once. With a single housekeeping
+CPU the watchdog says at start that it cannot watch the CPU it runs on.
+
+**Where the events go.** The same notifiers as interventions. Email:
+`demoted` to the thread's owner (resolved as for interventions),
+`starvation`, `irq-flood` and `irq-moved` to `admin`; `recovered` and
+`failed` are not mailed. `notify_throttle` does not apply to watchdog events.
+The Prometheus textfile adds, once the watchdog runs:
+
+```
+p_usher_watchdog_staleness_seconds{cpu}             gauge
+p_usher_watchdog_events_total{kind, enforced}       counter
+```
+
+### Status file
+
+`/run/p-usher/state.json`, replaced atomically (temp file and rename)
+whenever it changes: `mode`, `allowed` and `housekeeping` CPUs, `watched`
+(with the watchdog), `staleness` in seconds per CPU, and the last 100 events
+(`"type": "intervention"` or `"type": "watchdog"`), oldest first. `p-usher
+--once` does not write it.
+
+### Control
+
+With the watchdog, the daemon listens on `/run/p-usher/control.sock`, one
+JSON request and one JSON reply per line. The socket is mode 0600 and owned
+by the daemon's user; with `[watchdog] control_group = "<group>"` it is 0660
+and given to that group. The daemon admits exactly root, its own user and
+members of `control_group` (by primary or supplementary group) and drops
+anybody else. The same binary is the client:
+
+```
+p-usher canary status
+p-usher canary start 3            # or housekeeping, all, a list like 3,5-6
+p-usher canary stop  housekeeping
+```
+
+`start` adds CPUs to the watched set, `stop` removes them and drops their
+staleness from the status file and the gauge. Each change is logged with the
+caller's uid. Changes are not written back: a restart returns to
+`canary_cpus`. A CPU that goes offline loses its canary and gets it back when
+it returns, if it is still watched.
 
 ## Pairing with stalld
 
@@ -103,7 +187,9 @@ The two tools cover different CPUs. p-usher keeps H free of user RT threads, so
 the kernel's own threads always get to run there. stalld watches for starved
 tasks, which on a host running p-usher means the isolated CPUs, and gives those
 tasks short `SCHED_DEADLINE` boosts. Run both. Exempt stalld if it runs under a
-non-root uid (`exempt_comm = ["^stalld$"]`).
+non-root uid (`exempt_comm = ["^stalld$"]`). The watchdog does not cure
+starvation; it names the culprit and tells its owner. For production, run
+stalld as well.
 
 ## Installing
 
@@ -121,7 +207,7 @@ directory must exist, or systemd refuses to start the service:
 ```
 sudo install -m 755 target/release/p-usher /usr/local/bin/   # or ~/.cargo/bin/p-usher
 sudo install -m 644 contrib/p-usher.toml /etc/p-usher.toml
-sudo install -m 644 contrib/p-usher.service /etc/systemd/system/
+sudo install -m 644 contrib/p-usher.service /etc/systemd/system/   # creates /run/p-usher
 sudo mkdir -p /var/lib/node_exporter
 ```
 
@@ -158,9 +244,12 @@ cargo test                             # parsing, decisions, throttle, adapters
 sudo -E env "PATH=$PATH" cargo test --test linux_rt
 ```
 
-The `linux_rt` test starts a `SCHED_FIFO` thread pinned to a housekeeping CPU
-and checks that the kernel moved it into A. It needs Linux, `CAP_SYS_NICE` and
-two online CPUs, and it skips itself otherwise. It only touches its own thread.
+The `linux_rt` tests start a `SCHED_FIFO` thread pinned to a housekeeping CPU
+and check that the kernel moved it into A, and start a busy `SCHED_FIFO`
+thread (it ends itself after 15 s) beside a canary on the first CPU and check
+that the watchdog demoted it to `SCHED_OTHER`. They need Linux,
+`CAP_SYS_NICE` and two online CPUs, and skip themselves otherwise. They only
+touch their own threads.
 
 ### On a running host
 
