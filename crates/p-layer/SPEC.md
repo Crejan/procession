@@ -269,8 +269,15 @@ command = "/usr/bin/ltrace -e socket+connect -o {out}"
 
 ## Privileges
 
-`player serve` runs as root under systemd (`contrib/p-layer.service`) with
-the hardening that leaves `/proc/irq` writable. It needs `CAP_SYS_NICE`
+`player serve` runs as root under systemd (`contrib/p-layer.service`). The
+unit carries no sandboxing line, so that it starts in an unprivileged
+container; the hardening is a drop-in beside it
+(`contrib/p-layer-hardening.conf`) for a host where such lines work. The
+drop-in fits the read-only daemon, drops none of the capabilities named
+below and hides no process. Two of its lines go when tuning is built:
+`ProtectKernelTunables` (it makes `/proc/irq` read-only) and
+`RestrictRealtime` (it refuses a realtime policy on a thread); a third,
+`ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
 (other users' threads), write access to `/proc/irq/*` (root-owned files) and
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
