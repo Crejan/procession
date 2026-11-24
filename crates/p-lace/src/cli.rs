@@ -935,7 +935,12 @@ fn serve(cli: &Cli) -> Outcome {
         Err(e) => return fail(1, &e.to_string()),
     };
     let tcp = if config.server.listen.is_empty() { None } else { config.server.listen.parse().ok() };
-    let state = Arc::new(AppState::new(Core::new(store, config.policy()), proxy, Box::new(SystemAccounts), Box::new(Timestamp::now)));
+    let core = Core::new(store, config.policy());
+    match core.unfit_logins() {
+        Ok(unfit) => unfit.lines().iter().for_each(|line| tracing::warn!("{line}")),
+        Err(e) => tracing::warn!("stored logins could not be checked against the login rule: {e}"),
+    }
+    let state = Arc::new(AppState::new(core, proxy, Box::new(SystemAccounts), Box::new(Timestamp::now)));
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,
         Err(_) => return fail(1, "cannot start the runtime"),

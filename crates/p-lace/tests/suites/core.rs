@@ -264,6 +264,49 @@ fn share_refusals() {
 }
 
 #[test]
+fn the_start_report_names_old_rows_that_do_not_fit_and_changes_nothing() {
+    let core = setup(2);
+    let a = core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let b = core.reserve(&bob(), "ws01", "", None, t(1)).unwrap();
+    assert_eq!(core.unfit_logins().unwrap(), p_lace::views::UnfitLogins::default());
+    // rows stored before the login rule
+    let (_, mut tok) = p_lace::token::generate(p_lace::token::Scope::Person { login: "alice".into() }, "alice", t(1), None).unwrap();
+    tok.scope = p_lace::token::Scope::Person { login: "x;reboot".into() };
+    core.store()
+        .transaction(|tx| {
+            for login in ["x;reboot", "."] {
+                let p = p_lace::model::Person { login: login.into(), name: String::new(), mail: String::new(), groups: vec![], groups_at: None, last_seen: t(0) };
+                tx.put_person(p)?;
+            }
+            let mut a = tx.reservation(a.id)?.unwrap();
+            a.shared_with = vec!["x;reboot".into(), "bob".into(), "..".into()];
+            tx.put_reservation(a)?;
+            let mut b = tx.reservation(b.id)?.unwrap();
+            b.holder = "\u{1b}[2J".into();
+            tx.put_reservation(b)?;
+            tx.put_token(tok)
+        })
+        .unwrap();
+    let rows = || (core.reservations("ws01").unwrap(), core.history("ws01").unwrap(), core.store().transaction(|tx| Ok((tx.person_logins()?, tx.tokens()?))).unwrap());
+    let before = rows();
+    let unfit = core.unfit_logins().unwrap();
+    assert_eq!(unfit.persons, vec![".", "x;reboot"]);
+    assert_eq!(unfit.holders, vec!["\u{1b}[2J"]);
+    assert_eq!(unfit.sharees, vec!["x;reboot", ".."]);
+    assert_eq!(unfit.person_tokens, vec!["x;reboot"]);
+    assert_eq!(
+        unfit.lines(),
+        vec![
+            "persons: 2 row(s) with a login that does not fit the login rule: . x;reboot",
+            "holders: 1 row(s) with a login that does not fit the login rule: \\u{1b}[2J",
+            "sharees: 2 row(s) with a login that does not fit the login rule: .. x;reboot",
+            "person tokens: 1 row(s) with a login that does not fit the login rule: x;reboot",
+        ]
+    );
+    assert_eq!(rows(), before, "the report reads only");
+}
+
+#[test]
 fn share_limit() {
     let core = setup(1);
     let r = core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();

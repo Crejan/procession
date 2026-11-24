@@ -31,6 +31,7 @@ wider rule.
   rule is widened.
 - A login cannot name the current or the parent directory when a later
   phase puts it in a path.
-- Rows written before the rule may hold logins that do not fit. Such a
-  sharee can still be removed by name (removing access always works), but
-  not be added again.
+- Rows written before the rule may hold logins that do not fit. `place
+  serve` names them once at start in its log, per kind of row, and
+  changes none. Such a sharee can still be removed by name (removing
+  access always works), but not be added again.

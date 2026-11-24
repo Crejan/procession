@@ -118,3 +118,76 @@ impl<S: Store> Core<S> {
 // ASSUMED, for the owner to confirm: SPEC 3.3 says "on their next visit"; a visit is not recorded apart from the
 // request that makes it, so the notice stands for this many days.
 pub const RELEASE_NOTICE_DAYS: i64 = 7;
+
+/// Logins stored before the login rule that do not fit it, one entry per row, by kind of row. Holders and sharees are
+/// those of open reservations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnfitLogins {
+    /// Person rows.
+    pub persons: Vec<String>,
+    /// Holders of open reservations.
+    pub holders: Vec<String>,
+    /// Sharees of open reservations.
+    pub sharees: Vec<String>,
+    /// Owners of person tokens.
+    pub person_tokens: Vec<String>,
+}
+
+/// Most logins one line of [`UnfitLogins::lines`] names.
+const UNFIT_NAMED: usize = 32;
+
+impl UnfitLogins {
+    /// One line per kind that has any: how many rows, and the logins (each once, cleaned for output).
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let kinds = [
+            ("persons", &self.persons),
+            ("holders", &self.holders),
+            ("sharees", &self.sharees),
+            ("person tokens", &self.person_tokens),
+        ];
+        kinds
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(kind, rows)| {
+                let distinct: std::collections::BTreeSet<&str> = rows.iter().map(String::as_str).collect();
+                let mut named: Vec<String> =
+                    distinct.iter().take(UNFIT_NAMED).map(|l| p_ermit::text::escape_clipped(l, 64).text).collect();
+                if distinct.len() > UNFIT_NAMED {
+                    named.push(format!("and {} more", distinct.len() - UNFIT_NAMED));
+                }
+                format!("{kind}: {} row(s) with a login that does not fit the login rule: {}", rows.len(), named.join(" "))
+            })
+            .collect()
+    }
+}
+
+impl<S: Store> Core<S> {
+    /// The stored logins that do not fit the login rule (`validate::login`). Reads only.
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub fn unfit_logins(&self) -> Result<UnfitLogins> {
+        let unfit = |l: &String| crate::validate::login(l, "login").is_err();
+        self.store.transaction(|tx| {
+            let mut out =
+                UnfitLogins { persons: tx.person_logins()?.into_iter().filter(unfit).collect(), ..UnfitLogins::default() };
+            for r in tx.resources()? {
+                for rsv in tx.reservations_of(&r.def.id)? {
+                    out.holders.extend(Some(rsv.holder).filter(unfit));
+                    out.sharees.extend(rsv.shared_with.into_iter().filter(unfit));
+                }
+            }
+            out.person_tokens = tx
+                .tokens()?
+                .into_iter()
+                .filter_map(|t| match t.scope {
+                    crate::token::Scope::Person { login } => Some(login),
+                    _ => None,
+                })
+                .filter(unfit)
+                .collect();
+            Ok(out)
+        })
+    }
+}

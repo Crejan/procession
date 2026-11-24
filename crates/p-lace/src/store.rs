@@ -35,6 +35,8 @@ pub trait Tx {
     fn person(&self, login: &str) -> Result<Option<Person>>;
     /// Insert or replace a person.
     fn put_person(&mut self, p: Person) -> Result<()>;
+    /// The login of every person, in order.
+    fn person_logins(&self) -> Result<Vec<String>>;
     /// Append to the history; the store gives `seq`.
     fn append_event(&mut self, e: Event) -> Result<()>;
     /// The history of a resource, oldest first.
@@ -146,6 +148,9 @@ impl Tx for MemTx<'_> {
     fn put_person(&mut self, p: Person) -> Result<()> {
         self.0.persons.insert(p.login.clone(), p);
         Ok(())
+    }
+    fn person_logins(&self) -> Result<Vec<String>> {
+        Ok(self.0.persons.keys().cloned().collect())
     }
     fn append_event(&mut self, mut e: Event) -> Result<()> {
         e.seq = self.0.events.len() as u64 + 1;

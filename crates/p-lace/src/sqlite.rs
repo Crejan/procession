@@ -379,6 +379,12 @@ impl Tx for SqlTx<'_> {
             .map_err(|e| db(&e))
     }
 
+    fn person_logins(&self) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached("SELECT login FROM persons ORDER BY login").map_err(|e| db(&e))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| db(&e))?;
+        rows.map(|r| r.map_err(|e| db(&e))).collect()
+    }
+
     fn append_event(&mut self, e: Event) -> Result<()> {
         self.0
             .execute(
