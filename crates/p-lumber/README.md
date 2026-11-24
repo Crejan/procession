@@ -52,8 +52,10 @@ cargo build -p p-lumber --release     # the binary is target/release/plumber
   checks its arguments and settings, then refuses with exit code 4 and
   `this build has no iceoryx2 transport`. The JSON output records are not
   defined yet for the same reason.
-- **The reader of p-usher's allowed set** is not in p-roc yet, so on Linux
-  `--priority` is refused before a measurement could start.
+- **An RT priority without `/etc/p-usher.toml`, or with `mode = "report"`
+  in it**: the SPEC does not say what holds then, so on Linux `--priority`
+  is refused in both cases. Otherwise the set comes from p-roc's reader of
+  p-usher's allowed set (`p_roc::usher`).
 - **`bench`** (phase 2) and **`tui`** (phase 3): refused, `not built in this
   version`. The benchmark payload is not fixed far enough by the SPEC (field
   widths and order, whether `--size` includes them, how the service records

@@ -87,7 +87,8 @@ fn rt_options_are_refused_off_linux_from_the_command_line_and_from_the_settings(
 
 #[cfg(target_os = "linux")]
 #[test]
-fn rt_priority_is_refused_on_linux_while_the_allowed_set_cannot_be_read() {
+fn rt_priority_is_refused_on_linux_while_p_usher_has_no_file() {
+    // Assumes no /etc/p-usher.toml on the test host.
     let o = plumber(&["stat", "a", "--cpu", "3", "--priority", "80"]);
     assert_eq!(o.status.code(), Some(4));
     assert!(stderr(&o).contains("p-usher's allowed set"), "{}", stderr(&o));
