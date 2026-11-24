@@ -3,7 +3,7 @@
 #   sh /ci/inside/user-step.sh fetch            cargo fetch --locked: the only step that uses the network
 #   sh /ci/inside/user-step.sh test UMASK       the workspace's tests under umask 022, 002 or 077, strict switches on
 #   sh /ci/inside/user-step.sh clippy           clippy over every target, warnings are errors
-#   sh /ci/inside/user-step.sh clippy-sets      crates/p-act/proposals/clippy-sets.sh: clippy per feature set of p-act and p-ermit
+#   sh /ci/inside/user-step.sh clippy-sets      crates/p-act/proposals/clippy-sets.sh: clippy per feature set of ci/clippy-sets.txt
 #   sh /ci/inside/user-step.sh pact-guard       p-act with pact-tls,toml,guard-preserve-order, strict switches on
 #   sh /ci/inside/user-step.sh probe-test-verbs p-robe with test-verbs, strict switches on
 # Entered as root (container exec), run through `su - builder -c` so that the environment is a login shell's. The exit code
@@ -37,11 +37,12 @@ case "$WHICH" in
     COMMAND="env $PLAIN cargo clippy --workspace --all-targets --offline -- -D warnings"
     ;;
   clippy-sets)
-    # Clippy for each feature set of p-act and p-ermit on its own: the workspace run above unifies features and hides what
-    # shows with one set only. The list of sets is the workspace's, in its own script, run unchanged: it is not repeated here.
+    # Clippy for each feature set on its own: the workspace run above unifies features and hides what shows with one set
+    # only. The list of sets is the workspace's ci/clippy-sets.txt, which the sweep reads too: it is not repeated here.
     # (That script stops at the first set that fails, so a failure names one set and says nothing of those after it.)
     SETS=crates/p-act/proposals/clippy-sets.sh
-    [ -f "$CHECKOUT/$SETS" ] || stop "$CHECKOUT/$SETS is not in the checkout: the list of feature sets is there"
+    [ -f "$CHECKOUT/$SETS" ] || stop "$CHECKOUT/$SETS is not in the checkout: it runs the feature sets"
+    [ -f "$CHECKOUT/ci/clippy-sets.txt" ] || stop "$CHECKOUT/ci/clippy-sets.txt is not in the checkout: the list of feature sets is there"
     COMMAND="env $PLAIN sh $SETS"
     ;;
   pact-guard)

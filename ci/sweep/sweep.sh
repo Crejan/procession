@@ -18,25 +18,15 @@ grep -E '^(error|warning)' "$out/clippy.log" | sort | uniq -c | head -20
 cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order > "$out/guard.log" 2>&1
 echo "guard exit $?"
 grep -E 'FAILED|^error' "$out/guard.log" | head
-# Clippy per feature set of p-act, p-ermit and p-usher: a workspace run unifies features and hides what shows with one set only.
+# Clippy per feature set of ci/clippy-sets.txt: a workspace run unifies features and hides what shows with one set only.
 sets=0
 : > "$out/clippy-sets.log"
-for f in "" "--no-default-features" "--features service" "--features service-http" "--features broker-tls" "--features service-broker" \
-         "--features pact" "--features pact-tls" "--features toml" "--features guard-preserve-order" \
-         "--features service-http,pact-tls,toml" "--features service-http,service-broker,pact-tls,toml" \
-         "--features https-client" "--no-default-features --features https-client" \
-         "--features broker-test-support"; do
-  echo "== p-act [$f]" >> "$out/clippy-sets.log"
-  cargo clippy -p p-act --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-act [$f]"; }
-done
-for f in "" "--features toml" "--features json" "--features test-support" "--features toml,json,test-support"; do
-  echo "== p-ermit [$f]" >> "$out/clippy-sets.log"
-  cargo clippy -p p-ermit --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-ermit [$f]"; }
-done
-for f in "--no-default-features"; do
-  echo "== p-usher [$f]" >> "$out/clippy-sets.log"
-  cargo clippy -p p-usher --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-usher [$f]"; }
-done
+[ -f ci/clippy-sets.txt ] || { sets=1; echo "clippy-sets: ci/clippy-sets.txt is missing"; }
+while IFS='|' read -r c f; do
+  case "$c" in ''|'#'*) continue ;; esac
+  echo "== $c [$f]" >> "$out/clippy-sets.log"
+  cargo clippy -p "$c" --offline --all-targets $f -- -D warnings < /dev/null >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: $c [$f]"; }
+done < ci/clippy-sets.txt
 echo "clippy-sets exit $sets"
 # Linux-only code type-checked on a non-Linux host (on Linux the native build covers it).
 # Absent: crates with a C build script in their dependency tree, which needs a C cross compiler (ring: p-usher with

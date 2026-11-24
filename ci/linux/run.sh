@@ -17,7 +17,7 @@
 #   test-umask-022, test-umask-002, test-umask-077
 #                  builder: cargo test --workspace --offline --no-fail-fast, with every strict switch set
 #   clippy         builder: cargo clippy --workspace --all-targets --offline -- -D warnings
-#   clippy-sets    builder: crates/p-act/proposals/clippy-sets.sh (clippy per feature set of p-act and p-ermit; the list is the workspace's)
+#   clippy-sets    builder: crates/p-act/proposals/clippy-sets.sh (clippy per feature set of ci/clippy-sets.txt, the sweep's list too)
 #   pact-guard     builder: cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order
 #   probe-test-verbs
 #                  builder: cargo test -p p-robe --offline --features test-verbs --no-fail-fast (the test targets that need the feature)
@@ -129,7 +129,7 @@ for f in Cargo.lock Cargo.toml \
   crates/p-age/proposals/admin-group-check/common.sh \
   crates/p-robe/proposals/stage1/a1-prepare.sh crates/p-robe/proposals/stage1/a2-check-rule.sh \
   crates/p-robe/proposals/stage1/a3-run-cross.sh crates/p-robe/proposals/stage1/undo.sh crates/p-robe/proposals/stage1/b-common.sh \
-  crates/p-act/proposals/clippy-sets.sh; do
+  crates/p-act/proposals/clippy-sets.sh ci/clippy-sets.txt; do
   git -C "$CHECKOUT" cat-file -e "HEAD:$f" 2>/dev/null || stop "the commit $COMMIT of $CHECKOUT has no $f: this is not the workspace, or an older commit than the steps need"
 done
 # (With --only nothing of the checkout goes in, so its changes are not a reason to refuse.)

@@ -30,7 +30,7 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `fetch` | builder | `cargo fetch --locked`: the only step inside that uses the network |
 | `test-umask-022`, `-002`, `-077` | builder | `cargo test --workspace --offline --no-fail-fast -- --show-output` under that umask, every strict switch set |
 | `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings`: the workspace as one build, features unified |
-| `clippy-sets` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of p-act and of p-ermit on its own |
+| `clippy-sets` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of `ci/clippy-sets.txt` on its own |
 | `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
 | `probe-test-verbs` | builder | `cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output`, strict switches set: the test targets that `cargo test --workspace` does not build |
 | `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
@@ -141,7 +141,8 @@ with usable names, and peer credentials.
 
 **Clippy per feature set.** The step `clippy` is the workspace as one build, where cargo unifies features: it does not show
 what only one feature set shows. The step `clippy-sets` runs the workspace's own `crates/p-act/proposals/clippy-sets.sh`
-unchanged, so the list of sets is in one place, there. The script stops at the first set that fails.
+unchanged. The list of sets is in one place, `ci/clippy-sets.txt`, which `ci/sweep/sweep.sh` reads too. The script stops at
+the first set that fails.
 
 p-robe and p-age have no strict switch and no `SKIPPED`: p-robe's Linux-only part is the ignored test `stage1_sudo`
 (`PROBE_STAGE1_SUDO=1`), which is `stage-a3`; p-age's is the administrators' check.

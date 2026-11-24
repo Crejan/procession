@@ -1,0 +1,24 @@
+# Clippy feature sets, each checked on its own with warnings as errors: a workspace run unifies features and hides what
+# only shows with one set. One set per line, `crate|cargo flags`; empty flags are the default features.
+# Read by ci/sweep/sweep.sh and crates/p-act/proposals/clippy-sets.sh (the step clippy-sets of ci/linux).
+p-act|
+p-act|--no-default-features
+p-act|--features service
+p-act|--features service-http
+p-act|--features broker-tls
+p-act|--features service-broker
+p-act|--features pact
+p-act|--features pact-tls
+p-act|--features toml
+p-act|--features guard-preserve-order
+p-act|--features service-http,pact-tls,toml
+p-act|--features service-http,service-broker,pact-tls,toml
+p-act|--features https-client
+p-act|--no-default-features --features https-client
+p-act|--features broker-test-support
+p-ermit|
+p-ermit|--features toml
+p-ermit|--features json
+p-ermit|--features test-support
+p-ermit|--features toml,json,test-support
+p-usher|--no-default-features

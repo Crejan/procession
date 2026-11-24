@@ -124,7 +124,8 @@ crates/p-robe/proposals/stage1/a2-check-rule.sh
 crates/p-robe/proposals/stage1/a3-run-cross.sh
 crates/p-robe/proposals/stage1/undo.sh
 crates/p-robe/proposals/stage1/b-common.sh
-crates/p-act/proposals/clippy-sets.sh"
+crates/p-act/proposals/clippy-sets.sh
+ci/clippy-sets.txt"
 g init -q "$REPO"
 for f in $NEEDED; do mkdir -p "$REPO/$(dirname "$f")"; echo "stands for $f" > "$REPO/$f"; done
 echo /target > "$REPO/.gitignore"
@@ -221,6 +222,8 @@ has "prepare refuses an image without node" "$CI/inside/prepare.sh" "restic cc n
 has "the facts say node's version" "$CI/inside/facts.sh" "fact node node --version"
 has "the clippy sets are the workspace's own script, not a list kept here" "$CI/inside/user-step.sh" "SETS=crates/p-act/proposals/clippy-sets.sh"
 hasnot "no feature set is named in ci/linux's step" "$CI/inside/user-step.sh" "https-client"
+has "the container's clippy sets are ci/clippy-sets.txt" "$CI/../../crates/p-act/proposals/clippy-sets.sh" "SETS=ci/clippy-sets.txt"
+has "the sweep's clippy sets are the same list" "$CI/../sweep/sweep.sh" "done < ci/clippy-sets.txt"
 has "the container was started with --init and the work volume" "$STATE/calls" "--init"
 before > "$T/after"
 if cmp -s "$T/before" "$T/after"; then ok "the checkout is as it was: no file added, removed or reported changed by git"; else bad "the run changed the checkout"; diff "$T/before" "$T/after" | sed 's/^/    | /'; fi
