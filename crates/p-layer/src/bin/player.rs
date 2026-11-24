@@ -2,17 +2,38 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_layer::config::{self, Config};
 use p_layer::server::{self, AppState};
 use p_layer::view::Sampler;
+use p_layer::{client, table};
 use p_roc::Root;
 
+/// A player for realtime hosts. Exit codes: 0 ok, 3 failed (also: the daemon cannot be reached), 4 refused (a usage
+/// error, a request the daemon refuses).
 #[derive(Parser)]
-#[command(name = "player", version = concat!(env!("CARGO_PKG_VERSION"), " (built from ", env!("BUILT_FROM"), ")"), about = "A player for realtime hosts")]
+#[command(name = "player", version = concat!(env!("CARGO_PKG_VERSION"), " (built from ", env!("BUILT_FROM"), ")"))]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
+#[derive(Args)]
+struct ViewArgs {
+    /// The configuration file, as for `serve`: the daemon is asked on its `socket`.
+    #[arg(short, long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Output format: tables, or the record of the daemon's route as it came.
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
 }
 
 #[derive(Subcommand)]
@@ -29,6 +50,32 @@ enum Command {
         #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
+    /// The host view of the running daemon: CPUs with their role and load, the load average, isolation.
+    Host(ViewArgs),
+    /// The threads view of the running daemon; the filters are the route's, which checks them.
+    Threads {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// Only threads of this kind (user, kernel, kworker, irq, softirq, ksoftirqd, rcu, migration).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Only threads whose allowed set holds this CPU.
+        #[arg(long)]
+        cpu: Option<String>,
+        /// Only threads of this policy (other, fifo, rr, batch, idle, deadline).
+        #[arg(long)]
+        policy: Option<String>,
+        /// Only threads of this unit (the daemon refuses it: not built).
+        #[arg(long)]
+        unit: Option<String>,
+        /// Only threads with this text in the name or the command line, letter case ignored.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// The IRQs view of the running daemon: affinity, IRQ thread, counts per CPU, rates.
+    Irqs(ViewArgs),
+    /// The kernel view of the running daemon: command line parameters, isolation, RT throttling, irqbalance.
+    Kernel(ViewArgs),
     /// The service `player` of the approval system: the views for agents, under an account of its own.
     #[cfg(feature = "service")]
     #[command(subcommand)]
@@ -149,8 +196,80 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
     })
 }
 
+/// How long the daemon may take for one view.
+const VIEW_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why a view command did not print its view: exit 3, or 4.
+enum Failure {
+    Failed(String),
+    Refused(String),
+}
+
+/// The record of `path` from the daemon at the configuration's socket, printed in `format` by `text`.
+fn view(args: ViewArgs, path: &str, query: &str, text: fn(&serde_json::Value) -> String) -> Result<(), Failure> {
+    let cfg = load(args.config).map_err(Failure::Failed)?;
+    let socket = table::shown(&cfg.socket.display().to_string());
+    let route = if query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
+    let reply = client::get(&cfg.socket, &route, VIEW_TIMEOUT).map_err(|why| {
+        Failure::Failed(format!("{socket}: cannot read {path} from the daemon ({why}); is `player serve` running?"))
+    })?;
+    let said = || format!("{}: {}", reply.check(), reply.message());
+    match reply.status {
+        200 => {}
+        400..=499 => return Err(Failure::Refused(format!("{socket}: the daemon refused {path}: {}", said()))),
+        status => {
+            return Err(Failure::Failed(format!("{socket}: the daemon answered {path} with {status}: {}", said())));
+        }
+    }
+    let not_a_record = || Failure::Failed(format!("{socket}: the answer to {path} is not a record fit to be shown"));
+    if p_ermit::text::check(&reply.body).is_err() {
+        return Err(not_a_record());
+    }
+    let record: serde_json::Value = serde_json::from_str(&reply.body).map_err(|_| not_a_record())?;
+    match args.format {
+        Format::Json => println!("{}", reply.body),
+        Format::Text => print!("{}", text(&record)),
+    }
+    Ok(())
+}
+
+/// The threads filter as the route's query string, in the order of the command line's options.
+fn thread_query(filters: [(&str, Option<String>); 5]) -> String {
+    let pairs: Vec<(&str, String)> = filters.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+    serde_urlencoded::to_string(pairs).unwrap_or_default()
+}
+
+fn exit(done: Result<(), Failure>) -> ExitCode {
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Failed(e)) => {
+            eprintln!("player: {e}");
+            ExitCode::from(3)
+        }
+        Err(Failure::Refused(e)) => {
+            eprintln!("player: {e}");
+            ExitCode::from(4)
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            return ExitCode::from(if e.use_stderr() { 4 } else { 0 });
+        }
+    };
+    match cli.command {
+        Command::Host(args) => exit(view(args, "/api/host", "", table::host)),
+        Command::Threads { view: args, kind, cpu, policy, unit, text } => {
+            let query =
+                thread_query([("kind", kind), ("cpu", cpu), ("policy", policy), ("unit", unit), ("text", text)]);
+            exit(view(args, "/api/threads", &query, table::threads))
+        }
+        Command::Irqs(args) => exit(view(args, "/api/irqs", "", table::irqs)),
+        Command::Kernel(args) => exit(view(args, "/api/kernel", "", table::kernel)),
         Command::Serve { config } => match serve(config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

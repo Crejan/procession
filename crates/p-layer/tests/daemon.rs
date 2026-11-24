@@ -186,6 +186,13 @@ impl World {
         self.base.path().join("proc")
     }
 
+    /// `player <args> --config <file>`, the file naming this daemon's socket: exit code, stdout, stderr.
+    async fn player(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let config = self.base.path().join("p-layer.toml");
+        put(&config, &format!("socket = {:?}\n", self.sock.to_str().unwrap()));
+        player(args, &config).await
+    }
+
     async fn request(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, String) {
         let (status, _, body) = self.answer(method, path, origin).await;
         (status, body)
@@ -276,6 +283,15 @@ impl Drop for World {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
     }
+}
+
+/// The built `player` with `args` and `--config config`, off the async threads: exit code, stdout, stderr.
+async fn player(args: &[&str], config: &Path) -> (Option<i32>, String, String) {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_player"));
+    cmd.args(args).arg("--config").arg(config);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
 }
 
 async fn say(ws: &mut Ws, msg: Value) {
@@ -788,4 +804,69 @@ fn sample_interval_under_100ms_is_refused_naming_key_value_and_floor() {
     assert!(e.contains("sample_interval") && e.contains("99ms") && e.contains("100ms"), "{e}");
     let cfg = Config::load(&file("floor.toml", "sample_interval = \"100ms\"\n"), true).unwrap();
     assert_eq!(cfg.sample_interval, Duration::from_millis(100));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_format_json_prints_the_record_the_route_serves() {
+    let Some(w) = World::start().await else { return };
+    for (args, route) in [
+        (&["host"][..], "/api/host"),
+        (&["threads", "--kind", "irq"][..], "/api/threads?kind=irq"),
+        (&["irqs"][..], "/api/irqs"),
+        (&["kernel"][..], "/api/kernel"),
+    ] {
+        let (code, out, err) = w.player(&[args, &["--format", "json"]].concat()).await;
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+        let printed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(printed, w.get(route).await, "{args:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_tables_show_a_hostile_name_without_letting_it_break_a_line() {
+    let Some(w) = World::start().await else { return };
+    let (code, out, err) = w.player(&["threads"]).await;
+    assert_eq!(code, Some(0), "{err}");
+    assert_clean_in("player threads", &out.replace('\n', ""));
+    let record = w.get("/api/threads").await;
+    let rows = record["threads"].as_array().unwrap().len() + record["unreadable"].as_array().unwrap().len();
+    assert_eq!(out.lines().count(), 1 + rows, "{out}");
+    let escaped = p_ermit::text::escape(PROBE_ALL).text;
+    let odd = format!("odd{escaped}");
+    let line = out.lines().find(|l| l.contains(&odd)).unwrap_or_else(|| panic!("no row shows {odd}: {out}"));
+    assert!(line.ends_with(&format!("/bin/odd {escaped}")), "{line}");
+    for view in ["host", "irqs", "kernel"] {
+        let (code, out, err) = w.player(&[view]).await;
+        assert_eq!(code, Some(0), "{view}: {err}");
+        assert_clean_in(view, &out.replace('\n', ""));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_refuses_a_filter_the_route_refuses_with_its_message_and_exit_4() {
+    let Some(w) = World::start().await else { return };
+    for (args, message) in [
+        (["--kind", "daemon"], "kind is one of user, kernel"),
+        (["--policy", "fast"], "policy is one of other, fifo"),
+        (["--cpu", "two"], "cpu is a number"),
+        (["--unit", "a.service"], "the unit filter is not built"),
+    ] {
+        let (code, out, err) = w.player(&[&["threads"][..], &args].concat()).await;
+        assert_eq!((code, out.as_str()), (Some(4), ""), "{args:?}: {err}");
+        assert!(err.contains("refused /api/threads: filter: ") && err.contains(message), "{args:?}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn player_without_a_daemon_exits_3_naming_the_socket() {
+    let base = tempfile::tempdir().unwrap();
+    fs::set_permissions(base.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let sock = base.path().join("absent.sock");
+    let config = base.path().join("p-layer.toml");
+    put(&config, &format!("socket = {:?}\n", sock.to_str().unwrap()));
+    for view in ["host", "threads", "irqs", "kernel"] {
+        let (code, out, err) = player(&[view], &config).await;
+        assert_eq!((code, out.as_str()), (Some(3), ""), "{view}: {err}");
+        assert!(err.contains(&sock.display().to_string()) && err.contains("is `player serve` running?"), "{err}");
+    }
 }
