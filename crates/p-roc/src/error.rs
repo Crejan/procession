@@ -52,4 +52,12 @@ impl Error {
         matches!(self, Self::Io { source, .. }
             if source.kind() == io::ErrorKind::NotFound || source.raw_os_error() == Some(libc::ESRCH))
     }
+
+    /// The caller may not read the thing (`EACCES`, `EPERM`), as with the `limits` file of another user's process.
+    #[must_use]
+    pub fn is_denied(&self) -> bool {
+        matches!(self, Self::Io { source, .. }
+            if source.kind() == io::ErrorKind::PermissionDenied
+                || matches!(source.raw_os_error(), Some(libc::EACCES | libc::EPERM)))
+    }
 }

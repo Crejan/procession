@@ -16,6 +16,7 @@ pub mod fieldbus;
 pub mod host;
 pub mod irq;
 pub mod ledger;
+pub mod limits;
 pub mod net;
 pub mod pci;
 pub mod root;
