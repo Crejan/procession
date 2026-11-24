@@ -1116,4 +1116,180 @@ mod tests {
         assert!(client.call(OP_SIGN, &[0xFF; 3]).is_err());
         assert!(client.list().is_ok(), "still serving");
     }
+
+    /// The hex blocks of `doc/holder-protocol.md` section 9, by their example names.
+    fn page_examples() -> Vec<(String, Vec<u8>)> {
+        let mut examples = Vec::new();
+        let (mut name, mut in_hex) = (String::new(), false);
+        for line in include_str!("../doc/holder-protocol.md").lines() {
+            if let Some(example) = line.strip_prefix("#### Example: ") {
+                example.clone_into(&mut name);
+            } else if line == "```hex" {
+                in_hex = true;
+            } else if in_hex && line == "```" {
+                in_hex = false;
+            } else if in_hex {
+                let bytes = line.split_whitespace().map(|b| u8::from_str_radix(b, 16).expect("hex")).collect();
+                examples.push((name.clone(), bytes));
+            }
+        }
+        examples
+    }
+
+    #[test]
+    fn the_bytes_on_the_pipe_are_those_of_the_page() {
+        let (blob, signature): (&[u8], &[u8]) = (&[1, 2], &[0xaa, 0xbb]);
+        let ok = |body: &[u8]| message::frame(STATUS_OK, body);
+        let ended = |ending: Ending<Option<Vec<u8>>>| ok(&ending_body(&ending));
+        let requests = [
+            ("version request", Request::Version(1)),
+            ("list request", Request::List),
+            (
+                "create request",
+                Request::Create {
+                    key_type: "ecdsa-p256",
+                    meta: b"{}",
+                    protection: Protection::Presence,
+                    purpose: KeyPurpose::Confirmed,
+                },
+            ),
+            ("sign request", Request::Sign { blob, data: b"hi", words: "log in", timeout_ms: 60_000 }),
+            ("check request", Request::Check { words: "make a key", timeout_ms: 60_000 }),
+            ("retire request", Request::Retire { blob, words: "retire", timeout_ms: 60_000 }),
+            ("stop", Request::Stop),
+        ];
+        let failed = Failure {
+            reason: FailReason::NotRecognised,
+            domain: "com.apple.LocalAuthentication".into(),
+            code: -1,
+            text: "retry limit".into(),
+        };
+        let mut expected: Vec<(&str, Vec<u8>)> = requests.iter().map(|(name, r)| (*name, r.frame())).collect();
+        expected.extend([
+            ("version reply", ok(&version_body(1, false))),
+            (
+                "list reply",
+                ok(&list_body(&[HeldKey {
+                    blob: blob.to_vec(),
+                    meta: b"{}".to_vec(),
+                    protection: Protection::Presence,
+                    purpose: KeyPurpose::Confirmed,
+                    ended: false,
+                }])),
+            ),
+            ("create reply", ok(&strings(&[blob]))),
+            ("signed", ended(Ending::Done(Some(signature.to_vec())))),
+            ("done", ended(Ending::Done(None))),
+            ("declined", ended(Ending::Declined)),
+            ("closed at the deadline", ended(Ending::Closed(Closed::Deadline))),
+            ("closed by stop", ended(Ending::Closed(Closed::Stopped))),
+            ("cannot ask now", ended(Ending::CannotAskNow)),
+            ("failed", ended(Ending::Failed(failed))),
+            ("key ended", ended(Ending::KeyEnded)),
+            ("error", message::frame(STATUS_ERROR, b"no such key")),
+        ]);
+        let page = page_examples();
+        let mut names: Vec<&str> = page.iter().map(|(name, _)| name.as_str()).collect();
+        let mut ours: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(names, ours, "the page and the code show the same examples");
+        for (name, bytes) in &page {
+            let ours = &expected.iter().find(|(n, _)| n == name).expect("named").1;
+            assert_eq!(bytes, ours, "example {name}");
+        }
+        // And back: every request on the page reads as the one it shows.
+        for (name, request) in &requests {
+            let bytes = &page.iter().find(|(n, _)| n == name).expect("on the page").1;
+            assert_eq!(Request::parse(&bytes[4..]).as_ref(), Some(request), "example {name}");
+        }
+    }
+
+    /// A holder written by hand to the page: it agrees `version`, then `script` speaks on its end.
+    fn by_hand(version: u32, script: impl FnOnce(&mut UnixStream) + Send + 'static) -> Result<Client> {
+        let (reader_side, mut holder_side) = UnixStream::pair().expect("pair");
+        thread::spawn(move || {
+            let first = read_message(&mut holder_side).expect("read").expect("a message");
+            assert_eq!(Request::parse(&first), Some(Request::Version(VERSION)));
+            holder_side.write_all(&message::frame(STATUS_OK, &version_body(version, false))).expect("write");
+            script(&mut holder_side);
+        });
+        HolderClient::new(reader_side.try_clone().expect("clone"), reader_side)
+    }
+
+    fn next(stream: &mut UnixStream) -> Vec<u8> {
+        read_message(stream).expect("read").expect("a message")
+    }
+
+    fn reply(stream: &mut UnixStream, ending: Ending<Option<Vec<u8>>>) {
+        stream.write_all(&message::frame(STATUS_OK, &ending_body(&ending))).expect("write");
+    }
+
+    /// A wait that is cancelled after 100 ms.
+    fn cancelled_soon() -> impl Fn() -> bool + Sync {
+        let start = Instant::now();
+        move || start.elapsed() > Duration::from_millis(100)
+    }
+
+    #[test]
+    fn a_sign_that_is_stopped_ends_and_frees_the_holder() {
+        let mut client = by_hand(VERSION, |s| {
+            assert!(matches!(Request::parse(&next(s)), Some(Request::Sign { .. })));
+            assert_eq!(Request::parse(&next(s)), Some(Request::Stop), "the reader stops the prompt");
+            reply(s, Ending::Closed(Closed::Stopped));
+            assert_eq!(Request::parse(&next(s)), Some(Request::List));
+            s.write_all(&message::frame(STATUS_OK, &list_body(&[]))).expect("write");
+        })
+        .expect("agreed");
+        let cancelled = cancelled_soon();
+        let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
+        let started = Instant::now();
+        let ending = client.sign(b"k", b"d", &Ask { words: "w", wait: &wait });
+        assert_eq!(ending, Ending::Closed(Closed::Stopped));
+        assert!(started.elapsed() < STOP_GRACE, "ended by the stop, not by the deadline");
+        assert!(client.list().expect("the holder answers again").is_empty());
+    }
+
+    #[test]
+    fn a_signature_that_arrives_after_stop_is_not_used() {
+        let mut client = by_hand(VERSION, |s| {
+            next(s);
+            assert_eq!(Request::parse(&next(s)), Some(Request::Stop));
+            reply(s, Ending::Done(Some(vec![0xaa])));
+        })
+        .expect("agreed");
+        let cancelled = cancelled_soon();
+        let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
+        assert_eq!(client.sign(b"k", b"d", &Ask { words: "w", wait: &wait }), Ending::Closed(Closed::Stopped));
+    }
+
+    #[test]
+    fn a_holder_that_dies_ends_the_call_as_failed_not_as_signed() {
+        let mut client = by_hand(VERSION, |s| {
+            next(s);
+        })
+        .expect("agreed");
+        let wait = Wait::up_to(Duration::from_secs(600));
+        let ending = client.sign(b"k", b"d", &Ask { words: "w", wait: &wait });
+        assert!(matches!(&ending, Ending::Failed(f) if f.reason == FailReason::Holder), "{ending:?}");
+        assert!(client.list().is_err(), "a holder that died is not used again");
+    }
+
+    #[test]
+    fn a_holder_of_another_version_is_not_used() {
+        assert!(by_hand(VERSION + 1, |_| {}).is_err());
+    }
+
+    #[test]
+    fn words_that_do_not_fit_fail_and_are_never_cut() {
+        let dir = TestDir::new("holder-words");
+        let mut client = start(&dir.path().join("keys"));
+        let blob = client.create(KeyType::Ed25519, b"", Protection::None, KeyPurpose::Automatic).expect("create");
+        let wait = Wait::up_to(Duration::from_secs(60));
+        let mut sign = |words: &str| client.sign(&blob, b"d", &Ask { words, wait: &wait });
+        assert!(matches!(sign(&"é".repeat(MAX_WORDS_CHARS)), Ending::Done(_)), "counted in characters");
+        for words in ["é".repeat(MAX_WORDS_CHARS + 1), String::new(), "two\nlines".into()] {
+            assert!(matches!(sign(&words), Ending::Failed(Failure { reason: FailReason::Words, .. })), "{words:?}");
+        }
+    }
 }

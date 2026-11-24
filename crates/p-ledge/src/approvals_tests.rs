@@ -144,14 +144,31 @@ impl Lab {
     }
 
     pub(crate) fn build_with(extra: impl FnOnce(&Material) -> Value, delegation_type: KeyType) -> Self {
+        Self::build_holding(extra, delegation_type, None)
+    }
+
+    /// A lab whose key holder is `holder`.
+    pub(crate) fn holding(holder: Box<dyn crate::holder::KeyHolder>) -> Self {
+        Self::build_holding(|_| json!({}), KeyType::Ed25519, Some(holder))
+    }
+
+    fn build_holding(
+        extra: impl FnOnce(&Material) -> Value,
+        delegation_type: KeyType,
+        holder: Option<Box<dyn crate::holder::KeyHolder>>,
+    ) -> Self {
         let material = Material::new();
         let host = material.host_line();
         let extra = extra(&material);
-        let rig = Rig::live([], move |dir| {
+        let setup = move |dir: &std::path::Path| {
             let mut config = json!({"person": "jan", "hosts": [{"host": "a.example", "key": host}]});
             config.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
             crate::testing::write_settings(&dir.join("config.json"), &config.to_string());
-        });
+        };
+        let rig = match holder {
+            Some(holder) => Rig::live_with_holder([], setup, holder),
+            None => Rig::live([], setup),
+        };
         for purpose in ["delegation", "confirmed", "automatic", "connection"] {
             rig.shared
                 .create_key(

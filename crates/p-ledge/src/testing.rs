@@ -216,13 +216,13 @@ mod rig {
     impl Rig {
         /// A rig whose clock stands at [`NOW`].
         pub fn new(answers: impl IntoIterator<Item = Outcome<Answer>>) -> Self {
-            Self::build(answers, false, |_| {})
+            Self::build(answers, false, |_| {}, None)
         }
 
         /// A rig whose clock gives `first`, then one second more at each reading: every reading is later than the one before,
         /// so what an entry's time says is when it was read, in order.
         pub fn stepping(first: i64) -> Self {
-            let mut rig = Self::build([], false, |_| {});
+            let mut rig = Self::build([], false, |_| {}, None);
             let counter = Arc::new(std::sync::atomic::AtomicI64::new(first));
             Arc::get_mut(&mut rig.shared).expect("not shared yet").clock = Box::new(move || {
                 Timestamp::from_unix(counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).expect("time")
@@ -233,27 +233,30 @@ mod rig {
         /// A rig on the real clock (signatures are checked by `ssh-keygen`, which uses it),
         /// after `setup` has put files into the state directory.
         pub fn live(answers: impl IntoIterator<Item = Outcome<Answer>>, setup: impl FnOnce(&std::path::Path)) -> Self {
-            Self::build(answers, true, setup)
+            Self::build(answers, true, setup, None)
+        }
+
+        /// [`live`](Self::live) with `holder` instead of the holder in files; a restart brings the holder in
+        /// files back.
+        pub fn live_with_holder(
+            answers: impl IntoIterator<Item = Outcome<Answer>>,
+            setup: impl FnOnce(&std::path::Path),
+            holder: Box<dyn KeyHolder>,
+        ) -> Self {
+            Self::build(answers, true, setup, Some(holder))
         }
 
         fn build(
             answers: impl IntoIterator<Item = Outcome<Answer>>,
             live: bool,
             setup: impl FnOnce(&std::path::Path),
+            holder: Option<Box<dyn KeyHolder>>,
         ) -> Self {
             let dir = TestDir::new("conn");
             setup(dir.path());
             let dialogs = Arc::new(Scripted::new(answers));
-            let shared = Self::shared_for(&dir, &dialogs, live, None);
+            let shared = Self::shared_for(&dir, &dialogs, live, holder);
             Self { shared: Arc::new(shared), dialogs, dir, live }
-        }
-
-        /// A rig whose key holder is `holder` instead of the holder in files; it cannot be restarted.
-        pub fn with_holder(answers: impl IntoIterator<Item = Outcome<Answer>>, holder: Box<dyn KeyHolder>) -> Self {
-            let dir = TestDir::new("conn");
-            let dialogs = Arc::new(Scripted::new(answers));
-            let shared = Self::shared_for(&dir, &dialogs, false, Some(holder));
-            Self { shared: Arc::new(shared), dialogs, dir, live: false }
         }
 
         fn shared_for(

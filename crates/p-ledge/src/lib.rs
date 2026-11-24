@@ -51,6 +51,8 @@ mod broker_tests;
 #[cfg(test)]
 mod broker_tls_tests;
 #[cfg(test)]
+mod holder_double;
+#[cfg(test)]
 mod outside_tests;
 #[cfg(test)]
 mod testing;
