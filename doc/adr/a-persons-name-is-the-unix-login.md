@@ -30,9 +30,14 @@ argument of a command (`ssh ... --user <login>`); a part of a path; a word in
 a log line and a dialog; the key of a lookup in the host's user database; and,
 on the site's side, a word in a sudoers rule.
 
-The site project already has a grammar for a login: a lower-case letter or
-`_`, then lower-case letters, digits, `_` or `-`, at most 32 (fundament,
-`doc/model/people.md`, "Logins"; read there, to be confirmed by fundament).
+The site project already has a grammar for a login, confirmed by fundament
+on 2026-11-24: its login check is `[a-z_][a-z0-9_-]{0,31}` as a full match,
+lower case only, and it is its only definition (`doc/model/people.md`,
+"Logins"). A person row has no second name. At its load fundament refuses
+every person row whose key is `root`, a distribution's system account
+(prefixes `systemd-` and `_`), an account of the product's catalogue, or a
+user its roles create under a fixed name. It does not cover users that
+distribution packages create, and its uid floor guards uids, not names.
 
 ## Decision
 
@@ -89,3 +94,6 @@ The site project already has a grammar for a login: a lower-case letter or
   in the model is the account's name on every host, and that the name it
   writes into the broker's site file and certifies for the person's approval
   keys is that login.
+- Refusing `root` and the system accounts on the host side stays
+  procession's: fundament's load does not see the users that distribution
+  packages create, and its uid floor does not guard names.
