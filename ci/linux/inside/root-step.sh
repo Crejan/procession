@@ -7,6 +7,7 @@
 #   sh /ci/inside/root-step.sh stage-a2       a2-check-rule.sh; its log files are kept in /ci/out before undo removes them
 #   sh /ci/inside/root-step.sh stage-a3       a3-run-cross.sh CHECKOUT; then the audit lines of probe, as syslog has them
 #   sh /ci/inside/root-step.sh stage-a-undo   undo.sh, then: is anything of Stage A left?
+#   sh /ci/inside/root-step.sh usher-linux-rt cargo test -p p-usher --test linux_rt as root; a test that skipped itself is a SKIP
 #   sh /ci/inside/root-step.sh collect        what goes back to the Mac, as one tar file, and printed
 # The names of accounts, groups and directories are never repeated here: where this script needs them (to see what an undo
 # left behind) it reads them from the workspace's own common.sh and b-common.sh. The exit code is the script's own; a
@@ -14,7 +15,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
-WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|collect}
+WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|collect}
 AGC=$CHECKOUT/crates/p-age/proposals/admin-group-check
 ST1=$CHECKOUT/crates/p-robe/proposals/stage1
 
@@ -174,6 +175,31 @@ case "$WHICH" in
     exit 1
     ;;
 
+  usher-linux-rt)
+    # As root: the tests make SCHED_FIFO threads and need CAP_SYS_NICE. A target directory of its own, so that nothing of
+    # root's lands in the builder's target/. CARGO_HOME is the builder's: this step runs after every step that builds as
+    # the builder.
+    need_checkout
+    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$WORK/target-root $STRICT_ENV cargo test -p p-usher --offline --test linux_rt -- --show-output"
+    say_command "su - root -c '$COMMAND'"
+    echo "root's effective capabilities (CapEff): $(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
+    echo "online CPUs: $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+    install -d -o root -g root -m 0755 "$OUT/usher-linux-rt"
+    RT_LOG=$OUT/usher-linux-rt/cargo-test.log
+    su - root -c "$COMMAND" > "$RT_LOG" 2>&1
+    RC=$?
+    chmod 0644 "$RT_LOG"
+    cat "$RT_LOG"
+    echo "exit code of cargo test: $RC"
+    [ "$RC" = 0 ] || exit "$RC"
+    SKIPS=$(usher_rt_skips "$RT_LOG")
+    if [ -n "$SKIPS" ]; then
+      printf '%s\n' "$SKIPS" | sed 's/^/SKIPPED: linux_rt: /'
+      say_skip "linux_rt: $(printf '%s\n' "$SKIPS" | head -n 1)"
+    fi
+    exit 0
+    ;;
+
   collect)
     say_command "sh /ci/inside/root-step.sh collect"
     [ -d "$OUT" ] || stop "$OUT is not a directory"
@@ -182,7 +208,7 @@ case "$WHICH" in
       [ -r "$f" ] && install -o root -g root -m 0644 "$f" "$OUT/syslog/"
     done
     # Printed as well as packed: what is printed reaches the Mac with this step's log even if the copy of the tar file fails.
-    for f in "$OUT"/facts.txt "$OUT"/stage-a2/* "$OUT"/stage-a/* "$OUT"/syslog/*; do
+    for f in "$OUT"/facts.txt "$OUT"/stage-a2/* "$OUT"/stage-a/* "$OUT"/usher-linux-rt/* "$OUT"/syslog/*; do
       [ -f "$f" ] || continue
       echo "===== $f"
       cat "$f"

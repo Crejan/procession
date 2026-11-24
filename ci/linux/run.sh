@@ -27,12 +27,14 @@
 #   stage-a1, stage-a2, stage-a3
 #                  root: crates/p-robe/proposals/stage1/a1-prepare.sh, a2-check-rule.sh, a3-run-cross.sh
 #   stage-a-undo   root: its undo.sh, and a look for leftovers
+#   usher-linux-rt root: cargo test -p p-usher --offline --test linux_rt (SCHED_FIFO, CAP_SYS_NICE); a test that skipped itself is SKIP
 #   collect        root: what the container holds for the result, packed
 #   copy-out       the packed file copied to the Mac
 #   cleanup        the container and the volume deleted (not with --keep)
-# A step that depends on one that did not pass is NOT-RUN, which counts as not passed.
+# A step that depends on one that did not pass is NOT-RUN, which counts as not passed. A step whose command passed but whose
+# tests did not run is SKIP, which counts as not passed either (RESULT: INCOMPLETE).
 #
-# Exit code: 0 only if every step passed; 1 if a step failed or was not run; 2 if it could not start (a STOP line says why).
+# Exit code: 0 only if every step passed; 1 if a step failed, was not run or was skipped; 2 if it could not start (a STOP line says why).
 # It writes only into the result directory, and into the tool's own store (the image, and the container and volume it deletes
 # again). The checkout is only read.
 set -u
@@ -57,9 +59,9 @@ usage: sh ci/linux/run.sh [OPTIONS] [CHECKOUT]
                     The scripts of inside/ are copied in afresh first, so a script that was corrected is the one that runs;
                     the checkout inside stays the commit of the kept run. Nothing is built, started or deleted.
                     STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs
-                    admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect
+                    admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect
   -h, --help        this text
-The result: DIR/RESULT.txt (PASS or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
+The result: DIR/RESULT.txt (PASS, SKIP or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
 logs also as files in DIR/logs/.
 USAGE
 }
@@ -234,6 +236,7 @@ finish() {
   record_step "$TABLE" "$STEP" "$1" "$2" "$LOG"
   case "$1" in
     PASS) echo "PASS     $STEP   (about $took s)" ;;
+    SKIP) echo "SKIP     $STEP   ($2; about $took s)" ;;
     NOT-RUN) echo "NOT-RUN  $STEP   ($2)" ;;
     *) echo "FAIL     $STEP   ($2; about $took s); its whole output:"; show_file "$2" "$LOG" ;;
   esac
@@ -262,7 +265,11 @@ inside_step() {
     commands_of "$LOG" | sed 's/^/    inside, as root:  /'
   } >> "$COMMANDS"
   if rc=$(result_rc "$LOG" "$STEP"); then
-    if [ "$rc" = 0 ]; then finish PASS "exit code 0"; return 0; fi
+    if [ "$rc" = 0 ]; then
+      why=$(skip_reason "$LOG")
+      if [ -n "$why" ]; then finish SKIP "$why"; else finish PASS "exit code 0"; fi
+      return 0
+    fi
     finish FAIL "exit code $rc"; return 1
   fi
   finish FAIL "no result line at the end of its output: the step did not finish (container exec exited $exec_rc)"
@@ -385,6 +392,10 @@ stage_a stage-a2
 stage_a stage-a3
 if [ "$A1_STARTED" = 1 ]; then step stage-a-undo; else not_run stage-a-undo "stage-a1 was not started"; fi
 
+# As root, and after every step that builds as the builder: it shares CARGO_HOME with them.
+gated usher-linux-rt
+[ -z "$GATE" ] && note_skipped
+
 # -- what the container holds, and the end --------------------------------------------------------------------------------
 COLLECT_GATE=$GATE
 if [ -z "$COLLECT_GATE" ]; then step collect || COLLECT_GATE=collect; else not_run collect "$GATE did not pass"; fi
@@ -409,7 +420,9 @@ if [ -n "$ONLY" ]; then only_run; else full_run; fi
 ENDED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 PREPARE_LOG=$(awk -F '\t' '$1=="prepare" { print $4 }' "$TABLE" | tail -n 1)
 # shellcheck disable=SC2086
-if all_passed "$TABLE" $EXPECTED; then VERDICT=PASSED; CODE=0; else VERDICT=FAILED; CODE=1; fi
+if all_passed "$TABLE" $EXPECTED; then VERDICT=PASSED; CODE=0
+elif only_skipped "$TABLE" $EXPECTED; then VERDICT="INCOMPLETE (no step failed; a step marked SKIP did not run its tests)"; CODE=1
+else VERDICT=FAILED; CODE=1; fi
 {
   echo "procession: the Linux test run"
   echo "RESULT: $VERDICT"

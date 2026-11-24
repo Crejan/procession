@@ -13,7 +13,7 @@ sh ci/linux/run.sh --help
 It needs Apple's `container` tool with its services started (`container system start`), and network (see "Network").
 Exit code 0 only if every step passed; 1 if a step failed or was not run; 2 if it could not start (a `STOP:` line says why).
 The result is `RESULT.txt` in the result directory (default: a new directory under `$TMPDIR`, printed in the first line;
-`--out DIR` to choose): PASS or FAIL per step, the commit, the image, kernel and architecture, and every log whole. The logs
+`--out DIR` to choose): PASS, SKIP or FAIL per step, the commit, the image, kernel and architecture, and every log whole. The logs
 are also files in `logs/`.
 
 It was written where the tool answers "Operation not permitted". The owner has since run it (2026-11-20, three runs; see
@@ -38,13 +38,21 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
 | `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
 | `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
+| `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set, its own target directory `/work/target-root`; SKIP if a test skipped itself |
 | `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
 | `cleanup` | Mac | the container and the volume deleted (`--keep` leaves them and prints how to enter and delete) |
 
 What depends on what: nothing inside runs unless `image` to `fetch` passed. After that each of the test runs, clippy, the guard
 and the administrators' check runs whatever the others said. `a1` runs only after `syslog` passed, `a2` only after `a1`, `a3`
 only after `a2` (the runbook's rule: no script after one that did not end well). An undo runs whenever its check was started.
-A step that was not run is `NOT-RUN` and counts as not passed.
+A step that was not run is `NOT-RUN` and counts as not passed. `usher-linux-rt` runs after every step that builds as `builder`,
+because as root it shares their `CARGO_HOME`.
+
+A step whose command passed while its tests did not run is `SKIP`: it says so with a line `CI-LINUX-SKIP <reason>`
+(`say_skip` in `inside/common.sh`). Only `usher-linux-rt` does: the tests of `crates/p-usher/tests/linux_rt.rs` print
+`skipped: needs CAP_SYS_NICE` (or `needs two online CPUs`) and pass, and have no strict switch. A `SKIP` counts as not
+passed; if no step failed, `RESULT.txt` says `RESULT: INCOMPLETE` and the exit code is 1. The step also prints root's
+`CapEff` and the online CPUs, so that the cause is in its log.
 
 How a step's result is known: every step inside ends its output with the line `CI-LINUX-RESULT step=<name> rc=<exit code>`
 (`inside/step.sh`). The driver reads the result from that line. A log that does not end with it is a FAIL ("the step did not
@@ -103,7 +111,7 @@ Mac's connection (the tool's documented examples pull and serve over it).
 
 ## The strict switches
 
-Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard and `probe-test-verbs`. With a switch set, a test that would print
+Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `probe-test-verbs` and `usher-linux-rt`. With a switch set, a test that would print
 `SKIPPED` and pass fails instead.
 
 | Switch | What it guards |
@@ -341,7 +349,7 @@ as the person. What must be decided with the scripts' author: how the driver kno
 - `Containerfile`: the image. It holds the environment only: no source, no crates, none of the scripts below.
 - `inside/step.sh` (the result line), `inside/common.sh` (names, the strict switches), `inside/prepare.sh`,
   `inside/facts.sh`, `inside/clone-bundle.sh`, `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh`
-  (the two root checks, their undos, syslog, collect).
+  (the two root checks, their undos, syslog, `usher-linux-rt`, collect).
 - `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
@@ -377,13 +385,14 @@ node and `clippy-sets` were added.
 
 Not run since those were added, or never: the image with `nodejs` (the package name is Debian's; whether its node is new
 enough for `crates/p-lace/tests/app_js_test.js` is not known); the step `clippy-sets`; `--only` and `--keep` (unless the owner used them);
-`--rust 1.91.0`; the Ctrl-C path; everything of tier 2. The list below is the one written before the first run and is kept
+`--rust 1.91.0`; the Ctrl-C path; the step `usher-linux-rt` (whether the tool gives root CAP_SYS_NICE, and so whether
+it passes or is SKIP); everything of tier 2. The list below is the one written before the first run and is kept
 as it was.
 
 ## NEVER RUN (as written before the first run)
 
 Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
-219 checks at the time of the last change, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
+236 checks at the time of the last change, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
 `inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
 against `ci/linux/tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
 with its commands, deletion, `--keep`, `--only`, the refusals, and that the checkout is unchanged afterwards).

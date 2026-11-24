@@ -8,6 +8,7 @@
 #   FAKE_FAIL_STEP=name      the step of that name reports exit code 3 (a host step: the command itself exits 3)
 #   FAKE_NO_RESULT=name      the step of that name prints output without a result line (as if exec was cut off)
 #   FAKE_SKIPPED=name        the step of that name prints a SKIPPED line and passes
+#   FAKE_SKIP_STEP=name      the step of that name says, with the skip line, that its tests did not run
 #   FAKE_STATUS_DOWN=1       `system status` fails (the services are not started)
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
@@ -49,6 +50,7 @@ case "${1:-}" in
     is "$name" unpack || echo "CI-LINUX-COMMAND the stand-in's command of $name"
     is "$name" prepare && { echo "FACT kernel=Linux 0.0-stand-in"; echo "FACT architecture=aarch64"; }
     is "${FAKE_SKIPPED:-}" "$name" && echo "SKIPPED: the stand-in says a test did not run"
+    is "${FAKE_SKIP_STEP:-}" "$name" && echo "CI-LINUX-SKIP the stand-in's tests skipped themselves"
     is "${FAKE_NO_RESULT:-}" "$name" && exit 0
     if is "${FAKE_FAIL_STEP:-}" "$name"; then rc=3; else rc=0; fi
     echo

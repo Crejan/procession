@@ -83,7 +83,7 @@ stage_bundle() {
 }
 
 # The steps that run inside the container, in the order of a full run. `--only STEP` takes one of these.
-INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect"
+INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect"
 # step_script STEP: the script of inside/ and its arguments for that step, as words (none has a space). Returns 1 for a name
 # that is not a step. prepare takes the commit and the Rust version from COMMIT and RUST. This is the one place that says
 # which script a step is; the full run, `--only` and the record of commands all read it.
@@ -92,7 +92,7 @@ step_script() {
     prepare) echo "prepare.sh ${COMMIT:-} ${RUST:-}" ;;
     fetch|clippy|clippy-sets|pact-guard|probe-test-verbs) echo "user-step.sh $1" ;;
     test-umask-022|test-umask-002|test-umask-077) echo "user-step.sh test ${1#test-umask-}" ;;
-    admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|collect) echo "root-step.sh $1" ;;
+    admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|collect) echo "root-step.sh $1" ;;
     *) return 1 ;;
   esac
 }
@@ -100,9 +100,13 @@ step_script() {
 # repeated by hand in a kept container. commands_of LOG: those commands, one per line.
 COMMAND_MARK=CI-LINUX-COMMAND
 commands_of() { sed -n "s/^$COMMAND_MARK //p" "$1" 2>/dev/null; }
+# The line with which a step inside says that what it was to test did not run although the command passed (inside/common.sh,
+# say_skip). skip_reason LOG: the first such reason; empty if the step skipped nothing.
+SKIP_MARK=CI-LINUX-SKIP
+skip_reason() { sed -n "s/^$SKIP_MARK //p" "$1" 2>/dev/null | head -n 1; }
 
 # -- the record of the steps: one line per step, NAME<TAB>STATUS<TAB>RC<TAB>LOG -------------------------------------------
-# STATUS is PASS, FAIL or NOT-RUN. RC is the step's own exit code, or the reason there is none.
+# STATUS is PASS, SKIP, FAIL or NOT-RUN. RC is the step's own exit code, or the reason there is none (for SKIP: why).
 record_step() { printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1"; }
 # status_of TABLE NAME: the status recorded for a step; empty if it has none.
 status_of() { awk -F '\t' -v n="$2" '$1==n { print $2 }' "$1" | tail -n 1; }
@@ -115,6 +119,15 @@ all_passed() {
     [ "$(status_of "$table" "$name")" = PASS ] || return 1
   done
   ! awk -F '\t' '$2!="PASS" { found=1 } END { exit found?0:1 }' "$table"
+}
+# only_skipped TABLE EXPECTED...: true if every EXPECTED step has a line, every line says PASS or SKIP, and one says SKIP.
+only_skipped() {
+  table=$1; shift
+  [ -f "$table" ] || return 1
+  for name in "$@"; do
+    case "$(status_of "$table" "$name")" in PASS|SKIP) ;; *) return 1 ;; esac
+  done
+  awk -F '\t' '$2!="PASS" && $2!="SKIP" { other=1 } $2=="SKIP" { skip=1 } END { exit (skip && !other)?0:1 }' "$table"
 }
 # print_steps TABLE: the table as text, for the result file and the screen.
 print_steps() {

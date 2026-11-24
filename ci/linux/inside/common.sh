@@ -30,6 +30,11 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 # say_command COMMAND: writes the exact command a step is about to run, as root would type it in the container. run.sh
 # copies these lines into the result, so that a failure can be repeated by hand in a kept container (--keep).
 say_command() { echo "CI-LINUX-COMMAND $*"; }
+# say_skip REASON: what the step was to test did not run, although its command passed. The driver records SKIP, not PASS.
+say_skip() { echo "CI-LINUX-SKIP $*"; }
+# usher_rt_skips LOG: the lines with which a test of crates/p-usher/tests/linux_rt.rs said that it did not run ("skipped: ...").
+# That test has no strict switch; this is the only way to see its skip.
+usher_rt_skips() { grep '^skipped: ' "$1" 2>/dev/null; }
 
 # as_builder COMMAND: as the builder in a login shell, so that cargo is on the PATH as /etc/profile.d puts it.
 as_builder() { su - "$BUILDER" -c "$1"; }

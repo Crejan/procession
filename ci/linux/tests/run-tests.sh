@@ -80,6 +80,18 @@ same "status_of" "$(status_of "$TABLE" three)" NOT-RUN
 : > "$T/empty.tsv"
 refuse "all_passed: an expected step and an empty table" all_passed "$T/empty.tsv" one
 refuse "all_passed: no table" all_passed "$T/no-table" one
+refuse "only_skipped: NOT-RUN is not a skip" only_skipped "$TABLE" one two three
+: > "$T/skip.tsv"
+record_step "$T/skip.tsv" one PASS "exit code 0" /log/1
+refuse "only_skipped: every step PASS is no skip" only_skipped "$T/skip.tsv" one
+record_step "$T/skip.tsv" two SKIP "the tests skipped themselves" /log/2
+refuse "all_passed: SKIP is not a pass" all_passed "$T/skip.tsv" one two
+check "only_skipped: PASS and SKIP" only_skipped "$T/skip.tsv" one two
+printf 'x\nCI-LINUX-SKIP linux_rt: skipped: needs CAP_SYS_NICE\nCI-LINUX-SKIP second\n' > "$T/skipmark"
+same "skip_reason reads the first skip line" "$(skip_reason "$T/skipmark")" "linux_rt: skipped: needs CAP_SYS_NICE"
+same "skip_reason of a log without one is empty" "$(skip_reason "$T/r0")" ""
+printf -- '---- fifo_thread_on_housekeeping_cpu_is_moved stdout ----\nskipped: needs CAP_SYS_NICE\ntest not_skipped ... ok\n' > "$T/rtlog"
+same "usher_rt_skips finds linux_rt's own skip line (inside/common.sh)" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog")" "skipped: needs CAP_SYS_NICE"
 print_steps "$TABLE" > "$T/printed"
 has "print_steps says why a step was not run" "$T/printed" "(two did not pass)"
 
@@ -190,7 +202,7 @@ has "RESULT.txt says that the earlier runs were on x86-64" "$OUTDIR/RESULT.txt" 
 has "RESULT.txt names the image" "$OUTDIR/RESULT.txt" "image:         procession-linux-ci:rust-1.97.0-c"
 has "RESULT.txt counts the untracked file that was not tested" "$OUTDIR/RESULT.txt" "untracked:     1 file(s)"
 has "RESULT.txt holds the logs whole" "$OUTDIR/RESULT.txt" "==================== test-umask-077: PASS"
-STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo collect copy-out cleanup"
+STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect copy-out cleanup"
 same "the steps, in order" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "$STEPS "
 [ ! -e "$STATE/container" ] && [ ! -e "$STATE/volume" ] && ok "the container and the volume were deleted" || bad "the container or the volume is still there"
 [ ! -e "$OUTDIR/stage" ] && ok "the staging directory was removed" || bad "the staging directory is still there"
@@ -258,6 +270,17 @@ drive "a test says SKIPPED and passes" FAKE_SKIPPED=test-umask-022 -- "$REPO"
 same "exit code 0: a SKIPPED line without a strict switch is a warning" "$RC" 0
 has "RESULT.txt warns of it" "$OUTDIR/RESULT.txt" "WARN: tests that said SKIPPED"
 has "and quotes the line" "$OUTDIR/RESULT.txt" "SKIPPED: the stand-in says a test did not run"
+
+drive "linux_rt skips itself" FAKE_SKIP_STEP=usher-linux-rt -- "$REPO"
+same "exit code 1: a skipped step is not a pass" "$RC" 1
+same "the step is SKIP" "$(state_of usher-linux-rt)" SKIP
+has "RESULT.txt says INCOMPLETE" "$OUTDIR/RESULT.txt" "RESULT: INCOMPLETE"
+has "RESULT.txt says why" "$OUTDIR/RESULT.txt" "the stand-in's tests skipped themselves"
+has "the step ran as root, through root-step.sh" "$STATE/calls" "step.sh usher-linux-rt sh /ci/inside/root-step.sh usher-linux-rt"
+same "collect still ran" "$(state_of collect)" PASS
+drive "linux_rt skips and fails" FAKE_SKIP_STEP=usher-linux-rt FAKE_FAIL_STEP=usher-linux-rt -- "$REPO"
+same "a skip line with a failed command is FAIL" "$(state_of usher-linux-rt)" FAIL
+has "RESULT.txt says FAILED" "$OUTDIR/RESULT.txt" "RESULT: FAILED"
 
 drive "the copy out fails" FAKE_FAIL_STEP=copy-out -- "$REPO"
 same "exit code 1" "$RC" 1
