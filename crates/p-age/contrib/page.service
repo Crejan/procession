@@ -27,9 +27,9 @@ Group=page-svc
 # start it takes its own 0710 with that group. No line here names the directory, so that systemd
 # leaves its mode and group alone. The register is not made here either: a missing one refuses the
 # start, and the first start is "page init", by hand.
-# log: /var/log/page/log.jsonl
-LogsDirectory=page
-LogsDirectoryMode=0750
+# log: "stderr" in the settings: the entries go to standard error and the journal keeps them
+# (journalctl -u page.service); an entry is a line that starts with "{", what the broker says to
+# the operator starts with "page". No log directory.
 # No sandboxing lines on purpose: they need mount namespaces, which an unprivileged LXC container gives
 # its units only with nesting, and a unit that asks for them there does not start. Where they work
 # (a host, a VM, a container with nesting), add page-hardening.conf as a drop-in:

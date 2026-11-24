@@ -20,6 +20,7 @@ fn the_shipped_example_settings_are_read_by_page() {
     let config = p_age::config::Config::read(&copy(dir.path(), "page.json")).expect("page.json is read");
     assert_eq!(config.state_dir, Path::new("/var/lib/page"));
     assert_eq!(config.administrators_group.as_deref(), Some("page-admins"));
+    assert_eq!(config.log, Path::new(p_age::config::LOG_TO_STDERR), "the shipped broker logs to the journal");
 }
 
 #[test]

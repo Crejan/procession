@@ -7,7 +7,7 @@
   "site_ca": "/etc/page/site-ca.pub",
   "certificates": "/etc/page/certificates",
   "state_dir": "/var/lib/page",
-  "log": "/var/log/page/log.jsonl",
+  "log": "stderr",
   "administrators_group": "page-admins",
   "waiting_per_agent": 5,
   "max_connections": 512,

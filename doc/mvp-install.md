@@ -75,7 +75,7 @@ accepted by fundament on 2026-11-24.
 | state directory | `/var/lib/page` | `page-svc`, `page-svc`, 0700 as the installer makes it; `page-svc`, the administrators' group, 0710 once the broker has run | `state_dir`; made once by the installer, by no line of the unit, so that systemd leaves its mode and group alone |
 | register | `/var/lib/page/register.json` | `page-svc`, `page-svc`, 0600 | made by `page init`, once |
 | administrators' socket | `/var/lib/page/admin.sock` | `page-svc`, `page-admins`, 0660 | made by the broker at each start |
-| log | `/var/log/page/log.jsonl`, one JSON line per request | directory `page-svc`, `page-svc`, 0750 | `LogsDirectory` of the unit, `log`; the broker never changes that directory's mode or group, so the unit may own it |
+| log | standard error, one JSON line per request, kept by the journal of `page.service` | | `log` is `"stderr"`; no log file and no log directory. Read it with `journalctl -u page.service`: an entry is a line that starts with `{`, what the broker says to the operator starts with `page` |
 | listener | TCP 8443 on every address, TLS 1.3 only | | `listen` in the settings, a list of `host:port`; the port is this document's choice, the code has no default |
 | needs | `/usr/bin/ssh-keygen`, OpenSSH 8.9 or later, owned by root with every directory above it | | the broker signs and verifies with it and with nothing else |
 
@@ -270,9 +270,15 @@ cd procession-<commit>-<architecture>-linux && sha256sum -c SHA256SUMS
 ```
 
 Expect `OK` for the archive, then for every file. Whether an installed
-binary is the archive's is decided by its digest: `page --version` and
-`player --version` print the crate version (`page 0.0.0`, `player 0.0.0`),
-not the commit.
+binary is the archive's is decided by its digest. `page --version` and
+`player --version` also name the commit they were built from:
+`page 0.0.0 (built from <commit12>)`, where `<commit12>` is the first 12
+characters of the commit in the archive's name and in `BUILD-INFO`
+(`package.sh` sets `PROBE_BUILT_FROM` for every binary it builds; a build
+without it takes the commit from git, with `-dirty` for changed tracked
+files, or says `unknown`). A role can assert the installed build by
+comparing the output of `/usr/local/bin/page --version` with
+`page 0.0.0 (built from <commit12>)`, and the same for `player`.
 
 ### The first archive for x86_64
 
@@ -700,9 +706,10 @@ caller: its uid owns the state directory (`check_state_dir` in
 `crates/p-age/src/perm.rs`); `register.json` is there, 0600 and readable;
 the settings, the site file and the site CA's public half are owned by
 root or the caller, not writable by group or others, and readable, as are
-`tls_cert` and `tls_key`; the log can be opened for appending, or, if it
-is not there, its directory exists (`FileLog::check` in
-`crates/p-age/src/log.rs`). A missing or refused `directory.json` is no
+`tls_cert` and `tls_key`. With `log` set to `"stderr"`, as installed here,
+nothing of the log is looked at; with a file instead, it can be opened for
+appending, or, if it is not there, its directory exists (`FileLog::check`
+in `crates/p-age/src/log.rs`). A missing or refused `directory.json` is no
 refusal. The limit: after binding, `serve` gives `admin.sock` and the
 state directory to the administrators' group (`open_socket_to_group`,
 `open_dir_to_group` in `crates/p-age/src/perm.rs`), which needs the
@@ -730,7 +737,8 @@ bin/player check --config /root/player-smoke/p-layer.toml
 bin/player serve --config /root/player-smoke/p-layer.toml
 ```
 
-- `--version` prints `player 0.0.0`.
+- `--version` prints `player 0.0.0 (built from <commit12>)`, the commit of
+  the archive's name.
 - `check` prints the lines of section 7, with the throwaway path and the
   line that `/root/player-smoke/run` is not there, and exits 0.
 - `serve` prints `player: serving on /root/player-smoke/run/p-layer.sock`
@@ -767,7 +775,7 @@ cat > /root/page-smoke/page.json <<'EOF'
   "broker_key": "/root/page-smoke/broker",
   "site_ca": "/etc/ssh/ssh_host_ed25519_key.pub",
   "state_dir": "/root/page-smoke/state",
-  "log": "/root/page-smoke/log.jsonl"
+  "log": "stderr"
 }
 EOF
 bin/page --version
@@ -776,7 +784,8 @@ bin/page check --config /root/page-smoke/page.json
 bin/page serve --config /root/page-smoke/page.json
 ```
 
-- `--version` prints `page 0.0.0`.
+- `--version` prints `page 0.0.0 (built from <commit12>)`, the commit of
+  the archive's name.
 - `init` prints `page init: the register is made`.
 - `check` prints
   ``page check: `page serve` would start with /root/page-smoke/page.json``
@@ -785,7 +794,9 @@ bin/page serve --config /root/page-smoke/page.json
 - `serve` prints, on standard error,
   `page: ready: the administrators' socket and the listeners are up` and
   stays in the foreground. Before that line it may print lines about the
-  broker's certificate and the directory. If it ends instead, the line
+  broker's certificate and the directory. Log entries come on standard
+  error too, one JSON object per line (lines starting with `{`); this
+  step makes none unless `directory.json` and the site file disagree. If it ends instead, the line
   starts with `page serve:` and names what it could not use (the settings,
   the site file, a TLS file, the register, the site CA's key); exit code 1.
 - In a second terminal on the guest:
@@ -888,7 +899,10 @@ form.
    Expect `active (running)` and, in the journal, the line
    `page: ready: the administrators' socket and the listeners are up`.
    Only that line says that the broker serves; systemd reports the unit
-   started as soon as the program runs.
+   started as soon as the program runs. The log is in the same journal:
+   `journalctl -u page.service -o cat --no-pager | grep '^{'` prints the
+   entries, one JSON object per request; the other lines start with
+   `page`.
 
 7. The first check, as `jan`, without sudo:
 
@@ -1030,14 +1044,15 @@ systemctl disable --now page.service
 rm -f /etc/systemd/system/page.service
 rm -rf /etc/systemd/system/page.service.d
 systemctl daemon-reload
-rm -rf /var/lib/page /var/log/page /etc/page /etc/page.json /usr/local/bin/page
+rm -rf /var/lib/page /etc/page /etc/page.json /usr/local/bin/page
 userdel page-svc
 groupdel page-admins
 ```
 
 This removes the register with every block and delegation in it, and the
 broker's key. `/var/lib/page` is removed by hand here, since the unit never
-owned it; `/var/log/page` is the unit's and is removed here too. p-layer guest, as root:
+owned it. The log stays in the journal until the journal's own retention
+drops it. p-layer guest, as root:
 
 ```
 systemctl disable --now p-layer.service
@@ -1108,12 +1123,6 @@ point is open. Neither side is bent here.
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
    forms freeze with stage 3.
-6. **The log is a file the broker appends to and never rotates**
-   (`FileLog` in `crates/p-age/src/log.rs`). It opens the file once at
-   start, so a rotation needs a restart.
-7. **`--version` does not name the commit** (`crates/p-age/src/main.rs`,
-   `crates/p-layer/src/bin/player.rs`). The roll-out needs no version; the
-   digest of the installed file tells builds apart.
 
 Settled on 2026-11-24 and built here: the administrators' group reaches
 the unit through a drop-in, not through the shipped unit; both programs
@@ -1124,7 +1133,11 @@ file, site file,
 `directory.json` or TLS pair needs a restart, which the roll-out does;
 the unit stops the broker with SIGINT, the one signal it ends in order on;
 the state directory is made by the installer and named by no line of the
-unit, so that a restart finds it as the broker left it.
+unit, so that a restart finds it as the broker left it; the log goes to
+standard error (`"log": "stderr"`, `StderrLog` in
+`crates/p-age/src/log.rs`) and the journal keeps and rotates it, so there
+is no log file to rotate; `--version` names the commit the binary was
+built from (section 4).
 
 ## 15. Not verified
 
@@ -1138,6 +1151,12 @@ unit, so that a restart finds it as the broker left it.
   no line of the unit names it is how such a unit is expected to behave,
   not something observed.
 - The smoke step of `page` (section 8).
+- The log in the journal: no unit was started, so no entry was seen in
+  `journalctl`. A test sees the entry as a JSON line on the standard
+  error of `page serve`
+  (`the_log_goes_to_standard_error_when_the_settings_say_so_and_no_file_is_made`).
+- `--version` naming the archive's commit: shown on the Mac with
+  `PROBE_BUILT_FROM` set by hand, not in an archive made by `package.sh`.
 - Everything of section 6: no openssl command there was run, no certificate was made, no TLS connection was tried.
 - The archive was never made on Linux, and no check of this repository has
   built for x86-64 Linux.

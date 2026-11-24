@@ -168,7 +168,7 @@ for bin in $BINS; do
   set -- build --release --locked $OFFLINE -p "$PKG" --bin "$bin" --message-format=json
   [ -z "$FEATURES" ] || set -- "$@" --features "$FEATURES"
   echo "== cargo $*"
-  # PROBE_BUILT_FROM: probe says which commit it was built from; given here so that it does not depend on git at build time.
+  # PROBE_BUILT_FROM: probe, page and player say which commit they were built from; given here so that it does not depend on git at build time.
   PROBE_BUILT_FROM=$SHORT cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
   BAD=$(forbidden_in "$MESSAGES")
   [ -z "$BAD" ] || fail "the build of $bin has a feature that must not be packaged: $BAD"

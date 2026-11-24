@@ -62,8 +62,8 @@ the script itself; the archive's name then says the system.
 The default is `player` and `page`: what the guests of the first
 installation run. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
-`PROBE_BUILT_FROM` set to the commit, which `probe` reports as the commit
-it was built from.
+`PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version` and
+`player --version` report as the commit they were built from.
 
 ## What it makes
 
