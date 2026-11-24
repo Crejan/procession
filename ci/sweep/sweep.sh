@@ -8,8 +8,11 @@ date
 cargo build --workspace --offline --all-targets > "$out/build.log" 2>&1
 echo "build exit $?"
 grep -E '^error' "$out/build.log" | head -20
+# Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
+# PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE).
+strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
 for m in 022 002 077; do
-  ( umask $m; cargo test --workspace --offline --no-fail-fast > "$out/test-$m.log" 2>&1; echo "umask $m exit $?" )
+  ( umask $m; env $strict cargo test --workspace --offline --no-fail-fast > "$out/test-$m.log" 2>&1; echo "umask $m exit $?" )
   grep -E 'FAILED|^error|panicked at' "$out/test-$m.log" | head -30
 done
 cargo clippy --workspace --all-targets --offline -- -D warnings > "$out/clippy.log" 2>&1
