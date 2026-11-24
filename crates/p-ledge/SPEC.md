@@ -248,6 +248,12 @@ certificate, not the agent's private key. `pledge agents list` shows the
 delegations pledge issued and when each last asked; pledge cannot know
 whether an agent still runs.
 
+The person is the `person` member of `config.json`: the person's name in the
+site project, which is the login of their Unix account on the site's hosts
+(`doc/approval-formats.md`, section 2). It is not the name of the account
+pledge runs in. pledge does not start with a `person` that is not such a
+name.
+
 Withdrawing: pledge stops signing for that delegation at once and tells the
 broker. The broker's answer says whether it stored the withdrawal. pledge
 writes that into the record with the withdrawal; while it is in force but
