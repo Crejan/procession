@@ -46,6 +46,7 @@ fn subcommands_that_need_the_middleware_refuse_naming_the_missing_transport() {
         &["inspect", "a"],
         &["echo", "a", "--pattern", "<seq:Q", "--count", "3"],
         &["stat", "a", "--duration", "2s", "--period", "1000", "--format", "json"],
+        &["stat", "a", "--pattern", "<seq:Q ts_ns:Q 6d"],
     ] {
         let o = plumber(args);
         assert_eq!(o.status.code(), Some(4), "{args:?}: {}", stderr(&o));
@@ -70,6 +71,14 @@ fn bad_settings_fail_with_3_and_a_bad_pattern_argument_is_refused_with_4() {
     let o = plumber(&["echo", "a", "--pattern", "<seq:d"]);
     assert_eq!(o.status.code(), Some(4));
     assert!(stderr(&o).contains("--pattern: the field seq must be a single integer"), "{}", stderr(&o));
+}
+
+#[test]
+fn stat_refuses_a_bad_pattern_argument_as_echo_does() {
+    let o = plumber(&["stat", "a", "--pattern", "<seq:d"]);
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stderr(&o).contains("--pattern: the field seq must be a single integer"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("no iceoryx2 transport"), "{}", stderr(&o));
 }
 
 #[cfg(not(target_os = "linux"))]

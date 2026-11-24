@@ -49,8 +49,8 @@ cargo build -p p-lumber --release     # the binary is target/release/plumber
   p-usher then evaluates no thread. An unreadable `/etc/p-usher.toml` fails
   (exit 3).
 - **The CLI frame**: `list [<glob>]`, `nodes`, `inspect <service>`,
-  `echo <service> [--pattern] [--count]`, `stat <service> [--duration]
-  [--period] [--cpu] [--priority]`, with `--format text|json`.
+  `echo <service> [--pattern] [--count]`, `stat <service> [--pattern]
+  [--duration] [--period] [--cpu] [--priority]`, with `--format text|json`.
 
 ## What is not built, and why
 

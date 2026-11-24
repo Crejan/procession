@@ -68,6 +68,9 @@ enum Cmd {
     Stat {
         /// The service.
         service: String,
+        /// Payload pattern; a field named seq gives loss. Default: the first matching [[type]].
+        #[arg(long)]
+        pattern: Option<String>,
         /// Measuring window (default [stat] duration, else 10s).
         #[arg(long, value_parser = duration_arg)]
         duration: Option<Duration>,
@@ -95,6 +98,14 @@ fn no_transport() -> Error {
     Error::Refused("this build has no iceoryx2 transport".into())
 }
 
+/// A `--pattern` that does not parse is a usage error.
+fn pattern_arg(pattern: Option<&str>) -> Result<(), Error> {
+    if let Some(p) = pattern {
+        Pattern::parse(p).map_err(|e| Error::Refused(format!("--pattern: {e}")))?;
+    }
+    Ok(())
+}
+
 fn run(cli: &Cli) -> Result<(), Error> {
     let cfg = Config::load(&Paths { system: cli.config.clone(), types: cli.types.clone() })?;
     // No subcommand produces output in this build.
@@ -108,12 +119,11 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
         Cmd::Nodes | Cmd::Inspect { .. } => Err(no_transport()),
         Cmd::Echo { pattern, .. } => {
-            if let Some(p) = pattern {
-                Pattern::parse(p).map_err(|e| Error::Refused(format!("--pattern: {e}")))?;
-            }
+            pattern_arg(pattern.as_deref())?;
             Err(no_transport())
         }
-        Cmd::Stat { cpu, priority, .. } => {
+        Cmd::Stat { pattern, cpu, priority, .. } => {
+            pattern_arg(pattern.as_deref())?;
             rt::check(cpu.or(cfg.stat.cpu), priority.or(cfg.stat.priority))?;
             Err(no_transport())
         }
