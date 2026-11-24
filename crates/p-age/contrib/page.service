@@ -1,0 +1,37 @@
+[Unit]
+Description=page: the broker of the approval system (page serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The broker does not notify systemd. Ready is the line "page: ready: ..." in the journal;
+# "exec" only makes a binary that cannot be started fail the start.
+Type=exec
+# Without --config: /etc/page.json, which the administrator's verbs (page status, block, ...) read too.
+ExecStart=/usr/local/bin/page serve
+# page serve ends in order on SIGINT only.
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+# An account of its own, never root: the broker holds a signing key and needs no privilege.
+User=page-svc
+Group=page-svc
+# The administrators' group: the same name as administrators_group in /etc/page.json. The broker must
+# be in it to give admin.sock to it, and it must not be the account's primary group (the broker
+# refuses that). Remove the line where the settings name no group.
+SupplementaryGroups=page-admins
+# state_dir: /var/lib/page, 0700 (register.json and admin.sock). The broker wants that mode at start
+# and makes it 0710 for the administrators' group itself. The register is not made here: a missing
+# one refuses the start, and the first start is "page init", by hand.
+StateDirectory=page
+StateDirectoryMode=0700
+# log: /var/log/page/log.jsonl
+LogsDirectory=page
+LogsDirectoryMode=0750
+# No sandboxing lines on purpose: they need mount namespaces, which an unprivileged LXC container gives
+# its units only with nesting, and a unit that asks for them there does not start. Where they work
+# (a host, a VM, a container with nesting), add page-hardening.conf as a drop-in:
+# /etc/systemd/system/page.service.d/hardening.conf
+
+[Install]
+WantedBy=multi-user.target

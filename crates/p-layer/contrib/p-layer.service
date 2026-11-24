@@ -1,0 +1,28 @@
+[Unit]
+Description=player: the CPUs, threads, IRQs and kernel parameters of this host (player serve)
+
+[Service]
+Type=simple
+# Without --config: a missing /etc/p-layer.toml means the defaults. The journal line
+# "player: serving on /run/p-layer/p-layer.sock" comes before the bind: the daemon serves when the
+# unit stays active after it.
+ExecStart=/usr/local/bin/player serve
+Restart=on-failure
+RestartSec=2
+# 3: the configuration is refused or a listener cannot be bound; a restart changes neither.
+RestartPreventExitStatus=3
+# Root: the daemon shows every account's processes, and later phases tune other accounts' threads
+# (CAP_SYS_NICE) and act as a user (CAP_SETUID, CAP_SETGID). No line here or in the drop-in drops one
+# of the three or hides a process.
+User=root
+# /run/p-layer, root's, 0755: what the daemon's own check of the socket directory asks for (its own
+# uid, no write bit for group or others). The socket in it is 0666.
+RuntimeDirectory=p-layer
+RuntimeDirectoryMode=0755
+# No sandboxing lines on purpose: they need mount namespaces, which an unprivileged LXC container gives
+# its units only with nesting, and a unit that asks for them there does not start. Where they work
+# (a host, a VM, a container with nesting), add p-layer-hardening.conf as a drop-in:
+# /etc/systemd/system/p-layer.service.d/hardening.conf
+
+[Install]
+WantedBy=multi-user.target

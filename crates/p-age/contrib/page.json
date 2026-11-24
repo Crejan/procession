@@ -1,0 +1,15 @@
+{
+  "site": "/etc/page/site.json",
+  "listen": ["0.0.0.0:8443"],
+  "tls_cert": "/etc/page/tls.pem",
+  "tls_key": "/etc/page/private/tls.key",
+  "broker_key": "/etc/page/private/broker",
+  "site_ca": "/etc/page/site-ca.pub",
+  "certificates": "/etc/page/certificates",
+  "state_dir": "/var/lib/page",
+  "log": "/var/log/page/log.jsonl",
+  "administrators_group": "page-admins",
+  "waiting_per_agent": 5,
+  "max_connections": 512,
+  "max_connections_per_address": 64
+}

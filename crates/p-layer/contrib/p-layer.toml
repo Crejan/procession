@@ -1,0 +1,6 @@
+# /etc/p-layer.toml - every key is optional; without the file the defaults below hold.
+# Owned by root, no write bit for group or others.
+
+socket = "/run/p-layer/p-layer.sock"
+# listen = "127.0.0.1:3100"    # read-only TCP, loopback only; off by default
+sample_interval = "1s"

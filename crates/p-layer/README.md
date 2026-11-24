@@ -55,7 +55,7 @@ The read-only daemon of phase 1:
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
 - Every CLI command but `serve` and `check`, and the TUI.
-- Any privilege code, acting as a user, and the systemd unit. The keys
+- Any privilege code and acting as a user. The keys
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
   checked and have no effect.
 - p-usher's state and p-rover's findings in the host view (phase 5).
@@ -73,6 +73,13 @@ player check --config ./p-layer.toml   # what serve would refuse, nothing bound
 exits 3 when the configuration is refused or a listener cannot be bound.
 Reading needs no privilege; what the running user cannot read is listed in
 the `unreadable` member of a record.
+
+As a service: `contrib/p-layer.service` runs `player serve` as root with
+`/run/p-layer` made by systemd, and `contrib/p-layer.toml` is the settings
+file with its defaults. The unit carries no sandboxing lines, so that it
+starts in an unprivileged container; `contrib/p-layer-hardening.conf` is
+the drop-in for a host where they work. None of the three has run under
+systemd yet.
 
 From another machine, forward a local port to the socket, then open the
 pages in a browser on that machine, or ask for a record:
