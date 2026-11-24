@@ -121,11 +121,12 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 | `PLEDGE_REQUIRE_SSHD=1` | `crates/p-ledge/tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
 | `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary |
 | `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
+| `PLAYER_TESTS_STRICT=1` | `crates/p-layer/tests/daemon.rs`: binding a Unix socket (the daemon on a real socket, the peer's identity) |
 
 **There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`
 and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
 socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
-p-reserve-core `PRESERVE_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
+p-reserve-core `PRESERVE_TESTS_STRICT`; p-layer `PLAYER_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
 empty and `0` as not set, the others count any value as set. The test steps set every variable of `STRICT_ENV` to `1` for
 the whole workspace run, so every crate that has a strict mode runs in it. A variable added in a crate would not be set here
 until it is added to `STRICT_ENV` (`inside/common.sh`): the list is kept by hand, checked against
