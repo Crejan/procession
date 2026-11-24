@@ -157,7 +157,7 @@ fn extend_share_unshare_hand_over_and_the_administrators_way() {
 fn a_login_that_does_not_fit_named_on_the_command_line_is_invalid() {
     let w = World::with_ws01("1");
     ok(&w.as_("alice", &["users"], &["reserve", "ws01"]));
-    for bad in ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", "", ".", ".."] {
+    for bad in ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", "", ".", "..", "Alice", "a@b", "a.b", "1a"] {
         for args in [["share", "ws01", "--", bad], ["unshare", "ws01", "--", bad], ["hand-over", "ws01", "--", bad]] {
             refused(&w.as_("alice", &["users"], &args), "invalid");
         }

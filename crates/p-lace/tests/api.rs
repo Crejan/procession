@@ -22,8 +22,11 @@ use tower::ServiceExt;
 
 const NOW: i64 = 1_800_000_000;
 
-/// Logins outside `[A-Za-z0-9._@-]`, starting with `-`, or `.` and `..`; uid 5000 + i is the local account `BAD_LOGINS[i]`.
-const BAD_LOGINS: [&str; 8] = ["x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", "", ".", ".."];
+/// Logins outside the login grammar `[a-z_][a-z0-9_-]{0,31}`; uid 5000 + i is the local account `BAD_LOGINS[i]`.
+const BAD_LOGINS: [&str; 14] = [
+    "x;reboot", "$(id)", "-x", "a b", "j\u{f6}rg", "", ".", "..", "Alice", "a@b", "a.b", "1a", "a:b",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+];
 
 struct Fake;
 impl LocalAccounts for Fake {
@@ -32,7 +35,7 @@ impl LocalAccounts for Fake {
             0 => Some("root".into()),
             1000 => Some("alice".into()),
             2000 => Some("carol".into()),
-            5000..5008 => Some(BAD_LOGINS[(uid - 5000) as usize].into()),
+            5000..5014 => Some(BAD_LOGINS[(uid - 5000) as usize].into()),
             _ => None,
         }
     }
@@ -428,14 +431,14 @@ async fn an_old_sharee_that_does_not_fit_is_removed_by_name_and_cannot_be_added(
     // sharees stored before the login rule
     api.state.core.store().transaction(|tx| {
         let mut r = tx.reservations_of("ws01")?.remove(0);
-        r.shared_with = vec!["x;reboot".into(), "bob".into(), "..".into()];
+        r.shared_with = vec!["x;reboot".into(), "bob".into(), "..".into(), "Eve@corp".into(), "e.ve".into()];
         tx.put_reservation(r)
     }).unwrap();
-    for old in ["x;reboot", ".."] {
+    for old in ["x;reboot", "..", "Eve@corp", "e.ve"] {
         let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"share": [old]}))).await;
         assert_eq!((r.status, code(&r)), (StatusCode::BAD_REQUEST, "invalid"), "share {old:?}");
     }
-    let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": ["x;reboot", ".."]}))).await;
+    let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": ["x;reboot", "..", "Eve@corp", "e.ve"]}))).await;
     assert_eq!((r.status, r.body["shared_with"].clone()), (StatusCode::OK, json!(["bob"])), "{:?}", r.body);
     // once gone, it is a login that does not fit like any other
     let r = api.as_("alice", "users", "PATCH", &p, Some(json!({"unshare": ["x;reboot"]}))).await;

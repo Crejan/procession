@@ -75,14 +75,13 @@ pub fn account(s: &str, member: &'static str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A login: 1-64 characters of `[A-Za-z0-9._@-]`, not starting with `-`, neither `.` nor `..`. Every login that enters
+/// A login: a person's name, `p_ermit::text::is_login` (`doc/approval-formats.md`, section 2). Every login that enters
 /// place passes this; group names keep [`account`].
 pub fn login(s: &str, member: &'static str) -> Result<(), Refusal> {
-    let charset = s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'));
-    if s.is_empty() || s.len() > MAX_ACCOUNT || !charset || s.starts_with('-') || s == "." || s == ".." {
+    if !p_ermit::text::is_login(s) {
         return Err(Refusal::invalid(
             member,
-            "is not a login: [A-Za-z0-9._@-], not starting with '-', not '.' or '..'",
+            "is not a login: 1 to 32 characters [a-z_][a-z0-9_-], the first not a digit or '-'",
         ));
     }
     Ok(())
