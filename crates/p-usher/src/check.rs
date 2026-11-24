@@ -20,6 +20,9 @@ pub fn problems(config: &Path, explicit: bool, host: &str, accounts: &dyn Accoun
     if let Err(e) = cfg.settings(host.to_string(), accounts) {
         out.push(format!("{e:#}"));
     }
+    if let Err(e) = cfg.control_gid(accounts) {
+        out.push(format!("{e:#}"));
+    }
     if let Some(email) = &cfg.email
         && email.username.is_some()
     {

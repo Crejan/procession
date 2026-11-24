@@ -41,10 +41,14 @@ pub struct Exemptions {
 
 impl Exemptions {
     pub fn is_exempt(&self, t: &ThreadInfo) -> bool {
-        self.uids.contains(&t.uid)
-            || self.gids.contains(&t.gid)
-            || t.groups.iter().any(|g| self.gids.contains(g))
-            || self.comm.iter().any(|re| re.is_match(&t.comm))
+        self.matches(t.uid, t.gid, &t.groups, &t.comm)
+    }
+
+    pub fn matches(&self, uid: u32, gid: u32, groups: &[u32], comm: &str) -> bool {
+        self.uids.contains(&uid)
+            || self.gids.contains(&gid)
+            || groups.iter().any(|g| self.gids.contains(g))
+            || self.comm.iter().any(|re| re.is_match(comm))
     }
 }
 

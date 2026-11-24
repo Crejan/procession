@@ -12,7 +12,7 @@ use p_usher::accounts::StaticAccounts;
 use p_usher::config::EmailConfig;
 use p_usher::notify::email::{EmailNotifier, Mail, Mailer, Recipients, render};
 use p_usher::notify::prometheus::PrometheusTextfile;
-use p_usher::{Action, CpuSet, Intervention, Notifier, Policy};
+use p_usher::{Action, CpuSet, Event, Intervention, Notifier, Policy};
 
 const T0: u64 = 1_800_000_000;
 
@@ -45,9 +45,9 @@ fn textfile_format() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = PrometheusTextfile::new(dir.path(), Duration::from_secs(900));
     p.tick(at(T0), &cpus("8-15")).unwrap();
-    p.notify(&ev("alice", "ctl", Action::Restrict, true, T0)).unwrap();
-    p.notify(&ev("alice", "ctl", Action::Restrict, true, T0 + 5)).unwrap();
-    p.notify(&ev("bob", "a \"b\"\\c", Action::Move, false, T0 + 7)).unwrap();
+    p.notify(&Event::Intervention(ev("alice", "ctl", Action::Restrict, true, T0))).unwrap();
+    p.notify(&Event::Intervention(ev("alice", "ctl", Action::Restrict, true, T0 + 5))).unwrap();
+    p.notify(&Event::Intervention(ev("bob", "a \"b\"\\c", Action::Move, false, T0 + 7))).unwrap();
 
     let want = format!(
         "\
@@ -84,8 +84,8 @@ fn textfile_gauges_expire_counters_stay() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = PrometheusTextfile::new(dir.path(), Duration::from_secs(900));
     let allowed = cpus("8-15");
-    p.notify(&ev("alice", "old", Action::Move, true, T0)).unwrap();
-    p.notify(&ev("alice", "new", Action::Move, true, T0 + 600)).unwrap();
+    p.notify(&Event::Intervention(ev("alice", "old", Action::Move, true, T0))).unwrap();
+    p.notify(&Event::Intervention(ev("alice", "new", Action::Move, true, T0 + 600))).unwrap();
 
     p.tick(at(T0 + 899), &allowed).unwrap();
     let text = fs::read_to_string(p.path()).unwrap();
@@ -213,7 +213,7 @@ fn email_notifier_hands_rendered_mail_to_the_mailer() {
     let mut n = EmailNotifier::new(r, None, Box::new(ChannelMailer(tx))).unwrap();
     assert!(n.throttled());
     n.tick(at(T0), &cpus("8-15")).unwrap();
-    n.notify(&ev("alice", "ctl", Action::Restrict, true, T0)).unwrap();
+    n.notify(&Event::Intervention(ev("alice", "ctl", Action::Restrict, true, T0))).unwrap();
     let mail = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(mail.to, "alice@example.org");
     assert!(mail.subject.ends_with("was restricted"));
@@ -221,5 +221,5 @@ fn email_notifier_hands_rendered_mail_to_the_mailer() {
 
     let mut nobody =
         EmailNotifier::new(Recipients::default(), None, Box::new(ChannelMailer(mpsc::channel().0))).unwrap();
-    assert!(nobody.notify(&ev("alice", "ctl", Action::Move, true, T0)).is_err());
+    assert!(nobody.notify(&Event::Intervention(ev("alice", "ctl", Action::Move, true, T0))).is_err());
 }

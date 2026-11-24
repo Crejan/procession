@@ -69,7 +69,7 @@ fn a_hostile_thread_name_is_escaped_in_the_log_the_mail_and_the_metrics() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut prom = PrometheusTextfile::new(dir.path(), std::time::Duration::from_secs(900));
-    prom.notify(ev).unwrap();
+    prom.notify(&p_usher::Event::Intervention(ev.clone())).unwrap();
     lines("metrics", &prom.render());
 }
 
@@ -121,6 +121,6 @@ fn the_internal_markers_never_reach_the_log_the_mail_or_the_metrics() {
     assert_no_internal("mail body", &body);
     let dir = tempfile::tempdir().unwrap();
     let mut prom = PrometheusTextfile::new(dir.path(), std::time::Duration::from_secs(900));
-    prom.notify(ev).unwrap();
+    prom.notify(&p_usher::Event::Intervention(ev.clone())).unwrap();
     assert_no_internal("metrics", &prom.render());
 }

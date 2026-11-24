@@ -15,6 +15,7 @@ use crate::engine::{NotifySwitches, Settings};
 use crate::model::Mode;
 use crate::notify::Notifier;
 use crate::notify::prometheus::PrometheusTextfile;
+use crate::watchdog::{CpuChoice, WatchdogSettings};
 
 pub const DEFAULT_PATH: &str = "/etc/p-usher.toml";
 
@@ -41,6 +42,7 @@ pub struct Config {
     pub notify: NotifySwitches,
     pub prometheus: Option<PrometheusConfig>,
     pub email: Option<EmailConfig>,
+    pub watchdog: WatchdogConfig,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             notify: NotifySwitches::default(),
             prometheus: None,
             email: None,
+            watchdog: WatchdogConfig::default(),
         }
     }
 }
@@ -75,6 +78,75 @@ pub struct SelfProtection {
 impl Default for SelfProtection {
     fn default() -> Self {
         Self { priority: 95, mlockall: true, pin: true }
+    }
+}
+
+/// `[watchdog]`.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WatchdogConfig {
+    pub enabled: bool,
+    #[serde(deserialize_with = "cpu_choice")]
+    pub canary_cpus: CpuChoice,
+    #[serde(deserialize_with = "duration")]
+    pub canary_interval: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub check_interval: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub starvation_warn: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub starvation_act: Duration,
+    pub irq_warn_percent: u8,
+    pub irq_act_percent: u8,
+    #[serde(deserialize_with = "duration")]
+    pub cooldown: Duration,
+    pub demote: bool,
+    pub irq_move: bool,
+    pub irq_target: Option<u32>,
+    /// Group that may use the control socket besides root.
+    pub control_group: Option<String>,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            canary_cpus: CpuChoice::Housekeeping,
+            canary_interval: Duration::from_millis(100),
+            check_interval: Duration::from_millis(500),
+            starvation_warn: Duration::from_secs(2),
+            starvation_act: Duration::from_secs(5),
+            irq_warn_percent: 60,
+            irq_act_percent: 80,
+            cooldown: Duration::from_secs(5),
+            demote: true,
+            irq_move: false,
+            irq_target: None,
+            control_group: None,
+        }
+    }
+}
+
+impl WatchdogConfig {
+    fn validate(&self) -> Result<()> {
+        for (name, d) in [("canary_interval", self.canary_interval), ("check_interval", self.check_interval)] {
+            if d.is_zero() {
+                bail!("watchdog.{name} must be positive");
+            }
+        }
+        if self.canary_interval >= self.starvation_warn {
+            bail!("watchdog.canary_interval must be shorter than starvation_warn");
+        }
+        if self.starvation_warn > self.starvation_act {
+            bail!("watchdog.starvation_warn must not be longer than starvation_act");
+        }
+        if self.irq_act_percent > 100 || self.irq_warn_percent > self.irq_act_percent {
+            bail!("watchdog: irq_warn_percent <= irq_act_percent <= 100");
+        }
+        if self.irq_move && self.irq_target.is_none() {
+            bail!("watchdog.irq_move needs irq_target (the default target is not decided yet)");
+        }
+        Ok(())
     }
 }
 
@@ -115,6 +187,10 @@ fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     humantime::parse_duration(&s).map_err(serde::de::Error::custom)
 }
 
+fn cpu_choice<'de, D: Deserializer<'de>>(d: D) -> Result<CpuChoice, D::Error> {
+    String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+}
+
 fn cpu_list<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CpuSet>, D::Error> {
     let s = String::deserialize(d)?;
     CpuSet::parse_list(&s).map(Some).map_err(serde::de::Error::custom)
@@ -151,6 +227,7 @@ impl Config {
         if self.interval.is_zero() {
             bail!("interval must be positive");
         }
+        self.watchdog.validate()?;
         if let Some(e) = &self.email {
             if e.relay.is_empty() || e.from.is_empty() {
                 bail!("[email] needs relay and from");
@@ -186,6 +263,34 @@ impl Config {
             backoff_initial: BACKOFF_INITIAL,
             backoff_max: BACKOFF_MAX,
         })
+    }
+
+    /// The watchdog settings, with the exemptions of `settings`.
+    pub fn watchdog_settings(&self, settings: &Settings, ticks_per_second: u64) -> WatchdogSettings {
+        let w = &self.watchdog;
+        WatchdogSettings {
+            host: settings.host.clone(),
+            mode: self.mode,
+            starvation_warn: w.starvation_warn,
+            starvation_act: w.starvation_act,
+            irq_warn_percent: w.irq_warn_percent.into(),
+            irq_act_percent: w.irq_act_percent.into(),
+            cooldown: w.cooldown,
+            demote: w.demote,
+            irq_move: w.irq_move,
+            irq_target: w.irq_target,
+            ticks_per_second,
+            exemptions: settings.exemptions.clone(),
+        }
+    }
+
+    /// The gid of `watchdog.control_group`.
+    pub fn control_gid(&self, accounts: &dyn Accounts) -> Result<Option<u32>> {
+        self.watchdog
+            .control_group
+            .as_ref()
+            .map(|g| IdRef::Name(g.clone()).gid(accounts).context("watchdog.control_group"))
+            .transpose()
     }
 
     pub fn notifiers(&self, accounts: &dyn Accounts) -> Result<Vec<Box<dyn Notifier>>> {

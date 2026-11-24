@@ -15,6 +15,9 @@ LimitMEMLOCK=infinity
 LimitRTPRIO=99
 ProtectSystem=strict
 ReadWritePaths=/var/lib/node_exporter
+# /run/p-usher: the status file (state.json) and the control socket.
+RuntimeDirectory=p-usher
+RuntimeDirectoryMode=0755
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes

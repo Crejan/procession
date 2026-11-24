@@ -14,6 +14,7 @@ use super::Notifier;
 use crate::accounts::{Accounts, IdRef};
 use crate::config::EmailConfig;
 use crate::cpuset::CpuSet;
+use crate::event::{Event, WatchdogEvent, WatchdogKind, describe_change};
 use crate::model::{Action, Intervention};
 
 /// Mails waiting for the relay; beyond this they are dropped (and logged).
@@ -46,19 +47,39 @@ impl Recipients {
     /// Functional accounts go to the admin; otherwise the `[email.users]`
     /// entry, then the template, then the admin.
     pub fn resolve(&self, ev: &Intervention) -> Option<String> {
-        let functional = self.functional_users.contains(&ev.user)
-            || self.functional_users.contains(&ev.uid.to_string())
-            || ev.gids.iter().any(|g| self.functional_gids.contains(g));
+        self.resolve_owner(&ev.user, ev.uid, &ev.gids)
+    }
+
+    /// [`Recipients::resolve`] for the owner of any thread.
+    pub fn resolve_owner(&self, user: &str, uid: u32, gids: &[u32]) -> Option<String> {
+        let functional = self.functional_users.contains(user)
+            || self.functional_users.contains(&uid.to_string())
+            || gids.iter().any(|g| self.functional_gids.contains(g));
         if functional {
             return self.admin.clone();
         }
-        if let Some(addr) = self.users.get(&ev.user) {
+        if let Some(addr) = self.users.get(user) {
             return Some(addr.clone());
         }
         match &self.template {
-            Some(t) => Some(t.replace("{user}", &ev.user)),
+            Some(t) => Some(t.replace("{user}", user)),
             None => self.admin.clone(),
         }
+    }
+
+    /// Who hears of a watchdog event: `demoted` goes to the thread's owner, `starvation`,
+    /// `irq-flood` and `irq-moved` to the admin. `Ok(None)`: this kind is not mailed.
+    pub fn resolve_watchdog(&self, ev: &WatchdogEvent) -> Result<Option<String>> {
+        let to = match ev.kind {
+            WatchdogKind::Demoted => {
+                let o = ev.subject().ok_or_else(|| anyhow!("demoted event without its thread"))?;
+                let uid = o.uid.ok_or_else(|| anyhow!("demoted thread {} without an owner", o.tid))?;
+                self.resolve_owner(&o.user, uid, &o.gids)
+            }
+            WatchdogKind::Starvation | WatchdogKind::IrqFlood | WatchdogKind::IrqMoved => self.admin.clone(),
+            WatchdogKind::Recovered | WatchdogKind::Failed => return Ok(None),
+        };
+        to.map(Some).ok_or_else(|| anyhow!("no recipient for watchdog event {} (set admin or recipient)", ev.kind))
     }
 }
 
@@ -132,6 +153,80 @@ pub fn render(ev: &Intervention, allowed: &CpuSet, help_url: Option<&str>) -> (S
     (subject, b)
 }
 
+/// Subject and body for a watchdog event that is mailed (see [`Recipients::resolve_watchdog`]).
+pub fn render_watchdog(ev: &WatchdogEvent, help_url: Option<&str>) -> (String, String) {
+    let report = if ev.enforced { "" } else { " (report mode, nothing changed)" };
+    let stale = format!("{:.1} s", ev.staleness.as_secs_f64());
+    let (headline, what) = match ev.kind {
+        WatchdogKind::Demoted => {
+            let comm = ev.subject().map_or("?", |o| o.comm.as_str());
+            (
+                format!("realtime thread \"{comm}\" {}", if ev.enforced { "was demoted" } else { "would have been demoted" }),
+                format!(
+                    "Housekeeping CPU {} ran no ordinary work for {stale}, and your thread was the realtime thread \
+                     using it most. It {} SCHED_OTHER, nice 0{report}.",
+                    ev.cpu,
+                    if ev.enforced { "was set to" } else { "would have been set to" }
+                ),
+            )
+        }
+        WatchdogKind::Starvation => (
+            format!("housekeeping CPU {} is starved", ev.cpu),
+            format!("The canary on CPU {} has not run for {stale}.", ev.cpu),
+        ),
+        WatchdogKind::IrqFlood => (
+            format!("IRQ thread flood on CPU {}", ev.cpu),
+            format!("An IRQ thread takes most of housekeeping CPU {}.", ev.cpu),
+        ),
+        WatchdogKind::IrqMoved => (
+            format!("IRQ {} on CPU {}", if ev.enforced { "moved" } else { "would have been moved" }, ev.cpu),
+            format!("An IRQ thread flooded housekeeping CPU {}; its IRQ was given other CPUs{report}.", ev.cpu),
+        ),
+        WatchdogKind::Recovered | WatchdogKind::Failed => {
+            (format!("watchdog {} on CPU {}", ev.kind, ev.cpu), String::new())
+        }
+    };
+    let subject = format!("[p-usher] {}: {headline}", ev.host);
+    let mut b = String::new();
+    let _ = writeln!(b, "p-usher on {} watches its housekeeping CPUs for starvation.\n", ev.host);
+    let _ = writeln!(b, "{what}\n");
+    if let Some(c) = &ev.change {
+        let _ = writeln!(b, "  Change:       {}{}", describe_change(c), if ev.enforced { "" } else { " (not applied)" });
+    }
+    let _ = writeln!(b, "  Time:         {}\n", humantime::format_rfc3339_seconds(ev.at));
+    if !ev.offenders.is_empty() {
+        let _ = writeln!(b, "Threads that ran on CPU {} in the last window:\n", ev.cpu);
+        for o in &ev.offenders {
+            let _ = writeln!(
+                b,
+                "  tid {:<8} {:<16} user {:<12} {} prio {:<3} {:>5.1}%{}{}",
+                o.tid,
+                o.comm,
+                o.user,
+                o.policy,
+                o.priority,
+                o.cpu_percent,
+                if o.exempt { " (exempt)" } else { "" },
+                if o.kernel { " (kernel)" } else { "" }
+            );
+        }
+        let _ = writeln!(b);
+    }
+    if ev.kind == WatchdogKind::Demoted {
+        let _ = writeln!(
+            b,
+            "What to do: block or sleep in the loop, and pin realtime threads to the allowed (isolated)\n\
+             CPUs yourself. A busy realtime thread on a housekeeping CPU starves the kernel threads that\n\
+             run the network, storage and ssh.\n"
+        );
+    }
+    if let Some(url) = help_url {
+        let _ = writeln!(b, "More information: {url}\n");
+    }
+    let _ = write!(b, "-- \np-usher on {}\n", ev.host);
+    (subject, b)
+}
+
 pub trait Mailer: Send {
     fn send(&self, mail: &Mail) -> Result<()>;
 }
@@ -161,12 +256,19 @@ impl EmailNotifier {
 }
 
 impl Notifier for EmailNotifier {
-    fn notify(&mut self, ev: &Intervention) -> Result<()> {
-        let to = self
-            .recipients
-            .resolve(ev)
-            .ok_or_else(|| anyhow!("no recipient for user {} (set recipient, [email.users] or admin)", ev.user))?;
-        let (subject, body) = render(ev, &self.allowed, self.help_url.as_deref());
+    fn notify(&mut self, ev: &Event) -> Result<()> {
+        let (to, (subject, body)) = match ev {
+            Event::Intervention(ev) => {
+                let to = self.recipients.resolve(ev).ok_or_else(|| {
+                    anyhow!("no recipient for user {} (set recipient, [email.users] or admin)", ev.user)
+                })?;
+                (to, render(ev, &self.allowed, self.help_url.as_deref()))
+            }
+            Event::Watchdog(ev) => match self.recipients.resolve_watchdog(ev)? {
+                Some(to) => (to, render_watchdog(ev, self.help_url.as_deref())),
+                None => return Ok(()),
+            },
+        };
         match self.queue.try_send(Mail { to, subject, body }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(m)) => Err(anyhow!("mail queue full, dropped mail to {}", m.to)),

@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 
 use super::Notifier;
 use crate::cpuset::CpuSet;
-use crate::model::{Action, Intervention};
+use crate::event::{Event, WatchdogKind};
+use crate::model::Action;
 
 pub const FILE_NAME: &str = "p_usher.prom";
 
@@ -21,6 +22,8 @@ pub struct PrometheusTextfile {
     last: BTreeMap<(String, String, Action, bool), SystemTime>,
     allowed: Option<usize>,
     up: bool,
+    watchdog_events: BTreeMap<(WatchdogKind, bool), u64>,
+    staleness: BTreeMap<u32, Duration>,
 }
 
 impl PrometheusTextfile {
@@ -32,6 +35,8 @@ impl PrometheusTextfile {
             last: BTreeMap::new(),
             allowed: None,
             up: true,
+            watchdog_events: BTreeMap::new(),
+            staleness: BTreeMap::new(),
         }
     }
 
@@ -76,6 +81,19 @@ impl PrometheusTextfile {
         let _ = writeln!(out, "p_usher_allowed_cpus {}", self.allowed.unwrap_or(0));
         header(&mut out, "p_usher_up", "gauge", "1 while p-usher is running.");
         let _ = writeln!(out, "p_usher_up {}", u8::from(self.up));
+        // The watchdog's series only once it has any, so the file of a host without it stays as it was.
+        if !self.staleness.is_empty() {
+            header(&mut out, "p_usher_watchdog_staleness_seconds", "gauge", "Seconds since the canary on this CPU last ran.");
+            for (cpu, d) in &self.staleness {
+                let _ = writeln!(out, "p_usher_watchdog_staleness_seconds{{cpu=\"{cpu}\"}} {:.3}", d.as_secs_f64());
+            }
+        }
+        if !self.watchdog_events.is_empty() {
+            header(&mut out, "p_usher_watchdog_events_total", "counter", "Events of the starvation watchdog.");
+            for ((kind, enforced), n) in &self.watchdog_events {
+                let _ = writeln!(out, "p_usher_watchdog_events_total{{kind=\"{kind}\",enforced=\"{enforced}\"}} {n}");
+            }
+        }
         out
     }
 
@@ -87,9 +105,14 @@ impl PrometheusTextfile {
 }
 
 impl Notifier for PrometheusTextfile {
-    fn notify(&mut self, ev: &Intervention) -> Result<()> {
-        *self.counters.entry((ev.user.clone(), ev.action, ev.enforced)).or_default() += 1;
-        self.last.insert((ev.user.clone(), ev.comm.clone(), ev.action, ev.enforced), ev.at);
+    fn notify(&mut self, ev: &Event) -> Result<()> {
+        match ev {
+            Event::Intervention(ev) => {
+                *self.counters.entry((ev.user.clone(), ev.action, ev.enforced)).or_default() += 1;
+                self.last.insert((ev.user.clone(), ev.comm.clone(), ev.action, ev.enforced), ev.at);
+            }
+            Event::Watchdog(ev) => *self.watchdog_events.entry((ev.kind, ev.enforced)).or_default() += 1,
+        }
         self.write()
     }
 
@@ -106,6 +129,14 @@ impl Notifier for PrometheusTextfile {
             return Ok(());
         }
         self.allowed = count;
+        self.write()
+    }
+
+    fn staleness(&mut self, per_cpu: &BTreeMap<u32, Duration>) -> Result<()> {
+        if self.staleness == *per_cpu {
+            return Ok(());
+        }
+        self.staleness = per_cpu.clone();
         self.write()
     }
 

@@ -1,7 +1,7 @@
 //! One scan: read the CPU sets and the RT threads, decide, apply (or not),
 //! log and notify.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::accounts::Accounts;
 use crate::cpuset::CpuSet;
 use crate::decide::{Decision, Exemptions, Sets, decide};
+use crate::event::{Event, WatchdogEvent};
 use crate::model::{Action, Intervention, Mode, ThreadInfo};
 use crate::notify::Notifier;
 use crate::procfs::ProcFs;
@@ -45,9 +46,19 @@ impl NotifySwitches {
 
 #[derive(Debug)]
 pub enum SetError {
-    /// `ESRCH`: the thread exited.
+    /// `ESRCH`: the thread exited (or `ENOENT`: the IRQ went away).
     Gone,
     Failed(io::Error),
+}
+
+impl From<io::Error> for SetError {
+    fn from(e: io::Error) -> Self {
+        if e.raw_os_error() == Some(libc::ESRCH) || e.kind() == io::ErrorKind::NotFound {
+            Self::Gone
+        } else {
+            Self::Failed(e)
+        }
+    }
 }
 
 pub trait AffinitySetter: Send {
@@ -59,10 +70,7 @@ pub struct SystemSetter;
 
 impl AffinitySetter for SystemSetter {
     fn set_affinity(&mut self, tid: i32, cpus: &CpuSet) -> Result<(), SetError> {
-        crate::sys::set_affinity(tid, cpus).map_err(|e| match e.raw_os_error() {
-            Some(libc::ESRCH) => SetError::Gone,
-            _ => SetError::Failed(e),
-        })
+        Ok(crate::sys::set_affinity(tid, cpus)?)
     }
 }
 
@@ -176,6 +184,24 @@ impl Engine {
         self.cpus.as_ref().map(|(online, allowed)| online.difference(allowed)).unwrap_or_default()
     }
 
+    /// Online CPUs as of the last refresh.
+    pub fn online(&self) -> CpuSet {
+        self.cpus.as_ref().map(|(online, _)| online.clone()).unwrap_or_default()
+    }
+
+    /// A (online part) as of the last refresh; empty while A is empty.
+    pub fn allowed(&self) -> CpuSet {
+        self.cpus.as_ref().map(|(_, allowed)| allowed.clone()).unwrap_or_default()
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.settings.mode
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     /// One full scan of `/proc`.
     pub fn tick(&mut self) -> Result<Vec<Intervention>> {
         self.refresh_sets()?;
@@ -284,18 +310,39 @@ impl Engine {
             enforced,
         };
         log_info!("{}", describe(&ev));
-        if self.settings.notify.enabled(action) {
-            let fresh = self.throttle.allow((ev.user.clone(), ev.comm.clone(), action), self.env.clock.now());
-            for n in &mut self.env.notifiers {
-                if n.throttled() && !fresh {
-                    continue;
-                }
-                if let Err(e) = n.notify(&ev) {
-                    log_warn!("notifier: {}", clean_error(&e));
-                }
+        if !self.settings.notify.enabled(action) {
+            return ev;
+        }
+        let fresh = self.throttle.allow((ev.user.clone(), ev.comm.clone(), action), self.env.clock.now());
+        self.dispatch(&Event::Intervention(ev.clone()), fresh);
+        ev
+    }
+
+    /// Hands `event` to every notifier; throttled ones only if `fresh`. A failing notifier is logged.
+    fn dispatch(&mut self, event: &Event, fresh: bool) {
+        for n in &mut self.env.notifiers {
+            if n.throttled() && !fresh {
+                continue;
+            }
+            if let Err(e) = n.notify(event) {
+                log_warn!("notifier: {}", clean_error(&e));
             }
         }
-        ev
+    }
+
+    /// A watchdog event to every notifier. `notify_throttle` does not apply: the
+    /// watchdog emits one event per episode and one action per cooldown.
+    pub fn publish_watchdog(&mut self, ev: &WatchdogEvent) {
+        self.dispatch(&Event::Watchdog(ev.clone()), true);
+    }
+
+    /// The canaries' staleness to every notifier.
+    pub fn publish_staleness(&mut self, per_cpu: &BTreeMap<u32, Duration>) {
+        for n in &mut self.env.notifiers {
+            if let Err(e) = n.staleness(per_cpu) {
+                log_warn!("notifier: {}", clean_error(&e));
+            }
+        }
     }
 
     pub fn shutdown(&mut self) {

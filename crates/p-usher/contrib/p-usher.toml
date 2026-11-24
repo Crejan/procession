@@ -21,6 +21,21 @@ failed = true
 dir = "/var/lib/node_exporter"
 retain = "15m"
 
+[watchdog]
+enabled = false
+canary_cpus = "housekeeping"  # or "all", or a CPU list like "0-3,9"
+canary_interval = "100ms"
+check_interval = "500ms"
+starvation_warn = "2s"
+starvation_act = "5s"
+irq_warn_percent = 60
+irq_act_percent = 80
+cooldown = "5s"
+demote = true
+irq_move = false
+# irq_target = 0               # needed for irq_move
+# control_group = "rt-admins"  # may use the control socket besides root
+
 # [email]
 # relay = "mail.example.org:25"
 # from = "p-usher@example.org"

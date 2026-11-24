@@ -10,7 +10,7 @@ use p_usher::decide::Exemptions;
 use p_usher::engine::{AffinitySetter, Env, NotifySwitches, SetError, Settings};
 use p_usher::procfs::ProcFs;
 use p_usher::throttle::FakeClock;
-use p_usher::{CpuSet, Intervention, Mode, Notifier};
+use p_usher::{CpuSet, Event, Intervention, Mode, Notifier, WatchdogEvent};
 
 pub fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -73,13 +73,14 @@ impl AffinitySetter for FakeSetter {
 #[derive(Clone)]
 pub struct Recorder {
     pub events: Arc<Mutex<Vec<Intervention>>>,
+    pub watchdog: Arc<Mutex<Vec<WatchdogEvent>>>,
     pub allowed: Arc<Mutex<Option<CpuSet>>>,
     pub throttled: bool,
 }
 
 impl Recorder {
     pub fn new(throttled: bool) -> Self {
-        Self { events: Default::default(), allowed: Default::default(), throttled }
+        Self { events: Default::default(), watchdog: Default::default(), allowed: Default::default(), throttled }
     }
 
     pub fn count(&self) -> usize {
@@ -88,8 +89,11 @@ impl Recorder {
 }
 
 impl Notifier for Recorder {
-    fn notify(&mut self, ev: &Intervention) -> anyhow::Result<()> {
-        self.events.lock().unwrap().push(ev.clone());
+    fn notify(&mut self, ev: &Event) -> anyhow::Result<()> {
+        match ev {
+            Event::Intervention(ev) => self.events.lock().unwrap().push(ev.clone()),
+            Event::Watchdog(ev) => self.watchdog.lock().unwrap().push(ev.clone()),
+        }
         Ok(())
     }
 
