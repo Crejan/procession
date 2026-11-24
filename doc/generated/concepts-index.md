@@ -16,6 +16,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-layer - specification (draft)](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
 | [p-ledge - specification (draft)](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
+| [p-lumber](../../crates/p-lumber/README.md) | - | `crates/p-lumber/README.md` |
 | [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
 | [p-reserve - specification (draft)](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
 | [The daemon's socket protocol](../../crates/p-reserve/doc/socket-protocol.md) | Explanation | `crates/p-reserve/doc/socket-protocol.md` |
