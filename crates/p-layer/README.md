@@ -42,6 +42,21 @@ The read-only daemon of phase 1:
 - `/etc/p-layer.toml` with the keys of the SPEC, every key optional, read
   under the rules of p-ermit (owner, mode, unknown and repeated keys
   refused).
+- With the cargo feature `service` (off by default; it pulls p-act and
+  `ring`): `player service serve`, the service `player` of the approval
+  system on p-act's shared service layer, approvals from the site's broker
+  only. It refuses to run as root, reads `/etc/player.json`
+  (`contrib/player.json`: the shared layer's broker form and p-layer's
+  `daemon_socket` and `host_key`; `host` has no default), serves MCP over
+  HTTP or HTTPS on `listen`, and offers four read-only tools:
+  `player_host`, `player_irqs` and `player_kernel` rated exposure open,
+  `player_threads` rated exposure internal (command lines), all with damage
+  and disruption none. An approved call is a `GET` of the daemon's route
+  over its socket; the record goes back through the shared answer rule. A
+  daemon that is not there fails the call, and the service stays up.
+  `player service check` reads what `serve` would and binds nothing;
+  `player service setup [--if-due]` makes or renews the service's key and
+  its certificate as `player@<host>` from the host key.
 
 ## What is not built
 
@@ -54,7 +69,8 @@ The read-only daemon of phase 1:
 - Tuning, workspaces and units, logs, debug wrappers, the change journal,
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
-- Every CLI command but `serve` and `check`, and the TUI.
+- Every CLI command but `serve`, `check` and `service`, and the TUI.
+- The service's change tools and the change socket; the service's units.
 - Any privilege code and acting as a user. The keys
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
   checked and have no effect.
@@ -217,3 +233,6 @@ One JSON object per text message:
 `cargo test -p p-layer` runs the daemon on a real Unix socket against a
 p-roc fixture tree. Where no Unix socket can be bound, a test prints
 `SKIPPED`; with `PLAYER_TESTS_STRICT` set that is a failure.
+`cargo test -p p-layer --features service-tests` adds the service against a
+scripted broker and the daemon on a real socket (needs `ssh-keygen`; the
+feature is for tests only, never for a release).
