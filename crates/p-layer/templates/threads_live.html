@@ -1,0 +1,26 @@
+<div id="threads-live"{% if oob %} hx-swap-oob="true"{% endif %}>
+<p class="muted">{{ v.threads.len() }} threads. The rates are since the previous reading.</p>
+<div class="scroll">
+<table>
+<thead><tr><th class="num">TID</th><th class="num">PID</th><th>Name</th><th>Kind</th><th>Policy</th><th class="num">Prio</th><th class="num">Nice</th><th>Allowed</th><th class="num">Last CPU</th><th>State</th><th class="num">CPU %</th><th class="num">vol/s</th><th class="num">invol/s</th></tr></thead>
+<tbody>
+{% for t in v.threads %}<tr{% if t.policy.is_rt() %} class="rt"{% endif %}>
+<td class="num">{{ t.tid }}</td>
+<td class="num">{{ t.pid }}</td>
+<td><span class="mono">{{ t.comm }}</span>{% if let Some(c) = t.cmdline %}<div class="sub mono">{{ c }}</div>{% endif %}{% if let Some(d) = t.description %}<div class="sub">{{ d }}{% if let Some(u) = t.doc_url %} <a href="{{ u }}" rel="noopener noreferrer" target="_blank">docs</a>{% endif %}</div>{% endif %}</td>
+<td><span class="badge">{{ t.kind.name() }}</span></td>
+<td>{{ t.policy.short() }}</td>
+<td class="num">{{ t.priority }}</td>
+<td class="num">{{ t.nice }}</td>
+<td class="mono">{{ t.allowed|set }}</td>
+<td class="num">{{ t.last_cpu }}</td>
+<td>{{ t.state }}</td>
+<td class="num">{{ t.cpu_percent|orate }}</td>
+<td class="num">{{ t.voluntary_per_s|orate }}</td>
+<td class="num">{{ t.involuntary_per_s|orate }}</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% include "unreadable.html" %}
+</div>

@@ -1,4 +1,5 @@
-//! The HTTP API and the listeners. Read-only: `GET /api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`.
+//! The routes and the listeners. Read-only, `GET` only: the pages `/`, `/threads`, `/irqs`, `/kernel`, their
+//! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`.
 
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
@@ -16,6 +17,7 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
 
+use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
 
 const MAX_CONNECTIONS: usize = 256;
@@ -53,36 +55,79 @@ pub enum View {
     Kernel,
 }
 
-/// The view as its JSON record. Blocking: it reads `/proc` and `/sys`.
+/// How a view is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// The typed record.
+    Json,
+    /// The same record through its template.
+    Html(Part),
+}
+
+fn written<T: serde::Serialize>(
+    record: &T,
+    shape: Shape,
+    html: impl FnOnce(&T, Part) -> askama::Result<String>,
+) -> Result<String, p_roc::Error> {
+    let failed = |what: &str, detail: String| p_roc::Error::Parse { what: what.into(), detail };
+    match shape {
+        Shape::Json => serde_json::to_string(record).map_err(|e| failed("record", e.to_string())),
+        Shape::Html(part) => html(record, part).map_err(|e| failed("page", e.to_string())),
+    }
+}
+
+/// The view, read once, as its JSON record or as HTML. Blocking: it reads `/proc` and `/sys`.
 ///
 /// # Errors
 /// What p-roc could not read at all.
-pub fn render(state: &AppState, view: &View) -> Result<String, p_roc::Error> {
-    let json = match view {
-        View::Host => serde_json::to_string(&*state.sampler.host()?),
-        View::Threads(filter) => serde_json::to_string(&filter.apply(&*state.sampler.threads()?)),
-        View::Irqs => serde_json::to_string(&*state.sampler.irqs()?),
-        View::Kernel => serde_json::to_string(&state.sampler.kernel()?),
-    };
-    json.map_err(|e| p_roc::Error::Parse { what: "record".into(), detail: e.to_string() })
+pub fn render(state: &AppState, view: &View, shape: Shape) -> Result<String, p_roc::Error> {
+    match view {
+        View::Host => written(&*state.sampler.host()?, shape, ui::host),
+        View::Threads(filter) => {
+            written(&filter.apply(&*state.sampler.threads()?), shape, |v, part| ui::threads(v, filter, part))
+        }
+        View::Irqs => written(&*state.sampler.irqs()?, shape, ui::irqs),
+        View::Kernel => written(&state.sampler.kernel()?, shape, ui::kernel),
+    }
 }
 
 /// [`render`] off the async threads. The error is text fit to be sent.
-pub(crate) async fn render_blocking(state: &Arc<AppState>, view: View) -> Result<String, String> {
+pub(crate) async fn render_blocking(state: &Arc<AppState>, view: View, shape: Shape) -> Result<String, String> {
     let st = Arc::clone(state);
-    match tokio::task::spawn_blocking(move || render(&st, &view)).await {
-        Ok(Ok(json)) => Ok(json),
+    match tokio::task::spawn_blocking(move || render(&st, &view, shape)).await {
+        Ok(Ok(text)) => Ok(text),
         Ok(Err(e)) => Err(p_ermit::text::escape_clipped(&e.to_string(), 512).text),
         Err(_) => Err("the reader stopped".into()),
     }
 }
 
-fn json(status: StatusCode, body: String) -> Response {
-    let mut r = Response::new(Body::from(body));
+fn answer(status: StatusCode, content_type: &'static str, cache: &'static str, body: Body) -> Response {
+    let mut r = Response::new(body);
     *r.status_mut() = status;
-    r.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
-    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    r.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(content_type));
+    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static(cache));
     r
+}
+
+fn json(status: StatusCode, body: String) -> Response {
+    answer(status, "application/json", "no-store", body.into())
+}
+
+/// What a browser renders or runs: a page or an asset, with the headers that bind it to this origin and its type.
+fn for_browser(content_type: &'static str, cache: &'static str, body: Body) -> Response {
+    let mut r = answer(StatusCode::OK, content_type, cache, body);
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(ui::CSP));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("same-origin"));
+    r
+}
+
+/// An embedded asset. Its URL in a page carries the hash of the file (`?v=`), so that answer may be kept for good.
+fn asset(file: ui::Asset, versioned: bool) -> Response {
+    let cache = if versioned { "public, max-age=31536000, immutable" } else { "no-cache" };
+    for_browser(file.content_type, cache, Body::from(file.body.into_owned()))
 }
 
 /// An error body: the check that refused the request, and why.
@@ -142,25 +187,41 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
         return refusal(StatusCode::FORBIDDEN, "origin", why);
     }
     let path = req.uri().path().to_owned();
-    if !matches!(path.as_str(), "/api/host" | "/api/threads" | "/api/irqs" | "/api/kernel" | "/ws") {
-        return refusal(StatusCode::NOT_FOUND, "path", "no such path, or not built");
-    }
+    let query = req.uri().query().unwrap_or_default();
+    let file = path.strip_prefix("/assets/").and_then(ui::asset);
+    let page = Shape::Html(Part::Page);
+    let threads = View::Threads(ThreadFilter::default());
+    let (mut view, shape) = match path.as_str() {
+        "/ws" => (None, Shape::Json),
+        "/api/host" => (Some(View::Host), Shape::Json),
+        "/api/threads" => (Some(threads), Shape::Json),
+        "/api/irqs" => (Some(View::Irqs), Shape::Json),
+        "/api/kernel" => (Some(View::Kernel), Shape::Json),
+        "/" => (Some(View::Host), page),
+        "/threads" => (Some(threads), page),
+        "/irqs" => (Some(View::Irqs), page),
+        "/kernel" => (Some(View::Kernel), page),
+        _ if file.is_some() => (None, Shape::Json),
+        _ => return refusal(StatusCode::NOT_FOUND, "path", "no such path, or not built"),
+    };
     if req.method() != Method::GET {
         return refusal(StatusCode::METHOD_NOT_ALLOWED, "method", "only GET is built");
     }
-    let view = match path.as_str() {
-        "/ws" => return crate::ws::upgrade(state, req),
-        "/api/host" => View::Host,
-        "/api/irqs" => View::Irqs,
-        "/api/kernel" => View::Kernel,
-        _ => match ThreadFilter::parse(req.uri().query().unwrap_or_default()) {
-            Ok(filter) => View::Threads(filter),
+    if let Some(file) = file {
+        return asset(file, query.split('&').any(|field| field.starts_with("v=")));
+    }
+    if let Some(View::Threads(filter)) = &mut view {
+        let parsed = if shape == page { ThreadFilter::parse_form(query) } else { ThreadFilter::parse(query) };
+        match parsed {
+            Ok(f) => *filter = f,
             Err(why) => return refusal(StatusCode::BAD_REQUEST, "filter", &why),
-        },
-    };
-    match render_blocking(&state, view).await {
-        Ok(body) => json(StatusCode::OK, body),
-        Err(why) => refusal(StatusCode::INTERNAL_SERVER_ERROR, "read", &why),
+        }
+    }
+    let Some(view) = view else { return crate::ws::upgrade(state, req) };
+    match (render_blocking(&state, view, shape).await, shape) {
+        (Ok(body), Shape::Json) => json(StatusCode::OK, body),
+        (Ok(body), Shape::Html(_)) => for_browser("text/html; charset=utf-8", "no-store", body.into()),
+        (Err(why), _) => refusal(StatusCode::INTERNAL_SERVER_ERROR, "read", &why),
     }
 }
 

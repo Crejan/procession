@@ -1,0 +1,23 @@
+<div id="kernel-live"{% if oob %} hx-swap-oob="true"{% endif %}>
+<h2>Command line</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Parameter</th><th>Value</th><th>Description</th></tr></thead>
+<tbody>
+{% for p in v.parameters %}<tr>
+<td class="mono">{{ p.param }}</td>
+<td class="mono">{% if let Some(x) = p.value %}{{ x }}{% endif %}</td>
+<td>{% if let Some(d) = p.description %}{{ d }}{% if let Some(u) = p.doc_url %} <a href="{{ u }}" rel="noopener noreferrer" target="_blank">docs</a>{% endif %}{% endif %}</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% include "isolation.html" %}
+<h2>RT throttling</h2>
+{% if let Some(t) = v.rt_throttling %}<p>{% if t.runtime_us < 0 %}No limit (<span class="mono">sched_rt_runtime_us</span> is {{ t.runtime_us }}).{% else %}Realtime tasks may run {{ t.runtime_us }} of every {{ t.period_us }} microseconds.{% endif %}</p>
+{% else %}<p class="muted">Not readable.</p>
+{% endif %}<h2>irqbalance</h2>
+{% if let Some(b) = v.irqbalance %}<p>{% if b.running %}Running (pid{% for p in b.pids %} {{ p }}{% endfor %}): it may move IRQs that were pinned by hand.{% else %}Not running.{% endif %}</p>
+{% else %}<p class="muted">Not readable.</p>
+{% endif %}{% include "unreadable.html" %}
+</div>

@@ -1,5 +1,6 @@
 //! The WebSocket at `/ws`: one JSON envelope per message, `subscribe`, `unsubscribe` and `ping` in,
-//! `snapshot`, `error` and `pong` out. A subscribed topic gets a snapshot every sample interval.
+//! `snapshot`, `error` and `pong` out. A subscribed topic gets a snapshot every sample interval: its record
+//! (`format: "json"`), or `{ "html": ... }` with the live part of its page marked `hx-swap-oob` (`"html"`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,7 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::server::{AppState, View, refusal, render_blocking};
+use crate::server::{AppState, Shape, View, refusal, render_blocking};
+use crate::ui::Part;
 use crate::view::ThreadFilter;
 
 /// The envelope version.
@@ -92,8 +94,11 @@ fn parse_topic(topic: &str) -> Result<View, Refusal> {
     }
 }
 
+/// The topics of a connection, each with its view and the format it was subscribed in.
+type Subscriptions = BTreeMap<String, (View, Shape)>;
+
 /// Handles one message of the client; returns what to send back.
-fn handle(text: &str, subs: &mut BTreeMap<String, View>) -> Vec<String> {
+fn handle(text: &str, subs: &mut Subscriptions) -> Vec<String> {
     let Ok(msg) = serde_json::from_str::<Incoming>(text) else {
         let why = "not an envelope: one JSON object with v, type and optionally id, topic, data { topics, format }";
         return vec![error(None, None, &("envelope", why.into()))];
@@ -117,11 +122,11 @@ fn handle(text: &str, subs: &mut BTreeMap<String, View>) -> Vec<String> {
                 topics.iter().for_each(|t| drop(subs.remove(t)));
                 return Vec::new();
             }
-            match msg.data.format.as_deref() {
-                Some("json") => {}
-                Some("html") => return fail("format", "format \"html\" is not built; only \"json\""),
+            let shape = match msg.data.format.as_deref() {
+                Some("json") => Shape::Json,
+                Some("html") => Shape::Html(Part::Fragment),
                 _ => return fail("format", "data.format is \"json\" or \"html\""),
-            }
+            };
             let mut out = Vec::new();
             for topic in topics {
                 let parsed = parse_topic(&topic).and_then(|view| {
@@ -129,7 +134,7 @@ fn handle(text: &str, subs: &mut BTreeMap<String, View>) -> Vec<String> {
                     if full { Err(("topic", "too many subscriptions on this connection".into())) } else { Ok(view) }
                 });
                 match parsed {
-                    Ok(view) => drop(subs.insert(topic, view)),
+                    Ok(view) => drop(subs.insert(topic, (view, shape))),
                     Err(why) => out.push(error(id, Some(&topic), &why)),
                 }
             }
@@ -144,7 +149,7 @@ async fn session<S>(state: Arc<AppState>, mut ws: WebSocketStream<S>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut subs: BTreeMap<String, View> = BTreeMap::new();
+    let mut subs = Subscriptions::new();
     let mut tick = tokio::time::interval(state.sample_interval);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -157,10 +162,13 @@ where
             },
             _ = tick.tick(), if !subs.is_empty() => {
                 let mut out = Vec::with_capacity(subs.len());
-                for (topic, view) in &subs {
-                    out.push(match render_blocking(&state, view.clone()).await {
-                        Ok(record) => envelope("snapshot", None, Some(topic), &record),
-                        Err(why) => error(None, Some(topic), &("read", why)),
+                for (topic, (view, shape)) in &subs {
+                    out.push(match (render_blocking(&state, view.clone(), *shape).await, shape) {
+                        (Ok(record), Shape::Json) => envelope("snapshot", None, Some(topic), &record),
+                        (Ok(part), Shape::Html(_)) => {
+                            envelope("snapshot", None, Some(topic), &format!("{{\"html\":{}}}", quoted(&part)))
+                        }
+                        (Err(why), _) => error(None, Some(topic), &("read", why)),
                     });
                 }
                 out

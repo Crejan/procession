@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
@@ -16,6 +16,7 @@ use hyper_util::rt::TokioIo;
 use p_ermit::probe::{PROBE_ALL, assert_clean_in};
 use p_layer::config::Config;
 use p_layer::server::{AppState, Caller, accept_local, bind_unix, serve_unix};
+use p_layer::ui::Assets;
 use p_layer::view::{Sampled, Sampler};
 use p_roc::Root;
 use serde_json::{Value, json};
@@ -172,6 +173,21 @@ impl World {
     }
 
     async fn request(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, String) {
+        let (status, _, body) = self.answer(method, path, origin).await;
+        (status, body)
+    }
+
+    /// A page or an asset: served, with the headers of what a browser renders or runs. Its type and its body.
+    async fn fetch(&self, path: &str) -> (String, String) {
+        let (status, headers, body) = self.answer("GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let header = |name: &str| headers.get(name).map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
+        assert_eq!(header("x-content-type-options"), "nosniff", "{path}");
+        assert!(header("content-security-policy").contains("script-src 'self'"), "{path}");
+        (header("content-type"), body)
+    }
+
+    async fn answer(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, HeaderMap, String) {
         let stream = UnixStream::connect(&self.sock).await.unwrap();
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(conn);
@@ -180,9 +196,9 @@ impl World {
             req = req.header("origin", origin);
         }
         let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
-        let status = resp.status();
+        let (status, headers) = (resp.status(), resp.headers().clone());
         let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8(body.to_vec()).unwrap())
+        (status, headers, String::from_utf8(body.to_vec()).unwrap())
     }
 
     /// A GET of `path` with exactly these `Host` headers, one per entry, and nothing a client library adds;
@@ -262,6 +278,11 @@ async fn hear(ws: &mut Ws) -> (String, Value) {
     }
 }
 
+/// `s` as askama writes text into HTML.
+fn as_html(s: &str) -> String {
+    s.replace('&', "&#38;").replace('<', "&#60;").replace('>', "&#62;").replace('"', "&#34;").replace('\'', "&#39;")
+}
+
 fn row<'a>(list: &'a Value, key: &str, id: i64) -> &'a Value {
     list.as_array().unwrap().iter().find(|r| r[key] == id).unwrap_or_else(|| panic!("no row with {key} {id}"))
 }
@@ -271,7 +292,7 @@ async fn a_foreign_host_name_is_served_nothing() {
     let Some(w) = World::start().await else { return };
     let refused = (StatusCode::FORBIDDEN, json!("host"));
     let rebound = Some("http://evil.example:8080");
-    for path in ["/api/host", "/ws"] {
+    for path in ["/api/host", "/ws", "/", "/threads", "/assets/style.css"] {
         let served = if path == "/ws" { StatusCode::SWITCHING_PROTOCOLS } else { StatusCode::OK };
         for host in ["localhost", "LocalHost:8080", "127.0.0.1", "127.0.0.1:3100", "[::1]", "[::1]:8080"] {
             assert_eq!(w.get_as(path, &[host], None).await.0, served, "{path} as {host}");
@@ -320,7 +341,10 @@ async fn a_request_that_is_not_a_get_of_a_built_path_is_refused() {
     let Some(w) = World::start().await else { return };
     assert_eq!(w.refused("POST", "/api/host", None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")));
     assert_eq!(w.refused("POST", "/api/irqs/125/affinity", None).await, (StatusCode::NOT_FOUND, json!("path")));
-    assert_eq!(w.refused("GET", "/", None).await, (StatusCode::NOT_FOUND, json!("path")));
+    assert_eq!(w.refused("GET", "/units", None).await, (StatusCode::NOT_FOUND, json!("path")));
+    for path in ["/", "/threads", "/assets/style.css"] {
+        assert_eq!(w.refused("POST", path, None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")), "{path}");
+    }
     assert_eq!(fs::read_to_string(w.proc().join("irq/125/smp_affinity_list")).unwrap(), "0-1\n");
 }
 
@@ -464,7 +488,6 @@ async fn a_message_that_cannot_be_served_gets_the_error_envelope() {
     let mut ws = w.upgrade(None).await.unwrap();
     let subscribe = |topics: Value, format: &str| json!({ "v": 1, "type": "subscribe", "id": "s", "data": { "topics": topics, "format": format } });
     let cases = [
-        (subscribe(json!(["host"]), "html"), "format", Some("s"), None),
         (subscribe(json!(["host"]), "xml"), "format", Some("s"), None),
         (subscribe(json!(["weather"]), "json"), "topic", Some("s"), Some("weather")),
         (subscribe(json!(["units/lab"]), "json"), "topic", Some("s"), Some("units/lab")),
@@ -485,21 +508,17 @@ async fn a_message_that_cannot_be_served_gets_the_error_envelope() {
         );
         assert!(e["data"]["message"].is_string());
     }
-    let (_, html) = {
-        say(&mut ws, subscribe(json!(["host"]), "html")).await;
-        hear(&mut ws).await
-    };
-    assert!(html["data"]["message"].as_str().unwrap().contains("\"html\" is not built"));
     assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_output_carries_a_control_character_or_a_bidirectional_mark() {
     let Some(w) = World::start().await else { return };
-    for path in ["/api/host", "/api/threads", "/api/irqs", "/api/kernel"] {
+    for path in ["/api/host", "/api/threads", "/api/irqs", "/api/kernel", "/", "/threads", "/irqs", "/kernel"] {
         let (status, body) = w.request("GET", path, None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_clean_in(path, &body);
+        // A page has line ends, and nothing else of that kind.
+        assert_clean_in(path, &body.replace('\n', ""));
     }
     // The probes did reach the output, escaped.
     let (_, threads) = w.request("GET", "/api/threads", None).await;
@@ -508,12 +527,22 @@ async fn no_output_carries_a_control_character_or_a_bidirectional_mark() {
     assert!(irqs.contains("\\\\u{202e}"), "{irqs}");
     let (_, kernel) = w.request("GET", "/api/kernel", None).await;
     assert!(kernel.contains("\\\\u{202e}"), "{kernel}");
+    let dirty_text = "?text=%C2%9B%E2%80%AE";
+    assert_eq!(w.refused("GET", &format!("/threads{dirty_text}"), None).await.1, json!("filter"));
     for (path, origin) in [("/api/threads?text=%C2%9B%E2%80%AE", None), ("/api/host", Some("http://\u{9b}"))] {
         assert_clean_in("an answer to a dirty request", &w.request("GET", path, origin).await.1);
     }
 
     let mut ws = w.upgrade(None).await.unwrap();
     let dirty = format!("threads?text={PROBE_ALL}");
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["threads", "irqs"], "format": "html" } }))
+        .await;
+    for _topic in 0..2 {
+        assert_clean_in("a snapshot as html", &hear(&mut ws).await.0);
+    }
+    say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": ["threads", "irqs"] } })).await;
+    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "quiet" })).await;
+    while hear(&mut ws).await.1["type"] != "pong" {}
     for msg in [
         json!({ "v": 1, "type": "subscribe", "id": PROBE_ALL, "data": { "topics": ["host"], "format": "json" } }),
         json!({ "v": 1, "type": "subscribe", "data": { "topics": [dirty], "format": "json" } }),
@@ -530,6 +559,133 @@ async fn no_output_carries_a_control_character_or_a_bidirectional_mark() {
         let (raw, snapshot) = hear(&mut ws).await;
         assert_eq!(snapshot["type"], "snapshot");
         assert_clean_in("a snapshot", &raw);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_shows_the_records_of_its_json_route() {
+    let Some(w) = World::start().await else { return };
+    for (page, api, list, name) in [
+        ("/threads", "/api/threads", "threads", "comm"),
+        ("/irqs", "/api/irqs", "irqs", "name"),
+        ("/kernel", "/api/kernel", "parameters", "param"),
+    ] {
+        let (content_type, body) = w.fetch(page).await;
+        assert_eq!(content_type, "text/html; charset=utf-8", "{page}");
+        let record = w.get(api).await;
+        let rows = record[list].as_array().unwrap();
+        assert!(!rows.is_empty(), "{api}");
+        for r in rows {
+            let shown = format!(">{}<", as_html(r[name].as_str().unwrap()));
+            assert!(body.contains(&shown), "{page} lacks {shown}");
+        }
+    }
+
+    // The form sends its empty fields; the page shows what the filter admits, and the filter.
+    let (_, irq) = w.fetch("/threads?text=&kind=irq&policy=&cpu=").await;
+    assert!(irq.contains(">irq/125-lan0<") && !irq.contains(">rt-loop<"), "{irq}");
+    assert!(irq.contains("<option value=\"irq\" selected>"), "{irq}");
+
+    let host = w.get("/api/host").await;
+    let (_, map) = w.fetch("/").await;
+    assert!(map.contains("<svg "), "{map}");
+    assert_eq!(map.matches("<g class=\"cpu ").count(), host["cpus"].as_array().unwrap().len());
+    assert_eq!(map.matches("<g class=\"cpu isolated\">").count(), 2);
+    assert!(
+        map.contains("<title>CPU 2: isolated (named by sysfs_isolated, isolcpus, nohz_full), core 1, siblings 2-3<")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_from_the_host_is_shown_as_text() {
+    let Some(w) = World::start().await else { return };
+    let hostile = "<img/src=x/onerror=alert(1)>";
+    let named = Thread { tgid: 400, tid: 400, comm: "<b>&\"'", policy: 0, priority: 0, cpus: "0-1", ..RT_LOOP };
+    thread(&w.proc(), &named);
+    put(&w.proc().join("400/cmdline"), &format!("/bin/x\0{hostile}\0"));
+    put(&w.proc().join("cmdline"), &format!("quiet note={hostile}\n"));
+    put(&w.proc().join("interrupts"), &interrupts(5000).replace("acpi", hostile));
+
+    let api = w.get("/api/threads").await;
+    let comm = as_html(row(&api["threads"], "tid", 400)["comm"].as_str().unwrap());
+    assert!(comm.starts_with("&#60;b&#62;&#38;"), "{comm}");
+    let (_, threads) = w.fetch("/threads?text=%3Cb%3E").await;
+    assert!(threads.contains(&format!(">{comm}<")), "{threads}");
+    assert!(threads.contains("value=\"&#60;b&#62;\""), "the filter in the form: {threads}");
+
+    let mut ws = w.upgrade(None).await.unwrap();
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["threads"], "format": "html" } })).await;
+    let live = hear(&mut ws).await.1["data"]["html"].as_str().unwrap().to_owned();
+    let (irqs, kernel) = (w.fetch("/irqs").await.1, w.fetch("/kernel").await.1);
+    for (what, html) in [("/threads", &threads), ("the live part", &live), ("/irqs", &irqs), ("/kernel", &kernel)] {
+        assert!(!html.contains("<img") && !html.contains("<b>"), "{what}: {html}");
+        assert!(html.contains(&as_html(hostile)), "{what}: {html}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_html_subscription_gets_the_live_part_of_its_page() {
+    let Some(w) = World::start().await else { return };
+    let mut ws = w.upgrade(None).await.unwrap();
+    let topics = ["host", "irqs", "threads?kind=irq"];
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": topics, "format": "html" } })).await;
+    for (topic, page, id) in [
+        ("host", "/", "host-live"),
+        ("irqs", "/irqs", "irqs-live"),
+        ("threads?kind=irq", "/threads?kind=irq", "threads-live"),
+    ] {
+        let (_, snapshot) = hear(&mut ws).await;
+        assert_eq!(
+            (&snapshot["v"], &snapshot["type"], &snapshot["topic"]),
+            (&json!(1), &json!("snapshot"), &json!(topic))
+        );
+        let part = snapshot["data"]["html"].as_str().unwrap();
+        let marked = format!("<div id=\"{id}\" hx-swap-oob=\"true\">");
+        assert!(part.starts_with(&marked), "{part}");
+        // The same reading, so the page holds this part to the letter.
+        let unmarked = part.replacen(" hx-swap-oob=\"true\"", "", 1);
+        assert!(w.fetch(page).await.1.contains(&unmarked), "{page} and its live part differ");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_loads_only_embedded_files_and_each_under_its_type() {
+    let Some(w) = World::start().await else { return };
+    let (_, page) = w.fetch("/").await;
+    let urls: Vec<&str> = page.split('"').filter(|s| s.starts_with("/assets/")).collect();
+    for wanted in ["/assets/style.css?v=", "/assets/vendor/htmx.min.js?v="] {
+        assert!(urls.iter().any(|u| u.starts_with(wanted)), "{wanted} in {urls:?}");
+    }
+    for url in urls {
+        let (content_type, body) = w.fetch(url).await;
+        let wanted = if url.contains(".css") { "text/css; charset=utf-8" } else { "text/javascript; charset=utf-8" };
+        assert_eq!(content_type, wanted, "{url}");
+        assert!(!body.is_empty(), "{url}");
+    }
+    // The WebSocket extension is named by a page only once its file is embedded.
+    let vendored = Assets::get("vendor/ws.js").is_some();
+    assert_eq!(page.contains("ws-connect=\"/ws\""), vendored);
+    assert_eq!(page.contains("/assets/vendor/ws.js"), vendored);
+    for path in ["/assets/vendor/MANIFEST", "/assets/absent.css", "/assets/", "/assets/../Cargo.toml"] {
+        assert_eq!(w.refused("GET", path, None).await, (StatusCode::NOT_FOUND, json!("path")), "{path}");
+    }
+}
+
+#[test]
+fn vendored_files_are_the_recorded_ones() {
+    let manifest = String::from_utf8(Assets::get("vendor/MANIFEST").unwrap().data.into_owned()).unwrap();
+    let mut recorded = Vec::new();
+    for line in manifest.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(parts.len(), 3, "a MANIFEST line is `file version sha256`: {line}");
+        let name = format!("vendor/{}", parts[0]);
+        let file = Assets::get(&name).unwrap_or_else(|| panic!("MANIFEST names {name}, which is not embedded"));
+        let sha256: String = file.metadata.sha256_hash().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sha256, parts[2], "{name}: the embedded bytes are not the recorded ones");
+        recorded.push(name);
+    }
+    for name in Assets::iter().filter(|n| n.starts_with("vendor/") && n != "vendor/MANIFEST") {
+        assert!(recorded.iter().any(|r| *r == name), "{name} is embedded but not in MANIFEST");
     }
 }
 

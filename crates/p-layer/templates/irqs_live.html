@@ -1,0 +1,35 @@
+<div id="irqs-live"{% if oob %} hx-swap-oob="true"{% endif %}>
+<p class="muted">{{ v.irqs.len() }} IRQs. The CPU columns are interrupts per second since the previous reading.</p>
+<div class="scroll">
+<table>
+<thead><tr><th class="num">IRQ</th><th>Name</th><th>Chip</th><th>Devices</th><th>Affinity</th><th>Effective</th><th>IRQ thread</th><th class="num">Total</th>{% for c in v.cpus %}<th class="num">CPU {{ c }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for i in v.irqs %}<tr>
+<td class="num">{{ i.irq }}</td>
+<td><span class="mono">{{ i.name }}</span>{% if let Some(d) = i.description %}<div class="sub">{{ d }}{% if let Some(u) = i.doc_url %} <a href="{{ u }}" rel="noopener noreferrer" target="_blank">docs</a>{% endif %}</div>{% endif %}</td>
+<td class="mono">{% if let Some(c) = i.chip %}{{ c }}{% endif %}</td>
+<td>{% for d in i.devices %}{% if !loop.first %}, {% endif %}{{ d }}{% endfor %}</td>
+<td class="mono">{% if let Some(a) = i.affinity %}{{ a|set }}{% else %}-{% endif %}</td>
+<td class="mono">{% if let Some(e) = i.effective %}{{ e|set }}{% else %}-{% endif %}</td>
+<td>{% if let Some(t) = i.thread %}tid {{ t.tid }}, {{ t.policy.short() }} {{ t.priority }}{% else %}-{% endif %}</td>
+<td class="num">{{ i.total }}</td>
+{% if let Some(rates) = i.per_s %}{% for r in rates %}<td class="num">{{ r|rate }}</td>{% endfor %}{% else %}{% for _c in v.cpus %}<td class="num muted">-</td>{% endfor %}{% endif %}
+</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+<h2>Timer and inter-processor interrupts</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Row</th><th>Name</th>{% for c in v.cpus %}<th class="num">CPU {{ c }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for n in v.named %}<tr>
+<td class="mono">{{ n.id }}</td>
+<td>{{ n.name }}</td>
+{% if let Some(rates) = n.per_s %}{% for r in rates %}<td class="num">{{ r|rate }}</td>{% endfor %}{% else %}{% for _c in v.cpus %}<td class="num muted">-</td>{% endfor %}{% endif %}
+</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% include "unreadable.html" %}
+</div>

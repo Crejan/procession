@@ -1,0 +1,23 @@
+<div id="host-live"{% if oob %} hx-swap-oob="true"{% endif %}>
+<svg class="topology" viewBox="0 0 {{ map.width }} {{ map.height }}" width="{{ map.width }}" height="{{ map.height }}" role="img" aria-label="CPU topology">
+{% for g in map.groups %}<rect class="package" x="{{ g.x }}" y="{{ g.y }}" width="{{ g.w }}" height="{{ g.h }}" rx="6"/>
+<text class="label" x="{{ g.x + 10 }}" y="{{ g.y + 17 }}">{{ g.label }}</text>
+{% for c in g.cores %}<rect class="core" x="{{ c.x }}" y="{{ c.y }}" width="{{ c.w }}" height="{{ c.h }}" rx="4"/>
+{% for u in c.cpus %}<g class="cpu {{ u.role }}"><title>{{ u.title }}</title>
+<rect class="cell" x="{{ u.x }}" y="{{ u.y }}" width="{{ u.w }}" height="{{ u.h }}" rx="3"/>
+<rect class="load" x="{{ u.x }}" y="{{ u.y + u.h - u.bar }}" width="{{ u.w }}" height="{{ u.bar }}"/>
+<text class="id" x="{{ u.x + 6 }}" y="{{ u.y + 18 }}">{{ u.cpu }}</text>
+<text class="role" x="{{ u.x + 6 }}" y="{{ u.y + 33 }}">{{ u.tag }}</text>
+<text class="pct" x="{{ u.x + 6 }}" y="{{ u.y + 52 }}">{{ u.load }}</text>
+</g>
+{% endfor %}{% endfor %}{% endfor %}</svg>
+<p class="muted">ISO: isolated, HK: housekeeping. CPUs in one frame are SMT siblings of one core. The bar and the percentage are the busy share since the previous reading.</p>
+<div class="stats">
+<div class="stat"><b>{{ v.cpus.len() }}</b><span>CPUs online</span></div>
+<div class="stat"><b>{{ map.isolated }}</b><span>isolated</span></div>
+{% if let Some(l) = v.loadavg %}<div class="stat"><b>{{ l.one|load }} {{ l.five|load }} {{ l.fifteen|load }}</b><span>load average 1, 5, 15 min</span></div>
+<div class="stat"><b>{{ l.runnable }} / {{ l.total }}</b><span>run queue: runnable / all</span></div>
+{% endif %}</div>
+{% include "isolation.html" %}
+{% include "unreadable.html" %}
+</div>

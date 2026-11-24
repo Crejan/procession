@@ -1,0 +1,5 @@
+{% if !v.unreadable.is_empty() %}<h2>Not readable</h2>
+<dl>
+{% for u in v.unreadable %}<dt class="mono">{{ u.source }}</dt><dd>{{ u.reason }}</dd>
+{% endfor %}</dl>
+{% endif %}

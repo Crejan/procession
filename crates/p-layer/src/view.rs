@@ -168,15 +168,15 @@ pub struct KernelView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadFilter {
-    kind: Option<String>,
-    cpu: Option<u32>,
-    policy: Option<String>,
-    text: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) cpu: Option<u32>,
+    pub(crate) policy: Option<String>,
+    pub(crate) text: Option<String>,
     unit: Option<String>,
 }
 
-const KINDS: [&str; 8] = ["user", "kernel", "kworker", "irq", "softirq", "ksoftirqd", "rcu", "migration"];
-const POLICIES: [&str; 6] = ["other", "fifo", "rr", "batch", "idle", "deadline"];
+pub(crate) const KINDS: [&str; 8] = ["user", "kernel", "kworker", "irq", "softirq", "ksoftirqd", "rcu", "migration"];
+pub(crate) const POLICIES: [&str; 6] = ["other", "fifo", "rr", "batch", "idle", "deadline"];
 
 impl ThreadFilter {
     /// Reads a query string. The error says what is wrong and repeats no value.
@@ -195,6 +195,22 @@ impl ThreadFilter {
         }
         if f.policy.as_deref().is_some_and(|p| !POLICIES.contains(&p)) {
             return Err(format!("policy is one of {}", POLICIES.join(", ")));
+        }
+        Ok(f)
+    }
+
+    /// As [`ThreadFilter::parse`], for the form of the page: a field left empty is absent, and the text, which the
+    /// page shows again, carries no control character and no bidirectional mark.
+    ///
+    /// # Errors
+    /// As [`ThreadFilter::parse`], and such a character in the text.
+    pub fn parse_form(query: &str) -> Result<Self, String> {
+        let fields: Vec<(String, String)> =
+            serde_urlencoded::from_str(query).map_err(|_| "the filter is not a query string".to_owned())?;
+        let filled: Vec<_> = fields.into_iter().filter(|(_, value)| !value.is_empty()).collect();
+        let f = Self::parse(&serde_urlencoded::to_string(filled).unwrap_or_default())?;
+        if f.text.as_deref().is_some_and(|t| p_ermit::text::check(t).is_err()) {
+            return Err("text has a character that is not allowed".into());
         }
         Ok(f)
     }

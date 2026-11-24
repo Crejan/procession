@@ -3197,6 +3197,7 @@ dependencies = [
 name = "p-layer"
 version = "0.0.0"
 dependencies = [
+ "askama",
  "axum",
  "clap",
  "futures-util",
@@ -3206,6 +3207,7 @@ dependencies = [
  "hyper-util",
  "p-ermit",
  "p-roc",
+ "rust-embed",
  "serde",
  "serde_json",
  "serde_urlencoded",

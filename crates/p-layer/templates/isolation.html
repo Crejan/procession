@@ -1,0 +1,8 @@
+<h2>Isolation sources</h2>
+<dl>
+<dt>/sys/devices/system/cpu/isolated</dt><dd class="mono">{{ v.isolation.sysfs_isolated|set }}</dd>
+<dt>isolcpus=</dt><dd class="mono">{{ v.isolation.isolcpus|set }}</dd>
+<dt>nohz_full</dt><dd class="mono">{{ v.isolation.nohz_full|set }}</dd>
+<dt>rcu_nocbs=</dt><dd class="mono">{{ v.isolation.rcu_nocbs|set }}</dd>
+<dt>irqaffinity=</dt><dd class="mono">{{ v.isolation.irqaffinity|set }}</dd>
+</dl>

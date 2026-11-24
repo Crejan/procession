@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Threads{% endblock %}
+{% block content %}
+<h1>Threads</h1>
+<form class="filters" method="get" action="/threads">
+<label>Text <input name="text" value="{{ text }}" placeholder="name or command line"></label>
+<label>Kind
+<select name="kind">
+<option value="">any</option>
+{% for k in KINDS %}<option value="{{ k }}"{% if k == kind %} selected{% endif %}>{{ k }}</option>
+{% endfor %}</select>
+</label>
+<label>Policy
+<select name="policy">
+<option value="">any</option>
+{% for p in POLICIES %}<option value="{{ p }}"{% if p == policy %} selected{% endif %}>{{ p }}</option>
+{% endfor %}</select>
+</label>
+<label>Allowed on CPU <input name="cpu" type="number" min="0" value="{{ cpu }}"></label>
+<button type="submit">Filter</button>
+</form>
+{% include "threads_live.html" %}
+{% endblock %}

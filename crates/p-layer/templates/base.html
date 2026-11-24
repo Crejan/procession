@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"historyEnabled":false,"selfRequestsOnly":true}'>
+<title>{% block title %}{% endblock %} - player</title>
+<link rel="stylesheet" href="{{ site.css }}">
+{% if let Some(u) = site.htmx %}<script src="{{ u }}" defer></script>
+{% endif %}{% if let Some(u) = site.ws %}<script src="{{ u }}" defer></script>
+{% endif %}</head>
+<body>
+<nav>
+<strong>player</strong>
+{% for (href, name) in PAGES %}<a href="{{ href }}"{% if name == site.here %} aria-current="page"{% endif %}>{{ name }}</a>
+{% endfor %}</nav>
+<main{% if site.ws.is_some() %} hx-ext="ws" ws-connect="/ws"{% endif %}>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>
