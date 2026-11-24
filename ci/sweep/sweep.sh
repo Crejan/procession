@@ -42,7 +42,7 @@ echo "clippy-sets exit $sets"
 # Absent: crates with a C build script in their dependency tree, which needs a C cross compiler (ring: p-usher with
 # default features, p-ledge, p-age, p-robe, p-act, p-lace; libsqlite3-sys: p-lace).
 linux_target=aarch64-unknown-linux-gnu
-linux_crates="p-roc p-rover p-ermit p-reserve-core p-reserve p-reserve-gui p-usher:--no-default-features"
+linux_crates="p-roc p-rover p-ermit p-reserve-core p-reserve p-reserve-gui p-usher:--no-default-features p-lumber"
 if [ "$(uname -s)" = Linux ]; then
   :
 elif ! command -v rustup > /dev/null 2>&1; then
