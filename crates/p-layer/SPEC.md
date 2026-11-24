@@ -50,6 +50,12 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   logged-in user, so the uid is that user's. No passwords, no TLS, no
   sessions. Anyone who can open the forwarded port on the client machine
   acts as that user; the README says so.
+- **Socket mode.** The socket has mode 0666 in a directory owned by the
+  daemon's user and writable only by it; the daemon checks the directory
+  when it binds and refuses to start otherwise. Every local account may
+  connect; identity is the kernel's. The daemon shows every process's
+  command line to every local account, also where `hidepid` or
+  `ProtectProc` would hide it from the caller.
 - An optional TCP listener (`listen`, default off, loopback only) serves
   read-only: it has no peer identity.
 - Requests from a browser must carry an `Origin` that matches `Host`
