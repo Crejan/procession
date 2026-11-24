@@ -48,8 +48,12 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   `SO_PEERCRED`. A browser reaches the socket through SSH local forwarding
   (`ssh -L 8080:/run/p-layer/p-layer.sock host`): sshd connects as the
   logged-in user, so the uid is that user's. No passwords, no TLS, no
-  sessions. Anyone who can open the forwarded port on the client machine
-  acts as that user; the README says so.
+  sessions of the daemon's own.
+- **A forwarded port shows and changes nothing.** It is open to every
+  account on the client machine, and each of them arrives with the
+  forwarding user's uid. So the uid of a forwarded connection grants
+  views only; the README says so. A change from a browser comes through a
+  session the person's pledge opened (see Agents and browser sessions).
 - **Socket mode.** The socket has mode 0666 in a directory owned by the
   daemon's user and writable only by it; the daemon checks the directory
   when it binds and refuses to start otherwise. Every local account may
@@ -88,6 +92,45 @@ Tuning limits for non-admins:
   p-usher would move the thread anyway.
 - RT priority at most `max_user_priority` (default 90), and never above the
   user's `RLIMIT_RTPRIO` when that is lower.
+
+## Agents and browser sessions
+
+A change that does not come from the CLI or the TUI on the host comes
+through the approval system ([`doc/approvals.md`](../../doc/approvals.md)),
+by one path for a person's agent and for a person's browser.
+
+- **The service.** `player service` is the service `player` of the
+  approval system: a process of its own under an account of its own,
+  built on p-act's service layer. It takes signed calls, rates each one
+  for its parameters, obtains approval and clearance, and hands an
+  approved act to the daemon over a socket that only its account can
+  open: the person, the call's identifier, the act. It decides nothing
+  about who may what.
+- **The person becomes a uid.** The person named in the approval must be
+  a POSIX login that resolves on the host to a uid that is neither root
+  nor a system account. No such account, or no answer from the account
+  database, refuses the act. The daemon applies the authorization table
+  to that uid with the groups the host gives it; an admin act also needs
+  the delegation to name the admin group. The journal records the uid and
+  the call's identifier.
+- **A browser session is a delegation.** The person opens it as they
+  start an agent: `pledge agents start`, with its presence check, piped
+  into `ssh -L 8080:<socket of player web> host player web`. `player web`
+  holds the delegated key in memory, serves the pages over a socket of
+  the user's own, and signs a call for each change a page asks for. The
+  delegation's two ceilings decide what the person is asked: an act rated
+  at or below the automatic ceiling is approved unasked, one above it is
+  put to the person on their own machine, and an act rated at the top of
+  a scale is always put to them. The session ends with the delegation,
+  when the person or an administrator withdraws it, or when `player web`
+  exits.
+- **The session in the browser.** `player web` prints the address to
+  open, with a secret of this session in its fragment; the page keeps it
+  in the tab's session storage, takes it out of the address and sends it
+  with each change. Without it `player web` signs nothing. A view needs
+  no secret.
+- **An agent** reaches the service by MCP with its own delegation, as it
+  reaches any service.
 
 ## Workspaces and units
 
@@ -255,6 +298,10 @@ Both run on the host, as the user, and can do everything the pages can.
     [--priority] [--nice]`, `debug <unit> <preset> | --clear`, `logs <unit>
     [-f]`. `ws add` and `ws remove` write the user's `workspaces.toml`
     themselves, without the daemon.
+  - The browser: `web [--port <n>]` reads a delegation from standard
+    input, prints `http://localhost:<port>/#<secret>` (port 8080 unless
+    given) and serves until it is ended (see Agents and browser
+    sessions).
 - `player tui`: the views live (CPU map, threads, IRQs, units, a unit's
   log), JSON over the WebSocket, and on the selected row every action the
   CLI has for it, sent as the request the CLI sends.
@@ -329,7 +376,8 @@ re-prioritise any process.
 2. The CLI on the views; tuning of threads and IRQs with authorization,
    the change journal and undo, in the CLI.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
-4. The controls in the pages, for the acts the CLI has.
+4. The service `player` and `player web`: the acts the CLI has, for
+   agents and for the controls in the pages.
 5. The TUI: the views and the actions of the CLI.
 6. p-rover findings and p-usher state in the UI.
 
