@@ -38,5 +38,29 @@ for f in "--no-default-features"; do
   cargo clippy -p p-usher --offline --all-targets $f -- -D warnings >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: p-usher [$f]"; }
 done
 echo "clippy-sets exit $sets"
+# Linux-only code type-checked on a non-Linux host (on Linux the native build covers it).
+# Absent: crates with a C build script in their dependency tree, which needs a C cross compiler (ring: p-usher with
+# default features, p-ledge, p-age, p-robe, p-act, p-lace; libsqlite3-sys: p-lace).
+linux_target=aarch64-unknown-linux-gnu
+linux_crates="p-roc p-rover p-ermit p-reserve-core p-reserve p-reserve-gui p-usher:--no-default-features"
+if [ "$(uname -s)" = Linux ]; then
+  :
+elif ! command -v rustup > /dev/null 2>&1; then
+  echo "linux-check SKIPPED: rustup is not on the PATH, so the installed targets are unknown"
+elif ! rustup target list --installed 2>/dev/null | grep -qx "$linux_target"; then
+  echo "linux-check SKIPPED: the target $linux_target is not installed (rustup target add $linux_target)"
+else
+  linux=0
+  : > "$out/linux-check.log"
+  for c in $linux_crates; do
+    p=${c%%:*}; f=
+    case "$c" in *:*) f=${c#*:} ;; esac
+    echo "== $p [$f]" >> "$out/linux-check.log"
+    cargo check -p "$p" --offline --all-targets --target "$linux_target" $f >> "$out/linux-check.log" 2>&1 || { linux=1; echo "linux check failed: $p [$f]"; }
+    cargo clippy -p "$p" --offline --all-targets --target "$linux_target" $f -- -D warnings >> "$out/linux-check.log" 2>&1 || { linux=1; echo "linux clippy failed: $p [$f]"; }
+  done
+  echo "linux-check exit $linux"
+  grep -E "^error" "$out/linux-check.log" | head -20
+fi
 git status --short | head
 date
