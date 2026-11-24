@@ -90,6 +90,8 @@ a probe refuses arguments outside them.
   (site hooks, e.g. a seat reservation file);
 - another probe holds the lock.
 
+The lock is an exclusive `flock` on `<ledger_dir>/lock`.
+
 The result lists what each guard checked, also when nothing matched.
 
 **Ledger.** A probe records every knob (name, current value, restore
