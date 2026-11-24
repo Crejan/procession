@@ -47,7 +47,7 @@ differently, and each has its own idea of which CPUs are isolated.
 | `pci` | network-class devices, bound driver, kernel bypass (`vfio-pci`, `uio_pci_generic`, `igb_uio`) | p-rover |
 | `fieldbus` | interfaces matching configured globs; evidence that a fieldbus master runs (packet sockets by ethertype, sockets on fieldbus interfaces, `ec_master`/`ec_generic`, kernel-bypass binding) | aidxdiag `fieldbus_evidence` |
 | `sys` | writers: thread affinity, scheduler policy and priority, nice, IRQ affinity, `mlockall`, `gettid`; behind `trait Knobs` with a fake for tests | p-usher `sys`, clockwork `writers` |
-| `change` | `Change` (below), apply with a check of `from` against the live value, revert; `Ledger`: the on-disk record of applied changes and children, fsynced before each change, restored in reverse | p-rover spec, aidxdiag `Probe` |
+| `change` | `Change` (below), apply with a check of `from` against the live value, revert; `Ledger`: the on-disk record of entries, each a value (a `Change`, the value read back after it was applied, the start time of a thread it names) or a child (pid, start time), with a state per entry, fsynced before each change; restored children first, then values last to first | p-rover spec, aidxdiag `Probe` |
 | `describe` | one-line explanations and documentation links for thread comms, IRQ names and kernel parameters, so a report and a web page say the same | clockwork `descriptions` |
 | `stats` | percentiles, log2 histograms | p-rover, clockwork |
 | `usher` | p-usher's allowed set A and mode: from the running daemon's status file `/run/p-usher/state.json` when present, else as p-usher computes them from `/etc/p-usher.toml` (`allowed_cpus`, else `sysfs_isolated`); beside it the source | p-usher config, status file |
@@ -75,6 +75,9 @@ impl Change {
     fn revert(&self) -> Change;                      // from and to swapped
 }
 ```
+
+`apply` returns the value read back after the write; where a driver rounds,
+it differs from `to`, and a later check compares against it.
 
 `Ethtool` needs netlink; it sits behind the feature `ethtool`, which p-usher
 does not enable.

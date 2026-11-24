@@ -94,13 +94,24 @@ The lock is an exclusive `flock` on `<ledger_dir>/lock`.
 
 The result lists what each guard checked, also when nothing matched.
 
-**Ledger.** A probe records every knob (name, current value, restore
-action) and every child pid in `/run/p-rover/probe/<id>/plan.json`, fsynced
-before the knob is changed. Restore kills the children and applies the
-actions in reverse order; it runs on normal exit, on SIGINT/SIGTERM/SIGHUP
-and on the wall-clock cap, is idempotent (a `restored` marker), re-reads
-every knob afterwards and prints the diff against the recorded values. A
-probe that dies without restoring (SIGKILL, abort) leaves its ledger:
+**Ledger.** A probe records everything it changes or starts as an entry in
+`<ledger_dir>/<id>/plan.json`, fsynced before the knob is changed. An entry
+is a value (a p-roc `Change` with `from` and `to`, and the value read back
+after the write) or a child (pid, start time, comm), each with a state.
+Restore stops the children, then puts the values back last to first; it
+runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the wall-clock cap, is
+idempotent (a `restored` marker), re-reads every knob afterwards and prints
+the diff against the recorded values, with the side effects a value does
+not undo (a device that restarted, counters that moved).
+
+- A value counts as restored when it reads back as recorded; a side effect
+  it does not undo is named by a fixed text per `Change` variant.
+- The ledger directory and its files are owned by root, mode 0755 and
+  0644, and are read with p-ermit's owner and mode check.
+- An entry of an unknown kind leaves the ledger unrestored; it is never
+  skipped.
+
+A probe that dies without restoring (SIGKILL, abort) leaves its ledger:
 
 - `p-rover probe status` lists ledgers and whether they are restored;
 - `p-rover probe restore [<id> | --all]` applies them;
