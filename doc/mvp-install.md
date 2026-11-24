@@ -57,6 +57,7 @@ accepted by fundament on 2026-11-24.
 | What | Name | Owner, group, mode | From |
 |---|---|---|---|
 | binary | `/usr/local/bin/page` | root, root, 0755 | `ExecStart` of the unit |
+| unpacked archive | `/usr/local/lib/page` | root, root | kept there by the roll-out; nothing in the binaries looks for it |
 | account | `page-svc`, a system account, no login shell, no home; primary group `page-svc` | | the unit; the broker refuses its own primary group as the administrators' group |
 | administrators' group | the site's group of administrators; `page-admins` in the examples. Members: the administrators. The broker's process carries it as a supplementary group; `page-svc` is no member in the group database | | `administrators_group` in the settings, and the same name in the drop-in below |
 | drop-in for that group | `/etc/systemd/system/page.service.d/administrators.conf`: the two lines `[Service]` and `SupplementaryGroups=<the group>`; only where the settings name a group | root, root, 0644 | written by the roll-out, or by hand (section 9); the shipped unit names no group, since a unit that names a group the host lacks does not start |
@@ -77,7 +78,7 @@ accepted by fundament on 2026-11-24.
 | administrators' socket | `/var/lib/page/admin.sock` | `page-svc`, `page-admins`, 0660 | made by the broker at each start |
 | log | standard error, one JSON line per request, kept by the journal of `page.service` | | `log` is `"stderr"`; no log file and no log directory. Read it with `journalctl -u page.service`: an entry is a line that starts with `{`, what the broker says to the operator starts with `page` |
 | listener | TCP 8443 on every address, TLS 1.3 only | | `listen` in the settings, a list of `host:port`; the port is this document's choice, the code has no default |
-| needs | `/usr/bin/ssh-keygen`, OpenSSH 8.9 or later, owned by root with every directory above it | | the broker signs and verifies with it and with nothing else |
+| needs | `/usr/bin/ssh-keygen`, OpenSSH 8.9 or later (the version from `ssh -V` beside it), owned by root with every directory above it; on Debian 13 the package `openssh-client`. Also `sudo`, through which the roll-out runs commands as `page-svc` | | the broker signs and verifies with it and with nothing else, at that fixed path, never through `PATH`. Without it the broker starts but can verify and sign nothing, and `page status` reports the condition `ssh-keygen-unusable` with exit 7 |
 
 The broker's settings, `crates/p-age/contrib/page.json`, as installed:
 
@@ -106,7 +107,14 @@ stage 2 form, the only form the built broker reads.
   SSH host public key. It may be empty (`"hosts": []`, the broker starts);
   a missing `hosts` member is refused.
 - `groups` is a list of names and may be empty or absent.
-- A name is `[A-Za-z0-9._-]`, at most 64 characters, and appears once.
+- A person's `name` is a login: `[a-z_][a-z0-9_-]{0,31}`, the whole
+  string. One person outside it makes the broker refuse the whole site
+  file, and with it the start: ``page serve: the site file: `<name>` is not
+  a person's name, the login of a Unix account (1 to 32 characters
+  [a-z_][a-z0-9_-], the first not a digit or '-')``. pledge does not start
+  with such a `person` either.
+- A host's name is `[A-Za-z0-9._-]`, at most 64 characters.
+- Every name appears once.
 
 The host's name. The broker takes the host from the call and looks it up in
 `hosts` exactly, byte for byte: no case folding, nothing done with a
@@ -162,6 +170,7 @@ and the name in a TLS certificate are separate and may differ.
 | state | none | | |
 | TLS files | none; the root daemon reads no TLS file | | |
 | a person's account | `jan`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
+| needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`) | | not used by the root daemon; the service process (reserved) verifies with it through the shared service layer, at the same fixed path |
 
 What the root daemon can do in this guest, from a hand check in an
 unprivileged Debian 13 container on the node (2026-11-24): a root process
@@ -215,7 +224,8 @@ prepared; the piece that builds each one confirms or changes it.
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
-No sudo rule exists or is needed on either guest.
+No sudo rule exists or is needed on either guest: the roll-out's
+`sudo -u page-svc` runs as root, which Debian's default rule covers.
 
 ### The person's Mac
 
@@ -225,7 +235,8 @@ checkout (`cargo build --release -p p-ledge` and
 
 - pledge reads `config.json` in its state directory;
   `crates/p-ledge/contrib/config.json` is the example. Members, all
-  optional: `person`, `hosts` (a list of `{host, key}`), `services` (a list
+  optional: `person` (a login, as in the site file; pledge does not start
+  with one outside the grammar), `hosts` (a list of `{host, key}`), `services` (a list
   of `{host, name, url}`), `tls_root` (the PEM text of one certificate, for
   `https` services), `deadline_seconds`, `max_waiting`, `service_group`,
   and `broker` with `address` (`host:port`), `server_name`, `tls_root` (PEM
@@ -425,7 +436,11 @@ x86-64 until the gate runs.
    parameter of the binding. So the directory of step 6 is of the
    operator's choice, outside any tracked files (`~/procession-archives`
    is the example); state its path with the archive's name, and the digest
-   from `SHA256SUMS`, in the hosting site's binding.
+   from `SHA256SUMS`, in the hosting site's binding. Both service bindings,
+   the broker's and p-layer's, name the same archive and the same sha256:
+   there is one archive per architecture, and each role takes its own
+   binary and unit from it. State both values before either guest
+   converges.
 
 8. Delete the build container the way the site deletes a guest. On the
    Mac, `rm /tmp/procession.bundle`.
@@ -596,7 +611,12 @@ openssl x509 -in root.pem -noout -subject -dates -ext basicConstraints
 Expect no output from the first two `openssl` calls, and from the third
 the subject, two dates 30 days apart and `CA:TRUE`.
 
-On the broker guest, as root, the key and the signing request:
+On the broker guest, as root, the key and the signing request. This comes
+after the guest's first converge (section 9: step 1, then the stop at
+step 2): the key is
+given to `page-svc`, and `chown` can give a file only to an account that
+exists. The roll-out accepts only the service account as the key's owner,
+since a root-owned key at 0600 could not be read by the account.
 
 ```
 install -d -o root -g root -m 0755 /etc/page/tls
@@ -606,7 +626,7 @@ chown page-svc:page-svc host.key && chmod 0600 host.key
 openssl req -new -key host.key -subj "/CN=<broker name>" -out /root/page.csr
 ```
 
-The account `page-svc` must exist (section 9, step 1). Copy
+Copy
 `/root/page.csr` to `~/mvp-tls` on the operator's machine; it holds no
 secret.
 
@@ -714,10 +734,13 @@ as before the unit's first start. Exit 3 with one line `player: ...` as
 `serve` would end.
 
 Who runs `page check`. Run as the service account outside the unit
-(`runuser -u page-svc -- /usr/local/bin/page check`), it passes or fails
+(`sudo -u page-svc /usr/local/bin/page check`, the form the roll-out
+uses), it passes or fails
 exactly as under the unit, whether or not that process carries the
 administrators' group: it reads neither the process's supplementary
-groups nor the environment, a runtime directory or `admin.sock`. The
+groups nor the environment, a runtime directory or `admin.sock`.
+`page check` and `page init` read no environment variable, no `HOME` and
+no terminal: the only variable p-age reads is a test hook. The
 group's name is looked up in the group database only and refused if
 unknown, if its gid is 0, or if it is the caller's primary group
 (`resolve_group` in `crates/p-age/src/admin.rs`). What it needs of the
@@ -742,20 +765,24 @@ this installation.
 
 ## 8. The smoke step: each binary once, by hand
 
-After the guests exist and before anything is installed: does the binary
-run on this guest, and does it read its files. As root, in the unpacked
-archive. Nothing is installed, and everything made is removed at the end.
+After the guests exist and before the binaries are installed: does the
+binary run on this guest, and does it read its files. As root, in the
+unpacked archive. Nothing is installed, and everything made is removed at
+the end.
 
 ### `player`, on the p-layer guest
 
 ```
 mkdir -m 0700 /root/player-smoke
 sed 's|^socket = .*|socket = "/root/player-smoke/run/p-layer.sock"|' ./contrib/p-layer/p-layer.toml > /root/player-smoke/p-layer.toml
+test -x /usr/bin/ssh-keygen && echo ssh-keygen ok
 bin/player --version
 bin/player check --config /root/player-smoke/p-layer.toml
 bin/player serve --config /root/player-smoke/p-layer.toml
 ```
 
+- `ssh-keygen ok`: the prerequisite of section 2 is there. Without the
+  line, install `openssh-client`.
 - `--version` prints `player 0.0.0 (built from <commit12>)`, the commit of
   the archive's name.
 - `check` prints the lines of section 7, with the throwaway path and the
@@ -772,9 +799,11 @@ bin/player serve --config /root/player-smoke/p-layer.toml
 
 ### `page`, on the broker guest
 
-Run it once the TLS pair of section 6 is in place. (Before that, `check`
-and `serve` end with `cannot read /etc/page/tls/host.pem: ...`, which
-still shows that the binary runs and reads its settings.) The throwaway
+Run it once the TLS pair of section 6 is in place, that is after the
+guest's first converge has made `page-svc` and the pair has been placed
+(section 9, step 2). (Before that, `check` and `serve` end with
+`cannot read /etc/page/tls/host.pem: ...`, which still shows that the
+binary runs and reads its settings.) The throwaway
 settings name the example site file and directory, the
 guest's own TLS pair, and, as a stand-in for the site CA's public half,
 the guest's SSH host public key (a public key file that is there; it
@@ -797,12 +826,15 @@ cat > /root/page-smoke/page.json <<'EOF'
   "log": "stderr"
 }
 EOF
+test -x /usr/bin/ssh-keygen && echo ssh-keygen ok
 bin/page --version
 bin/page init --config /root/page-smoke/page.json
 bin/page check --config /root/page-smoke/page.json
 bin/page serve --config /root/page-smoke/page.json
 ```
 
+- `ssh-keygen ok`, as on the p-layer guest. Without it the broker still
+  starts, but `status` reports `ssh-keygen-unusable` and exits 7.
 - `--version` prints `page 0.0.0 (built from <commit12>)`, the commit of
   the archive's name.
 - `init` prints `page init: the register is made`.
@@ -832,25 +864,45 @@ what `status` then prints, is read in `crates/p-age/src/core.rs` and
 
 ## 9. The broker guest, in order
 
-As root on the guest, with the archive unpacked and `cd` into its
-directory. Each step is what a roll-out does; the commands are the hand
-form.
+As root on the guest. Each step is what a roll-out does, in its order; the
+commands are the hand form.
 
-1. Groups and the account.
+The roll-out makes the account first and then asserts the three TLS files
+of section 6, before it fetches the release or writes anything under
+`/etc/page`. On a fresh guest the first converge therefore makes the
+account and stops at that assert, with a message that names the three
+paths, the owner and mode each must have, and what it found. The operator
+then places the files and converges again. The account must exist first
+because the key is given to it: `chown` needs an existing account, and a
+root-owned key at 0600 could not be read by it.
+
+1. The packages, the groups and the account.
 
    ```
+   apt-get install -y sudo openssh-client
    groupadd --system page-admins
    useradd --system --no-create-home --shell /usr/sbin/nologin page-svc
    usermod -aG page-admins jan
    ```
 
-   Expect no output. `id page-svc` lists `page-svc` only. The last line
-   makes `jan` an administrator of the broker; it needs the account `jan`
-   on this guest. Where the site has its group of administrators already,
-   the first line falls away and that group's name stands wherever this
-   page says `page-admins`.
+   Expect no output after apt's. `id page-svc` lists `page-svc` only. The
+   last line makes `jan` an administrator of the broker; it needs the
+   account `jan` on this guest. Where the site has its group of
+   administrators already, the `groupadd` line falls away and that group's
+   name stands wherever this page says `page-admins`.
 
-2. The binary and the unit.
+2. The three TLS files, by hand, as section 6 says: `/etc/page/tls/host.key`
+   (`page-svc`, `page-svc`, 0600), `/etc/page/tls/host.pem` and
+   `/etc/page/tls/ca.pem` (root, root, 0644). The first converge stops
+   before this step; converge again once they are in place. A roll-out
+   takes their paths, writes none of them, and stops if one is missing,
+   has another owner or mode, or the account cannot read it.
+
+3. The release. The roll-out fetches the archive named in the binding,
+   checks its sha256 and keeps it unpacked under `/usr/local/lib/page`; by
+   hand, unpack it there and `cd` into its directory for the steps below.
+
+4. The binary and the unit.
 
    ```
    install -o root -g root -m 0755 bin/page /usr/local/bin/page
@@ -865,7 +917,7 @@ form.
    `administrators_group` of the settings. Without a group in the settings
    there is no drop-in.
 
-3. The directories.
+5. The directories.
 
    ```
    install -d -o root -g root -m 0755 /etc/page /etc/page/certificates
@@ -879,19 +931,17 @@ form.
    roll-out makes the directory only when it is not there, and never
    changes the mode or group of one that is.
 
-4. The files, each with the owner and mode of section 2: the settings
+6. The files, each with the owner and mode of section 2: the settings
    (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
    the site file, `directory.json`, the site CA's public half, the persons'
    certificates, the broker's key with its public half and its certificate.
-   The three TLS files are made by hand as section 6 says, before this
-   step; a roll-out takes their paths, writes none of them, and stops if
-   one is missing or the account cannot read it.
+   The three TLS files are in place since step 2.
 
-5. The register, once. A missing register refuses every start by design,
+7. The register, once. A missing register refuses every start by design,
    and an existing one is never made again (`page init` refuses).
 
    ```
-   su -s /bin/sh -c "cd / && /usr/local/bin/page init" page-svc
+   sudo -u page-svc /usr/local/bin/page init
    ```
 
    Expect `page init: the register is made`. A roll-out runs this only
@@ -900,13 +950,13 @@ form.
    Then the check, as the service account:
 
    ```
-   su -s /bin/sh -c "cd / && /usr/local/bin/page check" page-svc
+   sudo -u page-svc /usr/local/bin/page check
    ```
 
    Expect the two lines of section 7 and exit code 0. A roll-out runs it
    after every file it writes and does not start the unit on exit 1.
 
-6. Start.
+8. Start.
 
    ```
    systemctl daemon-reload
@@ -923,20 +973,25 @@ form.
    entries, one JSON object per request; the other lines start with
    `page`.
 
-7. The first check, as `jan`, without sudo:
+9. The first check, as `jan`, without sudo:
 
    ```
    /usr/local/bin/page status
    ```
 
    Expect exit code 0, a line `administrators: group page-admins (gid N)`,
-   a line `directory: source model, as of ...`, and the broker's
+   a line `directory: source model, as of <as_of>`, and the broker's
    certificate with its days left. The exit codes: 0 in order; 3 no broker
    answers (not running, or the caller is not in `page-admins`); 5
    degraded (the register cannot be stored, or no valid `directory.json`);
    6 an enabled person has no valid certificate for a purpose; 7 the broker
    has no valid certificate of its own. Run as root it works and says
    `page: recorded as root; run without sudo to be recorded by name`.
+
+   The directory line has three forms: `directory: source <source>, as of
+   <as_of>` when a `directory.json` is loaded; `directory: none (<why>)` or
+   `directory: none` when not. The roll-out's last assert matches the first
+   form.
 
 After the first start `ls -ld /var/lib/page` shows `drwx--x---` with the
 group `page-admins`, and `admin.sock` in it `srw-rw----`.
