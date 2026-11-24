@@ -451,6 +451,15 @@ impl Pledge {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// What a list in JSON prints: standard output is one JSON document and nothing else (p-ledge's `SPEC.md`:
+    /// the lists in JSON are an object). Anything beside it is said, with the output.
+    pub fn document(&self, args: &[&str]) -> Value {
+        let out = self.ok(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| {
+            panic!("pledge {args:?}: standard output is not one JSON document and nothing else ({e}):\n{out}")
+        })
+    }
+
     pub fn history(&self) -> Vec<Value> {
         self.ok(&["history", "--format", "json", "--verify"])
             .lines()
@@ -475,7 +484,7 @@ impl Pledge {
         self.answer("y\n");
         let file = dir.join(name);
         self.ok(&["agents", "start", "--groups", "admins", "--output", file.to_str().unwrap()]);
-        let listed: Value = serde_json::from_str(&self.ok(&["agents", "list", "--format", "json"])).unwrap();
+        let listed = self.document(&["agents", "list", "--format", "json"]);
         let id = listed["delegations"].as_array().unwrap().last().unwrap()["delegation"].as_str().unwrap().to_owned();
         (fs::read(file).unwrap(), id)
     }
