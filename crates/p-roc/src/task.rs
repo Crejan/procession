@@ -66,9 +66,32 @@ impl Policy {
     }
 }
 
+impl Policy {
+    /// The reverse of [`Policy::short`].
+    #[must_use]
+    pub fn from_short(s: &str) -> Option<Self> {
+        Some(match s {
+            "other" => Self::Other,
+            "fifo" => Self::Fifo,
+            "rr" => Self::Rr,
+            "batch" => Self::Batch,
+            "idle" => Self::Idle,
+            "deadline" => Self::Deadline,
+            s => Self::Unknown(s.strip_prefix("unknown-")?.parse().ok()?),
+        })
+    }
+}
+
 impl serde::Serialize for Policy {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.short())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Policy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = <String as serde::Deserialize>::deserialize(d)?;
+        Self::from_short(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown policy {s:?}")))
     }
 }
 
@@ -173,6 +196,18 @@ pub fn parse_stat(s: &str) -> Result<Stat, Error> {
         rt_priority: num("stat: rt_priority", field(40)?)?,
         policy: Policy::from_raw(num("stat: policy", field(41)?)?),
     })
+}
+
+/// Field 22 of `/proc/<pid>/stat`: the start time in clock ticks since boot. With the pid it names
+/// one task within a boot; a reused pid has another.
+///
+/// # Errors
+/// When the field is missing or not a number.
+pub fn parse_start_time(s: &str) -> Result<u64, Error> {
+    let close = s.rfind(')').ok_or_else(|| Error::parse("stat", "missing ')'"))?;
+    // Field 3 follows the comm, so field 22 is the 20th word after it.
+    let field = s[close + 1..].split_whitespace().nth(19).ok_or_else(|| Error::parse("stat", "missing field 22"))?;
+    num("stat: starttime", field)
 }
 
 /// The fields of `/proc/<pid>/status` that are used.
