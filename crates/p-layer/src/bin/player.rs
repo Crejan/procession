@@ -29,6 +29,56 @@ enum Command {
         #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
+    /// The service `player` of the approval system: the views for agents, under an account of its own.
+    #[cfg(feature = "service")]
+    #[command(subcommand)]
+    Service(ServiceCommand),
+}
+
+#[cfg(feature = "service")]
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Serve MCP over HTTPS, approvals from the site's broker; never as root.
+    Serve {
+        /// The settings file (default /etc/player.json).
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Read and check what `serve` would, without binding or making anything.
+    Check {
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Make the service's key and its certificate from the host key, or renew it.
+    Setup {
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Only when the certificate is due, as the timer runs it.
+        #[arg(long)]
+        if_due: bool,
+    },
+}
+
+#[cfg(feature = "service")]
+fn service(command: ServiceCommand) -> ExitCode {
+    use p_layer::service::run;
+    let done = match command {
+        ServiceCommand::Serve { config } => run::serve(config).map(|()| Vec::new()),
+        ServiceCommand::Check { config } => run::check(config),
+        ServiceCommand::Setup { config, if_due } => run::setup(config, if_due).map(|line| vec![line]),
+    };
+    match done {
+        Ok(lines) => {
+            if !lines.is_empty() {
+                println!("{}", lines.join("\n"));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("player service: {}", run::shown(&e));
+            ExitCode::from(3)
+        }
+    }
 }
 
 /// What a successful `player check` did not look at.
@@ -111,5 +161,7 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        #[cfg(feature = "service")]
+        Command::Service(command) => service(command),
     }
 }

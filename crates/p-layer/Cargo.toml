@@ -15,6 +15,18 @@ name = "p_layer"
 name = "player"
 path = "src/bin/player.rs"
 
+[features]
+# `player service`: the service `player` of the approval system, on p-act's shared service layer (broker form). It pulls
+# `ring` through p-act; without it the root daemon stays checkable for Linux without a C cross compiler.
+service = ["dep:p-act", "dep:libc"]
+# For tests only, never for a release: the scripted broker and the site around it (`p_act::service::broker_testkit`).
+service-tests = ["service", "p-act/broker-test-support"]
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+required-features = ["service-tests"]
+
 [dependencies]
 p-roc = { path = "../p-roc" }
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml"] }
@@ -33,9 +45,13 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["h
 # The pages: templates in `templates/`, and `assets/` embedded into the binary.
 askama = "0.14"
 rust-embed = { version = "8", features = ["debug-embed"] }
+p-act = { path = "../p-act", version = "0.0.0", optional = true, features = ["service", "service-http", "service-broker"] }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml", "test-support"] }
 tempfile = "3"
 http-body-util = "0.1"
+# The call's bytes in a tool call (tests of the service).
+base64 = "0.23"
 hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }

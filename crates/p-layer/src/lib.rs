@@ -4,6 +4,8 @@
 
 pub mod config;
 pub mod server;
+#[cfg(feature = "service")]
+pub mod service;
 pub mod ui;
 pub mod view;
 pub mod ws;

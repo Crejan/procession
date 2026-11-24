@@ -1,0 +1,72 @@
+//! One `GET` of the daemon's route over its Unix socket: HTTP/1.0, so the answer is the body up to the close, with the
+//! `Host` the daemon accepts. Blocking, bounded in time and size.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+/// The largest answer read from the daemon, in bytes; the service's answer cap applies after it.
+pub const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What the daemon answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+impl Reply {
+    /// The check a refusal names (`error.check`), clipped; `-` if there is none.
+    #[must_use]
+    pub fn check(&self) -> String {
+        let check = serde_json::from_str::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|v| v["error"]["check"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "-".into());
+        p_ermit::text::escape_clipped(&check, 32).text
+    }
+}
+
+/// `GET path` on the daemon's socket.
+///
+/// # Errors
+/// What went wrong, in a word and the system's reason: `connect:<kind>`, `write:<kind>`, `read:<kind>`, `too-large`,
+/// `not-http`, `cut`.
+pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, String> {
+    let mut stream = UnixStream::connect(socket).map_err(|e| format!("connect:{}", e.kind()))?;
+    stream.set_read_timeout(Some(timeout)).map_err(|e| format!("connect:{}", e.kind()))?;
+    stream.set_write_timeout(Some(timeout)).map_err(|e| format!("connect:{}", e.kind()))?;
+    stream
+        .write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes())
+        .map_err(|e| format!("write:{}", e.kind()))?;
+    let mut bytes = Vec::new();
+    (&mut stream).take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("read:{}", e.kind()))?;
+    if bytes.len() as u64 > MAX_REPLY_BYTES {
+        return Err("too-large".into());
+    }
+    parse(&bytes)
+}
+
+fn parse(bytes: &[u8]) -> Result<Reply, String> {
+    let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").ok_or("not-http")?;
+    let head = std::str::from_utf8(&bytes[..split]).map_err(|_| "not-http")?;
+    let body = std::str::from_utf8(&bytes[split + 4..]).map_err(|_| "not-http")?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.strip_prefix("HTTP/1."))
+        .and_then(|rest| rest.split(' ').nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or("not-http")?;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else { return Err("not-http".into()) };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err("not-http".into());
+        }
+        if name.eq_ignore_ascii_case("content-length") && value.trim().parse::<usize>().ok() != Some(body.len()) {
+            return Err("cut".into());
+        }
+    }
+    Ok(Reply { status, body: body.to_owned() })
+}

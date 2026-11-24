@@ -1,0 +1,271 @@
+//! `player service` as `serve` builds it from a settings file, against a scripted broker (`p_act::service::broker_testkit`:
+//! TLS 1.3 on a Unix socket, the site's CA behind every approval and clearance, one frozen clock) and the real daemon code
+//! serving a p-roc fixture tree on a real Unix socket. No TCP: the listener with TLS is p-act's and is not run here.
+//! Needs `ssh-keygen`, and a directory where Unix sockets can be bound (/tmp/claude, else /tmp or the temporary directory;
+//! where a bind is refused with EPERM a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set).
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use p_act::service::broker_testkit::{Conn, Offer, ScriptedBroker, Site, TestTls};
+use p_act::service::outcome::Outcome;
+use p_act::service::{Approver, BrokerLink, Handled, Timing, ToolCall};
+use p_act::sign::{Signer, sign_call, signature_to_base64};
+use p_act::{Call, CallContent, CallId, Document as _, ServiceId, Timestamp};
+use p_layer::server::{AppState, bind_unix, serve_unix};
+use p_layer::service::settings::Settings;
+use p_layer::service::{SERVICE_NAME, Service, run};
+use p_layer::view::Sampler;
+use p_roc::Root;
+use serde_json::Value;
+
+const HOST: &str = "player.test";
+
+const TIMING: Timing = Timing {
+    ping: Duration::from_millis(100),
+    silence: Duration::from_secs(60),
+    tick: Duration::from_millis(10),
+    io: Duration::from_secs(2),
+    pause: Duration::from_millis(50),
+    window: Duration::from_millis(400),
+};
+
+fn skipped<T>(why: &str) -> Option<T> {
+    eprintln!("SKIPPED: {why}");
+    assert!(std::env::var_os("PLAYER_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
+    None
+}
+
+/// A new directory with a path short enough for a Unix socket, mode 0700 whatever the umask; removed when dropped.
+fn short_dir() -> Option<tempfile::TempDir> {
+    let dir = [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
+        .into_iter()
+        .filter(|d| d.is_dir())
+        .find_map(|d| {
+            tempfile::Builder::new().prefix("ps").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
+        })?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    Some(dir)
+}
+
+fn put(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// A host with four CPUs, 2 and 3 isolated.
+fn fixture(base: &Path) -> Root {
+    let (proc, sys) = (base.join("proc"), base.join("sys"));
+    put(&proc.join("cmdline"), "BOOT_IMAGE=/vmlinuz isolcpus=2-3 quiet\n");
+    put(&proc.join("loadavg"), "0.42 0.30 0.25 2/345 6789\n");
+    put(&proc.join("stat"), "cpu  400 0 0 3600 0 0 0 0 0 0\ncpu0 100 0 0 900 0 0 0 0 0 0\ncpu1 100 0 0 900\n");
+    let cpu = sys.join("devices/system/cpu");
+    put(&cpu.join("online"), "0-3\n");
+    put(&cpu.join("isolated"), "2-3\n");
+    for (n, siblings) in [(0, "0-1"), (1, "0-1"), (2, "2-3"), (3, "2-3")] {
+        let topo = cpu.join(format!("cpu{n}/topology"));
+        put(&topo.join("physical_package_id"), "0\n");
+        put(&topo.join("core_id"), &format!("{}\n", n / 2));
+        put(&topo.join("thread_siblings_list"), siblings);
+    }
+    Root::new(proc, sys, base.join("dev"))
+}
+
+/// The daemon's own code on `sock`, on a runtime of its own; stops with the value.
+struct Daemon {
+    _runtime: tokio::runtime::Runtime,
+    _stop: tokio::sync::watch::Sender<bool>,
+}
+
+fn daemon(base: &Path, sock: &Path) -> Option<Daemon> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let root = fixture(&base.join("tree"));
+    let listener = match runtime.block_on(async { bind_unix(sock) }) {
+        Ok(listener) => listener,
+        Err(e) if e.raw_os_error() == Some(1) => return skipped(&format!("cannot bind a Unix socket here: {e}")),
+        Err(e) => panic!("bind_unix {}: {e}", sock.display()),
+    };
+    let state = Arc::new(AppState::new(Sampler::new(root, Duration::from_millis(500)), Duration::from_secs(1)));
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    runtime.spawn(serve_unix(state, listener, rx));
+    Some(Daemon { _runtime: runtime, _stop: stop })
+}
+
+fn keygen(args: &[&str]) {
+    let out = Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("these tests need ssh-keygen");
+    assert!(out.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn key(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path.to_str().unwrap()]);
+    path
+}
+
+/// jan's agent: a key certified by jan's delegation key, as pledge issues it.
+fn agent(dir: &Path) -> Signer {
+    let delegation = key(dir, "jan-delegation");
+    let path = key(dir, "agent-jan");
+    let public = format!("{}.pub", path.display());
+    keygen(&[
+        "-q",
+        "-s",
+        delegation.to_str().unwrap(),
+        "-I",
+        "jan",
+        "-n",
+        "jan",
+        "-V",
+        "20200101Z:20990101Z",
+        "-O",
+        "clear",
+        &public,
+    ]);
+    Signer::certified(path).unwrap()
+}
+
+/// The service as `player service serve` builds it from its settings file, its broker link dialling the scripted broker.
+struct Rig {
+    site: Site,
+    broker: ScriptedBroker,
+    service: Service,
+    agent: Signer,
+    log: Arc<Mutex<Vec<String>>>,
+    sock: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+impl Rig {
+    /// `None` where no Unix socket can be bound here.
+    fn new(script: impl FnOnce(&Site) -> Box<dyn Fn(&mut Conn) + Send + Sync>) -> Option<Rig> {
+        let Some(dir) = short_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
+        let p = dir.path();
+        let host_key = key(p, "host");
+        p_act::service::setup::run(&host_key, HOST, &p.join("player"), SERVICE_NAME).expect("setup");
+        let tls = TestTls::new("broker.test");
+        let site = Site::new("jan");
+        let broker = ScriptedBroker::start_with(tls.server(), tls.root_pem().to_owned(), script(&site));
+        let root = p.join("root.pem");
+        let ca = p.join("site-ca.pub");
+        put(&root, tls.root_pem());
+        put(&ca, &format!("{}\n", site.site_ca_line()));
+        let sock = p.join("d.sock");
+        let text = serde_json::json!({
+            "host": HOST,
+            "service_key": p.join("player/service-key"),
+            "used_dir": p.join("used"),
+            "max_waiting": 4,
+            "broker": {"address": "broker.test:8443", "server_name": "broker.test", "tls_root": root, "site_ca": ca},
+            "daemon_socket": sock,
+        })
+        .to_string();
+        let settings = Settings::parse(&text).unwrap();
+        let shared = settings.shared().unwrap();
+        let Approver::Broker(settled) = shared.approver() else { panic!("the broker approver") };
+        let link = BrokerLink::with_connector(settled, broker.connector(), TIMING).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        let service = run::build(&settings, Box::new(move |line: &str| sink.lock().unwrap().push(line.to_owned())))
+            .unwrap()
+            .with_broker_link(link)
+            .with_clock(site.service_clock());
+        let agent = agent(p);
+        Some(Rig { site, broker, service, agent, log, sock, dir })
+    }
+
+    /// One call of jan's agent: what the agent is told, and the service's log line for it.
+    fn call(&self, action: &str, params: &[&str]) -> (Outcome, String) {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
+        let params: Vec<String> = params.iter().map(ToString::to_string).collect();
+        let call = Call::compose(&CallContent {
+            id: CallId::parse(&id).unwrap(),
+            deadline: Timestamp::from_unix(self.site.now() + 30).unwrap(),
+            service: ServiceId { host: HOST.into(), name: SERVICE_NAME.into() },
+            action: action.into(),
+            params: params.clone(),
+            claim: None,
+        })
+        .unwrap();
+        let sig = signature_to_base64(&sign_call(&self.agent, &call).unwrap());
+        let bytes = base64::engine::general_purpose::STANDARD.encode(call.as_bytes());
+        let name = action.replace(' ', "_");
+        let tool = ToolCall { name: &name, params: &params, claim: None, call: &bytes, call_sig: &sig };
+        match self.service.handle(&tool, &AtomicBool::new(false)) {
+            Handled::Outcome { outcome, id: got } => {
+                assert_eq!(got, id);
+                (outcome, self.log.lock().unwrap().last().cloned().unwrap_or_default())
+            }
+            other => panic!("not an outcome: {other:?}"),
+        }
+    }
+}
+
+/// Every submit approved by the person's automatic key, with a fresh clearance.
+fn approving(site: &Site) -> Box<dyn Fn(&mut Conn) + Send + Sync> {
+    let site = site.clone();
+    Box::new(move |conn: &mut Conn| {
+        let submit = conn.submit();
+        conn.send(&Offer::automatic(&site, &submit).line(&submit));
+        conn.wait_for("\"type\":\"ack\"", Duration::from_secs(30));
+    })
+}
+
+fn record(outcome: &Outcome) -> Value {
+    let Outcome::Done { rc: 0, answer } = outcome else { panic!("not done: {outcome:?}") };
+    assert_eq!(answer.lines().count(), 1, "one record: {answer}");
+    serde_json::from_str(answer.lines().next().unwrap()).unwrap()
+}
+
+#[test]
+fn a_cleared_call_for_player_host_returns_the_daemons_record_read_from_its_socket() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    let (outcome, line) = rig.call("player host", &[]);
+    let host = record(&outcome);
+    assert_eq!(host["schema_version"], 1, "{host}");
+    let roles: Vec<&str> = host["cpus"].as_array().unwrap().iter().map(|c| c["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["housekeeping", "housekeeping", "isolated", "isolated"], "{host}");
+    assert!(line.contains("outcome=done") && line.contains("approval=automatic"), "{line}");
+    assert_eq!((rig.broker.connections(), rig.broker.count("submit")), (1, 1));
+}
+
+#[test]
+fn an_argument_outside_the_allowed_set_is_refused_before_anybody_is_asked() {
+    let Some(rig) = Rig::new(approving) else { return };
+    for (action, params) in [
+        ("player threads", &["unit=a.service"][..]),
+        ("player threads", &["kind=irq", "kind=user"]),
+        ("player host", &["kind=irq"]),
+    ] {
+        let (outcome, line) = rig.call(action, params);
+        assert_eq!(outcome, Outcome::Refused(p_act::service::outcome::Why::Invalid), "{action} {params:?}: {line}");
+        assert!(line.contains("params-not-accepted"), "{line}");
+    }
+    assert_eq!(rig.broker.connections(), 0, "the broker was not asked");
+}
+
+#[test]
+fn a_dead_daemon_socket_fails_the_call_with_the_socket_in_the_log_and_the_service_stays_up() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let (outcome, line) = rig.call("player host", &[]);
+    assert_eq!(outcome, Outcome::Failed, "{line}");
+    assert!(line.contains(&format!("daemon:{}:connect:", rig.sock.display())), "{line}");
+    // A socket file that nobody listens on: refused, not absent.
+    drop(std::os::unix::net::UnixListener::bind(&rig.sock).unwrap());
+    assert!(UnixStream::connect(&rig.sock).is_err());
+    let (outcome, line) = rig.call("player kernel", &[]);
+    assert_eq!(outcome, Outcome::Failed, "{line}");
+    // The same service, once the daemon is there.
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    let (outcome, line) = rig.call("player host", &[]);
+    assert_eq!(record(&outcome)["schema_version"], 1, "{line}");
+}
