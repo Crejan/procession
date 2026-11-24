@@ -318,6 +318,35 @@ fn agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_n
     assert!(!events.iter().any(|(e, _)| e == "delegation-issued"));
 }
 
+/// A standing kept from an earlier run (`broker-state.json`, as pledge writes it) gives the list `broker_as_of`.
+#[test]
+fn a_json_list_is_one_document_also_when_the_brokers_standing_is_shown() {
+    let at = "2026-11-24T10:00:00Z";
+    let mut server = Server::start_with("broker-as-of", None, |state, dir| {
+        world(dir);
+        let host = fs::read_to_string(dir.join("host.pub")).expect("host.pub");
+        let config = json!({
+            "person": "jan",
+            "hosts": [{"host": "a.example", "key": host.trim()}],
+            "services": [{"host": "a.example", "name": "probe", "url": "http://127.0.0.1:8443/mcp"}],
+        });
+        for (name, content) in [("config.json", config), ("broker-state.json", json!({"v": 1, "standing_at": at}))] {
+            fs::write(state.join(name), content.to_string()).expect("write");
+            fs::set_permissions(state.join(name), fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+    });
+    make_keys(&mut server);
+    agent(&mut server, &[]);
+
+    let out = server.ok(&["agents", "list", "--format", "json"]);
+    let list: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("not one JSON document ({e}):\n{out}"));
+    assert_eq!(list["broker_as_of"], at, "{out}");
+    assert_eq!(list["delegations"].as_array().map(Vec::len), Some(1), "{out}");
+
+    let out = server.ok(&["agents", "list"]);
+    assert!(out.lines().any(|l| l == format!("broker restrictions as of {at}")), "the text form shows it:\n{out}");
+}
+
 /// The bundle holds the agent's private key: with a terminal as standard output `agents start` refuses before
 /// anything is issued; through a pipe it writes the bundle.
 #[test]

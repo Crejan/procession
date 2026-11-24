@@ -465,10 +465,11 @@ fn agents_verb(mut args: Vec<String>) -> Done {
                         show("last_asked")
                     );
                 }
-            }
-            // What pledge keeps of the broker's word (restrictions, groups) is as old as that standing; shown, never decided on.
-            if let Some(at) = data["broker_as_of"].as_str() {
-                println!("broker restrictions as of {}", outside::text(at));
+                // What pledge keeps of the broker's word (restrictions, groups) is as old as that standing; shown, never decided on.
+                // The JSON form carries it as `broker_as_of`.
+                if let Some(at) = data["broker_as_of"].as_str() {
+                    println!("broker restrictions as of {}", outside::text(at));
+                }
             }
             Ok(0)
         }
