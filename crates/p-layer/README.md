@@ -52,7 +52,11 @@ The read-only daemon of phase 1:
   `player_host`, `player_irqs` and `player_kernel` rated exposure open,
   `player_threads` rated exposure internal (command lines), all with damage
   and disruption none. An approved call is a `GET` of the daemon's route
-  over its socket; the record goes back through the shared answer rule. A
+  over its socket; the record goes back through the shared answer rule.
+  Through the service the threads view holds only the threads whose uid's
+  account name is the call's person, byte for byte (a uid without a name is
+  nobody's); its `unreadable` list is emptied and `person` names whose view
+  it is. The other views are host-wide, as on the socket. A
   daemon that is not there fails the call, and the service stays up.
   `player service check` reads what `serve` would and binds nothing;
   `player service setup [--if-due]` makes or renews the service's key and

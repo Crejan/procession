@@ -58,7 +58,7 @@ const VIEWS: [View; 4] = [
         route: "/api/threads",
         rating: INTERNAL,
         title: "player threads",
-        summary: "every thread with policy, priority, nice, CPUs, rates and its process's command line; \
+        summary: "the threads of your person's own processes with policy, priority, nice, CPUs, rates and command line; \
                   parameters key=value with key kind, cpu, policy or text, each at most once",
     },
     View {
@@ -176,14 +176,39 @@ fn route(action: &str, params: &[String]) -> Option<String> {
 pub struct PlayerActions {
     /// The daemon's Unix socket.
     pub socket: PathBuf,
+    /// The account name of a uid (`p_ermit::peer::account_of`; tests supply their own).
+    pub names: Box<dyn Fn(u32) -> Option<String> + Send + Sync>,
     tools: Vec<ToolSpec>,
 }
 
 impl PlayerActions {
     #[must_use]
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket, tools: tool_specs() }
+        Self { socket, names: Box::new(p_ermit::peer::account_of), tools: tool_specs() }
     }
+}
+
+/// The threads record with only the threads whose uid's account name is `person`, byte for byte; a uid with no name is
+/// nobody's. `unreadable` is emptied (its paths name other processes), and `person` says whose view it is.
+///
+/// # Errors
+/// The record is not the threads view's shape.
+pub fn own_threads(body: &str, person: &str, names: &dyn Fn(u32) -> Option<String>) -> Result<String, String> {
+    let mut record: serde_json::Value = serde_json::from_str(body).map_err(|_| "not-json")?;
+    let Some(threads) = record.get_mut("threads").and_then(serde_json::Value::as_array_mut) else {
+        return Err("no-threads".into());
+    };
+    let mut known: std::collections::HashMap<u64, bool> = std::collections::HashMap::new();
+    let mut own = |row: &serde_json::Value| {
+        let Some(uid) = row.get("uid").and_then(serde_json::Value::as_u64) else { return false };
+        *known.entry(uid).or_insert_with(|| {
+            u32::try_from(uid).ok().and_then(names).is_some_and(|name| name.as_bytes() == person.as_bytes())
+        })
+    };
+    threads.retain(|row| own(row));
+    record["unreadable"] = serde_json::Value::Array(Vec::new());
+    record["person"] = person.into();
+    Ok(record.to_string())
 }
 
 /// How long the daemon may take for one view, at most.
@@ -212,7 +237,7 @@ impl Actions for PlayerActions {
 
     fn perform(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         _approved: Approved,
         _call_id: &str,
         until: i64,
@@ -232,9 +257,18 @@ impl Actions for PlayerActions {
                 (Outcome::Failed, format!("daemon:{at}:status:{}:{}", reply.status, reply.check()))
             }
             Ok(reply) => {
+                // The person is verified here: the approval is over this call, by the person's own keys.
+                let body = if action == "player threads" {
+                    match own_threads(&reply.body, caller.person(), &*self.names) {
+                        Ok(body) => body,
+                        Err(why) => return (Outcome::Failed, format!("answer:{why}")),
+                    }
+                } else {
+                    reply.body
+                };
                 let mut out = Vec::new();
                 let mut answer = Answer::new(&mut out, ANSWER_CAP);
-                let _ = answer.record_line(reply.body.trim_end());
+                let _ = answer.record_line(body.trim_end());
                 let _ = answer.finish();
                 if let Some(cause) = answer.failure() {
                     return (Outcome::Failed, format!("answer:{cause}"));

@@ -76,7 +76,36 @@ fn fixture(base: &Path) -> Root {
         put(&topo.join("core_id"), &format!("{}\n", n / 2));
         put(&topo.join("thread_siblings_list"), siblings);
     }
+    // jan's process (uid 1000, two threads), eva's (uid 2000), and one of a uid with no account.
+    for (pid, tid, uid, comm) in [
+        (100, 100, 1000, "jan-main"),
+        (100, 101, 1000, "jan-worker"),
+        (200, 200, 2000, "eva-secret"),
+        (300, 300, 3000, "nobody"),
+    ] {
+        let dir = proc.join(format!("{pid}/task/{tid}"));
+        let mut f = vec!["0".to_string(); 50];
+        f[0] = "S".into();
+        f[36] = "1".into();
+        put(&dir.join("stat"), &format!("{tid} ({comm}) {}", f.join(" ")));
+        put(
+            &dir.join("status"),
+            &format!(
+                "Tgid:\t{pid}\nPid:\t{tid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t100\t100\t100\t100\nGroups:\t100\nCpus_allowed_list:\t0-3\nvoluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t0\n"
+            ),
+        );
+        put(&proc.join(format!("{pid}/cmdline")), &format!("/bin/{comm}\0--token\0{comm}-arg\0"));
+    }
     Root::new(proc, sys, base.join("dev"))
+}
+
+/// The account names of the fixture's uids: no account resolves them on the machine that runs the tests.
+fn names(uid: u32) -> Option<String> {
+    match uid {
+        1000 => Some("jan".into()),
+        2000 => Some("eva".into()),
+        _ => None,
+    }
 }
 
 /// The daemon's own code on `sock`, on a runtime of its own; stops with the value.
@@ -173,10 +202,11 @@ impl Rig {
         let link = BrokerLink::with_connector(settled, broker.connector(), TIMING).unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&log);
-        let service = run::build(&settings, Box::new(move |line: &str| sink.lock().unwrap().push(line.to_owned())))
+        let mut service = run::build(&settings, Box::new(move |line: &str| sink.lock().unwrap().push(line.to_owned())))
             .unwrap()
             .with_broker_link(link)
             .with_clock(site.service_clock());
+        service.actions.names = Box::new(names);
         let agent = agent(p);
         Some(Rig { site, broker, service, agent, log, sock, dir })
     }
@@ -268,4 +298,24 @@ fn a_dead_daemon_socket_fails_the_call_with_the_socket_in_the_log_and_the_servic
     let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
     let (outcome, line) = rig.call("player host", &[]);
     assert_eq!(record(&outcome)["schema_version"], 1, "{line}");
+}
+
+#[test]
+fn the_threads_view_through_the_service_shows_only_the_persons_own_processes() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    let (outcome, line) = rig.call("player threads", &[]);
+    let Outcome::Done { answer, .. } = &outcome else { panic!("not done: {outcome:?} {line}") };
+    let threads = record(&outcome);
+    let tids: Vec<u64> = threads["threads"].as_array().unwrap().iter().map(|t| t["tid"].as_u64().unwrap()).collect();
+    assert_eq!(tids.len(), 2, "{threads}");
+    assert!(tids.contains(&100) && tids.contains(&101), "{threads}");
+    assert_eq!(threads["person"], "jan");
+    assert_eq!(threads["unreadable"], serde_json::json!([]));
+    for other in ["eva", "nobody", "2000", "3000"] {
+        assert!(!answer.contains(other), "{other} in {answer}");
+    }
+    // A filter does not reach past the person: eva's thread by its own name is not there either.
+    let (outcome, _) = rig.call("player threads", &["text=eva"]);
+    assert_eq!(record(&outcome)["threads"], serde_json::json!([]));
 }
