@@ -1,0 +1,513 @@
+//! The daemon on a real Unix socket, reading a p-roc fixture tree. (A Unix socket binds in a short directory of
+//! /tmp/claude, /tmp or the system's temporary directory, whichever exists and is writable. Where none can be made,
+//! a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.)
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::http::{Request, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::{BodyExt, Empty};
+use hyper::body::Bytes;
+use hyper_util::rt::TokioIo;
+use p_ermit::probe::{PROBE_ALL, assert_clean_in};
+use p_layer::config::Config;
+use p_layer::server::{AppState, Caller, accept_local, bind_unix, serve_unix};
+use p_layer::view::{Sampled, Sampler};
+use p_roc::Root;
+use serde_json::{Value, json};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const PF_KTHREAD: u32 = 0x0020_0000;
+
+/// Writes `content` at `path`; the directories it makes are 0755 and the file 0644, whatever the umask.
+fn put(path: &Path, content: &str) {
+    let missing: Vec<&Path> = path.ancestors().skip(1).take_while(|d| !d.exists()).collect();
+    for dir in missing.into_iter().rev() {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+struct Thread<'a> {
+    tgid: i32,
+    tid: i32,
+    comm: &'a str,
+    flags: u32,
+    policy: u32,
+    priority: u32,
+    cpus: &'a str,
+    ticks: u64,
+    switches: u64,
+}
+
+fn thread(proc: &Path, t: &Thread) {
+    // Fields 3..=52 of stat: field n is f[n - 3].
+    let mut f = vec!["0".to_string(); 50];
+    f[0] = "S".into();
+    f[6] = t.flags.to_string();
+    f[11] = t.ticks.to_string();
+    f[36] = "1".into();
+    f[37] = t.priority.to_string();
+    f[38] = t.policy.to_string();
+    let dir = proc.join(t.tgid.to_string()).join("task").join(t.tid.to_string());
+    put(&dir.join("stat"), &format!("{} ({}) {}", t.tid, t.comm, f.join(" ")));
+    let status = format!(
+        "Tgid:\t{}\nPid:\t{}\nUid:\t1000\t1000\t1000\t1000\nGid:\t100\t100\t100\t100\nGroups:\t100\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t0\n",
+        t.tgid, t.tid, t.cpus, t.switches
+    );
+    put(&dir.join("status"), &status);
+}
+
+const RT_LOOP: Thread = Thread {
+    tgid: 100,
+    tid: 100,
+    comm: "rt-loop",
+    flags: 0,
+    policy: 1,
+    priority: 80,
+    cpus: "2-3",
+    ticks: 100,
+    switches: 10,
+};
+
+fn interrupts(lan0: u64) -> String {
+    format!(
+        "           CPU0       CPU1       CPU2       CPU3\n  9:         10          0          0          0   IO-APIC   9-fasteoi   acpi\n125:          0       {lan0}        200          0  IR-PCI-MSIX-0000:04:00.0  0-edge      lan0{PROBE_ALL}\nLOC:       1000       2000       3000       4000   Local timer interrupts\nCAL:          1          2          3          4   Function call interrupts\n"
+    )
+}
+
+/// A host with four CPUs, 2 and 3 isolated, a realtime process, an IRQ thread, and names that carry the probes.
+fn fixture(base: &Path) -> Root {
+    let (proc, sys) = (base.join("proc"), base.join("sys"));
+    put(&proc.join("cmdline"), &format!("BOOT_IMAGE=/vmlinuz isolcpus=2-3 nohz_full=2-3 quiet note={PROBE_ALL}\n"));
+    put(&proc.join("loadavg"), "0.42 0.30 0.25 2/345 6789\n");
+    put(&proc.join("stat"), "cpu  400 0 0 3600 0 0 0 0 0 0\ncpu0 100 0 0 900 0 0 0 0 0 0\ncpu1 100 0 0 900\n");
+    put(&proc.join("interrupts"), &interrupts(5000));
+    put(&proc.join("irq/9/smp_affinity_list"), "0-3\n");
+    put(&proc.join("irq/125/smp_affinity_list"), "0-1\n");
+    put(&proc.join("irq/125/effective_affinity_list"), "1\n");
+    put(&proc.join("sys/kernel/sched_rt_runtime_us"), "950000\n");
+    put(&proc.join("sys/kernel/sched_rt_period_us"), "1000000\n");
+    thread(&proc, &RT_LOOP);
+    thread(&proc, &Thread { tid: 101, comm: "worker", policy: 0, priority: 0, cpus: "0-3", ..RT_LOOP });
+    put(&proc.join("100/cmdline"), "/opt/app/rt-loop\0--cycle\0fast\0");
+    let kthread = Thread { flags: PF_KTHREAD, cpus: "0-1", ticks: 0, ..RT_LOOP };
+    thread(&proc, &Thread { tgid: 50, tid: 50, comm: "irq/125-lan0", priority: 50, ..kthread });
+    thread(&proc, &Thread { tgid: 60, tid: 60, comm: "ksoftirqd/0", policy: 0, priority: 0, ..kthread });
+    let odd = format!("odd{PROBE_ALL}");
+    thread(&proc, &Thread { tgid: 200, tid: 200, comm: &odd, policy: 0, priority: 0, cpus: "0-1", ..RT_LOOP });
+    put(&proc.join("200/cmdline"), &format!("/bin/odd\0{PROBE_ALL}\0"));
+    thread(&proc, &Thread { tgid: 300, tid: 300, comm: "irqbalance", policy: 0, priority: 0, cpus: "0-1", ..RT_LOOP });
+    put(&proc.join("300/comm"), "irqbalance\n");
+    let cpu = sys.join("devices/system/cpu");
+    put(&cpu.join("online"), "0-3\n");
+    put(&cpu.join("isolated"), "2-3\n");
+    for (n, siblings) in [(0, "0-1"), (1, "0-1"), (2, "2-3"), (3, "2-3")] {
+        let topo = cpu.join(format!("cpu{n}/topology"));
+        put(&topo.join("physical_package_id"), "0\n");
+        put(&topo.join("core_id"), &format!("{}\n", n / 2));
+        put(&topo.join("thread_siblings_list"), siblings);
+        put(&cpu.join(format!("cpu{n}/node0/keep")), "");
+    }
+    Root::new(proc, sys, base.join("dev"))
+}
+
+/// A new directory with a path short enough for a Unix socket; removed when dropped.
+fn socket_dir() -> Option<tempfile::TempDir> {
+    [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
+        .into_iter()
+        .filter(|d| d.is_dir())
+        .find_map(|d| {
+            tempfile::Builder::new().prefix("py").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
+        })
+}
+
+fn skipped<T>(why: &str) -> Option<T> {
+    eprintln!("SKIPPED: {why}");
+    assert!(std::env::var_os("PLAYER_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
+    None
+}
+
+struct World {
+    base: tempfile::TempDir,
+    sock: PathBuf,
+    state: Arc<AppState>,
+    /// How far the sampler's clock has been moved.
+    moved: Arc<Mutex<Duration>>,
+    stop: watch::Sender<bool>,
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<UnixStream>;
+
+impl World {
+    async fn start() -> Option<World> {
+        let Some(base) = socket_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
+        fs::set_permissions(base.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = fixture(base.path());
+        let sock = base.path().join("s");
+        let Ok(listener) = bind_unix(&sock) else { return skipped("cannot bind a Unix socket here") };
+        let (moved, started) = (Arc::new(Mutex::new(Duration::ZERO)), Instant::now());
+        let clock = {
+            let moved = Arc::clone(&moved);
+            Box::new(move || started + *moved.lock().unwrap())
+        };
+        let sampler = Sampler::with_clock(root, Duration::from_millis(500), clock);
+        let state = Arc::new(AppState::new(sampler, Duration::from_millis(20)));
+        let (stop, rx) = watch::channel(false);
+        tokio::spawn(serve_unix(Arc::clone(&state), listener, rx));
+        Some(World { base, sock, state, moved, stop })
+    }
+
+    fn proc(&self) -> PathBuf {
+        self.base.path().join("proc")
+    }
+
+    async fn request(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, String) {
+        let stream = UnixStream::connect(&self.sock).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder().method(method).uri(path).header("host", "localhost:8080");
+        if let Some(origin) = origin {
+            req = req.header("origin", origin);
+        }
+        let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = self.request("GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    async fn refused(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, Value) {
+        let (status, body) = self.request(method, path, origin).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["schema_version"], 1, "{body}");
+        (status, v["error"]["check"].clone())
+    }
+
+    async fn upgrade(&self, origin: Option<&str>) -> Result<Ws, StatusCode> {
+        let mut req = "ws://localhost:8080/ws".into_client_request().unwrap();
+        if let Some(origin) = origin {
+            req.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        let stream = UnixStream::connect(&self.sock).await.unwrap();
+        match tokio_tungstenite::client_async(req, stream).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Err(resp.status()),
+            Err(e) => panic!("upgrade: {e}"),
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
+}
+
+async fn say(ws: &mut Ws, msg: Value) {
+    ws.send(Message::Text(msg.to_string())).await.unwrap();
+}
+
+/// The next text message, raw and parsed.
+async fn hear(ws: &mut Ws) -> (String, Value) {
+    loop {
+        if let Message::Text(text) = ws.next().await.expect("the server closed").unwrap() {
+            let v = serde_json::from_str(&text).unwrap();
+            return (text, v);
+        }
+    }
+}
+
+fn row<'a>(list: &'a Value, key: &str, id: i64) -> &'a Value {
+    list.as_array().unwrap().iter().find(|r| r[key] == id).unwrap_or_else(|| panic!("no row with {key} {id}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_with_a_foreign_origin_is_refused() {
+    let Some(w) = World::start().await else { return };
+    let foreign = Some("http://evil.example");
+    assert_eq!(w.refused("GET", "/api/host", foreign).await, (StatusCode::FORBIDDEN, json!("origin")));
+    assert_eq!(w.refused("GET", "/api/host", Some("null")).await, (StatusCode::FORBIDDEN, json!("origin")));
+    assert_eq!(w.upgrade(foreign).await.err(), Some(StatusCode::FORBIDDEN));
+    assert_eq!(w.request("GET", "/api/host", Some("http://LOCALHOST:8080")).await.0, StatusCode::OK);
+    assert!(w.upgrade(Some("http://localhost:8080")).await.is_ok());
+    assert!(w.upgrade(None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_is_not_a_get_of_a_built_path_is_refused() {
+    let Some(w) = World::start().await else { return };
+    assert_eq!(w.refused("POST", "/api/host", None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")));
+    assert_eq!(w.refused("POST", "/api/irqs/125/affinity", None).await, (StatusCode::NOT_FOUND, json!("path")));
+    assert_eq!(w.refused("GET", "/", None).await, (StatusCode::NOT_FOUND, json!("path")));
+    assert_eq!(fs::read_to_string(w.proc().join("irq/125/smp_affinity_list")).unwrap(), "0-1\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_views_show_what_the_host_holds() {
+    let Some(w) = World::start().await else { return };
+
+    let host = w.get("/api/host").await;
+    assert_eq!(host["schema_version"], 1);
+    assert_eq!(host["cpus"].as_array().unwrap().len(), 4);
+    let cpu2 = row(&host["cpus"], "cpu", 2);
+    assert_eq!(
+        (&cpu2["role"], &cpu2["isolated_by"], &cpu2["siblings"], &cpu2["core"], &cpu2["node"]),
+        (&json!("isolated"), &json!(["sysfs_isolated", "isolcpus", "nohz_full"]), &json!("2-3"), &json!(1), &json!(0))
+    );
+    assert_eq!(row(&host["cpus"], "cpu", 0)["role"], "housekeeping");
+    assert_eq!((&host["loadavg"]["one"], &host["loadavg"]["runnable"]), (&json!(0.42), &json!(2)));
+    assert_eq!(host["isolation"]["nohz_full"], "2-3");
+
+    let threads = w.get("/api/threads").await;
+    assert_eq!(threads["schema_version"], 1);
+    let rt = row(&threads["threads"], "tid", 100);
+    assert_eq!(
+        (&rt["kind"], &rt["policy"], &rt["priority"], &rt["allowed"], &rt["last_cpu"], &rt["cmdline"]),
+        (&json!("user"), &json!("fifo"), &json!(80), &json!("2-3"), &json!(1), &json!("/opt/app/rt-loop --cycle fast"))
+    );
+    let handler = row(&threads["threads"], "tid", 50);
+    assert_eq!((&handler["kind"], &handler["cmdline"]), (&json!("irq"), &Value::Null));
+    assert!(handler["description"].as_str().unwrap().starts_with("Threaded IRQ handler"));
+
+    let irqs = w.get("/api/irqs").await;
+    assert_eq!((&irqs["schema_version"], &irqs["cpus"]), (&json!(1), &json!([0, 1, 2, 3])));
+    let lan = row(&irqs["irqs"], "irq", 125);
+    assert_eq!(
+        (&lan["chip"], &lan["affinity"], &lan["effective"], &lan["counts"], &lan["total"], &lan["thread"]),
+        (
+            &json!("IR-PCI-MSIX-0000:04:00.0"),
+            &json!("0-1"),
+            &json!("1"),
+            &json!([0, 5000, 200, 0]),
+            &json!(5200),
+            &json!({ "tid": 50, "policy": "fifo", "priority": 50 })
+        )
+    );
+    let acpi = row(&irqs["irqs"], "irq", 9);
+    assert_eq!((&acpi["name"], &acpi["effective"], &acpi["thread"]), (&json!("acpi"), &Value::Null, &Value::Null));
+    let named: Vec<&Value> = irqs["named"].as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    assert_eq!(named, ["LOC", "CAL"]);
+
+    let kernel = w.get("/api/kernel").await;
+    assert_eq!(kernel["schema_version"], 1);
+    let params = kernel["parameters"].as_array().unwrap();
+    let isolcpus = params.iter().find(|p| p["param"] == "isolcpus").unwrap();
+    assert_eq!(isolcpus["value"], "2-3");
+    assert!(isolcpus["description"].as_str().unwrap().starts_with("Isolates CPUs"));
+    assert_eq!(params.iter().find(|p| p["param"] == "quiet").unwrap()["value"], Value::Null);
+    assert_eq!(kernel["rt_throttling"], json!({ "runtime_us": 950_000, "period_us": 1_000_000 }));
+    assert_eq!(kernel["irqbalance"], json!({ "running": true, "pids": [300] }));
+    assert_eq!(kernel["isolation"]["isolcpus"], "2-3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rates_come_from_two_readings_and_a_young_reading_is_given_again() {
+    let Some(w) = World::start().await else { return };
+    let rate = |v: &Value| (v["cpu_percent"].clone(), v["voluntary_per_s"].clone());
+    let first = w.get("/api/threads").await;
+    assert_eq!(rate(row(&first["threads"], "tid", 100)), (Value::Null, Value::Null));
+    assert_eq!(row(&w.get("/api/irqs").await["irqs"], "irq", 125)["per_s"], Value::Null);
+    assert_eq!(row(&w.get("/api/host").await["cpus"], "cpu", 0)["busy_percent"], Value::Null);
+
+    thread(&w.proc(), &Thread { ticks: 150, switches: 30, ..RT_LOOP });
+    put(&w.proc().join("interrupts"), &interrupts(5600));
+    put(&w.proc().join("stat"), "cpu0 150 0 0 950 0 0 0 0 0 0\ncpu1 100 0 0 900\n");
+
+    // Younger than the sampler keeps a reading: the same reading, no new sample.
+    *w.moved.lock().unwrap() = Duration::from_millis(100);
+    assert_eq!(w.get("/api/threads").await, first);
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Threads), 1);
+
+    *w.moved.lock().unwrap() = Duration::from_secs(1);
+    let second = w.get("/api/threads").await;
+    let percent = 50.0 * 100.0 / p_roc::sys::clock_ticks() as f64;
+    assert_eq!(rate(row(&second["threads"], "tid", 100)), (json!(percent), json!(20.0)));
+    assert_eq!(rate(row(&second["threads"], "tid", 101)), (json!(0.0), json!(0.0)));
+    assert_eq!(row(&w.get("/api/irqs").await["irqs"], "irq", 125)["per_s"], json!([0.0, 600.0, 0.0, 0.0]));
+    let host = w.get("/api/host").await;
+    assert_eq!(row(&host["cpus"], "cpu", 0)["busy_percent"], 50.0);
+    assert_eq!(row(&host["cpus"], "cpu", 1)["busy_percent"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_thread_filter_selects_and_refuses_what_it_does_not_know() {
+    let Some(w) = World::start().await else { return };
+    let tids = |v: Value| -> Vec<i64> {
+        v["threads"].as_array().unwrap().iter().map(|t| t["tid"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(tids(w.get("/api/threads?kind=irq").await), [50]);
+    assert_eq!(tids(w.get("/api/threads?cpu=3&policy=fifo").await), [100]);
+    assert_eq!(tids(w.get("/api/threads?cpu=3").await), [100, 101]);
+    assert_eq!(tids(w.get("/api/threads?text=CYCLE").await), [100, 101]);
+    for bad in ["?colour=red", "?kind=daemon", "?policy=fast", "?cpu=two", "?kind=irq&kind=user", "?unit=a.service"] {
+        let path = format!("/api/threads{bad}");
+        assert_eq!(w.refused("GET", &path, None).await, (StatusCode::BAD_REQUEST, json!("filter")), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_gets_snapshots_and_only_its_view_is_sampled() {
+    let Some(w) = World::start().await else { return };
+    let mut ws = w.upgrade(None).await.unwrap();
+    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p1" })).await;
+    assert_eq!(hear(&mut ws).await.1, json!({ "v": 1, "type": "pong", "id": "p1", "data": {} }));
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Irqs), 0);
+
+    let topics = ["irqs", "threads?kind=irq"];
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": topics, "format": "json" } })).await;
+    for _tick in 0..2 {
+        let (_, irqs) = hear(&mut ws).await;
+        assert_eq!((&irqs["v"], &irqs["type"], &irqs["topic"]), (&json!(1), &json!("snapshot"), &json!("irqs")));
+        assert_eq!(
+            (&irqs["data"]["schema_version"], &row(&irqs["data"]["irqs"], "irq", 125)["total"]),
+            (&json!(1), &json!(5200))
+        );
+        let (_, threads) = hear(&mut ws).await;
+        assert_eq!((&threads["type"], &threads["topic"]), (&json!("snapshot"), &json!("threads?kind=irq")));
+        assert_eq!(threads["data"]["threads"].as_array().unwrap().len(), 1);
+    }
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
+
+    // After the pong that follows an unsubscribe, the socket stays quiet until the next request.
+    say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": topics } })).await;
+    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p2" })).await;
+    while hear(&mut ws).await.1["type"] != "pong" {}
+    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p3" })).await;
+    assert_eq!(hear(&mut ws).await.1["id"], "p3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_be_served_gets_the_error_envelope() {
+    let Some(w) = World::start().await else { return };
+    let mut ws = w.upgrade(None).await.unwrap();
+    let subscribe = |topics: Value, format: &str| json!({ "v": 1, "type": "subscribe", "id": "s", "data": { "topics": topics, "format": format } });
+    let cases = [
+        (subscribe(json!(["host"]), "html"), "format", Some("s"), None),
+        (subscribe(json!(["host"]), "xml"), "format", Some("s"), None),
+        (subscribe(json!(["weather"]), "json"), "topic", Some("s"), Some("weather")),
+        (subscribe(json!(["units/lab"]), "json"), "topic", Some("s"), Some("units/lab")),
+        (subscribe(json!(["threads?colour=red"]), "json"), "filter", Some("s"), Some("threads?colour=red")),
+        (json!({ "v": 2, "type": "ping", "id": "s" }), "envelope", Some("s"), None),
+        (json!({ "v": 1, "type": "command", "id": "s" }), "type", Some("s"), None),
+        (json!({ "v": 1, "type": "ping", "extra": 1 }), "envelope", None, None),
+        (json!("ping"), "envelope", None, None),
+    ];
+    for (msg, check, id, topic) in cases {
+        say(&mut ws, msg.clone()).await;
+        let (_, e) = hear(&mut ws).await;
+        let (id, topic) = (id.map_or(Value::Null, Value::from), topic.map_or(Value::Null, Value::from));
+        assert_eq!(
+            (&e["v"], &e["type"], &e["data"]["check"], &e["id"], &e["topic"]),
+            (&json!(1), &json!("error"), &json!(check), &id, &topic),
+            "{msg}"
+        );
+        assert!(e["data"]["message"].is_string());
+    }
+    let (_, html) = {
+        say(&mut ws, subscribe(json!(["host"]), "html")).await;
+        hear(&mut ws).await
+    };
+    assert!(html["data"]["message"].as_str().unwrap().contains("\"html\" is not built"));
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_output_carries_a_control_character_or_a_bidirectional_mark() {
+    let Some(w) = World::start().await else { return };
+    for path in ["/api/host", "/api/threads", "/api/irqs", "/api/kernel"] {
+        let (status, body) = w.request("GET", path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_clean_in(path, &body);
+    }
+    // The probes did reach the output, escaped.
+    let (_, threads) = w.request("GET", "/api/threads", None).await;
+    assert!(threads.contains("odda\\\\u{85}b") && threads.contains("/bin/odd a\\\\u{85}b"), "{threads}");
+    let (_, irqs) = w.request("GET", "/api/irqs", None).await;
+    assert!(irqs.contains("\\\\u{202e}"), "{irqs}");
+    let (_, kernel) = w.request("GET", "/api/kernel", None).await;
+    assert!(kernel.contains("\\\\u{202e}"), "{kernel}");
+    for (path, origin) in [("/api/threads?text=%C2%9B%E2%80%AE", None), ("/api/host", Some("http://\u{9b}"))] {
+        assert_clean_in("an answer to a dirty request", &w.request("GET", path, origin).await.1);
+    }
+
+    let mut ws = w.upgrade(None).await.unwrap();
+    let dirty = format!("threads?text={PROBE_ALL}");
+    for msg in [
+        json!({ "v": 1, "type": "subscribe", "id": PROBE_ALL, "data": { "topics": ["host"], "format": "json" } }),
+        json!({ "v": 1, "type": "subscribe", "data": { "topics": [dirty], "format": "json" } }),
+        json!({ "v": 1, "type": PROBE_ALL }),
+    ] {
+        say(&mut ws, msg).await;
+        let (raw, e) = hear(&mut ws).await;
+        assert_eq!(e["type"], "error");
+        assert_clean_in("an error envelope", &raw);
+    }
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["threads", "irqs"], "format": "json" } }))
+        .await;
+    for _topic in 0..2 {
+        let (raw, snapshot) = hear(&mut ws).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_clean_in("a snapshot", &raw);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_peer_of_a_real_socket_is_the_calling_user() {
+    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let sock = base.path().join("s");
+    let Some(listener) = bind_unix(&sock).ok().or_else(|| skipped("cannot bind a Unix socket here")) else { return };
+    assert_eq!(fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o666);
+    let _client = UnixStream::connect(&sock).await.unwrap();
+    let (_stream, caller) = accept_local(&listener).await.unwrap().expect("the kernel names the peer");
+    assert_eq!(caller, Caller::Local { uid: p_ermit::peer::own_uid(), gid: p_ermit::peer::own_gid() });
+}
+
+#[test]
+fn a_settings_file_is_read_whole_or_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        path
+    };
+    let spec = "socket = \"/run/p-layer/p-layer.sock\"\nlisten = \"127.0.0.1:3100\"\nadmin_group = \"wheel\"\nmax_user_priority = 90\nsample_interval = \"250ms\"\n\n[[debug_wrapper]]\nid = \"ltrace-net\"\ncommand = \"/usr/bin/ltrace -e socket+connect -o {out}\"\n";
+    let cfg = Config::load(&file("spec.toml", spec), true).unwrap();
+    assert_eq!(
+        (cfg.sample_interval, cfg.listen.unwrap().port(), cfg.debug_wrapper.len()),
+        (Duration::from_millis(250), 3100, 1)
+    );
+
+    let defaults = Config::load(&dir.path().join("absent.toml"), false).unwrap();
+    assert_eq!(
+        (defaults.socket.to_str(), defaults.listen, defaults.sample_interval),
+        (Some("/run/p-layer/p-layer.sock"), None, Duration::from_secs(1))
+    );
+    assert!(Config::load(&dir.path().join("absent.toml"), true).is_err());
+
+    for (name, text) in [
+        ("public.toml", "listen = \"0.0.0.0:3100\"\n"),
+        ("unknown.toml", "colour = \"red\"\n"),
+        ("twice.toml", "admin_group = \"a\"\nadmin_group = \"b\"\n"),
+        ("zero.toml", "sample_interval = \"0s\"\n"),
+        ("priority.toml", "max_user_priority = 100\n"),
+    ] {
+        let e = Config::load(&file(name, text), true).unwrap_err();
+        assert!(e.contains(name) && !e.contains("0.0.0.0") && !e.contains("red"), "{e}");
+    }
+}

@@ -1,0 +1,38 @@
+[package]
+name = "p-layer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "A player for realtime hosts: shows the CPUs, threads, IRQs and kernel parameters of a host (read-only so far)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "p_layer"
+
+[[bin]]
+name = "player"
+path = "src/bin/player.rs"
+
+[dependencies]
+p-roc = { path = "../p-roc" }
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml"] }
+clap = { version = "4", features = ["derive"] }
+humantime = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service", "server", "http1"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# The WebSocket protocol; the upgrade itself is hyper's. axum's `ws` feature wants a newer tungstenite.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml", "test-support"] }
+tempfile = "3"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }
