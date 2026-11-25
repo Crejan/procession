@@ -75,8 +75,10 @@ The read-only daemon of phase 1:
   Through the service the threads view holds only the threads whose uid's
   account name is the call's person, byte for byte (a uid without a name is
   nobody's); its `unreadable` list is emptied and `person` names whose view
-  it is. The other views are host-wide, as on the socket. A
-  daemon that is not there fails the call, and the service stays up.
+  it is. The other views are host-wide, as on the socket. A call
+  that never reached the daemon (no daemon there) ends `unavailable`; one
+  written to the daemon that got no complete answer ends `failed`. The
+  service stays up either way.
   `player service check` (run as the service's account: it reads the TLS
   key under the secret rule) reads what `serve` would and binds nothing, and
   refuses a missing used-identifier directory (`serve` runs as its account

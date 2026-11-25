@@ -251,7 +251,8 @@ impl Actions for PlayerActions {
         let timeout = DAEMON_TIMEOUT.min(std::time::Duration::from_secs(left));
         let at = self.socket.display();
         match crate::client::get(&self.socket, &path, timeout) {
-            Err(why) => (Outcome::Failed, format!("daemon:{at}:{why}")),
+            Err(why @ crate::client::GetError::NotSent(_)) => (Outcome::Unavailable, format!("daemon:{at}:{why}")),
+            Err(why @ crate::client::GetError::NoAnswer(_)) => (Outcome::Failed, format!("daemon:{at}:{why}")),
             Ok(reply) if reply.status != 200 => {
                 (Outcome::Failed, format!("daemon:{at}:status:{}:{}", reply.status, reply.check()))
             }

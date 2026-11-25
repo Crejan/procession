@@ -38,24 +38,64 @@ impl Reply {
     }
 }
 
+/// Why a `get` has no reply. The word is the same in both cases: `connect:<kind>`, `write:<kind>`, `read:<kind>`,
+/// `too-large`, `not-http`, `cut`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GetError {
+    /// No byte of the request was written: the daemon cannot have acted on it.
+    NotSent(String),
+    /// The request, or a part of it, was written and no complete answer came back: the daemon may have acted.
+    NoAnswer(String),
+}
+
+impl std::fmt::Display for GetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (GetError::NotSent(word) | GetError::NoAnswer(word)) = self;
+        f.write_str(word)
+    }
+}
+
 /// `GET path` on the daemon's socket.
 ///
 /// # Errors
-/// What went wrong, in a word and the system's reason: `connect:<kind>`, `write:<kind>`, `read:<kind>`, `too-large`,
-/// `not-http`, `cut`.
-pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, String> {
-    let mut stream = UnixStream::connect(socket).map_err(|e| format!("connect:{}", e.kind()))?;
-    stream.set_read_timeout(Some(timeout)).map_err(|e| format!("connect:{}", e.kind()))?;
-    stream.set_write_timeout(Some(timeout)).map_err(|e| format!("connect:{}", e.kind()))?;
-    stream
-        .write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes())
-        .map_err(|e| format!("write:{}", e.kind()))?;
+/// [`GetError`]: whether any of the request was written, and what went wrong.
+pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetError> {
+    let not_sent = |e: std::io::Error| GetError::NotSent(format!("connect:{}", e.kind()));
+    let mut stream = UnixStream::connect(socket).map_err(not_sent)?;
+    stream.set_read_timeout(Some(timeout)).map_err(not_sent)?;
+    stream.set_write_timeout(Some(timeout)).map_err(not_sent)?;
+    send(&mut stream, format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes())?;
     let mut bytes = Vec::new();
-    (&mut stream).take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("read:{}", e.kind()))?;
+    (&mut stream)
+        .take(MAX_REPLY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| GetError::NoAnswer(format!("read:{}", e.kind())))?;
     if bytes.len() as u64 > MAX_REPLY_BYTES {
-        return Err("too-large".into());
+        return Err(GetError::NoAnswer("too-large".into()));
     }
-    parse(&bytes)
+    parse(&bytes).map_err(GetError::NoAnswer)
+}
+
+/// `write_all`, except that a failure after the first byte written is `NoAnswer`.
+fn send(out: &mut impl Write, mut request: &[u8]) -> Result<(), GetError> {
+    let mut written = false;
+    while !request.is_empty() {
+        match out.write(request) {
+            Ok(0) => return Err(failed(written, std::io::ErrorKind::WriteZero)),
+            Ok(n) => {
+                written = true;
+                request = &request[n..];
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(failed(written, e.kind())),
+        }
+    }
+    Ok(())
+}
+
+fn failed(written: bool, kind: std::io::ErrorKind) -> GetError {
+    let word = format!("write:{kind}");
+    if written { GetError::NoAnswer(word) } else { GetError::NotSent(word) }
 }
 
 fn parse(bytes: &[u8]) -> Result<Reply, String> {

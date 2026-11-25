@@ -309,21 +309,49 @@ fn stale_socket(path: &Path) {
 }
 
 #[test]
-fn a_dead_daemon_socket_fails_the_call_with_the_socket_in_the_log_and_the_service_stays_up() {
+fn a_call_that_never_reached_the_daemon_is_unavailable_with_the_socket_in_the_log_and_the_service_stays_up() {
     let Some(rig) = Rig::new(approving) else { return };
     let (outcome, line) = rig.call("player host", &[]);
-    assert_eq!(outcome, Outcome::Failed, "{line}");
+    assert_eq!(outcome, Outcome::Unavailable, "{line}");
     assert!(line.contains(&format!("daemon:{}:connect:", rig.sock.display())), "{line}");
     // A socket file that nobody listens on: refused, not absent.
     stale_socket(&rig.sock);
     let refused = UnixStream::connect(&rig.sock).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
     let (outcome, line) = rig.call("player kernel", &[]);
-    assert_eq!(outcome, Outcome::Failed, "{line}");
+    assert_eq!(outcome, Outcome::Unavailable, "{line}");
+    assert!(line.contains(&format!("daemon:{}:connect:", rig.sock.display())), "{line}");
     // The same service, once the daemon is there.
     let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
     let (outcome, line) = rig.call("player host", &[]);
     assert_eq!(record(&outcome)["schema_version"], 1, "{line}");
+}
+
+#[test]
+fn a_call_written_to_the_daemon_without_a_complete_answer_failed() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let listener = match std::os::unix::net::UnixListener::bind(&rig.sock) {
+        Ok(listener) => listener,
+        Err(e) if e.raw_os_error() == Some(1) => {
+            return skipped::<()>(&format!("cannot bind a Unix socket here: {e}")).unwrap_or_default();
+        }
+        Err(e) => panic!("bind {}: {e}", rig.sock.display()),
+    };
+    // Reads the whole request, then closes without a byte of answer.
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut reader = std::io::BufReader::new(stream);
+        while !request.ends_with(b"\r\n\r\n") {
+            let n = std::io::BufRead::read_until(&mut reader, b'\n', &mut request).unwrap();
+            assert_ne!(n, 0, "the request ended early: {}", String::from_utf8_lossy(&request));
+        }
+        String::from_utf8(request).unwrap()
+    });
+    let (outcome, line) = rig.call("player host", &[]);
+    assert!(daemon.join().unwrap().starts_with("GET /api/host HTTP/1.0\r\n"));
+    assert_eq!(outcome, Outcome::Failed, "{line}");
+    assert!(line.contains(&format!("daemon:{}:not-http", rig.sock.display())), "{line}");
 }
 
 #[test]
