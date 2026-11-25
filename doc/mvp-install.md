@@ -642,6 +642,17 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
   settings rule (owned by root or the service's account, no write bit for
   group or others); the key file under the secret rule (owned by root or
   the service's account, **no permission bit for group or others**).
+- **The forms of a private key file.** Both listeners hand the key to the
+  `ring` provider of rustls 0.23 (`with_single_cert` in
+  `crates/p-age/src/tls.rs`, `any_supported_type` in `read_pair`), which
+  takes RSA, ECDSA P-256 and P-384 as PKCS8 or SEC1 (`BEGIN PRIVATE KEY`,
+  `BEGIN EC PRIVATE KEY`), and Ed25519 as PKCS8 only. What an installer
+  needs: PEM; a P-256 key as PKCS8 or SEC1; an Ed25519 key as PKCS8; **one
+  key per file**. With more than one, `page` takes the first
+  (`PrivateKeyDer::from_pem_slice`) and `player service` refuses the file
+  (`holds more than one private key`). A key that is none of these is
+  refused by both (`page`: `tls: ...`; the service: `is not a key that can
+  be used to sign`). This page makes P-256 keys.
 - **When the files are read.** `page` reads `tls_cert` and `tls_key` once,
   at start. pledge reads its settings at the start
   of `pledge serve`. A service on the shared layer reads its pair at start
@@ -659,6 +670,19 @@ its certificate verifier rustls-webpki 0.103, the `ring` provider).
 `<broker name>` below is the DNS name of the broker guest exactly as
 pledge's `broker.address` (or `server_name`) and a service's settings will
 name it.
+
+The DNS names of the MVP:
+
+| Guest | DNS name | Port | In the certificate | Where a client names it |
+|---|---|---|---|---|
+| broker (`page`) | `broker.home.c-it-work.de` | 8443 | `DNS:broker.home.c-it-work.de` | `broker.server_name` in pledge's `config.json` and in `/etc/player.json`; the host part of `broker.address` (`broker.home.c-it-work.de:8443`) |
+| p-layer (`player service`) | `player.home.c-it-work.de` | 8444 | `DNS:player.home.c-it-work.de` | the host of the `url` of the `player` entry in pledge's `services` (`https://player.home.c-it-work.de:8444`), which pact dials |
+
+So `<broker name>` is `broker.home.c-it-work.de`, and the p-layer guest's
+pair of the last item of "Who reads what" is made for
+`player.home.c-it-work.de`. These are DNS and TLS names only: they are
+independent of the host's name of section 2, the one in the site file and
+in `/etc/player.json` as `host`.
 
 ### The commands
 
@@ -875,7 +899,9 @@ bin/player serve --config /root/player-smoke/p-layer.toml
   prompt, it did not start (exit code 3).
 - In a second terminal on the guest:
   `curl --unix-socket /root/player-smoke/run/p-layer.sock http://localhost/api/host`
-  prints one JSON object with `schema_version` and `cpus`.
+  prints one JSON object with `schema_version` and `cpus`; so does
+  `bin/player host --format json --config /root/player-smoke/p-layer.toml`
+  (exit 0).
 - Stop it with Ctrl-C: it exits 0 and removes the socket.
 - Remove: `rm -rf /root/player-smoke`.
 
@@ -1193,6 +1219,21 @@ The hand form:
    of the daemon means a refused settings file or a socket that could not
    be bound, and the unit does not restart on it.
 
+   The readiness check of the daemon from the command line, as any user on
+   the guest:
+
+   ```
+   /usr/local/bin/player host --format json
+   ```
+
+   Expect the record of `/api/host` as one JSON object and exit 0: the
+   daemon answered. Exit 3 means it could not be reached (the message names
+   the socket and asks whether `player serve` is running) or it failed; 4
+   means a usage error or a request the daemon refused. The command reads
+   `/etc/p-layer.toml` for the socket as `serve` does; `--config PATH`
+   names another file. `player threads`, `player irqs` and `player kernel`
+   take the same options and exit the same way.
+
 3. The account of the person: `jan`, an ordinary login, with the uid the
    site's person row states.
 
@@ -1267,6 +1308,10 @@ The hand form:
    shows the reading of the moment it was asked for; reload it for a new
    one. In a container the IRQ and Kernel pages show the node's interrupts
    and command line, and Threads shows the guest's processes only.
+
+   The same four views are on the guest's command line:
+   `player host`, `player threads`, `player irqs` and `player kernel`, each
+   `--format text|json` (`text` is the default).
 2. On the Mac, with `pledge serve` running and its `config.json` naming the
    broker: pledge says that it is connected and shows the standing. On the
    broker guest `page status` still exits 0.
