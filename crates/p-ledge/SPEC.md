@@ -206,7 +206,11 @@ does not honour one it finds.
 A "no" at the presence check is a decline: it counts toward muting and uses
 the call's identifier. When the same request is submitted on several
 connections, there is one dialog, and it closes when the last submitter of
-those bytes has gone. A dialog shows every field whole, up to the formats'
+those bytes has gone. The same bytes submitted after that, or after the
+broker's request was closed because the broker cannot clear (section 4), are
+a new request with a dialog of its own, even before the old dialog has
+closed; only a verdict the old request keeps answers them instead. A dialog
+shows every field whole, up to the formats'
 limit for it; the parameters of a call together are at most 2000 characters,
 beyond that the request is refused as not showable. The identifier is marked
 used before the approval is signed: a crash in between costs a second
