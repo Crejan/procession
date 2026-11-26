@@ -1,11 +1,10 @@
 //! The authorization table for a person tuning a thread: [`decide`], a pure function of what was already read.
 //! The person is a resolved uid; the target is p-roc's [`ThreadFacts`]. Rows are tried in order, the first refusal
 //! wins. A target other than a thread cannot be expressed here, so the row for it (`admin_only`) has no code.
-//!
-//! Strict interim, waiting on a decision about the limits: a nice below the current one is refused
-//! (`nice_below_limit`, as under a soft `RLIMIT_NICE` of 0), and every FIFO or RR setting is refused
-//! (`rt_not_permitted`, as under a soft `RLIMIT_RTPRIO` of 0). No revert action.
+//! The bounds are the target process's own soft `RLIMIT_NICE` and `RLIMIT_RTPRIO`, as the kernel checks them for
+//! an unprivileged caller. No revert action.
 
+use p_roc::limits::{Limits, Value};
 use p_roc::task::ThreadFacts;
 use p_roc::{CpuSet, Policy};
 
@@ -40,6 +39,39 @@ pub enum AllowedCpus {
     Unreadable,
 }
 
+/// The soft limits of the target process that bound a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetLimits {
+    /// The soft values of `RLIMIT_NICE` (as the kernel prints it, `20 - nice`) and `RLIMIT_RTPRIO`.
+    Soft {
+        /// `Max nice priority`; unlimited counts as 40.
+        nice: Value,
+        /// `Max realtime priority`; unlimited counts as 99.
+        rtprio: Value,
+    },
+    /// The limits could not be read, or lack one of the two. Never taken as a default.
+    Unreadable,
+}
+
+impl TargetLimits {
+    /// The two soft values of `limits`, or `Unreadable` when either line is absent.
+    #[must_use]
+    pub fn of(limits: &Limits) -> Self {
+        match (limits.nice(), limits.rtprio()) {
+            (Some(nice), Some(rtprio)) => Self::Soft { nice: nice.soft, rtprio: rtprio.soft },
+            _ => Self::Unreadable,
+        }
+    }
+
+    /// The soft nice and rtprio limits as numbers, unlimited counted as 40 and 99.
+    fn soft(self) -> Result<(u64, u64), Refusal> {
+        match self {
+            Self::Soft { nice, rtprio } => Ok((nice.finite().unwrap_or(40), rtprio.finite().unwrap_or(99))),
+            Self::Unreadable => Err(Refusal::LimitsUnreadable),
+        }
+    }
+}
+
 /// What the table needs of the host besides the thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -47,6 +79,8 @@ pub struct Facts {
     pub allowed: AllowedCpus,
     /// The online CPUs.
     pub online: CpuSet,
+    /// The target process's soft limits.
+    pub limits: TargetLimits,
 }
 
 /// The table's answer.
@@ -191,12 +225,27 @@ fn check(person_uid: u32, target: &ThreadFacts, action: &Action, facts: &Facts) 
         }
         Action::SetNice(n) => {
             refuse_if(!(-20..=19).contains(n), Refusal::InvalidValue)?;
-            refuse_if(*n < current.nice, Refusal::NiceBelowLimit)
+            if *n >= current.nice {
+                return Ok(());
+            }
+            let (nice_limit, _) = facts.limits.soft()?;
+            refuse_if(u64::from((20 - n).unsigned_abs()) > nice_limit, Refusal::NiceBelowLimit)
         }
         Action::SetPolicy(NewPolicy::Other) => Ok(()),
-        Action::SetPolicy(NewPolicy::Fifo(p) | NewPolicy::Rr(p)) => {
+        Action::SetPolicy(wanted @ (NewPolicy::Fifo(p) | NewPolicy::Rr(p))) => {
             refuse_if(!(1..=99).contains(p), Refusal::InvalidValue)?;
-            Err(Refusal::RtNotPermitted)
+            let (_, rt_limit) = facts.limits.soft()?;
+            let a = match &facts.allowed {
+                AllowedCpus::Unreadable => return Err(Refusal::AllowedSetUnreadable),
+                AllowedCpus::Cpus(a) => a,
+            };
+            refuse_if(!a.is_empty() && !target.cpus.difference(a).is_empty(), Refusal::RtOutsideAllowedSet)?;
+            let policy = if matches!(wanted, NewPolicy::Fifo(_)) { Policy::Fifo } else { Policy::Rr };
+            refuse_if(policy != current.policy && rt_limit == 0, Refusal::RtNotPermitted)?;
+            if current.policy.is_rt() && *p <= current.rt_priority {
+                return Ok(());
+            }
+            refuse_if(u64::from(*p) > rt_limit, Refusal::RtPriorityOverLimit)
         }
     }
 }
@@ -231,12 +280,25 @@ mod tests {
         }
     }
 
+    /// Soft limits: nice down to 20 - `nice`, realtime up to `rtprio`.
+    fn soft(nice: u64, rtprio: u64) -> TargetLimits {
+        TargetLimits::Soft { nice: Value::Finite(nice), rtprio: Value::Finite(rtprio) }
+    }
+
     fn facts(allowed: AllowedCpus) -> Facts {
-        Facts { allowed, online: cpus("0-3") }
+        Facts { allowed, online: cpus("0-3"), limits: soft(10, 50) }
+    }
+
+    fn limited(limits: TargetLimits) -> Facts {
+        Facts { limits, ..facts(a("")) }
     }
 
     fn a(list: &str) -> AllowedCpus {
         AllowedCpus::Cpus(cpus(list))
+    }
+
+    fn fifo(p: u8) -> Action {
+        Action::SetPolicy(NewPolicy::Fifo(p))
     }
 
     fn answer(t: &ThreadFacts, action: Action, f: &Facts) -> Option<&'static str> {
@@ -249,11 +311,14 @@ mod tests {
     #[test]
     fn each_row_answers_its_name() {
         let other = thread(Policy::Other, 0);
-        let fifo = thread(Policy::Fifo, 0);
+        let niced = thread(Policy::Other, 15);
+        let rt = thread(Policy::Fifo, 0);
         let kernel = ThreadFacts { kthread: true, ..other.clone() };
         let foreign = ThreadFacts { uids: ids(1001), ..other.clone() };
         let batch = thread(Policy::Batch, 0);
         let iso = facts(a("2-3"));
+        let open = facts(a(""));
+        let blind = limited(TargetLimits::Unreadable);
         let set = Action::SetAffinity;
         let rows: &[(&str, &ThreadFacts, Action, &Facts, Option<&str>)] = &[
             ("T2", &kernel, Action::SetNice(5), &iso, Some("kernel_thread")),
@@ -261,20 +326,67 @@ mod tests {
             ("T4", &batch, Action::SetNice(5), &iso, Some("policy_not_offered")),
             ("T5 empty", &other, set(CpuSet::new()), &iso, Some("cpus_not_online")),
             ("T5 offline", &other, set(cpus("3-4")), &iso, Some("cpus_not_online")),
-            ("T6", &fifo, set(cpus("2")), &facts(AllowedCpus::Unreadable), Some("allowed_set_unreadable")),
-            ("T7", &fifo, set(cpus("1-2")), &iso, Some("rt_outside_allowed_set")),
-            ("T8", &fifo, set(cpus("2-3")), &iso, None),
+            ("T6", &rt, set(cpus("2")), &facts(AllowedCpus::Unreadable), Some("allowed_set_unreadable")),
+            ("T7", &rt, set(cpus("1-2")), &iso, Some("rt_outside_allowed_set")),
+            ("T8", &rt, set(cpus("2-3")), &iso, None),
             ("T9", &other, Action::SetNice(20), &iso, Some("invalid_value")),
             ("T10", &other, Action::SetNice(19), &iso, None),
-            ("T12 interim", &other, Action::SetNice(-1), &iso, Some("nice_below_limit")),
-            ("T14", &fifo, Action::SetPolicy(NewPolicy::Other), &iso, None),
+            ("T11", &other, Action::SetNice(-1), &blind, Some("limits_unreadable")),
+            ("T12", &niced, Action::SetNice(9), &open, Some("nice_below_limit")),
+            ("T13", &niced, Action::SetNice(10), &open, None),
+            ("T14", &rt, Action::SetPolicy(NewPolicy::Other), &iso, None),
             ("T15", &other, Action::SetPolicy(NewPolicy::Rr(100)), &iso, Some("invalid_value")),
-            ("T15 zero", &other, Action::SetPolicy(NewPolicy::Fifo(0)), &iso, Some("invalid_value")),
-            ("T18 interim", &fifo, Action::SetPolicy(NewPolicy::Fifo(1)), &iso, Some("rt_not_permitted")),
+            ("T15 zero", &other, fifo(0), &iso, Some("invalid_value")),
+            ("T16 limits", &other, fifo(5), &blind, Some("limits_unreadable")),
+            ("T16 A", &other, fifo(5), &facts(AllowedCpus::Unreadable), Some("allowed_set_unreadable")),
+            ("T17", &other, fifo(5), &iso, Some("rt_outside_allowed_set")),
+            ("T18", &other, fifo(5), &limited(soft(0, 0)), Some("rt_not_permitted")),
+            ("T19", &rt, fifo(5), &limited(soft(0, 0)), None),
+            ("T20", &other, fifo(51), &open, Some("rt_priority_over_limit")),
+            ("T21", &other, fifo(50), &open, None),
         ];
         for (row, t, action, f, want) in rows {
             assert_eq!(answer(t, action.clone(), f), *want, "{row}");
         }
+    }
+
+    #[test]
+    fn at_rtprio_zero_a_realtime_thread_may_lower_but_not_switch() {
+        let rt = thread(Policy::Fifo, 0);
+        let zero = limited(soft(0, 0));
+        assert_eq!(answer(&rt, fifo(5), &zero), None);
+        assert_eq!(answer(&rt, Action::SetPolicy(NewPolicy::Rr(5)), &zero), Some("rt_not_permitted"));
+    }
+
+    #[test]
+    fn a_realtime_raise_stops_at_the_soft_limit() {
+        let rt = thread(Policy::Fifo, 0);
+        assert_eq!(answer(&rt, fifo(50), &limited(soft(0, 50))), None);
+        assert_eq!(answer(&rt, fifo(51), &limited(soft(0, 50))), Some("rt_priority_over_limit"));
+    }
+
+    #[test]
+    fn unlimited_counts_as_99_and_40() {
+        let all = limited(TargetLimits::Soft { nice: Value::Unlimited, rtprio: Value::Unlimited });
+        assert_eq!(answer(&thread(Policy::Other, 0), Action::SetNice(-20), &all), None);
+        assert_eq!(answer(&thread(Policy::Other, 0), fifo(99), &all), None);
+    }
+
+    #[test]
+    fn unreadable_limits_refuse_only_what_they_bound() {
+        let blind = limited(TargetLimits::Unreadable);
+        let (other, rt) = (thread(Policy::Other, 0), thread(Policy::Fifo, 0));
+        assert_eq!(answer(&other, Action::SetNice(-1), &blind), Some("limits_unreadable"));
+        assert_eq!(answer(&other, fifo(5), &blind), Some("limits_unreadable"));
+        assert_eq!(answer(&other, Action::SetNice(1), &blind), None);
+        assert_eq!(answer(&rt, Action::SetPolicy(NewPolicy::Other), &blind), None);
+        assert_eq!(answer(&rt, Action::SetAffinity(cpus("0-1")), &blind), None);
+    }
+
+    #[test]
+    fn limits_lacking_a_line_are_unreadable() {
+        let only_nice = p_roc::limits::parse("Limit Soft Limit Hard Limit Units\nMax nice priority 0 0\n").unwrap();
+        assert_eq!(TargetLimits::of(&only_nice), TargetLimits::Unreadable);
     }
 
     #[test]
