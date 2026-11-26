@@ -313,6 +313,9 @@ GET  /ws
 
 Responses carry `schema_version`; an error names the check that refused it
 (authorization, allowed set, priority limit, value moved since it was read).
+Adding a member to a view record does not change its `schema_version`;
+removing a member or changing a member's meaning does. The threads record
+gained each thread's start time under this rule and stays at version 1.
 
 Rates over plain GET: `null` in the first reading, then relative to the
 previous reading, whoever asked for it; a reading younger than half
