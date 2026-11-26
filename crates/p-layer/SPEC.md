@@ -85,6 +85,10 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
 | a user | manage units of their own workspaces; tune their own threads |
 | admin (root or `admin_group`) | the above for every user; IRQ affinity, IRQ thread priority, kernel threads, enable lingering |
 
+A thread is a person's own when all four of its uids (real, effective,
+saved, filesystem) equal the person's uid. A kernel thread is never
+changed for a person.
+
 Tuning limits for non-admins:
 - A FIFO or RR setting needs an affinity inside p-usher's allowed set (read
   through p-roc from p-usher's status file when present and well-formed,
