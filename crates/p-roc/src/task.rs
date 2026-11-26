@@ -28,11 +28,18 @@ pub enum Policy {
     Unknown(u32),
 }
 
+/// The flag `sched_getscheduler` ORs into the policy number of a task whose children start at
+/// `SCHED_OTHER`; Linux uapi value.
+pub const SCHED_RESET_ON_FORK: u32 = 0x4000_0000;
+
+#[cfg(target_os = "linux")]
+const _: () = assert!(libc::SCHED_RESET_ON_FORK.cast_unsigned() == SCHED_RESET_ON_FORK);
+
 impl Policy {
-    /// From the kernel's number.
+    /// From the kernel's number; [`SCHED_RESET_ON_FORK`] in it is ignored.
     #[must_use]
     pub fn from_raw(v: u32) -> Self {
-        match v {
+        match v & !SCHED_RESET_ON_FORK {
             0 => Self::Other,
             1 => Self::Fifo,
             2 => Self::Rr,

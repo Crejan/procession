@@ -52,6 +52,12 @@ mod imp {
         check(unsafe { libc::sched_setscheduler(tid, policy, &param) })
     }
 
+    pub fn get_scheduler(tid: i32) -> io::Result<libc::c_int> {
+        // SAFETY: sched_getscheduler takes only an id.
+        let r = unsafe { libc::sched_getscheduler(tid) };
+        if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    }
+
     pub fn set_fifo(tid: i32, priority: u8) -> io::Result<()> {
         set_scheduler(tid, libc::SCHED_FIFO, priority)
     }
@@ -116,6 +122,10 @@ mod imp {
         unsupported()
     }
 
+    pub fn get_scheduler(_tid: i32) -> io::Result<libc::c_int> {
+        unsupported()
+    }
+
     pub fn die_with_parent(_parent: u32, _signal: i32) -> io::Result<()> {
         unsupported()
     }
@@ -154,7 +164,8 @@ pub fn set_normal(tid: i32) -> io::Result<()> {
 }
 
 /// `sched_setscheduler` for `tid`: `other`, `batch` and `idle` take priority 0, `fifo` and `rr` 1 to 99.
-/// `deadline` has three parameters this call does not carry and is `Unsupported`.
+/// `deadline` has three parameters this call does not carry and is `Unsupported`. A
+/// `SCHED_RESET_ON_FORK` the thread carries is kept; reading it is part of the call.
 pub fn set_policy(tid: i32, policy: Policy, priority: u8) -> io::Result<()> {
     // The kernel's numbers, as `Policy::from_raw` reads them.
     let raw = match policy {
@@ -165,7 +176,12 @@ pub fn set_policy(tid: i32, policy: Policy, priority: u8) -> io::Result<()> {
         Policy::Idle => 5,
         Policy::Deadline | Policy::Unknown(_) => return Err(io::ErrorKind::Unsupported.into()),
     };
-    imp::set_scheduler(tid, raw, priority)
+    imp::set_scheduler(tid, keep_reset_on_fork(raw, imp::get_scheduler(tid)?), priority)
+}
+
+/// `policy` with the `SCHED_RESET_ON_FORK` bit of `live`, a `sched_getscheduler` result.
+fn keep_reset_on_fork(policy: libc::c_int, live: libc::c_int) -> libc::c_int {
+    policy | (live & task::SCHED_RESET_ON_FORK.cast_signed())
 }
 
 /// The nice value of `tid` (0 = calling thread).
@@ -457,5 +473,18 @@ impl Knobs for FakeKnobs {
             self.tasks.remove(&pid);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_policy_keeps_reset_on_fork_and_the_read_back_ignores_it() {
+        let flag = task::SCHED_RESET_ON_FORK.cast_signed();
+        assert_eq!(keep_reset_on_fork(1, 2 | flag), 1 | flag);
+        assert_eq!(keep_reset_on_fork(1, 2), 1);
+        assert_eq!(Policy::from_raw(task::SCHED_RESET_ON_FORK | 1), Policy::Fifo);
     }
 }
