@@ -18,4 +18,7 @@ pub mod probe;
 pub mod pty;
 #[cfg(unix)]
 pub mod settings;
+/// A bound Unix socket given to a group, checked on a last look.
+#[cfg(unix)]
+pub mod socket;
 pub mod text;

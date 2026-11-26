@@ -860,8 +860,9 @@ nothing of the log is looked at; with a file instead, it can be opened for
 appending, or, if it is not there, its directory exists (`FileLog::check`
 in `crates/p-age/src/log.rs`). A missing or refused `directory.json` is no
 refusal. The limit: after binding, `serve` gives `admin.sock` and the
-state directory to the administrators' group (`open_socket_to_group`,
-`open_dir_to_group` in `crates/p-age/src/perm.rs`), which needs the
+state directory to the administrators' group (`give_to_group` in
+`crates/p-ermit/src/socket.rs`, `open_dir_to_group` in
+`crates/p-age/src/perm.rs`), which needs the
 process to carry that group; `check` does not try this and says so in its
 second line. So a passing check does not prove that the drop-in gave the
 unit the group: after the start, look for the ready line in the journal or

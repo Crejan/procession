@@ -366,21 +366,22 @@ pub fn bind_change(path: &Path, gid: u32) -> std::io::Result<UnixListener> {
 }
 
 fn give_to_group(path: &Path, gid: u32) -> std::io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    std::os::unix::fs::chown(path, None, Some(gid))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-    let m = std::fs::symlink_metadata(path)?;
-    let (uid, mode) = (p_ermit::peer::own_uid(), m.mode() & 0o7777);
-    if m.file_type().is_socket() && m.uid() == uid && m.gid() == gid && mode == 0o660 {
-        return Ok(());
+    use p_ermit::socket::GiveError;
+    match p_ermit::socket::give_to_group(path, gid, &mut |_| {}) {
+        Ok(()) => Ok(()),
+        Err(GiveError::Private(e) | GiveError::Group(e) | GiveError::Mode(e) | GiveError::Look(e)) => Err(e),
+        Err(GiveError::Differs(seen)) => {
+            let what = format!(
+                "{}: on the last look not a socket of uid {}, group {gid}, mode 0660 (uid {}, group {}, mode {:04o})",
+                path.display(),
+                p_ermit::peer::own_uid(),
+                seen.uid,
+                seen.gid,
+                seen.mode
+            );
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, what))
+        }
     }
-    let what = format!(
-        "{}: on the last look not a socket of uid {uid}, group {gid}, mode 0660 (uid {}, group {}, mode {mode:04o})",
-        path.display(),
-        m.uid(),
-        m.gid()
-    );
-    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, what))
 }
 
 /// The socket's directory: a real directory, owned by `uid`, not writable by group or others. Nobody else

@@ -58,7 +58,16 @@ pub fn check_dir(path: &Path, group: Option<u32>) -> Result<(), PermError> {
 /// Give `path` (a directory) to the group `gid` for traversal: group `gid`, mode 0710, **checked afterwards** with a
 /// fresh look at it. Needs the broker's account to be in the group.
 pub fn open_dir_to_group(path: &Path, gid: u32) -> Result<(), PermError> {
-    give_to_group(path, gid, 0o710, true)
+    let why = |w: String| PermError::Group { path: path.display().to_string(), why: w };
+    std::os::unix::fs::chown(path, None, Some(gid)).map_err(|e| why(format!("cannot set the group: {e}")))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710))
+        .map_err(|e| why(format!("cannot set the mode: {e}")))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| why(format!("cannot look at it again: {e}")))?;
+    let mode = meta.mode() & 0o7777;
+    if !meta.file_type().is_dir() || meta.gid() != gid || mode != 0o710 {
+        return Err(why(format!("it is group {} mode {mode:o} after setting {gid} 710", meta.gid())));
+    }
+    Ok(())
 }
 
 /// The state directory as the socket needs it before anything is bound: a real directory (not a link), owned by the
@@ -110,27 +119,17 @@ pub fn verify_group_access(dir: &Path, socket: &Path, gid: u32) -> Result<(), Pe
     Ok(())
 }
 
-/// Give `path` (the socket) to the group `gid`: group `gid`, mode 0660, checked afterwards on the file itself (not
-/// through a link).
-pub fn open_socket_to_group(path: &Path, gid: u32) -> Result<(), PermError> {
-    give_to_group(path, gid, 0o660, false)
-}
-
-fn give_to_group(path: &Path, gid: u32, mode: u32, dir: bool) -> Result<(), PermError> {
-    let why = |w: String| PermError::Group { path: path.display().to_string(), why: w };
-    std::os::unix::fs::chown(path, None, Some(gid)).map_err(|e| why(format!("cannot set the group: {e}")))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .map_err(|e| why(format!("cannot set the mode: {e}")))?;
-    let meta = std::fs::symlink_metadata(path).map_err(|e| why(format!("cannot look at it again: {e}")))?;
-    let kind_ok = if dir { meta.file_type().is_dir() } else { meta.file_type().is_socket() };
-    if !kind_ok || meta.gid() != gid || meta.mode() & 0o7777 != mode {
-        return Err(why(format!(
-            "it is group {} mode {:o} after setting {gid} {mode:o}",
-            meta.gid(),
-            meta.mode() & 0o7777
-        )));
-    }
-    Ok(())
+/// The refusal of `p_ermit::socket::give_to_group` for the socket, in this module's words.
+pub fn socket_refused(path: &Path, gid: u32, e: &p_ermit::socket::GiveError) -> PermError {
+    use p_ermit::socket::GiveError;
+    let why = match e {
+        GiveError::Private(e) => format!("cannot make it 0600: {e}"),
+        GiveError::Group(e) => format!("cannot set the group: {e}"),
+        GiveError::Mode(e) => format!("cannot set the mode: {e}"),
+        GiveError::Look(e) => format!("cannot look at it again: {e}"),
+        GiveError::Differs(seen) => format!("it is group {} mode {:o} after setting {gid} 660", seen.gid, seen.mode),
+    };
+    PermError::Group { path: path.display().to_string(), why }
 }
 
 /// Replace `path` with `bytes`: a new file (0600) is written and flushed, then renamed over the old one, so a

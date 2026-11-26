@@ -634,14 +634,21 @@ pub fn bind_for_watched(
     }
     let listener = UnixListener::bind(&path).map_err(io)?;
     watch(BindStep::Bound);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
-    watch(BindStep::SocketPrivate);
     if let Some(g) = group {
-        crate::perm::open_socket_to_group(&path, g.gid).map_err(refuse)?;
-        watch(BindStep::SocketToGroup);
+        let step = |s| match s {
+            p_ermit::socket::Step::Private => BindStep::SocketPrivate,
+            p_ermit::socket::Step::Group => BindStep::SocketToGroup,
+        };
+        p_ermit::socket::give_to_group(&path, g.gid, &mut |s| watch(step(s))).map_err(|e| match e {
+            p_ermit::socket::GiveError::Private(source) => io(source),
+            other => refuse(crate::perm::socket_refused(&path, g.gid, &other)),
+        })?;
         crate::perm::open_dir_to_group(state_dir, g.gid).map_err(refuse)?;
         watch(BindStep::DirectoryToGroup);
         crate::perm::verify_group_access(state_dir, &path, g.gid).map_err(refuse)?;
+    } else {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+        watch(BindStep::SocketPrivate);
     }
     watch(BindStep::Checked);
     Ok(listener)

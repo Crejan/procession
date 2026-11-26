@@ -25,6 +25,9 @@ What may be trusted on a Unix system, checked the same way by every program that
   `SO_PEERCRED` and `/proc/<pid>/exe`; macOS: `getpeereid`, `LOCAL_PEERPID` and `proc_pidpath`). *Read or drop*: a `Peer`
   exists only if its credentials were read, and `admit`/`accept` never treat "could not read" as anyone. A throttled log
   line, at most one per interval per socket, goes to a sink the caller gives.
+- **a Unix socket given to a group** (`p_ermit::socket::give_to_group`): after the caller's bind, mode 0600, the
+  group, mode 0660, and a last look at the file that refuses anything but a socket of this process's uid, of that
+  group, mode 0660. The bind and the cleanup after a refusal stay with the caller.
 
 libc only by default. Unix only (except `text`, which is portable). Minimum Rust 1.91.
 
