@@ -16,9 +16,11 @@ calls an action: one row of p-robe's table.
 
 License: MIT OR Apache-2.0.
 
-Status: the dispatcher exists with the table below; of its verbs only
-`sys kit` runs, the others wait for `prover`. The service (`probe serve`)
-does not exist. The name is a working name. It is not p-rover's
+Status: the dispatcher exists with the table below; of its verbs `sys kit`,
+`rt irq` and `rt procs` run, `rt jitter` is not built. The service
+(`probe serve`) exists in the local form and in the broker form (TLS
+listener, MCP over HTTP), with `probe setup` and `probe catalog`. The name is
+a working name. It is not p-rover's
 subcommand `probe`, and it is not what `diag-tools` calls a probe (a
 measurement that loads a host); if that stays confusing, the name goes.
 
@@ -272,9 +274,9 @@ nothing else.
 At the deadline without an approval it answers the agent's call with
 "expired". A refusal or a decline it passes on as that.
 
-**The service's connection to the broker (stage 2: not built).** Today p-robe has only `service.sock` to a local pledge (stage 1: a Unix socket on the same machine,
-`src/pledge.rs`, one request per connection, waiting until the deadline); the transport of `doc/approval-connections.md` section 4 (TLS to the broker, `submit`, `answer`,
-`cancel`, `ack`, resubmission) is **not built**, and the keep-alive below is **noted here for when it is, not built now.** The rule (A1): a service that is waiting on the broker for an
+**The service's connection to the broker (stage 2).** The broker form of `probe serve` is built (`tests/stage2_broker.rs`); the local form still uses `service.sock` to a local pledge (stage 1: a Unix socket on the same machine,
+`p_act::service::pledge`, one request per connection, waiting until the deadline). The transport of `doc/approval-connections.md` section 4 (TLS to the broker, `submit`, `answer`,
+`cancel`, `ack`, resubmission) is `p_act::service::broker_link`. The rule of the keep-alive (A1): a service that is waiting on the broker for an
 answer **sends `{"schema_version":1,"type":"ping"}` every 30 seconds**; the broker answers each with `{"schema_version":1,"type":"pong"}`; **when the service has received nothing for 90 seconds it closes the
 connection and submits the same bytes again** (section 4 already makes a resubmission safe: a request the broker still holds is not checked or put to the pledge again, and the new connection takes the old one's place). Anything received
 (a `pong`, the `answer`) counts as "received something". The same bytes: the request as it was signed, never a new request. Tests to write with the transport: a fake broker that never answers (the service resubmits the same bytes after
