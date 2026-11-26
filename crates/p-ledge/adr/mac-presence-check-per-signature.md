@@ -56,7 +56,7 @@ finger was added, fails with an error of another domain (`CryptoTokenKit` -3,
   signature into one per start, with nothing on screen or in the record to show
   it; the rule is tested, not left to habit.
 - `presence-failed` is a new reason in pledge's list and one of the exchange's
-  passing conditions (`doc/approval-connections.md`, section 3.7); the code
-  does not know it yet. With keys in files nothing produces it.
+  passing conditions (`doc/approval-connections.md`, section 3.7); p-act and
+  pledge know it. With keys in files nothing produces it.
 - A sensor fault or an unknown code never mutes an agent: only the person's
   cancel counts as a decline.
