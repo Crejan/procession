@@ -26,6 +26,11 @@ fn clean(s: &str, max_chars: usize) -> String {
     p_ermit::text::escape_bytes_clipped(&p_roc::text::to_bytes(s), max_chars).text
 }
 
+/// A thread's `comm` as the threads view shows it, from the name of its `stat` line.
+pub(crate) fn shown_comm(stat_comm: &str) -> String {
+    clean(stat_comm, NAME_CHARS)
+}
+
 fn clean_all(notes: Vec<Unreadable>) -> Vec<Unreadable> {
     notes
         .into_iter()
@@ -409,7 +414,7 @@ impl Sampler {
                     tid: t.tid,
                     start_time: t.stat.start_time,
                     uid: t.status.uid,
-                    comm: clean(&t.stat.comm, NAME_CHARS),
+                    comm: shown_comm(&t.stat.comm),
                     cmdline,
                     kind: ThreadKind::of(&t.stat.comm, kthread),
                     state: if t.stat.state.is_ascii_alphabetic() { t.stat.state } else { '?' },

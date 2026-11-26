@@ -30,6 +30,30 @@ pub enum NewPolicy {
     Rr(u8),
 }
 
+impl NewPolicy {
+    /// `policy` at `priority`, if a person may ask for it: other, fifo or rr, and other only at 0. A realtime
+    /// priority out of range is kept for [`decide`] to refuse.
+    #[must_use]
+    pub fn from_parts(policy: Policy, priority: u8) -> Option<Self> {
+        match (policy, priority) {
+            (Policy::Other, 0) => Some(Self::Other),
+            (Policy::Fifo, p) => Some(Self::Fifo(p)),
+            (Policy::Rr, p) => Some(Self::Rr(p)),
+            _ => None,
+        }
+    }
+
+    /// The policy and its priority, other at 0.
+    #[must_use]
+    pub fn parts(self) -> (Policy, u8) {
+        match self {
+            Self::Other => (Policy::Other, 0),
+            Self::Fifo(p) => (Policy::Fifo, p),
+            Self::Rr(p) => (Policy::Rr, p),
+        }
+    }
+}
+
 /// p-usher's allowed set A as read for the decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AllowedCpus {
@@ -104,6 +128,15 @@ pub enum Class {
 }
 
 impl Class {
+    /// Every class.
+    pub const ALL: &[Class] = &[Self::NotAllowed, Self::Invalid, Self::Unavailable];
+
+    /// The class whose word is `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|c| c.as_str() == word)
+    }
+
     /// The service's word for the class.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -183,6 +216,8 @@ refusals! {
     NotOwnChange = "not_own_change", NotAllowed;
     /// A later change of the same knob on the same thread exists.
     NotLatestChange = "not_latest_change", Invalid;
+    /// At the act: the thread's `stat` or `status`, or the online CPUs, could not be read.
+    FactsUnreadable = "facts_unreadable", Unavailable;
     /// At the act: the thread is gone.
     ThreadGone = "thread_gone", Invalid;
     /// At the act: the thread is not the one of the call.
@@ -439,5 +474,14 @@ mod tests {
         for r in [Refusal::PersonUnknown, Refusal::PersonUidShared, Refusal::PersonNotEntitled] {
             assert_eq!(r.class().as_str(), "refused/not-allowed", "{r}");
         }
+    }
+
+    #[test]
+    fn every_class_word_reads_back_as_its_class() {
+        for r in Refusal::ALL {
+            assert_eq!(Class::from_word(r.class().as_str()), Some(r.class()), "{r}");
+        }
+        assert_eq!(Refusal::FactsUnreadable.class(), Class::Unavailable);
+        assert_eq!(Class::from_word("refused"), None);
     }
 }
