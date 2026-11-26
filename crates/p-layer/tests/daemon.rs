@@ -56,6 +56,7 @@ fn thread(proc: &Path, t: &Thread) {
     f[0] = "S".into();
     f[6] = t.flags.to_string();
     f[11] = t.ticks.to_string();
+    f[19] = (7000 + t.tid).to_string();
     f[36] = "1".into();
     f[37] = t.priority.to_string();
     f[38] = t.policy.to_string();
@@ -401,6 +402,7 @@ async fn the_views_show_what_the_host_holds() {
         (&rt["kind"], &rt["policy"], &rt["priority"], &rt["allowed"], &rt["last_cpu"], &rt["cmdline"]),
         (&json!("user"), &json!("fifo"), &json!(80), &json!("2-3"), &json!(1), &json!("/opt/app/rt-loop --cycle fast"))
     );
+    assert_eq!(rt["start_time"], 7100, "{rt}");
     let handler = row(&threads["threads"], "tid", 50);
     assert_eq!((&handler["kind"], &handler["cmdline"]), (&json!("irq"), &Value::Null));
     assert!(handler["description"].as_str().unwrap().starts_with("Threaded IRQ handler"));

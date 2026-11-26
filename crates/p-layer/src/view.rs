@@ -71,6 +71,8 @@ pub struct HostView {
 pub struct ThreadRow {
     pub pid: i32,
     pub tid: i32,
+    /// `stat` field 22, clock ticks since boot: with `tid` it names the thread within a boot, so a change can name it.
+    pub start_time: u64,
     pub uid: u32,
     pub comm: String,
     /// The command line of the process; `None` for a kernel thread.
@@ -405,6 +407,7 @@ impl Sampler {
                 threads.push(ThreadRow {
                     pid: t.tgid,
                     tid: t.tid,
+                    start_time: t.stat.start_time,
                     uid: t.status.uid,
                     comm: clean(&t.stat.comm, NAME_CHARS),
                     cmdline,
