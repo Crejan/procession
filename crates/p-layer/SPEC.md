@@ -87,10 +87,12 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
 
 Who may have changes made is decided by membership in the group that the
 setting `user_group` names, as primary or supplementary group, read from the
-account database at every act. The key has no default: the group is the
-site's. With the key absent or empty, or no such group, nobody may change
-anything, the views are unaffected, and `player check` names it and exits
-0. There is no uid range and no rule for root, for the service's account or
+account database at every act. It binds every path of a person: an
+approved call through the service and a person using the CLI on the host
+directly. The admin row (root or `admin_group`) is separate and not bound
+by it. The key has no default: the group is the site's. With the key
+absent or empty, or no such group, no person may change anything, the
+views are unaffected, and `player check` names it and exits 0. There is no uid range and no rule for root, for the service's account or
 for a login shell. A site that puts root into the group lets an approved
 call for login root retune any thread whose four uids are 0, within the
 target's limits. Not built.
