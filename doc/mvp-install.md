@@ -44,8 +44,9 @@ flowchart LR
 The dotted line, the change socket, carries the acts of the service's
 change tools (`POST /act`). The daemon binds it only when its settings
 name the socket's account and group, and acts only for members of
-`user_group`; the roll-out of section 10 writes none of the three, so in
-this installation no change is made until they are set. Both guests
+`user_group`. The deployment's role writes all three (section 10); that is
+what a site built on the deployment project does, not procession's
+contract. Both guests
 are unprivileged Debian 13 containers. The person is the login `jan`: the
 same string in the site file, in `directory.json`, in the certificates'
 principals, and as the Unix account on the p-layer guest.
@@ -254,8 +255,8 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   name is the call's person, byte for byte; a uid with no account name is
   nobody's, its `unreadable` list is emptied, and `person` names whose view
   it is. Host, IRQs and kernel are host-wide. A daemon that is not there
-  fails the call (`failed`), the socket is named in the service's journal,
-  and the service stays up. The change tools `player_set_affinity`,
+  ends the call `unavailable` (nothing was sent), the socket is named in the
+  service's journal, and the service stays up. The change tools `player_set_affinity`,
   `player_set_nice` and `player_set_policy` take `tgid`, `tid`,
   `start_time`, `comm`, `from` and `to`, and rate exposure open, damage
   recoverable, disruption brief; a policy into realtime, to a higher
@@ -412,7 +413,8 @@ keys: player /etc/p-layer.toml socket listen admin_group user_group sample_inter
 keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key
 ```
 
-What a roll-out compares before it writes a settings file: the line of
+A roll-out can check that every key it writes is in that file's line
+before it writes the file: the line of
 `BUILD-INFO` that starts with `keys: player /etc/p-layer.toml ` (or
 `keys: player /etc/player.json `). Every top-level key it is about to write
 must be one of that line's space-separated words; if one is not, the
@@ -1229,10 +1231,14 @@ The roll-out's role for this guest, its first half, the root daemon
   `crates/p-layer/src/config.rs` accepts among others `socket`, `listen`
   and `sample_interval`, which take effect, `admin_group` and
   `[[debug_wrapper]]`, which are read, checked and without effect, and
-  `user_group`. The role writes exactly `socket` and `sample_interval`
-  (confirmed by the deploying side from its landed template); `listen` is
-  not written, so no TCP listener opens, and `user_group` is not written,
-  so no person may have a thread changed.
+  `user_group`. The role writes `socket` and `sample_interval`, and the
+  three keys of the change path: `user_group`, derived from the site's
+  entitlement `rt-tuning` (at c-it-work it renders `ent-rt-tuning`),
+  `change_socket_account = "player-svc"` and
+  `change_socket_group = "player-change"`, with the group `player-change`
+  whose only member is `player-svc`. `listen` is not written, so no TCP
+  listener opens. This is what a site built on the deployment project
+  does, not procession's contract.
 - The new file is checked with `player check --config <new file>` before it
   replaces the old one.
 - After the start, a request over the view socket is repeated until it
@@ -1375,7 +1381,7 @@ The hand form:
    returns the person's own threads only. `pact tools` also lists the
    three change tools; a change needs `change_socket_account`,
    `change_socket_group` and `user_group` in `/etc/p-layer.toml`, which the
-   roll-out does not write (section 10). With them, in this container the
+   deployment's role writes (section 10). In this container the
    change a person approves is the affinity of a thread of their own, or
    its nice value upward (section 2).
 
