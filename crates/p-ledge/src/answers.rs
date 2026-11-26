@@ -20,7 +20,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -57,10 +58,18 @@ struct Memory {
     answers: HashMap<String, (Stored, i64)>,
 }
 
+/// The last write to the store's file succeeded.
+const WRITABLE: u8 = 0;
+/// The last write failed; no refusal for it has been told yet.
+const UNWRITABLE: u8 = 1;
+/// The last write failed, and the first refusal for it was told.
+const UNWRITABLE_TOLD: u8 = 2;
+
 /// The store.
 pub struct Answers {
     file: Mutex<File>,
     memory: Mutex<Memory>,
+    state: AtomicU8,
     #[cfg(test)]
     writes_left: AtomicUsize,
 }
@@ -125,6 +134,7 @@ impl Answers {
         Ok(Self {
             file: Mutex::new(file),
             memory: Mutex::new(memory),
+            state: AtomicU8::new(WRITABLE),
             #[cfg(test)]
             writes_left: AtomicUsize::new(usize::MAX),
         })
@@ -133,12 +143,35 @@ impl Answers {
     fn append(&self, line: &Line) -> Result<()> {
         let mut text = serde_json::to_vec(line).map_err(|e| Error::Refused(e.to_string()))?;
         text.push(b'\n');
+        let written = self.write(&text);
+        if written.is_ok() {
+            self.state.store(WRITABLE, Ordering::SeqCst);
+        } else {
+            let _ = self.state.compare_exchange(WRITABLE, UNWRITABLE, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        written
+    }
+
+    /// Whether the store can be written. After a failed write, each call tries a line that is already expired: the
+    /// next open drops it and nothing reads it before. The first write that succeeds, this one or any other, lifts
+    /// the state.
+    pub fn writable(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == WRITABLE
+            || self.append(&Line::Used { call: String::new(), request: String::new(), expires: 0 }).is_ok()
+    }
+
+    /// True once per run of failed writes: the first refusal for it is to be told.
+    pub fn first_refusal(&self) -> bool {
+        self.state.compare_exchange(UNWRITABLE, UNWRITABLE_TOLD, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    fn write(&self, text: &[u8]) -> Result<()> {
         #[cfg(test)]
         if self.writes_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
             return Err(Error::io("writing the store of answers")(std::io::Error::other("disk full")));
         }
         let mut file = self.file.lock().map_err(|_| Error::Refused("the store's lock is poisoned".into()))?;
-        file.write_all(&text).and_then(|()| file.sync_data()).map_err(Error::io("writing the store of answers"))
+        file.write_all(text).and_then(|()| file.sync_data()).map_err(Error::io("writing the store of answers"))
     }
 
     /// From now on `n` more writes to the file succeed and every one after them fails; `None`: all succeed again.

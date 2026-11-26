@@ -1067,6 +1067,31 @@ fn an_approval_whose_answer_cannot_be_written_is_answered_with_the_same_bytes_ag
 }
 
 #[test]
+fn pledge_asks_nobody_while_its_store_of_answers_cannot_be_written() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let mut svc = lab.connect();
+    // An approval whose answer cannot be written: from then on the store is unwritable.
+    let (approved, approved_sig) = lab.make(&agent, &[], Rating::HARMLESS);
+    lab.rig.shared.approvals.answers.fail_writes_after(Some(1));
+    let first = approval(&svc.ask(&approved, &approved_sig)).to_owned();
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    for params in [["one"], ["two"]] {
+        let (request, sig) = lab.make(&agent, &params, INTERNAL);
+        assert_eq!(refusal(&svc.ask(&request, &sig)), PledgeReason::Unavailable, "{params:?}");
+    }
+    assert_eq!(dialogs(&lab), 0, "nobody was asked");
+    assert_eq!(events(&lab, "refusing-answers-unwritable"), 1, "the first refusal of the run");
+    assert_eq!(approval(&svc.ask(&approved, &approved_sig)), first, "what was answered is answered again");
+    // The disk recovers: the next new request is served.
+    lab.rig.shared.approvals.answers.fail_writes_after(None);
+    let (request, sig) = lab.make(&agent, &["three"], INTERNAL);
+    approval(&svc.ask(&request, &sig));
+    assert_eq!(dialogs(&lab), 2, "the request and its presence check");
+}
+
+#[test]
 fn a_connection_that_ends_cancels_what_it_had_open() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();

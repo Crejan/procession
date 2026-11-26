@@ -268,9 +268,26 @@ pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
     let hash = submit.hash();
     let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
     let Some(taken) = take(shared, hash, responder) else { return };
-    let ending =
-        process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts);
+    let ending = if store_unwritable(shared, &mut facts) {
+        refuse(PledgeReason::Unavailable)
+    } else {
+        process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts)
+    };
     finish(shared, hash, ending, facts);
+}
+
+/// While the store of answers cannot be written, a new request is refused unavailable before anything is asked or
+/// signed: what pledge decides now it could not answer again after a restart. The first refusal of a run is recorded.
+fn store_unwritable(shared: &Shared, facts: &mut Facts) -> bool {
+    let answers = &shared.approvals.answers;
+    if answers.writable() {
+        return false;
+    }
+    facts.why = Some("the store of answers cannot be written");
+    if answers.first_refusal() {
+        shared.event("refusing-answers-unwritable", json!({}));
+    }
+    true
 }
 
 /// What others may set on a request while it is processed.
@@ -321,9 +338,11 @@ fn take(shared: &Shared, hash: DocumentHash, responder: Responder) -> Option<Tak
 /// A request that does not parse is answered `refused` / `malformed`, as a
 /// verdict, for the hash of the bytes received.
 pub fn refuse_malformed(shared: &Shared, hash: DocumentHash, responder: &Responder) {
-    let facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
+    let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
     if take(shared, hash, responder.clone()).is_some() {
-        finish(shared, hash, Ending::Refused(PledgeReason::Malformed), facts);
+        let reason =
+            if store_unwritable(shared, &mut facts) { PledgeReason::Unavailable } else { PledgeReason::Malformed };
+        finish(shared, hash, Ending::Refused(reason), facts);
     }
 }
 
