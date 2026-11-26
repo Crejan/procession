@@ -317,7 +317,9 @@ checkout (`cargo build --release -p p-ledge` and
 - So three public values are handed to the Mac: the broker's address, the
   TLS root, the site CA's public half. A service's `url` is `https` with a
   DNS name; the entry for p-layer is `{host: <the guest's name in the site
-  file>, name: "player", url: "https://<its DNS name>:8444"}`.
+  file>, name: "player", url: "https://<its DNS name>:8444/mcp"}`. The path
+  is part of the URL: pact posts to the `url` exactly as given, and a
+  service answers only the path `/mcp`.
 - pact has no settings file. `pact serve` reads one bundle from standard
   input, which `pledge agents start` writes; the bundle carries the
   services, the deadline and the TLS root from pledge's settings.
@@ -711,7 +713,7 @@ The DNS names of the MVP:
 | Guest | DNS name | Port | In the certificate | Where a client names it |
 |---|---|---|---|---|
 | broker (`page`) | `broker.home.c-it-work.de` | 8443 | `DNS:broker.home.c-it-work.de` | `broker.server_name` in pledge's `config.json` and in `/etc/player.json`; the host part of `broker.address` (`broker.home.c-it-work.de:8443`) |
-| p-layer (`player service`) | `player.home.c-it-work.de` | 8444 | `DNS:player.home.c-it-work.de` | the host of the `url` of the `player` entry in pledge's `services` (`https://player.home.c-it-work.de:8444`), which pact dials |
+| p-layer (`player service`) | `player.home.c-it-work.de` | 8444 | `DNS:player.home.c-it-work.de` | the host of the `url` of the `player` entry in pledge's `services` (`https://player.home.c-it-work.de:8444/mcp`), which pact dials |
 
 So `<broker name>` is `broker.home.c-it-work.de`, and the p-layer guest's
 pair of the last item of "Who reads what" is made for
