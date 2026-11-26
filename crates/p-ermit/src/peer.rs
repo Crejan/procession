@@ -141,11 +141,25 @@ pub fn group_id(name: &str) -> Result<Option<u32>, PeerError> {
     }
 }
 
+/// An account's user id and primary group id, as the user database has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Account {
+    /// `pw_uid`.
+    pub uid: u32,
+    /// `pw_gid`, the primary group.
+    pub gid: u32,
+}
+
 /// The user id of the account called `name`, from the system's user database (`getpwnam_r`): `Ok(Some(uid))`, **`Ok(None)`
 /// if there is no such account**, and `Err` if the lookup could not be made (a name that is empty, has a NUL byte or is
 /// longer than [`MAX_ACCOUNT_NAME_CHARS`] characters, or an error of the database). As [`group_id`]: once, at start; it
 /// can block for a long time on a site with a directory.
 pub fn account_id(name: &str) -> Result<Option<u32>, PeerError> {
+    account(name).map(|found| found.map(|a| a.uid))
+}
+
+/// The account called `name` with its primary group, read as [`account_id`] reads it and with its errors.
+pub fn account(name: &str) -> Result<Option<Account>, PeerError> {
     if name.is_empty() || name.chars().count() > MAX_ACCOUNT_NAME_CHARS || name.bytes().any(|b| b == 0) {
         return Err(PeerError::new(io::ErrorKind::InvalidInput, "not an account name"));
     }
@@ -167,7 +181,7 @@ pub fn account_id(name: &str) -> Result<Option<u32>, PeerError> {
         }
         return match status {
             0 if found.is_null() => Ok(None),
-            0 => Ok(Some(entry.pw_uid)),
+            0 => Ok(Some(Account { uid: entry.pw_uid, gid: entry.pw_gid })),
             libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => Ok(None),
             other => Err(PeerError { source: io::Error::from_raw_os_error(other) }),
         };
@@ -290,6 +304,16 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 /// own, a result that is used when it arrives).
 #[must_use]
 pub fn account_of(uid: u32) -> Option<String> {
+    let name = account_name(uid).ok().flatten()?;
+    let chars = name.chars().count();
+    (chars > 0 && chars <= MAX_ACCOUNT_NAME_CHARS && crate::text::check(&name).is_ok()).then_some(name)
+}
+
+/// The name of the account with user id `uid` as the user database gives it (`getpwuid_r`): `Ok(None)` if there is no
+/// entry, `Err` if the database failed or the entry has no name or one that is not UTF-8 (`InvalidData`). Unlike
+/// [`account_of`], a failure is told apart from an absence, for a caller that decides on the answer. It can block as
+/// [`account_of`] can.
+pub fn account_name(uid: u32) -> Result<Option<String>, PeerError> {
     let mut buffer = vec![0_u8; 1024];
     loop {
         // SAFETY: `passwd` is plain data for which all-zero is valid; it is only read after `getpwuid_r` filled it.
@@ -299,17 +323,22 @@ pub fn account_of(uid: u32) -> Option<String> {
         // writes only inside them.
         let status =
             unsafe { libc::getpwuid_r(uid, &raw mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &raw mut found) };
-        if status == libc::ERANGE && buffer.len() < 1 << 20 {
+        if status == libc::ERANGE && buffer.len() < MAX_GROUP_BUFFER {
             buffer.resize(buffer.len() * 2, 0);
             continue;
         }
-        if status != 0 || found.is_null() || entry.pw_name.is_null() {
-            return None;
-        }
-        // SAFETY: on success `pw_name` points to a NUL-terminated string inside `buffer`, which is still alive.
-        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_str().ok()?.to_owned();
-        let chars = name.chars().count();
-        return (chars > 0 && chars <= MAX_ACCOUNT_NAME_CHARS && crate::text::check(&name).is_ok()).then_some(name);
+        return match status {
+            0 if found.is_null() => Ok(None),
+            0 if entry.pw_name.is_null() => Err(PeerError::new(io::ErrorKind::InvalidData, "the account has no name")),
+            0 => {
+                // SAFETY: on success `pw_name` points to a NUL-terminated string inside `buffer`, which is still alive.
+                let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_str();
+                name.map(|n| Some(n.to_owned()))
+                    .map_err(|_| PeerError::new(io::ErrorKind::InvalidData, "an account name is not UTF-8"))
+            }
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => Ok(None),
+            other => Err(PeerError { source: io::Error::from_raw_os_error(other) }),
+        };
     }
 }
 
@@ -865,9 +894,12 @@ mod tests {
     #[test]
     fn an_account_is_found_by_name_or_not_and_a_bad_name_is_a_failed_lookup_not_an_absence() {
         assert_eq!(account_id("root").unwrap(), Some(0));
+        assert_eq!(account("root").unwrap(), Some(Account { uid: 0, gid: 0 }));
         assert_eq!(account_id("no-such-account-p-ermit").unwrap(), None);
+        assert_eq!(account_name(0).unwrap().as_deref(), Some("root"));
         if let Some(own) = account_of(own_uid()) {
             assert_eq!(account_id(&own).unwrap(), Some(own_uid()));
+            assert_eq!(account_name(own_uid()).unwrap(), Some(own));
         }
         for bad in ["", "a\0b", &"x".repeat(MAX_ACCOUNT_NAME_CHARS + 1)] {
             assert_eq!(account_id(bad).unwrap_err().source_error().kind(), io::ErrorKind::InvalidInput, "{bad:?}");

@@ -221,6 +221,18 @@ whitespace or ':', or longer than 256 bytes, refuses the start. A group
 that is not on the host does not stop the start; `player check` says so,
 or that the key is not set, in one line. `admin_group` is another key.
 
+Who may have changes made: the login of a call is resolved at every act,
+from the account database, nothing cached (`src/person.rs`). It must be a
+well-formed login with an account, the account's uid must name the same
+login back, and the account must be in `user_group`, as its primary group
+or listed as a member; else the call is refused (`person_unknown`,
+`person_uid_shared`, `person_not_entitled`, or
+`account_database_unavailable` when the database does not answer). There
+is no other gate: no uid range, no rule for root or a service account.
+A site that puts root into the group lets an approved call for the login
+root retune any thread whose four uids are 0, within the target's limits.
+The resolution is built; nothing calls it yet, since no act is.
+
 `change_socket_account` is the one account admitted on the change socket,
 `change_socket_group` the group it is given to; see the change socket
 above.

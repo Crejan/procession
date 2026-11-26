@@ -5,6 +5,7 @@
 pub mod authz;
 pub mod client;
 pub mod config;
+pub mod person;
 pub mod server;
 #[cfg(feature = "service")]
 pub mod service;

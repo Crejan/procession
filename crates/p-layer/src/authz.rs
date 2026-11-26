@@ -147,6 +147,14 @@ macro_rules! refusals {
 }
 
 refusals! {
+    /// The account database did not answer while the person was resolved.
+    AccountDatabaseUnavailable = "account_database_unavailable", Unavailable;
+    /// The login is not well-formed, or the account database has no such account.
+    PersonUnknown = "person_unknown", NotAllowed;
+    /// The login's uid looks up to another name.
+    PersonUidShared = "person_uid_shared", NotAllowed;
+    /// The account is not in `user_group`, or that key names no group.
+    PersonNotEntitled = "person_not_entitled", NotAllowed;
     /// The target is not a thread (an IRQ, a kernel parameter, a unit).
     AdminOnly = "admin_only", NotAllowed;
     /// The thread is a kernel thread.
@@ -427,5 +435,9 @@ mod tests {
         assert_eq!(Refusal::NotOwnThread.class().as_str(), "refused/not-allowed");
         assert_eq!(Refusal::PolicyNotOffered.class().as_str(), "refused/invalid");
         assert_eq!(Refusal::AllowedSetUnreadable.class().as_str(), "unavailable");
+        assert_eq!(Refusal::AccountDatabaseUnavailable.class().as_str(), "unavailable");
+        for r in [Refusal::PersonUnknown, Refusal::PersonUidShared, Refusal::PersonNotEntitled] {
+            assert_eq!(r.class().as_str(), "refused/not-allowed", "{r}");
+        }
     }
 }
