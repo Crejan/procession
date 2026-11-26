@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::server::{AppState, Shape, View, refusal, render_blocking};
+use crate::server::{AppState, Shape, Slot, View, refusal, render_blocking};
 use crate::ui::Part;
 use crate::view::ThreadFilter;
 
@@ -188,7 +188,9 @@ pub(crate) fn upgrade(state: Arc<AppState>, mut req: Request) -> Response {
         return refusal(StatusCode::BAD_REQUEST, "websocket", "not a WebSocket upgrade of version 13");
     };
     let upgraded = hyper::upgrade::on(&mut req);
+    let slot = req.extensions().get::<Slot>().cloned();
     tokio::spawn(async move {
+        let _slot = slot;
         let Ok(io) = upgraded.await else { return };
         let limit = Some(MAX_MESSAGE_BYTES);
         let config = WebSocketConfig { max_message_size: limit, max_frame_size: limit, ..Default::default() };

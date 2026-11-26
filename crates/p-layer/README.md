@@ -16,6 +16,9 @@ The read-only daemon of phase 1:
   and not writable by group or others; otherwise `player serve` refuses to
   start and names the path and the check. A missing directory is made 0755,
   so use a directory of its own, such as `/run/p-layer`, not `/tmp` itself.
+  At most 256 connections at once, and at most 8 of one uid (root's too),
+  a WebSocket session counted until it ends; a connection over a cap is
+  dropped unanswered. The 8 is not measured yet.
 - The change socket, only with both `change_socket_account` and
   `change_socket_group` set: `change.sock` in the socket's directory
   (`/run/p-layer/change.sock`). The account and the group are looked up by
@@ -69,7 +72,8 @@ The read-only daemon of phase 1:
   host of its `Host` header. A request without `Origin` passes: it is not
   from a browser page.
 - The optional TCP listener (`listen`, loopback addresses only). It serves
-  the same read-only routes.
+  the same read-only routes, at most 256 connections at once; it has no
+  peer uid, so no cap per uid.
 - `/etc/p-layer.toml` with the keys of the SPEC, every key optional, read
   under the rules of p-ermit (owner, mode, unknown and repeated keys
   refused).

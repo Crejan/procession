@@ -2,10 +2,11 @@
 //! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`. The change
 //! socket admits one account and answers every request with the refusal `not_built`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -16,13 +17,65 @@ use axum::{Extension, Router};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::config::{CHANGE_SOCKET_NAME, ChangeAccess};
 use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
 
-const MAX_CONNECTIONS: usize = 256;
+/// The most connections at once on the view socket, and on the TCP listener; above it a connection is dropped.
+pub const MAX_CONNECTIONS: usize = 256;
+
+/// The most connections of one uid at once on the view socket, WebSocket sessions included; above it a
+/// connection of that uid is dropped. Not measured yet: the cap of the change socket's one peer.
+pub const MAX_CONNECTIONS_PER_UID: usize = 8;
+
+/// The open connections of each uid.
+#[derive(Clone, Default)]
+struct UidCounts(Arc<Mutex<HashMap<u32, usize>>>);
+
+impl UidCounts {
+    /// One more connection of `uid`, unless it has `max` already.
+    fn take(&self, uid: u32, max: usize) -> Option<UidSlot> {
+        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let n = counts.entry(uid).or_default();
+        if *n >= max {
+            return None;
+        }
+        *n += 1;
+        Some(UidSlot { counts: self.clone(), uid })
+    }
+}
+
+/// One connection of a uid, counted until dropped.
+struct UidSlot {
+    counts: UidCounts,
+    uid: u32,
+}
+
+impl Drop for UidSlot {
+    fn drop(&mut self) {
+        let mut counts = self.counts.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = counts.get_mut(&self.uid) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.uid);
+            }
+        }
+    }
+}
+
+/// A connection's places under the caps, held while it is open; a WebSocket session keeps them past the upgrade.
+#[derive(Clone)]
+pub(crate) struct Slot {
+    _held: Arc<(OwnedSemaphorePermit, Option<UidSlot>)>,
+}
+
+impl Slot {
+    fn new(permit: OwnedSemaphorePermit, uid: Option<UidSlot>) -> Self {
+        Self { _held: Arc::new((permit, uid)) }
+    }
+}
 
 /// What every handler works on.
 pub struct AppState {
@@ -232,12 +285,13 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new().fallback(dispatch).with_state(state)
 }
 
-/// `max_buf`: the most bytes hyper buffers for a request's head; `None` is hyper's default.
-async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, max_buf: Option<usize>)
+/// `max_buf`: the most bytes hyper buffers for a request's head; `None` is hyper's default. `slot` is released when
+/// the connection and any WebSocket session on it end.
+async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, slot: Slot, max_buf: Option<usize>)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service = TowerToHyperService::new(app.layer(Extension(caller)));
+    let service = TowerToHyperService::new(app.layer(Extension(caller)).layer(Extension(slot)));
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
     if let Some(max) = max_buf {
@@ -365,21 +419,22 @@ pub async fn accept_local(listener: &UnixListener) -> std::io::Result<Option<(Un
         .map(|peer| (stream, Caller::Local { uid: peer.uid(), gid: peer.gid() })))
 }
 
-/// Serves the Unix socket until `shutdown` turns true.
+/// Serves the Unix socket until `shutdown` turns true: at most [`MAX_CONNECTIONS`] connections, and at most
+/// [`MAX_CONNECTIONS_PER_UID`] of one uid (root's too).
 pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let per_uid = UidCounts::default();
     loop {
         tokio::select! {
             _ = shutdown.changed() => return,
             accepted = accept_local(&listener) => {
                 let Ok(Some((stream, caller))) = accepted else { continue };
+                let Caller::Local { uid, .. } = caller else { continue };
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                let app = app.clone();
-                tokio::spawn(async move {
-                    serve_connection(stream, app, caller, None).await;
-                    drop(permit);
-                });
+                let Some(own) = per_uid.take(uid, MAX_CONNECTIONS_PER_UID) else { continue };
+                let (app, slot) = (app.clone(), Slot::new(permit, Some(own)));
+                tokio::spawn(serve_connection(stream, app, caller, slot, None));
             }
         }
     }
@@ -424,16 +479,15 @@ pub async fn serve_change(listener: UnixListener, uid: u32, mut shutdown: watch:
                     continue;
                 };
                 let (app, caller) = (app.clone(), Caller::Local { uid: peer.uid(), gid: peer.gid() });
-                tokio::spawn(async move {
-                    serve_connection(stream, app, caller, Some(MAX_CHANGE_REQUEST_BYTES)).await;
-                    drop(permit);
-                });
+                let slot = Slot::new(permit, None);
+                tokio::spawn(serve_connection(stream, app, caller, slot, Some(MAX_CHANGE_REQUEST_BYTES)));
             }
         }
     }
 }
 
-/// Serves the read-only TCP listener until `shutdown` turns true.
+/// Serves the read-only TCP listener until `shutdown` turns true: at most [`MAX_CONNECTIONS`] connections. It has
+/// no peer uid, so no cap per uid.
 pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown: watch::Receiver<bool>) {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -443,11 +497,7 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                let app = app.clone();
-                tokio::spawn(async move {
-                    serve_connection(stream, app, Caller::Tcp, None).await;
-                    drop(permit);
-                });
+                tokio::spawn(serve_connection(stream, app.clone(), Caller::Tcp, Slot::new(permit, None), None));
             }
         }
     }

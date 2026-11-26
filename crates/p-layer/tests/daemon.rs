@@ -15,7 +15,9 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use p_ermit::probe::{PROBE_ALL, assert_clean_in};
 use p_layer::config::Config;
-use p_layer::server::{AppState, Caller, accept_local, bind_unix, serve_unix};
+use p_layer::server::{
+    AppState, Caller, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_UID, accept_local, bind_unix, serve_unix,
+};
 use p_layer::ui::Assets;
 use p_layer::view::{Sampled, Sampler};
 use p_roc::Root;
@@ -730,6 +732,35 @@ async fn the_peer_of_a_real_socket_is_the_calling_user() {
     let _client = UnixStream::connect(&sock).await.unwrap();
     let (_stream, caller) = accept_local(&listener).await.unwrap().expect("the kernel names the peer");
     assert_eq!(caller, Caller::Local { uid: p_ermit::peer::own_uid(), gid: p_ermit::peer::own_gid() });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_uid_over_its_connection_cap_is_dropped_until_one_of_its_connections_closes() {
+    let Some(w) = World::start().await else { return };
+    const { assert!(MAX_CONNECTIONS_PER_UID < MAX_CONNECTIONS) };
+    // A served session answers a ping; a dropped connection fails the handshake.
+    let session = || async {
+        let req = "ws://localhost:8080/ws".into_client_request().unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(req, UnixStream::connect(&w.sock).await.unwrap()).await.ok()?;
+        say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p" })).await;
+        assert_eq!(hear(&mut ws).await.1["type"], "pong");
+        Some(ws)
+    };
+    let mut held = Vec::new();
+    for n in 0..MAX_CONNECTIONS_PER_UID {
+        held.push(session().await.unwrap_or_else(|| panic!("session {n} under the cap is served")));
+    }
+    assert!(session().await.is_none(), "a session over the cap of its uid is dropped");
+    held.pop().unwrap().close(None).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(_ws) = session().await {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a session is served again after one of the uid's closed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
