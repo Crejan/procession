@@ -76,6 +76,9 @@ enum Command {
     Irqs(ViewArgs),
     /// The kernel view of the running daemon: command line parameters, isolation, RT throttling, irqbalance.
     Kernel(ViewArgs),
+    /// The keys each settings file of this build accepts, one line per file: its path, then the keys in the order they
+    /// are declared, a key of a nested table as `table.key`. Reads no file, asks no daemon.
+    Keys,
     /// The service `player` of the approval system: the views for agents, under an account of its own.
     #[cfg(feature = "service")]
     #[command(subcommand)]
@@ -133,6 +136,51 @@ fn service(command: ServiceCommand) -> ExitCode {
             ExitCode::from(3)
         }
     }
+}
+
+/// A settings type's keys, from its serde derive.
+type KeysOf = fn() -> Result<&'static [&'static str], p_ermit::settings::NotAStruct>;
+
+/// A settings file this build reads: its path, its keys, and those of its keys that are tables with keys of their own.
+struct SettingsFile {
+    path: &'static str,
+    keys: KeysOf,
+    nested: &'static [(&'static str, KeysOf)],
+}
+
+const SETTINGS_FILES: &[SettingsFile] = &[
+    SettingsFile {
+        path: config::DEFAULT_PATH,
+        keys: p_ermit::settings::keys::<Config>,
+        nested: &[("debug_wrapper", p_ermit::settings::keys::<config::DebugWrapper>)],
+    },
+    #[cfg(feature = "service")]
+    SettingsFile {
+        path: p_layer::service::settings::DEFAULT_FILE,
+        keys: p_ermit::settings::keys::<p_layer::service::settings::Settings>,
+        nested: &[("broker", p_ermit::settings::keys::<p_act::service::BrokerBlock>)],
+    },
+];
+
+/// The lines of `player keys`: per settings file its path, then its keys, separated by single spaces.
+fn keys_lines() -> Result<Vec<String>, String> {
+    SETTINGS_FILES.iter().map(keys_line).collect()
+}
+
+fn keys_line(file: &SettingsFile) -> Result<String, String> {
+    let top = (file.keys)().map_err(|e| format!("{}: {e}", file.path))?;
+    if let Some((parent, _)) = file.nested.iter().find(|(parent, _)| !top.contains(parent)) {
+        return Err(format!("{}: {parent} is not one of its keys", file.path));
+    }
+    let mut words = vec![file.path.to_owned()];
+    for key in top {
+        words.push((*key).to_owned());
+        if let Some((_, nested)) = file.nested.iter().find(|(parent, _)| parent == key) {
+            let inner = nested().map_err(|e| format!("{}: {key}: {e}", file.path))?;
+            words.extend(inner.iter().map(|k| format!("{key}.{k}")));
+        }
+    }
+    Ok(words.join(" "))
 }
 
 /// What a successful `player check` did not look at.
@@ -304,6 +352,16 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        Command::Keys => match keys_lines() {
+            Ok(lines) => {
+                println!("{}", lines.join("\n"));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("player keys: {e}");
+                ExitCode::from(3)
+            }
+        },
         Command::Check { config } => match check(config) {
             Ok(lines) => {
                 println!("{}", lines.join("\n"));
@@ -316,5 +374,141 @@ fn main() -> ExitCode {
         },
         #[cfg(feature = "service")]
         Command::Service(command) => service(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// A key no settings type has.
+    const PROBE: &str = "zz_probe";
+
+    /// The value a key is probed with.
+    #[derive(Clone, Copy)]
+    enum Form {
+        Text,
+        Table,
+        Tables,
+    }
+
+    /// The words of the line `player keys` prints for `path`, after the path.
+    fn printed(path: &str) -> Vec<String> {
+        let lines = keys_lines().expect("player keys");
+        let line = lines
+            .iter()
+            .find_map(|l| l.strip_prefix(path)?.strip_prefix(' '))
+            .unwrap_or_else(|| panic!("no line for {path}: {lines:?}"));
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    /// The names an error offers in place of the probe, if the loader refused the probe as an unknown key.
+    fn offered(error: &str) -> Option<BTreeSet<String>> {
+        let (_, rest) = error.split_once(&format!("unknown field `{PROBE}`"))?;
+        Some(rest.split('`').skip(1).step_by(2).map(str::to_owned).collect())
+    }
+
+    /// Each printed top-level key loads or fails on its value only, and a key that holds a table of fixed keys (or a list
+    /// of them) is followed by exactly those keys: what the loader names when the probe is put inside it.
+    fn assert_the_loader_accepts(path: &str, probe: impl Fn(&str, Form) -> Result<(), String>) {
+        let words = printed(path);
+        let top: Vec<&str> = words.iter().map(String::as_str).filter(|w| !w.contains('.')).collect();
+        for word in words.iter().filter(|w| w.contains('.')) {
+            assert!(top.iter().any(|t| word.split('.').next() == Some(t)), "{path}: {word} has no parent");
+        }
+        for key in &top {
+            if let Err(e) = probe(key, Form::Text) {
+                assert!(!e.contains("unknown field"), "{path}: {key}: {e}");
+            }
+            let nested: BTreeSet<String> =
+                words.iter().filter_map(|w| w.strip_prefix(key)?.strip_prefix('.')).map(str::to_owned).collect();
+            let inside = [Form::Table, Form::Tables].into_iter().find_map(|f| offered(&probe(key, f).err()?));
+            assert_eq!(inside.unwrap_or_default(), nested, "{path}: the keys of {key}");
+        }
+    }
+
+    /// The keys of a TOML example, commented-out ones included: `key = ...` lines and table headers, with or without `#`.
+    fn toml_example_keys(text: &str) -> BTreeSet<String> {
+        let identifier = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+        let mut table = String::new();
+        let mut keys = BTreeSet::new();
+        for line in text.lines() {
+            let line = line.trim_start().trim_start_matches('#').trim();
+            if line.starts_with('[') {
+                table = line.trim_matches(|c| c == '[' || c == ']').trim().to_owned();
+                keys.insert(table.clone());
+            } else if let Some((key, _)) = line.split_once('=').filter(|(k, _)| identifier(k.trim())) {
+                let key = key.trim();
+                keys.insert(if table.is_empty() { key.to_owned() } else { format!("{table}.{key}") });
+            }
+        }
+        keys
+    }
+
+    /// The keys of a JSON example: its members, and the members of an object (or a list of objects) as `member.key`.
+    #[cfg(feature = "service")]
+    fn json_example_keys(text: &str) -> BTreeSet<String> {
+        let value: serde_json::Value = serde_json::from_str(text).expect("the example is JSON");
+        let mut keys = BTreeSet::new();
+        for (key, inner) in value.as_object().expect("one object") {
+            keys.insert(key.clone());
+            let objects = match inner {
+                serde_json::Value::Array(items) => items.iter().collect(),
+                other => vec![other],
+            };
+            for name in objects.into_iter().filter_map(serde_json::Value::as_object).flat_map(|o| o.keys()) {
+                keys.insert(format!("{key}.{name}"));
+            }
+        }
+        keys
+    }
+
+    fn assert_the_example_is_covered(path: &str, example: &BTreeSet<String>) {
+        let words: BTreeSet<String> = printed(path).into_iter().collect();
+        let missing: Vec<&String> = example.difference(&words).collect();
+        assert!(missing.is_empty(), "{path}: keys of the shipped example that `player keys` does not print: {missing:?}");
+    }
+
+    #[test]
+    fn player_keys_are_the_keys_its_loaders_accept() {
+        let lines = keys_lines().expect("player keys");
+        assert_eq!(lines.len(), if cfg!(feature = "service") { 2 } else { 1 }, "{lines:?}");
+        assert!(lines[0].starts_with("/etc/p-layer.toml "), "{lines:?}");
+
+        let example = toml_example_keys(include_str!("../../contrib/p-layer.toml"));
+        assert!(example.contains("user_group"), "a commented-out key is read: {example:?}");
+        assert_the_example_is_covered("/etc/p-layer.toml", &example);
+        assert_the_loader_accepts("/etc/p-layer.toml", |key, form| {
+            let text = match form {
+                Form::Text => format!("{key} = \"x\"\n"),
+                Form::Table => format!("{key} = {{ {PROBE} = 1 }}\n"),
+                Form::Tables => format!("{key} = [{{ {PROBE} = 1 }}]\n"),
+            };
+            p_ermit::settings::parse_toml::<Config>(text.as_bytes()).map(drop).map_err(|e| e.to_string())
+        });
+
+        #[cfg(feature = "service")]
+        {
+            assert!(lines[1].starts_with("/etc/player.json "), "{lines:?}");
+            let example = json_example_keys(include_str!("../../contrib/player.json"));
+            assert_the_example_is_covered("/etc/player.json", &example);
+            assert_the_loader_accepts("/etc/player.json", |key, form| {
+                let value = match form {
+                    Form::Text => serde_json::json!("x"),
+                    Form::Table => serde_json::json!({ PROBE: 1 }),
+                    Form::Tables => serde_json::json!([{ PROBE: 1 }]),
+                };
+                p_layer::service::settings::Settings::parse(&serde_json::json!({ key: value }).to_string()).map(drop)
+            });
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Flattened {
+            _name: String,
+            #[serde(flatten)]
+            _rest: config::DebugWrapper,
+        }
+        assert!(p_ermit::settings::keys::<Flattened>().is_err(), "a flattened type is refused");
     }
 }

@@ -35,6 +35,12 @@ The read-only daemon of phase 1:
   with `serve`'s check if it is there;
   binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
   what it did not check: what only binding shows.
+- `player keys`: one line per settings file this build reads
+  (`/etc/p-layer.toml`, and `/etc/player.json` with the feature `service`):
+  the path, then the keys it accepts, taken from the code that reads it,
+  separated by single spaces, a nested key as `table.key`. Reads no file,
+  asks no daemon, exits 0. `ci/package/package.sh` puts the lines into
+  `BUILD-INFO`.
 - The views on the command line, from the running daemon over its socket,
   as the calling user; each takes `-c/--config PATH` (the socket is the
   file's `socket`, as for `serve`) and `--format text|json` (`text`
@@ -115,7 +121,7 @@ The read-only daemon of phase 1:
 - Tuning, workspaces and units, logs, debug wrappers, the change journal,
   every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
-- Every CLI command but `serve`, `check`, `service` and the four views,
+- Every CLI command but `serve`, `check`, `keys`, `service` and the four views,
   and the TUI.
 - The service's change tools and every act on the change socket; the
   service's units.
