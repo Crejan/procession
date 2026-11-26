@@ -335,20 +335,20 @@ Both run on the host, as the user, and can do everything the pages can.
   - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
     (a thread, and as admin a kernel thread or an IRQ thread), `irq <n>
     --cpus`, `changes` (the caller's recent changes, each with its id),
-    `undo [<id>]` (reverts one, by default the caller's last).
+    `undo [<id>]` (reverts one, by default the caller's last). Not built.
   - Units: `ws list`, `ws add|remove <dir>`, `status [<unit>]`,
     `start|stop|restart|enable|disable <unit>`, `enable <unit> --replace`
     (replaces a conflicting link), `tune <unit> [--cpus] [--policy]
     [--priority] [--nice]`, `debug <unit> <preset> | --clear`, `logs <unit>
     [-f]`. `ws add` and `ws remove` write the user's `workspaces.toml`
-    themselves, without the daemon.
+    themselves, without the daemon. Not built.
   - The browser: `web [--port <n>]` reads a delegation from standard
     input, prints `http://localhost:<port>/#<secret>` (port 8080 unless
     given) and serves until it is ended (see Agents and browser
-    sessions).
+    sessions). Not built.
 - `player tui`: the views live (CPU map, threads, IRQs, units, a unit's
   log), JSON over the WebSocket, and on the selected row every action the
-  CLI has for it, sent as the request the CLI sends.
+  CLI has for it, sent as the request the CLI sends. Not built.
 
 ## Configuration
 
@@ -425,8 +425,10 @@ re-prioritise any process.
 2. The CLI on the views; tuning of threads and IRQs with authorization,
    the change journal and undo, in the CLI.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
-4. The service `player` and `player web`: the acts the CLI has, for
-   agents and for the controls in the pages.
+4. The service `player` and `player web`:
+   - `player service` with the views, for agents. Built.
+   - The acts the CLI has, for agents and, through `player web`, for the
+     controls in the pages. Not built.
 5. The TUI: the views and the actions of the CLI.
 6. p-rover findings and p-usher state in the UI.
 
