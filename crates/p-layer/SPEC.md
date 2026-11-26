@@ -194,6 +194,12 @@ checked against the live value before it is applied, and is logged to the
 journal with the uid that asked for it. The UI offers undo of a user's
 recent changes (the reverted `Change`).
 
+A revert is an ordinary change, checked against the same rules: it
+succeeds where the limits allow the old value, so with stock limits the
+undo of a nice raise is refused. The old value comes from the daemon's own
+record, never from the call. An undo does not outlive a daemon restart.
+Not built.
+
 - **Unit (persistent).** `CPUAffinity`, `CPUSchedulingPolicy`,
   `CPUSchedulingPriority`, `Nice` written into the workspace unit file
   (atomically, the rest of the file and its comments kept), then applied
