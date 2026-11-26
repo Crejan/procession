@@ -213,11 +213,13 @@ fn user_group_line(cfg: &Config) -> String {
     };
     let shown = p_ermit::text::escape_clipped(group, 64).text;
     match p_ermit::peer::group_id(group) {
-        Ok(Some(gid)) => format!(
-            "player check: user_group {shown:?} is gid {gid}: its members may have their own threads changed"
-        ),
+        Ok(Some(gid)) => {
+            format!("player check: user_group {shown:?} is gid {gid}: its members may have their own threads changed")
+        }
         Ok(None) => format!("player check: user_group: there is no group {shown:?}: no person may change anything"),
-        Err(e) => format!("player check: user_group: cannot look up the group {shown:?} ({e}); it is read at every act"),
+        Err(e) => {
+            format!("player check: user_group: cannot look up the group {shown:?} ({e}); it is read at every act")
+        }
     }
 }
 
@@ -467,7 +469,10 @@ mod tests {
     fn assert_the_example_is_covered(path: &str, example: &BTreeSet<String>) {
         let words: BTreeSet<String> = printed(path).into_iter().collect();
         let missing: Vec<&String> = example.difference(&words).collect();
-        assert!(missing.is_empty(), "{path}: keys of the shipped example that `player keys` does not print: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "{path}: keys of the shipped example that `player keys` does not print: {missing:?}"
+        );
     }
 
     #[test]
