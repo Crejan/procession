@@ -66,14 +66,14 @@ enum Change {                  // each carries the value it replaces
     SetNice { tid, from: i8, to: i8 },
     SetIrqAffinity { irq, from: CpuSet, to: CpuSet },
     SetIrqThreadPriority { irq, tid, from: u8, to: u8 },
-    Ethtool { ifname, setting: EthtoolSetting, from: String, to: String },
 }
 
 enum Applied {
     Done { read_back: String },   // the value read after the write
     Skipped { live: String },     // not written: live != from
     Gone,                         // not written: no such thread or IRQ
-    Failed { errno: i32 },
+    Refused { errno: i32 },       // not written: the kernel refused the write
+    Failed { errno: i32 },        // a read failed, before or after a write
 }
 
 impl Change {
@@ -91,8 +91,7 @@ it differs from `to`, and a later check compares against it.
 `revert().apply(k)` therefore skips after such a write; undo compares
 `live` against the read-back and then uses `revert().apply_unchecked(k)`.
 
-`Ethtool` needs netlink; it sits behind the feature `ethtool`, which p-usher
-does not enable.
+A `SetPolicy` keeps the `SCHED_RESET_ON_FORK` flag the thread carries.
 
 ### Isolation
 
