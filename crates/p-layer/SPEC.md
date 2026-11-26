@@ -95,7 +95,8 @@ absent or empty, or no such group, no person may change anything, the
 views are unaffected, and `player check` names it and exits 0. There is no uid range and no rule for root, for the service's account or
 for a login shell. A site that puts root into the group lets an approved
 call for login root retune any thread whose four uids are 0, within the
-target's limits. Not built.
+target's limits. Built for an approved call through the service; not built
+for the CLI.
 
 A thread is a person's own when all four of its uids (real, effective,
 saved, filesystem) equal the person's uid. A kernel thread is never
@@ -144,15 +145,25 @@ by one path for a person's agent and for a person's browser.
   start and fails `player check`. The change socket is the file
   `change.sock` beside the view socket, root's, of that group, mode 0660;
   the daemon admits exactly the uid of the configured account and drops
-  any other peer unanswered. Every request on it is answered as not built:
-  no act is built on it, and the service serves the views only.
+  any other peer unanswered. On it the daemon serves the act on a
+  person's own thread, `POST /act` (affinity, nice, policy); every other
+  request is answered as not built.
+- **The change tools.** `player_set_affinity`, `player_set_nice` and
+  `player_set_policy` take `tgid`, `tid`, `start_time`, `comm`, `from`
+  and `to`; the daemon acts only while the live value is `from`. A call
+  rates by its own `from` and `to`: affinity, nice, a policy to `other`
+  and a lower priority of the same realtime policy are open, recoverable,
+  brief; a policy into realtime, to a higher realtime priority, or fifo and
+  rr swapped is open, recoverable, outage, as are parameters that do not
+  parse and a realtime policy kept at its priority.
 - **The person becomes a uid.** The person named in the approval must be
   a POSIX login that resolves on the host to a uid. No such account, a uid
   that two names share, or no answer from the account database refuses
   the act. The daemon applies the authorization table to that uid with the
   groups the host gives it, `user_group` among them (see Authorization); an
   admin act also needs the delegation to name the admin group. The journal
-  records the uid and the call's identifier. Not built.
+  records the uid and the call's identifier. Built for a person's own
+  thread; the admin act is not built.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped
   into `ssh -L 8080:<socket of player web> host player web`. `player web`
@@ -377,7 +388,8 @@ command = "/usr/bin/ltrace -e socket+connect -o {out}"
 ```
 
 `user_group` names the group whose members may have changes made (see
-Authorization). It has no default; the group is the site's. Not built.
+Authorization). It has no default; the group is the site's. Built for an
+approved call through the service.
 `change_socket_account` and `change_socket_group` name the change
 socket's account and group, both or neither (see Agents and browser
 sessions).
@@ -388,11 +400,11 @@ sessions).
 unit carries no sandboxing line, so that it starts in an unprivileged
 container; the hardening is a drop-in beside it
 (`contrib/p-layer-hardening.conf`) for a host where such lines work. The
-drop-in fits the read-only daemon, drops none of the capabilities named
-below and hides no process. Two of its lines go when tuning is built:
-`ProtectKernelTunables` (it makes `/proc/irq` read-only) and
-`RestrictRealtime` (it refuses a realtime policy on a thread); a third,
-`ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
+drop-in fits the daemon, drops none of the capabilities named below and
+hides no process. It carries no `RestrictRealtime`, which would refuse a
+realtime policy on a person's own thread. One of its lines goes when IRQ
+tuning is built: `ProtectKernelTunables` (it makes `/proc/irq` read-only);
+another, `ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
 (other users' threads), write access to `/proc/irq/*` (root-owned files) and
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
@@ -438,8 +450,9 @@ re-prioritise any process.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.
-   - The acts the CLI has, for agents and, through `player web`, for the
-     controls in the pages. Not built.
+   - A person's own thread (affinity, nice, policy), for agents. Built.
+   - The other acts the CLI has, for agents and, through `player web`, for
+     the controls in the pages. Not built.
 5. The TUI: the views and the actions of the CLI.
 6. p-rover findings and p-usher state in the UI.
 
