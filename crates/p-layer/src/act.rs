@@ -26,6 +26,7 @@
 //!      "from":"0-3","to":"2-3","effective":"2"}
 //! 422 {"schema_version":1,"error":{"check":"nice_below_limit","class":"refused/not-allowed","message":"..."}}
 //! 400 {"schema_version":1,"error":{"check":"malformed","message":"the request is malformed"}}
+//! 500 {"schema_version":1,"error":{"check":"failed","message":"the act may have happened; the journal has the call"}}
 //! ```
 //!
 //! `effective` has the type of `from` and `to`. A refusal's `check` is [`Refusal::as_str`], its `class`
@@ -308,6 +309,12 @@ pub fn refused(refusal: Refusal, message: &str) -> Reply {
 #[must_use]
 pub fn malformed() -> Reply {
     error(StatusCode::BAD_REQUEST, "malformed", None, "the request is malformed")
+}
+
+/// 500, `failed`: the act may have happened. The cause is for the log, not the reply.
+#[must_use]
+pub fn failed() -> Reply {
+    error(StatusCode::INTERNAL_SERVER_ERROR, "failed", None, "the act may have happened; the journal has the call")
 }
 
 fn error(status: StatusCode, check: &str, class: Option<Class>, message: &str) -> Reply {
