@@ -11,7 +11,7 @@ section 9 are checked against that code by the test
 
 Where a rule comes from is given in brackets: an ADR draft by its file, the
 tracker item `port-mg0` by its name, or "chosen here" for what section 10
-lists as not decided.
+lists as chosen on this page.
 
 ## 1. The parts
 
@@ -470,12 +470,14 @@ Reason not recognised, `com.apple.LocalAuthentication` -1, text
 00 00 00 0c 01 6e 6f 20 73 75 63 68 20 6b 65 79
 ```
 
-## 10. Chosen here, not decided
+## 10. Chosen here
 
-Neither the ADR drafts nor the tracker fix these. Each is the simplest form
+Neither the ADR drafts nor the tracker fixed these. Each is the simplest form
 that makes the page complete, or, where it touches security, the stricter
-one. The operator or the designer may change any of them; a change is a new
-version (section 8).
+one. A change is a new version (section 8).
+
+All 19 points, and the questions 3a to 3e and 4a to 4e of `port-mg0` on
+this page and on presence-failed: decided by the operator on 2026-11-26, as chosen.
 
 1. **The words limit is 259 characters for every prompt**, whatever the
    fixed words' actual length, counted in Unicode scalar values. Other form:
