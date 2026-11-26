@@ -82,8 +82,18 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
 | Who | May |
 |---|---|
 | everyone | view everything (as `ps` does) |
-| a user | manage units of their own workspaces; tune their own threads |
+| a member of `user_group` | manage units of their own workspaces; tune their own threads |
 | admin (root or `admin_group`) | the above for every user; IRQ affinity, IRQ thread priority, kernel threads, enable lingering |
+
+Who may have changes made is decided by membership in the group that the
+setting `user_group` names, as primary or supplementary group, read from the
+account database at every act. The key has no default: the group is the
+site's. With the key absent or empty, or no such group, nobody may change
+anything, the views are unaffected, and `player check` names it and exits
+0. There is no uid range and no rule for root, for the service's account or
+for a login shell. A site that puts root into the group lets an approved
+call for login root retune any thread whose four uids are 0, within the
+target's limits. Not built.
 
 A thread is a person's own when all four of its uids (real, effective,
 saved, filesystem) equal the person's uid. A kernel thread is never
@@ -111,20 +121,20 @@ by one path for a person's agent and for a person's browser.
   open: the person, the call's identifier, the act. It decides nothing
   about who may what.
 - **The service's account and the change socket.** The account is
-  `player-svc`. Whoever holds it can act as any person with a login on the
-  host, within the table of what may be changed. The change socket is
+  `player-svc`. Whoever holds it can act as any member of `user_group`,
+  within the table of what may be changed. The change socket is
   root's, group `player-change`, mode 0660, in `/run/p-layer`; the daemon
   admits exactly the uid of the configured account. Two settings of the
   daemon, the account and the group, are looked up by name at start; an
   unknown name, uid 0 or gid 0 stops the start and fails `player check`.
   Without them no change socket is bound. Not built.
 - **The person becomes a uid.** The person named in the approval must be
-  a POSIX login that resolves on the host to a uid that is neither root
-  nor a system account. No such account, or no answer from the account
-  database, refuses the act. The daemon applies the authorization table
-  to that uid with the groups the host gives it; an admin act also needs
-  the delegation to name the admin group. The journal records the uid and
-  the call's identifier.
+  a POSIX login that resolves on the host to a uid. No such account, a uid
+  that two names share, or no answer from the account database refuses
+  the act. The daemon applies the authorization table to that uid with the
+  groups the host gives it, `user_group` among them (see Authorization); an
+  admin act also needs the delegation to name the admin group. The journal
+  records the uid and the call's identifier. Not built.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped
   into `ssh -L 8080:<socket of player web> host player web`. `player web`
@@ -333,6 +343,9 @@ sample_interval = "1s"               # at least 100ms
 id = "ltrace-net"
 command = "/usr/bin/ltrace -e socket+connect -o {out}"
 ```
+
+`user_group` names the group whose members may have changes made (see
+Authorization). It has no default; the group is the site's. Not built.
 
 ## Privileges
 
