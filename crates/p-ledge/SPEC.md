@@ -11,11 +11,14 @@ Atticus stays as it is.
 
 License: MIT OR Apache-2.0.
 
-Status: a skeleton. Two decisions are implemented with tests: `src/policy.rs`
-(section 3, the order of the four rules; not who a program is, and not what
-a login must carry) and `src/rating.rs` (section 4, the mode of a request).
-Nothing else exists: no socket, no key, no dialog. The name is a working
-name.
+Status: built with keys in files, which protect nothing against the user
+who runs pledge. `pledge serve` runs the SSH agent socket, the key holder
+process, the control socket, the dialogs on a terminal and the record, with
+the order of the four rules of section 3 in `src/policy.rs`. Approvals on
+`service.sock` (section 4) and the delegations of `pledge agents start`,
+`list` and `withdraw` are built, and so is the connection to the broker over
+TLS (stage 2). Not built: Secure Enclave keys and the presence check in
+hardware. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
