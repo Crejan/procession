@@ -100,10 +100,14 @@ saved, filesystem) equal the person's uid. A kernel thread is never
 changed for a person.
 
 Tuning limits for non-admins:
-- A FIFO or RR setting needs an affinity inside p-usher's allowed set (read
-  through p-roc from p-usher's status file when present and well-formed,
-  else from `/etc/p-usher.toml`); otherwise it is refused with the reason, since
-  p-usher would move the thread anyway.
+- A FIFO or RR setting, and an affinity for a thread that is FIFO or RR,
+  need an affinity inside p-usher's allowed set (read through p-roc from
+  p-usher's status file when present and well-formed, else from
+  `/etc/p-usher.toml`); otherwise they are refused with the reason, since
+  p-usher would move the thread anyway. An empty allowed set refuses
+  nothing. The set bounds no other change and never a thread whose result
+  is not realtime. An allowed set that cannot be read refuses these two
+  changes; it is never taken as empty.
 - The bound for raising a realtime priority and for lowering nice is the
   target process's own soft `RLIMIT_RTPRIO` and `RLIMIT_NICE`, read from
   `/proc` at the act, the same as `chrt` or `renice` by hand. Switching a
