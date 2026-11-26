@@ -366,7 +366,8 @@ In the archive: the two binaries under `bin`, the unit files, drop-ins and
 examples under `contrib`, one directory per crate (`p-layer`, `p-age`, `p-act`),
 `BUILD-INFO` with the commit, and a `SHA256SUMS` of its content. The
 archive's `player` is built with the feature `service`, so it carries
-`player service` (`BUILD-INFO` says `features: service`); the archive's
+`player service` (`BUILD-INFO` has the line
+`binary: player (package p-layer, features: service)`); the archive's
 p-layer directory under `contrib` holds `player.json` and the units of the service and its renewal with
 their drop-ins. A build with the test feature `service-tests` is refused.
 
@@ -386,6 +387,39 @@ without it takes the commit from git, with `-dirty` for changed tracked
 files, or says `unknown`). A role can assert the installed build by
 comparing the output of `/usr/local/bin/page --version` with
 `page 0.0.0 (built from <commit12>)`, and the same for `player`.
+
+### Which settings keys a release accepts
+
+`BUILD-INFO` has one line per settings file of `player`, which the archive's
+own `player keys` printed when it was packaged (`ci/package/README.md`):
+
+```
+keys: player /etc/p-layer.toml socket listen admin_group user_group sample_interval debug_wrapper debug_wrapper.id debug_wrapper.command change_socket_account change_socket_group
+keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key
+```
+
+What a roll-out compares before it writes a settings file: the line of
+`BUILD-INFO` that starts with `keys: player /etc/p-layer.toml ` (or
+`keys: player /etc/player.json `). Every top-level key it is about to write
+must be one of that line's space-separated words; if one is not, the
+release does not accept it. No such line means the release predates the
+mechanism. The line shows which keys a release accepts and cannot show a
+changed meaning of a key.
+
+For a release without the line, the keys to go by are those of commit
+`ab530d0` (read from the code at that commit):
+
+| File | Keys at `ab530d0` |
+|---|---|
+| `/etc/p-layer.toml` | `socket`, `listen`, `admin_group`, `max_user_priority`, `sample_interval`, `[[debug_wrapper]]` with `id` and `command` |
+| `/etc/player.json` | `host`, `service_key`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `broker` with `address`, `server_name`, `tls_root` and `site_ca`, `daemon_socket`, `host_key` |
+
+What changed after it, all in `/etc/p-layer.toml`: `change_socket_account`
+and `change_socket_group` came with commit `44a747e`; `user_group` came
+and `max_user_priority` went with commit `df7e2e6`. `/etc/player.json`
+has not changed since `ab530d0`. So a release without the line from
+`df7e2e6` or later refuses `max_user_priority`, and one from before
+`44a747e` refuses the three newer keys.
 
 ### The first archive for x86_64
 

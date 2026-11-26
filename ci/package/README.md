@@ -78,8 +78,10 @@ SHA256SUMS
 architecture, another commit) in the same directory stays. In the archive,
 under one directory named like it:
 
-- `BUILD-INFO`: the commit, each binary with package and features, the
-  toolchain, the distribution, the libc.
+- `BUILD-INFO`: the commit, each binary with package and features
+  (`binary: player (package p-layer, features: service)`), the settings
+  keys a binary accepts where it can say so, the toolchain, the
+  distribution, the libc.
 - `SHA256SUMS`: the digests of the other files.
 - a directory `bin` with the binaries, mode 0755.
 - a directory `contrib` with one directory per crate (`p-layer`, `p-age`,
@@ -94,6 +96,26 @@ sha256sum -c SHA256SUMS
 tar -xzf procession-<commit>-<architecture>-linux.tar.gz
 cd procession-<commit>-<architecture>-linux && sha256sum -c SHA256SUMS
 ```
+
+## The settings keys in BUILD-INFO
+
+After `player` is built and copied, the script runs the copied binary as
+`player keys` and adds each line it prints to `BUILD-INFO`, after the
+`binary: player` line, as `keys: player <line>`:
+
+```
+keys: player /etc/p-layer.toml socket listen admin_group user_group sample_interval debug_wrapper debug_wrapper.id debug_wrapper.command change_socket_account change_socket_group
+keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key
+```
+
+A line is the settings file's path, then the keys the binary accepts in
+it, separated by single spaces, in the order the code declares them; a key
+of a nested table follows its table as `table.key`. The list comes from the
+code that reads the file, not from a hand-kept list. If the run fails or
+prints nothing, packaging fails. The binary can run there because the
+archive is built on the architecture it is for. How a roll-out uses the
+lines: `doc/mvp-install.md`, section 4. The other binaries have no `keys`
+line yet.
 
 ## What is the same on every run, and what is not
 

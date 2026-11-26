@@ -7,7 +7,8 @@
 #   procession-<commit, 12 characters>-<architecture>-linux.tar.gz
 #   SHA256SUMS                      the digest of that archive (a line of another archive in it is kept)
 # and in the archive, under one directory of the same name:
-#   BUILD-INFO                      the commit, each binary with its package and features, the toolchain, the machine
+#   BUILD-INFO                      the commit, each binary with its package and features and the settings keys it
+#                                   accepts, the toolchain, the machine
 #   SHA256SUMS                      the digests of the files below
 #   bin/<binary>                    mode 0755
 #   contrib/<crate>/<file>          units and example files, under the crate they lie in, mode 0644
@@ -41,14 +42,16 @@ The checkout must be clean: no tracked file changed, no untracked file. The comm
 USAGE
 }
 
-# spec BINARY: sets PKG, FEATURES and CONTRIB (paths in the checkout) for a binary. Returns 1 for a name that is none.
+# spec BINARY: sets PKG, FEATURES, CONTRIB (paths in the checkout) and KEYS for a binary. Returns 1 for a name that is
+# none. KEYS is the subcommand that prints the settings keys the binary accepts, one line per file, or empty.
 # The one place that says how a binary is built and what ships beside it.
 spec() {
   FEATURES=
   CONTRIB=
+  KEYS=
   case "$1" in
     # With the service (`player service`), its example settings, and the example of what the shared service layer fixes.
-    player) PKG=p-layer; FEATURES=service
+    player) PKG=p-layer; FEATURES=service; KEYS=keys
       CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml crates/p-layer/contrib/player.json crates/p-layer/contrib/p-layer-agents.service crates/p-layer/contrib/p-layer-agents-hardening.conf crates/p-layer/contrib/p-layer-agents-setup.service crates/p-layer/contrib/p-layer-agents-setup.timer crates/p-layer/contrib/p-layer-agents-setup-hardening.conf crates/p-act/contrib/service-broker-form.json" ;;
     page) PKG=p-age
       CONTRIB="crates/p-age/contrib/page.service crates/p-age/contrib/page-hardening.conf crates/p-age/contrib/page.json crates/p-age/contrib/site.json crates/p-age/contrib/directory.json" ;;
@@ -176,6 +179,12 @@ for bin in $BINS; do
   [ -x "$EXE" ] || fail "$EXE is not an executable"
   cp "$EXE" "$WORK/$NAME/bin/$bin" || fail "cannot copy $EXE"
   echo "binary: $bin (package $PKG, features: ${FEATURES:-default})" >> "$INFO"
+  # The keys the built binary accepts, from itself: the archive is built on its target, so it runs here.
+  if [ -n "$KEYS" ]; then
+    LINES=$("$WORK/$NAME/bin/$bin" "$KEYS") || fail "$bin $KEYS failed, so BUILD-INFO cannot say which settings keys it accepts"
+    [ -n "$LINES" ] || fail "$bin $KEYS printed nothing, so BUILD-INFO cannot say which settings keys it accepts"
+    printf '%s\n' "$LINES" | sed "s|^|keys: $bin |" >> "$INFO" || fail "cannot write the keys of $bin"
+  fi
   # Each file under the name of the crate it lies in: crates/<crate>/contrib/<file> becomes contrib/<crate>/<file>.
   for f in $CONTRIB; do
     crate=${f#crates/}; crate=${crate%%/*}
