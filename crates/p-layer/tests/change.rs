@@ -1,4 +1,4 @@
-//! The change socket on a real Unix socket: its file, and who it serves. (A short directory as in `daemon.rs`; where
+//! The change socket on a real Unix socket: its file, who it serves, and `POST /act` on a fixture root. (A short directory as in `daemon.rs`; where
 //! the sandbox refuses the bind with EPERM a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.) No test
 //! here spawns a process: on macOS a child spawned while another thread binds inherits the listener.
 
@@ -12,8 +12,10 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use p_ermit::peer::{account_groups, account_id, account_of, group_id, own_gid, own_uid};
-use p_layer::config::ChangeAccess;
-use p_layer::server::{AppState, bind_change, change_socket_path, run, serve_change};
+use p_layer::config::{ChangeAccess, Config};
+use p_layer::engine::Engine;
+use p_layer::person;
+use p_layer::server::{AppState, ChangeSocket, bind_change, change_socket_path, run, serve_change};
 use p_layer::view::Sampler;
 use p_roc::Root;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -56,6 +58,12 @@ fn other_account() -> u32 {
         .expect("nobody or daemon")
 }
 
+/// An engine on an empty fixture tree under `dir`, with no `user_group`: nobody is entitled.
+fn engine(dir: &Path) -> Arc<Engine<person::System>> {
+    let root = Root::new(dir.join("proc"), dir.join("sys"), dir.join("dev"));
+    Arc::new(Engine::new(&Config::default(), person::System, root, dir.join("p-usher.toml")))
+}
+
 fn bound(path: &Path, gid: u32) -> Option<tokio::net::UnixListener> {
     match bind_change(path, gid) {
         Ok(listener) => Some(listener),
@@ -67,8 +75,9 @@ fn bound(path: &Path, gid: u32) -> Option<tokio::net::UnixListener> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_change_socket_is_bound_only_when_asked_with_its_group_and_0660_and_removed_on_stop() {
     let gid = own_other_group();
-    for change in [None, Some(ChangeAccess { uid: own_uid(), gid })] {
+    for access in [None, Some(ChangeAccess { uid: own_uid(), gid })] {
         let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+        let change = access.map(|access| ChangeSocket { access, engine: engine(dir.path()) });
         let sock = dir.path().join("p-layer.sock");
         let change_sock = change_socket_path(&sock);
         let sampler = Sampler::new(
@@ -89,19 +98,19 @@ async fn the_change_socket_is_bound_only_when_asked_with_its_group_and_0660_and_
             skipped::<()>(&e);
             return;
         }
-        let expected = change.map(|c| (own_uid(), c.gid, 0o660));
-        assert_eq!(*seen.lock().unwrap(), Some(expected), "{change:?}");
-        assert!(!sock.exists() && !change_sock.exists(), "{change:?}: a socket file is left");
+        let expected = access.map(|c| (own_uid(), c.gid, 0o660));
+        assert_eq!(*seen.lock().unwrap(), Some(expected), "{access:?}");
+        assert!(!sock.exists() && !change_sock.exists(), "{access:?}: a socket file is left");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_configured_account_is_admitted_and_refused_every_act_as_not_built() {
+async fn the_configured_account_is_admitted_and_a_path_other_than_act_is_not_built() {
     let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
     let path = dir.path().join("change.sock");
     let Some(listener) = bound(&path, own_gid()) else { return };
     let (_stop, rx) = watch::channel(false);
-    tokio::spawn(serve_change(listener, own_uid(), rx));
+    tokio::spawn(serve_change(listener, own_uid(), engine(dir.path()), rx));
     for (method, route) in [("GET", "/api/host"), ("POST", "/api/changes"), ("GET", "/ws")] {
         let stream = UnixStream::connect(&path).await.unwrap();
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
@@ -122,11 +131,52 @@ async fn another_account_is_dropped_without_a_word() {
     let path = dir.path().join("change.sock");
     let Some(listener) = bound(&path, own_gid()) else { return };
     let (_stop, rx) = watch::channel(false);
-    tokio::spawn(serve_change(listener, other_account(), rx));
+    tokio::spawn(serve_change(listener, other_account(), engine(dir.path()), rx));
     let mut stream = UnixStream::connect(&path).await.unwrap();
     let _ = stream.write_all(b"GET /api/host HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
     let mut answer = Vec::new();
     let read = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
     assert!(read.is_ok(), "the connection was neither answered nor closed");
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+}
+
+/// One raw request on its own connection; the status and the JSON body of the answer, read to the close.
+async fn exchange(path: &Path, request: &[u8]) -> (u16, serde_json::Value) {
+    let mut stream = UnixStream::connect(path).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await.unwrap().unwrap();
+    let text = String::from_utf8(answer).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or_else(|| panic!("no head: {text}"));
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("no status: {head}"));
+    (status, serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}")))
+}
+
+fn post_act(body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "POST /act HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    [head.as_bytes(), body].concat()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_act_is_answered_with_the_refusals_class_and_an_oversized_body_with_413() {
+    let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let path = dir.path().join("change.sock");
+    let Some(listener) = bound(&path, own_gid()) else { return };
+    let (_stop, rx) = watch::channel(false);
+    tokio::spawn(serve_change(listener, own_uid(), engine(dir.path()), rx));
+    let login = account_of(own_uid()).expect("this account's login");
+    let act = serde_json::json!({
+        "schema_version": 1, "login": login, "call_id": "3f1c2a4e-9b7d-4c2e-8f10-2a3b4c5d6e7f", "tgid": 4242,
+        "tid": 4243, "start_time": 987_654, "comm": "worker", "knob": "nice", "from": 0, "to": 5,
+    });
+    let (status, body) = exchange(&path, &post_act(act.to_string().as_bytes())).await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["error"]["check"], "person_not_entitled", "{body}");
+    assert_eq!(body["error"]["class"], "refused/not-allowed", "{body}");
+
+    let (status, body) = exchange(&path, &post_act(&vec![b' '; p_layer::act::MAX_BODY_BYTES + 1])).await;
+    assert_eq!((status, body["error"]["check"].as_str()), (413, Some("too_large")), "{body}");
 }

@@ -1,6 +1,7 @@
-//! The routes and the listeners. Read-only, `GET` only: the pages `/`, `/threads`, `/irqs`, `/kernel`, their
-//! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`. The change
-//! socket admits one account and answers every request with the refusal `not_built`.
+//! The routes and the listeners. The view socket and the TCP listener are read-only, `GET` only: the pages `/`,
+//! `/threads`, `/irqs`, `/kernel`, their assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}`
+//! and the WebSocket at `/ws`. The change socket admits one account and serves `POST /act` (`crate::act`), one
+//! request per connection; every other path on it is refused `not_built`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -19,7 +20,10 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+use crate::act::{self, MAX_BODY_BYTES};
 use crate::config::{CHANGE_SOCKET_NAME, ChangeAccess};
+use crate::engine::Engine;
+use crate::person;
 use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
 
@@ -285,17 +289,25 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new().fallback(dispatch).with_state(state)
 }
 
-/// `max_buf`: the most bytes hyper buffers for a request's head; `None` is hyper's default. `slot` is released when
-/// the connection and any WebSocket session on it end.
-async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, slot: Slot, max_buf: Option<usize>)
+/// Which socket a connection came in on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Served {
+    /// The view socket or the TCP listener: hyper's buffer, keep-alive.
+    Views,
+    /// The change socket: [`MAX_CHANGE_REQUEST_BYTES`] of buffer, one request per connection.
+    Change,
+}
+
+/// `slot` is released when the connection and any WebSocket session on it end.
+async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, slot: Slot, served: Served)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let service = TowerToHyperService::new(app.layer(Extension(caller)).layer(Extension(slot)));
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
-    if let Some(max) = max_buf {
-        http.max_buf_size(max);
+    if served == Served::Change {
+        http.max_buf_size(MAX_CHANGE_REQUEST_BYTES).keep_alive(false);
     }
     let _ = http.serve_connection(TokioIo::new(io), service).with_upgrades().await;
 }
@@ -435,7 +447,7 @@ pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdo
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 let Some(own) = per_uid.take(uid, MAX_CONNECTIONS_PER_UID) else { continue };
                 let (app, slot) = (app.clone(), Slot::new(permit, Some(own)));
-                tokio::spawn(serve_connection(stream, app, caller, slot, None));
+                tokio::spawn(serve_connection(stream, app, caller, slot, Served::Views));
             }
         }
     }
@@ -450,18 +462,117 @@ pub const MAX_CHANGE_CONNECTIONS: usize = 8;
 /// The most bytes of a request's head on the change socket.
 pub const MAX_CHANGE_REQUEST_BYTES: usize = 64 * 1024;
 
-/// The answer to every request on the change socket: no act is built.
-async fn change_not_built() -> Response {
-    refusal(StatusCode::NOT_FOUND, "not_built", "no act is built on the change socket")
+/// How long the body of `POST /act` may take to arrive once its head is read.
+pub const CHANGE_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the change socket serves with: the one account it admits, and the engine of `POST /act`. The engine exists
+/// only where the change socket is configured.
+pub struct ChangeSocket {
+    /// The account admitted and the socket's group.
+    pub access: ChangeAccess,
+    /// The engine every act runs through.
+    pub engine: Arc<Engine<person::System>>,
+}
+
+/// What the change socket's handler works on.
+struct ChangeState {
+    engine: Arc<Engine<person::System>>,
+    /// The change socket's one throttle, for dropped peers and malformed acts alike.
+    throttle: Arc<Mutex<p_ermit::peer::Throttle>>,
+}
+
+/// Why a path other than `/act` on the change socket is refused.
+const NOT_BUILT: &str = "only POST /act is built on the change socket";
+
+/// The value of the one header `name`; `None` when it is absent, repeated or not text.
+fn one_header<'a>(headers: &'a HeaderMap, name: &header::HeaderName) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    }
+}
+
+/// `Host` a loopback name, no `Origin`, the path `/act`, `POST`, `Content-Type: application/json` and one
+/// `Content-Length` of at most [`MAX_BODY_BYTES`]; otherwise the status, the check and why. Nothing of the body is
+/// read.
+fn check_act_head(req: &Request) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    let headers = req.headers();
+    check_host(headers).map_err(|why| (StatusCode::FORBIDDEN, "host", why))?;
+    if headers.contains_key(header::ORIGIN) {
+        return Err((StatusCode::FORBIDDEN, "origin", "a request with Origin is refused"));
+    }
+    if req.uri().path() != "/act" {
+        return Err((StatusCode::NOT_FOUND, "not_built", NOT_BUILT));
+    }
+    if req.method() != Method::POST {
+        return Err((StatusCode::METHOD_NOT_ALLOWED, "method", "only POST is built on /act"));
+    }
+    if one_header(headers, &header::CONTENT_TYPE) != Some("application/json") {
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type", "not application/json"));
+    }
+    let Some(length) = one_header(headers, &header::CONTENT_LENGTH).and_then(|v| v.parse::<usize>().ok()) else {
+        return Err((StatusCode::LENGTH_REQUIRED, "length", "not exactly one Content-Length"));
+    };
+    if length > MAX_BODY_BYTES {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the body is over 4096 bytes"));
+    }
+    Ok(())
+}
+
+fn replied(reply: act::Reply) -> Response {
+    json(reply.status, reply.body)
+}
+
+/// `POST /act`: the head checked, the body read and parsed, then the act on a blocking thread with the real knobs
+/// under the engine's root, its journal line on stderr.
+async fn change_dispatch(State(state): State<Arc<ChangeState>>, req: Request) -> Response {
+    if let Err((status, check, why)) = check_act_head(&req) {
+        return refusal(status, check, why);
+    }
+    let malformed = |why: &str| {
+        let line = format!("{CHANGE_LABEL}: a malformed act: {}", p_ermit::text::escape_clipped(why, 256).text);
+        state.throttle.lock().unwrap_or_else(PoisonError::into_inner).report(&line, &mut |l| eprintln!("{l}"));
+        replied(act::malformed())
+    };
+    let read = axum::body::to_bytes(req.into_body(), MAX_BODY_BYTES);
+    let body = match tokio::time::timeout(CHANGE_BODY_TIMEOUT, read).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(e)) => return malformed(&format!("the body was not read: {e}")),
+        Err(_) => return malformed("the body did not arrive in time"),
+    };
+    let request = match act::parse(&body) {
+        Ok(request) => request,
+        Err(why) => return malformed(&why.0),
+    };
+    let engine = Arc::clone(&state.engine);
+    let call = p_ermit::text::escape_clipped(&request.call_id, 64).text;
+    let acted = tokio::task::spawn_blocking(move || {
+        let mut knobs = p_roc::sys::SystemKnobs { root: engine.root().clone() };
+        engine.act(&request, &mut knobs, &mut |line| eprintln!("{line}"))
+    });
+    match acted.await {
+        Ok(reply) => replied(reply),
+        Err(_) => {
+            eprintln!("player: act call={call} result=failed:worker_stopped");
+            replied(act::failed())
+        }
+    }
 }
 
 /// Serves the change socket until `shutdown` turns true. Only a peer of user `uid` is served; any other is
 /// dropped unanswered, with one throttled line on stderr.
-pub async fn serve_change(listener: UnixListener, uid: u32, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve_change(
+    listener: UnixListener,
+    uid: u32,
+    engine: Arc<Engine<person::System>>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle};
-    let app = Router::new().fallback(change_not_built);
+    let throttle = Arc::new(Mutex::new(Throttle::new("player", LOG_INTERVAL)));
+    let state = Arc::new(ChangeState { engine, throttle: Arc::clone(&throttle) });
+    let app = Router::new().fallback(change_dispatch).with_state(state);
     let slots = Arc::new(Semaphore::new(MAX_CHANGE_CONNECTIONS));
-    let mut throttle = Throttle::new("player", LOG_INTERVAL);
     let admitted = [uid];
     let policy = Policy::Uids(&admitted);
     loop {
@@ -469,19 +580,24 @@ pub async fn serve_change(listener: UnixListener, uid: u32, mut shutdown: watch:
             _ = shutdown.changed() => return,
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
-                let mut log = |line: &str| eprintln!("{line}");
-                let Some(peer) = p_ermit::peer::accept(&stream, &policy, CHANGE_LABEL, &mut throttle, &mut log)
-                else {
-                    continue;
+                let admitted = {
+                    let mut log = |line: &str| eprintln!("{line}");
+                    let mut throttle = throttle.lock().unwrap_or_else(PoisonError::into_inner);
+                    p_ermit::peer::accept(&stream, &policy, CHANGE_LABEL, &mut throttle, &mut log).and_then(|peer| {
+                        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                            let why = format!(
+                                "{CHANGE_LABEL}: a connection over the cap of {MAX_CHANGE_CONNECTIONS} was dropped"
+                            );
+                            throttle.report(&why, &mut log);
+                            return None;
+                        };
+                        Some((peer, permit))
+                    })
                 };
-                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
-                    let why = format!("{CHANGE_LABEL}: a connection over the cap of {MAX_CHANGE_CONNECTIONS} was dropped");
-                    throttle.report(&why, &mut log);
-                    continue;
-                };
+                let Some((peer, permit)) = admitted else { continue };
                 let (app, caller) = (app.clone(), Caller::Local { uid: peer.uid(), gid: peer.gid() });
                 let slot = Slot::new(permit, None);
-                tokio::spawn(serve_connection(stream, app, caller, slot, Some(MAX_CHANGE_REQUEST_BYTES)));
+                tokio::spawn(serve_connection(stream, app, caller, slot, Served::Change));
             }
         }
     }
@@ -498,7 +614,7 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                tokio::spawn(serve_connection(stream, app.clone(), Caller::Tcp, Slot::new(permit, None), None));
+                tokio::spawn(serve_connection(stream, app.clone(), Caller::Tcp, Slot::new(permit, None), Served::Views));
             }
         }
     }
@@ -513,7 +629,7 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
 pub async fn run(
     state: Arc<AppState>,
     socket: &Path,
-    change: Option<ChangeAccess>,
+    change: Option<ChangeSocket>,
     tcp: Option<SocketAddr>,
     stop: impl Future<Output = ()>,
 ) -> Result<(), String> {
@@ -522,12 +638,12 @@ pub async fn run(
     let mut files = vec![socket.to_path_buf()];
     let mut tasks = vec![tokio::spawn(serve_unix(Arc::clone(&state), unix, rx.clone()))];
     let mut result = Ok(());
-    if let Some(access) = change {
+    if let Some(ChangeSocket { access, engine }) = change {
         let path = change_socket_path(socket);
         match bind_change(&path, access.gid) {
             Ok(listener) => {
                 files.push(path);
-                tasks.push(tokio::spawn(serve_change(listener, access.uid, rx.clone())));
+                tasks.push(tokio::spawn(serve_change(listener, access.uid, engine, rx.clone())));
             }
             Err(e) => result = Err(format!("{}: cannot bind the change socket: {e}", path.display())),
         }

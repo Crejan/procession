@@ -119,6 +119,12 @@ impl<A: Accounts> Engine<A> {
         }
     }
 
+    /// Where the engine reads: the real knobs of an act belong under the same root.
+    #[must_use]
+    pub fn root(&self) -> &Root {
+        &self.root
+    }
+
     /// The acts of `uid` in the record, oldest first.
     #[must_use]
     pub fn acts_of(&self, uid: u32) -> Vec<Act> {

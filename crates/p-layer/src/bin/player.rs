@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_layer::config::{self, Config};
+use p_layer::engine::Engine;
+use p_layer::person;
 use p_layer::server::{self, AppState};
 use p_layer::view::Sampler;
 use p_layer::{client, table};
@@ -260,7 +262,10 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
 
 fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let cfg = load(path)?;
-    let change = cfg.change_access()?;
+    let change = cfg.change_access()?.map(|access| {
+        let engine = Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH);
+        server::ChangeSocket { access, engine: Arc::new(engine) }
+    });
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
     let state = Arc::new(AppState::new(sampler, cfg.sample_interval));
     let runtime = tokio::runtime::Builder::new_multi_thread()

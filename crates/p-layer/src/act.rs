@@ -1,4 +1,4 @@
-//! The body of `POST /act` on the change socket, and the replies to it. Wired to nothing yet.
+//! The body of `POST /act` on the change socket, and the replies to it. The socket's head checks are `server`'s.
 //!
 //! A request is one JSON object of at most [`MAX_BODY_BYTES`]; every member is required and no other is
 //! allowed. `knob` names the knob, and `from` and `to` are its values at the top level, typed by it:
