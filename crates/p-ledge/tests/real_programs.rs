@@ -194,31 +194,22 @@ fn a_blocked_program_stays_blocked_and_a_second_pledge_serve_is_refused() {
     assert!(history.iter().any(|e| e["event"] == "program-blocked"), "and the block itself is an event");
 }
 
-/// Admitting a program generally takes its name typed on a terminal; the same name from a file is refused, so a
-/// program that can only write cannot admit.
+/// Admitting a program generally waits for the yes in the dialog of `pledge serve`, so a program that can only write to
+/// the control socket cannot admit; the command line itself asks nothing.
 #[test]
-fn admitting_generally_takes_the_name_only_from_a_terminal() {
-    if !pty_usable() {
-        return;
-    }
-    let server = Server::start("admit-terminal", None);
-    let typed = server._dir.join("typed");
-    fs::write(&typed, "/usr/bin/git\n").expect("write");
-    let piped = server
-        .command(&["programs", "admit", "/usr/bin/git"])
-        .stdin(fs::File::open(&typed).expect("open"))
-        .output()
-        .expect("run");
-    assert_eq!(piped.status.code(), Some(4), "{}", text(&piped));
-    assert!(text(&piped).contains("there is no terminal"), "{}", text(&piped));
+fn admitting_generally_waits_for_the_yes_in_the_dialog_of_pledge_serve() {
+    let mut server = Server::start("admit-confirm", None);
+    server.answer("n\n");
+    let declined = run(&mut server.command(&["programs", "admit", "/usr/bin/git"]));
+    assert_eq!(declined.status.code(), Some(4), "{}", text(&declined));
+    assert!(text(&declined).contains("presence-denied"), "{}", text(&declined));
     assert!(!server.ok(&["programs", "list"]).contains("/usr/bin/git"));
 
-    let mut terminal = server.on_terminal(&["programs", "admit", "/usr/bin/git"]);
-    terminal.read_until("generally (/usr/bin/git): ", PATIENCE).expect("the question");
-    terminal.type_line("/usr/bin/git").expect("type");
-    let status = terminal.wait(PATIENCE).expect("ends");
-    assert_eq!(status.code(), Some(0), "{}", terminal.read_available());
+    server.answer("y\n");
+    let admitted = run(&mut server.command(&["programs", "admit", "/usr/bin/git"]));
+    assert_eq!(admitted.status.code(), Some(0), "{}", text(&admitted));
     assert!(server.ok(&["programs", "list"]).contains("admitted /usr/bin/git"));
+    server.wait_for("admit generally the program /usr/bin/git");
 }
 
 /// `pledge serve` on a terminal asks there, and the line typed while the dialog is open answers it.

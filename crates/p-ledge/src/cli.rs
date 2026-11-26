@@ -2,7 +2,7 @@
 //! hidden `key-holder`. Exit codes: 0 done, 2 usage, 3 failed, 4 refused (a
 //! rule or the person said no).
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -248,26 +248,13 @@ fn programs_verb(mut args: Vec<String>) -> Done {
             }
             Ok(0)
         }
-        (Some("admit"), Some(program), None) => {
-            // Admitting generally asks for the program's name to be typed, not for a click.
-            // SAFETY: isatty only reads the descriptor's type.
-            if unsafe { libc::isatty(0) } != 1 {
-                return Err(Failure::Refused(
-                    "admitting a program asks for its name to be typed, and there is no terminal".into(),
-                ));
+        // What widens is confirmed in the dialog of pledge serve; the command line asks nothing.
+        (Some(command @ ("admit" | "block" | "forget")), Some(program), None) => {
+            let mut args = json!({"program": program});
+            if command == "admit" {
+                args["scope"] = json!("generally");
             }
-            print!("Type the program's name to admit it generally ({}): ", outside::text(program));
-            io::stdout().flush().map_err(Error::io("writing"))?;
-            let mut typed = String::new();
-            io::stdin().lock().read_line(&mut typed).map_err(Error::io("reading"))?;
-            if typed.trim_end_matches(['\n', '\r']) != program {
-                return Err(Failure::Refused("the name typed is not the program's".into()));
-            }
-            client(&paths)?.call("programs.admit", json!({"program": program, "scope": "generally"}))?;
-            Ok(0)
-        }
-        (Some(command @ ("block" | "forget")), Some(program), None) => {
-            client(&paths)?.call(&format!("programs.{command}"), json!({"program": program}))?;
+            client(&paths)?.call(&format!("programs.{command}"), args)?;
             Ok(0)
         }
         _ => Err(Failure::Usage("programs list | admit PROGRAM | block PROGRAM | forget PROGRAM".into())),

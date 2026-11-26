@@ -158,6 +158,12 @@ impl Policy {
         self.standing.iter().map(|(program, standing)| (program.as_str(), *standing))
     }
 
+    /// What was decided about `program`, if anything.
+    #[must_use]
+    pub fn standing(&self, program: &str) -> Option<Standing> {
+        self.standing.get(program).copied()
+    }
+
     /// Set what was decided about `program` (used when state is loaded).
     pub fn set_standing(&mut self, program: impl Into<String>, standing: Standing) {
         self.standing.insert(program.into(), standing);

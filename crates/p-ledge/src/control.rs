@@ -6,6 +6,12 @@
 //! is answered with one `error` and the connection is closed. This is the
 //! framing of `service.sock` too (the shared exchange's: 96 KiB per line, ten
 //! seconds from the first byte).
+//!
+//! What widens what a program may do (`programs.admit`, `programs.forget` of a
+//! blocked program) takes effect only after the person's yes in pledge's own
+//! dialog; a no or a timeout is `presence-denied` and changes nothing. What
+//! only narrows (`programs.block`, forgetting an admission) needs the socket
+//! alone.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -20,7 +26,7 @@ use crate::agents;
 use crate::delegations::Delegation;
 use crate::dialog::{Outcome, Wait};
 use crate::holder::{Ask, Ending, KeyType, Protection};
-use crate::policy::{Admission, Standing, login_use};
+use crate::policy::{Admission, Policy, Standing, login_use};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
 
 /// The longest line, on every transport.
@@ -273,17 +279,10 @@ fn dispatch(shared: &Shared, name: &str, args: Value, pending: &mut Vec<Delegati
             if args.scope.as_deref().is_some_and(|scope| scope != "generally") {
                 return Err(Code::BadArguments);
             }
-            program_decision(shared, &args.program, Some(Admission::AdmitGenerally), "program-admitted")
+            program_decision(shared, &args.program, ProgramChange::AdmitGenerally)
         }
-        "programs.block" => program_decision(
-            shared,
-            &arguments::<ProgramArgs>(args)?.program,
-            Some(Admission::Block),
-            "program-blocked",
-        ),
-        "programs.forget" => {
-            program_decision(shared, &arguments::<ProgramArgs>(args)?.program, None, "program-forgotten")
-        }
+        "programs.block" => program_decision(shared, &arguments::<ProgramArgs>(args)?.program, ProgramChange::Block),
+        "programs.forget" => program_decision(shared, &arguments::<ProgramArgs>(args)?.program, ProgramChange::Forget),
         "agents.start" => {
             let (data, delegation) = agents::start(shared, arguments(args)?)?;
             pending.push(delegation);
@@ -485,21 +484,70 @@ fn programs_list(shared: &Shared) -> Result<Value, Code> {
     Ok(json!({"programs": programs}))
 }
 
-fn program_decision(shared: &Shared, program: &str, answer: Option<Admission>, event: &str) -> Result<Value, Code> {
+/// What a `programs.*` command changes about a program.
+#[derive(Clone, Copy)]
+enum ProgramChange {
+    AdmitGenerally,
+    Block,
+    Forget,
+}
+
+impl ProgramChange {
+    /// The question for the person if the change widens what `program` may do; `None` if it only narrows. The
+    /// program comes last, so that none of pledge's words follow it.
+    fn widening_question(self, policy: &Policy, program: &str) -> Option<String> {
+        match self {
+            Self::AdmitGenerally => Some(format!("admit generally the program {program}")),
+            Self::Block => None,
+            Self::Forget => (policy.standing(program) == Some(Standing::Blocked))
+                .then(|| format!("forget the block on the program {program}")),
+        }
+    }
+
+    fn apply(self, policy: &mut Policy, program: &str) {
+        match self {
+            Self::AdmitGenerally => {
+                policy.admit(program, Admission::AdmitGenerally);
+            }
+            Self::Block => {
+                policy.admit(program, Admission::Block);
+            }
+            Self::Forget => policy.forget(program),
+        }
+    }
+
+    fn record(self, shared: &Shared, program: &str) {
+        match self {
+            Self::AdmitGenerally => {
+                shared.event("program-admitted", json!({"program": program, "scope": "generally"}));
+            }
+            Self::Block => shared.event("program-blocked", json!({"program": program})),
+            Self::Forget => shared.event("program-forgotten", json!({"program": program})),
+        }
+    }
+}
+
+/// What only narrows is applied at once. What widens (admitting generally, lifting a block) waits for the
+/// person's yes in pledge's own dialog: a program that can write to this socket admits nothing.
+fn program_decision(shared: &Shared, program: &str, change: ProgramChange) -> Result<Value, Code> {
     if program.is_empty() || !is_showable(program) {
         return Err(Code::BadArguments);
     }
-    {
+    // Read and applied under one lock, so that a block set meanwhile is not lifted unasked.
+    let question = {
         let mut policy = shared.policy.lock().map_err(|_| Code::Unavailable)?;
-        match answer {
-            Some(answer) => {
-                policy.admit(program, answer);
-            }
-            None => policy.forget(program),
+        let question = change.widening_question(&policy, program);
+        if question.is_none() {
+            change.apply(&mut policy, program);
         }
+        question
+    };
+    if let Some(question) = question {
+        presence(shared, &question)?;
+        change.apply(&mut *shared.policy.lock().map_err(|_| Code::Unavailable)?, program);
     }
     shared.save_programs().map_err(|_| Code::Unavailable)?;
-    shared.event(event, json!({"program": program}));
+    change.record(shared, program);
     Ok(json!({}))
 }
 
@@ -643,26 +691,52 @@ mod tests {
         assert_eq!(call(&mut conn, "keys.list", json!({}))["data"]["keys"].as_array().map(Vec::len), Some(0));
     }
 
+    fn programs(conn: &mut UnixStream) -> Value {
+        call(conn, "programs.list", json!({}))["data"]["programs"].clone()
+    }
+
     #[test]
-    fn decisions_about_programs_are_made_listed_remembered_and_recorded() {
-        let rig = Rig::new([]);
+    fn decisions_about_programs_are_made_listed_remembered_and_recorded_and_what_widens_is_confirmed() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(true)), Outcome::Answer(Answer::Yes(true))]);
         let mut conn = connect(&rig);
         assert_eq!(
             call(&mut conn, "programs.admit", json!({"program": "/usr/bin/git", "scope": "generally"}))["result"],
             "ok"
         );
         assert_eq!(call(&mut conn, "programs.block", json!({"program": "/usr/bin/curl"}))["result"], "ok");
-        let listed = call(&mut conn, "programs.list", json!({}));
         assert_eq!(
-            listed["data"]["programs"],
+            programs(&mut conn),
             json!([{"program": "/usr/bin/curl", "state": "blocked"}, {"program": "/usr/bin/git", "state": "admitted"}])
         );
         assert_eq!(call(&mut conn, "programs.forget", json!({"program": "/usr/bin/curl"}))["result"], "ok");
-        assert_eq!(call(&mut conn, "programs.list", json!({}))["data"]["programs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(programs(&mut conn).as_array().map(Vec::len), Some(1));
         let saved = std::fs::read_to_string(rig.dir.path().join("programs.json")).expect("saved");
         assert!(saved.contains("admitted") && !saved.contains("blocked"), "{saved}");
         let events: Vec<_> = rig.record().iter().filter_map(|e| e["event"].as_str().map(str::to_owned)).collect();
         assert_eq!(events, ["program-admitted", "program-blocked", "program-forgotten"]);
+        assert_eq!(
+            rig.shown(),
+            ["confirm admit generally the program /usr/bin/git", "confirm forget the block on the program /usr/bin/curl"],
+            "the block asked nothing"
+        );
+    }
+
+    #[test]
+    fn without_the_persons_yes_a_socket_writer_admits_nothing_and_lifts_no_block() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(false)), Outcome::Timeout, Outcome::Answer(Answer::Yes(false))]);
+        let mut conn = connect(&rig);
+        assert_eq!(call(&mut conn, "programs.block", json!({"program": "/usr/bin/curl"}))["result"], "ok");
+        for (name, program) in
+            [("programs.admit", "/usr/bin/git"), ("programs.admit", "/usr/bin/git"), ("programs.forget", "/usr/bin/curl")]
+        {
+            let reply = call(&mut conn, name, json!({"program": program}));
+            assert_eq!(reply["error"], "presence-denied", "{name} {program}");
+        }
+        assert_eq!(programs(&mut conn), json!([{"program": "/usr/bin/curl", "state": "blocked"}]));
+        let saved = std::fs::read_to_string(rig.dir.path().join("programs.json")).expect("saved");
+        assert!(!saved.contains("/usr/bin/git"), "{saved}");
+        let events: Vec<_> = rig.record().iter().filter_map(|e| e["event"].as_str().map(str::to_owned)).collect();
+        assert_eq!(events, ["program-blocked"]);
     }
 
     #[test]
