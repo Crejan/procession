@@ -159,8 +159,10 @@ contains.
   always (pledge creates it; the signer in the sandbox refuses any other);
   the issuing key, a person's delegation key, is P-256 or Ed25519. Every
   other key in this document is Ed25519 or ECDSA P-256. Any other type is
-  refused, with an error that names it; a person's keys are P-256
-  because the Secure Enclave makes nothing else, and a host needs an Ed25519
+  refused, with an error that names it; a person's keys may be of either
+  type. pledge with its keys in files makes Ed25519 by default and P-256
+  with `--type ecdsa-p256`; a key in the Secure Enclave will be P-256,
+  because the Secure Enclave makes nothing else. A host needs an Ed25519
   or P-256 host key to run a service.
 
 ```
