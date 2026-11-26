@@ -30,9 +30,12 @@ generally" can be said over the socket alone.
   key holder's rules; the command line only writes the bytes it is given. The
   alternative, the command line making the key and sending only the public
   part, would put a private key under no rule of pledge's.
-- **`programs.admit` with `generally` needs the program's name typed on a
-  terminal**, so a program that can only write to the socket cannot admit
-  anything. In the hardware form the peer's code signature covers it as well.
+- **`programs.admit` with `generally` needs the person's yes in pledge's own
+  dialog** (the key holder where it asks, else the terminal of
+  `pledge serve`), and so does `programs.forget` of a blocked program; no
+  name is typed on the command line. So a program that can only write to the
+  socket cannot admit anything. In the hardware form the peer's code
+  signature covers it as well.
 - What only takes something away (`programs.block`, `agents.withdraw`) needs no
   more than the socket. What widens what a program or an agent may do has a
   check of its own (`doc/approvals.md`, R3).

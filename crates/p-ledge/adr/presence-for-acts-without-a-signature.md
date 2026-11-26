@@ -10,10 +10,11 @@ status: proposed
 ## Context
 
 Some answers of the person end in no signature: admitting a program generally
-or blocking it, the two ceilings of a delegation (they stay in pledge and are
-not in the certificate), making a key and retiring one. No key can enforce a
-presence check for these. A fifth key that signs rule changes would bind them
-to hardware, with a purpose nobody outside pledge verifies.
+or lifting its block, the two ceilings of a delegation (they stay in pledge and
+are not in the certificate), making a key and retiring one. Blocking a program
+only narrows and asks nothing. No key can enforce a presence check for these.
+A fifth key that signs rule changes would bind them to hardware, with a purpose
+nobody outside pledge verifies.
 
 ## Decision
 
