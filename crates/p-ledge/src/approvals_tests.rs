@@ -1020,6 +1020,51 @@ fn a_resubmission_while_a_cancel_is_written_is_a_new_request_and_is_answered() {
 }
 
 #[test]
+fn a_submission_after_the_last_cancel_before_the_dialog_closed_is_a_new_request_with_its_own_dialog() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let closing = Gate::default();
+    lab.rig.dialogs.gate_closing(closing.clone());
+    closing.close();
+    lab.rig.dialogs.push(hold());
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    let hash = request.hash().to_string();
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    settle(|| received(&lab, &request));
+    svc.cancel(&request);
+    closing.wait_for(1);
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    svc.submit(&request, &sig);
+    settle(|| lab.rig.shared.approvals.late(&hash) == Some(1));
+    closing.open();
+    approval(&svc.answer());
+    assert_eq!(shown(&lab).len(), 2, "a dialog of its own");
+    assert_eq!(lab.results(), [("cancelled".to_owned(), None), ("approved".to_owned(), None)]);
+}
+
+#[test]
+fn a_submission_after_the_last_cancel_while_a_decline_is_kept_gets_the_decline() {
+    let (mut lab, gate) = gated();
+    let agent = lab.default_agent();
+    lab.rig.dialogs.push(no());
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    let hash = request.hash().to_string();
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    gate.wait_for(1);
+    svc.cancel(&request);
+    svc.submit(&request, &sig);
+    settle(|| lab.rig.shared.approvals.late(&hash) == Some(1));
+    gate.open();
+    let answer = svc.answer();
+    assert!(matches!(answer.outcome, Result_::Declined), "{answer:?}");
+    assert_eq!(dialogs(&lab), 1, "put to the person once");
+    assert_eq!(lab.results(), [("declined".to_owned(), None)]);
+}
+
+#[test]
 fn the_same_malformed_bytes_from_two_connections_at_once_are_both_answered_and_recorded_once() {
     let (lab, gate) = gated();
     let bytes = b"this is not a request";

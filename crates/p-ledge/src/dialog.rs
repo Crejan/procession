@@ -275,6 +275,8 @@ pub struct Scripted {
     answers: Mutex<std::collections::VecDeque<Outcome<Answer>>>,
     /// Every dialog that was shown: its text.
     pub shown: Mutex<Vec<String>>,
+    /// Where a held dialog that was cancelled stops before it closes.
+    closing: Mutex<Option<crate::testing::Gate>>,
 }
 
 /// One scripted answer.
@@ -292,7 +294,16 @@ pub enum Answer {
 #[cfg(test)]
 impl Scripted {
     pub fn new(answers: impl IntoIterator<Item = Outcome<Answer>>) -> Self {
-        Self { answers: Mutex::new(answers.into_iter().collect()), shown: Mutex::new(Vec::new()) }
+        Self {
+            answers: Mutex::new(answers.into_iter().collect()),
+            shown: Mutex::new(Vec::new()),
+            closing: Mutex::default(),
+        }
+    }
+
+    /// From now on a held dialog that was cancelled closes only when `gate` lets it pass.
+    pub(crate) fn gate_closing(&self, gate: crate::testing::Gate) {
+        *self.closing.lock().expect("lock") = Some(gate);
     }
 
     /// Adds an answer for a dialog still to come.
@@ -305,10 +316,14 @@ impl Scripted {
         self.answers.lock().expect("lock").pop_front().unwrap_or(Outcome::Unavailable)
     }
 
-    fn hold<T>(wait: &Wait<'_>) -> Outcome<T> {
+    fn hold<T>(&self, wait: &Wait<'_>) -> Outcome<T> {
         let until = Instant::now() + wait.timeout;
         loop {
             if (wait.cancelled)() {
+                let gate = self.closing.lock().expect("lock").clone();
+                if let Some(gate) = gate {
+                    gate.pass();
+                }
                 return Outcome::Cancelled;
             }
             if Instant::now() >= until {
@@ -320,7 +335,7 @@ impl Scripted {
 
     fn yes_or_hold(&self, text: String, wait: &Wait<'_>) -> Outcome<bool> {
         match self.next(text) {
-            Outcome::Answer(Answer::Hold) => Self::hold(wait),
+            Outcome::Answer(Answer::Hold) => self.hold(wait),
             other => other.and_then(|answer| match answer {
                 Answer::Yes(y) => Outcome::Answer(y),
                 Answer::Admission(_) | Answer::Hold => Outcome::Unavailable,

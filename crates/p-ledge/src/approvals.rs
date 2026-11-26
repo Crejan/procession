@@ -7,7 +7,8 @@
 //! (`answers.rs`); a verdict, an approval and a decline are kept, a passing
 //! condition (`limit`, `muted`, `unavailable`, `blocked`, `presence-failed`) is not. A call's identifier is
 //! used once pledge approved or the person declined; a different request under
-//! it is refused `call-used`. A request that was cancelled is over.
+//! it is refused `call-used`. A request that was cancelled is over: the same
+//! bytes submitted again, even before its dialog has closed, are a new request.
 //!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
 //! ended), the deadline by pledge's own clock, the identifier, the service's
@@ -74,6 +75,11 @@ pub struct Responder {
 
 struct Inflight {
     responders: Vec<Responder>,
+    /// The last submitter went away, or the broker released the request: it is closing.
+    closing: bool,
+    /// Who submitted the same bytes while it was closing: a new request once this one is let go, unless it keeps a
+    /// verdict, which they then get.
+    late: Vec<Responder>,
     /// When the last submitter went away (Unix time), 0 while one is still there.
     cancelled: Arc<AtomicI64>,
     /// Set with `cancelled` when the request is refused for a reason that arrived while it waited (a block, a
@@ -140,8 +146,11 @@ impl Approvals {
         let Ok(mut open) = self.inflight.lock() else { return };
         match open.get_mut(&key) {
             Some(entry) => {
+                let before = entry.responders.len();
                 entry.responders.retain(|r| r.id != responder);
-                if entry.responders.is_empty() {
+                entry.late.retain(|r| r.id != responder);
+                if before > 0 && entry.responders.is_empty() {
+                    entry.closing = true;
                     entry.cancelled.store(now.max(1), Ordering::SeqCst);
                 }
             }
@@ -166,13 +175,15 @@ impl Approvals {
     /// answer and nothing stored (the broker sends them again with its next standing, if their deadline allows). A
     /// request `service.sock` also holds is not the broker's and is left alone. How many were closed.
     pub fn release_broker_waiting(&self, why: &'static str) -> usize {
-        let Ok(open) = self.inflight.lock() else { return 0 };
+        let Ok(mut open) = self.inflight.lock() else { return 0 };
         let now = Timestamp::now().map_or(1, Timestamp::unix);
         let mut closed = 0;
-        for entry in open.values().filter(|e| !e.responders.is_empty() && e.responders.iter().all(|r| r.via_broker)) {
+        for entry in open.values_mut().filter(|e| !e.responders.is_empty() && e.responders.iter().all(|r| r.via_broker))
+        {
             if let Ok(mut released) = entry.released.lock() {
                 released.get_or_insert(why);
             }
+            entry.closing = true;
             entry.cancelled.store(now.max(1), Ordering::SeqCst);
             closed += 1;
         }
@@ -190,6 +201,12 @@ impl Approvals {
     #[cfg(test)]
     pub(crate) fn holders(&self, hash: &str) -> Option<usize> {
         self.inflight.lock().ok()?.get(hash).map(|entry| entry.responders.len())
+    }
+
+    /// How many submitters wait for the request `hash` to close; `None` if pledge does not hold it.
+    #[cfg(test)]
+    pub(crate) fn late(&self, hash: &str) -> Option<usize> {
+        self.inflight.lock().ok()?.get(hash).map(|entry| entry.late.len())
     }
 }
 
@@ -274,14 +291,17 @@ fn is_verdict(reason: PledgeReason) -> bool {
 /// the answer has been sent, or when there is nobody left to send it to.
 pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
     let hash = submit.hash();
-    let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
-    let Some(taken) = take(shared, hash, responder) else { return };
-    let ending = if store_unwritable(shared, &mut facts) {
-        refuse(PledgeReason::Unavailable)
-    } else {
-        process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts)
-    };
-    finish(shared, hash, ending, facts);
+    let mut next = take(shared, hash, responder);
+    // A request let go with late submitters is taken again for them: a new request, processed here.
+    while let Some(taken) = next {
+        let mut facts = taken.facts();
+        let ending = if store_unwritable(shared, &mut facts) {
+            refuse(PledgeReason::Unavailable)
+        } else {
+            process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts)
+        };
+        next = finish(shared, hash, ending, facts);
+    }
 }
 
 /// While the store of answers cannot be written, a new request is refused unavailable before anything is asked or
@@ -298,11 +318,44 @@ fn store_unwritable(shared: &Shared, facts: &mut Facts) -> bool {
     true
 }
 
-/// What others may set on a request while it is processed.
+/// What others may set on a request while it is processed, and who submitted it first.
 struct Taken {
     cancelled: Arc<AtomicI64>,
     refused: Arc<Mutex<Option<PledgeReason>>>,
     released: Arc<Mutex<Option<&'static str>>>,
+    peer: Option<crate::peer::Seen>,
+    via_broker: bool,
+}
+
+impl Taken {
+    fn facts(&self) -> Facts {
+        Facts { peer: self.peer.clone(), via_broker: self.via_broker, ..Facts::default() }
+    }
+}
+
+/// Puts a new request for `responders` into flight.
+fn hold(open: &mut HashMap<String, Inflight>, key: String, responders: Vec<Responder>) -> Taken {
+    let first = responders.first();
+    let taken = Taken {
+        cancelled: Arc::new(AtomicI64::new(0)),
+        refused: Arc::new(Mutex::new(None)),
+        released: Arc::new(Mutex::new(None)),
+        peer: first.and_then(|r| r.peer.clone()),
+        via_broker: first.is_some_and(|r| r.via_broker),
+    };
+    open.insert(
+        key,
+        Inflight {
+            responders,
+            closing: false,
+            late: Vec::new(),
+            cancelled: Arc::clone(&taken.cancelled),
+            refused: Arc::clone(&taken.refused),
+            released: Arc::clone(&taken.released),
+            agent: None,
+        },
+    );
+    taken
 }
 
 /// Takes a request into flight for `responder`; `None` if it was answered from the store of answers or attached to
@@ -319,38 +372,26 @@ fn take(shared: &Shared, hash: DocumentHash, responder: Responder) -> Option<Tak
         return None;
     }
     if let Some(entry) = open.get_mut(&key) {
-        // Already open: nothing is done, and this sender gets the answer too.
-        if !entry.responders.iter().any(|r| r.id == responder.id) {
-            entry.responders.push(responder);
+        // Already open: nothing is done, and this sender gets the answer too. Once it is closing, this sender waits
+        // for it to be let go. A sender already waiting is not added twice: one answer, one dialog.
+        let waiting = if entry.closing { &mut entry.late } else { &mut entry.responders };
+        if !waiting.iter().any(|r| r.id == responder.id) {
+            waiting.push(responder);
         }
         return None;
     }
-    let taken = Taken {
-        cancelled: Arc::new(AtomicI64::new(0)),
-        refused: Arc::new(Mutex::new(None)),
-        released: Arc::new(Mutex::new(None)),
-    };
-    open.insert(
-        key,
-        Inflight {
-            responders: vec![responder],
-            cancelled: Arc::clone(&taken.cancelled),
-            refused: Arc::clone(&taken.refused),
-            released: Arc::clone(&taken.released),
-            agent: None,
-        },
-    );
-    Some(taken)
+    Some(hold(&mut open, key, vec![responder]))
 }
 
 /// A request that does not parse is answered `refused` / `malformed`, as a
 /// verdict, for the hash of the bytes received.
 pub fn refuse_malformed(shared: &Shared, hash: DocumentHash, responder: &Responder) {
-    let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
-    if take(shared, hash, responder.clone()).is_some() {
+    let mut next = take(shared, hash, responder.clone());
+    while let Some(taken) = next {
+        let mut facts = taken.facts();
         let reason =
             if store_unwritable(shared, &mut facts) { PledgeReason::Unavailable } else { PledgeReason::Malformed };
-        finish(shared, hash, Ending::Refused(reason), facts);
+        next = finish(shared, hash, Ending::Refused(reason), facts);
     }
 }
 
@@ -862,19 +903,29 @@ impl Ending {
 /// Records the ending, keeps what is to be kept, and sends the answer. An ending that keeps a verdict lets the request
 /// go only after the verdict is kept: the same bytes arriving meanwhile attach and get this ending, and afterwards find
 /// it kept. An ending that keeps nothing lets the request go first: the same bytes from then on are a new request.
-fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts) {
+/// Who submitted the same bytes while the request was closing gets the verdict it keeps; if it keeps none, they are a
+/// new request, put into flight under the lock that lets this one go and returned to be processed.
+fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts) -> Option<Taken> {
     let approvals = &shared.approvals;
     let key = hash.to_string();
-    let let_go = || {
-        approvals
-            .inflight
-            .lock()
-            .ok()
-            .and_then(|mut open| open.remove(&key))
-            .map(|entry| entry.responders)
-            .unwrap_or_default()
+    // A responder that gets this ending's answer is not also a late one: answered once.
+    let answers = !matches!(ending, Ending::Cancelled | Ending::Released);
+    let let_go = |kept: bool| {
+        let Ok(mut open) = approvals.inflight.lock() else { return (Vec::new(), None) };
+        let Some(entry) = open.remove(&key) else { return (Vec::new(), None) };
+        let mut responders = entry.responders;
+        let mut late = entry.late;
+        if answers {
+            late.retain(|r| !responders.iter().any(|held| held.id == r.id));
+        }
+        if kept || late.is_empty() {
+            responders.extend(late);
+            return (responders, None);
+        }
+        let again = hold(&mut open, key.clone(), late);
+        (responders, Some(again))
     };
-    let early = ending.kept().is_none().then(let_go);
+    let early = ending.kept().is_none().then(|| let_go(false));
     let now = shared.now().unix();
     // No record, no approval.
     if let Err(e) = shared.append(entry(&key, &ending, &facts)) {
@@ -892,7 +943,7 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
             shared.event("answers-unwritable", json!({"request_hash": key}));
         }
     }
-    let responders = early.unwrap_or_else(let_go);
+    let (responders, again) = early.unwrap_or_else(|| let_go(ending.kept().is_some()));
     let outcome = match ending {
         Ending::Approved(armoured) => match Approved::new(&armoured, None) {
             Ok(approved) => Outcome::Approved(approved),
@@ -901,10 +952,11 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
         Ending::Declined => Outcome::Declined,
         Ending::Refused(reason) => Outcome::Refused(Refused::Pledge(reason)),
         Ending::Expired => Outcome::Expired(By::Pledge),
-        Ending::Cancelled | Ending::Released => return,
+        Ending::Cancelled | Ending::Released => return again,
     };
     let answer = answer_for(hash, outcome);
     for responder in responders {
         (responder.send)(&answer);
     }
+    again
 }
