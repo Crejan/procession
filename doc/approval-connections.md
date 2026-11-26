@@ -844,9 +844,7 @@ namespace it is verifying. So a standing never verifies as a clearance, and the 
 cannot be made to say anything to a service that it did not say as a
 clearance.
 
-Names that the site CA must never certify for a person, in addition to those
-of the formats: `broker` and `hosts`. `broker-v1@procession` and
-`connection-v1@procession` are on no service's line.
+`broker-v1@procession` and `connection-v1@procession` are on no service's line.
 
 ## 7. Checked against the specification
 

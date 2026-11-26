@@ -185,8 +185,7 @@ principal (`<person>:confirmed`, `<person>:automatic`, or `broker`), a
 validity (`approvals.md`, section 7), **no critical option and no
 extension**: issued with everything cleared (`-O clear`), and a verifier
 refuses one that carries any. What is not specified must not be there, since
-some other consumer of OpenSSH certificates might honour it. The names
-`broker` and `hosts` are never a person's (section 7).
+some other consumer of OpenSSH certificates might honour it.
 
 ## 4. The request
 
@@ -374,8 +373,8 @@ namespace.
 A verifier may write a line with only the namespace it is verifying; it
 must never write one with more.
 
-**Names that the site CA must never certify for a person:** `broker`,
-`hosts`, and anything without the `:confirmed` or `:automatic` ending. A person's name
+**Names that the site CA must never certify for a person:** anything without
+the `:confirmed` or `:automatic` ending. A person's name
 never contains `:` or `@` (section 2): the endings rely on the first, and
 by the second no person's name has the form of a service's,
 `<service>@<host>`.

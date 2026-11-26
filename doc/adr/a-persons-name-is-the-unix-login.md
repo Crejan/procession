@@ -66,7 +66,8 @@ distribution packages create, and its uid floor guards uids, not names.
 - **Not changed**: a host's name (`[A-Za-z0-9._-]`, 1 to 64), a service's
   name, an action, a group's name (each party's present check), a
   delegation's label, the user of an SSH login that pledge's SSH agent
-  shows. `broker` and `hosts` stay reserved and are never a person's.
+  shows. The names `broker` and `hosts` are not reserved, because the formats keep a
+  person apart by the endings `:confirmed` and `:automatic` (decided 2026-11-26).
 
 ## Consequences
 

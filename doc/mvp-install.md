@@ -588,8 +588,7 @@ What the code asks of the site CA and its certificates:
   principal**, **no critical option and no extension**, issued by that CA
   and no other. The principal is `broker` for the broker's own,
   `<person>:confirmed` or `<person>:automatic` for a person's approval key
-  (`jan:confirmed`, `jan:automatic`). `broker` and `hosts` cannot be a
-  person's name.
+  (`jan:confirmed`, `jan:automatic`).
 - The key id (`-I`) is read and shown and decides nothing. Any text does.
 - Validity: a certificate must be valid at the moment it is used, that is
   all. No least or greatest lifetime is demanded, of the broker's own or of
