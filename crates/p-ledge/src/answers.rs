@@ -19,6 +19,8 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +61,8 @@ struct Memory {
 pub struct Answers {
     file: Mutex<File>,
     memory: Mutex<Memory>,
+    #[cfg(test)]
+    writes_left: AtomicUsize,
 }
 
 impl Answers {
@@ -118,14 +122,29 @@ impl Answers {
         out.sync_all().map_err(Error::io(context.clone()))?;
         fs::rename(&temp, path).map_err(Error::io(context.clone()))?;
         let file = OpenOptions::new().append(true).mode(0o600).open(path).map_err(Error::io(context))?;
-        Ok(Self { file: Mutex::new(file), memory: Mutex::new(memory) })
+        Ok(Self {
+            file: Mutex::new(file),
+            memory: Mutex::new(memory),
+            #[cfg(test)]
+            writes_left: AtomicUsize::new(usize::MAX),
+        })
     }
 
     fn append(&self, line: &Line) -> Result<()> {
         let mut text = serde_json::to_vec(line).map_err(|e| Error::Refused(e.to_string()))?;
         text.push(b'\n');
+        #[cfg(test)]
+        if self.writes_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+            return Err(Error::io("writing the store of answers")(std::io::Error::other("disk full")));
+        }
         let mut file = self.file.lock().map_err(|_| Error::Refused("the store's lock is poisoned".into()))?;
         file.write_all(&text).and_then(|()| file.sync_data()).map_err(Error::io("writing the store of answers"))
+    }
+
+    /// From now on `n` more writes to the file succeed and every one after them fails; `None`: all succeed again.
+    #[cfg(test)]
+    pub(crate) fn fail_writes_after(&self, n: Option<usize>) {
+        self.writes_left.store(n.unwrap_or(usize::MAX), Ordering::SeqCst);
     }
 
     /// The answer kept for this request's hash, if it has not expired.
@@ -158,19 +177,28 @@ impl Answers {
         Ok(())
     }
 
-    /// Keeps the answer for a request's hash until `expires`. Durable before it returns.
+    /// Marks a call's identifier used for a request in memory only, until `expires` or until pledge exits: for a
+    /// decline whose [`mark_used`](Self::mark_used) could not be written.
+    pub fn remember_used(&self, call: &str, request: &str, expires: i64) {
+        if let Ok(mut memory) = self.memory.lock() {
+            memory.used.insert(call.to_owned(), (request.to_owned(), expires));
+        }
+    }
+
+    /// Keeps the answer for a request's hash until `expires`. Durable before it returns; if it cannot be written, it
+    /// is still kept in memory and answered again until pledge exits.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] if it cannot be written.
     pub fn keep(&self, request: &str, answer: Stored, expires: i64) -> Result<()> {
-        self.append(&Line::Answer { request: request.to_owned(), expires, answer: answer.clone() })?;
+        let written = self.append(&Line::Answer { request: request.to_owned(), expires, answer: answer.clone() });
         self.memory
             .lock()
             .map_err(|_| Error::Refused("poisoned".into()))?
             .answers
             .insert(request.to_owned(), (answer, expires));
-        Ok(())
+        written
     }
 }
 

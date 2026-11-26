@@ -1025,6 +1025,47 @@ fn the_same_malformed_bytes_from_two_connections_at_once_are_both_answered_and_r
     assert_eq!(lab.results(), [("refused".to_owned(), Some("malformed".to_owned()))]);
 }
 
+fn events(lab: &Lab, name: &str) -> usize {
+    lab.rig.record().iter().filter(|e| e["type"] == "event" && e["event"] == name).count()
+}
+
+#[test]
+fn a_declined_request_is_not_put_to_the_person_again_when_its_answer_cannot_be_written() {
+    // 0: the identifier cannot be written either (the no comes before it); 1: only the answer cannot.
+    for writes in [0, 1] {
+        let mut lab = Lab::new();
+        let agent = lab.default_agent();
+        lab.rig.dialogs.push(no());
+        let (request, sig) = lab.make(&agent, &[], INTERNAL);
+        lab.rig.shared.approvals.answers.fail_writes_after(Some(writes));
+        let mut svc = lab.connect();
+        for round in ["declined", "declined again"] {
+            let answer = svc.ask(&request, &sig);
+            assert!(matches!(answer.outcome, Result_::Declined), "{writes}: {round}: {answer:?}");
+        }
+        assert_eq!(dialogs(&lab), 1, "{writes}: put to the person once");
+        assert_eq!(lab.results(), [("declined".to_owned(), None)], "{writes}");
+        assert_eq!(events(&lab, "answers-unwritable"), 1, "{writes}");
+    }
+}
+
+#[test]
+fn an_approval_whose_answer_cannot_be_written_is_answered_with_the_same_bytes_again() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let (request, sig) = lab.make(&agent, &[], Rating::HARMLESS);
+    let signatures = crate::testing::count_signatures(&lab.rig.shared);
+    // The identifier is written; the answer is not.
+    lab.rig.shared.approvals.answers.fail_writes_after(Some(1));
+    let mut svc = lab.connect();
+    let first = approval(&svc.ask(&request, &sig)).to_owned();
+    let second = svc.ask(&request, &sig);
+    assert_eq!(approval(&second), first, "the same approval bytes");
+    assert_eq!(signatures.load(std::sync::atomic::Ordering::SeqCst), 1, "signed once");
+    assert_eq!(lab.results(), [("approved".to_owned(), None)]);
+    assert_eq!(events(&lab, "answers-unwritable"), 1);
+}
+
 #[test]
 fn a_connection_that_ends_cancels_what_it_had_open() {
     let mut lab = Lab::new();

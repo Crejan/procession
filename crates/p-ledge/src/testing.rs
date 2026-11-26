@@ -77,6 +77,48 @@ pub(crate) fn run_under_umask_002(tests: &[&str]) {
 #[cfg(test)]
 pub(crate) use rig::Rig;
 
+/// Counts from now on every signature `shared`'s key holder makes; returns the counter.
+#[cfg(test)]
+pub(crate) fn count_signatures(shared: &crate::shared::Shared) -> std::sync::Arc<AtomicU32> {
+    use crate::holder::{HeldKey, KeyHolder, KeyType};
+    struct Counting(Box<dyn KeyHolder>, std::sync::Arc<AtomicU32>);
+    impl KeyHolder for Counting {
+        fn list(&mut self) -> crate::error::Result<Vec<HeldKey>> {
+            self.0.list()
+        }
+        fn sign(&mut self, blob: &[u8], data: &[u8]) -> crate::error::Result<Vec<u8>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.sign(blob, data)
+        }
+        fn create(&mut self, key_type: KeyType, meta: &[u8]) -> crate::error::Result<Vec<u8>> {
+            self.0.create(key_type, meta)
+        }
+        fn retire(&mut self, blob: &[u8]) -> crate::error::Result<()> {
+            self.0.retire(blob)
+        }
+    }
+    struct Gone;
+    impl KeyHolder for Gone {
+        fn list(&mut self) -> crate::error::Result<Vec<HeldKey>> {
+            Err(crate::error::Error::Holder("gone".into()))
+        }
+        fn sign(&mut self, _: &[u8], _: &[u8]) -> crate::error::Result<Vec<u8>> {
+            Err(crate::error::Error::Holder("gone".into()))
+        }
+        fn create(&mut self, _: KeyType, _: &[u8]) -> crate::error::Result<Vec<u8>> {
+            Err(crate::error::Error::Holder("gone".into()))
+        }
+        fn retire(&mut self, _: &[u8]) -> crate::error::Result<()> {
+            Err(crate::error::Error::Holder("gone".into()))
+        }
+    }
+    let count = std::sync::Arc::new(AtomicU32::new(0));
+    let mut holder = shared.holder.lock().expect("holder");
+    let inner = std::mem::replace(&mut *holder, Box::new(Gone));
+    *holder = Box::new(Counting(inner, std::sync::Arc::clone(&count)));
+    count
+}
+
 /// A point a thread of pledge stops at while the gate is closed; the test sees how many stand there.
 #[cfg(test)]
 #[derive(Clone, Default)]

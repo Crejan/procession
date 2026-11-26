@@ -544,8 +544,9 @@ fn process(
                         .map_or_else(|| refuse(PledgeReason::Unavailable), Ending::Approved)
                 }
                 Dialog::Answer(false) => {
+                    // The person's no stands even if it cannot be written: kept in memory until pledge exits.
                     if !reserve() {
-                        return refuse(PledgeReason::Unavailable);
+                        approvals.answers.remember_used(call.id().as_str(), hash, expires);
                     }
                     let now = u64::try_from(shared.now().unix()).unwrap_or(0);
                     if approvals.muter.lock().is_ok_and(|mut muter| muter.declined(agent_id, now)) {
@@ -716,7 +717,8 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
         if expires > now
             && let Err(e) = approvals.answers.keep(&key, stored, expires)
         {
-            eprintln!("pledge: the answer could not be stored: {e}");
+            eprintln!("pledge: the answer could not be stored, it is kept until pledge exits: {e}");
+            shared.event("answers-unwritable", json!({"request_hash": key}));
         }
     }
     let responders = early.unwrap_or_else(let_go);
