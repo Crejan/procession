@@ -238,7 +238,7 @@ From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
 |---|---|
 | Host | topology map (packages, cores, SMT siblings, NUMA, role per CPU) with load per CPU; load average and run queue; isolation sources; p-usher state and recent interventions; count of p-rover findings |
 | Units | per workspace: state, PID, CPU %, RSS, threads, fds, restarts, switch rates, minor/major faults, I/O bytes, uptime, tuning (file vs live) |
-| Threads | filter by kind, CPU, policy, unit, text; per thread: policy, priority, nice, last CPU, allowed set, CPU %, switch rates, kind, description |
+| Threads | filter by kind, CPU, policy, unit, text; per thread: start time (with the tid it names the thread within a boot), policy, priority, nice, last CPU, allowed set, CPU %, switch rates, kind, description |
 | IRQs | per IRQ: name, chip, devices, affinity and effective affinity, rate per CPU, IRQ thread and its priority, description; `LOC` and IPI rates per CPU |
 | Kernel | cmdline parameters with descriptions, isolation, RT throttling, irqbalance |
 | Logs | journal of a unit, paged by cursor, live tail |
