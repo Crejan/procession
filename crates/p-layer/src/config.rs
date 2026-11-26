@@ -26,6 +26,22 @@ pub struct Config {
     pub sample_interval: Duration,
     /// Read and checked; nothing uses it before debug wrappers are built.
     pub debug_wrapper: Vec<DebugWrapper>,
+    /// The one account admitted on the change socket; with `change_socket_group`, or neither (no change socket).
+    pub change_socket_account: Option<String>,
+    /// The group the change socket is given to (0660).
+    pub change_socket_group: Option<String>,
+}
+
+/// The change socket's file, beside the view socket.
+pub const CHANGE_SOCKET_NAME: &str = "change.sock";
+
+/// The change socket's account and group, resolved at start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeAccess {
+    /// The only peer admitted.
+    pub uid: u32,
+    /// The socket's group.
+    pub gid: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,7 +60,24 @@ impl Default for Config {
             max_user_priority: 90,
             sample_interval: Duration::from_secs(1),
             debug_wrapper: Vec::new(),
+            change_socket_account: None,
+            change_socket_group: None,
         }
+    }
+}
+
+fn resolved(
+    key: &str,
+    what: &str,
+    name: &str,
+    found: Result<Option<u32>, p_ermit::peer::PeerError>,
+) -> Result<u32, String> {
+    let shown = p_ermit::text::escape_clipped(name, 64).text;
+    match found {
+        Ok(Some(0)) => Err(format!("{key}: {shown:?} is id 0; root is never the change socket's {what}")),
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => Err(format!("{key}: there is no {what} {shown:?}")),
+        Err(e) => Err(format!("{key}: cannot look up the {what} {shown:?}: {e}")),
     }
 }
 
@@ -72,7 +105,29 @@ impl Config {
                 humantime::format_duration(MIN_SAMPLE_INTERVAL)
             ));
         }
+        match (&self.change_socket_account, &self.change_socket_group) {
+            (None, None) => {}
+            (Some(_), Some(_)) if self.socket.file_name() == Some(CHANGE_SOCKET_NAME.as_ref()) => {
+                return Err(format!("socket: {CHANGE_SOCKET_NAME} is the change socket's name"));
+            }
+            (Some(_), Some(_)) => {}
+            _ => return Err("change_socket_account and change_socket_group: both or neither".into()),
+        }
         Ok(())
+    }
+
+    /// The change socket's account and group by name from the system's databases, or `None` without the keys.
+    /// Can block on a site with a directory service; for the start only.
+    ///
+    /// # Errors
+    /// An unknown name, a failed lookup, uid 0 or gid 0: the key and the name.
+    pub fn change_access(&self) -> Result<Option<ChangeAccess>, String> {
+        let (Some(account), Some(group)) = (&self.change_socket_account, &self.change_socket_group) else {
+            return Ok(None);
+        };
+        let uid = resolved("change_socket_account", "account", account, p_ermit::peer::account_id(account))?;
+        let gid = resolved("change_socket_group", "group", group, p_ermit::peer::group_id(group))?;
+        Ok(Some(ChangeAccess { uid, gid }))
     }
 
     /// Reads and validates the file at `path`. A missing file gives the defaults, unless the path was

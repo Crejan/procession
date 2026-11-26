@@ -92,3 +92,39 @@ fn player_check_refuses_what_serve_refuses_with_its_message_and_code() {
     fs::write(&config, format!("socket = {:?}\n", run.join("p-layer.sock").display().to_string())).unwrap();
     assert!(refused_as_serve_refuses(base.path(), &config).contains("writable by group or others"));
 }
+
+/// The first of `names` that resolves to a nonzero id.
+fn existing(names: &[&'static str], id: fn(&str) -> Option<u32>) -> &'static str {
+    names.iter().copied().find(|n| id(n).is_some_and(|i| i != 0)).expect("a system account or group")
+}
+
+#[test]
+fn player_check_refuses_a_change_socket_whose_account_or_group_does_not_resolve() {
+    let account = existing(&["daemon", "nobody"], |n| p_ermit::peer::account_id(n).ok().flatten());
+    let group = existing(&["daemon", "nogroup", "nobody"], |n| p_ermit::peer::group_id(n).ok().flatten());
+    let root_group = if cfg!(target_os = "macos") { "wheel" } else { "root" };
+    let keys = |a: &str, g: &str| format!("change_socket_account = {a:?}\nchange_socket_group = {g:?}\n");
+    for (text, said) in [
+        (format!("change_socket_account = {account:?}\n"), "both or neither".to_owned()),
+        (format!("change_socket_group = {group:?}\n"), "both or neither".to_owned()),
+        (keys("no-such-account-p-layer", group), "there is no account \"no-such-account-p-layer\"".to_owned()),
+        (keys(account, "no-such-group-p-layer"), "there is no group \"no-such-group-p-layer\"".to_owned()),
+        (keys("root", group), "change_socket_account: \"root\" is id 0".to_owned()),
+        (keys(account, root_group), format!("change_socket_group: {root_group:?} is id 0")),
+        (format!("socket = \"/run/p-layer/change.sock\"\n{}", keys(account, group)), "change socket's name".to_owned()),
+    ] {
+        let (base, config) = settings(&text);
+        let err = refused_as_serve_refuses(base.path(), &config);
+        assert!(err.contains(&said), "{text}: {err}");
+    }
+
+    let (base, config) = settings("");
+    let run = base.path().join("run");
+    dir(&run, 0o755);
+    let sock = run.join("p-layer.sock").display().to_string();
+    fs::write(&config, format!("socket = {sock:?}\n{}", keys(account, group))).unwrap();
+    let (code, out, err) = player("check", &config);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let uid = p_ermit::peer::account_id(account).unwrap().unwrap();
+    assert!(out.contains(&format!("change.sock would admit uid {uid} only")), "{out}");
+}

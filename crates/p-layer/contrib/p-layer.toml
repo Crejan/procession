@@ -4,3 +4,6 @@
 socket = "/run/p-layer/p-layer.sock"
 # listen = "127.0.0.1:3100"    # read-only TCP, loopback only; off by default
 sample_interval = "1s"
+# The change socket /run/p-layer/change.sock: both keys or neither; off by default.
+# change_socket_account = "player-svc"
+# change_socket_group = "player-change"

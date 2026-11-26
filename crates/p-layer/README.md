@@ -16,8 +16,20 @@ The read-only daemon of phase 1:
   and not writable by group or others; otherwise `player serve` refuses to
   start and names the path and the check. A missing directory is made 0755,
   so use a directory of its own, such as `/run/p-layer`, not `/tmp` itself.
+- The change socket, only with both `change_socket_account` and
+  `change_socket_group` set: `change.sock` in the socket's directory
+  (`/run/p-layer/change.sock`). The account and the group are looked up by
+  name once at start; an unknown name, a failed lookup, uid 0 or gid 0, or
+  only one of the two keys refuses the start. The socket is bound, made
+  0600, given to the group, made 0660 and looked at again; any difference
+  refuses the start. It admits exactly the configured account's uid (not
+  root, not the group's members): any other peer is dropped unanswered,
+  with a throttled line on stderr. At most 8 connections at once and a
+  request head of at most 64 KiB. No act is built: every request is
+  answered 404 with the check `not_built`.
 - `player check [--config PATH]`: reads and checks the settings as `serve`
-  does, and the socket's directory with `serve`'s check if it is there;
+  does, the change socket's account and group, and the socket's directory
+  with `serve`'s check if it is there;
   binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
   what it did not check: what only binding shows.
 - The views on the command line, from the running daemon over its socket,
@@ -101,7 +113,8 @@ The read-only daemon of phase 1:
   `events`, the `unit` filter of threads.
 - Every CLI command but `serve`, `check`, `service` and the four views,
   and the TUI.
-- The service's change tools and the change socket; the service's units.
+- The service's change tools and every act on the change socket; the
+  service's units.
 - Any privilege code and acting as a user. The keys
   `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
   checked and have no effect.
@@ -118,7 +131,7 @@ player threads --kind irq              # the threads view of the running daemon,
 player kernel --format json            # the record of /api/kernel
 ```
 
-`player serve` exits 0 on SIGTERM or SIGINT and removes its socket; it
+`player serve` exits 0 on SIGTERM or SIGINT and removes its sockets; it
 exits 3 when the configuration is refused or a listener cannot be bound.
 Every command exits 4 on a usage error.
 Reading needs no privilege; what the running user cannot read is listed in
@@ -197,7 +210,13 @@ snapshot to htmx is not built and not decided.
 socket = "/run/p-layer/p-layer.sock"
 # listen = "127.0.0.1:3100"          # read-only TCP, off by default
 sample_interval = "1s"
+# change_socket_account = "player-svc"   # both or neither; without them no change socket
+# change_socket_group = "player-change"
 ```
+
+`change_socket_account` is the one account admitted on the change socket,
+`change_socket_group` the group it is given to; see the change socket
+above.
 
 `sample_interval` is the time between two snapshots of a subscribed topic,
 at least 100ms; a shorter one is refused when the file is read.
@@ -210,7 +229,8 @@ A page is HTML, an asset a stylesheet or a script, every other answer
 JSON. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
 with the check that refused the request: `host` (403), `origin` (403), `path` (404),
-`method` (405), `filter` (400), `websocket` (400), `read` (500).
+`method` (405), `filter` (400), `websocket` (400), `read` (500); on the
+change socket `not_built` (404).
 The form of `/threads` sends its empty fields; the page takes an empty
 field as absent, and refuses a `text` with a control character or a
 bidirectional mark, since it shows the text again.

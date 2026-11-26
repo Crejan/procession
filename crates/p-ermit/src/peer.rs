@@ -141,6 +141,39 @@ pub fn group_id(name: &str) -> Result<Option<u32>, PeerError> {
     }
 }
 
+/// The user id of the account called `name`, from the system's user database (`getpwnam_r`): `Ok(Some(uid))`, **`Ok(None)`
+/// if there is no such account**, and `Err` if the lookup could not be made (a name that is empty, has a NUL byte or is
+/// longer than [`MAX_ACCOUNT_NAME_CHARS`] characters, or an error of the database). As [`group_id`]: once, at start; it
+/// can block for a long time on a site with a directory.
+pub fn account_id(name: &str) -> Result<Option<u32>, PeerError> {
+    if name.is_empty() || name.chars().count() > MAX_ACCOUNT_NAME_CHARS || name.bytes().any(|b| b == 0) {
+        return Err(PeerError::new(io::ErrorKind::InvalidInput, "not an account name"));
+    }
+    let name =
+        std::ffi::CString::new(name).map_err(|_| PeerError::new(io::ErrorKind::InvalidInput, "not an account name"))?;
+    let mut buffer = vec![0_u8; 1024];
+    loop {
+        // SAFETY: `passwd` is plain data for which all-zero is valid; it is read only after `getpwnam_r` filled it.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: `name` is a NUL-terminated string; `entry`, `buffer` and `found` are valid for the call, `buffer.len()`
+        // is its size, and `getpwnam_r` writes only inside them.
+        let status = unsafe {
+            libc::getpwnam_r(name.as_ptr(), &raw mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &raw mut found)
+        };
+        if status == libc::ERANGE && buffer.len() < MAX_GROUP_BUFFER {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        return match status {
+            0 if found.is_null() => Ok(None),
+            0 => Ok(Some(entry.pw_uid)),
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => Ok(None),
+            other => Err(PeerError { source: io::Error::from_raw_os_error(other) }),
+        };
+    }
+}
+
 /// The element type `getgrouplist` fills: `int` on macOS, `gid_t` on Linux (libc declares each system's own).
 #[cfg(target_os = "macos")]
 type ListGid = libc::c_int;
@@ -827,6 +860,18 @@ mod tests {
             assert!(!e.to_string().contains('g') || bad.is_empty() || e.to_string() == "not a group name", "{e}");
         }
         assert!(group_id(&"g".repeat(MAX_GROUP_NAME_BYTES)).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_account_is_found_by_name_or_not_and_a_bad_name_is_a_failed_lookup_not_an_absence() {
+        assert_eq!(account_id("root").unwrap(), Some(0));
+        assert_eq!(account_id("no-such-account-p-ermit").unwrap(), None);
+        if let Some(own) = account_of(own_uid()) {
+            assert_eq!(account_id(&own).unwrap(), Some(own_uid()));
+        }
+        for bad in ["", "a\0b", &"x".repeat(MAX_ACCOUNT_NAME_CHARS + 1)] {
+            assert_eq!(account_id(bad).unwrap_err().source_error().kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
     }
 
     /// Linux only: **not run on the Mac this was written on.**

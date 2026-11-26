@@ -137,8 +137,8 @@ fn service(command: ServiceCommand) -> ExitCode {
 
 /// What a successful `player check` did not look at.
 const NOT_CHECKED: &str = "player check: not checked: binding the socket and `listen` (an address in use, a port \
-                           that cannot be bound, a path too long for a socket), what is at the socket's path, and \
-                           whether a missing socket directory can be made";
+                           that cannot be bound, a path too long for a socket), what is at the socket's path, \
+                           whether a missing socket directory can be made, and giving the change socket to its group";
 
 async fn stop_signal() {
     use tokio::signal::unix::{SignalKind, signal};
@@ -164,14 +164,24 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
     let shown =
         path.as_ref().map_or_else(|| format!("{} or the defaults", config::DEFAULT_PATH), |p| p.display().to_string());
     let cfg = load(path)?;
+    let change = cfg.change_access()?;
     let bind_error = |e: std::io::Error| format!("{}: cannot bind the socket: {e}", cfg.socket.display());
-    let dir = cfg.socket.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let dir = server::socket_dir(&cfg.socket);
     let mut lines = vec![format!("player check: `player serve` would start with {shown}")];
+    lines.push(match change {
+        Some(c) => format!(
+            "player check: the change socket {} would admit uid {} only, group {} 0660",
+            server::change_socket_path(&cfg.socket).display(),
+            c.uid,
+            c.gid
+        ),
+        None => "player check: no change socket (change_socket_account and change_socket_group are not set)".into(),
+    });
     if dir.exists() {
         server::check_socket_dir(dir, p_ermit::peer::own_uid()).map_err(bind_error)?;
     } else {
         // `bind_unix` makes one level only.
-        let parent = dir.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let parent = server::socket_dir(dir);
         std::fs::metadata(parent).map_err(bind_error)?;
         lines.push(format!(
             "player check: {} is not there: `player serve` makes it (0755); under systemd, RuntimeDirectory= makes it",
@@ -184,6 +194,7 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
 
 fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let cfg = load(path)?;
+    let change = cfg.change_access()?;
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
     let state = Arc::new(AppState::new(sampler, cfg.sample_interval));
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -192,7 +203,7 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
     runtime.block_on(async {
         eprintln!("player: serving on {}", cfg.socket.display());
-        server::run(state, &cfg.socket, cfg.listen, stop_signal()).await
+        server::run(state, &cfg.socket, change, cfg.listen, stop_signal()).await
     })
 }
 

@@ -1,5 +1,6 @@
 //! The routes and the listeners. Read-only, `GET` only: the pages `/`, `/threads`, `/irqs`, `/kernel`, their
-//! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`.
+//! assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at `/ws`. The change
+//! socket admits one account and answers every request with the refusal `not_built`.
 
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
@@ -17,6 +18,7 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
 
+use crate::config::{CHANGE_SOCKET_NAME, ChangeAccess};
 use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
 
@@ -230,14 +232,43 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new().fallback(dispatch).with_state(state)
 }
 
-async fn serve_connection<IO>(io: IO, app: Router, caller: Caller)
+/// `max_buf`: the most bytes hyper buffers for a request's head; `None` is hyper's default.
+async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, max_buf: Option<usize>)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let service = TowerToHyperService::new(app.layer(Extension(caller)));
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
+    if let Some(max) = max_buf {
+        http.max_buf_size(max);
+    }
     let _ = http.serve_connection(TokioIo::new(io), service).with_upgrades().await;
+}
+
+/// The directory of the socket at `path`; `.` for a bare file name.
+#[must_use]
+pub fn socket_dir(path: &Path) -> &Path {
+    path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// The change socket beside the view socket at `socket`: [`CHANGE_SOCKET_NAME`] in its directory.
+#[must_use]
+pub fn change_socket_path(socket: &Path) -> std::path::PathBuf {
+    socket_dir(socket).join(CHANGE_SOCKET_NAME)
+}
+
+/// A stale socket file at `path` is removed; anything else there is an error.
+fn remove_stale(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path),
+        Ok(_) => {
+            let what = format!("{}: exists and is not a socket", path.display());
+            Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, what))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Binds the socket: its directory is made (0755) if missing and must then be a real directory (not a
@@ -248,24 +279,54 @@ where
 /// # Errors
 /// I/O, a directory that fails one of its checks, or something that is not a socket at `path`.
 pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = socket_dir(path);
     if !dir.exists() {
         std::fs::DirBuilder::new().mode(0o755).create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
     }
     check_socket_dir(dir, p_ermit::peer::own_uid())?;
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
-        Ok(_) => {
-            let what = format!("{}: exists and is not a socket", path.display());
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, what));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+    remove_stale(path)?;
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     Ok(listener)
+}
+
+/// Binds the change socket at `path`, in a directory that passes [`check_socket_dir`] (none is made): a stale
+/// socket file is removed, then bind, mode 0600, group `gid`, mode 0660, and a last look at the file. Any
+/// difference refuses, and the file is removed.
+///
+/// # Errors
+/// I/O, the directory's checks, something that is not a socket at `path`, or a last look that differs.
+pub fn bind_change(path: &Path, gid: u32) -> std::io::Result<UnixListener> {
+    check_socket_dir(socket_dir(path), p_ermit::peer::own_uid())?;
+    remove_stale(path)?;
+    let listener = UnixListener::bind(path)?;
+    match give_to_group(path, gid) {
+        Ok(()) => Ok(listener),
+        Err(e) => {
+            drop(listener);
+            let _ = std::fs::remove_file(path);
+            Err(e)
+        }
+    }
+}
+
+fn give_to_group(path: &Path, gid: u32) -> std::io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    std::os::unix::fs::chown(path, None, Some(gid))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+    let m = std::fs::symlink_metadata(path)?;
+    let (uid, mode) = (p_ermit::peer::own_uid(), m.mode() & 0o7777);
+    if m.file_type().is_socket() && m.uid() == uid && m.gid() == gid && mode == 0o660 {
+        return Ok(());
+    }
+    let what = format!(
+        "{}: on the last look not a socket of uid {uid}, group {gid}, mode 0660 (uid {}, group {}, mode {mode:04o})",
+        path.display(),
+        m.uid(),
+        m.gid()
+    );
+    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, what))
 }
 
 /// The socket's directory: a real directory, owned by `uid`, not writable by group or others. Nobody else
@@ -316,7 +377,55 @@ pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdo
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 let app = app.clone();
                 tokio::spawn(async move {
-                    serve_connection(stream, app, caller).await;
+                    serve_connection(stream, app, caller, None).await;
+                    drop(permit);
+                });
+            }
+        }
+    }
+}
+
+/// The change socket's name in a log line.
+const CHANGE_LABEL: &str = "change socket";
+
+/// The most connections of the change socket's one peer at once; above it a connection is dropped.
+pub const MAX_CHANGE_CONNECTIONS: usize = 8;
+
+/// The most bytes of a request's head on the change socket.
+pub const MAX_CHANGE_REQUEST_BYTES: usize = 64 * 1024;
+
+/// The answer to every request on the change socket: no act is built.
+async fn change_not_built() -> Response {
+    refusal(StatusCode::NOT_FOUND, "not_built", "no act is built on the change socket")
+}
+
+/// Serves the change socket until `shutdown` turns true. Only a peer of user `uid` is served; any other is
+/// dropped unanswered, with one throttled line on stderr.
+pub async fn serve_change(listener: UnixListener, uid: u32, mut shutdown: watch::Receiver<bool>) {
+    use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle};
+    let app = Router::new().fallback(change_not_built);
+    let slots = Arc::new(Semaphore::new(MAX_CHANGE_CONNECTIONS));
+    let mut throttle = Throttle::new("player", LOG_INTERVAL);
+    let admitted = [uid];
+    let policy = Policy::Uids(&admitted);
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else { continue };
+                let mut log = |line: &str| eprintln!("{line}");
+                let Some(peer) = p_ermit::peer::accept(&stream, &policy, CHANGE_LABEL, &mut throttle, &mut log)
+                else {
+                    continue;
+                };
+                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                    let why = format!("{CHANGE_LABEL}: a connection over the cap of {MAX_CHANGE_CONNECTIONS} was dropped");
+                    throttle.report(&why, &mut log);
+                    continue;
+                };
+                let (app, caller) = (app.clone(), Caller::Local { uid: peer.uid(), gid: peer.gid() });
+                tokio::spawn(async move {
+                    serve_connection(stream, app, caller, Some(MAX_CHANGE_REQUEST_BYTES)).await;
                     drop(permit);
                 });
             }
@@ -336,7 +445,7 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 let app = app.clone();
                 tokio::spawn(async move {
-                    serve_connection(stream, app, Caller::Tcp).await;
+                    serve_connection(stream, app, Caller::Tcp, None).await;
                     drop(permit);
                 });
             }
@@ -344,29 +453,49 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
     }
 }
 
-/// Everything `player serve` runs, until `stop` completes: the Unix socket, and the TCP listener if
-/// `tcp` is given. The socket file is removed at the end.
+/// Everything `player serve` runs, until `stop` completes: the Unix socket, the change socket if `change` is
+/// given (at [`CHANGE_SOCKET_NAME`] beside `socket`), and the TCP listener if `tcp` is given. The socket files
+/// are removed at the end.
 ///
 /// # Errors
 /// A listener that cannot be bound.
 pub async fn run(
     state: Arc<AppState>,
     socket: &Path,
+    change: Option<ChangeAccess>,
     tcp: Option<SocketAddr>,
     stop: impl Future<Output = ()>,
 ) -> Result<(), String> {
     let (tx, rx) = watch::channel(false);
     let unix = bind_unix(socket).map_err(|e| format!("{}: cannot bind the socket: {e}", socket.display()))?;
+    let mut files = vec![socket.to_path_buf()];
     let mut tasks = vec![tokio::spawn(serve_unix(Arc::clone(&state), unix, rx.clone()))];
-    if let Some(addr) = tcp {
-        let listener = TcpListener::bind(addr).await.map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        tasks.push(tokio::spawn(serve_tcp(Arc::clone(&state), listener, rx)));
+    let mut result = Ok(());
+    if let Some(access) = change {
+        let path = change_socket_path(socket);
+        match bind_change(&path, access.gid) {
+            Ok(listener) => {
+                files.push(path);
+                tasks.push(tokio::spawn(serve_change(listener, access.uid, rx.clone())));
+            }
+            Err(e) => result = Err(format!("{}: cannot bind the change socket: {e}", path.display())),
+        }
     }
-    stop.await;
+    if let (Ok(()), Some(addr)) = (&result, tcp) {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => tasks.push(tokio::spawn(serve_tcp(Arc::clone(&state), listener, rx))),
+            Err(e) => result = Err(format!("cannot listen on {addr}: {e}")),
+        }
+    }
+    if result.is_ok() {
+        stop.await;
+    }
     let _ = tx.send(true);
     for t in tasks {
         let _ = t.await;
     }
-    let _ = std::fs::remove_file(socket);
-    Ok(())
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+    result
 }

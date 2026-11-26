@@ -41,8 +41,8 @@ flowchart LR
   browser -- "ssh -L to /run/p-layer/p-layer.sock" --> player
 ```
 
-The dotted line, the change socket, is not built: the service offers views
-only. Both guests
+The dotted line, the change socket, carries no act: the daemon answers
+every request on it `not_built`, and the service offers views only. Both guests
 are unprivileged Debian 13 containers. The person is the login `jan`: the
 same string in the site file, in `directory.json`, in the certificates'
 principals, and as the Unix account on the p-layer guest.
@@ -190,8 +190,8 @@ owned by root or the daemon's user with no write bit for group or others.
 `player service`, a subcommand group of the same binary: the archive's
 `player` is built with the cargo feature `service` (section 4). It runs
 under its own account beside the root daemon, alone listens with TLS and
-dials the broker, and offers views only; the change socket is reserved and
-not built.
+dials the broker, and offers views only; the service does not use the
+change socket, on which no act is built.
 
 Which account runs which: `serve`, `check` and `status` run as
 `player-svc` (`sudo -u player-svc /usr/local/bin/player service check
@@ -287,7 +287,7 @@ The names below were reserved by this document; the service confirms them.
 | service key and its certificate | `/etc/player/service-key`, `player-svc`'s after the first setup, 0600; the certificate beside it, 0644 |
 | site CA, public half | `/etc/player/site-ca.pub` |
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out |
-| change socket (reserved, not built) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group, looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
+| change socket (bound, no act built) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group (`change_socket_account`, `change_socket_group`), looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
@@ -1417,10 +1417,11 @@ point is open. Neither side is bent here.
    0660; the daemon admits exactly the uid of the configured account; two
    settings, the account and the group, looked up by name at start, where
    an unknown name, uid 0 or gid 0 stops the start and fails
-   `player check`; without them no change socket is bound. Reserved, not
-   built: the daemon has no such socket and no settings key for it today
-   (`Config` in `crates/p-layer/src/config.rs` refuses an unknown key, and
-   `crates/p-layer/src/server.rs` binds the view socket only).
+   `player check`; without them no change socket is bound. Built without
+   acts: the daemon binds it with `change_socket_account` and
+   `change_socket_group` (`Config` in `crates/p-layer/src/config.rs`,
+   `bind_change` in `crates/p-layer/src/server.rs`) and answers every
+   request with the refusal `not_built`.
 5. **The site file's form.** The built broker reads the stage 2 form of
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
