@@ -335,6 +335,12 @@ Both run on the host, as the user, and can do everything the pages can.
     in one line what only binding shows.
   - `player --version` prints the crate's version and the commit the binary
     was built from: `player 0.0.0 (built from <commit>)`.
+  - `player keys` prints one line per settings file the build reads
+    (`/etc/p-layer.toml`, and `/etc/player.json` with the service): the
+    path, then the keys its reader accepts, taken from that reader's code,
+    in declared order, separated by single spaces, a nested key as
+    `table.key`. It reads no file, asks no daemon and exits 0. The release
+    archive records the lines in `BUILD-INFO`.
   - Views: `host`, `threads [--kind] [--cpu] [--policy] [--unit] [--text]`,
     `irqs`, `kernel`; the records of the HTTP routes.
   - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
