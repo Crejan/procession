@@ -374,6 +374,101 @@ fn the_threads_view_through_the_service_shows_only_the_persons_own_processes() {
     assert_eq!(record(&outcome)["threads"], serde_json::json!([]));
 }
 
+/// One canned answer of the change socket to the act it was sent; `None` closes without a byte.
+type Canned = fn(&p_layer::act::Request) -> Option<String>;
+
+fn http(status: &str, body: &str) -> Option<String> {
+    Some(format!("HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()))
+}
+
+fn refused(class: &str) -> Option<String> {
+    let body = serde_json::json!({"schema_version": 1, "error": {"check": "some_check", "class": class, "message": "m"}});
+    http("422 Unprocessable Entity", &body.to_string())
+}
+
+/// A change socket at `path` that answers one connection per canned answer, in order: it reads the whole act, which
+/// must parse as the daemon parses it, and gives back the acts it read.
+fn change_socket(path: &Path, answers: Vec<Canned>) -> Option<std::thread::JoinHandle<Vec<p_layer::act::Request>>> {
+    let listener = match std::os::unix::net::UnixListener::bind(path) {
+        Ok(listener) => listener,
+        Err(e) if e.raw_os_error() == Some(1) => return skipped(&format!("cannot bind a Unix socket here: {e}")),
+        Err(e) => panic!("bind {}: {e}", path.display()),
+    };
+    Some(std::thread::spawn(move || {
+        answers
+            .into_iter()
+            .map(|answer| {
+                use std::io::{BufRead, Read, Write};
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let act = p_layer::act::parse(&body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&body)));
+                if let Some(text) = answer(&act) {
+                    reader.get_mut().write_all(text.as_bytes()).unwrap();
+                }
+                act
+            })
+            .collect()
+    }))
+}
+
+#[test]
+fn each_answer_of_the_change_socket_gives_its_outcome() {
+    use p_act::service::outcome::Why;
+    let Some(rig) = Rig::new(approving) else { return };
+    let nice = ["4242", "4243", "987654", "worker", "0", "5"];
+    let (outcome, line) = rig.call("player set nice", &nice);
+    assert_eq!(outcome, Outcome::Unavailable, "no change socket: {line}");
+    assert!(line.contains(":connect:"), "{line}");
+
+    let done: Canned = |act| {
+        let body = serde_json::json!({"schema_version": 1, "result": "done", "call_id": act.call_id, "knob": "nice",
+                                      "from": 0, "to": 5, "effective": 5});
+        http("200 OK", &body.to_string())
+    };
+    let cases: Vec<(Canned, Outcome, &str)> = vec![
+        (|_| refused("refused/not-allowed"), Outcome::Refused(Why::NotAllowed), "daemon:refused:some_check"),
+        (|_| refused("refused/invalid"), Outcome::Refused(Why::Invalid), "daemon:refused:some_check"),
+        (|_| refused("unavailable"), Outcome::Unavailable, "daemon:refused:some_check"),
+        (|_| refused("refused/try-later"), Outcome::Unavailable, ":status:422:some_check"),
+        (|_| http("400 Bad Request", r#"{"schema_version":1,"error":{"check":"malformed","message":"m"}}"#),
+         Outcome::Unavailable, ":status:400:malformed"),
+        (|_| http("500 Internal Server Error", r#"{"schema_version":1,"error":{"check":"failed","message":"m"}}"#),
+         Outcome::Failed, ":status:500:failed"),
+        (|_| http("200 OK", "not a record"), Outcome::Failed, ":answer:not-done"),
+        (|_| None, Outcome::Failed, ":not-http"),
+    ];
+    let path = p_layer::server::change_socket_path(&rig.sock);
+    let answers = std::iter::once(done).chain(cases.iter().map(|c| c.0)).collect();
+    let Some(socket) = change_socket(&path, answers) else { return };
+
+    let (outcome, line) = rig.call("player set nice", &nice);
+    let record = record(&outcome);
+    assert_eq!((record["result"].as_str(), record["effective"].as_i64()), (Some("done"), Some(5)), "{line}");
+    for (_, expected, logged) in &cases {
+        let (outcome, line) = rig.call("player set nice", &nice);
+        assert_eq!(&outcome, expected, "{line}");
+        assert!(line.contains(logged), "{logged}: {line}");
+    }
+    let acts = socket.join().unwrap();
+    assert_eq!(acts.len(), cases.len() + 1);
+    let first = &acts[0];
+    assert_eq!((first.login.as_str(), first.tgid, first.tid, first.start_time), ("jan", 4242, 4243, 987_654));
+    assert_eq!(first.comm, "worker");
+}
+
 /// The listener's part is the test's (no TCP port can be bound here): what is checked of it is the address asked.
 #[test]
 fn status_is_ready_only_when_the_daemon_answers_the_broker_settings_load_and_the_listener_accepts() {

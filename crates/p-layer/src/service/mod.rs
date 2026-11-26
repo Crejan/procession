@@ -1,8 +1,10 @@
 //! `player service`: the service `player` of the approval system, beside the root daemon under an account of its own.
 //! Everything about a call (reading it, the request, the broker, the approval and the clearance, the used identifiers, the
-//! record, MCP over HTTPS) is `p_act::service`'s. What is p-layer's is here: the four view tools, their arguments and
-//! ratings, and what an approved call does: a `GET` of the daemon's route over its socket.
+//! record, MCP over HTTPS) is `p_act::service`'s. What is p-layer's is here: the four view tools and the three change
+//! tools (`change`), their arguments and ratings, and what an approved call does: a `GET` of the daemon's route over
+//! its socket, or a `POST /act` to its change socket.
 
+pub mod change;
 pub mod run;
 pub mod settings;
 
@@ -27,7 +29,7 @@ pub const FILTER_KEYS: [&str; 4] = ["kind", "cpu", "policy", "text"];
 /// The longest one filter parameter is, `key=value`, in bytes.
 pub const FILTER_PARAM_MAX: usize = 128;
 
-const INSTRUCTIONS: &str = "Each tool is one read-only view of this machine's player daemon: CPUs, threads, IRQs, kernel parameters. A call may need your person's approval and then waits for it until its deadline. \
+const INSTRUCTIONS: &str = "The tools read this machine's player daemon (CPUs, threads, IRQs, kernel parameters), or change one thread of your person's own processes. A call may need your person's approval and then waits for it until its deadline. \
 The first text content of a result is an outcome: declined and refused are decisions, do not repeat the call unchanged; refused with try-later may be asked again later; expired and unavailable mean nothing happened.";
 
 /// One view: its action, the daemon's route, its rating and what it says.
@@ -96,7 +98,7 @@ fn word(rating: Rating) -> [&'static str; 3] {
     ]
 }
 
-fn tool_specs() -> Vec<ToolSpec> {
+fn view_specs() -> Vec<ToolSpec> {
     VIEWS
         .iter()
         .map(|view| {
@@ -171,7 +173,7 @@ fn route(action: &str, params: &[String]) -> Option<String> {
     Some(if query.is_empty() { view.route.to_owned() } else { format!("{}?{query}", view.route) })
 }
 
-/// The four views, read from the daemon's socket.
+/// The four views, read from the daemon's socket, and the three changes, posted to its change socket beside it.
 pub struct PlayerActions {
     /// The daemon's Unix socket.
     pub socket: PathBuf,
@@ -183,8 +185,22 @@ pub struct PlayerActions {
 impl PlayerActions {
     #[must_use]
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket, names: Box::new(p_ermit::peer::account_of), tools: tool_specs() }
+        let mut tools = view_specs();
+        tools.extend(change::tool_specs());
+        Self { socket, names: Box::new(p_ermit::peer::account_of), tools }
     }
+}
+
+/// `body` as the one record of a done answer; failed when it does not fit the answer's rules.
+fn answered(body: &str) -> (Outcome, String) {
+    let mut out = Vec::new();
+    let mut answer = Answer::new(&mut out, ANSWER_CAP);
+    let _ = answer.record_line(body.trim_end());
+    let _ = answer.finish();
+    if let Some(cause) = answer.failure() {
+        return (Outcome::Failed, format!("answer:{cause}"));
+    }
+    (Outcome::Done { rc: 0, answer: String::from_utf8_lossy(&out).into_owned() }, "done".into())
 }
 
 /// The threads record with only the threads whose uid's account name is `person`, byte for byte; a uid with no name is
@@ -227,28 +243,41 @@ impl Actions for PlayerActions {
     }
 
     fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+        if change::is_change(action) {
+            return change::parse(action, params).is_some();
+        }
         route(action, params).is_some()
     }
 
-    fn rate(&self, _caller: &Caller, action: &str, _params: &[String]) -> Result<Rating, Rejected> {
-        view(action).map(|view| view.rating).ok_or_else(|| Rejected::Invalid("unknown action".into()))
+    fn rate(&self, _caller: &Caller, action: &str, params: &[String]) -> Result<Rating, Rejected> {
+        view(action)
+            .map(|view| view.rating)
+            .or_else(|| change::rate(action, params))
+            .ok_or_else(|| Rejected::Invalid("unknown action".into()))
     }
 
     fn perform(
         &self,
         caller: &Caller,
         _approved: Approved,
-        _call_id: &str,
+        call_id: &str,
         until: i64,
         action: &str,
         params: &[String],
     ) -> (Outcome, String) {
-        let Some(path) = route(action, params) else {
-            return (Outcome::Unavailable, "route:none".into());
-        };
         let now = p_act::Timestamp::now().map_or(0, p_act::Timestamp::unix);
         let left = u64::try_from(until.saturating_sub(now)).unwrap_or(0).max(1);
         let timeout = DAEMON_TIMEOUT.min(std::time::Duration::from_secs(left));
+        if change::is_change(action) {
+            let Some(target) = change::parse(action, params) else {
+                return (Outcome::Unavailable, "params:unparsed".into());
+            };
+            let socket = crate::server::change_socket_path(&self.socket);
+            return change::perform(&socket, caller.person(), call_id, timeout, &target);
+        }
+        let Some(path) = route(action, params) else {
+            return (Outcome::Unavailable, "route:none".into());
+        };
         let at = self.socket.display();
         match crate::client::get(&self.socket, &path, timeout) {
             Err(why @ crate::client::GetError::NotSent(_)) => (Outcome::Unavailable, format!("daemon:{at}:{why}")),
@@ -266,14 +295,7 @@ impl Actions for PlayerActions {
                 } else {
                     reply.body
                 };
-                let mut out = Vec::new();
-                let mut answer = Answer::new(&mut out, ANSWER_CAP);
-                let _ = answer.record_line(body.trim_end());
-                let _ = answer.finish();
-                if let Some(cause) = answer.failure() {
-                    return (Outcome::Failed, format!("answer:{cause}"));
-                }
-                (Outcome::Done { rc: 0, answer: String::from_utf8_lossy(&out).into_owned() }, "done".into())
+                answered(&body)
             }
         }
     }
@@ -288,17 +310,25 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_lists_exactly_the_four_views_and_passes_the_shared_check() {
+    fn the_catalogue_lists_the_four_views_and_the_three_changes_and_passes_the_shared_check() {
         let actions = PlayerActions::new("/run/p-layer/p-layer.sock".into());
         let names: Vec<String> = actions.catalogue().iter().map(ToolSpec::tool_name).collect();
-        assert_eq!(names, ["player_host", "player_threads", "player_irqs", "player_kernel"]);
-        actions.check_catalogue().unwrap();
-        assert!(
-            actions
-                .catalogue()
-                .iter()
-                .all(|tool| tool.rating.damage == Damage::None && !tool.rating.needs_confirmation())
+        assert_eq!(
+            names,
+            [
+                "player_host",
+                "player_threads",
+                "player_irqs",
+                "player_kernel",
+                "player_set_affinity",
+                "player_set_nice",
+                "player_set_policy"
+            ]
         );
+        actions.check_catalogue().unwrap();
+        let (views, changes) = actions.catalogue().split_at(4);
+        assert!(views.iter().all(|tool| tool.rating.damage == Damage::None && !tool.rating.needs_confirmation()));
+        assert!(changes.iter().all(|tool| tool.rating == change::OUTAGE && !tool.host_text));
     }
 
     #[test]

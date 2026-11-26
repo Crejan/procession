@@ -1,5 +1,6 @@
-//! One `GET` of the daemon's route over its Unix socket: HTTP/1.0, so the answer is the body up to the close, with the
-//! `Host` the daemon accepts. Blocking, bounded in time and size. The CLI's views and the service read through it.
+//! One `GET` of the daemon's route over its Unix socket, or one `POST` of an act to its change socket: HTTP/1.0, so the
+//! answer is the body up to the close, with the `Host` the daemon accepts. Blocking, bounded in time and size. The CLI's
+//! views and the service go through it.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -38,7 +39,7 @@ impl Reply {
     }
 }
 
-/// Why a `get` has no reply. The word is the same in both cases: `connect:<kind>`, `write:<kind>`, `read:<kind>`,
+/// Why a `get` or a `post` has no reply. The word is the same in both cases: `connect:<kind>`, `write:<kind>`, `read:<kind>`,
 /// `too-large`, `not-http`, `cut`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GetError {
@@ -60,14 +61,29 @@ impl std::fmt::Display for GetError {
 /// # Errors
 /// [`GetError`]: whether any of the request was written, and what went wrong.
 pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetError> {
+    exchange(socket, &format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n"), timeout)
+}
+
+/// `POST path` with the JSON `body` on a daemon's socket (the change socket's `/act`).
+///
+/// # Errors
+/// [`GetError`], as for [`get`].
+pub fn post(socket: &Path, path: &str, body: &str, timeout: Duration) -> Result<Reply, GetError> {
+    let request = format!(
+        "POST {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    exchange(socket, &request, timeout)
+}
+
+/// `request` written whole to `socket`, and the answer read to the close.
+fn exchange(socket: &Path, request: &str, timeout: Duration) -> Result<Reply, GetError> {
     let not_sent = |e: std::io::Error| GetError::NotSent(format!("connect:{}", e.kind()));
     let mut stream = UnixStream::connect(socket).map_err(not_sent)?;
     stream.set_read_timeout(Some(timeout)).map_err(not_sent)?;
     stream.set_write_timeout(Some(timeout)).map_err(not_sent)?;
-    send(
-        &mut stream,
-        format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes(),
-    )?;
+    send(&mut stream, request.as_bytes())?;
     let mut bytes = Vec::new();
     (&mut stream)
         .take(MAX_REPLY_BYTES + 1)
