@@ -9,6 +9,9 @@
 //! - **TOML** (`read_toml`, `read_toml_optional`, `parse_toml`; feature `toml`, off by default, which brings `toml` 0.9
 //!   and `serde`) for the tools a person configures by hand.
 //!
+//! [`keys`] (with `toml` or `json`) lists the keys a settings type accepts, taken from its serde derive, so that a
+//! program can say which keys it takes.
+//!
 //! What every reader does, in [`read_checked`]:
 //!
 //! - *Who can write it*: the file is opened first and the checks are on the open file (no gap between the check and
@@ -298,6 +301,97 @@ fn describe_toml(e: &toml::de::Error, text: &str) -> String {
         format!("{first}{at}")
     } else {
         format!("a value of the wrong kind or out of range, or syntax that is wrong{at}")
+    }
+}
+
+// --- Keys ------------------------------------------------------------------------------------
+
+/// Why [`keys`] cannot list a type's keys.
+#[cfg(any(feature = "toml", feature = "json"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotAStruct {
+    /// The type, as [`std::any::type_name`] names it.
+    pub type_name: &'static str,
+}
+
+#[cfg(any(feature = "toml", feature = "json"))]
+impl fmt::Display for NotAStruct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} does not deserialize as a struct with named fields (a `#[serde(flatten)]` field reads it through a map), so its keys cannot be listed",
+            self.type_name
+        )
+    }
+}
+
+#[cfg(any(feature = "toml", feature = "json"))]
+impl std::error::Error for NotAStruct {}
+
+/// The keys a settings type accepts at its top level, in the order it declares them: the names serde's derive hands to
+/// `deserialize_struct`, the list its unknown-field error is made from and that its field matcher accepts. A rename is
+/// applied; an alias is one more name of its field, listed with it; a field skipped in deserializing is not there. The
+/// keys of a nested struct are its own type's. Nothing is read: the type is asked and stopped at its first step.
+///
+/// Whether an unknown key is refused is the type's own `#[serde(deny_unknown_fields)]`, which this cannot see.
+///
+/// # Errors
+/// [`NotAStruct`] for a type that does not deserialize as a struct with named fields: one with a flattened field (serde
+/// reads it as a map, whose keys cannot be known), an enum, a map, a newtype or tuple struct, a scalar.
+#[cfg(any(feature = "toml", feature = "json"))]
+pub fn keys<T: serde::de::DeserializeOwned>() -> Result<&'static [&'static str], NotAStruct> {
+    let mut found = None;
+    // The capture always stops with an error; only what it saw counts.
+    let _ = T::deserialize(capture::Fields(&mut found));
+    found.ok_or(NotAStruct { type_name: std::any::type_name::<T>() })
+}
+
+#[cfg(any(feature = "toml", feature = "json"))]
+mod capture {
+    use serde::de::Visitor;
+    use std::fmt;
+
+    /// A deserializer that keeps the field names handed to `deserialize_struct` and fails every request.
+    pub(super) struct Fields<'a>(pub(super) &'a mut Option<&'static [&'static str]>);
+
+    #[derive(Debug)]
+    pub(super) struct Stop;
+
+    impl fmt::Display for Stop {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("stopped")
+        }
+    }
+
+    impl std::error::Error for Stop {}
+
+    impl serde::de::Error for Stop {
+        fn custom<T: fmt::Display>(_: T) -> Self {
+            Stop
+        }
+    }
+
+    impl<'de> serde::Deserializer<'de> for Fields<'_> {
+        type Error = Stop;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Stop> {
+            Err(Stop)
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Stop> {
+            *self.0 = Some(fields);
+            Err(Stop)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+            unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
     }
 }
 
