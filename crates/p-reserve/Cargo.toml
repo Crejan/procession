@@ -16,8 +16,11 @@ path = "src/main.rs"
 
 [features]
 # The repository engine (rustic_core). Off by default: the verbs that read a repository then say that this build has
-# no engine. `testing` brings the throwaway-repository helper the engine's tests and the process tests use.
-engine-rustic = ["p-reserve-core/engine-rustic", "p-reserve-core/testing"]
+# no engine.
+engine-rustic = ["p-reserve-core/engine-rustic"]
+# For tests only, never for a release: the engine and p-reserve-core's throwaway-repository writer (`testing`), which
+# tests/repo.rs uses to make the repository it reads.
+engine-tests = ["engine-rustic", "p-reserve-core/testing"]
 
 [dependencies]
 p-reserve-core = { path = "../p-reserve-core", version = "0.0.0" }

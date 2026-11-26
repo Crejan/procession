@@ -1,5 +1,5 @@
-#![cfg(feature = "engine-rustic")]
-//! Built only with the engine: `cargo test -p p-reserve --features engine-rustic`.
+#![cfg(feature = "engine-tests")]
+//! Built only with the engine and its test helper: `cargo test -p p-reserve --features engine-tests`.
 //!
 //! `preserve snapshots`, `ls` and `restore` as processes, against a
 //! throwaway repository in a temporary directory. The repository is made once

@@ -27,3 +27,4 @@ p-layer|--features service-tests
 p-reserve-core|--features engine-rustic
 p-reserve-core|--features testing
 p-reserve|--features engine-rustic
+p-reserve|--features engine-tests

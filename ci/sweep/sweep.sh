@@ -14,7 +14,7 @@ echo "build player-service exit $?"
 grep -E '^error' "$out/build-player-service.log" | head -20
 # The repository engine of p-reserve and its tests are behind features that no workspace build turns on. The engine tests
 # need `restic` on the PATH (PRESERVE_TESTS_STRICT makes its absence a failure).
-reserve="-p p-reserve-core -p p-reserve --features p-reserve-core/testing,p-reserve/engine-rustic"
+reserve="-p p-reserve-core -p p-reserve --features p-reserve-core/testing,p-reserve/engine-tests"
 cargo build $reserve --offline --all-targets > "$out/build-reserve-engine.log" 2>&1
 echo "build reserve-engine exit $?"
 grep -E '^error' "$out/build-reserve-engine.log" | head -20
