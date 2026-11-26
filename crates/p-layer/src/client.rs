@@ -64,7 +64,10 @@ pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetErr
     let mut stream = UnixStream::connect(socket).map_err(not_sent)?;
     stream.set_read_timeout(Some(timeout)).map_err(not_sent)?;
     stream.set_write_timeout(Some(timeout)).map_err(not_sent)?;
-    send(&mut stream, format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes())?;
+    send(
+        &mut stream,
+        format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").as_bytes(),
+    )?;
     let mut bytes = Vec::new();
     (&mut stream)
         .take(MAX_REPLY_BYTES + 1)
