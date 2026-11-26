@@ -34,6 +34,7 @@ It was written where the tool answers "Operation not permitted". The owner has s
 | `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
 | `probe-test-verbs` | builder | `cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output`, strict switches set: the test targets that `cargo test --workspace` does not build |
 | `player-service` | builder | `cargo test -p p-layer --offline --features service-tests --no-fail-fast -- --show-output`, strict switches set: `player service` and its tests, behind a feature that `cargo test --workspace` does not turn on |
+| `reserve-engine` | builder | `cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output`, strict switches set: the repository engine on `rustic_core` and its tests (repositories written by `rustic_core` and by the image's `restic`; `preserve snapshots`, `ls` and `restore` as processes), behind features that `cargo test --workspace` does not turn on |
 | `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
 | `admin-undo` | root | its `undo-administrators.sh`, then a look for leftovers (accounts, group, directories) |
 | `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
@@ -120,7 +121,7 @@ Mac's connection (the tool's documented examples pull and serve over it).
 
 ## The strict switches
 
-Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `probe-test-verbs`, `player-service` and `usher-linux-rt`. With a switch set, a test that would print
+Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `probe-test-verbs`, `player-service`, `reserve-engine` and `usher-linux-rt`. With a switch set, a test that would print
 `SKIPPED` and pass fails instead.
 
 | Switch | What it guards |
@@ -128,7 +129,7 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 | `PACT_REQUIRE_TCP=1` | `crates/p-act/src/pact/http.rs`: binding a TCP port (the http and https tests). `crates/p-act/tests/pact_cli.rs`: binding a Unix socket (`pact serve`). `crates/p-ermit/src/peer.rs`: binding a Unix socket (the kernel's list of a peer's groups, SO_PEERGROUPS) |
 | `P_ERMIT_REQUIRE_PTY=1` | `crates/p-ermit/src/pty.rs`: opening a pseudo-terminal (and every test of another crate that goes through it) |
 | `PLEDGE_REQUIRE_SSHD=1` | `crates/p-ledge/tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
-| `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary |
+| `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary, and file names that are not UTF-8. Both behind the engine's features, in the step `reserve-engine` |
 | `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
 | `PLAYER_TESTS_STRICT=1` | `crates/p-layer/tests/daemon.rs`: binding a Unix socket (the daemon on a real socket, the peer's identity). Also `crates/p-layer/tests/service.rs` behind the feature `service-tests`, in the step `player-service` |
 | `PUSHER_TESTS_STRICT=1` | `crates/p-usher/tests/linux_rt.rs`: CAP_SYS_NICE and two online CPUs. **Not in `STRICT_ENV`**: the test runs as `builder` have no CAP_SYS_NICE and would fail, and `usher-linux-rt` records a skip as `SKIP` instead |
@@ -173,9 +174,6 @@ container is one of the things a first run shows.
 
 ### Not covered
 
-- p-reserve-core's engine tests (`crates/p-reserve-core/tests/engine.rs`: repositories written by `rustic_core` and by `restic`). They need the
-  feature `engine-rustic` and are not part of `cargo test --workspace`; no step of tier 1 runs them. `restic` is in the image
-  so that a step can be added without a new image.
 - p-rover's `ethtool_captures` (above): it has nothing to run on until captures exist.
 - Stage B of p-robe (tier 2, below).
 - p-rover's phase 2 subcommands on Linux: a hand check, not a step of this run.

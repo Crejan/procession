@@ -22,6 +22,8 @@
 #   probe-test-verbs
 #                  builder: cargo test -p p-robe --offline --features test-verbs --no-fail-fast (the test targets that need the feature)
 #   player-service builder: cargo test -p p-layer --offline --features service-tests --no-fail-fast (player service, its tests)
+#   reserve-engine builder: cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests
+#                  --no-fail-fast (the repository engine's tests, restic among them)
 #   admin-check    root: crates/p-age/proposals/admin-group-check/check-administrators.sh
 #   admin-undo     root: its undo, and a look for leftovers
 #   syslog         root: rsyslogd started and proved (probe's audit line needs a syslog; there is no journald here)
@@ -64,7 +66,7 @@ usage: sh ci/linux/run.sh [OPTIONS] [CHECKOUT]
                     The scripts of inside/ are copied in afresh first, so a script that was corrected is the one that runs;
                     the checkout inside stays the commit of the kept run. Nothing is built, started or deleted.
                     STEP is one of: prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs
-                    player-service admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect
+                    player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect
   -h, --help        this text
 The result: DIR/RESULT.txt (PASS, SKIP or FAIL per step, the commit, the image, kernel and architecture, and every log), with the
 logs also as files in DIR/logs/.
@@ -385,6 +387,8 @@ gated pact-guard
 gated probe-test-verbs
 [ -z "$GATE" ] && note_skipped
 gated player-service
+[ -z "$GATE" ] && note_skipped
+gated reserve-engine
 [ -z "$GATE" ] && note_skipped
 
 # The administrators' group check; its undo runs whenever the check was started, passed or not.

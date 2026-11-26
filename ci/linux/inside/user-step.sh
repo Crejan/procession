@@ -7,12 +7,13 @@
 #   sh /ci/inside/user-step.sh pact-guard       p-act with pact-tls,toml,guard-preserve-order, strict switches on
 #   sh /ci/inside/user-step.sh probe-test-verbs p-robe with test-verbs, strict switches on
 #   sh /ci/inside/user-step.sh player-service   p-layer with service-tests (player service and its tests), strict switches on
+#   sh /ci/inside/user-step.sh reserve-engine   p-reserve-core with testing, p-reserve with engine-tests (the engine's tests), strict switches on
 # Entered as root (container exec), run through `su - builder -c` so that the environment is a login shell's. The exit code
 # is the command's. Prints the command before running it, so that the log says what ran.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
-WHICH=${1:?usage: sh user-step.sh fetch|test UMASK|clippy|pact-guard|probe-test-verbs|player-service}
+WHICH=${1:?usage: sh user-step.sh fetch|test UMASK|clippy|pact-guard|probe-test-verbs|player-service|reserve-engine}
 
 # -- preconditions ------------------------------------------------------------------------------------------------------
 need_root
@@ -56,7 +57,12 @@ case "$WHICH" in
     # The feature no workspace build turns on: the service, and its tests against a scripted broker and the daemon's code.
     COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-layer --offline --features service-tests --no-fail-fast -- --show-output"
     ;;
-  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, clippy-sets, pact-guard, probe-test-verbs, player-service)" ;;
+  reserve-engine)
+    # The features no workspace build turns on: the repository engine on rustic_core, its tests against repositories that
+    # rustic_core and restic wrote, and preserve's verbs as processes against one.
+    COMMAND="env $PLAIN $STRICT_ENV cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output"
+    ;;
+  *) stop "unknown step: $WHICH (fetch, test UMASK, clippy, clippy-sets, pact-guard, probe-test-verbs, player-service, reserve-engine)" ;;
 esac
 
 echo "as $BUILDER, in $CHECKOUT:"
