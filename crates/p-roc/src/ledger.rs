@@ -572,7 +572,7 @@ fn restore_value(
         Applied::Done { read_back } => State::Skipped { live: read_back },
         Applied::Skipped { live } => State::Skipped { live },
         Applied::Gone => State::Gone,
-        Applied::Failed { errno } => State::Failed { errno },
+        Applied::Refused { errno } | Applied::Failed { errno } => State::Failed { errno },
     }
 }
 
@@ -751,6 +751,9 @@ mod tests {
         // The caller's `from` is stale: someone else's value stands.
         k.irqs.get_mut(&30).unwrap().affinity = set("1");
         assert_eq!(ledger.apply(&pin_irq(30, "0-3", "2"), &mut k).unwrap(), Applied::Skipped { live: "1".into() });
+        assert_eq!(read(&dir).unwrap().entries, []);
+        k.irqs.get_mut(&31).unwrap().managed = true;
+        assert_eq!(ledger.apply(&pin_irq(31, "0-3", "2"), &mut k).unwrap(), Applied::Refused { errno: libc::EIO });
         assert_eq!(read(&dir).unwrap().entries, []);
     }
 

@@ -138,7 +138,10 @@ impl Change {
     /// Writes `to` whatever the live value is, and reads it back. For a caller that has compared
     /// the live value itself, against the read-back of an earlier apply.
     pub fn apply_unchecked(&self, k: &mut dyn Knobs) -> Applied {
-        match self.write(k).and_then(|()| self.live(k)) {
+        if let Err(e) = self.write(k) {
+            return Applied::refused(&e);
+        }
+        match self.live(k) {
             Ok(read_back) => Applied::Done { read_back },
             Err(e) => Applied::failed(&e),
         }
@@ -202,7 +205,13 @@ pub enum Applied {
     },
     /// Not written: the thread or IRQ does not exist.
     Gone,
-    /// A read or the write failed. After a failed read-back the value may have changed.
+    /// Not written: the write itself failed, the value is as it was.
+    Refused {
+        /// The OS error, as in [`Applied::Failed`].
+        errno: i32,
+    },
+    /// A read failed: the one before the write, so nothing was written, or the read-back after
+    /// it, so the value may have changed.
     Failed {
         /// The OS error; without one, the nearest (`ENOSYS` for unsupported, else `EIO`).
         errno: i32,
@@ -211,12 +220,17 @@ pub enum Applied {
 
 impl Applied {
     pub(crate) fn failed(e: &io::Error) -> Self {
-        if sys::is_gone(e) {
-            return Self::Gone;
-        }
-        let nearest = if e.kind() == io::ErrorKind::Unsupported { libc::ENOSYS } else { libc::EIO };
-        Self::Failed { errno: e.raw_os_error().unwrap_or(nearest) }
+        if sys::is_gone(e) { Self::Gone } else { Self::Failed { errno: errno(e) } }
     }
+
+    fn refused(e: &io::Error) -> Self {
+        if sys::is_gone(e) { Self::Gone } else { Self::Refused { errno: errno(e) } }
+    }
+}
+
+fn errno(e: &io::Error) -> i32 {
+    let nearest = if e.kind() == io::ErrorKind::Unsupported { libc::ENOSYS } else { libc::EIO };
+    e.raw_os_error().unwrap_or(nearest)
 }
 
 #[cfg(test)]
@@ -243,9 +257,23 @@ mod tests {
         assert_eq!(c.revert().apply(&mut k), Applied::Done { read_back: "0-3".into() });
 
         let managed = Change::SetIrqAffinity { irq: 30, from: set("0-3"), to: set("2") };
-        assert_eq!(managed.apply(&mut k), Applied::Failed { errno: libc::EIO });
+        assert_eq!(managed.apply(&mut k), Applied::Refused { errno: libc::EIO });
         k.tasks.clear();
         assert_eq!(c.apply(&mut k), Applied::Gone);
+    }
+
+    #[test]
+    fn a_refused_write_leaves_the_value_and_a_failed_read_back_is_not_a_refusal() {
+        let mut k = FakeKnobs::default();
+        k.tasks.insert(7, FakeTask { cgroup: Some(set("0-1")), ..FakeTask::new(100, set("0-1")) });
+        let refused = Change::SetAffinity { tid: 7, from: set("0-1"), to: set("2-3") };
+        assert_eq!(refused.apply(&mut k), Applied::Refused { errno: libc::EINVAL });
+        assert_eq!(k.tasks[&7].affinity, set("0-1"));
+
+        let taken = Change::SetAffinity { tid: 7, from: set("0-1"), to: set("1") };
+        k.reads_fail = Some(libc::EIO);
+        assert_eq!(taken.apply_unchecked(&mut k), Applied::Failed { errno: libc::EIO });
+        assert_eq!(k.tasks[&7].affinity, set("1"));
     }
 
     #[test]

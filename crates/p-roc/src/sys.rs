@@ -363,9 +363,15 @@ pub struct FakeKnobs {
     pub irqs: BTreeMap<u32, FakeIrq>,
     /// The writes and signals asked for, as text: `set_affinity 7 2-3`, `signal 40 15`.
     pub log: Vec<String>,
+    /// Every read of a value (affinity, policy, nice, IRQ affinity) fails with this errno.
+    pub reads_fail: Option<i32>,
 }
 
 impl FakeKnobs {
+    fn readable(&self) -> io::Result<()> {
+        self.reads_fail.map_or(Ok(()), |errno| Err(io::Error::from_raw_os_error(errno)))
+    }
+
     fn task(&mut self, tid: i32) -> io::Result<&mut FakeTask> {
         self.tasks.get_mut(&tid).ok_or_else(esrch)
     }
@@ -377,6 +383,7 @@ impl FakeKnobs {
 
 impl Knobs for FakeKnobs {
     fn affinity(&mut self, tid: i32) -> io::Result<CpuSet> {
+        self.readable()?;
         Ok(self.task(tid)?.affinity.clone())
     }
 
@@ -392,6 +399,7 @@ impl Knobs for FakeKnobs {
     }
 
     fn policy(&mut self, tid: i32) -> io::Result<(Policy, u8)> {
+        self.readable()?;
         Ok(self.task(tid)?.policy)
     }
 
@@ -409,6 +417,7 @@ impl Knobs for FakeKnobs {
     }
 
     fn nice(&mut self, tid: i32) -> io::Result<i8> {
+        self.readable()?;
         Ok(self.task(tid)?.nice)
     }
 
@@ -420,6 +429,7 @@ impl Knobs for FakeKnobs {
     }
 
     fn irq_affinity(&mut self, irq: u32) -> io::Result<CpuSet> {
+        self.readable()?;
         Ok(self.irq(irq)?.affinity.clone())
     }
 
