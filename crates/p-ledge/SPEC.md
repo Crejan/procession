@@ -111,8 +111,9 @@ What the person can answer about an unknown program:
 | admit once | this signing request goes on to its presence check; the next one asks again |
 | admit generally | the program may ask from now on; each signature still gets a presence check |
 
-No answer makes a shared key sign without the person. Admitting generally
-asks for the program's name to be typed, not for a click.
+No answer makes a shared key sign without the person. In the SSH agent's
+dialog about an unknown program, admitting generally asks for the program's
+name to be typed, not for a click.
 
 **Who a program is.** On macOS the code signing identity (team and
 identifier; for ad-hoc signed code its hash and path) of a link in the
