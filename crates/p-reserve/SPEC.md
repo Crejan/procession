@@ -460,7 +460,9 @@ Steps 1 and 2 are days, not weeks, and either can end the plan as written.
   where something stays open. The CLI works fully without a daemon.
 - Privilege on macOS: which part runs as root (snapshots), which as the user
   (Keychain, the agent socket), and how they talk.
-- One desktop app for p-reserve and p-ledge, or one each.
+- Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
+  from one Swift code base
+  ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
 - The profile format: `.attic` as it is, or a new one that reads `.attic`.
 - The name of the product a user sees. `preserve` is the binary; an app may
   carry another.

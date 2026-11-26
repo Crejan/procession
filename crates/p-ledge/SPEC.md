@@ -485,8 +485,9 @@ involved.
   the key holder always puts its own fixed words first. The keychain with
   an access group is a step of its own before a site uses this. Nothing of
   step 4 is built before the owner has run the proposal's checks 1 to 5.
-- **One desktop app for p-reserve and p-ledge, or one each.** *Proposal:*
-  one each; they are two programs with two purposes, and p-ledge's is small.
+- Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
+  from one Swift code base
+  ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
 - **The interfaces**: the three sockets, the record's format. After the
   call, request and approval of `doc/approvals.md`.
 
