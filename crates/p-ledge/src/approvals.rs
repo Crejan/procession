@@ -265,41 +265,57 @@ fn is_verdict(reason: PledgeReason) -> bool {
 /// A submitted request: the whole of what pledge does with it. Returns when
 /// the answer has been sent, or when there is nobody left to send it to.
 pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
-    let approvals = &shared.approvals;
     let hash = submit.hash();
+    let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
+    let Some(taken) = take(shared, hash, responder) else { return };
+    let ending =
+        process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts);
+    finish(shared, hash, ending, facts);
+}
+
+/// What others may set on a request while it is processed.
+struct Taken {
+    cancelled: Arc<AtomicI64>,
+    refused: Arc<Mutex<Option<PledgeReason>>>,
+    released: Arc<Mutex<Option<&'static str>>>,
+}
+
+/// Takes a request into flight for `responder`; `None` if it was answered from the store of answers or attached to
+/// the same request already held. Both are looked up under one lock: `finish` keeps a verdict before it lets the
+/// request go, so a request not held here has its verdict kept, if it has one.
+fn take(shared: &Shared, hash: DocumentHash, responder: Responder) -> Option<Taken> {
+    let approvals = &shared.approvals;
     let key = hash.to_string();
+    let mut open = approvals.inflight.lock().ok()?;
     let now = shared.now().unix();
     if let Some(answer) = approvals.answers.answer(&key, now).and_then(|stored| answer_from_stored(hash, stored)) {
+        drop(open);
         (responder.send)(&answer);
-        return;
+        return None;
     }
-    let refused = Arc::new(Mutex::new(None));
-    let released = Arc::new(Mutex::new(None));
-    let cancelled = {
-        let Ok(mut open) = approvals.inflight.lock() else { return };
-        if let Some(entry) = open.get_mut(&key) {
-            // Already open: nothing is done, and this sender gets the answer too.
-            if !entry.responders.iter().any(|r| r.id == responder.id) {
-                entry.responders.push(responder);
-            }
-            return;
+    if let Some(entry) = open.get_mut(&key) {
+        // Already open: nothing is done, and this sender gets the answer too.
+        if !entry.responders.iter().any(|r| r.id == responder.id) {
+            entry.responders.push(responder);
         }
-        let cancelled = Arc::new(AtomicI64::new(0));
-        open.insert(
-            key.clone(),
-            Inflight {
-                responders: vec![responder.clone()],
-                cancelled: Arc::clone(&cancelled),
-                refused: Arc::clone(&refused),
-                released: Arc::clone(&released),
-                agent: None,
-            },
-        );
-        cancelled
+        return None;
+    }
+    let taken = Taken {
+        cancelled: Arc::new(AtomicI64::new(0)),
+        refused: Arc::new(Mutex::new(None)),
+        released: Arc::new(Mutex::new(None)),
     };
-    let mut facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
-    let ending = process(shared, submit, &key, &cancelled, &refused, &released, &mut facts);
-    finish(shared, hash, ending, facts);
+    open.insert(
+        key,
+        Inflight {
+            responders: vec![responder],
+            cancelled: Arc::clone(&taken.cancelled),
+            refused: Arc::clone(&taken.refused),
+            released: Arc::clone(&taken.released),
+            agent: None,
+        },
+    );
+    Some(taken)
 }
 
 /// A request that does not parse is answered `refused` / `malformed`, as a
