@@ -104,8 +104,17 @@ Tuning limits for non-admins:
   through p-roc from p-usher's status file when present and well-formed,
   else from `/etc/p-usher.toml`); otherwise it is refused with the reason, since
   p-usher would move the thread anyway.
-- RT priority at most `max_user_priority` (default 90), and never above the
-  user's `RLIMIT_RTPRIO` when that is lower.
+- The bound for raising a realtime priority and for lowering nice is the
+  target process's own soft `RLIMIT_RTPRIO` and `RLIMIT_NICE`, read from
+  `/proc` at the act, the same as `chrt` or `renice` by hand. Switching a
+  thread to FIFO or RR from another policy needs a soft `RLIMIT_RTPRIO`
+  above 0; lowering a realtime priority, raising nice and leaving realtime
+  are not bounded. Limits that cannot be read refuse lowering nice and any
+  FIFO or RR setting; they are never taken as a default.
+- With stock limits (both 0) a person gets affinity, nice upward and
+  leaving realtime. On a host where the site grants limits (some site
+  profiles give every login rtprio 90 and nice -20), `user_group` is the
+  only gate between a person and those priorities on their own threads.
 
 ## Agents and browser sessions
 
@@ -336,7 +345,6 @@ Both run on the host, as the user, and can do everything the pages can.
 socket = "/run/p-layer/p-layer.sock"
 # listen = "127.0.0.1:3100"          # read-only TCP, off by default
 admin_group = "wheel"
-max_user_priority = 90
 sample_interval = "1s"               # at least 100ms
 
 [[debug_wrapper]]                    # in addition to the presets
