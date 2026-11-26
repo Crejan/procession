@@ -232,7 +232,7 @@ The engine is a cargo feature, `engine-rustic` of `p-reserve` (and of
 (core, ledger, health, freshness, configuration); `snapshots`, `ls` and
 `restore` then fail with the outcome `not-run` and the words "this build has no
 repository engine", exit 3, and `preserve catalog` does not mark them
-implemented. Test it with `cargo test -p p-reserve --features engine-rustic`.
+implemented. Test it with `cargo test -p p-reserve --features engine-tests`.
 
 `preserve snapshots <target>`, `preserve ls <target> <snapshot> [path]` and
 `preserve restore <target> <snapshot> <path> --to <destination>` open the
@@ -437,7 +437,7 @@ loses the open index.
    written by rustic and one by restic 0.19.0, with the SHA-256 restore test
    against a source tree; not yet against SFTP. The engine tests are not in the
    default run: `cargo test -p p-reserve-core --features testing --offline --test engine`
-   and `cargo test -p p-reserve --features engine-rustic --offline`.)
+   and `cargo test -p p-reserve --features engine-tests --offline`.)
 4. **The daemon and the socket**; `ls` answered from an open repository.
    Measure open time and memory.
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
