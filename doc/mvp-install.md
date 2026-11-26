@@ -327,6 +327,8 @@ checkout (`cargo build --release -p p-ledge` and
   `confirmed`, `automatic` and `connection`, each answered in the terminal
   of `pledge serve`; `pledge keys list` prints the public halves that go
   into the site file.
+  [`a-persons-approval-keys.md`](a-persons-approval-keys.md) gives the
+  steps, what each key is for and the whole `config.json`.
 
 ## 3. The example files
 

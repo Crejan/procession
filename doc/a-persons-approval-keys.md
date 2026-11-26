@@ -1,0 +1,255 @@
+# A person's approval keys and pledge's configuration
+
+*Runbook.*
+
+How a person makes the four keys of the approval system with `pledge`, what
+each of the four is for, what a hosting site has to be given, and the whole
+`config.json` of `pledge` for a site with a broker. The terms are those of
+[`approvals.md`](approvals.md); the formats are in
+[`approval-formats.md`](approval-formats.md); the paths and modes of the
+guests are in [`mvp-install.md`](mvp-install.md). It is written from the code
+and from those documents; section 7 says what that means.
+
+## 1. Make the four keys
+
+On the person's own machine. `pledge` is not in the release archive: the
+archive holds the Linux binaries of the guests. It is built there from a
+checkout of the repository, as `mvp-install.md` gives it:
+
+```
+cargo build --release -p p-ledge
+```
+
+The program is `target/release/pledge`. It needs `/usr/bin/ssh-keygen`, owned
+by root and not writable by group or others; `pledge serve` refuses to start
+without it (`crates/p-ledge/SPEC.md`, section 3).
+
+State is under the state directory: on macOS
+`~/Library/Application Support/pledge`, with `--state-dir` another one
+(`crates/p-ledge/src/paths.rs`). The configuration is `config.json` in it; the
+keys are in `keys/`.
+
+**The keys come before the `broker` member.** With a `broker` member in
+`config.json` and no key of the purpose `connection`, `pledge serve` refuses to
+start:
+
+```
+a broker is configured but there is no connection key: run `pledge keys create connection` and give its public part to an administrator
+```
+
+(`start_broker_link` in `crates/p-ledge/src/serve.rs`.) With a `broker` member
+and no `person` it refuses too: ``a broker is configured but no person is: set `person` in config.json``.
+So the keys are made with a `config.json` that has no `broker` member yet, or
+none at all; section 4 is written after the keys.
+
+Start pledge in one terminal and leave it open:
+
+```
+pledge serve
+```
+
+It prints on standard error a warning that the form is for development (the
+keys are in files, nothing protects them against what runs as the same user,
+a presence check is a question on this terminal), and then
+`pledge: serving. SSH agent socket: <path>`.
+
+In a second terminal, one command for each of the four purposes:
+
+```
+pledge keys create delegation
+pledge keys create confirmed
+pledge keys create automatic
+pledge keys create connection
+```
+
+Each command waits for a presence check, which is asked in the terminal of
+`pledge serve` as a question of the form `make the confirmed key, for
+approvals the person was asked for (never offered on the SSH agent socket)`
+(the words differ by purpose: `approvals in mode automatic`, `signing in to the
+broker`, `an agent's certificate`). The person answers there. A refusal, or no
+answer within 60 seconds, ends the command with `presence-denied`. When it is answered
+yes, the command prints one line, the public key line:
+
+```
+ssh-ed25519 <base64> pledge confirmed
+```
+
+The comment is `pledge <purpose>`. The type is Ed25519 unless `--type
+ecdsa-p256` is given. A second `create` of a purpose that already has a key
+ends with `already-exists`: there is one key per purpose.
+
+Each key is two files in `keys/`, `<id>.pk8` (the private key) and `<id>.meta`,
+both mode 0600 in a directory of mode 0700; `<id>` is the fingerprint without
+`SHA256:`, with `/` and `+` replaced by `_` (`crates/p-ledge/src/holder.rs`).
+Nothing is copied, printed or moved of the `.pk8` files.
+
+With the keys in files the keys protect nothing against the user who runs
+pledge: any program that runs as that user can read them and sign with them,
+as `crates/p-ledge/SPEC.md` says of the development form.
+
+### Read and check the four lines
+
+```
+pledge keys list
+```
+
+prints one line per key: the purpose, the fingerprint, the public line. Exactly
+one line of each of `confirmed`, `automatic`, `delegation` and `connection`
+belongs to the block; a `shared` or `bound` key may be listed too and is not
+part of it. For each line:
+
+- Put the public line (type, base64, comment) into a file and run
+  `ssh-keygen -l -f <file>`; the fingerprint must be the one `pledge keys list`
+  printed for that purpose.
+- The type is `ssh-ed25519` or `ecdsa-sha2-nistp256`. Nothing else is accepted
+  by pledge, by the broker or by the shared checks (`SUPPORTED_KEYS` in
+  `crates/p-act/src/sign.rs`; the broker reads the site file's keys with the
+  same parser).
+- The four are four different keys: the broker's reader refuses a person whose
+  four keys are not (`crates/p-age/src/site.rs`).
+- None of the four is equal to a key the person logs in with.
+
+Public lines are not secret.
+
+## 2. What the four are
+
+One key for each purpose (`crates/p-ledge/SPEC.md`, section 2; the formats in
+`approval-formats.md`):
+
+| Purpose | What it signs or proves | Certified |
+|---|---|---|
+| `confirmed` | approvals the person was asked for | yes, principal `<person>:confirmed` |
+| `automatic` | approvals in mode `automatic` | yes, principal `<person>:automatic` |
+| `delegation` | the certificates pledge issues for an agent's key | no; the broker knows its bare public half |
+| `connection` | pledge's sign-in to the broker | no; the broker knows its bare public half |
+
+Only `confirmed` and `automatic` are certified, by the site's approvals CA, so
+that a service tells a confirmed approval from an automatic one by the name in
+the certificate. The principals are `<person>:confirmed` and
+`<person>:automatic` and nothing else (`check_approval_certificate` in
+`crates/p-act/src/sign.rs`).
+
+pledge's SSH login keys, the `shared` and the `bound` ones, are not among the
+four. They are offered on pledge's SSH agent socket and go wherever the person
+logs in. The four are not offered on that socket.
+
+## 3. What the hosting site needs
+
+This section states what a site built on the deployment project fundament
+does, as it was confirmed by the hosting site c-it-work; it is not procession's
+contract, and the site's own README is the place that has the steps.
+
+- It is given the four whole OpenSSH public lines of each person, one per
+  purpose.
+- The type is `ssh-ed25519` or `ecdsa-sha2-nistp256` only. A printable comment
+  is accepted and dropped.
+- It refuses two purposes with one key, and a key that is equal to a login key
+  of a person or to another public half the site holds.
+- At a converge of the broker, the site certifies the `confirmed` and the
+  `automatic` key with its approvals CA, with the principals
+  `<person>:confirmed` and `<person>:automatic`, valid for 90 days and renewed
+  when fewer than 60 remain, and installs the certificates on the broker. All
+  four lines go bare into the broker's site file.
+- The lines are read at a converge of the broker only.
+- The CA's public half must be committed before that converge, because the
+  converge refuses a checkout with uncommitted files.
+
+What procession itself fixes of this:
+
+- The broker's site file has four members for each person, `confirmed`,
+  `automatic`, `delegation` and `connection`, each `{"key": "<line>",
+  "verified_on": "YYYY-MM-DD"}` with `verified_on` optional
+  (`crates/p-age/src/site.rs`; `crates/p-age/contrib/site.json` is the example).
+  A person with fewer, or with two equal, is refused.
+- `page` reads the certificates from the directory named by the `certificates`
+  setting of its settings file: the files whose names end in `-cert.pub`, in
+  `mvp-install.md` the directory `/etc/page/certificates/` with files
+  `<login>-<purpose>-cert.pub`. pledge reads no certificate file: the broker
+  sends the person's current certificates, and pledge accepts one only when the
+  signature of the approvals CA verifies, the certified key is its own key of
+  that purpose, and the name is `<person>:confirmed` or `<person>:automatic`.
+
+## 4. The whole `config.json`
+
+After the four public lines are with the site, and the site has the broker
+running, the person writes `config.json` in the state directory, with the
+`broker` member, and starts `pledge serve` again: the file is read once, at
+start. The example below has every member; the shipped file
+`crates/p-ledge/contrib/config.json` is the same shape with test values. The
+names are placeholders and `<...>` stands for what the site gives.
+
+```json
+{
+  "person": "jan",
+  "hosts": [
+    {"host": "player.example", "key": "ssh-ed25519 <base64> <comment>"}
+  ],
+  "services": [
+    {"host": "player.example", "name": "player", "url": "https://player.example:8444/mcp"}
+  ],
+  "tls_root": "-----BEGIN CERTIFICATE-----\n ... \n-----END CERTIFICATE-----\n",
+  "deadline_seconds": 120,
+  "max_waiting": 5,
+  "service_group": "rt-users",
+  "broker": {
+    "address": "broker.example:8443",
+    "server_name": "broker.example",
+    "tls_root": "-----BEGIN CERTIFICATE-----\n ... \n-----END CERTIFICATE-----\n",
+    "site_ca": "ssh-ed25519 <base64> <comment>"
+  }
+}
+```
+
+Every member is optional in the reader, and an unknown member is refused. What
+each means and what is checked (`crates/p-ledge/src/config.rs`):
+
+| Member | Meaning | Checked |
+|---|---|---|
+| `person` | who this pledge is for; without it no delegation can be issued, and with a `broker` member pledge does not start | a login: 1 to 32 characters `[a-z_][a-z0-9_-]` |
+| `hosts` | the hosts pledge knows, a list of `{host, key}` | `host` a name of `[A-Za-z0-9._-]`, at most 64; `key` an OpenSSH public key line, text, of Ed25519 or ECDSA P-256 |
+| `services` | the only services an agent started here may reach, a list of `{host, name, url}` | `host` as above; `name` not empty; `url` is `https` to a DNS name, or `http` to a loopback address literal, no credentials. The path is part of the URL: pact posts to it as given and a service answers only `/mcp` |
+| `tls_root` | the TLS root for the `https` services, as PEM text, not a path; pact's bundle needs it if a service is `https` | none in the reader |
+| `deadline_seconds` | the deadline an agent is told to give its calls; 120 if absent | 1 to 600 |
+| `max_waiting` | requests of one agent that may wait at once; 5 if absent | at least 1 |
+| `service_group` | an operating system group that may use `service.sock`; with it the socket directory is 0710 and the socket 0660, of that group | the group must exist, or `pledge serve` refuses to start |
+| `broker` | the broker; without it pledge makes no connection | the members below |
+| `broker.address` | `host:port` | a non-empty host and a port that is a number |
+| `broker.server_name` | the name the broker's certificate must have; the host part of `address` if absent | a name without white space |
+| `broker.tls_root` | the site's TLS root, PEM text, not a path: the only anchor for reaching the broker | one or more PEM certificates and nothing else; the key of `site_ca` must not be in any of them |
+| `broker.site_ca` | the approvals CA's public key line, text, not a path: the anchor for who signed what | an Ed25519 or ECDSA P-256 key line; not the TLS root's key |
+
+The file is read by the shared settings reader: a regular file, owned by root
+or the running user, with no write bit for group or others, one JSON object, no
+member twice, no byte order mark, at most 1 MiB. Without a file the
+configuration is empty.
+
+So the TLS root (twice) and the CA are values in the file, as text; the state
+directory holds no path to a certificate. The `site_ca` is a key line and the
+`tls_root` is PEM certificates, and pledge refuses a configuration in which
+the key of `site_ca` is found in a certificate of the `broker.tls_root`
+(`anchors_distinct` in `crates/p-act/src/anchors.rs`).
+
+## 5. What the person sees when it works
+
+Not stated for the success of the sign-in: the code of `pledge serve` prints
+nothing when the connection to the broker is made. It prints what goes wrong,
+for example `pledge: cannot reach the broker: <error>` and `pledge: <reason>;
+trying again in about N seconds`, and, for a sign-in the broker does not accept,
+a line that asks the person to ask an administrator whether the connection key
+is the one the site holds (`crates/p-ledge/src/broker_link.rs`). What a person
+looks at to see the standing is not stated here; `mvp-install.md` (section 11)
+says that pledge says it is connected and shows the standing, without the
+words.
+
+## 6. Where the sources differ
+
+`approval-formats.md` and the SPEC of p-ledge speak of keys in the machine's
+key hardware, which will make P-256 keys. The pledge that is built makes keys
+in files, Ed25519 by default. How the Secure Enclave keys are to be kept, and
+what protects them, is in
+[`crates/p-ledge/doc/keys-on-a-mac.md`](../crates/p-ledge/doc/keys-on-a-mac.md).
+
+## 7. Never run
+
+This page is written from the code and the documents. No step of it has been
+run on a real site.

@@ -30,6 +30,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-rover - specification (draft)](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
 | [p-usher](../../crates/p-usher/README.md) | - | `crates/p-usher/README.md` |
 | [p-usher - specification (draft)](../../crates/p-usher/SPEC.md) | - | `crates/p-usher/SPEC.md` |
+| [A person's approval keys and pledge's configuration](../a-persons-approval-keys.md) | Runbook | `doc/a-persons-approval-keys.md` |
 | [Approvals - connections](../approval-connections.md) | Explanation | `doc/approval-connections.md` |
 | [Approvals - formats](../approval-formats.md) | Explanation | `doc/approval-formats.md` |
 | [Approvals - design](../approvals.md) | Explanation | `doc/approvals.md` |
