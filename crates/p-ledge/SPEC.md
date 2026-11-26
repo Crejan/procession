@@ -215,6 +215,9 @@ delegation: the record has an event of its own for it
 (`delegation-not-delivered`), and "withdrawn" there always means that
 something which could sign was stopped.
 
+An answer that cannot be written is still answered again until pledge exits; until the store is written again, new
+requests are refused unavailable.
+
 **Deadlines.** pledge refuses to sign after a request's deadline, closes a
 dialog that is still open when it passes, and records the request as
 expired. It watches the deadline itself.
