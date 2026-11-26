@@ -24,3 +24,6 @@ p-ermit|--features toml,json,test-support
 p-usher|--no-default-features
 p-layer|--features service
 p-layer|--features service-tests
+p-reserve-core|--features engine-rustic
+p-reserve-core|--features testing
+p-reserve|--features engine-rustic
