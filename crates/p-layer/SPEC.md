@@ -135,12 +135,15 @@ by one path for a person's agent and for a person's browser.
   about who may what.
 - **The service's account and the change socket.** The account is
   `player-svc`. Whoever holds it can act as any member of `user_group`,
-  within the table of what may be changed. The change socket is
-  root's, group `player-change`, mode 0660, in `/run/p-layer`; the daemon
-  admits exactly the uid of the configured account. Two settings of the
-  daemon, the account and the group, are looked up by name at start; an
-  unknown name, uid 0 or gid 0 stops the start and fails `player check`.
-  Without them no change socket is bound. Not built.
+  within the table of what may be changed. Two settings of the daemon,
+  `change_socket_account` and `change_socket_group`, name the account and
+  the group; they are looked up by name at start. Both absent means no
+  change socket. One alone, an unknown name, uid 0 or gid 0 stops the
+  start and fails `player check`. The change socket is the file
+  `change.sock` beside the view socket, root's, of that group, mode 0660;
+  the daemon admits exactly the uid of the configured account and drops
+  any other peer unanswered. Every request on it is answered as not built:
+  no act is built on it, and the service serves the views only.
 - **The person becomes a uid.** The person named in the approval must be
   a POSIX login that resolves on the host to a uid. No such account, a uid
   that two names share, or no answer from the account database refuses
@@ -364,6 +367,9 @@ command = "/usr/bin/ltrace -e socket+connect -o {out}"
 
 `user_group` names the group whose members may have changes made (see
 Authorization). It has no default; the group is the site's. Not built.
+`change_socket_account` and `change_socket_group` name the change
+socket's account and group, both or neither (see Agents and browser
+sessions).
 
 ## Privileges
 
