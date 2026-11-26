@@ -77,6 +77,55 @@ pub(crate) fn run_under_umask_002(tests: &[&str]) {
 #[cfg(test)]
 pub(crate) use rig::Rig;
 
+/// A point a thread of pledge stops at while the gate is closed; the test sees how many stand there.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct Gate(std::sync::Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>);
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct GateState {
+    closed: bool,
+    waiting: usize,
+}
+
+#[cfg(test)]
+impl Gate {
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.0.0.lock().expect("gate")
+    }
+
+    pub(crate) fn close(&self) {
+        self.state().closed = true;
+    }
+
+    pub(crate) fn open(&self) {
+        self.state().closed = false;
+        self.0.1.notify_all();
+    }
+
+    /// Called by pledge's thread: returns once the gate is open.
+    pub(crate) fn pass(&self) {
+        let mut state = self.state();
+        state.waiting += 1;
+        self.0.1.notify_all();
+        while state.closed {
+            state = self.0.1.wait(state).expect("gate");
+        }
+        state.waiting -= 1;
+    }
+
+    /// Waits until `n` threads stand at the gate; panics after 20 seconds.
+    pub(crate) fn wait_for(&self, n: usize) {
+        let (state, timeout) = self
+            .0
+            .1
+            .wait_timeout_while(self.state(), std::time::Duration::from_secs(20), |s| s.waiting < n)
+            .expect("gate");
+        assert!(!timeout.timed_out() || state.waiting >= n, "{} at the gate, not {n}", state.waiting);
+    }
+}
+
 /// A complete `Shared` with an in-process key holder, scripted dialogs and a
 /// real record in a temporary directory.
 #[cfg(test)]

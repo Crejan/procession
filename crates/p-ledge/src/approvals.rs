@@ -673,10 +673,34 @@ fn entry(hash: &str, ending: &Ending, facts: &Facts) -> Value {
     Value::Object(entry)
 }
 
-/// Records the ending, keeps what is to be kept, and sends the answer.
+impl Ending {
+    /// What the store of answers keeps of this ending: a verdict, or nothing.
+    fn kept(&self) -> Option<Stored> {
+        match self {
+            Self::Approved(armoured) => Some(Stored::Approved { approval: STANDARD.encode(armoured) }),
+            Self::Declined => Some(Stored::Declined),
+            Self::Refused(reason) if is_verdict(*reason) => Some(Stored::Refused { reason: reason.wire().to_owned() }),
+            _ => None,
+        }
+    }
+}
+
+/// Records the ending, keeps what is to be kept, and sends the answer. An ending that keeps a verdict lets the request
+/// go only after the verdict is kept: the same bytes arriving meanwhile attach and get this ending, and afterwards find
+/// it kept. An ending that keeps nothing lets the request go first: the same bytes from then on are a new request.
 fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts) {
     let approvals = &shared.approvals;
     let key = hash.to_string();
+    let let_go = || {
+        approvals
+            .inflight
+            .lock()
+            .ok()
+            .and_then(|mut open| open.remove(&key))
+            .map(|entry| entry.responders)
+            .unwrap_or_default()
+    };
+    let early = ending.kept().is_none().then(let_go);
     let now = shared.now().unix();
     // No record, no approval.
     if let Err(e) = shared.append(entry(&key, &ending, &facts)) {
@@ -685,13 +709,7 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
             ending = Ending::Refused(PledgeReason::Unavailable);
         }
     }
-    let stored = match &ending {
-        Ending::Approved(armoured) => Some(Stored::Approved { approval: STANDARD.encode(armoured) }),
-        Ending::Declined => Some(Stored::Declined),
-        Ending::Refused(reason) if is_verdict(*reason) => Some(Stored::Refused { reason: reason.wire().to_owned() }),
-        _ => None,
-    };
-    if let Some(stored) = stored {
+    if let Some(stored) = ending.kept() {
         let expires = expiry(now, facts.deadline);
         if expires > now
             && let Err(e) = approvals.answers.keep(&key, stored, expires)
@@ -699,13 +717,7 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
             eprintln!("pledge: the answer could not be stored: {e}");
         }
     }
-    let responders = approvals
-        .inflight
-        .lock()
-        .ok()
-        .and_then(|mut open| open.remove(&key))
-        .map(|entry| entry.responders)
-        .unwrap_or_default();
+    let responders = early.unwrap_or_else(let_go);
     let outcome = match ending {
         Ending::Approved(armoured) => match Approved::new(&armoured, None) {
             Ok(approved) => Outcome::Approved(approved),

@@ -30,7 +30,7 @@ use crate::dialog::{Answer as Scripted, Outcome};
 use crate::holder::KeyType;
 use crate::service_conn;
 use crate::shared::KeyMeta;
-use crate::testing::{Rig, TestDir};
+use crate::testing::{Gate, Rig, TestDir};
 
 pub(crate) const INTERNAL: Rating =
     Rating { exposure: Exposure::Internal, damage: Damage::None, disruption: Disruption::None };
@@ -944,6 +944,62 @@ fn cancel_closes_the_dialog_sends_no_answer_records_cancelled_and_the_request_is
     svc.cancel(&request);
     let (other, other_sig) = lab.make(&agent, &["x"], Rating::HARMLESS);
     approval(&svc.ask(&other, &other_sig));
+}
+
+/// A lab whose record lets no request's ending through until the returned gate opens.
+fn gated() -> (Lab, Gate) {
+    let lab = Lab::new();
+    let gate = Gate::default();
+    lab.rig.shared.record.lock().expect("lock").gate_requests(gate.clone());
+    gate.close();
+    (lab, gate)
+}
+
+#[test]
+fn a_resubmission_while_a_decline_is_written_attaches_gets_it_and_is_not_put_to_the_person_again() {
+    let (mut lab, gate) = gated();
+    let agent = lab.default_agent();
+    lab.rig.dialogs.push(no());
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    let hash = request.hash().to_string();
+    let (mut first, mut second) = (lab.connect(), lab.connect());
+    first.submit(&request, &sig);
+    gate.wait_for(1);
+    assert_eq!(lab.rig.shared.approvals.holders(&hash), Some(1), "held until the decline is kept");
+    second.submit(&request, &sig);
+    settle(|| lab.rig.shared.approvals.holders(&hash) == Some(2));
+    assert_eq!(lab.rig.shared.approvals.holders(&hash), Some(2), "the resubmission attaches");
+    gate.open();
+    for svc in [&mut first, &mut second] {
+        let answer = svc.answer();
+        assert!(matches!(answer.outcome, Result_::Declined), "{answer:?}");
+    }
+    assert_eq!(dialogs(&lab), 1, "put to the person once");
+    assert_eq!(lab.results(), [("declined".to_owned(), None)]);
+}
+
+#[test]
+fn a_resubmission_while_a_cancel_is_written_is_a_new_request_and_is_answered() {
+    let (mut lab, gate) = gated();
+    let agent = lab.default_agent();
+    lab.rig.dialogs.push(hold());
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    let hash = request.hash().to_string();
+    let mut first = lab.connect();
+    first.submit(&request, &sig);
+    settle(|| received(&lab, &request));
+    first.cancel(&request);
+    gate.wait_for(1);
+    assert_eq!(lab.rig.shared.approvals.holders(&hash), None, "let go before the cancel is written");
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    let mut second = lab.connect();
+    second.submit(&request, &sig);
+    settle(|| lab.rig.shared.approvals.holders(&hash) == Some(1));
+    gate.open();
+    approval(&second.answer());
+    settle(|| lab.results().len() == 2);
+    assert_eq!(lab.results(), [("cancelled".to_owned(), None), ("approved".to_owned(), None)]);
 }
 
 #[test]

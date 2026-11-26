@@ -231,6 +231,22 @@ impl Record {
         Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), seq: 0, last_hash: None }
     }
 
+    /// From now on, an entry of `type` `request` (the ending of a request) is written only when `gate` lets it pass.
+    #[cfg(test)]
+    pub(crate) fn gate_requests(&mut self, gate: crate::testing::Gate) {
+        struct Gated(Box<dyn Sink>, crate::testing::Gate);
+        impl Sink for Gated {
+            fn write_durably(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                if bytes.windows(16).any(|w| w == b"\"type\":\"request\"") {
+                    self.1.pass();
+                }
+                self.0.write_durably(bytes)
+            }
+        }
+        let inner = std::mem::replace(&mut self.file, Self::failing().file);
+        self.file = Box::new(Gated(inner, gate));
+    }
+
     /// Appends one entry and flushes it to disk. `entry` holds the members
     /// of its `type` (and the type itself as `type`); `schema_version`,
     /// `seq`, `time` and `prev` are added here.
