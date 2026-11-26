@@ -12,8 +12,13 @@
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
 //! ended), the deadline by pledge's own clock, the identifier, the service's
 //! signature and the host it names, that every field can be shown as it is, the
-//! limits, and the mode from the ceilings. Nothing is signed that was not
-//! recorded first.
+//! limits, and the mode from the ceilings.
+//!
+//! An approval: the identifier is reserved on disk, the holder signs, then the
+//! record entry is written. If that write fails, the answer is
+//! refused/unavailable and the signature is thrown away: no record, no
+//! approval handed over. A request that waits for the person is recorded
+//! `received` before its dialog opens.
 
 use std::collections::HashMap;
 use std::sync::Arc;
