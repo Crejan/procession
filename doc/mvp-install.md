@@ -182,8 +182,9 @@ permitted") are refused. So the first user test changes affinity and nice
 upward only. That is accepted for this installation.
 
 The settings keys: `socket`, `listen`, `sample_interval` (a duration such
-as `"1s"`); `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are
-read, checked and without effect. An unknown key is refused. The file is
+as `"1s"`), `user_group` (who may have their own threads changed; unset:
+nobody); `admin_group` and `[[debug_wrapper]]` are read, checked and
+without effect. An unknown key is refused. The file is
 owned by root or the daemon's user with no write bit for group or others.
 
 **The service `player`.** Signed calls reach p-layer through
@@ -1177,12 +1178,13 @@ The roll-out's role for this guest, its first half, the root daemon
 
 - The binary and the unit come from the release unchanged.
 - `/etc/p-layer.toml` is written with keys the daemon reads. `Config` in
-  `crates/p-layer/src/config.rs` accepts six: `socket`, `listen` and
-  `sample_interval`, which take effect, and `admin_group`,
-  `max_user_priority` and `[[debug_wrapper]]`, which are read, checked and
-  without effect. The role writes exactly `socket` and `sample_interval`
+  `crates/p-layer/src/config.rs` accepts among others `socket`, `listen`
+  and `sample_interval`, which take effect, `admin_group` and
+  `[[debug_wrapper]]`, which are read, checked and without effect, and
+  `user_group`. The role writes exactly `socket` and `sample_interval`
   (confirmed by the deploying side from its landed template); `listen` is
-  not written, so no TCP listener opens.
+  not written, so no TCP listener opens, and `user_group` is not written,
+  so no person may have a thread changed.
 - The new file is checked with `player check --config <new file>` before it
   replaces the old one.
 - After the start, a request over the view socket is repeated until it

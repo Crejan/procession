@@ -7,3 +7,5 @@ sample_interval = "1s"
 # The change socket /run/p-layer/change.sock: both keys or neither; off by default.
 # change_socket_account = "player-svc"
 # change_socket_group = "player-change"
+# The group whose members may have their own threads changed; unset: nobody. No name is shipped.
+# user_group = "<group>"

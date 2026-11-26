@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use p_ermit::peer::MAX_GROUP_NAME_BYTES;
 use serde::{Deserialize, Deserializer};
 
 pub const DEFAULT_PATH: &str = "/etc/p-layer.toml";
@@ -20,8 +21,8 @@ pub struct Config {
     pub listen: Option<SocketAddr>,
     /// Read and checked; nothing uses it before tuning is built.
     pub admin_group: String,
-    /// Read and checked; nothing uses it before tuning is built.
-    pub max_user_priority: u8,
+    /// The group whose members may have their own threads changed; absent or empty: nobody. Looked up at every act.
+    pub user_group: Option<String>,
     #[serde(deserialize_with = "duration")]
     pub sample_interval: Duration,
     /// Read and checked; nothing uses it before debug wrappers are built.
@@ -57,7 +58,7 @@ impl Default for Config {
             socket: "/run/p-layer/p-layer.sock".into(),
             listen: None,
             admin_group: "wheel".into(),
-            max_user_priority: 90,
+            user_group: None,
             sample_interval: Duration::from_secs(1),
             debug_wrapper: Vec::new(),
             change_socket_account: None,
@@ -81,6 +82,11 @@ fn resolved(
     }
 }
 
+/// Whether `name` is fit to be looked up as a group: no NUL, whitespace or ':', at most p-ermit's bound.
+fn is_group_name(name: &str) -> bool {
+    name.len() <= MAX_GROUP_NAME_BYTES && !name.chars().any(|c| c == '\0' || c == ':' || c.is_whitespace())
+}
+
 fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let s = String::deserialize(d)?;
     humantime::parse_duration(&s).map_err(|_| serde::de::Error::custom("not a duration such as \"1s\""))
@@ -95,8 +101,10 @@ impl Config {
         if self.listen.is_some_and(|a| !a.ip().is_loopback()) {
             return Err("listen: only a loopback address; the TCP listener has no peer identity".into());
         }
-        if !(1..=99).contains(&self.max_user_priority) {
-            return Err("max_user_priority: a realtime priority is 1 to 99".into());
+        if self.user_group().is_some_and(|g| !is_group_name(g)) {
+            return Err(format!(
+                "user_group: not a group name (no NUL, whitespace or ':', at most {MAX_GROUP_NAME_BYTES} bytes)"
+            ));
         }
         if self.sample_interval < MIN_SAMPLE_INTERVAL {
             return Err(format!(
@@ -114,6 +122,12 @@ impl Config {
             _ => return Err("change_socket_account and change_socket_group: both or neither".into()),
         }
         Ok(())
+    }
+
+    /// `user_group` when it names a group; `None` when it is absent or empty.
+    #[must_use]
+    pub fn user_group(&self) -> Option<&str> {
+        self.user_group.as_deref().filter(|g| !g.is_empty())
     }
 
     /// The change socket's account and group by name from the system's databases, or `None` without the keys.

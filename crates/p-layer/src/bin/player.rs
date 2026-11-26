@@ -158,6 +158,21 @@ fn load(path: Option<PathBuf>) -> Result<Config, String> {
     Config::load(&path.unwrap_or_else(|| config::DEFAULT_PATH.into()), explicit)
 }
 
+/// What `user_group` entitles now. Never a refusal: `serve` starts without the group, which is read at every act.
+fn user_group_line(cfg: &Config) -> String {
+    let Some(group) = cfg.user_group() else {
+        return "player check: user_group is not set: no person may change anything".into();
+    };
+    let shown = p_ermit::text::escape_clipped(group, 64).text;
+    match p_ermit::peer::group_id(group) {
+        Ok(Some(gid)) => format!(
+            "player check: user_group {shown:?} is gid {gid}: its members may have their own threads changed"
+        ),
+        Ok(None) => format!("player check: user_group: there is no group {shown:?}: no person may change anything"),
+        Err(e) => format!("player check: user_group: cannot look up the group {shown:?} ({e}); it is read at every act"),
+    }
+}
+
 /// What `serve` refuses before it binds, with nothing made or bound: the settings, and the socket's directory with
 /// the check `bind_unix` applies. The lines to print on success.
 fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
@@ -177,6 +192,7 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
         ),
         None => "player check: no change socket (change_socket_account and change_socket_group are not set)".into(),
     });
+    lines.push(user_group_line(&cfg));
     if dir.exists() {
         server::check_socket_dir(dir, p_ermit::peer::own_uid()).map_err(bind_error)?;
     } else {

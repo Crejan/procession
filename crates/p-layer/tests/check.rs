@@ -93,6 +93,32 @@ fn player_check_refuses_what_serve_refuses_with_its_message_and_code() {
     assert!(refused_as_serve_refuses(base.path(), &config).contains("writable by group or others"));
 }
 
+#[test]
+fn player_check_says_who_may_change_and_starts_without_the_group() {
+    let group = existing(&["daemon", "nogroup", "nobody"], |n| p_ermit::peer::group_id(n).ok().flatten());
+    let gid = p_ermit::peer::group_id(group).unwrap().unwrap();
+    for (key, said) in [
+        (String::new(), "user_group is not set: no person may change anything".to_owned()),
+        ("user_group = \"\"\n".to_owned(), "user_group is not set: no person may change anything".to_owned()),
+        (
+            "user_group = \"no-such-group-p-layer\"\n".to_owned(),
+            "user_group: there is no group \"no-such-group-p-layer\": no person may change anything".to_owned(),
+        ),
+        (format!("user_group = {group:?}\n"), format!("user_group {group:?} is gid {gid}: its members may")),
+    ] {
+        let (base, config) = settings("");
+        let run = base.path().join("run");
+        dir(&run, 0o755);
+        fs::write(&config, format!("socket = {:?}\n{key}", run.join("p-layer.sock").display().to_string())).unwrap();
+        let (code, out, err) = player("check", &config);
+        assert_eq!(code, Some(0), "{key}: {out}{err}");
+        assert_eq!(out.lines().filter(|l| l.contains("user_group")).count(), 1, "{out}");
+        assert!(out.contains(&said), "{key}: {out}");
+    }
+    let (base, config) = settings("user_group = \"rt users\"\n");
+    assert!(refused_as_serve_refuses(base.path(), &config).contains("user_group: not a group name"));
+}
+
 /// The first of `names` that resolves to a nonzero id.
 fn existing(names: &[&'static str], id: fn(&str) -> Option<u32>) -> &'static str {
     names.iter().copied().find(|n| id(n).is_some_and(|i| i != 0)).expect("a system account or group")

@@ -116,8 +116,8 @@ The read-only daemon of phase 1:
 - The service's change tools and every act on the change socket; the
   service's units.
 - Any privilege code and acting as a user. The keys
-  `admin_group`, `max_user_priority` and `[[debug_wrapper]]` are read and
-  checked and have no effect.
+  `admin_group` and `[[debug_wrapper]]` are read and checked and have no
+  effect.
 - p-usher's state and p-rover's findings in the host view (phase 5).
 - No test opens a page in a browser.
 
@@ -212,7 +212,14 @@ socket = "/run/p-layer/p-layer.sock"
 sample_interval = "1s"
 # change_socket_account = "player-svc"   # both or neither; without them no change socket
 # change_socket_group = "player-change"
+# user_group = "<group>"                 # who may have their own threads changed; unset: nobody
 ```
+
+`user_group` names the group whose members may have their own threads
+changed through p-layer. Absent or empty, nobody may; a value with a NUL,
+whitespace or ':', or longer than 256 bytes, refuses the start. A group
+that is not on the host does not stop the start; `player check` says so,
+or that the key is not set, in one line. `admin_group` is another key.
 
 `change_socket_account` is the one account admitted on the change socket,
 `change_socket_group` the group it is given to; see the change socket

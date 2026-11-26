@@ -767,7 +767,7 @@ fn a_settings_file_is_read_whole_or_refused() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         path
     };
-    let spec = "socket = \"/run/p-layer/p-layer.sock\"\nlisten = \"127.0.0.1:3100\"\nadmin_group = \"wheel\"\nmax_user_priority = 90\nsample_interval = \"250ms\"\n\n[[debug_wrapper]]\nid = \"ltrace-net\"\ncommand = \"/usr/bin/ltrace -e socket+connect -o {out}\"\n";
+    let spec = "socket = \"/run/p-layer/p-layer.sock\"\nlisten = \"127.0.0.1:3100\"\nadmin_group = \"wheel\"\nuser_group = \"staff\"\nsample_interval = \"250ms\"\n\n[[debug_wrapper]]\nid = \"ltrace-net\"\ncommand = \"/usr/bin/ltrace -e socket+connect -o {out}\"\n";
     let cfg = Config::load(&file("spec.toml", spec), true).unwrap();
     assert_eq!(
         (cfg.sample_interval, cfg.listen.unwrap().port(), cfg.debug_wrapper.len()),
@@ -781,15 +781,25 @@ fn a_settings_file_is_read_whole_or_refused() {
     );
     assert!(Config::load(&dir.path().join("absent.toml"), true).is_err());
 
+    let long = format!("user_group = {:?}\n", "g".repeat(257));
     for (name, text) in [
         ("public.toml", "listen = \"0.0.0.0:3100\"\n"),
         ("unknown.toml", "colour = \"red\"\n"),
         ("twice.toml", "admin_group = \"a\"\nadmin_group = \"b\"\n"),
         ("zero.toml", "sample_interval = \"0s\"\n"),
-        ("priority.toml", "max_user_priority = 100\n"),
+        ("priority.toml", "max_user_priority = 90\n"),
+        ("space.toml", "user_group = \"real time\"\n"),
+        ("tab.toml", "user_group = \"rt\\t\"\n"),
+        ("colon.toml", "user_group = \"rt:x\"\n"),
+        ("nul.toml", "user_group = \"rt\\u0000\"\n"),
+        ("long.toml", long.as_str()),
     ] {
         let e = Config::load(&file(name, text), true).unwrap_err();
         assert!(e.contains(name) && !e.contains("0.0.0.0") && !e.contains("red"), "{e}");
+        assert_eq!(text.starts_with("user_group"), e.contains("user_group: not a group name"), "{e}");
+    }
+    for text in ["", "user_group = \"\"\n", "user_group = \"no-such-group-p-layer\"\n"] {
+        Config::load(&file("group.toml", text), true).unwrap();
     }
 }
 
