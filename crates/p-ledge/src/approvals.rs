@@ -321,24 +321,10 @@ fn take(shared: &Shared, hash: DocumentHash, responder: Responder) -> Option<Tak
 /// A request that does not parse is answered `refused` / `malformed`, as a
 /// verdict, for the hash of the bytes received.
 pub fn refuse_malformed(shared: &Shared, hash: DocumentHash, responder: &Responder) {
-    let key = hash.to_string();
-    let now = shared.now().unix();
-    if let Some(answer) = shared.approvals.answers.answer(&key, now).and_then(|stored| answer_from_stored(hash, stored))
-    {
-        (responder.send)(&answer);
-        return;
-    }
     let facts = Facts { peer: responder.peer.clone(), via_broker: responder.via_broker, ..Facts::default() };
-    if let Ok(mut open) = shared.approvals.inflight.lock() {
-        open.entry(key).or_insert_with(|| Inflight {
-            responders: vec![responder.clone()],
-            cancelled: Arc::new(AtomicI64::new(0)),
-            refused: Arc::new(Mutex::new(None)),
-            released: Arc::new(Mutex::new(None)),
-            agent: None,
-        });
+    if take(shared, hash, responder.clone()).is_some() {
+        finish(shared, hash, Ending::Refused(PledgeReason::Malformed), facts);
     }
-    finish(shared, hash, Ending::Refused(PledgeReason::Malformed), facts);
 }
 
 fn refuse(reason: PledgeReason) -> Ending {

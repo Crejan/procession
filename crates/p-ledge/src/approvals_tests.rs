@@ -1003,6 +1003,29 @@ fn a_resubmission_while_a_cancel_is_written_is_a_new_request_and_is_answered() {
 }
 
 #[test]
+fn the_same_malformed_bytes_from_two_connections_at_once_are_both_answered_and_recorded_once() {
+    let (lab, gate) = gated();
+    let bytes = b"this is not a request";
+    let hash = crate::record::hash_line(bytes);
+    let armour = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n";
+    let line = format!(
+        "{}\n",
+        json!({"schema_version": 1, "type": "submit", "request": STANDARD.encode(bytes), "request_sig": STANDARD.encode(armour)})
+    );
+    let (mut first, mut second) = (lab.connect(), lab.connect());
+    first.raw(&line);
+    gate.wait_for(1);
+    second.raw(&line);
+    settle(|| lab.rig.shared.approvals.holders(&hash) == Some(2));
+    assert_eq!(lab.rig.shared.approvals.holders(&hash), Some(2), "the second attaches");
+    gate.open();
+    for svc in [&mut first, &mut second] {
+        assert_eq!(refusal(&svc.answer()), PledgeReason::Malformed);
+    }
+    assert_eq!(lab.results(), [("refused".to_owned(), Some("malformed".to_owned()))]);
+}
+
+#[test]
 fn a_connection_that_ends_cancels_what_it_had_open() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
