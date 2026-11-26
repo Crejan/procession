@@ -22,4 +22,4 @@ Rust crate each in `crates/`; the crate table is in `README.md`.
 
 ## Code changes
 
-Run the sweep in the foreground: `sh ci/sweep/sweep.sh`.
+Run the sweep in the foreground: at landing `sh ci/sweep/sweep.sh --since <commit>` (the crates changed since the start commit); the full set, `sh ci/sweep/sweep.sh`, is the operator's, before a rollout.

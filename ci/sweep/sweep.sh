@@ -1,76 +1,173 @@
 #!/bin/sh
-# Sweep of the checkout this script lies in: build, tests under three umasks, clippy, p-act guard.
+# Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep, exit 1 if
+# any step failed.
+#
+#   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: one test round over the
+#                                          workspace, the p-reserve engine tests, clippy and the clippy sets below, the
+#                                          Linux check
+#   sh ci/sweep/sweep.sh --since <commit>  the landing check: a workspace build, then tests, clippy and the Linux check
+#                                          of the crates whose files changed since <commit> only; docslint alone when
+#                                          only documentation changed
+#
+# The tests run once, under umask 022. ci/linux runs them under 022, 002 and 077, and runs the p-act guard (serde_json's
+# preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
+since=
+case "$1" in
+  '') ;;
+  --since) since=$2; [ -n "$since" ] || { echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2; } ;;
+  *) echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2 ;;
+esac
 out="$TMPDIR/sweep"
 mkdir -p "$out"
 git log --oneline -1
 date
-cargo build --workspace --offline --all-targets > "$out/build.log" 2>&1
-echo "build exit $?"
-grep -E '^error' "$out/build.log" | head -20
-# The service of p-layer is behind a feature that no workspace build turns on.
-cargo build -p p-layer --offline --all-targets --features service-tests > "$out/build-player-service.log" 2>&1
-echo "build player-service exit $?"
-grep -E '^error' "$out/build-player-service.log" | head -20
-# The repository engine of p-reserve and its tests are behind features that no workspace build turns on. The engine tests
-# need `restic` on the PATH (PRESERVE_TESTS_STRICT makes its absence a failure).
-reserve="-p p-reserve-core -p p-reserve --features p-reserve-core/testing,p-reserve/engine-tests"
-cargo build $reserve --offline --all-targets > "$out/build-reserve-engine.log" 2>&1
-echo "build reserve-engine exit $?"
-grep -E '^error' "$out/build-reserve-engine.log" | head -20
-# APFS cannot hold file names that are not UTF-8: on a Mac those tests are left out, ci/linux runs them.
-reserve_skip=
-[ "$(uname -s)" = Darwin ] && reserve_skip="--skip names_that_are_not_utf8"
+failed=0
+
+# run NAME PATTERN COMMAND...: runs COMMAND into $out/NAME.log, prints `NAME exit N` and the log lines matching PATTERN.
+run() {
+  name=$1 pattern=$2
+  shift 2
+  "$@" > "$out/$name.log" 2>&1 < /dev/null
+  rc=$?
+  echo "$name exit $rc"
+  [ "$rc" -eq 0 ] || failed=1
+  grep -E "$pattern" "$out/$name.log" | sort | uniq -c | sort -rn | head -20
+}
+tests='FAILED|^error|panicked at'
+lints='^(error|warning)'
+
+# Crates with code that only a Linux target compiles (cfg target_os = "linux"). p-act, p-age and p-robe have such code
+# too but need ring, a C build script, which needs a C cross compiler: ci/linux checks them.
+linux_only="p-ermit p-lumber p-roc p-usher"
+# Sets of ci/clippy-sets.txt that the sweep leaves to ci/linux, which lints them all. Each compiles no code that the
+# workspace run or a set the sweep keeps does not compile too; its own findings are lints of an item it leaves unused,
+# or a compile error in the configuration of a release binary, which ci/package/package.sh builds. The sweep keeps the
+# sets with a feature off in the workspace run or a not(feature) branch: pact-tls, toml, not(service-broker),
+# not(email), engine-rustic. guard-preserve-order adds one test, which ci/linux runs.
+skip_sets="p-act|
+p-act|--features guard-preserve-order
+p-act|--no-default-features
+p-act|--no-default-features --features https-client
+p-act|--features service
+p-act|--features service-http
+p-act|--features broker-tls
+p-act|--features service-broker
+p-act|--features pact
+p-act|--features pact-tls
+p-act|--features toml
+p-act|--features service-http,service-broker,pact-tls,toml
+p-act|--features https-client
+p-act|--features broker-test-support
+p-ermit|
+p-ermit|--features toml
+p-ermit|--features json
+p-ermit|--features test-support
+p-ermit|--features toml,json,test-support
+p-layer|--features service
+p-layer|--features service-tests
+p-reserve-core|--features engine-rustic
+p-reserve|--features engine-rustic"
+
 # Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
 # PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE).
 strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
-for m in 022 002 077; do
-  ( umask $m; env $strict cargo test --workspace --offline --no-fail-fast > "$out/test-$m.log" 2>&1; echo "umask $m exit $?" )
-  grep -E 'FAILED|^error|panicked at' "$out/test-$m.log" | head -30
-  ( umask $m; env $strict cargo test -p p-layer --offline --no-fail-fast --features service-tests > "$out/test-player-service-$m.log" 2>&1; echo "umask $m player-service exit $?" )
-  grep -E 'FAILED|^error|panicked at' "$out/test-player-service-$m.log" | head -30
-  ( umask $m; env $strict cargo test $reserve --offline --no-fail-fast -- $reserve_skip > "$out/test-reserve-engine-$m.log" 2>&1; echo "umask $m reserve-engine exit $?" )
-  grep -E 'FAILED|^error|panicked at' "$out/test-reserve-engine-$m.log" | head -30
-done
-cargo clippy --workspace --all-targets --offline -- -D warnings > "$out/clippy.log" 2>&1
-echo "clippy exit $?"
-grep -E '^(error|warning)' "$out/clippy.log" | sort | uniq -c | head -20
-cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order > "$out/guard.log" 2>&1
-echo "guard exit $?"
-grep -E 'FAILED|^error' "$out/guard.log" | head
-# Clippy per feature set of ci/clippy-sets.txt: a workspace run unifies features and hides what shows with one set only.
-sets=0
-: > "$out/clippy-sets.log"
-[ -f ci/clippy-sets.txt ] || { sets=1; echo "clippy-sets: ci/clippy-sets.txt is missing"; }
-while IFS='|' read -r c f; do
-  case "$c" in ''|'#'*) continue ;; esac
-  echo "== $c [$f]" >> "$out/clippy-sets.log"
-  cargo clippy -p "$c" --offline --all-targets $f -- -D warnings < /dev/null >> "$out/clippy-sets.log" 2>&1 || { sets=1; echo "clippy set failed: $c [$f]"; }
-done < ci/clippy-sets.txt
-echo "clippy-sets exit $sets"
-# Linux-only code type-checked on a non-Linux host (on Linux the native build covers it).
-# Absent: crates with a C build script in their dependency tree, which needs a C cross compiler (ring: p-usher with
-# default features, p-ledge, p-age, p-robe, p-act, p-lace; libsqlite3-sys: p-lace).
-linux_target=aarch64-unknown-linux-gnu
-linux_crates="p-roc p-rover p-ermit p-reserve-core p-reserve p-reserve-gui p-usher:--no-default-features p-lumber p-layer"
-if [ "$(uname -s)" = Linux ]; then
-  :
-elif ! command -v rustup > /dev/null 2>&1; then
-  echo "linux-check SKIPPED: rustup is not on the PATH, so the installed targets are unknown"
-elif ! rustup target list --installed 2>/dev/null | grep -qx "$linux_target"; then
-  echo "linux-check SKIPPED: the target $linux_target is not installed (rustup target add $linux_target)"
+umask 022
+
+# p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.
+# p-reserve's engine-rustic turns tests off (tests/noengine.rs), so its engine tests are a step of their own; they need
+# `restic` on the PATH. APFS cannot hold file names that are not UTF-8: on a Mac those tests are left out.
+reserve_skip=
+[ "$(uname -s)" = Darwin ] && reserve_skip="--skip names_that_are_not_utf8"
+reserve_engine() {
+  env $strict cargo test -p p-reserve-core -p p-reserve --offline --no-fail-fast \
+    --features p-reserve-core/testing,p-reserve/engine-tests -- $reserve_skip
+}
+
+# clippy_sets [CRATES]: the sets of ci/clippy-sets.txt but those in skip_sets; of the named crates only, if any are named.
+clippy_sets() {
+  : > "$out/clippy-sets.log"
+  rc=0
+  if [ ! -f ci/clippy-sets.txt ]; then
+    rc=1
+    echo "clippy-sets: ci/clippy-sets.txt is missing"
+  else
+    while IFS='|' read -r c f; do
+      case "$c" in ''|'#'*) continue ;; esac
+      [ $# -eq 0 ] || case " $* " in *" $c "*) ;; *) continue ;; esac
+      printf '%s\n' "$skip_sets" | grep -qxF "$c|$f" && continue
+      echo "== $c [$f]"
+      cargo clippy -p "$c" --offline --all-targets $f -- -D warnings < /dev/null 2>&1 || echo "clippy set failed: $c [$f]"
+    done < ci/clippy-sets.txt >> "$out/clippy-sets.log"
+  fi
+  grep '^clippy set failed' "$out/clippy-sets.log" && rc=1
+  echo "clippy-sets exit $rc"
+  [ "$rc" -eq 0 ] || failed=1
+  grep -E "$lints" "$out/clippy-sets.log" | sort | uniq -c | sort -rn | head -20
+}
+
+# linux_check CRATES: clippy (which type-checks) for aarch64 Linux, in one cargo call. On Linux the native build covers it.
+linux_check() {
+  [ $# -gt 0 ] || return 0
+  target=aarch64-unknown-linux-gnu
+  if [ "$(uname -s)" = Linux ]; then
+    return 0
+  elif ! command -v rustup > /dev/null 2>&1; then
+    echo "linux-check SKIPPED: rustup is not on the PATH, so the installed targets are unknown"
+  elif ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+    echo "linux-check SKIPPED: the target $target is not installed (rustup target add $target)"
+  else
+    p=
+    for c in "$@"; do p="$p -p $c"; done
+    # p-usher's default `email` pulls ring; the other crates have no default features.
+    run linux-check "$lints" cargo clippy $p --offline --all-targets --target "$target" --no-default-features -- -D warnings
+  fi
+}
+
+if [ -z "$since" ]; then
+  run build '^error' cargo build --workspace --offline --all-targets --features p-layer/service-tests
+  run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features p-layer/service-tests
+  run reserve-engine "$tests" reserve_engine
+  run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
+  clippy_sets
+  linux_check $linux_only
 else
-  linux=0
-  : > "$out/linux-check.log"
-  for c in $linux_crates; do
-    p=${c%%:*}; f=
-    case "$c" in *:*) f=${c#*:} ;; esac
-    echo "== $p [$f]" >> "$out/linux-check.log"
-    cargo check -p "$p" --offline --all-targets --target "$linux_target" $f >> "$out/linux-check.log" 2>&1 || { linux=1; echo "linux check failed: $p [$f]"; }
-    cargo clippy -p "$p" --offline --all-targets --target "$linux_target" $f -- -D warnings >> "$out/linux-check.log" 2>&1 || { linux=1; echo "linux clippy failed: $p [$f]"; }
+  git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
+  changed=
+  docs=
+  infra=
+  for f in $(git diff --name-only "$since"); do
+    case "$f" in
+      *.md) docs="$docs $f" ;;
+      crates/*/*) c=${f#crates/}; c=${c%%/*}
+        case " $changed " in *" $c "*) ;; *) changed="$changed $c" ;; esac ;;
+      ci/*|Cargo.toml|Cargo.lock) infra="$infra $f" ;;
+      *) docs="$docs $f" ;;
+    esac
   done
-  echo "linux-check exit $linux"
-  grep -E "^error" "$out/linux-check.log" | head -20
+  echo "changed crates:${changed:- none}"
+  [ -z "$docs" ] || echo "docs and other files:$docs"
+  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build and the changed crates only"
+  if [ -z "$changed" ] && [ -z "$infra" ]; then
+    if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
+  else
+    run build '^error' cargo build --workspace --offline --all-targets
+    if [ -n "$changed" ]; then
+      p= feats= lx=
+      for c in $changed; do
+        p="$p -p $c"
+        case "$c" in p-layer) feats="--features p-layer/service-tests" ;; esac
+        case " $linux_only " in *" $c "*) lx="$lx $c" ;; esac
+      done
+      run test "$tests" env $strict cargo test $p --offline --no-fail-fast $feats
+      case "$changed " in *" p-reserve-core "*|*" p-reserve "*) run reserve-engine "$tests" reserve_engine ;; esac
+      run clippy "$lints" cargo clippy $p --offline --all-targets $feats -- -D warnings
+      clippy_sets $changed
+      linux_check $lx
+    fi
+    [ -z "$docs" ] || run docslint '' docslint check
+  fi
 fi
 git status --short | head
 date
+exit $failed
