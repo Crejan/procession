@@ -37,12 +37,15 @@ flowchart LR
   svc -- "TLS 1.3, port 8443" --> page
   pact -- "TLS, port 8444" --> svc
   svc -- "GET of the views, /run/p-layer/p-layer.sock" --> player
-  svc -. "change socket (reserved)" .-> player
+  svc -. "POST /act, /run/p-layer/change.sock" .-> player
   browser -- "ssh -L to /run/p-layer/p-layer.sock" --> player
 ```
 
-The dotted line, the change socket, carries no act: the daemon answers
-every request on it `not_built`, and the service offers views only. Both guests
+The dotted line, the change socket, carries the acts of the service's
+change tools (`POST /act`). The daemon binds it only when its settings
+name the socket's account and group, and acts only for members of
+`user_group`; the roll-out of section 10 writes none of the three, so in
+this installation no change is made until they are set. Both guests
 are unprivileged Debian 13 containers. The person is the login `jan`: the
 same string in the site file, in `directory.json`, in the certificates'
 principals, and as the Unix account on the p-layer guest.
@@ -191,8 +194,9 @@ owned by root or the daemon's user with no write bit for group or others.
 `player service`, a subcommand group of the same binary: the archive's
 `player` is built with the cargo feature `service` (section 4). It runs
 under its own account beside the root daemon, alone listens with TLS and
-dials the broker, and offers views only; the service does not use the
-change socket, on which no act is built.
+dials the broker, and offers the views and three change tools; a change
+goes to the daemon's change socket as `POST /act`
+(`crates/p-layer/README.md`, "Changing a thread").
 
 Which account runs which: `serve`, `check` and `status` run as
 `player-svc` (`sudo -u player-svc /usr/local/bin/player service check
@@ -251,7 +255,13 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   nobody's, its `unreadable` list is emptied, and `person` names whose view
   it is. Host, IRQs and kernel are host-wide. A daemon that is not there
   fails the call (`failed`), the socket is named in the service's journal,
-  and the service stays up.
+  and the service stays up. The change tools `player_set_affinity`,
+  `player_set_nice` and `player_set_policy` take `tgid`, `tid`,
+  `start_time`, `comm`, `from` and `to`, and rate exposure open, damage
+  recoverable, disruption brief; a policy into realtime, to a higher
+  realtime priority, or fifo and rr swapped rates disruption outage, which
+  always needs a confirmed approval (the operator's ratings of
+  2026-11-26).
 - The service's name. A service names itself in code, not in a settings
   file: it is what the service gives as its name to the shared layer
   (`Actions::name` in `crates/p-act/src/service/core.rs`; probe's is the
@@ -288,7 +298,7 @@ The names below were reserved by this document; the service confirms them.
 | service key and its certificate | `/etc/player/service-key`, `player-svc`'s after the first setup, 0600; the certificate beside it, 0644 |
 | site CA, public half | `/etc/player/site-ca.pub` |
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out |
-| change socket (bound, no act built) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group (`change_socket_account`, `change_socket_group`), looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
+| change socket (`POST /act`) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group (`change_socket_account`, `change_socket_group`), looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
 
@@ -1362,9 +1372,12 @@ The hand form:
 4. A call through `pact` to p-layer: `pact tools` lists `player_host`,
    `player_threads`, `player_irqs`, `player_kernel`; `player_host` runs
    without a dialog under the default ceilings, `player_threads` asks and
-   returns the person's own threads only. Changes are not built: when they
-   are, the change a person approves is the affinity of a thread of their
-   own, or its nice value upward (section 2).
+   returns the person's own threads only. `pact tools` also lists the
+   three change tools; a change needs `change_socket_account`,
+   `change_socket_group` and `user_group` in `/etc/p-layer.toml`, which the
+   roll-out does not write (section 10). With them, in this container the
+   change a person approves is the affinity of a thread of their own, or
+   its nice value upward (section 2).
 
 ## 12. Undo
 
@@ -1457,11 +1470,11 @@ point is open. Neither side is bent here.
    0660; the daemon admits exactly the uid of the configured account; two
    settings, the account and the group, looked up by name at start, where
    an unknown name, uid 0 or gid 0 stops the start and fails
-   `player check`; without them no change socket is bound. Built without
-   acts: the daemon binds it with `change_socket_account` and
-   `change_socket_group` (`Config` in `crates/p-layer/src/config.rs`,
-   `bind_change` in `crates/p-layer/src/server.rs`) and answers every
-   request with the refusal `not_built`.
+   `player check`; without them no change socket is bound. The daemon
+   binds it with `change_socket_account` and `change_socket_group`
+   (`Config` in `crates/p-layer/src/config.rs`, `bind_change` in
+   `crates/p-layer/src/server.rs`), serves `POST /act` on it, and answers
+   every other path with the refusal `not_built`.
 5. **The site file's form.** The built broker reads the stage 2 form of
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
@@ -1519,3 +1532,49 @@ built from (section 4).
   built for x86-64 Linux.
 - TLS between the guests and from the Mac; pledge against a broker on
   another machine.
+
+## 16. Hand check: changing a person's own thread
+
+Written for the commit that added this section; never run. A result is
+recorded with the date, the commit and the environment, and is valid for
+that commit only. It covers what no test here can: every real syscall
+(cpuset narrowing, the kernel's refusals, the clamp of `setpriority`,
+`SCHED_RESET_ON_FORK`), a real `/proc/<pid>/limits` and a live task's
+facts, `SO_PEERCRED` admission of `player-svc`, and the act's line reaching
+the journal.
+
+On a Debian 13 VM (not a container), as root unless stated.
+
+Setup:
+
+- `/etc/p-layer.toml`: `user_group = "<grp>"`,
+  `change_socket_account = "player-svc"`,
+  `change_socket_group = "player-change"`. `jan` is a member of `<grp>`.
+- If the hardening drop-in is installed, it must no longer carry
+  `RestrictRealtime=true`: its own comment says that line refuses a
+  realtime policy. Then: `systemctl restart p-layer`
+- As `jan`: `sleep 600 &` (P is its pid). `tid`, `start_time` and `comm`
+  come from: `player threads --text sleep --format json`
+- Each request is sent as:
+  `sudo -u player-svc curl -s --unix-socket /run/p-layer/change.sock -H 'Content-Type: application/json' -d '<body>' http://localhost/act`
+
+Checks:
+
+- H1: nice from 0 to 5: done. `ps -L -o tid,ni -p P` shows 5, and
+  `journalctl -u p-layer -n 3` shows the act line. Then nice from 5 to 0:
+  `nice_below_limit` (stock limits).
+- H2: nice with from 3 while the live value is 5: `value_moved`. A wrong
+  `start_time`: `target_changed`. A sleep started by root:
+  `not_own_thread`.
+- H3: under stock limits, policy other 0 to fifo 10: `rt_not_permitted`.
+  Then `prlimit --pid P --rtprio=10:10`; fifo 10: done (`chrt -p P` shows
+  `SCHED_FIFO` priority 10); fifo 11: `rt_priority_over_limit`.
+- H4: as `jan`, `systemd-run --user --scope -p AllowedCPUs=0 sleep 600 &`,
+  then affinity from its current set to every online CPU: done with
+  effective 0.
+- H5: with P at rtprio limit 10 (H3): `chrt -R -r -p 5 P`, then policy
+  rr 5 to fifo 5 through the daemon. `chrt -p P` must show
+  `SCHED_FIFO|SCHED_RESET_ON_FORK`.
+- H6: as `jan`, curl on `change.sock`: Permission denied (the file mode).
+- H7: once end to end: an agent's MCP call to `player_set_nice`, approved
+  by `jan`: done, and the journal line carries the call id the agent saw.

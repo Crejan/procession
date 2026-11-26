@@ -6,7 +6,8 @@ today.
 
 ## What is built
 
-The read-only daemon of phase 1:
+The read-only daemon of phase 1, and changes to a person's own thread
+(affinity, nice, policy) through the change socket and the service:
 
 - `player serve`: a daemon on a Unix socket (`socket`, default
   `/run/p-layer/p-layer.sock`, mode 0666). It reads who connects from the
@@ -27,9 +28,11 @@ The read-only daemon of phase 1:
   0600, given to the group, made 0660 and looked at again; any difference
   refuses the start. It admits exactly the configured account's uid (not
   root, not the group's members): any other peer is dropped unanswered,
-  with a throttled line on stderr. At most 8 connections at once and a
-  request head of at most 64 KiB. No act is built: every request is
-  answered 404 with the check `not_built`.
+  with a throttled line on stderr. At most 8 connections at once, a
+  request head of at most 64 KiB, and one request per connection. It
+  serves `POST /act` (see [Changing a thread](#changing-a-thread)); every
+  other path is answered 404 with the check `not_built`. The engine of the
+  acts exists only when the change socket is configured.
 - `player check [--config PATH]`: reads and checks the settings as `serve`
   does, the change socket's account and group, and the socket's directory
   with `serve`'s check if it is there;
@@ -94,6 +97,9 @@ The read-only daemon of phase 1:
   `player_threads` rated exposure internal (command lines), all with damage
   and disruption none. An approved call is a `GET` of the daemon's route
   over its socket; the record goes back through the shared answer rule.
+  It also offers the three change tools `player_set_affinity`,
+  `player_set_nice` and `player_set_policy`
+  (see [Changing a thread](#changing-a-thread)).
   Through the service the threads view holds only the threads whose uid's
   account name is the call's person, byte for byte (a uid without a name is
   nobody's); its `unreadable` list is emptied and `person` names whose view
@@ -118,13 +124,15 @@ The read-only daemon of phase 1:
   moment it was asked for; reload it for a new one.
 - The Units and Logs pages, and p-usher's state and p-rover's findings on
   the Host page.
-- Tuning, workspaces and units, logs, debug wrappers, the change journal,
-  every `POST` route, the topics `units/...`, `unit/...`, `logs/...` and
+- Tuning, workspaces and units, logs, debug wrappers, the change journal
+  (an act's line goes to stderr only), every `POST` route but `POST /act`
+  on the change socket, the topics `units/...`, `unit/...`, `logs/...` and
   `events`, the `unit` filter of threads.
 - Every CLI command but `serve`, `check`, `keys`, `service` and the four views,
   and the TUI.
-- The service's change tools and every act on the change socket; the
-  service's units.
+- Undo of an act (the daemon keeps a record of the last 64 done acts per
+  uid in memory, lost on restart, and nothing reads it yet), a cap of
+  changes per person per minute, and the service's units.
 - Any privilege code and acting as a user. The keys
   `admin_group` and `[[debug_wrapper]]` are read and checked and have no
   effect.
@@ -241,7 +249,8 @@ or listed as a member; else the call is refused (`person_unknown`,
 is no other gate: no uid range, no rule for root or a service account.
 A site that puts root into the group lets an approved call for the login
 root retune any thread whose four uids are 0, within the target's limits.
-The resolution is built; nothing calls it yet, since no act is.
+Every act on the change socket resolves its login this way, outside the
+engine's lock.
 
 `change_socket_account` is the one account admitted on the change socket,
 `change_socket_group` the group it is given to; see the change socket
@@ -259,7 +268,9 @@ JSON. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
 with the check that refused the request: `host` (403), `origin` (403), `path` (404),
 `method` (405), `filter` (400), `websocket` (400), `read` (500); on the
-change socket `not_built` (404).
+change socket `host` and `origin` (403), `not_built` (404), `method`
+(405), `length` (411), `too_large` (413), `content_type` (415), and the
+replies of `POST /act` below.
 The form of `/threads` sends its empty fields; the page takes an empty
 field as absent, and refuses a `text` with a control character or a
 bidirectional mark, since it shows the text again.
@@ -284,6 +295,62 @@ bidirectional mark, since it shows the text again.
 - A string from the host (a thread name, a command line, an IRQ name) is
   escaped by the rule of p-ermit and clipped: names at 256 characters,
   command lines at 512.
+
+## Changing a thread
+
+The change path, end to end: an agent calls one of the service's change
+tools; the person approves it; the service posts the act to the daemon's
+change socket as the person's login; the daemon checks it against the
+table of `src/authz.rs` and the live thread, writes, and answers.
+
+The tools take six parameters by position, all required: `tgid` (the
+pid), `tid`, `start_time` and `comm` as `player_threads` shows them,
+`from` (the value that view shows) and `to` (the value asked for).
+
+| Tool | `from` and `to` | Rating |
+|---|---|---|
+| `player_set_affinity` | CPU lists such as `0-3,6` | open/recoverable/brief |
+| `player_set_nice` | -20 to 19 | open/recoverable/brief |
+| `player_set_policy` | `other 0`, `fifo 1`-`fifo 99`, `rr 1`-`rr 99` | brief to `other`, or a lower priority of the same realtime policy; outage into realtime, to a higher realtime priority, or fifo and rr swapped |
+
+A call rates by its own `from` and `to`; parameters that do not parse rate
+as the worst case, open/recoverable/outage, and an outage always needs the
+person's confirmed approval. A realtime policy kept at its priority rates
+outage too. Rating by `from` is sound because the daemon writes only while
+the live value is still `from`.
+
+What a person sees: the approval dialog shows the tool, its six
+parameters and the rating, as for any call. What the agent sees is the
+outcome only:
+
+- `done`, with one record `{"schema_version":1,"result":"done","call_id",
+  "knob","from","to","effective"}`. `effective` is the value read back
+  after the write; the kernel may have narrowed it (an affinity cut to the
+  thread's cpuset, a clamped nice).
+- `refused` with `not-allowed` or `invalid`: the daemon's table refused it
+  before anything was written (not the person's thread, over a limit, a
+  value out of range, the thread changed or gone, the live value no longer
+  `from`). The exact check is in the service's log as
+  `daemon:refused:<check>`.
+- `unavailable`: nothing was started (the daemon could not be reached,
+  refused the request before acting, or could not read what it needs).
+- `failed`: the act may have happened; the daemon's journal line names the
+  call.
+
+On the host, the daemon writes one line per act to stderr (the journal
+under systemd): `player: act call=<uuid> login=<l> uid=<u> tgid=<n> tid=<n>
+start_time=<n> comm=<c> knob=<k> from=<v> to=<v> result=<r>` and
+`effective=<v>` when a value was read back. An act that may have hit a
+replaced or vanished thread adds a line `player: alarm: ...` before it.
+
+`POST /act` on the change socket, `Host` a loopback name, no `Origin`,
+`Content-Type: application/json` and a `Content-Length` of at most 4096
+bytes (413 before the body is read); the body must arrive within 10
+seconds. The body and the replies are in `src/act.rs`: 200 done, 422 a
+refusal with its `check` and `class` (`refused/not-allowed`,
+`refused/invalid` or `unavailable`), 400 `malformed` (one throttled line
+on stderr), 500 `failed`. Each act runs on a blocking thread under one
+lock, so two acts never interleave.
 
 ## WebSocket
 
