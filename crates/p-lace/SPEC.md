@@ -19,7 +19,11 @@ replaced it.
 
 License: MIT OR Apache-2.0.
 
-Status: a specification. No crate exists. The name is a working name.
+Status: the crate exists. Phase 1 is built (the core, the import, the web UI
+with SSE, the local command line, tokens, `place busy`) and so is the host
+part of phase 2 (host tokens, `place host sync`, `notice`, `claim` and
+`unclaim`); status sources, the adapter contract and `dcv` (phase 3) and the
+MCP service (phase 4) are not built. The name is a working name.
 
 ## Scope
 
