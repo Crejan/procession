@@ -20,7 +20,7 @@ use crate::config::Config;
 use crate::delegations::Delegations;
 use crate::dialog::Dialogs;
 use crate::error::{Error, Result};
-use crate::holder::{KeyHolder, KeyType};
+use crate::holder::{Ask, Ending, KeyHolder, KeyPurpose, KeyType, Protection};
 use crate::mute::Muter;
 use crate::policy::{Policy, Purpose, Standing};
 use crate::record::Record;
@@ -60,6 +60,10 @@ pub struct KeyInfo {
     /// Its description; `None` if the stored one cannot be read, in which
     /// case the key is offered to nobody.
     pub meta: Option<KeyMeta>,
+    /// Whether the holder asks the person at its every signature.
+    pub protection: Protection,
+    /// The holder can no longer sign with it.
+    pub ended: bool,
 }
 
 impl KeyInfo {
@@ -273,6 +277,8 @@ impl Shared {
                 fingerprint: fingerprint(&key.blob),
                 meta: p_ermit::json::from_slice(&key.meta).ok(),
                 blob: key.blob,
+                protection: key.protection,
+                ended: key.ended,
             })
             .collect();
         let mut policy = self.policy.lock().map_err(|_| Error::Holder("poisoned".into()))?;
@@ -300,7 +306,12 @@ impl Shared {
         meta.key_type = key_type.name().to_owned();
         meta.created = self.now().to_string();
         let bytes = serde_json::to_vec(&meta).map_err(|e| Error::Holder(e.to_string()))?;
-        let blob = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?.create(key_type, &bytes)?;
+        let purpose = KeyPurpose::from_name(&meta.purpose).ok_or_else(|| Error::Holder("no such purpose".into()))?;
+        let mut holder = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?;
+        // A holder that asks nothing makes every key without presence; the reader then asks on its terminal.
+        let protection = if holder.asks() { purpose.fitting() } else { Protection::None };
+        let blob = holder.create(key_type, &bytes, protection, purpose)?;
+        drop(holder);
         self.reload_keys()?;
         let keys = self.keys.read().map_err(|_| Error::Holder("poisoned".into()))?;
         keys.iter()
@@ -309,12 +320,12 @@ impl Shared {
             .ok_or_else(|| Error::Holder("the new key is not listed".into()))
     }
 
-    /// Deletes the key with this fingerprint.
+    /// Deletes the key with this fingerprint; for a key that asks, the holder asks first with `ask`.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if there is none, [`Error::Holder`] if the holder fails.
-    pub fn retire_key(&self, fingerprint: &str) -> Result<KeyInfo> {
+    /// [`Error::Refused`] if there is none or the person did not say yes, [`Error::Holder`] if the holder fails.
+    pub fn retire_key(&self, fingerprint: &str, ask: &Ask<'_>) -> Result<KeyInfo> {
         let key = self
             .keys
             .read()
@@ -323,7 +334,12 @@ impl Shared {
             .find(|key| key.fingerprint == fingerprint)
             .cloned()
             .ok_or_else(|| Error::Refused("no such key".into()))?;
-        self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?.retire(&key.blob)?;
+        let ending = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?.retire(&key.blob, ask);
+        match ending {
+            Ending::Done(()) => {}
+            Ending::Failed(failure) => return Err(Error::Holder(failure.text)),
+            _ => return Err(Error::Refused("the key was not retired: the person did not say yes".into())),
+        }
         self.reload_keys()?;
         Ok(key)
     }

@@ -52,9 +52,11 @@ used them:
 **Frame.** Every message, either way, is a `uint32` length `N`, then `N`
 bytes. `1 <= N <= 262144` (`MAX_MESSAGE_LEN` of the SSH agent code, which the
 holder format has always used). The first of the `N` bytes is the message
-type; the rest is the payload. A frame of length 0 or above the limit, a
-payload with bytes left over or missing, or an unknown type in a request is a
-broken message (section 7).
+type; the rest is the payload. A frame of length 0 or above the limit is a
+broken frame (section 7). A request of an unknown type, or whose payload has
+bytes left over or missing, or a value outside its range (a timeout of 0, a
+protection or purpose not in section 4.1) gets an error reply, and the holder
+goes on. A reply that does not read is broken (section 7).
 
 A **request** goes from pledge to the holder; its type is an operation
 (section 4). A **reply** goes from the holder to pledge; its type is a
@@ -131,7 +133,7 @@ ok reply with an ending (section 5).
 - **Words**: what the prompt shows after the holder's fixed words
   (section 6).
 - **Timeout**: milliseconds, counted by the holder from when it has read the
-  request. `0` is a broken message.
+  request. `0` gets an error reply.
 
 ### 4.2 What each operation does
 
@@ -281,8 +283,8 @@ own fixed words first"):
   pledge sends a request only after it has the reply to the one before, with
   one exception: stop.
 - **While a sign, check or retire is pending** the holder keeps reading its
-  input. The only message pledge sends then is stop. Any other message then is
-  a broken message.
+  input. The only message pledge sends then is stop. Any other message then
+  ends the holder, as a broken frame does.
 - **Stop** ends the pending call: the holder invalidates the context, which
   closes the prompt, and replies to the pending call with its ending
   (normally closed, cause `2`; if the person answered first, that answer).
@@ -293,9 +295,9 @@ own fixed words first"):
   closed, cause `1`. pledge does not rely on that alone: at its own deadline
   it sends stop, and if no reply has come 5 seconds after its deadline it
   takes the holder as broken.
-- **A broken message** from pledge: the holder writes nothing more, ends any
-  pending prompt and exits. A broken reply, or no reply in time: pledge takes
-  the holder as broken.
+- **A broken frame** from pledge: the holder writes nothing more, ends any
+  pending prompt and exits. A broken frame or a reply that does not read from
+  the holder, or no reply in time: pledge takes the holder as broken.
 - **The holder dies** (end of file, a read or write error, or broken as
   above): the pending call ends as failed, never as signed or declined;
   pledge does not use that holder again and does not start it again; every
@@ -519,3 +521,6 @@ version (section 8).
     pledge treats it as failed.
 18. **Purpose `0`** (not kept) in a holder that asks nothing, so that the
     holder in files keeps its files as they are.
+19. **A request that does not read gets an error reply and the holder goes
+    on**, as the holder format did before this page; only a broken frame ends
+    it. Other form: any malformed request ends the holder.

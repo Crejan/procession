@@ -38,6 +38,8 @@ use p_act::sign::{Agent, agent_certificate};
 
 use crate::agent::message::{self, Message, read_message};
 use crate::agent::wire::put_string;
+use crate::dialog::Wait;
+use crate::holder::{Ask, Ending};
 use crate::paths::ensure_private_dir;
 use crate::shared::{KeyInfo, Shared};
 
@@ -45,6 +47,9 @@ use crate::shared::{KeyInfo, Shared};
 pub const BACKDATE_SECONDS: i64 = 60;
 /// Slack when judging the validity `ssh-keygen` wrote against the one asked for.
 const SLACK_SECONDS: i64 = 5;
+/// How long the delegation key's signature may wait for the person
+/// (`adr/mac-presence-check-per-signature.md`).
+const ISSUE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const CERTIFICATE_PREFIX: &str = "ssh-ed25519-cert-v01@openssh.com ";
 
 /// What the person chose for a delegation.
@@ -158,14 +163,18 @@ fn serve_issuing_agent(shared: &Shared, mut stream: UnixStream, key: &KeyInfo, i
             Ok(Message::Sign { key_blob, data, .. })
                 if key_blob == key.blob && is_the_certificate_asked_for(data, issuing, None) =>
             {
-                match shared
-                    .holder
-                    .lock()
-                    .map_err(|_| ())
-                    .and_then(|mut holder| holder.sign(&key.blob, data).map_err(|_| ()))
-                {
-                    Ok(signature) => message::sign_reply(&signature),
-                    Err(()) => message::failure_reply(),
+                // The delegation key's signature is the presence check where the key asks.
+                let words = format!(
+                    "issue a delegation for {}: {} groups, valid {} seconds",
+                    issuing.person,
+                    issuing.groups.len(),
+                    issuing.valid_seconds
+                );
+                let wait = Wait::up_to(ISSUE_WAIT);
+                let ask = Ask { words: &words, wait: &wait };
+                match shared.holder.lock().map(|mut holder| holder.sign(&key.blob, data, &ask)) {
+                    Ok(Ending::Done(signature)) => message::sign_reply(&signature),
+                    _ => message::failure_reply(),
                 }
             }
             _ => message::failure_reply(),

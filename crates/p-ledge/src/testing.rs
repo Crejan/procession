@@ -80,36 +80,54 @@ pub(crate) use rig::Rig;
 /// Counts from now on every signature `shared`'s key holder makes; returns the counter.
 #[cfg(test)]
 pub(crate) fn count_signatures(shared: &crate::shared::Shared) -> std::sync::Arc<AtomicU32> {
-    use crate::holder::{HeldKey, KeyHolder, KeyType};
+    use crate::holder::{Ask, Ending, Failure, HeldKey, KeyHolder, KeyPurpose, KeyType, Protection};
     struct Counting(Box<dyn KeyHolder>, std::sync::Arc<AtomicU32>);
     impl KeyHolder for Counting {
+        fn asks(&self) -> bool {
+            self.0.asks()
+        }
         fn list(&mut self) -> crate::error::Result<Vec<HeldKey>> {
             self.0.list()
         }
-        fn sign(&mut self, blob: &[u8], data: &[u8]) -> crate::error::Result<Vec<u8>> {
+        fn sign(&mut self, blob: &[u8], data: &[u8], ask: &Ask<'_>) -> Ending<Vec<u8>> {
             self.1.fetch_add(1, Ordering::SeqCst);
-            self.0.sign(blob, data)
+            self.0.sign(blob, data, ask)
         }
-        fn create(&mut self, key_type: KeyType, meta: &[u8]) -> crate::error::Result<Vec<u8>> {
-            self.0.create(key_type, meta)
+        fn check(&mut self, ask: &Ask<'_>) -> Ending<()> {
+            self.0.check(ask)
         }
-        fn retire(&mut self, blob: &[u8]) -> crate::error::Result<()> {
-            self.0.retire(blob)
+        fn create(
+            &mut self,
+            key_type: KeyType,
+            meta: &[u8],
+            protection: Protection,
+            purpose: KeyPurpose,
+        ) -> crate::error::Result<Vec<u8>> {
+            self.0.create(key_type, meta, protection, purpose)
+        }
+        fn retire(&mut self, blob: &[u8], ask: &Ask<'_>) -> Ending<()> {
+            self.0.retire(blob, ask)
         }
     }
     struct Gone;
     impl KeyHolder for Gone {
+        fn asks(&self) -> bool {
+            false
+        }
         fn list(&mut self) -> crate::error::Result<Vec<HeldKey>> {
             Err(crate::error::Error::Holder("gone".into()))
         }
-        fn sign(&mut self, _: &[u8], _: &[u8]) -> crate::error::Result<Vec<u8>> {
+        fn sign(&mut self, _: &[u8], _: &[u8], _: &Ask<'_>) -> Ending<Vec<u8>> {
+            Ending::Failed(Failure::holder("gone"))
+        }
+        fn check(&mut self, _: &Ask<'_>) -> Ending<()> {
+            Ending::Failed(Failure::holder("gone"))
+        }
+        fn create(&mut self, _: KeyType, _: &[u8], _: Protection, _: KeyPurpose) -> crate::error::Result<Vec<u8>> {
             Err(crate::error::Error::Holder("gone".into()))
         }
-        fn create(&mut self, _: KeyType, _: &[u8]) -> crate::error::Result<Vec<u8>> {
-            Err(crate::error::Error::Holder("gone".into()))
-        }
-        fn retire(&mut self, _: &[u8]) -> crate::error::Result<()> {
-            Err(crate::error::Error::Holder("gone".into()))
+        fn retire(&mut self, _: &[u8], _: &Ask<'_>) -> Ending<()> {
+            Ending::Failed(Failure::holder("gone"))
         }
     }
     let count = std::sync::Arc::new(AtomicU32::new(0));
@@ -182,7 +200,7 @@ mod rig {
     use super::TestDir;
     use crate::agent_conn::serve;
     use crate::dialog::{Answer, Outcome, Scripted};
-    use crate::holder::{HolderClient, KeyStore, KeyType, serve_holder};
+    use crate::holder::{HolderClient, KeyHolder, KeyStore, KeyType, serve_holder};
     use crate::record::{Record, read_and_verify};
     use crate::shared::{KeyMeta, Parts, Shared};
 
@@ -226,20 +244,35 @@ mod rig {
             let dir = TestDir::new("conn");
             setup(dir.path());
             let dialogs = Arc::new(Scripted::new(answers));
-            let shared = Self::shared_for(&dir, &dialogs, live);
+            let shared = Self::shared_for(&dir, &dialogs, live, None);
             Self { shared: Arc::new(shared), dialogs, dir, live }
         }
 
-        fn shared_for(dir: &TestDir, dialogs: &Arc<Scripted>, live: bool) -> Shared {
-            let (reader_side, holder_side) = UnixStream::pair().expect("pair");
-            let store = KeyStore::open(&dir.path().join("keys")).expect("store");
-            let (input, output) = (holder_side.try_clone().expect("clone"), holder_side);
-            thread::spawn(move || serve_holder(store, input, output));
-            let holder = HolderClient::new(reader_side.try_clone().expect("clone"), reader_side);
+        /// A rig whose key holder is `holder` instead of the holder in files; it cannot be restarted.
+        pub fn with_holder(answers: impl IntoIterator<Item = Outcome<Answer>>, holder: Box<dyn KeyHolder>) -> Self {
+            let dir = TestDir::new("conn");
+            let dialogs = Arc::new(Scripted::new(answers));
+            let shared = Self::shared_for(&dir, &dialogs, false, Some(holder));
+            Self { shared: Arc::new(shared), dialogs, dir, live: false }
+        }
+
+        fn shared_for(
+            dir: &TestDir,
+            dialogs: &Arc<Scripted>,
+            live: bool,
+            holder: Option<Box<dyn KeyHolder>>,
+        ) -> Shared {
+            let holder = holder.unwrap_or_else(|| {
+                let (reader_side, holder_side) = UnixStream::pair().expect("pair");
+                let store = KeyStore::open(&dir.path().join("keys")).expect("store");
+                let (input, output) = (holder_side.try_clone().expect("clone"), holder_side);
+                thread::spawn(move || serve_holder(store, input, output));
+                Box::new(HolderClient::new(reader_side.try_clone().expect("clone"), reader_side).expect("holder"))
+            });
             let (record, _) =
                 Record::open(&dir.path().join("record.jsonl"), crate::shared::system_clock()).expect("record");
             let mut shared = Shared::new(Parts {
-                holder: Box::new(holder),
+                holder,
                 record,
                 dialogs: Arc::clone(dialogs) as Arc<dyn crate::dialog::Dialogs>,
                 programs_file: dir.path().join("programs.json"),
@@ -258,7 +291,7 @@ mod rig {
         pub fn restart(&mut self) {
             // Close the old record so that its lock is released.
             *self.shared.record.lock().expect("lock") = Record::failing();
-            self.shared = Arc::new(Self::shared_for(&self.dir, &self.dialogs, self.live));
+            self.shared = Arc::new(Self::shared_for(&self.dir, &self.dialogs, self.live, None));
             self.shared.settle_lost();
         }
 

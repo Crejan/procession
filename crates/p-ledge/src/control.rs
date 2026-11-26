@@ -19,7 +19,7 @@ use crate::agent::text::is_showable;
 use crate::agents;
 use crate::delegations::Delegation;
 use crate::dialog::{Outcome, Wait};
-use crate::holder::KeyType;
+use crate::holder::{Ask, Ending, KeyType, Protection};
 use crate::policy::{Admission, Standing, login_use};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
 
@@ -340,8 +340,20 @@ fn keys_list(shared: &Shared) -> Result<Value, Code> {
     Ok(json!({"keys": keys.iter().map(key_json).collect::<Vec<_>>()}))
 }
 
+/// The presence check for an act that ends in no signature: by the holder where it can ask
+/// (`adr/presence-for-acts-without-a-signature.md`), else on the terminal.
 fn presence(shared: &Shared, question: &str) -> Result<(), Code> {
-    match shared.dialogs.confirm(question, &Wait::up_to(PRESENCE_TIMEOUT)) {
+    let wait = Wait::up_to(PRESENCE_TIMEOUT);
+    let mut holder = shared.holder.lock().map_err(|_| Code::Unavailable)?;
+    if holder.asks() {
+        return match holder.check(&Ask { words: question, wait: &wait }) {
+            Ending::Done(()) => Ok(()),
+            Ending::Declined | Ending::Closed(_) => Err(Code::PresenceDenied),
+            Ending::CannotAskNow | Ending::Failed(_) | Ending::KeyEnded => Err(Code::Unavailable),
+        };
+    }
+    drop(holder);
+    match shared.dialogs.confirm(question, &wait) {
         Outcome::Answer(true) => Ok(()),
         Outcome::Answer(false) | Outcome::Timeout => Err(Code::PresenceDenied),
         Outcome::Unavailable | Outcome::Cancelled => Err(Code::Unavailable),
@@ -447,8 +459,16 @@ fn keys_retire(shared: &Shared, fingerprint: &str) -> Result<Value, Code> {
         .find(|k| k.fingerprint == fingerprint)
         .cloned()
         .ok_or(Code::NotFound)?;
-    presence(shared, &format!("retire the key {} (it is deleted)", key.fingerprint))?;
-    shared.retire_key(fingerprint).map_err(|_| Code::Unavailable)?;
+    let question = format!("retire the key {} (it is deleted)", key.fingerprint);
+    // A key that asks is asked for by the holder itself when it is retired.
+    if key.protection != Protection::Presence {
+        presence(shared, &question)?;
+    }
+    let wait = Wait::up_to(PRESENCE_TIMEOUT);
+    shared.retire_key(fingerprint, &Ask { words: &question, wait: &wait }).map_err(|e| match e {
+        crate::error::Error::Refused(_) => Code::PresenceDenied,
+        _ => Code::Unavailable,
+    })?;
     shared.event(
         "key-retired",
         json!({"purpose": key.meta.as_ref().map(|m| m.purpose.clone()), "key_fingerprint": key.fingerprint}),

@@ -23,8 +23,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -39,6 +39,7 @@ use crate::answers::{Answers, Stored};
 use crate::config::Config;
 use crate::delegations::{Delegations, RatingWords};
 use crate::dialog::{Description, Outcome as Dialog, Wait};
+use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
 use crate::mute::Muter;
 use crate::shared::{KeyInfo, Shared};
 
@@ -366,8 +367,106 @@ fn approval_key_blob(shared: &Shared, key: &KeyInfo, role: &str) -> Result<Vec<u
     line.split_whitespace().nth(1).and_then(|b64| STANDARD.decode(b64).ok()).ok_or(())
 }
 
+/// The words a key that asks shows for a request: the action, the service and its host
+/// (`doc/adr/presence-prompt-words-never-cut.md`). `Call::showable` bounds the names so that they fit.
+fn request_words(request: &Request) -> String {
+    let call = request.call();
+    format!("approve {} of {} on {}", call.action(), call.service().name, call.service().host)
+}
+
 fn holder_sign(shared: &Shared, key: &KeyInfo, carried: &[u8], request: &Request) -> Option<String> {
-    crate::seam::sign(shared, &key.blob, carried, p_act::sign::Namespace::Approval, request.as_bytes())
+    crate::seam::sign(
+        shared,
+        &key.blob,
+        carried,
+        p_act::sign::Namespace::Approval,
+        request.as_bytes(),
+        &request_words(request),
+    )
+}
+
+/// How a request in one step ended.
+enum OneStep {
+    Signed(String),
+    Declined,
+    Expired(Option<&'static str>),
+    Cancelled,
+    Failed(&'static str),
+}
+
+/// How often a presence check that cannot be asked now is asked again (`adr/mac-presence-check-per-signature.md`).
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// Where the confirmed approval key asks, the request's dialog and the key's prompt come together and the
+/// prompt's answer is the yes; the dialog can only say no (`adr/confirmed-approval-in-one-step.md`). The
+/// identifier is reserved before this is called.
+fn one_step(
+    shared: &Shared,
+    key: &KeyInfo,
+    carried: &[u8],
+    request: &Request,
+    what: &Description,
+    left: &(dyn Fn() -> Duration + Sync),
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> OneStep {
+    let said_no = AtomicBool::new(false);
+    let over = AtomicBool::new(false);
+    let mut could_not_ask = false;
+    let words = request_words(request);
+    let ending = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let closed = || over.load(Ordering::SeqCst) || cancelled();
+            let wait = Wait { timeout: left(), cancelled: &closed };
+            if shared.dialogs.ask_request(what, &wait) == Dialog::Answer(false) {
+                said_no.store(true, Ordering::SeqCst);
+            }
+        });
+        let stop = || said_no.load(Ordering::SeqCst) || cancelled();
+        let mut once_more = true;
+        let ending = loop {
+            let wait = Wait { timeout: left(), cancelled: &stop };
+            let ask = Ask { words: &words, wait: &wait };
+            let namespace = p_act::sign::Namespace::Approval;
+            match crate::seam::sign_asking(shared, &key.blob, carried, namespace, request.as_bytes(), &ask) {
+                HolderEnding::CannotAskNow => {
+                    // Never a refusal: not answered, asked again, expired at the deadline.
+                    could_not_ask = true;
+                    let until = Instant::now() + ASK_AGAIN.min(left());
+                    while Instant::now() < until && !stop() {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if stop() {
+                        break HolderEnding::Closed(Closed::Stopped);
+                    }
+                    if left().is_zero() {
+                        break HolderEnding::Closed(Closed::Deadline);
+                    }
+                }
+                HolderEnding::Failed(failure) if failure.reason == FailReason::NotRecognised && once_more => {
+                    once_more = false;
+                    shared.dialogs.tell("the person at the Mac was not recognised: the request is asked once more");
+                }
+                other => break other,
+            }
+        };
+        over.store(true, Ordering::SeqCst);
+        ending
+    });
+    let why_not_asked = could_not_ask.then_some("the presence check could not be asked: the screen was locked");
+    match ending {
+        HolderEnding::Done(armoured) => OneStep::Signed(armoured),
+        HolderEnding::Declined => OneStep::Declined,
+        HolderEnding::Closed(Closed::Stopped) if said_no.load(Ordering::SeqCst) => OneStep::Declined,
+        HolderEnding::Closed(Closed::Stopped) => OneStep::Cancelled,
+        HolderEnding::Closed(Closed::Deadline) | HolderEnding::CannotAskNow => OneStep::Expired(why_not_asked),
+        HolderEnding::Failed(failure) => {
+            eprintln!("pledge: the presence check failed: {} {} {}", failure.domain, failure.code, failure.text);
+            OneStep::Failed("the presence check failed")
+        }
+        HolderEnding::KeyEnded => {
+            OneStep::Failed("the confirmed approval key has ended: the hardware no longer signs with it")
+        }
+    }
 }
 
 fn description(facts: &Facts, request: &Request) -> Description {
@@ -514,7 +613,13 @@ fn process(
         Mode::Automatic => "automatic",
     });
     let expires = expiry(now.unix(), Some(deadline));
-    let reserve = || approvals.answers.mark_used(call.id().as_str(), hash, expires).is_ok();
+    let reserved = std::cell::Cell::new(false);
+    let reserve = || {
+        if !reserved.get() {
+            reserved.set(approvals.answers.mark_used(call.id().as_str(), hash, expires).is_ok());
+        }
+        reserved.get()
+    };
     match mode {
         Mode::Refuse => refuse(PledgeReason::Ceiling),
         Mode::Automatic => {
@@ -549,21 +654,49 @@ fn process(
             let what = description(facts, request);
             let left = |now: Timestamp| Duration::from_secs(u64::try_from(deadline.unix() - now.unix()).unwrap_or(0));
             let is_cancelled = || cancelled.load(Ordering::SeqCst) != 0;
-            let wait = Wait { timeout: left(shared.now()), cancelled: &is_cancelled };
-            let agreed = shared.dialogs.ask_request(&what, &wait).and_then(|yes| {
-                if !yes {
-                    return Dialog::Answer(false);
+            let mut signed = None;
+            let agreed = if key.protection == Protection::Presence {
+                // One step: the identifier is used before the key can sign, so a cancelled touch is a decline.
+                if !reserve() {
+                    return refuse(PledgeReason::Unavailable);
                 }
-                // The presence check, for this one signature.
+                match one_step(shared, &key, &carried, request, &what, &|| left(shared.now()), &is_cancelled) {
+                    OneStep::Signed(armoured) => {
+                        signed = Some(armoured);
+                        Dialog::Answer(true)
+                    }
+                    OneStep::Declined => Dialog::Answer(false),
+                    OneStep::Expired(why) => {
+                        facts.why = why;
+                        Dialog::Timeout
+                    }
+                    OneStep::Cancelled => Dialog::Cancelled,
+                    OneStep::Failed(why) => {
+                        // `presence-failed` is not yet a reason of p-act; until it is, `unavailable`.
+                        facts.why = Some(why);
+                        return refuse(PledgeReason::Unavailable);
+                    }
+                }
+            } else {
                 let wait = Wait { timeout: left(shared.now()), cancelled: &is_cancelled };
-                shared.dialogs.confirm(&format!("sign the approval for the request: {}", call.action()), &wait)
-            });
+                shared.dialogs.ask_request(&what, &wait).and_then(|yes| {
+                    if !yes {
+                        return Dialog::Answer(false);
+                    }
+                    // The presence check, for this one signature.
+                    let wait = Wait { timeout: left(shared.now()), cancelled: &is_cancelled };
+                    shared.dialogs.confirm(&format!("sign the approval for the request: {}", call.action()), &wait)
+                })
+            };
             match agreed {
                 Dialog::Answer(true) => {
                     if !reserve() {
                         return refuse(PledgeReason::Unavailable);
                     }
                     facts.key = Some(("confirmed", key.fingerprint.clone()));
+                    if let Some(armoured) = signed {
+                        return Ending::Approved(armoured);
+                    }
                     holder_sign(shared, &key, &carried, request)
                         .map_or_else(|| refuse(PledgeReason::Unavailable), Ending::Approved)
                 }

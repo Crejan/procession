@@ -1,14 +1,18 @@
 //! The key holder: the process that holds the keys and parses nothing
 //! (`SPEC.md`, section 7).
 //!
-//! `pledge serve` (the reader) reads, checks and decides. It starts
-//! `pledge key-holder` as a child and talks to it over the child's standard
-//! input and output in a fixed binary format: an operation, then strings. The
-//! holder receives *what to sign and with which key* and signs it; it never
-//! looks inside the data. The reader never opens a key file. In this
-//! development form (keys in files) both run as the same user, so the
-//! separation protects nothing against that user; it is kept so that it is
-//! there when the keys move into hardware.
+//! `pledge serve` (the reader) reads, checks and decides. It starts a key
+//! holder as a child and talks to it over the child's standard input and
+//! output in the protocol of `doc/holder-protocol.md`, whose examples are
+//! checked against this code. The holder receives *what to sign, with which
+//! key, and which words to show* and signs it; it never looks inside the data.
+//! The reader never opens a key file.
+//!
+//! The holder in files (`pledge key-holder`, [`serve_holder`]) asks nothing:
+//! every key it makes has protection none, and the reader asks on its
+//! terminal instead. In this development form both run as the same user, so
+//! the separation protects nothing against that user; it is kept so that it
+//! is there when the keys move into hardware.
 //!
 //! A key is a PKCS#8 file `<id>.pk8` (mode 0600) with a `<id>.meta` file the
 //! holder stores and returns unread: the reader's description of the key's
@@ -18,20 +22,34 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 
 use crate::agent::host_key::fingerprint;
 use crate::agent::message::{self, read_message};
-use crate::agent::wire::{Reader, put_mpint, put_string, put_u32, strings};
+use crate::agent::wire::{Reader, put_mpint, put_string, put_u32, put_u64, strings};
+use crate::dialog::Wait;
 use crate::error::{Error, Result};
+
+/// The version of `doc/holder-protocol.md` this code speaks (section 8).
+pub const VERSION: u32 = 1;
+/// The most characters of words a holder takes (section 6).
+pub const MAX_WORDS_CHARS: usize = 259;
+/// How long the reader waits for a reply after it sent stop before it takes the holder as broken (section 7).
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
 
 const OP_LIST: u8 = 1;
 const OP_SIGN: u8 = 2;
 const OP_CREATE: u8 = 3;
 const OP_RETIRE: u8 = 4;
+const OP_VERSION: u8 = 5;
+const OP_CHECK: u8 = 6;
+const OP_STOP: u8 = 7;
 const STATUS_OK: u8 = 0;
 const STATUS_ERROR: u8 = 1;
 
@@ -45,7 +63,7 @@ pub enum KeyType {
 }
 
 impl KeyType {
-    /// The name used on the command line and in key files.
+    /// The name used on the command line, in key files and in the protocol.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -63,6 +81,365 @@ impl KeyType {
             _ => None,
         }
     }
+}
+
+/// Whether a key asks the person at every signature (protocol section 4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// It signs without asking.
+    None,
+    /// Every signature asks: Touch ID, or the login password.
+    Presence,
+}
+
+impl Protection {
+    fn byte(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Presence => 1,
+        }
+    }
+
+    fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::None),
+            1 => Some(Self::Presence),
+            _ => None,
+        }
+    }
+}
+
+/// What a key is for, as the holder keeps it (protocol section 4.1; `SPEC.md` section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPurpose {
+    /// Not kept: listed only by a holder that asks nothing.
+    NotKept,
+    /// One program's login to one server.
+    Bound,
+    /// Logins and signatures of every other local program.
+    Shared,
+    /// Approvals the person was asked for.
+    Confirmed,
+    /// Approvals in mode `automatic`.
+    Automatic,
+    /// An agent's certificate.
+    Delegation,
+    /// pledge's sign-in to the broker.
+    Connection,
+}
+
+impl KeyPurpose {
+    const ALL: [Self; 7] = [
+        Self::NotKept,
+        Self::Bound,
+        Self::Shared,
+        Self::Confirmed,
+        Self::Automatic,
+        Self::Delegation,
+        Self::Connection,
+    ];
+
+    fn byte(self) -> u8 {
+        match self {
+            Self::NotKept => 0,
+            Self::Bound => 1,
+            Self::Shared => 2,
+            Self::Confirmed => 3,
+            Self::Automatic => 4,
+            Self::Delegation => 5,
+            Self::Connection => 6,
+        }
+    }
+
+    fn from_byte(byte: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|purpose| purpose.byte() == byte)
+    }
+
+    /// The purpose of a key description's `purpose` word.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "bound" => Some(Self::Bound),
+            "shared" => Some(Self::Shared),
+            "confirmed" => Some(Self::Confirmed),
+            "automatic" => Some(Self::Automatic),
+            "delegation" => Some(Self::Delegation),
+            "connection" => Some(Self::Connection),
+            _ => None,
+        }
+    }
+
+    /// The protection a key of this purpose is made with by a holder that asks.
+    #[must_use]
+    pub fn fitting(self) -> Protection {
+        match self {
+            Self::Shared | Self::Confirmed | Self::Delegation => Protection::Presence,
+            Self::NotKept | Self::Bound | Self::Automatic | Self::Connection => Protection::None,
+        }
+    }
+}
+
+/// Why the holder closed a prompt itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// At the timeout.
+    Deadline,
+    /// On the reader's stop.
+    Stopped,
+}
+
+/// Why a call failed (protocol section 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailReason {
+    /// The person tried and was not recognised; the reader may ask once more.
+    NotRecognised,
+    /// The words handed in do not fit; nothing was shown.
+    Words,
+    /// Any other failure the holder reported.
+    System,
+    /// The holder died, answered nonsense or answered with an error. Never on the wire.
+    Holder,
+}
+
+/// A failed call, with what the holder observed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// Why.
+    pub reason: FailReason,
+    /// The system's error domain; empty if none.
+    pub domain: String,
+    /// The system's error code; 0 if none.
+    pub code: i64,
+    /// The system's text, or what failed.
+    pub text: String,
+}
+
+impl Failure {
+    /// A failure of the holder process itself or of the pipe.
+    #[must_use]
+    pub fn holder(text: impl Into<String>) -> Self {
+        Self { reason: FailReason::Holder, domain: String::new(), code: 0, text: text.into() }
+    }
+
+    fn words() -> Self {
+        Self { reason: FailReason::Words, domain: String::new(), code: 0, text: String::new() }
+    }
+}
+
+/// How a sign, check or retire ended (protocol section 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending<T> {
+    /// Signed, confirmed or retired.
+    Done(T),
+    /// The person cancelled the prompt.
+    Declined,
+    /// The holder closed the prompt itself.
+    Closed(Closed),
+    /// No prompt can be raised now (a locked screen).
+    CannotAskNow,
+    /// Not done and not the person's no.
+    Failed(Failure),
+    /// The key can never sign again.
+    KeyEnded,
+}
+
+impl<T> Ending<T> {
+    /// The same ending with `f` applied to what was done.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Ending<U> {
+        match self {
+            Self::Done(done) => Ending::Done(f(done)),
+            Self::Declined => Ending::Declined,
+            Self::Closed(cause) => Ending::Closed(cause),
+            Self::CannotAskNow => Ending::CannotAskNow,
+            Self::Failed(failure) => Ending::Failed(failure),
+            Self::KeyEnded => Ending::KeyEnded,
+        }
+    }
+
+    /// What was done, if it was.
+    pub fn done(self) -> Option<T> {
+        match self {
+            Self::Done(done) => Some(done),
+            _ => None,
+        }
+    }
+}
+
+/// What a call that may ask the person carries: the words after the holder's fixed words, and how long it may
+/// take and whether it is still wanted.
+pub struct Ask<'a> {
+    /// The words (protocol section 6).
+    pub words: &'a str,
+    /// The deadline and the stop.
+    pub wait: &'a Wait<'a>,
+}
+
+/// Whether `words` may be handed to a holder: 1 to [`MAX_WORDS_CHARS`] characters, no control character.
+#[must_use]
+pub fn words_fit(words: &str) -> bool {
+    (1..=MAX_WORDS_CHARS).contains(&words.chars().count()) && !words.chars().any(char::is_control)
+}
+
+fn put_ending<T>(out: &mut Vec<u8>, ending: &Ending<T>, done: impl FnOnce(&mut Vec<u8>, &T)) {
+    match ending {
+        Ending::Done(value) => {
+            out.push(0);
+            done(out, value);
+        }
+        Ending::Declined => out.push(1),
+        Ending::Closed(cause) => out.extend([2, if *cause == Closed::Deadline { 1 } else { 2 }]),
+        Ending::CannotAskNow => out.push(3),
+        Ending::Failed(failure) => {
+            let reason = match failure.reason {
+                FailReason::NotRecognised => 1,
+                FailReason::Words => 2,
+                FailReason::System | FailReason::Holder => 3,
+            };
+            out.extend([4, reason]);
+            put_string(out, failure.domain.as_bytes());
+            put_u64(out, u64::from_be_bytes(failure.code.to_be_bytes()));
+            put_string(out, failure.text.as_bytes());
+        }
+        Ending::KeyEnded => out.push(5),
+    }
+}
+
+fn read_ending<'a, T>(reader: &mut Reader<'a>, done: impl FnOnce(&mut Reader<'a>) -> Option<T>) -> Option<Ending<T>> {
+    Some(match reader.u8()? {
+        0 => Ending::Done(done(reader)?),
+        1 => Ending::Declined,
+        2 => Ending::Closed(match reader.u8()? {
+            1 => Closed::Deadline,
+            2 => Closed::Stopped,
+            _ => return None,
+        }),
+        3 => Ending::CannotAskNow,
+        4 => {
+            let reason = match reader.u8()? {
+                1 => FailReason::NotRecognised,
+                2 => FailReason::Words,
+                3 => FailReason::System,
+                _ => return None,
+            };
+            let domain = reader.utf8()?.to_owned();
+            let code = i64::from_be_bytes(reader.u64()?.to_be_bytes());
+            Ending::Failed(Failure { reason, domain, code, text: reader.utf8()?.to_owned() })
+        }
+        5 => Ending::KeyEnded,
+        _ => return None,
+    })
+}
+
+/// One request of the protocol (section 4), as it is framed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Request<'a> {
+    Version(u32),
+    List,
+    Create { key_type: &'a str, meta: &'a [u8], protection: Protection, purpose: KeyPurpose },
+    Sign { blob: &'a [u8], data: &'a [u8], words: &'a str, timeout_ms: u32 },
+    Check { words: &'a str, timeout_ms: u32 },
+    Retire { blob: &'a [u8], words: &'a str, timeout_ms: u32 },
+    Stop,
+}
+
+impl<'a> Request<'a> {
+    pub(crate) fn frame(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let op = match self {
+            Self::Version(version) => {
+                put_u32(&mut out, *version);
+                OP_VERSION
+            }
+            Self::List => OP_LIST,
+            Self::Create { key_type, meta, protection, purpose } => {
+                put_string(&mut out, key_type.as_bytes());
+                put_string(&mut out, meta);
+                out.extend([protection.byte(), purpose.byte()]);
+                OP_CREATE
+            }
+            Self::Sign { blob, data, words, timeout_ms } => {
+                put_string(&mut out, blob);
+                put_string(&mut out, data);
+                put_string(&mut out, words.as_bytes());
+                put_u32(&mut out, *timeout_ms);
+                OP_SIGN
+            }
+            Self::Check { words, timeout_ms } => {
+                put_string(&mut out, words.as_bytes());
+                put_u32(&mut out, *timeout_ms);
+                OP_CHECK
+            }
+            Self::Retire { blob, words, timeout_ms } => {
+                put_string(&mut out, blob);
+                put_string(&mut out, words.as_bytes());
+                put_u32(&mut out, *timeout_ms);
+                OP_RETIRE
+            }
+            Self::Stop => OP_STOP,
+        };
+        message::frame(op, &out)
+    }
+
+    /// The request in `message` (type and payload); `None` if it is not one, to the byte.
+    pub(crate) fn parse(message: &'a [u8]) -> Option<Self> {
+        let (&op, body) = message.split_first()?;
+        let mut reader = Reader::new(body);
+        let timeout = |reader: &mut Reader<'_>| reader.u32().filter(|ms| *ms > 0);
+        let request = match op {
+            OP_VERSION => Self::Version(reader.u32()?),
+            OP_LIST => Self::List,
+            OP_CREATE => Self::Create {
+                key_type: reader.utf8()?,
+                meta: reader.string()?,
+                protection: Protection::from_byte(reader.u8()?)?,
+                purpose: KeyPurpose::from_byte(reader.u8()?).filter(|p| *p != KeyPurpose::NotKept)?,
+            },
+            OP_SIGN => Self::Sign {
+                blob: reader.string()?,
+                data: reader.string()?,
+                words: reader.utf8()?,
+                timeout_ms: timeout(&mut reader)?,
+            },
+            OP_CHECK => Self::Check { words: reader.utf8()?, timeout_ms: timeout(&mut reader)? },
+            OP_RETIRE => {
+                Self::Retire { blob: reader.string()?, words: reader.utf8()?, timeout_ms: timeout(&mut reader)? }
+            }
+            OP_STOP => Self::Stop,
+            _ => return None,
+        };
+        (reader.remaining() == 0).then_some(request)
+    }
+}
+
+/// The ok payload of a version reply.
+pub(crate) fn version_body(version: u32, asks: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_u32(&mut out, version);
+    out.push(u8::from(asks));
+    out
+}
+
+/// The ok payload of a list reply.
+pub(crate) fn list_body(keys: &[HeldKey]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_u32(&mut out, u32::try_from(keys.len()).expect("fewer than 4 billion keys"));
+    for key in keys {
+        put_string(&mut out, &key.blob);
+        put_string(&mut out, &key.meta);
+        out.extend([key.protection.byte(), key.purpose.byte(), u8::from(key.ended)]);
+    }
+    out
+}
+
+/// The ok payload of a reply that carries an ending; for a sign, `Done` carries the signature.
+pub(crate) fn ending_body(ending: &Ending<Option<Vec<u8>>>) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_ending(&mut out, ending, |out, signature| {
+        if let Some(signature) = signature {
+            put_string(out, signature);
+        }
+    });
+    out
 }
 
 enum Pair {
@@ -189,6 +566,10 @@ impl KeyStore {
     pub fn list(&self) -> Vec<(&[u8], &[u8])> {
         self.keys.iter().map(|key| (key.blob.as_slice(), key.meta.as_slice())).collect()
     }
+
+    fn has(&self, blob: &[u8]) -> bool {
+        self.keys.iter().any(|key| key.blob == blob)
+    }
 }
 
 fn load_pair(der: &[u8]) -> Option<Pair> {
@@ -208,69 +589,89 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(Error::io(format!("writing {}", path.display())))
 }
 
-/// Serves the holder's side until `input` ends. Everything it reads is a
-/// fixed format of operations and strings; none of it is interpreted.
+/// Serves the holder in files until `input` ends: a holder that asks nothing (protocol section 4.1). A request
+/// that does not read gets an error reply; a frame that does not read ends it.
 ///
 /// # Errors
 ///
 /// [`Error::Holder`] if the connection to the reader breaks.
 pub fn serve_holder<R: Read, W: Write>(mut store: KeyStore, mut input: R, mut output: W) -> Result<()> {
+    let mut versioned = false;
     loop {
         let message = match read_message(&mut input) {
             Ok(Some(message)) => message,
             Ok(None) => return Ok(()),
             Err(e) => return Err(Error::Holder(e.to_string())),
         };
-        let (status, payload) = match answer(&mut store, &message) {
-            Ok(payload) => (STATUS_OK, payload),
-            Err(e) => (STATUS_ERROR, e.to_string().into_bytes()),
-        };
-        output
-            .write_all(&message::frame(status, &payload))
-            .and_then(|()| output.flush())
-            .map_err(|e| Error::Holder(e.to_string()))?;
+        let Some(reply) = answer(&mut store, &mut versioned, &message) else { continue };
+        output.write_all(&reply).and_then(|()| output.flush()).map_err(|e| Error::Holder(e.to_string()))?;
     }
 }
 
-fn answer(store: &mut KeyStore, message: &[u8]) -> Result<Vec<u8>> {
-    let bad = || Error::Holder("bad operation".into());
-    let (&op, body) = message.split_first().ok_or_else(bad)?;
-    let mut reader = Reader::new(body);
-    let mut out = Vec::new();
-    match op {
-        OP_LIST => {
-            let list = store.list();
-            put_u32(&mut out, u32::try_from(list.len()).map_err(|_| bad())?);
-            for (blob, meta) in list {
-                put_string(&mut out, blob);
-                put_string(&mut out, meta);
-            }
+/// The framed reply to one request; `None` for stop, which is never answered.
+fn answer(store: &mut KeyStore, versioned: &mut bool, message: &[u8]) -> Option<Vec<u8>> {
+    let ok = |payload: &[u8]| message::frame(STATUS_OK, payload);
+    let error = |text: &str| message::frame(STATUS_ERROR, text.as_bytes());
+    let ended = |ending: Ending<Option<Vec<u8>>>| ok(&ending_body(&ending));
+    let Some(request) = Request::parse(message) else { return Some(error("bad operation")) };
+    Some(match request {
+        Request::Stop => return None,
+        Request::Version(version) => {
+            *versioned = version == VERSION;
+            ok(&version_body(VERSION, false))
         }
-        OP_SIGN => {
-            let (blob, data) = (reader.string().ok_or_else(bad)?, reader.string().ok_or_else(bad)?);
-            put_string(&mut out, &store.sign(blob, data)?);
+        _ if !*versioned => error("version first"),
+        Request::List => {
+            let keys: Vec<HeldKey> = store
+                .list()
+                .into_iter()
+                .map(|(blob, meta)| HeldKey {
+                    blob: blob.to_vec(),
+                    meta: meta.to_vec(),
+                    protection: Protection::None,
+                    purpose: KeyPurpose::NotKept,
+                    ended: false,
+                })
+                .collect();
+            ok(&list_body(&keys))
         }
-        OP_CREATE => {
-            let name = reader.utf8().ok_or_else(bad)?;
-            let meta = reader.string().ok_or_else(bad)?;
-            let key_type = KeyType::from_name(name).ok_or_else(bad)?;
-            put_string(&mut out, &store.create(key_type, meta)?);
+        Request::Create { protection: Protection::Presence, .. } => {
+            error("this holder asks nothing: it makes no key with presence")
         }
-        OP_RETIRE => store.retire(reader.string().ok_or_else(bad)?)?,
-        _ => return Err(bad()),
-    }
-    Ok(out)
+        Request::Create { key_type, meta, .. } => match KeyType::from_name(key_type) {
+            None => error("bad operation"),
+            Some(key_type) => match store.create(key_type, meta) {
+                Ok(blob) => ok(&strings(&[&blob])),
+                Err(e) => error(&e.to_string()),
+            },
+        },
+        Request::Sign { blob, .. } | Request::Retire { blob, .. } if !store.has(blob) => error("no such key"),
+        Request::Sign { words, .. } | Request::Retire { words, .. } if !words_fit(words) => {
+            ended(Ending::Failed(Failure::words()))
+        }
+        Request::Sign { blob, data, .. } => match store.sign(blob, data) {
+            Ok(signature) => ended(Ending::Done(Some(signature))),
+            Err(e) => error(&e.to_string()),
+        },
+        Request::Retire { blob, .. } => match store.retire(blob) {
+            Ok(()) => ended(Ending::Done(None)),
+            Err(e) => error(&e.to_string()),
+        },
+        Request::Check { .. } => error("this holder asks nothing"),
+    })
 }
 
 /// The reader's end: asks the holder to list, sign, make and delete keys.
-pub struct HolderClient<R, W> {
-    input: R,
+pub struct HolderClient<W> {
+    replies: Receiver<Option<Vec<u8>>>,
     output: W,
     child: Option<Child>,
+    asks: bool,
+    broken: bool,
 }
 
 /// A client of a holder started as a child process.
-pub type ChildHolder = HolderClient<ChildStdout, ChildStdin>;
+pub type ChildHolder = HolderClient<ChildStdin>;
 
 /// One key as the holder lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,14 +680,20 @@ pub struct HeldKey {
     pub blob: Vec<u8>,
     /// The description stored with it, unread by the holder.
     pub meta: Vec<u8>,
+    /// Whether it asks at every signature.
+    pub protection: Protection,
+    /// What the holder keeps of its purpose.
+    pub purpose: KeyPurpose,
+    /// It can never sign again.
+    pub ended: bool,
 }
 
 impl ChildHolder {
-    /// Starts `program key-holder --keys-dir <dir>` as a child.
+    /// Starts `program key-holder --keys-dir <dir>` as a child, the holder in files, and agrees the version.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if it cannot be started.
+    /// [`Error::Io`] if it cannot be started, [`Error::Holder`] if it does not speak this version or asks.
     pub fn spawn(program: &Path, keys_dir: &Path) -> Result<Self> {
         let mut child = Command::new(program)
             .arg("key-holder")
@@ -298,30 +705,170 @@ impl ChildHolder {
             .map_err(Error::io(format!("starting {}", program.display())))?;
         let output = child.stdin.take().ok_or_else(|| Error::Holder("no pipe".into()))?;
         let input = child.stdout.take().ok_or_else(|| Error::Holder("no pipe".into()))?;
-        Ok(HolderClient { input, output, child: Some(child) })
+        let mut client = Self::unagreed(input, output);
+        client.child = Some(child);
+        client.agree(false)?;
+        Ok(client)
     }
 }
 
-impl<R: Read, W: Write> HolderClient<R, W> {
-    /// A client over any pair of streams (a test wires one to an in-process
-    /// holder).
-    pub fn new(input: R, output: W) -> Self {
-        Self { input, output, child: None }
+impl<W: Write> HolderClient<W> {
+    /// A client over any pair of streams, of a holder that asks nothing (a test wires one to an in-process
+    /// holder), after the version is agreed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Holder`] if the holder does not speak this version or says that it asks.
+    pub fn new<R: Read + Send + 'static>(input: R, output: W) -> Result<Self> {
+        let mut client = Self::unagreed(input, output);
+        client.agree(false)?;
+        Ok(client)
     }
 
-    fn call(&mut self, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
-        let failed = |e: &dyn std::fmt::Display| Error::Holder(e.to_string());
-        self.output
-            .write_all(&message::frame(op, payload))
-            .and_then(|()| self.output.flush())
-            .map_err(|e| failed(&e))?;
-        let reply =
-            read_message(&mut self.input).map_err(|e| failed(&e))?.ok_or_else(|| failed(&"the holder has gone"))?;
+    fn unagreed<R: Read + Send + 'static>(mut input: R, output: W) -> Self {
+        let (sender, replies) = mpsc::channel();
+        thread::spawn(move || {
+            loop {
+                let reply = read_message(&mut input).ok().flatten();
+                let end = reply.is_none();
+                if sender.send(reply).is_err() || end {
+                    return;
+                }
+            }
+        });
+        Self { replies, output, child: None, asks: false, broken: false }
+    }
+
+    /// The version exchange (protocol section 8): the holder must speak [`VERSION`] and ask as `asks`.
+    fn agree(&mut self, asks: bool) -> Result<()> {
+        let refuse = |client: &mut Self, why: String| {
+            client.break_holder();
+            Err(Error::Holder(why))
+        };
+        let body = match self.call_frame(&Request::Version(VERSION).frame()) {
+            Ok(body) => body,
+            Err(e) => return refuse(self, format!("the key holder speaks no version of the protocol: {e}")),
+        };
+        let mut reader = Reader::new(&body);
+        let (Some(version), Some(said), 0) = (reader.u32(), reader.u8(), reader.remaining()) else {
+            return refuse(self, "the key holder's version reply does not read".into());
+        };
+        if version != VERSION {
+            return refuse(self, format!("the key holder speaks version {version}, pledge speaks {VERSION}"));
+        }
+        if said != u8::from(asks) {
+            return refuse(self, format!("the key holder says asks={said}, pledge expects {}", u8::from(asks)));
+        }
+        self.asks = asks;
+        Ok(())
+    }
+
+    fn break_holder(&mut self) {
+        self.broken = true;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn send(&mut self, frame: &[u8]) -> std::result::Result<(), Failure> {
+        if self.broken {
+            return Err(Failure::holder("the key holder has gone"));
+        }
+        if let Err(e) = self.output.write_all(frame).and_then(|()| self.output.flush()) {
+            self.break_holder();
+            return Err(Failure::holder(e.to_string()));
+        }
+        Ok(())
+    }
+
+    fn call_frame(&mut self, frame: &[u8]) -> Result<Vec<u8>> {
+        self.send(frame).map_err(|f| Error::Holder(f.text))?;
+        let Ok(Some(reply)) = self.replies.recv() else {
+            self.break_holder();
+            return Err(Error::Holder("the key holder has gone".into()));
+        };
         match reply.split_first() {
             Some((&STATUS_OK, body)) => Ok(body.to_vec()),
             Some((&STATUS_ERROR, body)) => Err(Error::Holder(String::from_utf8_lossy(body).into_owned())),
-            _ => Err(failed(&"empty reply")),
+            _ => {
+                self.break_holder();
+                Err(Error::Holder("a reply that does not read".into()))
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn call(&mut self, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
+        self.call_frame(&message::frame(op, payload))
+    }
+
+    /// Sends a request that may ask the person and waits for its ending: stop at the wait's deadline or when it
+    /// is cancelled, and the holder taken as broken [`STOP_GRACE`] after that.
+    fn call_asking<T>(
+        &mut self,
+        frame: &[u8],
+        wait: &Wait<'_>,
+        done: impl FnOnce(&mut Reader<'_>) -> Option<T>,
+    ) -> Ending<T> {
+        const SLICE: Duration = Duration::from_millis(10);
+        if let Err(failure) = self.send(frame) {
+            return Ending::Failed(failure);
+        }
+        let deadline = Instant::now() + wait.timeout;
+        let mut stopped: Option<(Closed, Instant)> = None;
+        let reply = loop {
+            match self.replies.recv_timeout(SLICE) {
+                Ok(Some(reply)) => break reply,
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                    self.break_holder();
+                    return Ending::Failed(Failure::holder("the key holder has gone"));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let now = Instant::now();
+            match stopped {
+                None => {
+                    let cause = if (wait.cancelled)() {
+                        Closed::Stopped
+                    } else if now >= deadline {
+                        Closed::Deadline
+                    } else {
+                        continue;
+                    };
+                    stopped = Some((cause, now + STOP_GRACE));
+                    if let Err(failure) = self.send(&Request::Stop.frame()) {
+                        return Ending::Failed(failure);
+                    }
+                }
+                Some((_, give_up)) if now >= give_up => {
+                    self.break_holder();
+                    return Ending::Failed(Failure::holder("the key holder did not answer after stop"));
+                }
+                Some(_) => {}
+            }
+        };
+        let ending = match reply.split_first() {
+            Some((&STATUS_ERROR, text)) => return Ending::Failed(Failure::holder(String::from_utf8_lossy(text))),
+            Some((&STATUS_OK, body)) => {
+                let mut reader = Reader::new(body);
+                read_ending(&mut reader, done).filter(|_| reader.remaining() == 0)
+            }
+            _ => None,
+        };
+        match (ending, stopped) {
+            (None, _) => {
+                self.break_holder();
+                Ending::Failed(Failure::holder("a reply that does not read"))
+            }
+            // A signature that arrives after stop is not used (protocol section 5.2).
+            (Some(Ending::Done(_)), Some((cause, _))) => Ending::Closed(cause),
+            (Some(ending), _) => ending,
+        }
+    }
+
+    fn timeout_ms(wait: &Wait<'_>) -> u32 {
+        u32::try_from(wait.timeout.as_millis()).unwrap_or(u32::MAX).max(1)
     }
 
     /// Every key held.
@@ -330,26 +877,42 @@ impl<R: Read, W: Write> HolderClient<R, W> {
     ///
     /// [`Error::Holder`] if the holder fails or answers nonsense.
     pub fn list(&mut self) -> Result<Vec<HeldKey>> {
-        let body = self.call(OP_LIST, &[])?;
+        let body = self.call_frame(&Request::List.frame())?;
         let bad = || Error::Holder("bad list".into());
         let mut reader = Reader::new(&body);
         let count = reader.u32().ok_or_else(bad)?;
-        (0..count)
+        let keys = (0..count)
             .map(|_| {
-                let blob = reader.string().ok_or_else(bad)?.to_vec();
-                Ok(HeldKey { blob, meta: reader.string().ok_or_else(bad)?.to_vec() })
+                Some(HeldKey {
+                    blob: reader.string()?.to_vec(),
+                    meta: reader.string()?.to_vec(),
+                    protection: Protection::from_byte(reader.u8()?)?,
+                    purpose: KeyPurpose::from_byte(reader.u8()?)?,
+                    ended: match reader.u8()? {
+                        0 => false,
+                        1 => true,
+                        _ => return None,
+                    },
+                })
             })
-            .collect()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(bad)?;
+        if reader.remaining() != 0 {
+            return Err(bad());
+        }
+        Ok(keys)
     }
 
-    /// The signature blob over `data` by the key `blob`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Holder`] if the holder cannot sign.
-    pub fn sign(&mut self, blob: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        let body = self.call(OP_SIGN, &strings(&[blob, data]))?;
-        Reader::new(&body).string().map(<[u8]>::to_vec).ok_or_else(|| Error::Holder("bad signature reply".into()))
+    /// Signs `data` with the key `blob`, asking with `ask.words` if the key asks.
+    pub fn sign(&mut self, blob: &[u8], data: &[u8], ask: &Ask<'_>) -> Ending<Vec<u8>> {
+        let frame = Request::Sign { blob, data, words: ask.words, timeout_ms: Self::timeout_ms(ask.wait) }.frame();
+        self.call_asking(&frame, ask.wait, |reader| reader.string().map(<[u8]>::to_vec))
+    }
+
+    /// A presence check that ends in no signature.
+    pub fn check(&mut self, ask: &Ask<'_>) -> Ending<()> {
+        let frame = Request::Check { words: ask.words, timeout_ms: Self::timeout_ms(ask.wait) }.frame();
+        self.call_asking(&frame, ask.wait, |_| Some(()))
     }
 
     /// Makes a key; returns its public blob.
@@ -357,66 +920,89 @@ impl<R: Read, W: Write> HolderClient<R, W> {
     /// # Errors
     ///
     /// [`Error::Holder`] if the holder cannot make it.
-    pub fn create(&mut self, key_type: KeyType, meta: &[u8]) -> Result<Vec<u8>> {
-        let body = self.call(OP_CREATE, &strings(&[key_type.name().as_bytes(), meta]))?;
-        Reader::new(&body).string().map(<[u8]>::to_vec).ok_or_else(|| Error::Holder("bad create reply".into()))
+    pub fn create(
+        &mut self,
+        key_type: KeyType,
+        meta: &[u8],
+        protection: Protection,
+        purpose: KeyPurpose,
+    ) -> Result<Vec<u8>> {
+        let frame = Request::Create { key_type: key_type.name(), meta, protection, purpose }.frame();
+        let body = self.call_frame(&frame)?;
+        let mut reader = Reader::new(&body);
+        reader
+            .string()
+            .filter(|_| reader.remaining() == 0)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| Error::Holder("bad create reply".into()))
     }
 
-    /// Deletes a key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Holder`] if there is no such key.
-    pub fn retire(&mut self, blob: &[u8]) -> Result<()> {
-        self.call(OP_RETIRE, &strings(&[blob])).map(drop)
+    /// Deletes a key; one that asks is asked for first, by the holder.
+    pub fn retire(&mut self, blob: &[u8], ask: &Ask<'_>) -> Ending<()> {
+        let frame = Request::Retire { blob, words: ask.words, timeout_ms: Self::timeout_ms(ask.wait) }.frame();
+        self.call_asking(&frame, ask.wait, |_| Some(()))
     }
 }
 
 /// What the reader needs from a key holder; [`HolderClient`] is the one that
 /// talks to a process, and a test can supply another.
 pub trait KeyHolder: Send {
+    /// Whether the holder can ask the person (protocol section 4.1).
+    fn asks(&self) -> bool;
     /// Every key held.
     ///
     /// # Errors
     ///
     /// [`Error::Holder`] if the holder fails.
     fn list(&mut self) -> Result<Vec<HeldKey>>;
-    /// The signature blob over `data` by the key `blob`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Holder`] if the holder cannot sign.
-    fn sign(&mut self, blob: &[u8], data: &[u8]) -> Result<Vec<u8>>;
+    /// The signature blob over `data` by the key `blob`, asking with `ask.words` if the key asks.
+    fn sign(&mut self, blob: &[u8], data: &[u8], ask: &Ask<'_>) -> Ending<Vec<u8>>;
+    /// A presence check that ends in no signature; only a holder that asks can make one.
+    fn check(&mut self, ask: &Ask<'_>) -> Ending<()>;
     /// Makes a key; returns its public blob.
     ///
     /// # Errors
     ///
     /// [`Error::Holder`] if the holder cannot make it.
-    fn create(&mut self, key_type: KeyType, meta: &[u8]) -> Result<Vec<u8>>;
-    /// Deletes a key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Holder`] if there is no such key.
-    fn retire(&mut self, blob: &[u8]) -> Result<()>;
+    fn create(
+        &mut self,
+        key_type: KeyType,
+        meta: &[u8],
+        protection: Protection,
+        purpose: KeyPurpose,
+    ) -> Result<Vec<u8>>;
+    /// Deletes a key; one that asks is asked for first, by the holder.
+    fn retire(&mut self, blob: &[u8], ask: &Ask<'_>) -> Ending<()>;
 }
 
-impl<R: Read + Send, W: Write + Send> KeyHolder for HolderClient<R, W> {
+impl<W: Write + Send> KeyHolder for HolderClient<W> {
+    fn asks(&self) -> bool {
+        self.asks
+    }
     fn list(&mut self) -> Result<Vec<HeldKey>> {
         HolderClient::list(self)
     }
-    fn sign(&mut self, blob: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        HolderClient::sign(self, blob, data)
+    fn sign(&mut self, blob: &[u8], data: &[u8], ask: &Ask<'_>) -> Ending<Vec<u8>> {
+        HolderClient::sign(self, blob, data, ask)
     }
-    fn create(&mut self, key_type: KeyType, meta: &[u8]) -> Result<Vec<u8>> {
-        HolderClient::create(self, key_type, meta)
+    fn check(&mut self, ask: &Ask<'_>) -> Ending<()> {
+        HolderClient::check(self, ask)
     }
-    fn retire(&mut self, blob: &[u8]) -> Result<()> {
-        HolderClient::retire(self, blob)
+    fn create(
+        &mut self,
+        key_type: KeyType,
+        meta: &[u8],
+        protection: Protection,
+        purpose: KeyPurpose,
+    ) -> Result<Vec<u8>> {
+        HolderClient::create(self, key_type, meta, protection, purpose)
+    }
+    fn retire(&mut self, blob: &[u8], ask: &Ask<'_>) -> Ending<()> {
+        HolderClient::retire(self, blob, ask)
     }
 }
 
-impl<R, W> Drop for HolderClient<R, W> {
+impl<W> Drop for HolderClient<W> {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
             // Dropping the pipes ends the holder's input; do not leave a zombie.
@@ -437,7 +1023,7 @@ mod tests {
     use crate::agent::host_key::HostKey;
     use crate::testing::TestDir;
 
-    type Client = HolderClient<UnixStream, UnixStream>;
+    type Client = HolderClient<UnixStream>;
 
     /// A client wired to a holder running in a thread, over a socket pair.
     fn start(dir: &Path) -> Client {
@@ -445,36 +1031,54 @@ mod tests {
         let store = KeyStore::open(dir).expect("store");
         let (input, output) = (holder_side.try_clone().expect("clone"), holder_side);
         thread::spawn(move || serve_holder(store, input, output));
-        HolderClient::new(reader_side.try_clone().expect("clone"), reader_side)
+        HolderClient::new(reader_side.try_clone().expect("clone"), reader_side).expect("version agreed")
+    }
+
+    fn ask(words: &str) -> (String, Wait<'static>) {
+        (words.to_owned(), Wait::up_to(Duration::from_secs(60)))
     }
 
     #[test]
     fn a_key_is_made_listed_signs_and_is_retired() {
         let dir = TestDir::new("holder");
         let mut client = start(&dir.path().join("keys"));
+        let (words, wait) = ask("words");
+        let ask = Ask { words: &words, wait: &wait };
         assert!(client.list().expect("list").is_empty());
-        let blob = client.create(KeyType::Ed25519, b"{\"purpose\":\"shared\"}").expect("create");
+        let blob = client
+            .create(KeyType::Ed25519, b"{\"purpose\":\"shared\"}", Protection::None, KeyPurpose::Shared)
+            .expect("create");
         let listed = client.list().expect("list");
-        assert_eq!(listed, [HeldKey { blob: blob.clone(), meta: b"{\"purpose\":\"shared\"}".to_vec() }]);
-        let signature = client.sign(&blob, b"hello").expect("sign");
+        assert_eq!(
+            listed,
+            [HeldKey {
+                blob: blob.clone(),
+                meta: b"{\"purpose\":\"shared\"}".to_vec(),
+                protection: Protection::None,
+                purpose: KeyPurpose::NotKept,
+                ended: false,
+            }]
+        );
+        let signature = client.sign(&blob, b"hello", &ask).done().expect("sign");
         let mut reader = Reader::new(&signature);
         assert_eq!((reader.utf8(), reader.remaining()), (Some("ssh-ed25519"), 4 + 64));
         let public = &blob[4 + 11 + 4..];
         UnparsedPublicKey::new(&ED25519, public).verify(b"hello", reader.string().expect("sig")).expect("verifies");
-        client.retire(&blob).expect("retire");
+        assert_eq!(client.retire(&blob, &ask), Ending::Done(()));
         assert!(client.list().expect("list").is_empty());
-        assert!(client.sign(&blob, b"x").is_err());
-        assert!(client.retire(&blob).is_err());
+        assert!(matches!(client.sign(&blob, b"x", &ask), Ending::Failed(_)));
+        assert!(matches!(client.retire(&blob, &ask), Ending::Failed(_)));
     }
 
     #[test]
     fn an_ecdsa_key_signs_what_the_host_key_code_verifies() {
         let dir = TestDir::new("holder-p256");
         let mut client = start(&dir.path().join("keys"));
-        let blob = client.create(KeyType::EcdsaP256, b"").expect("create");
+        let blob = client.create(KeyType::EcdsaP256, b"", Protection::None, KeyPurpose::Automatic).expect("create");
         // The same code that verifies a host's signature verifies ours.
         let key = HostKey::parse(&blob).expect("parses as a P-256 key");
-        let signature = client.sign(&blob, b"data").expect("sign");
+        let (words, wait) = ask("words");
+        let signature = client.sign(&blob, b"data", &Ask { words: &words, wait: &wait }).done().expect("sign");
         assert!(key.verify(&signature, b"data"));
         assert!(!key.verify(&signature, b"other"));
     }
@@ -483,7 +1087,7 @@ mod tests {
     fn keys_survive_a_restart_and_are_private_files() {
         let dir = TestDir::new("holder-restart");
         let keys = dir.path().join("keys");
-        let blob = start(&keys).create(KeyType::Ed25519, b"m").expect("create");
+        let blob = start(&keys).create(KeyType::Ed25519, b"m", Protection::None, KeyPurpose::Bound).expect("create");
         thread::sleep(std::time::Duration::from_millis(50));
         let again = start(&keys).list().expect("list");
         assert_eq!(again.len(), 1);

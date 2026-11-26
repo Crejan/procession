@@ -2,18 +2,29 @@
 //! mean; the SSHSIG's data and file are assembled by `p-act`, for approvals, the connection document and
 //! the probe a certificate is checked with.
 
+use std::sync::Mutex;
+use std::time::Duration;
+
 use p_act::sign::{Namespace, SignError};
 use p_act::sshsig::{HolderSigner, KeyHolder, RawSignature, SshsigSigner};
 
 use crate::agent::wire::Reader;
+use crate::dialog::Wait;
+use crate::holder::{Ask, Ending, Failure};
 use crate::shared::Shared;
 
+/// How long a signature that is not part of a request may wait for the person: a login's dialog time.
+const SIGN_WAIT: Duration = crate::shared::LOGIN_DIALOG;
+
 /// A key of the holder, signing under `signing` (its plain public blob) and standing in the signature as
-/// `shown` (the same blob, or the certificate the site CA made for it).
+/// `shown` (the same blob, or the certificate the site CA made for it). How the holder's call ended, if it
+/// did not sign, is kept in `ending`.
 struct HolderKey<'a> {
     shared: &'a Shared,
     signing: &'a [u8],
     shown: &'a [u8],
+    ask: &'a Ask<'a>,
+    ending: Mutex<Option<Ending<()>>>,
 }
 
 impl KeyHolder for HolderKey<'_> {
@@ -23,13 +34,20 @@ impl KeyHolder for HolderKey<'_> {
 
     fn sign_raw(&self, data: &[u8]) -> Result<RawSignature, SignError> {
         let holder_error = |why: &str| SignError::Holder(why.to_owned());
-        let blob = self
-            .shared
-            .holder
-            .lock()
-            .map_err(|_| holder_error("the key holder is not there"))?
-            .sign(self.signing, data)
-            .map_err(|_| holder_error("the key holder could not sign"))?;
+        let ending = self.shared.holder.lock().map_err(|_| holder_error("the key holder is not there"))?.sign(
+            self.signing,
+            data,
+            self.ask,
+        );
+        let blob = match ending {
+            Ending::Done(blob) => blob,
+            other => {
+                if let Ok(mut kept) = self.ending.lock() {
+                    *kept = Some(other.map(drop));
+                }
+                return Err(holder_error("the key holder did not sign"));
+            }
+        };
         raw_from_blob(&blob).ok_or_else(|| holder_error("the key holder's signature does not read"))
     }
 }
@@ -56,10 +74,41 @@ fn raw_from_blob(blob: &[u8]) -> Option<RawSignature> {
     }
 }
 
-/// The armoured SSHSIG of `message` in `namespace`, made by the holder's key `signing` and carrying `shown`.
-/// `None` if the holder cannot sign or the result is not a well-formed signature.
-pub fn sign(shared: &Shared, signing: &[u8], shown: &[u8], namespace: Namespace, message: &[u8]) -> Option<String> {
-    HolderSigner(HolderKey { shared, signing, shown }).sign(namespace, message).ok()
+/// The armoured SSHSIG of `message` in `namespace`, made by the holder's key `signing` and carrying `shown`,
+/// with `ask` for a key that asks. Any ending but a signature is passed on as the holder gave it.
+pub fn sign_asking(
+    shared: &Shared,
+    signing: &[u8],
+    shown: &[u8],
+    namespace: Namespace,
+    message: &[u8],
+    ask: &Ask<'_>,
+) -> Ending<String> {
+    let key = HolderKey { shared, signing, shown, ask, ending: Mutex::new(None) };
+    let signer = HolderSigner(key);
+    match signer.sign(namespace, message) {
+        Ok(armoured) => Ending::Done(armoured),
+        Err(e) => signer
+            .0
+            .ending
+            .lock()
+            .ok()
+            .and_then(|mut kept| kept.take())
+            .map_or_else(|| Ending::Failed(Failure::holder(e.to_string())), |ending| ending.map(|()| String::new())),
+    }
+}
+
+/// [`sign_asking`] with `words`, waiting a login's dialog time; `None` unless it signed.
+pub fn sign(
+    shared: &Shared,
+    signing: &[u8],
+    shown: &[u8],
+    namespace: Namespace,
+    message: &[u8],
+    words: &str,
+) -> Option<String> {
+    let wait = Wait::up_to(SIGN_WAIT);
+    sign_asking(shared, signing, shown, namespace, message, &Ask { words, wait: &wait }).done()
 }
 
 #[cfg(test)]
@@ -108,9 +157,11 @@ mod tests {
         put_string(&mut data, b"");
         put_string(&mut data, b"sha512");
         put_string(&mut data, ring::digest::digest(&ring::digest::SHA512, request).as_ref());
-        let blob = shared.holder.lock().expect("holder").sign(&key.blob, &data).expect("signs");
+        let wait = crate::dialog::Wait::up_to(std::time::Duration::from_secs(60));
+        let ask = crate::holder::Ask { words: "words", wait: &wait };
+        let blob = shared.holder.lock().expect("holder").sign(&key.blob, &data, &ask).done().expect("signs");
         let before = the_old_writer(&key.blob, "approval-v1@procession", request, &blob);
-        let after = sign(shared, &key.blob, &key.blob, Namespace::Approval, request).expect("signs");
+        let after = sign(shared, &key.blob, &key.blob, Namespace::Approval, request, "words").expect("signs");
         assert_eq!(after, before, "Ed25519 signatures are deterministic: the same bytes");
     }
 }

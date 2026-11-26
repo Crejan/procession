@@ -17,6 +17,7 @@ use crate::agent::message::{self, Identity, Message, read_message};
 use crate::agent::sign_content::SignContent;
 use crate::agent::text::is_showable;
 use crate::dialog::{Description, Outcome, Wait, describe};
+use crate::holder::{Ask, Closed, Ending, Protection};
 use crate::mute::DECLINES;
 use crate::policy::{Admission, Reason, SigningRequest, Verdict, login_use, sshsig_use};
 use crate::record::hash_line;
@@ -204,11 +205,18 @@ fn decide(
         policy.decide(&SigningRequest { program: program.to_owned(), key: key_name.to_owned(), use_: Some(use_) })
     };
     let wait = Wait::up_to(shared.dialog_timeout);
-    let presence = |shared: &Shared| match shared.dialogs.presence(program, description, &wait) {
-        Outcome::Answer(true) => None,
-        Outcome::Answer(false) => Some(declined(shared, program)),
-        Outcome::Timeout => Some(End::Expired),
-        Outcome::Unavailable | Outcome::Cancelled => Some(End::Refused("unavailable")),
+    // Where the key asks, its prompt is the presence check (adr/confirmed-approval-in-one-step.md).
+    let key_asks = key.is_some_and(|key| key.protection == Protection::Presence);
+    let presence = |shared: &Shared| {
+        if key_asks {
+            return None;
+        }
+        match shared.dialogs.presence(program, description, &wait) {
+            Outcome::Answer(true) => None,
+            Outcome::Answer(false) => Some(declined(shared, program)),
+            Outcome::Timeout => Some(End::Expired),
+            Outcome::Unavailable | Outcome::Cancelled => Some(End::Refused("unavailable")),
+        }
     };
     let proceed = match verdict {
         Verdict::Refuse(Reason::NotUnderstood) => Some(End::Refused("unrecognised")),
@@ -225,9 +233,24 @@ fn decide(
     if let Some(end) = proceed {
         return end;
     }
-    match shared.holder.lock().map_err(|_| ()).and_then(|mut holder| holder.sign(key_blob, data).map_err(|_| ())) {
-        Ok(signature) => End::Approved(signature),
-        Err(()) => End::Refused("unavailable"),
+    let words = prompt_words(content, verified_host);
+    let ask = Ask { words: &words, wait: &wait };
+    match shared.holder.lock().map(|mut holder| holder.sign(key_blob, data, &ask)) {
+        Ok(Ending::Done(signature)) => End::Approved(signature),
+        Ok(Ending::Declined) => declined(shared, program),
+        Ok(Ending::Closed(Closed::Deadline)) => End::Expired,
+        _ => End::Refused("unavailable"),
+    }
+}
+
+/// The words a key that asks shows after its fixed words: for a login the user and the host, for a
+/// signature its namespace (`doc/adr/presence-prompt-words-never-cut.md`).
+fn prompt_words(content: &SignContent, verified_host: Option<&str>) -> String {
+    match content {
+        SignContent::Userauth(login) => {
+            format!("log in as {} to the host {}", login.user, verified_host.unwrap_or("NOT verified"))
+        }
+        SignContent::Sshsig(signature) => format!("sign in the namespace {}", signature.namespace),
     }
 }
 

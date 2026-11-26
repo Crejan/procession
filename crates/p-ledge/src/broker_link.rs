@@ -267,7 +267,7 @@ pub struct Session {
 
 fn sign_connection_document(shared: &Shared, document: &[u8]) -> Option<String> {
     let key = shared.key_with_purpose("connection")?;
-    crate::seam::sign(shared, &key.blob, &key.blob, Namespace::Connection, document)
+    crate::seam::sign(shared, &key.blob, &key.blob, Namespace::Connection, document, "sign in to the broker")
 }
 
 impl Session {
