@@ -30,8 +30,8 @@ alternative for pledge was the same runtime.
   it is tested without sockets and again over real TLS.
 - The sign-in has no TLS client key: the connection key in the key holder signs
   the connection document, and the reader armours the signature itself.
-- pledge has its own small rustls client configuration, because p-age's lives
-  beside tokio.
+- pledge uses the blocking rustls client of `p_act::broker_tls`, which the
+  services in the broker form use too; p-age's code lives beside tokio.
 
 ## Consequences
 
@@ -39,8 +39,9 @@ alternative for pledge was the same runtime.
   key; the cost is that an answer waits at most one tick before it is written.
 - Should a runtime be wanted later, only the link thread changes; the session
   logic does not.
-- There are two TLS client configurations in the repository (p-age's and
-  pledge's); one copy would need a small crate both use.
+- pledge and the services share one TLS client configuration
+  (`p_act::broker_tls::client_config`); the one in p-age
+  (`tls::client_config`) serves tests.
 - The link is generic over the stream, so the tests run it over Unix sockets;
   the TCP connect, name resolution and a real network's timeouts are not
   exercised by them.

@@ -40,8 +40,9 @@ finger was added, fails with an error of another domain (`CryptoTokenKit` -3,
   key holder.** Cancel at the prompt is the person's no (`declined`). The
   holder's own invalidation is `expired` or `cancelled`, as the reader asked
   for it; a -9 the holder did not cause is a failure.
-- **Wrong fingers are not a decline**: dialog and prompt are raised once more,
-  saying that the finger was not recognised; a second failure is `refused`,
+- **Wrong fingers are not a decline**: dialog and prompt are raised once more;
+  pledge's dialog says that the finger was not recognised, and the system's
+  prompt keeps its words; a second failure is `refused`,
   reason `presence-failed`, a passing condition (not stored, the same bytes may
   come again, not counted toward muting). A pair of domain and code that the
   table does not know is the same `presence-failed`, logged with both, never
@@ -54,8 +55,8 @@ finger was added, fails with an error of another domain (`CryptoTokenKit` -3,
 - A holder that kept a context "for the session" would turn one check per
   signature into one per start, with nothing on screen or in the record to show
   it; the rule is tested, not left to habit.
-- `presence-failed` is a new reason in pledge's list (`SPEC.md` section 4) and
-  in the exchange's passing conditions (`doc/approval-connections.md`, section
-  3.7). With keys in files nothing produces it.
+- `presence-failed` is a new reason in pledge's list and one of the exchange's
+  passing conditions (`doc/approval-connections.md`, section 3.7); the code
+  does not know it yet. With keys in files nothing produces it.
 - A sensor fault or an unknown code never mutes an agent: only the person's
   cancel counts as a decline.

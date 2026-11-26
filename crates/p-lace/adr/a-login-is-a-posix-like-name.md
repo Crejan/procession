@@ -18,10 +18,10 @@ command line on the far host.
 
 ## Decision
 
-A login is 1 to 64 characters of `[A-Za-z0-9._@-]`, does not start
-with `-`, and is neither `.` nor `..`. Every login that enters place is
-checked against it (`validate::login`); group names keep their own,
-wider rule.
+A login is a person's name, `[a-z_][a-z0-9_-]{0,31}`
+(`a-persons-name-is-the-unix-login`, `p_ermit::text::is_login`). Every login
+that enters place is checked against it (`validate::login`); group names keep
+their own, wider rule.
 
 ## Consequences
 

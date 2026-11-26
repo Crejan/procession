@@ -31,9 +31,10 @@ and never become a way to reach the person's terminal with text from outside.
   one that is not recorded. Refusals and expiries are recorded the same way but
   release nothing.
 - **The entry holds the fields, not a rendered text**, so a later change of
-  wording does not change what the record says. What could not be shown as it
-  is (`not-showable`, data the SSH agent could not read) is kept only as its
-  hash and length, never as text.
+  wording does not change what the record says. Of data the SSH agent could
+  not read the record holds only the hash and the length; of a request refused
+  `not-showable` it holds the request's hash and none of the call's action,
+  parameters or claim.
 - **A delegation is named by the SHA-256 fingerprint of the agent's public
   key**, as `ssh-keygen -l` prints it.
 - **Trimming re-hashes nothing.** Entries older than a year are removed from

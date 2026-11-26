@@ -21,9 +21,10 @@ Against one step: a prompt that appears unasked trains a person to touch.
 Where the key enforces presence, a request in mode `ask` is one step: pledge's
 dialog shows the request and the presence prompt is raised with it. The
 person's answer to the prompt is the yes; there is no approve button before it.
-Declining in the dialog, or cancelling the prompt, is the person's no. The same
-holds for a signature with the shared key and for issuing a delegation, where
-the delegation key's signature is the presence check.
+Declining in the dialog, or cancelling the prompt, is the person's no. The
+same holds for a signature with the shared key. Issuing a delegation keeps two
+steps (operator, 2026-11-26): pledge's question with the groups, the ceilings
+and the validity, then the delegation key's presence check.
 
 Keys in files keep the two steps.
 

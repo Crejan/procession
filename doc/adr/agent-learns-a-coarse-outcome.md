@@ -25,8 +25,9 @@ connection gives up, and a notice such as "your person was asked" or
   of `not-allowed`, `invalid` or `try-later`, `unavailable` (certainly
   nothing was started) and `failed` (started, no result). `isError` is true
   for everything but a verb that ran and exited 0.
-- One place in the shared service layer maps each exact code of pledge, of the broker and of the
-  service itself to that list, with a test per code. An unknown code maps
+- `p_act::service::outcome` maps each exact code of pledge and of the broker
+  to that list, with a test per code; the service's own codes get their
+  outcome in the core, where they arise. An unknown code maps
   to `not-allowed`. A received string is never copied into what an agent
   reads. The exact code, with who said it, goes to the service's own log
   line under the call's identifier.

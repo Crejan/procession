@@ -21,8 +21,10 @@ that person could not use place at all.
 - If the caller's groups cannot be read, the request is refused as
   unavailable to decide, with a message saying so. It is never answered as
   if the person were in no group.
-- A group whose name the register cannot carry is left out, on the socket,
-  on a host and on the proxy path alike.
+- A group whose name the register cannot carry is left out on the socket and
+  on the proxy path. The host commands send the caller's groups as the account
+  database gives them, and the server refuses a request that names such a
+  group.
 
 ## Consequences
 

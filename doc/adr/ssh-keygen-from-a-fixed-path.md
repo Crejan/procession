@@ -20,8 +20,9 @@ configuration or agent socket, decides what verifies.
 One place starts `ssh-keygen`: `p_act::keygen`.
 
 - The path is fixed (`KEYGEN_PATH`); `PATH` is not looked at. The program and
-  every directory above it, after links are resolved, are owned by root and not
-  writable by group or others.
+  every directory above it, after links are resolved, are owned by root and
+  not writable by group or others; a sticky directory is accepted when what is
+  under it is not writable by others.
 - The environment is cleared and given only a fixed `PATH`, the C locale and
   the two variables that make a passphrase prompt fail. Only
   `Keygen::command_with_agent` adds `SSH_AUTH_SOCK`, for a socket the caller
@@ -33,8 +34,10 @@ One place starts `ssh-keygen`: `p_act::keygen`.
 
 ## Consequences
 
-- p-age, p-ledge and p-robe start `ssh-keygen` through `p_act::keygen` and call
-  `Keygen::system()` at start, so a refused program is reported at once.
+- p-age, p-ledge and p-robe start `ssh-keygen` through `p_act::keygen`.
+  `pledge serve` calls `Keygen::system()` at start and does not start with a
+  refused program; the broker names it in `page status` and probe in `sys
+  kit`.
 - A machine without the program at the fixed path, with an older OpenSSH, or
   with a writable directory on the way, refuses every signature operation. A
   Homebrew `ssh-keygen` earlier in `PATH` is ignored; a system without the fixed

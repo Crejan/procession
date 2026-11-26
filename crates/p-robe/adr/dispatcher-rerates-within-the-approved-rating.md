@@ -29,16 +29,19 @@ hand-over and was rejected: it would put the whole service under root.
   the lock, the start line and the verb.
 - `--within` only restricts. A person at the dispatcher leaves it out and
   needs no approval; a call the table refuses is not made to run by it.
-- The service passes `--call <uuid>` beside it, which joins the
-  dispatcher's audit lines to the service's and to the person's record and
-  changes nothing about what runs.
+- The service passes `--call <uuid>` beside it, which joins the dispatcher's
+  audit lines to the service's and to the person's record, and `--until
+  <seconds>`, the call's deadline. With `--call` the dispatcher waits a
+  bounded time for its lock, and after `--until` it does not start the verb;
+  neither widens what a call may run.
 
 ## Consequences
 
-- The service's account is allowed `probe --within *` by sudo and can
-  through that rule run every verb of the table; what holds it back is the
-  service's own checks. Taking over that account is taking over the
-  service, which the design trusts anyway.
+- The service's account is allowed by sudo to run the dispatcher in the form
+  `probe --within <rating> --call <uuid> --until <seconds> <noun> <verb> ...`
+  and can through that rule run every verb the dispatcher admits; what holds
+  it back is the service's own checks. Taking over that account is taking over
+  the service, which the design trusts anyway.
 - The sudo rule is written with sudoers wildcards, which pin only the shape
   of the prefix (`*` matches spaces too); the dispatcher parses every flag
   itself, each once, and refuses anything after them that starts with `-`.

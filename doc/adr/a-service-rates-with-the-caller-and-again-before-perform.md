@@ -49,5 +49,6 @@ names a model sees.
   service's log line under the call's identifier says so.
 - A service whose tools change at run time (p-lace's adapters on SIGHUP)
   offers the new tools only after a restart.
-- Per-position parameter descriptions in a tool's schema come later; a
-  service enforces its arguments itself in the meantime.
+- A tool may describe its parameters by position (`ToolSpec::positions`,
+  listed as `prefixItems` with a `title` for each); that is description only,
+  and a service enforces its arguments itself.

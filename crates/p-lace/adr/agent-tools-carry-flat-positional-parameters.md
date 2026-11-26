@@ -34,5 +34,5 @@ in UTF-8. The shared layer joins an action's words with `_` and keeps `-`.
   agents.
 - An adapter author writes `params_order` to make an action available to
   agents.
-- The parameter order is told to the model in the tool description and in
-  the instructions until per-position descriptions exist.
+- The parameter order is told to the model by a description for each position
+  in the tool's schema (`ToolSpec::positions`).

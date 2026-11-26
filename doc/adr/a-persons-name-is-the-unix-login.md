@@ -94,6 +94,8 @@ distribution packages create, and its uid floor guards uids, not names.
   in the model is the account's name on every host, and that the name it
   writes into the broker's site file and certifies for the person's approval
   keys is that login.
-- Refusing `root` and the system accounts on the host side stays
-  procession's: fundament's load does not see the users that distribution
-  packages create, and its uid floor does not guard names.
+- procession refuses no name for being `root` or a system account (operator's
+  decision of 2026-11-26). For p-layer the group named by `user_group` alone
+  says who may have changes made; a site that puts `root` into that group lets
+  an approved call for the login `root` retune any thread whose four uids are
+  0, within that thread's limits.

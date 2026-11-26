@@ -21,10 +21,14 @@ own wording for it.
 
 ## Decision
 
-- The service's `title`, `description` and `inputSchema` pass through after a
-  check, never repaired and never cut: a tool that breaks a rule (length, one
-  line, the character rule, an unexpected keyword, `$ref`, `default`, `examples`)
-  is dropped with a log line.
+- The service's `title` and `description` pass through after a check, never
+  repaired and never cut. From its `inputSchema` `pact` rebuilds the parts it
+  knows (`params`, `claim`), and a keyword it does not know there is left out;
+  of `annotations` only MCP's four boolean hints pass. A tool that breaks a
+  rule (length, one line, the character rule, a property other than `params`
+  and `claim`, other properties allowed, an unknown member of a position,
+  `$ref`, `$defs`, `default`, `examples`, `oneOf`, `anyOf`, `allOf`, `not`,
+  `if`) is dropped with a log line.
 - `pact` adds only: bounds are never widened beyond the formats' limits;
   `wait_seconds` is `pact`'s alone (a service schema that lists it is faulty);
   a name prefix `<name>__<host>__` only when the bundle has several services.
@@ -33,8 +37,10 @@ own wording for it.
 - Every tool carries the boolean `_meta` member `procession/host_text`. For a
   tool marked `true`, `pact` appends one fixed sentence of its own, the same for
   every service; a service description that already holds it is dropped.
-- A service's verb answer reaches the model only as structured data, every
-  string escaped, never flattened into text.
+- A verb answer that a service gives as structured data reaches the model only
+  as structured data, every string escaped, never flattened into text; an
+  answer without it is read in the older text shape, each text escaped as a
+  whole.
 
 ## Consequences
 

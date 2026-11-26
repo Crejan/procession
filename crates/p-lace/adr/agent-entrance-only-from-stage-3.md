@@ -12,9 +12,9 @@ place grants by groups (`reserve_groups`, `admin_groups`). An agent's
 groups are those of its delegation; under the local approver and in
 stage 2 they are what the person's own pledge wrote, verified by nobody
 (`a-service-rates-with-the-caller-and-again-before-perform`). The local
-approver serves one person, while place serves a whole site. A service's
-MCP listener is allowed on loopback only, but place's server is one per
-site and agents run on persons' machines.
+approver serves one person, while place serves a whole site. A service's MCP
+listener without TLS is allowed on loopback only, and place's server is one
+per site while agents run on persons' machines.
 
 ## Decision
 
@@ -35,8 +35,8 @@ site and agents run on persons' machines.
 
 ## Consequences
 
-- Phase 4 waits for p-act's broker form and for a site at stage 3. Tests
-  may construct the service by hand.
+- Phase 4 is not built; it rests on p-act's broker form, which exists, and waits
+  for a site at stage 3. Tests may construct the service by hand.
 - How place learns that the site is at stage 3 is not decided.
 - One proxy serves people and agents; the entrances stay apart because
   each takes identity in its own way.

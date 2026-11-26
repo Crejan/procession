@@ -21,10 +21,12 @@ that reviews it.
 
 ## Decision
 
-`ureq` 3, blocking, one agent per call, in `p_act::https` (feature
-`https-client`) for every program that sends something to a server it names.
-Its defaults are switched off: no redirect, no proxy from the environment, no
-`User-Agent`, no `Accept-Encoding`. TLS is 1.3 only with exactly one root from
+`ureq` 3, blocking, with the TLS rules in `p_act::https` (feature
+`https-client`), for every program that sends an https request to a server it
+names. No redirect is followed and no proxy is taken from the environment.
+`pact` builds one agent per call and sends no `User-Agent` and no
+`Accept-Encoding`; place's host commands keep one agent per client and send
+`ureq`'s `User-Agent`. TLS is 1.3 only with exactly one root from
 a PEM, set through a crypto provider with only the TLS 1.3 suites. `ureq` is
 pinned to an exact version because this rests on two APIs it does not promise to
 keep (the crypto provider setting and `Agent::with_parts`).

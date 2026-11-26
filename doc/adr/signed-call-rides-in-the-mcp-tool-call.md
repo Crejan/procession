@@ -47,7 +47,8 @@ attacker with a signed call for another action.
   client library that cannot set `_meta` cannot be a client; `pact` is the
   only client in a sandbox, so none is needed.
 - The shared service layer of `p-act` (`p_act::service::mcp`) implements
-  this for every service; p-robe and p-lace give it their tables.
+  this for every service; p-robe and `player service` give it their tables;
+  p-lace's MCP service, which is to do the same, is not built.
 - Between agent and service the connection is plain in stage 1 (one
   machine). Across hosts it needs TLS; answers can be `secret`.
 - The service does not verify the agent's certificate (pledge and the
