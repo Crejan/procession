@@ -1875,12 +1875,13 @@ fn only_an_approval_keys_name_is_accepted() {
             verify_approval_certificate(&line, &ca_pub, now)
         );
     }
-    for reserved in ["broker:confirmed", "broker:automatic", "hosts:confirmed"] {
-        let (line, _) = approval_cert(&keys, &ca, &reserved.replace(':', "-"), true, reserved, VALID, &[]);
-        assert!(
-            matches!(verify_approval_certificate(&line, &ca_pub, now), Err(SignError::ReservedName(_))),
-            "{reserved}"
-        );
+    for person in ["broker", "hosts"] {
+        for kind in ["confirmed", "automatic"] {
+            let (line, key) =
+                approval_cert(&keys, &ca, &format!("{person}-{kind}"), true, &format!("{person}:{kind}"), VALID, &[]);
+            let cert = verify_approval_certificate(&line, &ca_pub, now).unwrap();
+            assert!(cert.certifies(&key) && cert.person == person, "{person}:{kind}");
+        }
     }
     let (two, _) = approval_cert(&keys, &ca, "two", true, "alice:confirmed,alice:automatic", VALID, &[]);
     assert!(matches!(verify_approval_certificate(&two, &ca_pub, now), Err(SignError::PrincipalCount { found: 2 })));

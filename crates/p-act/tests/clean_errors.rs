@@ -60,7 +60,6 @@ fn every_variant_that_holds_a_string_is_clean_whatever_it_holds() {
                 SignError::MalformedFingerprint(s.into()),
                 SignError::NotBrokerName(s.into()),
                 SignError::NotAnApprovalName(s.into()),
-                SignError::ReservedName(s.into()),
                 SignError::Holder(s.into()),
                 SignError::CertificateNotVerified(s.into()),
                 SignError::Tool { status: "exit status: 1".into(), stderr: s.into() },

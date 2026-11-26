@@ -151,8 +151,6 @@ pub enum SignError {
     CertificateExpired,
     #[error("`{}` is not an approval key's name, `<person>:confirmed` or `<person>:automatic`", shown(.0, 64))]
     NotAnApprovalName(String),
-    #[error("`{}` is a name the site CA must never certify for a person", shown(.0, 64))]
-    ReservedName(String),
     #[error("a signer's raw signature is refused: {0}")]
     RawSignature(&'static str),
     #[error("the key holder failed: {}", shown(.0, 256))]
@@ -1021,9 +1019,6 @@ impl ApprovalCertificate {
     }
 }
 
-/// The names the site CA must never certify for a person (formats section 7).
-const RESERVED_PERSONS: [&str; 2] = ["broker", "hosts"];
-
 fn cut(s: &str) -> String {
     s.chars().take(64).collect()
 }
@@ -1034,7 +1029,7 @@ fn cut(s: &str) -> String {
 ///
 /// - it is one certificate line, of an Ed25519 or ECDSA P-256 key, issued by an Ed25519 or P-256 key;
 /// - it is a user certificate with **one** principal, `<person>:confirmed` or `<person>:automatic`, `<person>` being a
-///   person's name and not one the CA never certifies (`broker`, `hosts`), and **no critical option**;
+///   person's name, and **no critical option**;
 /// - **its signature is good and is the site CA's, and no other key's**: `ssh-keygen -L` verifies the certificate's
 ///   signature and the issuer it prints is compared with `site_ca` ([`certificate_issuer`]);
 /// - `now` is not before its start and before its end (the caller gives the time; ends are exclusive, as `ssh-keygen`
@@ -1185,9 +1180,6 @@ pub fn check_approval_certificate(line: &str, site_ca: &PublicKey) -> Result<App
     };
     if !p_ermit::text::is_login(person) {
         return Err(SignError::NotAnApprovalName(cut(&principal)));
-    }
-    if RESERVED_PERSONS.contains(&person) {
-        return Err(SignError::ReservedName(person.to_owned()));
     }
     issued_by(line, site_ca)?;
     Ok(ApprovalCertificate {
