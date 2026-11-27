@@ -256,6 +256,8 @@ From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
 | Kernel | cmdline parameters with descriptions, isolation, RT throttling, irqbalance |
 | Logs | journal of a unit, paged by cursor, live tail |
 
+In the host view the CPUs are those `/sys/devices/system/cpu/online` names, which in a container can be only the guest's; the siblings come from the kernel's topology and can name CPUs that are not listed; the view gives no CPU count of the host.
+
 Values are sampled at 1 Hz, and only for what some client subscribes to.
 p-usher's state comes from its status file (`/run/p-usher/state.json`).
 

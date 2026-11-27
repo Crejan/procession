@@ -52,7 +52,7 @@ const VIEWS: [View; 4] = [
         route: "/api/host",
         rating: OPEN,
         title: "player host",
-        summary: "CPUs with their role and load, load average, isolation and its sources",
+        summary: "CPUs with their role and load, load average, isolation and its sources; cpus are those /sys/devices/system/cpu/online names (in a container possibly only the guest's), siblings come from the kernel topology and can name CPUs not listed, no CPU count of the host",
     },
     View {
         action: "player threads",

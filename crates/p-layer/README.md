@@ -277,7 +277,7 @@ bidirectional mark, since it shows the text again.
 
 | Route | Record |
 |---|---|
-| `/api/host` | `cpus` (per online CPU: `package`, `core`, `siblings`, `node`, `role`, `isolated_by`, `busy_percent`), `loadavg`, `isolation` (every source), `unreadable` |
+| `/api/host` | `cpus` (per online CPU: `package`, `core`, `siblings`, `node`, `role`, `isolated_by`, `busy_percent`), `loadavg`, `isolation` (every source), `unreadable`; `cpus` are the CPUs that `/sys/devices/system/cpu/online` names, which in a container can be only the guest's; `siblings` come from the kernel's topology and can name CPUs that are not listed; the view gives no CPU count of the host |
 | `/api/threads` | `threads` (per thread: `pid`, `tid`, `start_time` (`stat` field 22, clock ticks since boot), `uid`, `comm`, `cmdline`, `kind`, `state`, `policy`, `priority`, `nice`, `last_cpu`, `allowed`, `cpu_percent`, `voluntary_per_s`, `involuntary_per_s`, `description`, `doc_url`), `unreadable` |
 | `/api/irqs` | `cpus` (the CPU of each column), `irqs` (per IRQ: `name`, `chip`, `devices`, `affinity`, `effective`, `counts`, `total`, `per_s`, `thread` with `tid`, `policy`, `priority`, `description`, `doc_url`), `named` (`LOC`, `CAL`, `RES`, `TLB`), `unreadable` |
 | `/api/kernel` | `parameters` (every token of the command line, with `description` and `doc_url` where known), `isolation`, `rt_throttling`, `irqbalance`, `unreadable` |
