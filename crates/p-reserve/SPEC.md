@@ -1,4 +1,4 @@
-# p-reserve - specification (draft)
+# p-reserve - specification
 
 Backups of a host or a workstation into a restic-format repository: runs
 them, keeps them fresh, browses and restores them. One library, one daemon
@@ -21,9 +21,13 @@ and when it has proven itself.
 License: MIT OR Apache-2.0.
 
 Status: `p-reserve-core` holds the named outcomes, the freshness bands, the
-ledger with its Prometheus textfile, the health rule and the engine trait, with
-tests. `preserve health` works from the ledger file. No engine is implemented,
-no other verb does anything, the desktop app has no window.
+ledger with its Prometheus textfile, the health rule, the start marker of a
+writing job, the engine trait and the read-only engine on `rustic_core`
+(`snapshots`, `list`, `dump`, `restore`; behind the cargo feature
+`engine-rustic`), with tests. `preserve health` works from the ledger file;
+`preserve snapshots`, `ls` and `restore` work in a build with the engine, and
+`preserve catalog` lists the verbs. No other verb does anything, the desktop
+app has no window.
 
 ## Problem
 
@@ -77,11 +81,13 @@ preserve-gui ─────┼──> p-reserve.sock ──> preserve serve
   each has an identifier, goes on when the connection that started it closes, is
   cancelled only by an explicit message naming it, and a front end that connects
   later lists the running jobs and attaches to their events. The protocol is
-  `proposals/socket-protocol.md` (accepted by the designer as the protocol to
-  build on). Only the daemon's own uid is served. One thing about a job is
-  persisted: a start marker, written before a writing job begins and removed
-  with the ledger entry; a marker left behind becomes, at the next start, a
-  `failed` entry with the cause `interrupted` (`p_reserve_core::marker`).
+  `doc/socket-protocol.md` (accepted by the designer as the protocol to build
+  on); the decisions are `preserve-jobs-outlive-their-connection` and
+  `preserve-serves-only-its-own-uid`. Only the daemon's own uid is served. One
+  thing about a job is persisted: a start marker, written before a writing job
+  begins and removed with the ledger entry; a marker left behind becomes, at
+  the next start, a `failed` entry with the cause `interrupted`
+  (`p_reserve_core::marker`).
   `cancelled` means no snapshot was written and never touches the ledger; a
   stored snapshot always does.
 - **The core decides, once.** What a run's outcome is called, which freshness
@@ -372,10 +378,11 @@ withdrawn there: Atticus's SwiftUI front end becomes preserve's Mac front end, a
 client of the socket, and only after two conditions hold: the logic still in its
 views and view models has moved into the daemon (first: the snapshot browser,
 which drove the engine class directly; the exclude store and the rules of the
-backup pane; the prune marker a view model wrote), and the protocol offers what
-section 8.5 of `crates/p-ledge/proposals/stage2-mac.md` lists (met or answered
-point by point in `proposals/socket-protocol.md`). Nothing is copied from Atticus
-yet: the licence between Atticus and procession is the owner's decision.
+backup pane; the prune marker a view model wrote), and the protocol offers the
+ten points of the ADR `mac-apps-from-atticus-behind-the-sockets` (met or answered
+in `doc/socket-protocol.md`). Nothing is copied from Atticus
+yet; what is taken is under this project's licence (ADR
+`atticus-code-under-procession-licence`).
 `p-reserve-gui` gets no code. The Linux desktop stays open, and the web-view
 candidate stays the one that also serves a headless host.
 
@@ -405,7 +412,8 @@ candidate stays the one that also serves a headless host.
 
 Checked against documentation in November 2026, and against the sources of
 `rustic_backend`, OpenDAL and `openssh`; the SFTP row also against a run by
-the owner on 2026-11-18 (`trial/REPORT.md`). The rest was not tried.
+the owner on 2026-11-18 of `trial/run-trial.sh` (its results are the SFTP row).
+The rest was not tried.
 
 | Question | Known | Open |
 |---|---|---|
