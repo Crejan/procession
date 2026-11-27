@@ -1,4 +1,4 @@
-# p-age - specification (draft)
+# p-age - specification
 
 The broker of the approval system: the one central program of a site. It
 checks that a request may be put to a person, carries it to that person's
@@ -153,12 +153,13 @@ It does not check the approval. That is the service's.
 **For an administrator**, on the broker's host: `page block` blocks a person or
 one key, `page unblock` lifts a block, `page withdraw` withdraws a delegation
 and `page status` says whether the broker is degraded and what it holds. They
-speak to the running broker over a socket in its state directory
-(`proposals/admin-socket.md`), never to `register.json`, so that the rule for
-a register that cannot be written holds for them: a restricting verb prints
-"blocked and stored" or "blocked, NOT stored: <why>" and exits non-zero in the
-second case; unblocking is refused while the register cannot be written.
-`page delegations` (a list) is not built.
+speak to the running broker over a socket in its state directory (the
+decision `admin-verbs-speak-to-the-running-broker`), never to
+`register.json`, so that the rule for a register that cannot be written
+holds for them: a restricting verb prints "blocked and stored" or "blocked,
+NOT stored: <why>" and exits non-zero in the second case; unblocking is
+refused while the register cannot be written. `page delegations` lists the
+registered delegations; it is not built.
 
 **`page check [--config FILE]`** reads and builds everything `page serve`
 would, in the same order and with the same refusals, and looks at the state
@@ -352,19 +353,18 @@ be the peer: the members of one group connect to `admin.sock` as themselves.
 - **`page status`** says `administrators: group NAME (gid N)`, or, without a
   group, `administrators: root and the broker's account (uid N)`.
 - **Who is in the group is the operating system's matter**, not the broker's.
-- **Linux.** The Linux branch of `p_ermit::peer::peer_groups`
-  (`SO_PEERGROUPS`) and p-age's two Linux tests were run by the owner on Debian
-  13 (at 845f549): all pass but one, `with_a_group_configured_the_brokers_own_user
-  _is_dropped_unread_and_nothing_changes`, which is open (probably a run as
-  root, which is admitted by rule). The two-account check
-  (`proposals/admin-group-check/`) has never run.
 Blocking a connection key ends and refuses its connection (a pledge signed in
 with it is closed with `error` `blocked` at once, and the next sign-in with it is
 refused `blocked`); blocking an approval key means no approval by it is given a
 clearance (the sign-in is not stopped, and the key is in the standing's
-`blocked_keys`). A person who is blocked and connected gets the standing with
-`blocked: true` and stays connected, so that the block arrives signed; their
-next sign-in is refused `blocked`.
+`blocked_keys`); blocking a person's delegation key refuses every call under
+its certificates at check 2 (`delegation`) and a registration (`not-registered`
+`blocked`); blocking an agent's key (a delegation's identifier) stops that
+delegation at check 2 (`delegation`) and refuses its registration (`blocked`).
+Requests held under a delegation that a key block stops are refused. A
+person who is blocked and connected gets the standing with `blocked: true`
+and stays connected, so that the block arrives signed; their next sign-in is
+refused `blocked`.
 
 **From the site**, in two files (`page load`, "What `page load` reads"): the site
 file (persons = name and approval keys, hosts with their keys, the groups the
@@ -388,7 +388,7 @@ directory is. It holds a copy and nothing else: no rule is made here.
   The clearance names the approval it cleared (`approval`, the hash of the
   armoured signature as pledge made it) and the standing says when the broker
   made it (`at`, the broker's clock, UTC to the second, shown and never decided
-  on). At `v` 1 (the draft; it freezes with stage 2) each delegation also records
+  on). At `v` 1 each delegation also records
   its groups (from the certificate's extension), the key's label and when it was
   registered; each block and each withdrawal records when it was made and by
   whom: `"by":{"kind":"pledge","person":...}` for the person's own pledge, or
@@ -466,9 +466,8 @@ agent's public key (`doc/approval-formats.md`, section 3.1).
 ## What `page load` reads
 
 The broker has **two inputs, the same on every kind of site**: the site file,
-and `directory.json` beside it (`doc/fundament-approvals-note.md`, point 4,
-"The two inputs"). A person is **enabled for the broker exactly if the site
-file has the row and `active` of `directory.json` has the name**. A person who
+and `directory.json` beside it. A person is **enabled for the broker exactly
+if the site file has the row and `active` of `directory.json` has the name**. A person who
 is not in the site file is unknown: no sign-in, no clearance, no key held for
 them. A person who is in it and not active is as `enabled: false` once was: no
 sign-in and no clearance (their row stays; blocks and withdrawals still
@@ -569,7 +568,8 @@ built: `page-sync`, the age setting and the reason `directory-stale`,
 `page status` shows `directory: source S, as of T` (or `directory: none`).
 
 **The file forms freeze with stage 3.** Until then the site file read today is
-the stage-2 stand-in, and differs from the note's form (`proposals/REPORT.md`):
+the stage-2 stand-in, and differs from the stage-3 form of the site project's
+view:
 
 1. `persons` is a list of `{name, keys}`, not a mapping by login; `hosts` a list
    of `{name, key}`, not a mapping by name.
