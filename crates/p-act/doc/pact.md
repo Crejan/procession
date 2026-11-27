@@ -186,8 +186,10 @@ together are bounded by `MAX_STREAM_EXTRAS`. Anything over a limit is
 - The result is built from validated fields. In the structured shape every
   string at any depth, keys included, goes through `p_ermit::text::escape`;
   the `records` stay in `structuredContent`, and the one text block is the
-  outcome line with the number of records, never a record: host text never
-  reaches the model by the route that is not framed. In the text shape each
+  outcome line with the number of records, never a record. `pact` puts the
+  records, escaped, only into `structuredContent`. A client may show
+  `structuredContent` to the model as text, and Claude Code did so on
+  2026-11-27; the escaping still holds on that route. In the text shape each
   text is escaped as a whole. When `pact` had to escape something, it logs the
   count once for the call: the service is at fault.
 
