@@ -87,6 +87,7 @@ closed_code! {
         UnknownDelegation => "unknown-delegation",
         DelegationEnded => "delegation-ended",
         DelegationWithdrawn => "delegation-withdrawn",
+        ServiceNotDelegated => "service-not-delegated",
         DeadlinePast => "deadline-past",
         DeadlineTooFar => "deadline-too-far",
         CallUsed => "call-used",
@@ -1020,7 +1021,7 @@ mod tests {
         for w in &all {
             assert!(fits(w), "{w}");
         }
-        assert_eq!(PledgeReason::ALL.len(), 15);
+        assert_eq!(PledgeReason::ALL.len(), 16);
         assert_eq!(BrokerReason::ALL.len(), 9);
         assert_eq!(ErrorCode::ALL.len(), 10);
         for c in PledgeReason::ALL {

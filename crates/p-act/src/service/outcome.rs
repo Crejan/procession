@@ -74,9 +74,13 @@ impl Outcome {
 pub fn pledge(reason: PledgeReason) -> Outcome {
     use PledgeReason as P;
     match reason {
-        P::Ceiling | P::UnknownDelegation | P::DelegationEnded | P::DelegationWithdrawn | P::Blocked | P::Unknown => {
-            Outcome::Refused(Why::NotAllowed)
-        }
+        P::Ceiling
+        | P::UnknownDelegation
+        | P::DelegationEnded
+        | P::DelegationWithdrawn
+        | P::ServiceNotDelegated
+        | P::Blocked
+        | P::Unknown => Outcome::Refused(Why::NotAllowed),
         P::Malformed | P::DeadlinePast | P::DeadlineTooFar | P::CallUsed | P::NotShowable => {
             Outcome::Refused(Why::Invalid)
         }
@@ -134,6 +138,7 @@ mod tests {
             ("unknown-delegation", "refused/not-allowed"),
             ("delegation-ended", "refused/not-allowed"),
             ("delegation-withdrawn", "refused/not-allowed"),
+            ("service-not-delegated", "refused/not-allowed"),
             ("deadline-past", "refused/invalid"),
             ("deadline-too-far", "refused/invalid"),
             ("call-used", "refused/invalid"),
