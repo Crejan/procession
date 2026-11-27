@@ -1,4 +1,4 @@
-# p-robe - specification (draft)
+# p-robe - specification
 
 A host's diagnostics as a fixed table of rated verbs, and the service that
 offers them to agents and asks before it acts. Binary `probe`.
@@ -50,7 +50,12 @@ shell between caller and verb, one JSON object per line (a header, then the
 findings), a cap on every answer, a line in syslog before and after each
 call, and a call whose first line cannot be written does not run.
 
-**The service** (`probe serve`) is what an agent talks to. For each call it
+**The service** (`probe serve`) is what an agent talks to, by MCP over HTTP
+on a port the sandbox may reach: the call and its signature ride in the
+tool call's `_meta`, the tool's arguments equal the signed call, and an
+agent learns of a "no" only a coarse class (`doc/approvals.md`, section 10;
+why: `signed-call-rides-in-the-mcp-tool-call`,
+`agent-learns-a-coarse-outcome`). For each call it
 states a request, obtains approval and clearance, checks them, and only then
 runs the dispatcher. It signs requests with a key of its own, for which the
 host's key issued a certificate when the service was installed; it never
@@ -112,6 +117,16 @@ table.
   each verb's worst rating over every parameter it accepts. For a concrete
   call the service may rate lower only by a rule that stands in the table
   beside the verb, never higher, and at the top where it cannot tell.
+  The rule is data in the verb's row. The service rates a call; the
+  dispatcher, which is where the file is opened, rates it again itself and
+  refuses if its rating is above the approved one, which the service passes
+  as `--within`. That flag can only restrict. Nothing is rated lower under a
+  directory that anyone but its owner or root can write to. The service's
+  account, through the sudo rule for `probe --within`, can run every verb:
+  taking over that account is taking over the service, which the design
+  trusts anyway. Why: `rate-by-parameter-rules-in-the-verb-table`,
+  `dispatcher-rerates-within-the-approved-rating`; in what order:
+  [`doc/rating-a-call.md`](doc/rating-a-call.md).
 - **`run command`**, for agents only: one command, stated in full, run once
   without a terminal and without input, with a time limit and a cap on its
   output. Rated at the top of every scale always, so it is never approved
@@ -207,7 +222,7 @@ the **fourth token of `--within`**: `--within open,none,none,text|plain`. Four t
 (64) so that an old caller fails clearly, and the sudoers line, which has `--within *`, does not change. The dispatcher refuses (64) a call whose row is marked
 when the approved value is `plain`, as it refuses one above the approved rating.
 
-**Built (`src/text_rule.rs`, used by `Answer` for every record of every verb and for the closing record):** the record is rewritten
+**Built (`crates/p-act/src/service/text_rule.rs`, used by `Answer` for every record of every verb and for the closing record):** the record is rewritten
 token by token, so the members keep their order; keys and values, at any depth. The bound is in bytes of escaped text (`escape_bytes_clipped` counts characters; the bound is made one of bytes by asking
 for fewer characters until the text fits); `clipped` gives the length of the whole string in bytes and is keyed by the innermost member name. A member of a tool's record named `escaped` or `clipped` is the tool's claim: it
 is kept as `tool_escaped` / `tool_clipped` so that the two names are the dispatcher's alone. The closing record has the dispatcher's own `escaped_records` and `clipped_records` (records before it, counted for every record the verb wrote, also those the cap dropped);
@@ -230,7 +245,7 @@ something the rule refuses; the `tool_escaped_records` and `tool_clipped_records
 **What the dispatcher does not check:** that the action and parameters are the approved ones; it checks the rating (it re-rates a call's paths where it opens
 the files), the deadline, the call identifier and, with the above, `host_text`. That is accepted (`doc/approvals.md`, the trust table).
 
-The first table (`src/main.rs`); the ratings are proposals:
+The first table (`src/table.rs`); the ratings are proposals:
 
 | Verb | Runs | Exposure | Damage | Disruption |
 |---|---|---|---|---|
@@ -279,8 +294,7 @@ At the deadline without an approval it answers the agent's call with
 `cancel`, `ack`, resubmission) is `p_act::service::broker_link`. The rule of the keep-alive (A1): a service that is waiting on the broker for an
 answer **sends `{"schema_version":1,"type":"ping"}` every 30 seconds**; the broker answers each with `{"schema_version":1,"type":"pong"}`; **when the service has received nothing for 90 seconds it closes the
 connection and submits the same bytes again** (section 4 already makes a resubmission safe: a request the broker still holds is not checked or put to the pledge again, and the new connection takes the old one's place). Anything received
-(a `pong`, the `answer`) counts as "received something". The same bytes: the request as it was signed, never a new request. Tests to write with the transport: a fake broker that never answers (the service resubmits the same bytes after
-the silence, not before 90 s) and one that answers every `ping` with a `pong` (no resubmission while the answer is awaited, however long). The messages are p-act's (`ping`, `pong`); the clock is the service's own, read as it reads
+(a `pong`, the `answer`) counts as "received something". The same bytes: the request as it was signed, never a new request. The messages are p-act's (`ping`, `pong`); the clock is the service's own, read as it reads
 deadlines. Nothing of this touches stage 1: a local pledge on a Unix socket is dropped by the service when the connection breaks (`service_tests`: `a_connection_pledge_drops…`).
 
 All signatures are checked with `ssh-keygen -Y verify`. Used identifiers are
@@ -316,9 +330,9 @@ A service is set up for exactly one approver, and the file says which by what it
   returns or the service is restarted, which an operator sees. The fix, if a host with network mounts ever needs it, is a
   time limit around the lookup that rates the tool's worst case when it expires. Nothing is built for it.
   **Why the number is `max_waiting`, from the code** (`p_act::service::{http, core}`; `service_tests::http_tests::stuck_in_rate`
-  shows it): a call takes its slot before the core runs `rate` (`core.rs` 446, before 452) and holds it for as long as the call
+  shows it): a call takes its slot before the core runs `rate` (`Service::decide` in `crates/p-act/src/service/core.rs`: the `Slot` is taken before the first `rate`) and holds it for as long as the call
   lives, so a thread stuck in `rate` holds its slot even when its client has gone (the `spawn_blocking` thread of `http.rs` is
-  not cancelled and a stuck `stat` cannot be interrupted). The connection permit (64, `http.rs` 236) is released when the client
+  not cancelled and a stuck `stat` cannot be interrupted). The connection permit (64, `MAX_CONNECTIONS` in `crates/p-act/src/service/http.rs`) is released when the client
   goes, so it bounds the calls only while clients stay; the slot is what bounds them after. The first `rate` runs for a caller
   nobody has verified, which is why it is inside a slot. What a model is told differs only when the service is full: a call
   that `rate` would have refused is then answered busy.
@@ -337,20 +351,6 @@ A service is set up for exactly one approver, and the file says which by what it
 
 - **The name.** `probe` collides in meaning twice. *Proposal:* keep it until
   stage 1 runs, then decide with the thing in hand.
-- **How an agent reaches the service.** Decided: MCP over HTTP on a port
-  the sandbox may reach; the call and its signature in the tool call's
-  `_meta`, the tool's arguments equal to the signed call; an agent learns of
-  a "no" only a coarse class (`doc/approvals.md`, section 10). The details
-  are a proposal of their own.
-- **The rule for rating a call lower by its parameters.** Decided: data in
-  the verb's row. The service rates a call; the dispatcher, which is where
-  the file is opened, rates it again itself and refuses if its rating is
-  above the approved one, which the service passes as `--within`. That flag
-  can only restrict. Nothing is rated lower under a directory that anyone
-  but its owner or root can write to (`doc/approvals.md`, R4). The service's
-  account, through the sudo rule for `probe --within`, can run every verb:
-  taking over that account is taking over the service, which the design
-  trusts anyway.
 - The vocabulary shared with p-ledge and p-age (ratings, the call, the
   request, their signatures) is the crate `p-act`.
 - **Narrowing by noun.** `diag-tools` could limit an identity to some nouns;
