@@ -1,4 +1,4 @@
-# p-roc - specification (draft)
+# p-roc - specification
 
 The shared library of procession: reads, and where asked writes, what the
 kernel exposes about CPUs, threads, IRQs, sockets and devices. No daemon, no
