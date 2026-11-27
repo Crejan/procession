@@ -1,4 +1,4 @@
-# p-lace - specification (draft)
+# p-lace - specification
 
 Resources and who holds them: a register of things people reserve, and the
 service that keeps it. Binary `place`.
