@@ -135,7 +135,7 @@ timer. A reservation with an end is released by the server at that time
 | reserve | a person in `reserve_groups` | resource not retired; fewer than `capacity` reservations; the person holds none of it. `until`, if given, in the future, at most `max_until` ahead (setting, default 90 days) |
 | extend | holder, administrator | sets, moves or removes `until` |
 | share / unshare | holder, administrator | sharees must be persons the server has seen (5.4) |
-| hand over | holder, administrator | the new holder must be in `reserve_groups` and hold none of the resource |
+| hand over | holder, administrator | the new holder must be in `reserve_groups` and hold none of the resource; for a person whose groups are too old (5.4), an administrator releases and `adopt`s instead (adopt does not look at `reserve_groups`) |
 | release | holder | |
 | release another's | administrator | recorded with who did it; the holder sees it on their next visit |
 | adopt | administrator | makes a reservation for a holder an adapter reports (drift, 10.3); the same rules as reserve except `reserve_groups` |
@@ -239,7 +239,7 @@ entrance's credentials cannot be presented at another.
 | web UI and HTTP API | TCP `127.0.0.1:8470` | the auth proxy's headers, only from `trusted_proxies` | person and groups |
 | tokens | the same listener | `Authorization: Bearer` | a token's owner and scope (5.3) |
 | command line on the server | Unix socket `/run/p-lace/place.sock`, mode 0666 | `SO_PEERCRED` uid → login; groups from NSS | person and groups |
-| agents | TCP `mcp_listen`, off by default | the approval system (section 6) | person and the delegation's groups |
+| agents | TCP `mcp_listen`, off by default, a loopback address only | the signed call (section 6) | the person, verified; the delegation's groups, at a site at stage 3 |
 
 ### 5.1 The auth proxy
 
@@ -263,7 +263,8 @@ up at once instead of being treated as anonymous. place never reads
   This is the proxy's configuration, and the documentation gives it for
   the common proxies; place cannot check it.
 - The groups are taken as asserted, at each request. Removing a person
-  from a group takes effect at their next request.
+  from a group takes effect at their next request. A group whose name the
+  register cannot carry is left out, on this path as on the Unix socket.
 - A login with no groups is a person in no group: they see the register
   and may reserve nothing.
 - Without a login header from a trusted peer, the API answers 401 and the
@@ -286,8 +287,8 @@ random bytes (`getrandom`), shown once, compared in constant time
 | Scope | Made by | May |
 |---|---|---|
 | `read` | administrator | every `GET` of the API: scripts, lifecycle tooling on a controller |
-| `host:<resource>` | administrator, or provisioning through `place token create --host <id>` | read the notice and `busy` of that one resource; reserve and release **that resource only, only for the login the request names**, with the groups the request names (8.4) |
-| `person` | a person for themselves in the web UI | the API as that person, with the groups they had when they last came through the proxy (refreshed on each visit); never the token, import and resource-administration routes |
+| `host:<resource>` | administrator, or provisioning through `place token create --host <id>` | read the notice and `busy` of that one resource; reserve for the login the request names and release only where that login is the holder, on **that resource only**. It is never an administrator, whatever groups the request names; those groups count for `reserve_groups` only (8.4) |
+| `person` | a person for themselves in the web UI | the API as that person; never the token, import and resource-administration routes. A person token never satisfies `admin_groups`. For `reserve_groups` and an action's `requires` it uses the person's cached groups (5.4) if they were asserted at most `token_groups_max_age` ago (default 7 days); older, it acts as a person in no group. `place token list` shows "groups as of" |
 
 The auth proxy must let requests with `Authorization: Bearer place_...`
 through to place without its own login. That is proxy configuration; a
@@ -297,10 +298,16 @@ directly.
 ### 5.4 Persons
 
 place keeps a row per person it has seen: login, display name, mail,
-groups as last asserted, last seen. It is a cache for display and for
-picking sharees, never a source of rights: rights come from the current
-request's identity. A person no proxy and no host ever asserted cannot be
-a sharee or a new holder.
+groups as last asserted, last seen. Only the proxy and the local socket
+assert groups into it. It is a cache for display and for picking sharees,
+and a source of rights in exactly two named cases, each bounded by
+`token_groups_max_age`: the groups a person token acts with (5.3), and the
+new holder's groups at a hand-over (3.3)
+([`tokens-never-administer-and-cached-groups-expire`](adr/tokens-never-administer-and-cached-groups-expire.md)).
+Everywhere else rights come from the current request's identity. A new
+holder whose groups are older, or were never asserted, is refused with a
+message that they must visit once. A person no proxy and no host ever
+asserted cannot be a sharee or a new holder.
 
 ### 5.5 What place trusts, and what it is trusted for
 
@@ -328,6 +335,13 @@ identifiers on disk, the request to the broker) is the code `probe serve`
 uses, which belongs in `p-act` behind a feature so that both services
 share it. place adds its tool table and its ratings.
 
+Agents reach `mcp_listen` through the TLS-ending proxy that people
+already need, which forwards one path to it and adds nothing place reads
+([`agent-entrance-only-from-stage-3`](adr/agent-entrance-only-from-stage-3.md)).
+**The agent entrance takes identity only from the signed call, never from
+a header**, and `trusted_proxies` does not apply to it. `mcp_listen` is
+empty or a loopback address with a port.
+
 Why the approval system and not a token: an agent has no identity of its
 own and no account (R2); its person must answer for what it does (R1). A
 token in a sandbox would be a person's whole power with nobody asked.
@@ -339,9 +353,14 @@ groups they are in (R3), and from stage 3 the broker checks the person and
 the binding's `groups` (R10). place then applies its own rules (3.3) to
 that person and those groups, as for any other caller.
 
-The MCP layer is `rmcp` (server, streamable HTTP transport in stateless
-mode, no session id), with the `_meta` members read from the request
-context.
+The MCP layer is the approval system's shared listener and service core,
+`p_act::service` (features `service` and `service-http` in
+`crates/p-act/Cargo.toml`), which implements that exchange for every
+service: the same limits, the same reading of `_meta`, the same result
+shape. place supplies one implementation of its trait `Actions`
+(`crates/p-act/src/service/core.rs`): the service name `place`, the
+catalogue (each tool's schema, worst-case rating and outside-text mark),
+`arguments_ok`, `rate` and `perform`.
 
 ### 6.1 Tools and ratings
 
@@ -358,6 +377,16 @@ Core tools:
 | `place_reserve` | `resource`, `purpose`, optional `until` | `open` | `recoverable` | `none` |
 | `place_extend` | `resource`, `until` or none | `open` | `recoverable` | `none` |
 | `place_release` | `resource`, `holder` | see below | | |
+
+Every tool carries the outside-text mark, the boolean `_meta` member
+`procession/host_text`
+([`pact-passes-the-service-catalogue-through`](../../doc/adr/pact-passes-the-service-catalogue-through.md)),
+signed in the request; it marks an answer that can carry text the service
+did not write (`ToolSpec::host_text` in
+`crates/p-act/src/service/catalogue.rs`). Every tool that returns text
+other people wrote (a purpose, a note, a display name: `place_list`,
+`place_who` and any other) is marked `true`, and every string of its
+answer reaches the model escaped.
 
 `place_release` names the holder explicitly, so that the person's dialog
 says whose reservation ends (R9):
@@ -386,7 +415,13 @@ scales, so it is never automatic: the person is asked, with a presence
 check, and signs with their confirmed approval key (R4). place then
 requires that person to be an administrator of the resource, by the
 delegation's groups; otherwise the outcome is `refused` and nothing is
-asked of anyone else. The approval is the agent's person's, not the
+asked of anyone else: `rate` refuses the release of another's
+reservation by a non-administrator with `NotAllowed`, before anybody is
+asked
+([`agent-entrance-only-from-stage-3`](adr/agent-entrance-only-from-stage-3.md)).
+`rate` runs for a caller nobody has verified, so its refusal may reveal
+only what place rates `open`. `perform` checks the groups again in
+place's own transaction. The approval is the agent's person's, not the
 holder's: a request to another person is not part of the approval system
 yet (`doc/approvals.md`, section 9). When it is, this case becomes a
 request to the holder, with the administrator's approval as the path for a
@@ -394,6 +429,29 @@ holder who is gone. The event records the call's identifier.
 
 Not offered to agents: share, hand over, adopt, note, import, resource
 administration, tokens, and adapter actions with secret results.
+
+A call's parameter is at most 512 bytes (`MAX_PARAM_BYTES` in
+`crates/p-act/src/call.rs`). Over MCP a purpose is therefore 200
+characters or 512 bytes, whichever is less; other entrances keep 200
+characters
+([`agent-tools-carry-flat-positional-parameters`](adr/agent-tools-carry-flat-positional-parameters.md)).
+
+What an agent learns of a call is one outcome of a closed list
+([`agent-learns-a-coarse-outcome`](../../doc/adr/agent-learns-a-coarse-outcome.md)):
+`done`, `declined`, `expired`, `refused` with `not-allowed`, `invalid` or
+`try-later`, `unavailable` (certainly nothing was started) and `failed`
+(started, no result). A call that was approved and carried out is `done`,
+with an `rc` (`Outcome::Done` in `crates/p-act/src/service/outcome.rs`);
+`isError` is true for every outcome but `done` with `rc` 0.
+
+The core rates a call again immediately before `perform`, with the same
+caller, and performs nothing if the rating rose above the approved one:
+`refused` with `try-later`, exact code `rating-rose` (`Service::decide` in
+`crates/p-act/src/service/core.rs`;
+[`a-service-rates-with-the-caller-and-again-before-perform`](../../doc/adr/a-service-rates-with-the-caller-and-again-before-perform.md)).
+`rate` waits on nothing outside the process: it calls no adapter, and
+what it does not know, such as an adapter's `in_use`, it rates at the
+tool's worst case.
 
 ## 7. The adapter contract
 
@@ -761,9 +819,15 @@ Built on `axum` with `tower-http` (tracing, timeouts, body limits);
 
 Server-rendered HTML (`askama`, templates and assets embedded with
 `rust-embed`), live through the SSE stream with `htmx` and its SSE
-extension (vendored, embedded); no build step for a frontend. If p-layer
-settles its template question (its SPEC, open decisions) the other way,
-place follows p-layer.
+extension (vendored, embedded); no build step for a frontend. htmx is
+configured without eval and without inline styles. A change is sent as
+JSON with typed members (a time, a list, a number) by a small htmx
+extension of place's own (`place-json` in `assets/app.js`); `json-enc` is
+not used. A page refreshes its content on the server's events and after
+a change it made itself, and holds back while someone is typing
+([`pages-on-htmx-with-an-own-json-extension`](adr/pages-on-htmx-with-an-own-json-extension.md)).
+If p-layer settles its template question (its SPEC, open decisions) the
+other way, place follows p-layer.
 
 - **List**: cards per resource: name, kind, status, holder(s), purpose,
   since/until, note, links, a drift mark; filters; "mine" first.
@@ -820,6 +884,7 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 user_header = "Remote-User"        # groups_header, name_header, email_header
 admin_groups = []
 max_until = "90d"
+token_groups_max_age = "7d"
 mcp_listen = ""                     # off
 prometheus_url = ""                 # no status
 
@@ -858,6 +923,11 @@ pam_services = ["sshd", "gdm-password"]
   token (0600 root), the sudo rule for `claim` / `unclaim`, the PAM lines,
   the autostart file, `tmpfiles.d` for `/run/place`.
 - Logging: `tracing` to the journal.
+- The agent entrance's settings repeat the shared service's common
+  members and the broker form's (`COMMON_MEMBERS` and `BROKER_MEMBERS` in
+  `crates/p-act/src/service/settings.rs`), not the local approver's
+  (`LOCAL_MEMBERS`)
+  ([`agent-entrance-only-from-stage-3`](adr/agent-entrance-only-from-stage-3.md)).
 
 ## 13. dcv-manager, feature by feature
 
