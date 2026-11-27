@@ -2,7 +2,7 @@
 id: preserve-serves-only-its-own-uid
 title: The preserve daemon serves only peers of its own uid
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # The preserve daemon serves only peers of its own uid

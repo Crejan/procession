@@ -2,7 +2,7 @@
 id: ssh-keygen-from-a-fixed-path
 title: ssh-keygen is started from one fixed path, with trusted ownership, a cleared environment and a minimum version
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # ssh-keygen is started from one fixed path, with trusted ownership, a cleared environment and a minimum version

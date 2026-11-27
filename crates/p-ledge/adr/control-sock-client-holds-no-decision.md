@@ -2,7 +2,7 @@
 id: control-sock-client-holds-no-decision
 title: On control.sock the client holds no decision and no key of its own; what widens needs more than the socket
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 
 # On control.sock the client holds no decision and no key of its own; what widens needs more than the socket

@@ -2,7 +2,7 @@
 id: agent-entrance-only-from-stage-3
 title: place's agent entrance is built on the broker form, opens only from stage 3, and takes identity only from the signed call
 date: 2026-11-19
-status: proposed
+status: accepted
 ---
 # place's agent entrance is built on the broker form, opens only from stage 3, and takes identity only from the signed call
 

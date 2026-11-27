@@ -2,7 +2,7 @@
 id: signed-call-rides-in-the-mcp-tool-call
 title: The signed call rides in the MCP tool call, and the service acts only on it
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 # The signed call rides in the MCP tool call, and the service acts only on it
 

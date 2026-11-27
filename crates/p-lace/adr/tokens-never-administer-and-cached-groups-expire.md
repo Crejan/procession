@@ -2,7 +2,7 @@
 id: tokens-never-administer-and-cached-groups-expire
 title: A host or person token never administers, and cached groups count only within an age bound
 date: 2026-11-19
-status: proposed
+status: accepted
 ---
 # A host or person token never administers, and cached groups count only within an age bound
 

@@ -2,7 +2,7 @@
 id: a-delegation-is-for-the-services-it-was-issued-with
 title: A delegation is for the services it was issued with, kept and checked by pledge
 date: 2026-11-24
-status: proposed
+status: accepted
 ---
 
 # A delegation is for the services it was issued with, kept and checked by pledge

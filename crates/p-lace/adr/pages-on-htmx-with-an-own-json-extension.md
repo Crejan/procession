@@ -2,7 +2,7 @@
 id: pages-on-htmx-with-an-own-json-extension
 title: The pages use htmx and its SSE extension, with a small extension of place's own that sends typed JSON
 date: 2026-11-20
-status: proposed
+status: accepted
 ---
 # The pages use htmx and its SSE extension, with a small extension of place's own that sends typed JSON
 

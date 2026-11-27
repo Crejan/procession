@@ -2,7 +2,7 @@
 id: a-login-is-a-posix-like-name
 title: A login is a POSIX-like name, checked at every entrance
 date: 2026-11-23
-status: proposed
+status: accepted
 ---
 # A login is a POSIX-like name, checked at every entrance
 

@@ -2,7 +2,7 @@
 id: record-is-a-chain-of-raw-lines
 title: The record is one JSON-lines file, each entry hashing the raw bytes of the line before it, written before what it describes is sent
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 
 # The record is one JSON-lines file, each entry hashing the raw bytes of the line before it, written before what it describes is sent

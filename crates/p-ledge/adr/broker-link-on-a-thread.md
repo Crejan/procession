@@ -2,7 +2,7 @@
 id: broker-link-on-a-thread
 title: pledge serve keeps its broker connection on one thread with blocking rustls, without an async runtime
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # pledge serve keeps its broker connection on one thread with blocking rustls, without an async runtime

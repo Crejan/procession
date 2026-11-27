@@ -2,7 +2,7 @@
 id: a-persons-name-is-the-unix-login
 title: A person's name is the login of their Unix account, in one syntax for every crate
 date: 2026-11-24
-status: proposed
+status: accepted
 ---
 
 # A person's name is the login of their Unix account, in one syntax for every crate

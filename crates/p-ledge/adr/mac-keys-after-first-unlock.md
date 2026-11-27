@@ -2,7 +2,7 @@
 id: mac-keys-after-first-unlock
 title: Every key on a Mac is usable after first unlock, on this device only; a locked screen does not stop the keys that do not ask
 date: 2026-11-20
-status: proposed
+status: accepted
 ---
 
 # Every key on a Mac is usable after first unlock, on this device only; a locked screen does not stop the keys that do not ask

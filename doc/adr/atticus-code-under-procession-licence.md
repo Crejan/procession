@@ -2,7 +2,7 @@
 id: atticus-code-under-procession-licence
 title: Code taken from Atticus into procession is under MIT OR Apache-2.0
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # Code taken from Atticus into procession is under MIT OR Apache-2.0

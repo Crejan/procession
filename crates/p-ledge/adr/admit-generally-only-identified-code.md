@@ -2,7 +2,7 @@
 id: admit-generally-only-identified-code
 title: On a Mac only Developer ID code with the hardened runtime, or an ad-hoc build by its hash, can be admitted generally
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # On a Mac only Developer ID code with the hardened runtime, or an ad-hoc build by its hash, can be admitted generally

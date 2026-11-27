@@ -2,7 +2,7 @@
 id: agent-tools-carry-flat-positional-parameters
 title: Agent tools carry flat positional parameters, and an adapter action is offered only when it fits that form
 date: 2026-11-19
-status: proposed
+status: accepted
 ---
 # Agent tools carry flat positional parameters, and an adapter action is offered only when it fits that form
 

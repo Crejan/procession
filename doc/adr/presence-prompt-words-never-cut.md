@@ -2,7 +2,7 @@
 id: presence-prompt-words-never-cut
 title: The presence prompt names service, host and action after pledge's fixed words, and a call whose words do not fit is refused, never cut
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # The presence prompt names service, host and action after pledge's fixed words, and a call whose words do not fit is refused, never cut

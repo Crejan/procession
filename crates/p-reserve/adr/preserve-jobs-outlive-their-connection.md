@@ -2,7 +2,7 @@
 id: preserve-jobs-outlive-their-connection
 title: Long operations are the daemon's jobs; closing a connection cancels only what was bound to it
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # Long operations are the daemon's jobs; closing a connection cancels only what was bound to it

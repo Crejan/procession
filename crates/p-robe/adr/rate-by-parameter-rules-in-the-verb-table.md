@@ -2,7 +2,7 @@
 id: rate-by-parameter-rules-in-the-verb-table
 title: A call is rated lower only by typed parameter rules in the verb table
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 # A call is rated lower only by typed parameter rules in the verb table
 

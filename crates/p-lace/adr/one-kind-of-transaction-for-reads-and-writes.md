@@ -2,7 +2,7 @@
 id: one-kind-of-transaction-for-reads-and-writes
 title: Reads take the same write transaction as changes
 date: 2026-11-20
-status: proposed
+status: accepted
 ---
 # Reads take the same write transaction as changes
 

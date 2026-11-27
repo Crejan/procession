@@ -2,7 +2,7 @@
 id: mac-key-handles-in-the-keychain
 title: On a Mac, key handles live in the keychain, readable only by pledge signed with the owner's developer identity; the asking keys use user presence
 date: 2026-11-20
-status: proposed
+status: accepted
 ---
 
 # On a Mac, key handles live in the keychain, readable only by pledge signed with the owner's developer identity; the asking keys use user presence

@@ -2,7 +2,7 @@
 id: agent-learns-a-coarse-outcome
 title: An agent learns a coarse closed outcome and no progress of its request
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 # An agent learns a coarse closed outcome and no progress of its request
 

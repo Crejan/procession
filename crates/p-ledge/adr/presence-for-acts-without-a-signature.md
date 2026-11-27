@@ -2,7 +2,7 @@
 id: presence-for-acts-without-a-signature
 title: A presence check for an act that ends in no signature is asked by the key holder and is software; retiring an asking key needs its own signature
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # A presence check for an act that ends in no signature is asked by the key holder and is software; retiring an asking key needs its own signature

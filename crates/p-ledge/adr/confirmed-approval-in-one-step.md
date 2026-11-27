@@ -2,7 +2,7 @@
 id: confirmed-approval-in-one-step
 title: A confirmed approval is one step; the dialog and the presence prompt come together, and the touch is the yes
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # A confirmed approval is one step; the dialog and the presence prompt come together, and the touch is the yes

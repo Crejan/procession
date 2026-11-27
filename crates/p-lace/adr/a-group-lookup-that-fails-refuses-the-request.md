@@ -2,7 +2,7 @@
 id: a-group-lookup-that-fails-refuses-the-request
 title: A group lookup that fails refuses the request, and a group the register cannot carry is left out
 date: 2026-11-19
-status: proposed
+status: accepted
 ---
 # A group lookup that fails refuses the request, and a group the register cannot carry is left out
 

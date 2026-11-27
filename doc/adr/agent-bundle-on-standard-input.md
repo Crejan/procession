@@ -2,7 +2,7 @@
 id: agent-bundle-on-standard-input
 title: The agent's bundle is one configuration line, the key block and the certificate line, on standard input
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 
 # The agent's bundle is one configuration line, the key block and the certificate line, on standard input

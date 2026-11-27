@@ -2,7 +2,7 @@
 id: a-service-rates-with-the-caller-and-again-before-perform
 title: A service's rules see the caller, refuse by class, and are applied again before perform
 date: 2026-11-19
-status: proposed
+status: accepted
 ---
 # A service's rules see the caller, refuse by class, and are applied again before perform
 

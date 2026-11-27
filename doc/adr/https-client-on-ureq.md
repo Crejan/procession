@@ -2,7 +2,7 @@
 id: https-client-on-ureq
 title: The one https client is ureq 3, blocking, pinned to an exact version and disarmed
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # The one https client is ureq 3, blocking, pinned to an exact version and disarmed

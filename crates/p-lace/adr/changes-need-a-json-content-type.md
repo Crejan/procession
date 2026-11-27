@@ -2,7 +2,7 @@
 id: changes-need-a-json-content-type
 title: Every request that changes something carries a JSON content type
 date: 2026-11-20
-status: proposed
+status: accepted
 ---
 # Every request that changes something carries a JSON content type
 

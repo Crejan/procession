@@ -2,7 +2,7 @@
 id: mac-process-split
 title: On a Mac pledge runs a reader, two key holders and a dialog process of its own
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # On a Mac pledge runs a reader, two key holders and a dialog process of its own

@@ -2,7 +2,7 @@
 id: mac-apps-from-atticus-behind-the-sockets
 title: Two Mac apps from one Swift code base built on Atticus's front end, only behind socket protocols that carry everything a front end needs
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # Two Mac apps from one Swift code base built on Atticus's front end, only behind socket protocols that carry everything a front end needs

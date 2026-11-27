@@ -2,7 +2,7 @@
 id: admin-verbs-speak-to-the-running-broker
 title: The administrator's verbs speak to the running broker over admin.sock, one command per connection
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # The administrator's verbs speak to the running broker over admin.sock, one command per connection

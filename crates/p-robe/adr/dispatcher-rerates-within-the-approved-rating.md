@@ -2,7 +2,7 @@
 id: dispatcher-rerates-within-the-approved-rating
 title: The dispatcher rates a call again and refuses above the approved rating
 date: 2026-11-11
-status: proposed
+status: accepted
 ---
 # The dispatcher rates a call again and refuses above the approved rating
 

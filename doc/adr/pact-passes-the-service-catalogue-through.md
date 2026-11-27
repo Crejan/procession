@@ -2,7 +2,7 @@
 id: pact-passes-the-service-catalogue-through
 title: pact passes a service's tool text and schema through, bounded, and adds only its own few parts
 date: 2026-11-18
-status: proposed
+status: accepted
 ---
 
 # pact passes a service's tool text and schema through, bounded, and adds only its own few parts
