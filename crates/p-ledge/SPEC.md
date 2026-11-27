@@ -436,8 +436,9 @@ of the one before it, so that removing or changing one in the middle shows;
 entries older than a year are removed from the start without re-hashing what
 is kept, so the first one kept cannot say so itself: `pledge history` says it
 from that entry's `seq`, and a `trimmed` entry appended after the removal says
-how many went and up to where (ADR `record-is-a-chain-of-raw-lines`). The record protects against forgetting, not against someone who
-controls the person's account.
+how many went and up to where (ADR `record-is-a-chain-of-raw-lines`). The record is trimmed when `pledge serve`
+starts and about once a day while it runs, by the wall clock, so that time the machine slept counts. The record
+protects against forgetting, not against someone who controls the person's account.
 
 ## 7. Structure
 

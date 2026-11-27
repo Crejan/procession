@@ -37,8 +37,11 @@ pub struct Config {
     pub dialogs: Arc<dyn Dialogs>,
 }
 
-/// How often the record is trimmed while `pledge serve` runs, besides at start.
-pub const TRIM_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+/// Seconds of wall clock between two trims of the record while `pledge serve` runs; start counts as one.
+pub const TRIM_SECONDS: i64 = 24 * 3600;
+
+/// How often the wall clock is looked at for that: time a machine slept counts, unlike a sleep of a day.
+const TRIM_CHECK: Duration = Duration::from_secs(3600);
 
 /// The warning printed at start: this form protects nothing.
 pub const WARNING: &str = "pledge: development form: the keys are in files under the state directory and a program is \
@@ -104,9 +107,15 @@ pub fn run(config: Config) -> Result<()> {
     }
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
+        let mut last = for_trim.now().unix();
         loop {
-            thread::sleep(TRIM_INTERVAL);
-            for_trim.trim_record();
+            thread::sleep(TRIM_CHECK);
+            let now = for_trim.now().unix();
+            // A clock set back trims too, so that it cannot hold the trim off.
+            if now < last || now - last >= TRIM_SECONDS {
+                for_trim.trim_record();
+                last = now;
+            }
         }
     });
     let agent = bind_socket(&config.paths.agent_socket())?;
