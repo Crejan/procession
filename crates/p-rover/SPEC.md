@@ -1,4 +1,4 @@
-# p-rover - specification (draft)
+# p-rover - specification
 
 A rover for realtime Linux hosts: one toolkit for diagnosing realtime
 behaviour - threads, scheduling, IRQs, NICs, fieldbus cycles, clocks, boot
