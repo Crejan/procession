@@ -1582,5 +1582,5 @@ Checks:
   rr 5 to fifo 5 through the daemon. `chrt -p P` must show
   `SCHED_FIFO|SCHED_RESET_ON_FORK`.
 - H6: as `jan`, curl on `change.sock`: Permission denied (the file mode).
-- H7: once end to end: an agent's MCP call to `player_set_nice`, approved
+- H7: once end to end: an agent's MCP call to `player_set_nice` or `player_set_affinity`, approved
   by `jan`: done, and the journal line carries the call id the agent saw.
