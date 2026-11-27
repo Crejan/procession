@@ -1,0 +1,243 @@
+# The release archives. A pushed tag release-* builds the tag's commit on two systems, tests it on each, and publishes
+# both archives with one SHA256SUMS and an attestation as the assets of a GitHub release named like the tag:
+#   x86_64 Linux  in the image of ci/linux/Containerfile (docker): player page preserve
+#   arm64 macOS   on the hosted xcode-27 runner: pledge pact preserve, unsigned (doc/mvp-install.md, section 2)
+# Run by hand (workflow_dispatch) it builds and tests both and keeps them as artifacts for 7 days; it never publishes.
+# A red test in either build job means no release. preserve is built without its engine; there are no engine tests.
+# How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
+name: release
+
+on:
+  push:
+    tags: ['release-*']
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # awk: the SKIPPED lines of a test log, counted per test binary (cargo's "Running" line), as Markdown.
+  SKIPPED_TABLE: |
+    BEGIN { bin = "(before the first test binary)" }
+    /^ *Running / { bin = $0; sub(/^ *Running /, "", bin); sub(/\(.*\/deps\//, "(", bin); sub(/-[0-9a-f]+\)$/, ")", bin); next }
+    /^ *Doc-tests / { bin = $0; sub(/^ *Doc-tests /, "doc-tests ", bin); next }
+    /SKIPPED/ { if (!(bin in n)) order[++k] = bin; n[bin]++; total++ }
+    END {
+      printf "%d SKIPPED lines in the workspace tests.\n", total
+      if (total) { print ""; print "| test binary | SKIPPED lines |"; print "|---|---|" }
+      for (i = 1; i <= k; i++) printf "| %s | %d |\n", order[i], n[order[i]]
+    }
+
+jobs:
+  build-x86_64-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the commit with its history, which the bundle carries
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The image of ci/linux/Containerfile, with the Rust of ci/linux/run.sh
+        run: |
+          rust=$(sed -n 's/^RUST=//p' ci/linux/run.sh)
+          if ! [[ $rust =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::ci/linux/run.sh names no Rust version as RUST=x.y.z: '$rust'"
+            exit 1
+          fi
+          echo "Rust $rust"
+          docker build --tag procession-release --build-arg RUST_VERSION="$rust" --file ci/linux/Containerfile ci/linux
+
+      - name: The commit as a git bundle
+        run: |
+          git bundle create "$RUNNER_TEMP/procession.bundle" HEAD
+          chmod 0644 "$RUNNER_TEMP/procession.bundle"
+          mkdir "$RUNNER_TEMP/out"
+
+      - name: Clone, fetch, workspace tests, package.sh (ci/package/build-in-container.sh)
+        run: |
+          docker run --rm \
+            --volume "$RUNNER_TEMP/procession.bundle:/ci/procession.bundle:ro" \
+            --volume "$GITHUB_WORKSPACE/ci/package/build-in-container.sh:/ci/build-in-container.sh:ro" \
+            --volume "$RUNNER_TEMP/out:/ci/out" \
+            procession-release sh /ci/build-in-container.sh /ci/procession.bundle /ci/out 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: The SKIPPED lines of the tests, into the summary
+        if: '!cancelled()'
+        run: |
+          if [ ! -f "$RUNNER_TEMP/build.log" ]; then exit 0; fi
+          { echo "## x86_64 Linux"; awk "$SKIPPED_TABLE" "$RUNNER_TEMP/build.log"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The archive is whole and of this commit
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ls -l
+          sha256sum -c SHA256SUMS
+          if ! awk 'END { exit NR != 1 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly one line"; exit 1; fi
+          archive=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-[0-9a-f]\{12\}-x86_64-linux\.tar\.gz\)$/\1/p' SHA256SUMS)
+          if [ -z "$archive" ]; then echo "::error::SHA256SUMS names no x86_64 Linux archive"; exit 1; fi
+          tar -xOzf "$archive" "${archive%.tar.gz}/BUILD-INFO" > "$RUNNER_TEMP/BUILD-INFO"
+          cat "$RUNNER_TEMP/BUILD-INFO"
+          if ! grep -qx "commit: $GITHUB_SHA" "$RUNNER_TEMP/BUILD-INFO"; then
+            echo "::error::BUILD-INFO does not name the commit $GITHUB_SHA"
+            exit 1
+          fi
+
+      - name: Keep the archive and SHA256SUMS for 7 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86_64-linux
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  build-arm64-darwin:
+    # arm64, macOS 27 with Xcode 27; the label is the only pin of the image.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The Rust of ci/linux/run.sh, and what the image is
+        run: |
+          rust=$(sed -n 's/^RUST=//p' ci/linux/run.sh)
+          if ! [[ $rust =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::ci/linux/run.sh names no Rust version as RUST=x.y.z: '$rust'"
+            exit 1
+          fi
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+          rustc --version
+          cargo --version
+          echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          echo "sdk: $(xcrun --show-sdk-version) ($(xcrun --show-sdk-build-version))"
+
+      - name: cargo fetch --locked
+        run: cargo fetch --locked
+
+      - name: The workspace tests
+        run: |
+          cargo test --workspace --locked --offline --no-fail-fast -- --show-output 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - name: The SKIPPED lines of the tests, into the summary
+        if: '!cancelled()'
+        run: |
+          if [ ! -f "$RUNNER_TEMP/test.log" ]; then exit 0; fi
+          { echo "## arm64 macOS"; awk "$SKIPPED_TABLE" "$RUNNER_TEMP/test.log"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: package.sh (on darwin pledge pact preserve)
+        run: sh ci/package/package.sh --offline --out "$RUNNER_TEMP/out"
+
+      - name: The archive is whole and of this commit
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ls -l
+          shasum -a 256 -c SHA256SUMS
+          if ! awk 'END { exit NR != 1 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly one line"; exit 1; fi
+          archive=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-[0-9a-f]\{12\}-arm64-darwin\.tar\.gz\)$/\1/p' SHA256SUMS)
+          if [ -z "$archive" ]; then echo "::error::SHA256SUMS names no arm64 macOS archive"; exit 1; fi
+          tar -xOzf "$archive" "${archive%.tar.gz}/BUILD-INFO" > "$RUNNER_TEMP/BUILD-INFO"
+          cat "$RUNNER_TEMP/BUILD-INFO"
+          if ! grep -qx "commit: $GITHUB_SHA" "$RUNNER_TEMP/BUILD-INFO"; then
+            echo "::error::BUILD-INFO does not name the commit $GITHUB_SHA"
+            exit 1
+          fi
+
+      - name: Keep the archive and SHA256SUMS for 7 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-darwin
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # Only for a pushed tag, and only when both builds passed.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/release-')
+    needs: [build-x86_64-linux, build-arm64-darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Both artifacts, each into in/<name>/
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+
+      - name: One SHA256SUMS over both archives
+        run: |
+          mkdir out
+          cp in/x86_64-linux/procession-*-x86_64-linux.tar.gz in/arm64-darwin/procession-*-arm64-darwin.tar.gz out/
+          cat in/x86_64-linux/SHA256SUMS in/arm64-darwin/SHA256SUMS | LC_ALL=C sort -k 2 > out/SHA256SUMS
+          cd out
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+          if ! awk 'END { exit NR != 2 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly two lines"; exit 1; fi
+          shopt -s nullglob
+          archives=(procession-*.tar.gz)
+          if [ "${#archives[@]}" != 2 ]; then echo "::error::not exactly two archives: ${archives[*]}"; exit 1; fi
+
+      - name: Attest both archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/procession-*.tar.gz
+
+      - name: The release named like the tag, a draft until its three assets are there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          linux=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-.*-x86_64-linux\.tar\.gz\)$/\1/p' SHA256SUMS)
+          darwin=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-.*-arm64-darwin\.tar\.gz\)$/\1/p' SHA256SUMS)
+          run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          fence='```'
+          notes=$RUNNER_TEMP/notes.md
+          {
+            echo "Release $GITHUB_REF_NAME of procession: commit $GITHUB_SHA, built, tested and attested by $run_url"
+            echo
+            echo "- $linux: x86_64 Linux (Debian 13): player, page, preserve, with units and example settings"
+            echo "- $darwin: arm64 macOS: pledge, pact, preserve"
+            echo "- SHA256SUMS: the digests of both"
+            echo
+            echo "$fence"
+            cat SHA256SUMS
+            echo "$fence"
+            echo
+            echo "preserve is built without its engine. The darwin binaries carry no Developer ID signature, only the"
+            echo "linker's ad-hoc one: they are checked, then signed on the operator's Mac before use"
+            echo "(doc/mvp-install.md, section 2)."
+            echo
+            echo "To check, in the directory of the downloads:"
+            echo
+            echo "$fence"
+            echo "sha256sum -c SHA256SUMS                                           # both archives downloaded"
+            echo "grep -e '-arm64-darwin.tar.gz\$' SHA256SUMS | shasum -a 256 -c     # one, on a Mac"
+            echo "gh attestation verify $linux --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify $darwin --repo $GITHUB_REPOSITORY"
+            echo "$fence"
+          } > "$notes"
+          cat "$notes"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file "$notes"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$linux" "$darwin" SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
