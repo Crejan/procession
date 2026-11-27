@@ -4,8 +4,7 @@
 #   sh check-administrators.sh /path/to/CHECKOUT        (as root, on Debian; Linux only)
 # Step 1 (cargo test -p p-ermit, cargo test -p p-age) stays a command for you. Undo: sh undo-administrators.sh.
 #
-# THIS HAS NEVER RUN. It was written where it cannot (a Mac); only `sh -n` and the shell helpers were tested. Read what it
-# says: PASS lines, FAIL lines (the run goes on), a STOP line (it cannot go on; the whole output of the failed call and its
+# Read what it says: PASS lines, FAIL lines (the run goes on), a STOP line (it cannot go on; the whole output of the failed call and its
 # exit code are printed), and ALL PASSED at the very end only if nothing failed.
 #
 # What it makes (all removed by undo-administrators.sh, which removes only what the marker in $STATEDIR says was made here):

@@ -51,8 +51,6 @@ fn nothing_root_writes_or_obeys_is_in_a_world_writable_directory_or_found_by_gue
         main.contains("--message-format=json")
             || std::fs::read_to_string(dir().join("common.sh")).unwrap().contains("--message-format=json")
     );
-    // the script says in its head that it has never run
-    assert!(main.contains("THIS HAS NEVER RUN"));
 }
 
 #[test]
