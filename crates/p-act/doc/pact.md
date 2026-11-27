@@ -32,9 +32,10 @@ flowchart LR
   nothing.
 - `pact call` and `pact tools` read the bundle from standard input, do one call
   or one listing on the same code path as `tools/call` and `tools/list`, and
-  print the normalised result as one JSON object. They are for a person trying a
-  service by hand and for tests; the exit status is 0 whenever `pact` itself
-  worked, the outcome is in the JSON.
+  print the normalised result as one JSON object. `pact call` takes the host in
+  its arguments, as a tool call does. They are for a person trying a service by
+  hand and for tests; the exit status is 0 whenever `pact` itself worked, the
+  outcome is in the JSON.
 
 Two processes, because the model's client starts its server itself and may
 start it many times, and the key must not be on a command line, in the
@@ -82,22 +83,34 @@ are wiped on a best-effort basis.
 
 `pact serve` implements `initialize`, `ping`, `tools/list`, `tools/call` and
 `notifications/cancelled` (`p_act::pact::mcp`); anything else is `method not
-found`. Its `instructions` (`INSTRUCTIONS`) tell the model what each outcome
-means, above all that `failed` and `unknown` may have changed something on a
-host, so an action is not repeated before a query finds out.
+found`. Its `instructions` (`INSTRUCTIONS`) tell the model that the host is a
+parameter and one call is for one host, and what each outcome means, above all
+that `failed` and `unknown` may have changed something on a host, so an action
+is not repeated before a query finds out.
 
 ### The tools
 
 The catalogue (`p_act::pact::catalogue`) is the services' listings, checked by
-the rules of [pact-passes-the-service-catalogue-through](../../../doc/adr/pact-passes-the-service-catalogue-through.md).
-It is built at start and again every `REFRESH` (`p_act::pact::cli`); a service
-that cannot be reached keeps its last list, one never reached offers no tools,
-and every dropped tool is a line on standard error. `listChanged` is `false`.
+the rules of [pact-passes-the-service-catalogue-through](../../../doc/adr/pact-passes-the-service-catalogue-through.md),
+one tool per service type by the draft
+[pact-takes-the-host-as-a-parameter](../../../doc/adr/pact-takes-the-host-as-a-parameter.md).
+`pact` asks every service of the bundle for `tools/list` at start and again
+every `REFRESH` (`p_act::pact::cli`); a service that cannot be reached keeps
+its last list, one never reached offers no tools, and every dropped or left-out
+tool is a line on standard error. `listChanged` is `false`.
 
-- With one service the model sees the service's tool name `<noun>_<verb>` as it
-  is; with several, `<name>__<host>__<noun>_<verb>` with `.` in the host as `-`.
-  Two services that map to one prefix stop `pact serve` from starting. The
-  service always receives the unprefixed name.
+- One tool per service type (the bundle's `name`) and tool name: the bare
+  tool name `<noun>_<verb>` when the bundle has one type, `<name>__<noun>_<verb>`
+  when it has several. Neither part can hold `__`, so names cannot collide. The
+  service always receives its own tool name.
+- `host` is `pact`'s own required member: a string whose `enum` lists the
+  tool's hosts as the bundle writes them, also when there is one. A service
+  schema that lists `host` is faulty, and the tool is dropped.
+- The definitions of one tool must agree across its hosts, as checked: title,
+  description, schema, bounds, hints and the `host_text` mark. The definition
+  most hosts give is offered, a tie going by the bundle's order; a host whose
+  definition differs in anything is left out of that tool's hosts, one log line
+  each.
 - `wait_seconds` is offered by `pact` from the floor to the bundle's deadline
   setting, validated, used for the deadline and stripped before the call is
   composed.
@@ -109,12 +122,17 @@ and every dropped tool is a line on standard error. `listChanged` is `false`.
 
 `p_act::pact::compose`, in this order:
 
-1. An unknown name, a member of `arguments` other than `params`, `claim` and
-   `wait_seconds`, a wrong type or a bound broken: an MCP error result, said
-   plainly, and nothing signed. It is the model's mistake, not an outcome.
-2. `service` and `action` come from the catalogue; `params` and `claim` are
-   the model's as given; `Call::compose` applies the formats' limits and the
-   string rule, and its refusal is the same kind of MCP error.
+1. An unknown name, a member of `arguments` other than `host`, `params`,
+   `claim` and `wait_seconds`, a `host` that is missing, not a string or not
+   one of the tool's hosts byte for byte, a wrong type or a bound broken: an MCP
+   error result, said plainly, and nothing signed. It is the model's mistake,
+   not an outcome.
+2. `host` selects the bundle's entry of the tool's type on that host. `service`
+   is that entry's `host` and `name`, and the request goes to that entry's
+   `url`; the model's string is copied into neither. `action` comes from the
+   catalogue; `params` and `claim` are the model's as given; `Call::compose`
+   applies the formats' limits and the string rule, and its refusal is the same
+   kind of MCP error.
 3. `id` is a fresh version 4 UUID per tool call. A call is never sent twice: a
    transport failure is not answered by resending, and a repeated call would be
    the service's `invalid`, since the identifier is spent.
@@ -124,17 +142,23 @@ and every dropped tool is a line on standard error. `listChanged` is `false`.
    sandbox clock behind the service's would otherwise put a short wait there.
 5. Sign, then send `tools/call` with `name` (the action, spaces as `_`),
    `arguments` exactly as signed (`params` always present, `claim` absent when
-   the call has none), and `_meta` with `procession/call` and
+   the call has none, `host` and `wait_seconds` never), and `_meta` with
+   `procession/call` and
    `procession/call_sig` (base64 of the call's and the armoured signature's
    bytes) and a fresh `progressToken`; no third `procession/` key. Both come
    from one `CallContent`, so `arguments` cannot differ from the signed call.
 
 ### Waiting and progress
 
-At most `MAX_WAITING` calls wait at once; one more is told `refused`/`try-later`
-and nothing is signed for it. While a call waits, `pact` sends the model's client
-a `notifications/progress` every `PROGRESS_INTERVAL` with `PROGRESS_TEXT` and the
-client's own token, if it sent one. Nothing a service sends is relayed. On
+At most `MAX_WAITING` calls wait at once. One more is held until a place is
+free, before it is composed and signed, so no deadline runs while it is held;
+the held calls get their places in the order they came. At most `MAX_HELD` are
+held, each with its thread and its message; one more is told
+`refused`/`try-later` and nothing is signed for it. A held call that is
+cancelled leaves its turn and is never signed. While a call is held or waits,
+`pact` sends the model's client a `notifications/progress` every
+`PROGRESS_INTERVAL` with `PROGRESS_TEXT` and the client's own token, if it sent
+one. Nothing a service sends is relayed. On
 `notifications/cancelled` the connection to the service is closed, which is the
 service's cancel.
 
@@ -181,7 +205,7 @@ together are bounded by `MAX_STREAM_EXTRAS`. Anything over a limit is
 - `pact` makes its own outcomes: `unavailable` when nothing was sent or the
   connection, TLS, a redirect, a `5xx` without `Retry-After` or a JSON-RPC error
   stopped it; `refused`/`try-later` for a `503` with `Retry-After` or too many
-  waiting calls; `unknown` when the call was sent and no answer came, followed by
+  held calls; `unknown` when the call was sent and no answer came, followed by
   `UNKNOWN_TEXT`.
 - The result is built from validated fields. In the structured shape every
   string at any depth, keys included, goes through `p_ermit::text::escape`;
