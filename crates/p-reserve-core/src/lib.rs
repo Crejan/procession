@@ -5,8 +5,9 @@
 //! and which source last succeeded to which target. The CLI, the daemon and
 //! the GUI read these; none of them derives its own.
 //!
-//! The repository itself is behind [`engine::Engine`]. No engine is
-//! implemented yet; see `crates/p-reserve/SPEC.md`, "Order of work".
+//! The repository itself is behind [`engine::Engine`]. The read-only engine
+//! is built behind the feature `engine-rustic`; see
+//! `crates/p-reserve/SPEC.md`, "Order of work".
 
 pub mod engine;
 pub mod freshness;

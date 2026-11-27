@@ -1081,7 +1081,7 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
             let login = host.var("PAM_USER").filter(|u| !u.is_empty()).or_else(|| host.accounts().user(p_ermit::peer::own_uid()).map(|(l, _)| l)).unwrap_or_default();
             let Some(text) = hostcmd::run_notice(&state_dir, &login, env.now, stale) else { return ok(String::new()) };
             if desktop {
-                // best effort: `notify-send` where there is one (the SPEC names `notify-rust`, which is not available here)
+                // best effort: `notify-send` where there is one (the SPEC names `notify-send`)
                 let sent = std::process::Command::new("notify-send").args(["--app-name=place", "This host is reserved", &text]).status().is_ok_and(|s| s.success());
                 if sent {
                     return ok(String::new());

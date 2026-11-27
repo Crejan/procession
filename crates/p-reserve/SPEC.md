@@ -126,7 +126,7 @@ Implemented, with tests:
   A failure keeps the last success so the pair ages; a deferred run is never
   a success, but it starts the grace period of a pair that has none yet; a
   pair leaves only when it is no longer declared.
-- **`Engine`**: an opened repository. So far `snapshots` and `list`.
+- **`Engine`**: an opened repository: `snapshots`, `list`, `dump` and `restore`.
 - **`Run`**: how one run of one pair ended. A snapshot with unreadable files
   is `incomplete`, never `ok`, and `Run::stored` is the one place that says so;
   the run over several sources is the worst of its sources' outcomes
