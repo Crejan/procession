@@ -147,6 +147,15 @@ pub struct Parts {
     pub work_dir: PathBuf,
 }
 
+/// The entry of the event `name`.
+fn event_entry(name: &str, members: Value) -> Value {
+    let mut entry = json!({"type": "event", "event": name});
+    if let (Value::Object(entry), Value::Object(members)) = (&mut entry, members) {
+        entry.extend(members);
+    }
+    entry
+}
+
 /// The current time from the system clock.
 ///
 /// # Panics
@@ -347,12 +356,25 @@ impl Shared {
     /// Records an event. A failure is reported on standard error: events
     /// describe what already happened; they do not release anything.
     pub fn event(&self, name: &str, members: Value) {
-        let mut entry = json!({"type": "event", "event": name});
-        if let (Value::Object(entry), Value::Object(members)) = (&mut entry, members) {
-            entry.extend(members);
-        }
-        if let Err(e) = self.append(entry) {
+        if let Err(e) = self.append(event_entry(name, members)) {
             eprintln!("pledge: could not record the event {name}: {e}");
+        }
+    }
+
+    /// Removes entries older than a year from the start of the record and appends the `trimmed` event, in one
+    /// hold of the record's lock. `pledge serve` calls it once a day; at start [`Record::open`] trims.
+    pub fn trim_record(&self) {
+        let done = self.record.lock().map_err(|_| Error::Refused("the record's lock is poisoned".into())).and_then(
+            |mut record| {
+                let now = self.now();
+                match record.trim(now)? {
+                    Some(trimmed) => record.append(now, event_entry("trimmed", trimmed.members())),
+                    None => Ok(()),
+                }
+            },
+        );
+        if let Err(e) = done {
+            eprintln!("pledge: could not trim the record: {e}");
         }
     }
 

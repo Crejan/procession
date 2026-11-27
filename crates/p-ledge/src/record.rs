@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use p_act::Timestamp;
 use ring::digest;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
 
@@ -49,6 +49,14 @@ pub struct Trimmed {
     pub through_seq: u64,
     /// The `time` of the last one removed.
     pub through_time: String,
+}
+
+impl Trimmed {
+    /// The members of the `trimmed` event.
+    #[must_use]
+    pub fn members(&self) -> Value {
+        json!({"count": self.count, "through_seq": self.through_seq, "through_time": self.through_time})
+    }
 }
 
 /// The record, open for appending.
@@ -144,6 +152,48 @@ fn field(line: &[u8], name: &str) -> Option<Value> {
     p_ermit::json::from_slice::<Map<String, Value>>(line).ok()?.remove(name)
 }
 
+/// Removes from the start of the record at `path`, whose content is `bytes`, the entries older than a year before
+/// `now`. What is kept goes byte for byte to a new file, locked before it takes the record's place. Returns what
+/// went, the new file and the offset in `bytes` where what is kept starts.
+fn remove_old(
+    path: &Path,
+    bytes: &[u8],
+    now: Timestamp,
+    wait: std::time::Duration,
+) -> Result<Option<(Trimmed, File, usize)>> {
+    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    lines.pop(); // after the final newline, or an unfinished line
+    let cutoff = now.unix() - KEEP_SECONDS;
+    let old = lines
+        .iter()
+        .take_while(|line| {
+            field(line, "time")
+                .and_then(|t| t.as_str().and_then(|t| t.parse::<Timestamp>().ok()))
+                .is_some_and(|t| t.unix() < cutoff)
+        })
+        .count();
+    let Some(last_removed) = old.checked_sub(1).map(|i| lines[i]) else { return Ok(None) };
+    let trimmed = Trimmed {
+        count: old as u64,
+        through_seq: field(last_removed, "seq").and_then(|v| v.as_u64()).unwrap_or(0),
+        through_time: field(last_removed, "time").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+    };
+    let kept = lines[..old].iter().map(|line| line.len() + 1).sum();
+    let temp = path.with_extension("jsonl.new");
+    // Locked before the rename, so that no second pledge serve can take the new file first.
+    let mut out = open_locked(&temp, wait)?;
+    out.set_len(0)
+        .and_then(|()| out.write_all(&bytes[kept..]))
+        .and_then(|()| out.sync_all())
+        .map_err(Error::io("trimming the record"))?;
+    fs::rename(&temp, path).map_err(Error::io("trimming the record"))?;
+    // The rename made durable before anything is appended to the new file; best effort, it is the record already.
+    if let Some(dir) = path.parent() {
+        let _ = File::open(dir).and_then(|dir| dir.sync_all());
+    }
+    Ok(Some((trimmed, out, kept)))
+}
+
 impl Record {
     /// Opens (creating it, mode 0600) and locks the record at `path`; cuts
     /// off an unfinished last line; removes entries older than a year before
@@ -173,42 +223,14 @@ impl Record {
             file.set_len(keep as u64).map_err(Error::io(format!("repairing {}", path.display())))?;
             bytes.truncate(keep);
         }
-        let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-        lines.pop(); // after the final newline
-        let cutoff = now.unix() - KEEP_SECONDS;
-        let old = lines
-            .iter()
-            .take_while(|line| {
-                field(line, "time")
-                    .and_then(|t| t.as_str().and_then(|t| t.parse::<Timestamp>().ok()))
-                    .is_some_and(|t| t.unix() < cutoff)
-            })
-            .count();
-        if old > 0 {
-            let last_removed = lines[old - 1];
-            opened.trimmed = Some(Trimmed {
-                count: old as u64,
-                through_seq: field(last_removed, "seq").and_then(|v| v.as_u64()).unwrap_or(0),
-                through_time: field(last_removed, "time")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-            });
-            let temp = path.with_extension("jsonl.new");
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(Error::io(format!("creating {}", temp.display())))?;
-            for line in &lines[old..] {
-                out.write_all(line).and_then(|()| out.write_all(b"\n")).map_err(Error::io("trimming the record"))?;
-            }
-            out.sync_all().map_err(Error::io("trimming the record"))?;
-            fs::rename(&temp, path).map_err(Error::io("trimming the record"))?;
-            file = open_locked(path, wait)?;
-            lines.drain(..old);
+        let mut kept = 0;
+        if let Some((trimmed, new, offset)) = remove_old(path, &bytes, now, wait)? {
+            opened.trimmed = Some(trimmed);
+            file = new;
+            kept = offset;
         }
+        let mut lines: Vec<&[u8]> = bytes[kept..].split(|b| *b == b'\n').collect();
+        lines.pop(); // after the final newline
         let (seq, last_hash) = match lines.last() {
             Some(last) => {
                 let seq = field(last, "seq").and_then(|v| v.as_u64()).unwrap_or(lines.len() as u64);
@@ -217,6 +239,19 @@ impl Record {
             None => (0, None),
         };
         Ok((Self { path: path.to_owned(), file: Box::new(file), seq, last_hash }, opened))
+    }
+
+    /// Removes entries older than a year before `now` from the start, as [`open`](Self::open) does; the caller
+    /// records the `trimmed` event. The entries kept stay as they are and the next one follows the last.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`]; the record is then as it was.
+    pub fn trim(&mut self, now: Timestamp) -> Result<Option<Trimmed>> {
+        let bytes = fs::read(&self.path).map_err(Error::io(format!("reading {}", self.path.display())))?;
+        let Some((trimmed, file, _)) = remove_old(&self.path, &bytes, now, LOCK_WAIT)? else { return Ok(None) };
+        self.file = Box::new(file);
+        Ok(Some(trimmed))
     }
 
     /// A record whose writes always fail, to test what happens then.
@@ -507,6 +542,25 @@ mod tests {
             matches!(Record::open_waiting(&path, at(NOW), std::time::Duration::ZERO), Err(Error::Locked(_))),
             "the new file is locked"
         );
+    }
+
+    #[test]
+    fn a_trim_while_serving_removes_old_entries_and_the_next_entry_follows_in_the_new_file() {
+        let rig = crate::testing::Rig::new([]);
+        {
+            let mut record = rig.shared.record.lock().expect("lock");
+            for time in [NOW - 2 * KEEP_SECONDS, NOW - KEEP_SECONDS - 10, NOW - 100] {
+                record.append(at(time), json!({"type":"event"})).expect("append");
+            }
+        }
+        rig.shared.trim_record();
+        rig.shared.event("after", json!({}));
+        let report = entries(&rig.dir.path().join("record.jsonl"));
+        assert!(report.breaks.is_empty(), "{:?}", report.breaks);
+        assert_eq!(report.starts_at, Some(3));
+        let events: Vec<&Value> = report.entries.iter().map(|e| &e["event"]).collect();
+        assert_eq!(events, [&Value::Null, &json!("trimmed"), &json!("after")]);
+        assert_eq!((&report.entries[1]["count"], &report.entries[1]["through_seq"]), (&json!(2), &json!(2)));
     }
 
     #[test]

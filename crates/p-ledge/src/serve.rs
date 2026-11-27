@@ -37,6 +37,9 @@ pub struct Config {
     pub dialogs: Arc<dyn Dialogs>,
 }
 
+/// How often the record is trimmed while `pledge serve` runs, besides at start.
+pub const TRIM_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+
 /// The warning printed at start: this form protects nothing.
 pub const WARNING: &str = "pledge: development form: the keys are in files under the state directory and a program is \
 identified by the path of its process. This protects nothing against anything that runs as your user, \
@@ -97,11 +100,15 @@ pub fn run(config: Config) -> Result<()> {
         shared.event("repaired", json!({"dropped_bytes": bytes}));
     }
     if let Some(trimmed) = opened.trimmed {
-        shared.event(
-            "trimmed",
-            json!({"count": trimmed.count, "through_seq": trimmed.through_seq, "through_time": trimmed.through_time}),
-        );
+        shared.event("trimmed", trimmed.members());
     }
+    let for_trim = Arc::clone(&shared);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(TRIM_INTERVAL);
+            for_trim.trim_record();
+        }
+    });
     let agent = bind_socket(&config.paths.agent_socket())?;
     let control_listener = bind_socket(&config.paths.control_socket())?;
     let service = bind_service_socket(&config.paths, settings.service_group.as_deref())?;
