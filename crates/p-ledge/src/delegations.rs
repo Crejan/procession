@@ -1,8 +1,8 @@
-//! The delegations pledge issued: who, which groups, the two ceilings, how
-//! long, and whether withdrawn. They are kept in `delegations.json` in the
-//! state directory and are the only thing that makes a call count: pledge
-//! checks itself that a call is under one of them (R8). The agent's private key
-//! is not kept.
+//! The delegations pledge issued: who, which groups, the two ceilings, the
+//! services, how long, and whether withdrawn. They are kept in
+//! `delegations.json` in the state directory and are the only thing that makes
+//! a call count: pledge checks itself that a call is under one of them and for
+//! one of its services (R8). The agent's private key is not kept.
 
 use std::fs;
 use std::io::Write;
@@ -78,6 +78,16 @@ impl RatingWords {
     }
 }
 
+/// A service a delegation is for: a host and the service's name there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedService {
+    /// The host's name, as a call names it.
+    pub host: String,
+    /// The service's name.
+    pub name: String,
+}
+
 /// One delegation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +106,12 @@ pub struct Delegation {
     pub automatic: RatingWords,
     /// The ask ceiling.
     pub ask: RatingWords,
+    /// The services it was issued with, sorted. An entry without them, issued before pledge kept them, is for none.
+    #[serde(default)]
+    pub services: Vec<DelegatedService>,
+    /// When a request for a service it is not for was first refused (Unix time): the person is told once.
+    #[serde(default)]
+    pub other_service_refused: Option<i64>,
     /// The fingerprint of the delegation key that issued the certificate.
     pub issuer: String,
     /// When it was issued (Unix time).
@@ -139,6 +155,33 @@ impl Delegation {
     pub fn automatic_was_raised(&self) -> bool {
         self.honoured().zip(self.automatic.rating()).is_some_and(|((honoured, _), stored)| honoured != stored)
     }
+
+    /// Whether it is for the service `name` on `host`.
+    #[must_use]
+    pub fn is_for(&self, host: &str, name: &str) -> bool {
+        self.services.iter().any(|s| s.host == host && s.name == name)
+    }
+}
+
+/// `services` in words, grouped by the service's name: `probe on 3 hosts: a, b, c; player on h`.
+#[must_use]
+pub fn services_words(services: &[DelegatedService]) -> String {
+    let mut by_name: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for s in services {
+        by_name.entry(&s.name).or_default().push(&s.host);
+    }
+    by_name
+        .into_iter()
+        .map(|(name, mut hosts)| {
+            hosts.sort_unstable();
+            hosts.dedup();
+            match hosts.as_slice() {
+                [host] => format!("{name} on {host}"),
+                _ => format!("{name} on {} hosts: {}", hosts.len(), hosts.join(", ")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -237,6 +280,21 @@ impl Delegations {
         })
     }
 
+    /// Notes that a request under the delegation was refused for a service it is not for. `true` the first time.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if it cannot be saved.
+    pub fn note_other_service(&self, id: &str, now: i64) -> Result<bool> {
+        self.with(|list| match list.iter_mut().find(|d| d.id == id && d.other_service_refused.is_none()) {
+            Some(d) => {
+                d.other_service_refused = Some(now);
+                Ok(true)
+            }
+            None => Ok(false),
+        })
+    }
+
     /// Notes that the delegation asked at `now`.
     ///
     /// # Errors
@@ -270,6 +328,8 @@ mod tests {
             groups: vec!["admins".into()],
             automatic: words("open", "none", "none"),
             ask: words("secret", "lasting", "outage"),
+            services: vec![DelegatedService { host: "a.example".into(), name: "probe".into() }],
+            other_service_refused: None,
             issuer: "SHA256:x".into(),
             issued: 1000,
             valid_until: 2000,

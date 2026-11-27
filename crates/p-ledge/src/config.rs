@@ -112,6 +112,13 @@ pub struct Config {
     pub service_group: Option<String>,
 }
 
+/// Whether `name` is a service's name as a call and a bundle have it: `[a-z][a-z0-9-]*`.
+#[must_use]
+pub fn is_service_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Whether `name` is a group's name a delegation may carry: `[A-Za-z0-9._-]+`, at most 64. A person's name is
 /// `p_ermit::text::is_login`, a host's `p_act::is_host_name`.
 #[must_use]

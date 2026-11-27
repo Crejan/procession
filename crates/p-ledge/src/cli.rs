@@ -443,8 +443,16 @@ fn agents_verb(mut args: Vec<String>) -> Done {
             } else {
                 for d in data["delegations"].as_array().into_iter().flatten() {
                     let show = |name: &str| outside::text(d[name].as_str().unwrap_or("-"));
+                    let services: Vec<crate::delegations::DelegatedService> =
+                        serde_json::from_value(d["services"].clone()).unwrap_or_default();
+                    let services = if services.is_empty() {
+                        "none: issued before pledge kept a delegation's services, so it is for none; start the agent again"
+                            .to_owned()
+                    } else {
+                        outside::text(&crate::delegations::services_words(&services))
+                    };
                     println!(
-                        "{:<9} {}  until {}  groups {}  last asked {}",
+                        "{:<9} {}  until {}  groups {}  last asked {}  services {services}",
                         show("state"),
                         show("delegation"),
                         show("valid_until"),

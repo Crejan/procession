@@ -252,6 +252,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `unknown-delegation` | a well-formed call not under a delegation this pledge answers for |
 | `delegation-ended` | its delegation's validity has passed |
 | `delegation-withdrawn` | its delegation was withdrawn |
+| `service-not-delegated` | the call names a host and service its delegation was not issued for; an entry without services is for none |
 | `deadline-past` | the call's deadline has passed |
 | `deadline-too-far` | the deadline is more than 10 minutes ahead |
 | `call-used` | pledge already decided on this call's identifier, for other bytes |
@@ -285,33 +286,36 @@ inherited ACL on macOS is not removed by chmod and is not checked. The key's byt
 printed or logged. Which services the bundle names is the person's own file
 or options; never the broker's word.
 
-**The services a delegation is for** are not built: `Delegation` keeps no
-services, and the refusal `service-not-delegated` does not exist yet. What
-follows is the contract, as the ADR
-`doc/adr/a-delegation-is-for-the-services-it-was-issued-with.md` decides it.
-The services are those its bundle names: pledge
-keeps their hosts and names in its entry of the delegation, beside the
-ceilings. A request whose call names any other service is refused with
-`service-not-delegated`, whatever its rating, so also where it would have
-been signed without asking. The record entry has the service and the host.
-The first such refusal under a delegation is told to the person once: a
-holder that got its bundle from pledge never asks for another service, so
-the delegation's key may be in other hands, and `pledge agents withdraw`
-ends it. A delegation is not issued without a service, and an entry of
-`delegations.json` that names none is for none. Like the ceilings, this is
-pledge's own store and check: no key enforces it, and neither the broker
-nor a service learns it.
+**The services a delegation is for** (ADR
+`doc/adr/a-delegation-is-for-the-services-it-was-issued-with.md`) are those
+its bundle names: pledge keeps their hosts and names in its entry of the
+delegation, beside the ceilings. A request whose call names any other
+service is refused with `service-not-delegated`, whatever its rating, so
+also where it would have been signed without asking. The check comes once
+the call verifies under the delegation (step 1), before the request's
+signature, the limits and the ceilings. The record entry has the service and
+the host. The first such refusal under a delegation is told to the person
+once (the entry keeps when): a holder that got its bundle from pledge never
+asks for another service, so the delegation's key may be in other hands, and
+`pledge agents withdraw` ends it. A delegation is not issued without a
+service, nor with one named twice. An entry of `delegations.json` that names
+none was written before pledge kept the services and is for none: its
+requests are refused, the person is told once to start the agent again, and
+`pledge agents list` says so. Like the ceilings, this is pledge's own store
+and check: no key enforces it, and neither the broker nor a service learns
+it.
 
-Issuing: the person picks groups, the two ceilings and (not built) the services; a
-presence check, whose question lists all three; pledge creates the agent's key pair, issues its certificate
+Issuing: the person picks groups, the two ceilings and the services; a
+presence check, whose question lists all three, the services grouped by name
+(`probe on 3 hosts: a, b, c`); pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
 the extension `groups@procession`; `doc/approval-formats.md`, section 3.1),
 registers it with the broker, and writes key and
 certificate to where the person's start of the sandbox reads them (standard
 output of `pledge agents start`, for a pipe into an SSH connection, or a
-file only the person can read). pledge keeps the ceilings, (not built) the services
+file only the person can read). pledge keeps the ceilings, the services
 and the certificate, not the agent's private key. `pledge agents list` shows
-the delegations pledge issued, (not built) the services each is for and when each last
+the delegations pledge issued, the services each is for and when each last
 asked; pledge cannot know
 whether an agent still runs.
 

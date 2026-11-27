@@ -11,7 +11,8 @@
 //! bytes submitted again, even before its dialog has closed, are a new request.
 //!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
-//! ended), the deadline by pledge's own clock, the identifier, the service's
+//! ended), that the call's service is one the delegation was issued with, the
+//! deadline by pledge's own clock, the identifier, the service's
 //! signature and the host it names, that every field can be shown as it is, the
 //! limits, and the mode from the ceilings.
 //!
@@ -279,6 +280,7 @@ fn is_verdict(reason: PledgeReason) -> bool {
         PledgeReason::UnknownDelegation
             | PledgeReason::DelegationEnded
             | PledgeReason::DelegationWithdrawn
+            | PledgeReason::ServiceNotDelegated
             | PledgeReason::ServiceMismatch
             | PledgeReason::NotShowable
             | PledgeReason::Ceiling
@@ -518,6 +520,24 @@ fn one_step(
     }
 }
 
+/// The first request under a delegation for a service it is not for is told to the person, once. A holder that got its
+/// bundle from pledge never sends one, unless the entry predates the services.
+fn tell_other_service(shared: &Shared, delegation: &crate::delegations::Delegation, now: i64) {
+    if !shared.approvals.delegations.note_other_service(&delegation.id, now).unwrap_or(false) {
+        return;
+    }
+    let id = crate::outside::text(&delegation.id);
+    if delegation.services.is_empty() {
+        shared.dialogs.tell(&format!(
+            "the delegation {id} was issued before pledge kept a delegation's services, so it is for none and its requests are refused: start the agent again with `pledge agents start`"
+        ));
+    } else {
+        shared.dialogs.tell(&format!(
+            "the agent {id} asked for a service its delegation was not issued for (`pledge history` names it): its key may be in other hands. `pledge agents withdraw {id}` ends it"
+        ));
+    }
+}
+
 fn description(facts: &Facts, request: &Request) -> Description {
     let mut fields: Vec<(&'static str, String)> = Vec::new();
     let (action, params, claim) = facts.shown.clone().unwrap_or_default();
@@ -598,6 +618,14 @@ fn process(
     };
     if verify_call_agent(call, request.call_sig(), &issuer_key).is_err() {
         return refuse(PledgeReason::Malformed); // the signature does not verify
+    }
+    // A service the delegation was issued with, whatever the rating: nobody is asked otherwise.
+    if !delegation.is_for(&call.service().host, &call.service().name) {
+        if delegation.services.is_empty() {
+            facts.why = Some("the delegation was issued before pledge kept a delegation's services: it is for none");
+        }
+        tell_other_service(shared, &delegation, now.unix());
+        return refuse(PledgeReason::ServiceNotDelegated);
     }
     let Some(ceilings) = delegation.ceilings() else {
         // pledge's own stored data is unusable: its fault, not a verdict on the request.

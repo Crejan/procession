@@ -240,6 +240,26 @@ impl Lab {
         self.agent(&["admins"], words("open", "none", "none"), words("secret", "lasting", "outage"), 3600)
     }
 
+    /// The default agent, for `services` (host, name) instead of probe on a.example.
+    pub(crate) fn agent_for(&mut self, services: &[(&str, &str)]) -> Agent {
+        self.rig.dialogs.push(yes());
+        let mut args = Self::start_args(&["admins"], None, None, Some(3600));
+        args.services = services
+            .iter()
+            .map(|(host, name)| ServiceEntry {
+                host: (*host).into(),
+                name: (*name).into(),
+                url: "http://127.0.0.1:8443/mcp".into(),
+            })
+            .collect();
+        let (data, delegation) = agents::start(&self.rig.shared, args).expect("agents start");
+        let signer = self.write_bundle(&data, &format!("agent{}", self.next_agent));
+        self.next_agent += 1;
+        let id = delegation.id.clone();
+        agents::delivered(&self.rig.shared, delegation).expect("delivered");
+        Agent { id, signer }
+    }
+
     pub(crate) fn call(&mut self, agent: &Agent, params: &[&str], deadline_in: i64) -> (Call, String) {
         let id = uuid(self.next_call);
         self.next_call += 1;
@@ -734,6 +754,60 @@ fn an_agent_under_a_p256_delegation_key_is_approved_and_its_call_verifies() {
     assert!(issuer.public_line().starts_with("ecdsa-sha2-nistp256 "));
 }
 
+fn tells(lab: &Lab, words: &str) -> usize {
+    lab.rig.shown().iter().filter(|s| s.starts_with("tell") && s.contains(words)).count()
+}
+
+#[test]
+fn a_request_for_a_service_not_in_its_delegation_is_refused_without_asking_and_the_person_is_told_once() {
+    let mut lab = Lab::new();
+    let mut none = Lab::start_args(&[], None, None, None);
+    none.services = vec![];
+    assert_eq!(agents::start(&lab.rig.shared, none).err(), Some(crate::control::Code::BadArguments), "none: refused");
+    let agent = lab.agent_for(&[("c.example", "probe"), ("a.example", "player"), ("b.example", "probe")]);
+    assert!(
+        lab.rig.shown()[0].ends_with("; for player on a.example; probe on 2 hosts: b.example, c.example"),
+        "the question lists the services by name: {:?}",
+        lab.rig.shown()
+    );
+    // A call for probe on a.example, signed by that service: approved without asking under a delegation for it.
+    let mut svc = lab.connect();
+    for rating in [Rating::HARMLESS, SECRET] {
+        let (request, sig) = lab.make(&agent, &[], rating);
+        assert_eq!(refusal(&svc.ask(&request, &sig)), PledgeReason::ServiceNotDelegated);
+        assert_eq!(refusal(&svc.ask(&request, &sig)), PledgeReason::ServiceNotDelegated, "a verdict, kept");
+    }
+    assert_eq!(dialogs(&lab), 0, "nobody was asked");
+    let refused = ("refused".to_owned(), Some("service-not-delegated".to_owned()));
+    assert_eq!(lab.results(), [refused.clone(), refused], "recorded once each");
+    assert_eq!(lab.entries()[0]["service"], json!({"host": "a.example", "name": "probe"}));
+    assert_eq!(tells(&lab, "its key may be in other hands"), 1, "told once");
+    let listed = agents::list(&lab.rig.shared);
+    assert_eq!(listed["delegations"][0]["services"].as_array().map(Vec::len), Some(3));
+    assert_eq!(listed["delegations"][0]["issue_again"], false);
+}
+
+#[test]
+fn a_stored_delegation_without_services_is_for_none_and_agents_list_says_to_issue_it_again() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    // An entry as pledge wrote it before it kept a delegation's services.
+    let path = lab.rig.dir.path().join("delegations.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    let entry = file["delegations"][0].as_object_mut().expect("entry");
+    entry.remove("services").expect("services");
+    entry.remove("other_service_refused").expect("other_service_refused");
+    std::fs::write(&path, file.to_string()).expect("write");
+    lab.rig.restart();
+    let (request, sig) = lab.make(&agent, &[], Rating::HARMLESS);
+    assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::ServiceNotDelegated);
+    assert_eq!(dialogs(&lab), 0);
+    assert_eq!(tells(&lab, "start the agent again"), 1);
+    let listed = agents::list(&lab.rig.shared);
+    assert_eq!(listed["delegations"][0]["services"], json!([]));
+    assert_eq!(listed["delegations"][0]["issue_again"], true);
+}
+
 #[test]
 fn a_delegation_exists_for_pledge_only_from_delivered() {
     let mut lab = Lab::new();
@@ -841,7 +915,7 @@ fn the_certificate_is_what_the_formats_say_as_ssh_keygen_reads_it() {
 #[test]
 fn a_request_not_signed_by_a_service_a_known_host_certified_is_refused_service_mismatch() {
     let mut lab = Lab::new();
-    let agent = lab.default_agent();
+    let agent = lab.agent_for(&[("a.example", "probe"), ("unknown.example", "probe")]);
     let (call, call_sig) = lab.call(&agent, &[], 120);
     let (request, sig) = lab.request(&call, &call_sig, Rating::HARMLESS, "rogue");
     let mut svc = lab.connect();

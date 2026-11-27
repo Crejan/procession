@@ -229,6 +229,29 @@ directory holds no path to a certificate. The `site_ca` is a key line and the
 the key of `site_ca` is found in a certificate of the `broker.tls_root`
 (`anchors_distinct` in `crates/p-act/src/anchors.rs`).
 
+### A delegation for a task
+
+A delegation is for the services it was started with and no other: pledge
+refuses a request for any other service with `service-not-delegated` and asks
+nobody, also for what would have passed unasked
+([the ADR](adr/a-delegation-is-for-the-services-it-was-issued-with.md)). So
+start the agent for a task with a delegation fitted to it: its services the
+task's hosts (each `--service` replaces the `services` of `config.json` for
+this delegation), the automatic ceiling `internal,none,none`, so that reads
+pass unasked and anything that changes something is asked, and a validity of
+hours:
+
+```
+pledge agents start --service <host-a>/<service>=<url-a> --service <host-b>/<service>=<url-b> \
+  --automatic internal,none,none --valid 2h --output <bundle file>
+```
+
+The question in the terminal of `pledge serve` lists the services grouped by
+name (`probe on 2 hosts: <host-a>, <host-b>`), and `pledge agents list` shows
+them for each delegation. A delegation started before pledge kept its
+services is for none; `pledge agents list` says so, and the agent is started
+again.
+
 ## 5. What the person sees when it works
 
 Not stated for the success of the sign-in: the code of `pledge serve` prints

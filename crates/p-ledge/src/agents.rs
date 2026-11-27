@@ -6,8 +6,8 @@
 //! replies with its bytes. A delegation **exists** for pledge only from
 //! `agents.delivered`: until then it is held on the connection that started
 //! it, signs for no call, and has been written nowhere; a connection that ends
-//! first leaves only a record entry. pledge keeps the certificate and the
-//! ceilings, never the key.
+//! first leaves only a record entry. pledge keeps the certificate, the
+//! ceilings and the services, never the key.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -20,9 +20,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent::text::is_showable;
-use crate::config::{DEFAULT_DEADLINE_SECONDS, ServiceEntry, is_group_name};
+use crate::config::{DEFAULT_DEADLINE_SECONDS, ServiceEntry, is_group_name, is_service_name};
 use crate::control::Code;
-use crate::delegations::{Delegation, RatingWords};
+use crate::delegations::{DelegatedService, Delegation, RatingWords, services_words};
 use crate::dialog::{Outcome, Wait};
 use crate::issue::{Issuing, issue};
 use crate::shared::Shared;
@@ -109,6 +109,18 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
             return Err(Code::BadArguments);
         }
     }
+    // The services it is for, shown in the question: at least one, each named as a call names it, none twice.
+    let mut services: Vec<DelegatedService> =
+        args.services.iter().map(|s| DelegatedService { host: s.host.clone(), name: s.name.clone() }).collect();
+    services.sort();
+    let named = services.len();
+    services.dedup();
+    if services.is_empty()
+        || services.len() != named
+        || !services.iter().all(|s| p_act::is_host_name(&s.host) && is_service_name(&s.name))
+    {
+        return Err(Code::BadArguments);
+    }
     let bundle_config = BundleConfig {
         services: args
             .services
@@ -119,7 +131,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         tls_root: args.tls_root,
     };
     let question = format!(
-        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds",
+        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}",
         if groups.is_empty() { "(none)".to_owned() } else { groups.join(",") },
         RatingWords::of(automatic).exposure,
         RatingWords::of(automatic).damage,
@@ -127,6 +139,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         RatingWords::of(ask).exposure,
         RatingWords::of(ask).damage,
         RatingWords::of(ask).disruption,
+        services_words(&services),
     );
     match shared.dialogs.confirm(&question, &Wait::up_to(crate::control::PRESENCE_TIMEOUT)) {
         Outcome::Answer(true) => {}
@@ -172,6 +185,8 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         groups,
         automatic: RatingWords::of(automatic),
         ask: RatingWords::of(ask),
+        services,
+        other_service_refused: None,
         issuer: issuer.fingerprint,
         issued: now.unix(),
         valid_until,
@@ -194,10 +209,11 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
 pub fn delivered(shared: &Shared, delegation: Delegation) -> Result<Value, Code> {
     let (id, person, groups) = (delegation.id.clone(), delegation.person.clone(), delegation.groups.clone());
     let (automatic, ask, until) = (delegation.automatic.clone(), delegation.ask.clone(), delegation.valid_until);
+    let services = delegation.services.clone();
     shared.approvals.delegations.add(delegation).map_err(|_| Code::Unavailable)?;
     shared.event(
         "delegation-issued",
-        json!({"delegation": id, "person": person, "groups": groups, "automatic": automatic, "ask": ask, "valid_until": Timestamp::from_unix(until).map(|t| t.to_string())}),
+        json!({"delegation": id, "person": person, "groups": groups, "automatic": automatic, "ask": ask, "services": services, "valid_until": Timestamp::from_unix(until).map(|t| t.to_string())}),
     );
     Ok(json!({}))
 }
@@ -262,8 +278,10 @@ pub fn list(shared: &Shared) -> Value {
                 "active"
             };
             let time = |t: i64| Timestamp::from_unix(t).map(|t| t.to_string());
+            // An entry without services was issued before pledge kept them: it is for none and must be issued again.
             json!({
                 "delegation": d.id, "person": d.person, "groups": d.groups, "automatic": d.automatic, "ask": d.ask,
+                "services": d.services, "issue_again": d.services.is_empty(),
                 "valid_until": time(d.valid_until), "state": state,
                 "withdrawn": d.withdrawn.and_then(time), "last_asked": d.last_asked.and_then(time),
                 "broker": shared.broker_state.withdrawal(&d.id).map(|w| w.words()),
