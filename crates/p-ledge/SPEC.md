@@ -1,4 +1,4 @@
-# p-ledge - specification (draft)
+# p-ledge - specification
 
 Holds a person's keys on their own machine and decides what they are used
 for. Two jobs: an SSH agent with a rule per program, and the person's end of
@@ -121,6 +121,11 @@ connecting process's chain that the person picks. Never the command line,
 never the path alone. The chain has holes: `exec` and re-parenting drop
 links, and a program with its own SSH implementation ends the chain at
 itself. With an incomplete chain only the two "once" answers are offered.
+"Admit generally" is offered only for code signed with a Developer ID and the
+hardened runtime, and for an ad-hoc signed build by its hash, which lasts
+until the binary changes; Apple's own tools count only as a lower link of a
+chain whose upper link qualifies. Every other program gets only the two
+"once" answers (ADR `admit-generally-only-identified-code`).
 
 **Service URLs.** A service URL in `config.json` (or `--service`, or an `agents.start` argument) must keep the rules of the hand-over
 (`p_act::pact::bundle::check_url`): `https` naming a DNS name, never an IP literal, or plain `http` only to a loopback IP literal
@@ -182,7 +187,7 @@ What pledge does with a request, which arrives from the broker or, in stage
    (`doc/approvals.md`, section 7). How many requests of one agent may wait
    is a setting of pledge, five by default.
 6. It derives the mode from the request's rating and the delegation's two
-   ceilings (`src/rating.rs`):
+   ceilings (`crates/p-act/src/rating.rs`):
    - `refuse`: it answers no;
    - `automatic`: it signs with the automatic approval key;
    - `ask`: it asks, in one step. pledge's dialog shows the request and
@@ -226,6 +231,38 @@ requests are refused unavailable.
 **Deadlines.** pledge refuses to sign after a request's deadline, closes a
 dialog that is still open when it passes, and records the request as
 expired. It watches the deadline itself.
+
+**When the presence check cannot be made.** Where the key enforces the
+presence check, a request that needs it while none can be made (the screen is
+locked) is not refused: it waits like a queued request, pledge asks again when
+the screen unlocks and at the latest every 5 seconds, and at its deadline it is
+expired; the record says why it could not be asked. A cancel at the system's
+prompt is the person's no. A finger not recognised raises dialog and prompt
+once more; a second failure, or an ending pledge's table does not know, is
+refused with `presence-failed` (ADR `mac-presence-check-per-signature`).
+
+**Refusal reasons.** A refusal carries one code of this closed list, never
+text; pledge puts nothing it received into what it sends. A reader maps a code
+it does not know to `unknown`. Which of them are stored and given again, and
+which are passing conditions, is `doc/approval-connections.md` section 3.7.
+
+| `reason` | The check that failed |
+|---|---|
+| `malformed` | the request or the call in it is not valid (does not parse, a certificate that breaks the formats, a signature that does not verify) |
+| `unknown-delegation` | a well-formed call not under a delegation this pledge answers for |
+| `delegation-ended` | its delegation's validity has passed |
+| `delegation-withdrawn` | its delegation was withdrawn |
+| `deadline-past` | the call's deadline has passed |
+| `deadline-too-far` | the deadline is more than 10 minutes ahead |
+| `call-used` | pledge already decided on this call's identifier, for other bytes |
+| `service-mismatch` | the request is not signed by a service key a host pledge knows certified, or host and service are not the ones the call names |
+| `not-showable` | a field is too long or holds a control character or a bidirectional mark |
+| `limit` | too many requests of this agent are waiting |
+| `muted` | the person declined this agent three times within ten minutes |
+| `ceiling` | the rating is above the delegation's ask ceiling |
+| `unavailable` | pledge could not ask, could not write the record, or its own stored data is unusable |
+| `blocked` | the person or the key is blocked at the broker (stage 2) |
+| `presence-failed` | pledge asked and the presence check could not be completed; not a decline, and only where a key enforces the check |
 
 **Delegations.** pledge writes neither a certificate nor a private key
 itself: OpenSSH does. The agent's key pair is made by `ssh-keygen -t
@@ -355,6 +392,12 @@ word:
   (section 4, step 3).
 - What a requester says about its reasons is shown as its claim, apart from
   the rest.
+- The system's presence prompt, where a key enforces the check, carries at
+  most 300 characters: the key holder's fixed words first, then for a request
+  the service, its host and the action; for a login the user and the host; for
+  a delegation the person, the number of groups and the validity. Never a
+  parameter or the claim. What does not fit is refused, never cut (ADR
+  `presence-prompt-words-never-cut`).
 - A dialog for a request closes at the request's deadline, and the request
   is recorded as expired. A dialog for a login closes after 60 seconds, and
   the signing request is refused.
@@ -390,8 +433,10 @@ cannot be read fail the verification.
 
 Kept for a year, readable with `pledge history`. Each entry carries the hash
 of the one before it, so that removing or changing one in the middle shows;
-entries older than a year are removed from the start, and the first one kept
-says so. The record protects against forgetting, not against someone who
+entries older than a year are removed from the start without re-hashing what
+is kept, so the first one kept cannot say so itself: `pledge history` says it
+from that entry's `seq`, and a `trimmed` entry appended after the removal says
+how many went and up to where (ADR `record-is-a-chain-of-raw-lines`). The record protects against forgetting, not against someone who
 controls the person's account.
 
 ## 7. Structure
@@ -420,7 +465,10 @@ socket taking a connection says nothing about the others.
   is taken over: the key holder signs what it is given.
 - Three sockets. `agent.sock` speaks the standard SSH agent protocol, so
   every SSH client works unchanged. `control.sock` is for pledge's own
-  command line and desktop app, checked by code signature. `service.sock`
+  command line and desktop app, checked by code signature; it has a rule per
+  command and peer, by which p-reserve's Mac app is admitted for exactly
+  `keys.create` of a bound key and `keys.list` (ADR
+  `mac-apps-from-atticus-behind-the-sockets`). `service.sock`
   takes requests from services on the same machine, in the broker's place;
   it exists for stage 1 and for a machine without a site. **All three drop a
   connection whose peer credentials cannot be read**: no request is handled
@@ -437,8 +485,13 @@ socket taking a connection says nothing about the others.
 The first version of pledge with hardware keys is macOS: Secure Enclave
 (P-256), user presence (Touch ID or the login password) as the presence
 check, programs identified by code
-signature, native dialogs. That part is Swift or Objective-C, linked in or
-as the key holder.
+signature, native dialogs. That part is Swift, as separate programs: two key
+holders (one for the keys with a presence check, one for those without) and a
+dialog program in pledge's bundle that `pledge serve` starts, which holds no
+key and decides nothing (ADR `mac-process-split`). Key handles are kept in the
+keychain where only pledge's code signature, under the owner's developer
+identity, can read them (ADR `mac-key-handles-in-the-keychain`); every key is
+"after first unlock, this device only" (ADR `mac-keys-after-first-unlock`).
 
 For development and for stage 1 of the approval system, pledge runs on Linux
 and macOS with keys in files, dialogs on a terminal, and programs identified
@@ -475,24 +528,13 @@ involved.
 ## 11. Open, each with a proposal
 
 - **The name.** `pledge` unless a better one turns up.
-- **Whether the Secure Enclave can hold keys with and without a presence
-  check side by side.** They can (the owner's check of 2026-11-18,
-  `proposals/stage2-mac.md`, check 0). But a key kept as a blob in a file is
-  **not** usable only by pledge's key holder (check 3): another program of
-  the same person, with another signature, loaded a copied blob of a key
-  without a presence check and signed with it, with no prompt; with a key
-  that has a presence check it raised the Touch ID prompt under its own
-  name and signed after the touch. Decided: blobs in files for stage 2, and
-  said plainly. The automatic key and the connection key are then protected
-  only against leaving the machine: any program that runs as the person and
-  can read the blob can use them. So the blob files and their directory
-  follow the strictest file rule the workspace has (the directory 0700, the
-  files 0600, owned by the person, refused otherwise), since that is their
-  only protection. For a key with a presence check the touch is the only
-  barrier and the prompt's text the person's only way to see who asks, so
-  the key holder always puts its own fixed words first. The keychain with
-  an access group is a step of its own before a site uses this. Nothing of
-  step 4 is built before the owner has run the proposal's checks 1 to 5.
+- **Which way keeps a key's handle on a Mac.** Section 8 says where (the
+  keychain, readable only by pledge's signature). Of the two ways, a
+  login-keychain item whose access list names pledge's signature or a
+  permanent key under an access group, the owner decided on 2026-11-24,
+  after the keychain hand checks, for the first (ADR
+  `mac-key-handles-in-the-keychain`). Nothing of step 4 is built before the
+  owner has run the Mac hand checks 1 to 5.
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
