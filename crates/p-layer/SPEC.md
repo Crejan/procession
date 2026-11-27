@@ -1,4 +1,4 @@
-# p-layer - specification (draft)
+# p-layer - specification
 
 A player for realtime hosts: starts, places and tunes the processes of a
 host and shows them running. One daemon per host, a web UI, a script-friendly
