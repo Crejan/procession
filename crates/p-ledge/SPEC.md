@@ -285,7 +285,11 @@ inherited ACL on macOS is not removed by chmod and is not checked. The key's byt
 printed or logged. Which services the bundle names is the person's own file
 or options; never the broker's word.
 
-**The services a delegation is for** are those its bundle names: pledge
+**The services a delegation is for** are not built: `Delegation` keeps no
+services, and the refusal `service-not-delegated` does not exist yet. What
+follows is the contract, as the ADR
+`doc/adr/a-delegation-is-for-the-services-it-was-issued-with.md` decides it.
+The services are those its bundle names: pledge
 keeps their hosts and names in its entry of the delegation, beside the
 ceilings. A request whose call names any other service is refused with
 `service-not-delegated`, whatever its rating, so also where it would have
@@ -298,16 +302,16 @@ ends it. A delegation is not issued without a service, and an entry of
 pledge's own store and check: no key enforces it, and neither the broker
 nor a service learns it.
 
-Issuing: the person picks groups, the two ceilings and the services; a
+Issuing: the person picks groups, the two ceilings and (not built) the services; a
 presence check, whose question lists all three; pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
 the extension `groups@procession`; `doc/approval-formats.md`, section 3.1),
 registers it with the broker, and writes key and
 certificate to where the person's start of the sandbox reads them (standard
 output of `pledge agents start`, for a pipe into an SSH connection, or a
-file only the person can read). pledge keeps the ceilings, the services
+file only the person can read). pledge keeps the ceilings, (not built) the services
 and the certificate, not the agent's private key. `pledge agents list` shows
-the delegations pledge issued, the services each is for and when each last
+the delegations pledge issued, (not built) the services each is for and when each last
 asked; pledge cannot know
 whether an agent still runs.
 
