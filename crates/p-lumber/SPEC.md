@@ -1,4 +1,4 @@
-# p-lumber - specification (draft)
+# p-lumber - specification
 
 A plumber for zero-copy IPC: lists the iceoryx2 services of a host,
 subscribes to any of them without knowing its type, shows and decodes the
