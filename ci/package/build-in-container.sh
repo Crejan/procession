@@ -1,0 +1,83 @@
+#!/bin/sh
+# The Linux release archive of one commit, made in a fresh container of the ci/linux image: the commit cloned from a git
+# bundle, the crates fetched, the workspace tests, then ci/package/package.sh. Run as root; the work runs as builder.
+#   sh build-in-container.sh BUNDLE OUT
+# BUNDLE: a git bundle of the commit (git bundle create FILE HEAD), readable by builder. OUT: where the archive and its
+# SHA256SUMS go; made if missing and given to builder. Both absolute, of letters, digits and / . _ - only.
+# Run by .github/workflows/release.yml (docker on x86_64) and by hand on the node (doc/mvp-install.md, section 4).
+# The script runs itself a second time as builder, in a login shell (su - builder), with --builder before the two paths.
+# ci/linux/inside/clone-bundle.sh is not called: it lies in the checkout made here, and it wants the commit up front.
+#
+# Exit code: 0 the archive is made; 1 a step failed (a red test included); 2 it could not start (a STOP line says why).
+# Everything goes to standard output, so that a log keeps cargo's lines and the tests' own in their order.
+set -u
+exec 2>&1
+
+stop() { echo "STOP: $*"; exit 2; }
+fail() { echo "FAIL: $*"; exit 1; }
+CHECKOUT=/work/procession
+
+# safe_path WHAT PATH: an absolute path that can stand unquoted in the command su runs.
+safe_path() {
+  case "$2" in /*) ;; *) stop "$1 must be an absolute path: $2" ;; esac
+  case "$2" in *[!A-Za-z0-9/._-]*) stop "$1 may hold letters, digits and / . _ - only: $2" ;; esac
+}
+
+# -- as builder: clone, fetch, test, package ------------------------------------------------------------------------
+if [ "${1:-}" = --builder ]; then
+  [ "$#" = 3 ] || stop "usage: sh build-in-container.sh --builder BUNDLE OUT (run by the script itself)"
+  BUNDLE=$2
+  OUT=$3
+  [ "$(id -u)" != 0 ] || stop "--builder runs as builder, not as root"
+  command -v cargo >/dev/null 2>&1 || stop "cargo is not on the PATH of builder's login shell (/etc/profile.d/ci-rust.sh)"
+  cd "$CHECKOUT" || stop "cannot enter $CHECKOUT"
+  echo "== the commit, from $BUNDLE"
+  git -c init.defaultBranch=build init -q . || stop "git init failed"
+  git bundle verify -q "$BUNDLE" || stop "$BUNDLE is not a git bundle this checkout can take"
+  git fetch -q "$BUNDLE" HEAD || stop "git fetch from $BUNDLE failed"
+  git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD || stop "git checkout of the bundle's HEAD failed"
+  COMMIT=$(git rev-parse --verify HEAD) || stop "cannot read the commit of the clone"
+  CHANGED=$(git status --porcelain) || stop "git status failed in the clone"
+  [ -z "$CHANGED" ] || stop "the clone has files that differ from the commit $COMMIT: $CHANGED"
+  echo "commit: $COMMIT"
+  echo "== cargo fetch --locked"
+  cargo fetch --locked || fail "cargo fetch --locked failed"
+  # --show-output: what a passing test printed is in the log too, its SKIPPED lines included.
+  echo "== cargo test --workspace --locked --offline --no-fail-fast -- --show-output"
+  cargo test --workspace --locked --offline --no-fail-fast -- --show-output || fail "the workspace tests failed: no archive is made"
+  echo "== sh ci/package/package.sh --offline --out $OUT"
+  sh ci/package/package.sh --offline --out "$OUT" || fail "package.sh failed with exit code $?"
+  exit 0
+fi
+
+# -- as root: preconditions (nothing changed yet) ---------------------------------------------------------------------
+[ "$#" = 2 ] || stop "usage: sh build-in-container.sh BUNDLE OUT"
+BUNDLE=$1
+OUT=$2
+[ "$(id -u)" = 0 ] || stop "run this as root: it makes the directories of builder and then runs as builder"
+for tool in su id install chown mkdir ls git; do
+  command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed"
+done
+HERE=$(cd "$(dirname "$0")" && pwd -P) || stop "cannot find the directory of this script"
+SELF=$HERE/$(basename "$0")
+safe_path "this script" "$SELF"
+safe_path BUNDLE "$BUNDLE"
+safe_path OUT "$OUT"
+id builder >/dev/null 2>&1 || stop "there is no user builder (the ci/linux image makes it)"
+[ -f "$BUNDLE" ] || stop "$BUNDLE is not a file"
+su builder -c "test -r $BUNDLE && test -r $SELF" || stop "builder cannot read $BUNDLE or $SELF (chmod 0644)"
+if [ -e "$CHECKOUT" ]; then
+  [ -d "$CHECKOUT" ] || stop "$CHECKOUT is not a directory"
+  [ -z "$(ls -A "$CHECKOUT")" ] || stop "$CHECKOUT is not empty: this is not a fresh container, or a clone was made before"
+fi
+[ ! -e "$OUT" ] || [ -d "$OUT" ] || stop "$OUT is not a directory"
+
+# -- the directories of builder ------------------------------------------------------------------------------------------
+install -d -m 0755 /work || stop "cannot make /work"
+install -d -o builder -g builder -m 0755 /work/cargo-home "$CHECKOUT" || stop "cannot make /work/cargo-home and $CHECKOUT"
+mkdir -p "$OUT" || stop "cannot make $OUT"
+chown builder:builder "$OUT" || stop "cannot give $OUT to builder"
+
+su - builder -c "sh $SELF --builder $BUNDLE $OUT"
+RC=$?
+case "$RC" in 0|2) exit "$RC" ;; *) exit 1 ;; esac

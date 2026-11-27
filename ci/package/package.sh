@@ -1,14 +1,18 @@
 #!/bin/sh
 # Release binaries of the checkout this script lies in, with their units and example settings, as one archive for the
-# architecture it runs on, and a file of digests. Run it ON a Linux machine of the target architecture (or inside the
-# container of ci/linux): nothing is cross-built, nothing is uploaded.
+# system and architecture it runs on, and a file of digests. Run it ON a machine of the target: Linux (Debian 13, or the
+# container of ci/linux) or a Mac (darwin). Nothing is cross-built, nothing is uploaded, nothing is signed.
 #   sh ci/package/package.sh [OPTIONS] [BINARY...]
+# The binaries per system; a name the system does not take is refused:
+#   linux   default player page preserve; takes any of ALL_BINS
+#   darwin  default pledge pact preserve; takes these three only
 # It makes, in the output directory:
-#   procession-<commit, 12 characters>-<architecture>-linux.tar.gz
+#   procession-<commit, 12 characters>-<architecture>-<system>.tar.gz     (system: linux or darwin)
 #   SHA256SUMS                      the digest of that archive (a line of another archive in it is kept)
 # and in the archive, under one directory of the same name:
 #   BUILD-INFO                      the commit, each binary with its package and features and the settings keys it
-#                                   accepts, the toolchain, the machine
+#                                   accepts, the toolchain, the machine; on darwin also macOS, Xcode, the SDK, the
+#                                   deployment target, and that the binaries carry only the linker's ad-hoc signature
 #   SHA256SUMS                      the digests of the files below
 #   bin/<binary>                    mode 0755
 #   contrib/<crate>/<file>          units and example files, under the crate they lie in, mode 0644
@@ -20,11 +24,13 @@
 # Exit code: 0 the archive is made; 1 the build or the packing failed; 2 it could not start (a STOP line says why).
 set -u
 
-# The binaries the MVP's guests run. Any of ALL_BINS may be named instead on the command line.
-DEFAULT_BINS="player page"
-ALL_BINS="player page pledge pact probe prover p-usher place plumber"
+ALL_BINS="player page pledge pact probe prover p-usher place plumber preserve"
+# Linux: what the MVP's guests run, and preserve; any of ALL_BINS may be named instead.
+LINUX_DEFAULT="player page preserve"
+# darwin: what the person's Mac runs; the default and the only binaries darwin takes.
+DARWIN_BINS="pledge pact preserve"
 # A feature that must never be in a packaged build.
-FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order"
+FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
 stop() { echo "STOP: $*" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -32,13 +38,17 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 usage() {
   cat <<USAGE
 usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
-  BINARY        which binaries to package; default: $DEFAULT_BINS
-                one or more of: $ALL_BINS
+  BINARY        which binaries to package; the default and what is taken depend on the system:
+                  linux   default: $LINUX_DEFAULT; one or more of: $ALL_BINS
+                  darwin  default: $DARWIN_BINS; these only
   --out DIR     where the archive and SHA256SUMS go (default: target/package in the checkout)
   --offline     pass --offline to cargo (the crates are fetched already)
-  --any-os      run although this is not Linux: for trying the script; the archive's name says the system
+  --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
+                archive's name says the system
   -h, --help    this text
 The checkout must be clean: no tracked file changed, no untracked file. The commit packaged is printed.
+On darwin, BUILD-INFO also names macOS, Xcode (xcodebuild -version), the SDK and the deployment target; a tool missing is
+a STOP. The darwin binaries carry only the linker's ad-hoc signature: they are signed before use (doc/mvp-install.md).
 USAGE
 }
 
@@ -66,6 +76,8 @@ spec() {
     place) PKG=p-lace
       CONTRIB="crates/p-lace/contrib/p-lace.service crates/p-lace/contrib/p-lace-host.service crates/p-lace/contrib/p-lace-sudoers.example" ;;
     plumber) PKG=p-lumber ;;
+    # Default features, so without its engine (engine-rustic). Nothing under contrib, no keys.
+    preserve) PKG=p-reserve ;;
     *) return 1 ;;
   esac
 }
@@ -92,6 +104,14 @@ executable_in() {
   printf '%s\n' "$found"
 }
 
+# fact NAME COMMAND...: sets NAME to what COMMAND prints; a STOP if it fails or prints nothing.
+fact() {
+  name=$1; shift
+  out=$("$@") || stop "$* failed: BUILD-INFO names macOS, Xcode, the SDK and the deployment target"
+  [ -n "$out" ] || stop "$* printed nothing"
+  eval "$name=\$out"
+}
+
 # sum256 FILE...: "digest  name" lines, as sha256sum writes them.
 sum256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
@@ -114,7 +134,6 @@ while [ "$#" -gt 0 ]; do
        BINS="$BINS $1"; shift ;;
   esac
 done
-[ -n "$BINS" ] || BINS=$DEFAULT_BINS
 
 # -- preconditions (nothing changed yet) ----------------------------------------------------------------------------
 for tool in git cargo rustc tar gzip sed grep sort find touch chmod cp mkdir uname tr; do
@@ -125,11 +144,36 @@ TOP=$(cd "$(dirname "$0")/../.." && pwd -P) || stop "cannot find the checkout of
 cd "$TOP" || stop "cannot enter $TOP"
 [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$TOP" ] || stop "$TOP is not the top of a git checkout"
 [ -f Cargo.lock ] || stop "$TOP has no Cargo.lock"
-SYSTEM=$(uname -s | tr 'A-Z' 'a-z')
+SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m)
 case "$SYSTEM$ARCH" in *[!a-z0-9_]*) stop "the system or the architecture has a name this script does not take: $SYSTEM $ARCH" ;; esac
-if [ "$SYSTEM" != linux ] && [ "$ANY_OS" != 1 ]; then
-  stop "this is $SYSTEM, not Linux: the archive is for Linux hosts and is built on one (--any-os only to try the script)"
+case "$SYSTEM" in
+  linux) DEFAULT_BINS=$LINUX_DEFAULT; TAKES=$ALL_BINS ;;
+  darwin) DEFAULT_BINS=$DARWIN_BINS; TAKES=$DARWIN_BINS ;;
+  *) [ "$ANY_OS" = 1 ] || stop "this is $SYSTEM, neither Linux nor darwin: an archive is built on the system it is for (--any-os only to try the script)"
+     DEFAULT_BINS=$LINUX_DEFAULT; TAKES=$ALL_BINS ;;
+esac
+[ -n "$BINS" ] || BINS=$DEFAULT_BINS
+for bin in $BINS; do
+  case " $TAKES " in *" $bin "*) ;; *) stop "$bin is not packaged for $SYSTEM; $SYSTEM takes: $TAKES" ;; esac
+done
+# darwin: what BUILD-INFO says of the Mac and its tools, each read before anything is built.
+if [ "$SYSTEM" = darwin ]; then
+  for tool in sw_vers xcodebuild xcrun; do
+    command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed: BUILD-INFO names macOS, Xcode and the SDK"
+  done
+  fact MACOS_VERSION sw_vers -productVersion
+  fact MACOS_BUILD sw_vers -buildVersion
+  # Fails where only the Command Line Tools are selected (xcode-select -p).
+  fact XCODE_SAYS xcodebuild -version
+  fact SDK_VERSION xcrun --show-sdk-version
+  fact SDK_BUILD xcrun --show-sdk-build-version
+  fact TARGET_SAYS rustc --print deployment-target
+  XCODE_VERSION=$(printf '%s\n' "$XCODE_SAYS" | sed -n '1p')
+  XCODE_BUILD=$(printf '%s\n' "$XCODE_SAYS" | sed -n 's/^Build version //p')
+  [ -n "$XCODE_BUILD" ] || stop "xcodebuild -version names no build version: $XCODE_SAYS"
+  # "MACOSX_DEPLOYMENT_TARGET=11.0"
+  TARGET_VERSION=${TARGET_SAYS#*=}
 fi
 COMMIT=$(git rev-parse --verify HEAD 2>/dev/null) || stop "the checkout has no commit"
 SHORT=$(git rev-parse --short=12 HEAD) || stop "cannot abbreviate the commit"
@@ -159,11 +203,18 @@ INFO=$WORK/$NAME/BUILD-INFO
 {
   echo "commit: $COMMIT"
   echo "system: $SYSTEM $ARCH"
+  if [ "$SYSTEM" = darwin ]; then
+    echo "macos: $MACOS_VERSION ($MACOS_BUILD)"
+    echo "xcode: $XCODE_VERSION ($XCODE_BUILD)"
+    echo "sdk: $SDK_VERSION ($SDK_BUILD)"
+    echo "deployment target: $TARGET_VERSION"
+  fi
   if [ -r /etc/os-release ]; then sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"' | sed 's/^/distribution: /'; fi
   if command -v ldd >/dev/null 2>&1; then ldd --version 2>&1 | sed -n '1s/^/libc: /p'; fi
   echo "rustc: $(rustc --version)"
   echo "cargo: $(cargo --version)"
   echo "profile: release, --locked"
+  if [ "$SYSTEM" = darwin ]; then echo "signature: the linker's ad-hoc one only; sign before use (doc/mvp-install.md)"; fi
 } > "$INFO"
 for bin in $BINS; do
   spec "$bin"
