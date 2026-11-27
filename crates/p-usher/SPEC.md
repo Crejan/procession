@@ -1,4 +1,4 @@
-# p-usher - specification (draft)
+# p-usher - specification
 
 An usher for realtime threads: keeps unprivileged `SCHED_FIFO`/`SCHED_RR`
 threads off the housekeeping CPUs of a realtime Linux host and tells the
