@@ -637,7 +637,7 @@ PAM through `pam_exec`, reading only the local file:
   greeter. Because a greeter message is easy to miss, an XDG autostart
   entry (`/etc/xdg/autostart/place-notice.desktop`) runs
   `place host notice --desktop`, which shows the same text as a desktop
-  notification (`notify-rust`).
+  notification (`notify-send`).
 - **Enforce** (account phase, only when `mode` is `enforce`):
   `account requisite pam_exec.so quiet /usr/bin/place host gate`. It exits
   non-zero (login refused, the reason printed) when the resource is held,
@@ -812,8 +812,7 @@ Errors: `{"schema_version":1,"error":{"code":"held","message":...}}`, codes
 from a closed list (`held`, `full`, `not-allowed`, `retired`,
 `unknown-resource`, `invalid`, `adapter-refused`, `adapter-failed`).
 
-Built on `axum` with `tower-http` (tracing, timeouts, body limits);
-`tokio`; SSE with `axum::response::sse`.
+Built on `axum` and `tokio`; SSE with `axum::response::sse`.
 
 ### 11.2 Web UI
 
@@ -911,7 +910,7 @@ pam_services = ["sshd", "gdm-password"]
 ```
 
 - Database: SQLite through `rusqlite` (feature `bundled`), WAL mode, one
-  writer task, migrations with `rusqlite_migration`. Backups are the
+  writer task, migrations written by hand. Backups are the
   site's (the file, or `place export`); losing it loses the register and
   the history; hosts keep their last copy and fall back to `warn`.
 - The server runs as its own account under systemd

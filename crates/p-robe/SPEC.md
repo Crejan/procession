@@ -41,7 +41,7 @@ sandbox                              host
 agent ──call (MCP)──▶ probe serve ──request──▶ broker ──▶ the person's pledge
                           │         ◀──approval, clearance──
                           ▼
-person ──sudo──▶ probe <noun> <verb> ──▶ prover, pusher, player, plumber, preserve
+person ──sudo──▶ probe <noun> <verb> ──▶ prover, p-usher, player, plumber, preserve
 ```
 
 **The dispatcher** (`probe <noun> <verb> [args]`) runs one verb. It is what
@@ -109,14 +109,14 @@ does the work, its rating, a summary. The catalogue, the wording of the
 approval dialog and what the site's sudo rule may name are derived from that
 table.
 
-- **Built on this workspace.** A verb calls `prover`, `pusher`, `player`,
+- **Built on this workspace.** A verb calls `prover`, `p-usher`, `player`,
   `plumber` or `preserve`. **The dispatcher wraps what the tool prints; the
   tool keeps its own format and gets no second one.** How, for `prover`, is in
   "A verb that runs `prover`" below.
 - **Rated for the worst case** (`doc/approvals.md`, R4). The table holds
   each verb's worst rating over every parameter it accepts. For a concrete
   call the service may rate lower only by a rule that stands in the table
-  beside the verb, never higher, and at the top where it cannot tell.
+  beside the verb, never higher, and at the verb's worst rating where it cannot tell.
   The rule is data in the verb's row. The service rates a call; the
   dispatcher, which is where the file is opened, rates it again itself and
   refuses if its rating is above the approved one, which the service passes

@@ -96,7 +96,6 @@ preserve-gui ─────┼──> p-reserve.sock ──> preserve serve
   never a timestamp.
 - The CLI also works without a running daemon for one-shot verbs on a host
   (`preserve run` from a systemd unit): it opens the repository itself.
-  Whether the daemon is then required at all on a host is an open decision.
 
 ## Crates
 
