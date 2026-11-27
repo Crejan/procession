@@ -39,11 +39,9 @@ let cfg: Config = p_ermit::settings::read_toml(Path::new("/etc/prog.toml"))?;   
 let peer = p_ermit::peer::admit(&stream, &p_ermit::peer::Policy::OwnUserOrRoot)?;      // read or drop
 ```
 
-## Status
+## Publishing
 
 Written for the `procession` workspace, where `p-act` re-exports it for the programs that already depend on `p-act`.
-**Nobody has checked the name `p-ermit` against crates.io**, and publishing is not decided (`publish = false`). The Linux
-branches of `peer` (and `program_path`) are copied from code that ran on Debian 13 and were not compiled where the crate
-was written (macOS).
+**Nobody has checked the name `p-ermit` against crates.io**, and publishing is not decided (`publish = false`).
 
 Licence: MIT OR Apache-2.0.
