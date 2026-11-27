@@ -11,26 +11,26 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [Packaging the Linux binaries](../../ci/package/README.md) | Runbook | `ci/package/README.md` |
 | [pact in a sandbox](../../crates/p-act/doc/pact-in-a-sandbox.md) | Explanation | `crates/p-act/doc/pact-in-a-sandbox.md` |
 | [pact, the agent's signer](../../crates/p-act/doc/pact.md) | Explanation | `crates/p-act/doc/pact.md` |
-| [p-age - specification (draft)](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
+| [p-age - specification](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
 | [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
-| [p-lace - specification (draft)](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
+| [p-lace - specification](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
 | [p-layer](../../crates/p-layer/README.md) | - | `crates/p-layer/README.md` |
-| [p-layer - specification (draft)](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
-| [p-ledge - specification (draft)](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
+| [p-layer - specification](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
+| [p-ledge - specification](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
 | [The key holder protocol: what pledge and its key holder say to each other](../../crates/p-ledge/doc/holder-protocol.md) | Explanation | `crates/p-ledge/doc/holder-protocol.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
 | [p-lumber](../../crates/p-lumber/README.md) | - | `crates/p-lumber/README.md` |
-| [p-lumber - specification (draft)](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
-| [p-reserve - specification (draft)](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
+| [p-lumber - specification](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
+| [p-reserve - specification](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
 | [The daemon's socket protocol](../../crates/p-reserve/doc/socket-protocol.md) | Explanation | `crates/p-reserve/doc/socket-protocol.md` |
-| [p-robe - specification (draft)](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
+| [p-robe - specification](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
 | [Finding what ran for a call](../../crates/p-robe/doc/finding-what-ran.md) | Runbook | `crates/p-robe/doc/finding-what-ran.md` |
 | [Rating a call by its parameters](../../crates/p-robe/doc/rating-a-call.md) | Explanation | `crates/p-robe/doc/rating-a-call.md` |
-| [p-roc - specification (draft)](../../crates/p-roc/SPEC.md) | - | `crates/p-roc/SPEC.md` |
+| [p-roc - specification](../../crates/p-roc/SPEC.md) | - | `crates/p-roc/SPEC.md` |
 | [p-rover](../../crates/p-rover/README.md) | - | `crates/p-rover/README.md` |
-| [p-rover - specification (draft)](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
+| [p-rover - specification](../../crates/p-rover/SPEC.md) | - | `crates/p-rover/SPEC.md` |
 | [p-usher](../../crates/p-usher/README.md) | - | `crates/p-usher/README.md` |
-| [p-usher - specification (draft)](../../crates/p-usher/SPEC.md) | - | `crates/p-usher/SPEC.md` |
+| [p-usher - specification](../../crates/p-usher/SPEC.md) | - | `crates/p-usher/SPEC.md` |
 | [A person's approval keys and pledge's configuration](../a-persons-approval-keys.md) | Runbook | `doc/a-persons-approval-keys.md` |
 | [Approvals - connections](../approval-connections.md) | Explanation | `doc/approval-connections.md` |
 | [Approvals - formats](../approval-formats.md) | Explanation | `doc/approval-formats.md` |
