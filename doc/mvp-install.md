@@ -311,9 +311,73 @@ roll-out's roles refuse `runuser` and `su`.
 
 ### The person's Mac
 
-Not a host of the roll-out. `pledge` and `pact` are built there from the
-checkout (`cargo build --release -p p-ledge` and
-`cargo build --release -p p-act --features pact,pact-tls`).
+Not a host of the roll-out. `pledge`, `pact` and `preserve` come from the
+darwin archive of a release, `procession-<commit12>-arm64-darwin.tar.gz`
+(section 4), which the release workflow builds and tests on GitHub's hosted
+macOS runner. They are published unsigned, with the linker's ad-hoc
+signature only: no certificate and no Apple credential goes into GitHub.
+The operator checks the archive, signs copies of the three binaries on his
+Mac with his Developer ID and the hardened runtime, and installs the signed
+copies in `/usr/local/bin`. `preserve` is built without its engine:
+`snapshots`, `ls` and `restore` answer that the build has no repository
+engine, with exit code 3. Building from the checkout
+(`cargo build --release -p p-ledge` and
+`cargo build --release -p p-act --features pact,pact-tls`) stays as the
+developer's way; such a build is unsigned too.
+
+**The identifiers.** Each binary is signed under a fixed identifier:
+`<reverse domain>.procession.pledge`, `<reverse domain>.procession.pact` and
+`<reverse domain>.procession.preserve`, where `<reverse domain>` is the
+operator's domain reversed (`org.example` for `example.org`). The domain is
+not given yet, so `<reverse domain>` is a placeholder; once it is given it
+is written here and never changes. The keychain trusts pledge by its
+designated requirement, the team and the identifier: a program of the same
+team under another identifier meets the keychain's dialog
+([`mac-key-handles-in-the-keychain.md`](../crates/p-ledge/adr/mac-key-handles-in-the-keychain.md)),
+so a release signed under another identifier would lose unasked access to
+the keys of the earlier one, and `preserve` its bound key and its Full Disk
+Access.
+
+**The digests.** Signing writes the signature into the file, so a signed
+binary's sha256 is not the one in the archive's `SHA256SUMS`. The release's
+`SHA256SUMS`, the archive's own and the attestation cover the unsigned
+build as published: they are checked before signing, never after. The
+signing works on copies, so the unpacked directory still checks. After
+signing, `codesign --verify` and the team identifier are the check.
+
+In Terminal on the operator's Mac, with `<owner>` (the GitHub owner of
+procession), `<tag>`, `<commit12>`, the identity and `<reverse domain>`
+filled in:
+
+```
+mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
+curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-arm64-darwin.tar.gz
+curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
+grep -e '-arm64-darwin.tar.gz$' SHA256SUMS | shasum -a 256 -c
+gh attestation verify procession-<commit12>-arm64-darwin.tar.gz --repo <owner>/procession
+tar -xzf procession-<commit12>-arm64-darwin.tar.gz
+(cd procession-<commit12>-arm64-darwin && shasum -a 256 -c SHA256SUMS)
+mkdir signed
+cp procession-<commit12>-arm64-darwin/bin/pledge procession-<commit12>-arm64-darwin/bin/pact procession-<commit12>-arm64-darwin/bin/preserve signed/
+codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
+codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.pact --sign '<Developer ID Application identity>' signed/pact
+codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
+codesign --verify --strict --verbose=2 signed/pledge signed/pact signed/preserve
+codesign --display --verbose=2 signed/pledge
+sudo install -d -m 0755 /usr/local/bin
+sudo install -m 0755 signed/pledge signed/pact signed/preserve /usr/local/bin/
+```
+
+Expect `OK` from both `shasum` checks, and a verified attestation that
+names the workflow `.github/workflows/release.yml` and the tag's commit.
+`codesign --verify` prints `valid on disk` and `satisfies its Designated
+Requirement` for each file; `--display` shows `Authority=Developer ID
+Application: ...`, the team as `TeamIdentifier`, and
+`flags=0x10000(runtime)`. The identity's exact name is what
+`security find-identity -v -p codesigning` lists. Files fetched with curl
+carry no quarantine attribute, so neither Gatekeeper nor notarization is in
+this path. Not covered: signed binaries on another person's Mac, and
+notarization. None of these commands has run: no release exists yet.
 
 - pledge reads `config.json` in its state directory;
   `crates/p-ledge/contrib/config.json` is the example. Members, all
@@ -373,13 +437,22 @@ the tree.
 
 ## 4. The archive
 
-`sh ci/package/package.sh` on a Debian 13 machine of the guests'
-architecture makes `procession-<commit, 12 characters>-<architecture>-linux.tar.gz`
-and `SHA256SUMS` (`ci/package/README.md`); the architecture is what
-`uname -m` says there (`x86_64`, `aarch64`). No build happens on a guest.
-In the archive: the two binaries under `bin`, the unit files, drop-ins and
-examples under `contrib`, one directory per crate (`p-layer`, `p-age`, `p-act`),
-`BUILD-INFO` with the commit, and a `SHA256SUMS` of its content. The
+A release holds two archives of one commit and one `SHA256SUMS` over both,
+made by the release workflow (`.github/workflows/release.yml`) when the
+operator pushes a tag `release-*` ("From a release", below):
+`procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests and
+`procession-<commit12>-arm64-darwin.tar.gz` for the person's Mac (section
+2). Each is made by `ci/package/package.sh` (`ci/package/README.md`) on the
+system it is for, after the workspace tests passed there: the Linux one in
+the image of `ci/linux/Containerfile` (Debian 13). No build happens on a
+guest. For a commit without a release, the Linux archive is built by hand
+on the node ("By hand, on the node", below).
+
+In the Linux archive: the binaries `player`, `page` and `preserve` under
+`bin`, the unit files, drop-ins and examples under `contrib`, one directory
+per crate (`p-layer`, `p-age`, `p-act`), `BUILD-INFO` with the commit, and a
+`SHA256SUMS` of its content. `preserve` is built without its engine and
+ships with nothing under `contrib`; no step of this page installs it. The
 archive's `player` is built with the feature `service`, so it carries
 `player service` (`BUILD-INFO` has the line
 `binary: player (package p-layer, features: service)`); the archive's
@@ -402,6 +475,77 @@ without it takes the commit from git, with `-dirty` for changed tracked
 files, or says `unknown`). A role can assert the installed build by
 comparing the output of `/usr/local/bin/page --version` with
 `page 0.0.0 (built from <commit12>)`, and the same for `player`.
+
+### From a release
+
+The operator tags the commit to release and pushes the tag, in Terminal on
+the Mac (`<main checkout>` is the directory of the main checkout of
+procession, `<commit>` the full commit, `<date>` the day, such as
+`2026-11-27`):
+
+```
+git -C <main checkout> tag release-<date> <commit>
+git -C <main checkout> push origin release-<date>
+```
+
+The push starts the workflow `release` (the Actions tab of the repository
+on GitHub), as it is at that commit: a commit without
+`.github/workflows/release.yml` starts nothing. It builds and tests the commit on x86_64 Linux and on arm64
+macOS; a red test in either means no release. When both pass, it attests
+both archives and publishes a release named like the tag, `<tag>` below,
+with three assets:
+
+```
+https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
+https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-arm64-darwin.tar.gz
+https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
+```
+
+`<owner>` is the GitHub owner of procession. The repository is public, so
+these addresses need no credential. The digest a binding pins is the
+archive's line of the release's `SHA256SUMS`. The site states the Linux
+archive in the binding with that sha256, in one of two forms (step 7
+below):
+
+- by url: the release address above. The guest fetches it, and needs https
+  to `github.com` and to `*.githubusercontent.com`, where GitHub redirects
+  the download.
+- by path: the controller fetches it and the binding names the path; the
+  guests need no route to GitHub. On the controller:
+
+  ```
+  mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
+  curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
+  curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
+  grep -e '-x86_64-linux.tar.gz$' SHA256SUMS | shasum -a 256 -c
+  ```
+
+  One directory per tag, since every release has a `SHA256SUMS`. Expect
+  `procession-<commit12>-x86_64-linux.tar.gz: OK`.
+
+In either form, the attestation of an archive is checked where it lies,
+with the GitHub CLI:
+
+```
+gh attestation verify procession-<commit12>-x86_64-linux.tar.gz --repo <owner>/procession
+```
+
+Expect a verified attestation that names the workflow
+`.github/workflows/release.yml` and the tag's commit.
+
+**One name, two digests.** The archive built by hand of a commit and the
+release's archive of the same commit have the same name and different
+digests: `package.sh` makes no claim that the bytes repeat. The pinned
+sha256 decides which is meant; when it changes, the role copies or fetches
+again and unpacks again.
+
+A run that fails after it made the draft release leaves the draft: delete
+it (`gh release delete <tag> --repo <owner>/procession`) before the run is
+started again. Started by hand ("Run workflow" in the Actions tab, or
+`gh workflow run release.yml --ref main` in the main checkout), the
+workflow builds and tests both archives and keeps them as artifacts of the
+run for 7 days; it publishes nothing. GitHub runs a workflow by hand only
+when it is on the default branch.
 
 ### Which settings keys a release accepts
 
@@ -437,21 +581,22 @@ has not changed since `ab530d0`. So a release without the line from
 `df7e2e6` or later refuses `max_user_priority`, and one from before
 `44a747e` refuses the three newer keys.
 
-### The first archive for x86_64
+### By hand, on the node
 
-The node is x86-64. Every Linux build of this repository so far ran in the
-container of `ci/linux` on a Mac, which is aarch64, and a cross build on
-the Mac is out: `ring` and `libsqlite3-sys` compile C, and there is no C
-cross compiler for Linux there. So the archive is built once in a
-throwaway Debian 13 container on the node, set up by the recipe of
-`ci/linux/Containerfile` (the same packages, the same toolchain, the
-commit brought in as a git bundle).
+The way for a commit without a release. The node is x86-64, the Mac is
+aarch64, and a cross build on the Mac is out: `ring` and `libsqlite3-sys`
+compile C, and there is no C cross compiler for Linux there. So the archive
+is built in a throwaway Debian 13 container on the node, set up by the
+recipe of `ci/linux/Containerfile` (the same packages, the same toolchain,
+the commit brought in as a git bundle), by the script the release workflow
+runs in that image, `ci/package/build-in-container.sh`
+(`ci/package/README.md`).
 
-**Written from the scripts, never run.** The first run is the first build
-of this code for x86-64 Linux at all: a compile error or an assumption
-that fails there is to be reported, not worked around. The test suite is
-no condition of this step; the binaries in the archive are untested on
-x86-64 until the gate runs.
+**Written from the scripts, never run.** Until the workflow's Linux job
+has run, a run of this recipe is the first build of this code for x86-64
+Linux at all: a compile error or an assumption that fails there is to be
+reported, not worked around. The workspace tests run before the archive is
+made; a red test means no archive.
 
 1. On the Mac, in the checkout of this repository that is at the commit to
    package:
@@ -469,15 +614,18 @@ x86-64 until the gate runs.
 
 2. The container: a fresh unprivileged Debian 13 container on the node,
    made the way the site makes a guest, with at least 4 processors, 8 GiB
-   of memory, 20 GiB of disk and outbound network. It is deleted at the
+   of memory, 40 GiB of disk (the workspace tests and the release builds;
+   not measured) and outbound network. It is deleted at the
    end; nothing of the installation depends on it. What it reaches over
    the network: Debian's mirrors (`deb.debian.org`, `security.debian.org`)
    for the packages, `sh.rustup.rs` and `static.rust-lang.org` for the
    toolchain, and crates.io (`index.crates.io`, `static.crates.io`) for
-   the one `cargo fetch`. Copy the bundle in, from the Mac:
+   the one `cargo fetch`. Copy the bundle and the script in, from the Mac,
+   in the checkout of step 1:
 
    ```
    scp /tmp/procession.bundle root@<build container>:/tmp/procession.bundle
+   scp ci/package/build-in-container.sh root@<build container>:/tmp/build-in-container.sh
    ```
 
 3. In the container, as root, the environment of `ci/linux/Containerfile`:
@@ -492,9 +640,7 @@ x86-64 until the gate runs.
    printf '%s\n' 'export RUSTUP_HOME=/opt/rust/rustup' 'export CARGO_HOME=/work/cargo-home' 'PATH=/opt/rust/cargo/bin:$PATH' 'export PATH' > /etc/profile.d/ci-rust.sh
    chmod 0644 /etc/profile.d/ci-rust.sh
    useradd --create-home --shell /bin/bash --uid 1000 --user-group builder
-   install -d -o root -g root -m 0755 /work
-   install -d -o builder -g builder -m 0755 /work/cargo-home /work/procession
-   chmod 0644 /tmp/procession.bundle
+   chmod 0644 /tmp/procession.bundle /tmp/build-in-container.sh
    sudo -i -u builder rustc --version
    sudo -i -u builder cargo --version
    ```
@@ -502,69 +648,80 @@ x86-64 until the gate runs.
    Expect at the end `rustc 1.97.0 (...)` and `cargo 1.97.0 (...)`. The
    toolchain is the one version the container run names by default; the
    package list is the image's, whole, so that the two environments differ
-   in the architecture only.
+   in the architecture only. The directories under `/work` are made by
+   the script in step 4.
 
-4. In the container, as the builder, the checkout (the four git commands
-   are those of `ci/linux/inside/clone-bundle.sh`):
-
-   ```
-   sudo -i -u builder
-   cd /work/procession
-   git -c init.defaultBranch=build init -q .
-   git bundle verify -q /tmp/procession.bundle
-   git fetch -q /tmp/procession.bundle HEAD
-   git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
-   git rev-parse HEAD
-   git status --short
-   ```
-
-   Expect `<commit>` from `git rev-parse` and nothing from `git status`.
-   Anything else: stop, the bundle is not of that commit.
-
-5. Still as the builder, in `/work/procession`, the fetch and the archive:
+4. In the container, as root, the script, with the bundle and the output
+   directory `/work/out`:
 
    ```
-   cargo fetch --locked
-   sh ci/package/package.sh --offline
+   sh /tmp/build-in-container.sh /tmp/procession.bundle /work/out
+   echo "exit code: $?"
    ```
 
-   The fetch is the only step that uses the network. `package.sh` prints
-   `packaging the commit <commit> for x86_64 linux: player page`, a line
-   `== cargo build --release --locked --offline -p ... --bin ...` before
-   each of the two builds with cargo's own output after it, and at the
-   end:
+   It makes `/work/cargo-home` and `/work/procession` for `builder` and
+   gives it `/work/out`, then runs as `builder` in a login shell. It first
+   clones the commit from the bundle (the four git commands of
+   `ci/linux/inside/clone-bundle.sh`) and prints:
+
+   ```
+   == the commit, from /tmp/procession.bundle
+   commit: <commit>
+   ```
+
+   Expect `<commit>` of step 1. Anything else: stop, the bundle is not of
+   that commit.
+
+5. The same run goes on with `cargo fetch --locked` (the only step that
+   uses the network), the workspace tests
+   (`cargo test --workspace --locked --offline --no-fail-fast -- --show-output`)
+   and `package.sh`, each after a line that starts with `==`. A red test
+   stops it before the archive, with `FAIL: the workspace tests failed: no
+   archive is made`. `package.sh` prints
+   `packaging the commit <commit> for x86_64 linux: player page preserve`, a
+   line `== cargo build --release --locked --offline -p ... --bin ...`
+   before each of the three builds with cargo's own output after it, and at
+   the end:
 
    ```
    packaged the commit <commit>
-     archive: /work/procession/target/package/procession-<commit12>-x86_64-linux.tar.gz
-     digests: /work/procession/target/package/SHA256SUMS
+     archive: /work/out/procession-<commit12>-x86_64-linux.tar.gz
+     digests: /work/out/SHA256SUMS
      holds:
    ```
 
    followed by the list of the archive's entries and the line that says
-   how to check them. Its exit code is 0. A line that starts with `STOP:`
-   (it could not begin) or `FAIL:` (a build or the packing failed) says
-   why; report it with everything above it.
+   how to check them, then `exit code: 0`. A line that starts with `STOP:`
+   (it could not begin; exit code 2) or `FAIL:` (a step failed; exit code
+   1) says why; report it with everything above it. A test that cannot run
+   in the container says `SKIPPED` and passes; note how many there were.
 
 6. On the Mac (the controller), fetch the two files and check the digest:
 
    ```
-   mkdir -p ~/procession-archives && cd ~/procession-archives
-   scp root@<build container>:/work/procession/target/package/procession-<commit12>-x86_64-linux.tar.gz .
-   scp root@<build container>:/work/procession/target/package/SHA256SUMS .
+   mkdir -p ~/procession-archives/by-hand-<commit12> && cd ~/procession-archives/by-hand-<commit12>
+   scp root@<build container>:/work/out/procession-<commit12>-x86_64-linux.tar.gz .
+   scp root@<build container>:/work/out/SHA256SUMS .
    shasum -a 256 -c SHA256SUMS
    ```
 
    Expect `procession-<commit12>-x86_64-linux.tar.gz: OK`. The line of
-   `SHA256SUMS` is the digest the roll-out pins.
+   `SHA256SUMS` is the digest the roll-out pins. The directory is not the
+   one of a release of the same commit: the two archives have the same
+   name and different digests ("From a release", above).
 
-7. Where the archive lies for the roll-out: its roles take the release
+7. Where the archive lies for the roll-out: its roles take the archive
    as a path on the controller, from where it is copied to the guest, or
    as an https address, each with the sha256, stated by the site as a
-   parameter of the binding. So the directory of step 6 is of the
-   operator's choice, outside any tracked files (`~/procession-archives`
-   is the example); state its path with the archive's name, and the digest
-   from `SHA256SUMS`, in the hosting site's binding. Both service bindings,
+   parameter of the binding. An archive built by hand has no address: the
+   directory of step 6 is of the operator's choice, outside any tracked
+   files (`~/procession-archives/by-hand-<commit12>` is the example); state
+   its path with the archive's name, and the digest from `SHA256SUMS`, in
+   the hosting site's binding. The archive of a release is stated by its
+   address,
+   `https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz`,
+   or by its path on the controller ("From a release", above), with the
+   digest of its line in the release's `SHA256SUMS`. Both service bindings,
    the broker's and p-layer's, name the same archive and the same sha256:
    there is one archive per architecture, and each role takes its own
    binary and unit from it. State both values before either guest
@@ -1512,8 +1669,21 @@ built from (section 4).
 
 ## 15. Not verified
 
-- The instruction for the first x86_64 archive (section 4): written from
-  the scripts, never run.
+- The release workflow (section 4): its first run has not happened, by
+  hand or by a tag. Not seen: the docker build of `ci/linux/Containerfile`
+  on x86_64, the workspace tests on x86_64 Linux and on a hosted Mac,
+  whether the hosted `xcode-27` runner is a standard one, the time and the
+  disk a run takes, the darwin `BUILD-INFO` of a hosted image, the join of
+  the digests, the attestation, the draft and its publishing, a fetch by
+  url without a credential. The four actions it uses were pinned from
+  their release tags without a run.
+- The way by hand on the node (section 4), and with it
+  `ci/package/build-in-container.sh`: written from the scripts, never run
+  on Linux.
+- The steps on the person's Mac (section 2): no release was fetched, no
+  binary signed under the three identifiers, whose domain is not given
+  yet. The darwin archive was made once by `package.sh` on a Mac, with a
+  stand-in for `xcodebuild` (`ci/package/README.md`).
 - `player service` never ran on a host or on Linux: its tests run on a Mac
   against a scripted broker and the daemon's own code on a fixture tree.
   No real broker, pledge, pact or agent; no TCP or TLS listener of it was
@@ -1534,8 +1704,8 @@ built from (section 4).
 - `--version` naming the archive's commit: shown on the Mac with
   `PROBE_BUILT_FROM` set by hand, not in an archive made by `package.sh`.
 - Everything of section 6: no openssl command there was run, no certificate was made, no TLS connection was tried.
-- The archive was never made on Linux, and no check of this repository has
-  built for x86-64 Linux.
+- The Linux archive was never made on Linux, and no check of this
+  repository has built for x86-64 Linux.
 - TLS between the guests and from the Mac; pledge against a broker on
   another machine.
 

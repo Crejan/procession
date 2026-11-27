@@ -1,13 +1,14 @@
-# Packaging the Linux binaries
+# Packaging the release binaries
 
 *Runbook.*
 
 One script makes, for the commit of its checkout, one archive of release
-binaries with their units and example settings for the architecture it runs
-on, and a file of digests. Nothing is uploaded.
+binaries with their units and example settings for the system and the
+architecture it runs on, and a file of digests. Nothing is uploaded and
+nothing is signed.
 
 ```
-sh ci/package/package.sh                  # player and page
+sh ci/package/package.sh                  # the default set of this system
 sh ci/package/package.sh player page pact # the binaries named
 sh ci/package/package.sh --out DIR --offline
 sh ci/package/package.sh --help
@@ -15,21 +16,34 @@ sh ci/package/package.sh --help
 
 ## Where it runs
 
-On a Linux machine of the target architecture, in a checkout of the commit,
-with a Rust toolchain (1.91 or later), a C compiler (`ring` and
-`libsqlite3-sys` compile C), `git`, `tar`, `gzip` and `sha256sum`. It does
-not cross-build: the archive's name carries the architecture of the machine
-the script ran on (`uname -m`). Build on the distribution the hosts run
-(Debian 13), since the binaries link against that machine's libc.
+On a Linux machine or a Mac of the target architecture, in a checkout of
+the commit, with a Rust toolchain (1.91 or later), a C compiler (`ring` and
+`libsqlite3-sys` compile C), `git`, `tar`, `gzip` and `sha256sum` or
+`shasum`. It does not cross-build: the archive's name carries the system and
+the architecture of the machine the script ran on (`uname -s`, `uname -m`).
+Build the Linux archive on the distribution the hosts run (Debian 13),
+since the binaries link against that machine's libc. On a Mac it needs
+Xcode selected as well (`xcodebuild -version` must answer; with only the
+Command Line Tools selected the script stops), because `BUILD-INFO` names
+it.
+
+A release is made by the workflow `.github/workflows/release.yml` on a
+pushed tag `release-*`: the x86_64 Linux archive in the image of
+`ci/linux/Containerfile` with docker, through `build-in-container.sh`
+(below), and the arm64 macOS archive on GitHub's hosted `xcode-27` runner.
+Each job runs the workspace tests (`cargo test --workspace --locked
+--offline`) before it packages, and a red test means no release. The
+release, its assets and how a site takes them: `doc/mvp-install.md`,
+section 4.
 
 **No check of this repository has ever built for x86-64 Linux.** Every
-Linux build so far ran in the container of `ci/linux` on aarch64. The first
-build on x86-64 should run the tests there too
-(`cargo test --workspace --locked`), or the archive holds binaries that no
-check has seen.
+Linux build so far ran in the container of `ci/linux` on aarch64. The
+workflow's Linux job is the first to test on x86-64 before it packages; it
+has not run yet.
 
-On a system that is not Linux the script stops. `--any-os` is for trying
-the script itself; the archive's name then says the system.
+On a system that is neither Linux nor darwin the script stops. `--any-os`
+is for trying the script itself there; the Linux sets apply and the
+archive's name says the system.
 
 ## What it refuses
 
@@ -38,12 +52,21 @@ the script itself; the archive's name then says the system.
   build (the embedded assets of p-layer). The default output directory,
   `target/package`, is ignored.
 - A binary name that is none of `player`, `page`, `pledge`, `pact`,
-  `probe`, `prover`, `p-usher`, `place`, `plumber`.
+  `probe`, `prover`, `p-usher`, `place`, `plumber`, `preserve`.
+- A binary the system does not take: darwin takes `pledge`, `pact` and
+  `preserve` only, so `sh ci/package/package.sh player` on a Mac stops with
+  exit code 2.
+- On darwin, a Mac whose macOS, Xcode, SDK or deployment target cannot be
+  read (`sw_vers`, `xcodebuild -version`, `xcrun`, `rustc --print
+  deployment-target`).
 - A build in which a package of this workspace has one of the features
   `test-verbs`, `test-support`, `broker-test-support`, `service-tests`,
-  `guard-preserve-order`. It reads the features from cargo's own messages
-  of the build, and each binary is built by its own cargo call, so that no
-  package's features reach another's build.
+  `guard-preserve-order`, `testing`, `engine-tests`. It reads the features
+  from cargo's own messages of the build, and each binary is built by its
+  own cargo call, so that no package's features reach another's build.
+  `testing` and `engine-tests` are p-reserve's test features; `testing`
+  writes repositories. `engine-rustic` is not refused: it stays out of the
+  archive because the `preserve` entry does not name it.
 
 ## What is built
 
@@ -58,9 +81,18 @@ the script itself; the archive's name then says the system.
 | `p-usher` | p-usher | default | `p-usher.service`, `p-usher.toml` |
 | `place` | p-lace | default | `p-lace.service`, `p-lace-host.service`, `p-lace-sudoers.example` |
 | `plumber` | p-lumber | default | |
+| `preserve` | p-reserve | default, so without its engine (`engine-rustic`) | nothing |
 
-The default is `player` and `page`: what the guests of the first
-installation run. Each build is
+The default set per system:
+
+| System | Default | Takes |
+|---|---|---|
+| linux | `player`, `page`, `preserve`: what the guests of the first installation run, and `preserve` | every binary of the table |
+| darwin | `pledge`, `pact`, `preserve`: what the person's Mac runs | the default set only |
+
+The `preserve` of an archive answers `snapshots`, `ls` and `restore` with
+"no repository engine" and exit code 3, and its `catalog --format json`
+marks them as not implemented. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
 `PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version` and
 `player --version` report as the commit they were built from.
@@ -70,31 +102,59 @@ installation run. Each build is
 In the output directory (default `target/package`):
 
 ```
-procession-<commit, 12 characters>-<architecture>-linux.tar.gz
+procession-<commit, 12 characters>-<architecture>-<system>.tar.gz
 SHA256SUMS
 ```
 
-`SHA256SUMS` holds the archive's digest; a line for another archive (another
-architecture, another commit) in the same directory stays. In the archive,
-under one directory named like it:
+The system is `linux` or `darwin`: `procession-<commit12>-x86_64-linux.tar.gz`,
+`procession-<commit12>-arm64-darwin.tar.gz`. `SHA256SUMS` holds the
+archive's digest; a line for another archive (another system, another
+commit) in the same directory stays. In the archive, under one directory
+named like it:
 
 - `BUILD-INFO`: the commit, each binary with package and features
   (`binary: player (package p-layer, features: service)`), the settings
-  keys a binary accepts where it can say so, the toolchain, the
-  distribution, the libc.
+  keys a binary accepts where it can say so, the toolchain, and on Linux the
+  distribution and the libc.
 - `SHA256SUMS`: the digests of the other files.
 - a directory `bin` with the binaries, mode 0755.
 - a directory `contrib` with one directory per crate (`p-layer`, `p-age`,
-  `p-act`, ...) that holds the files of the table above under the crate
-  they lie in, mode 0644. What each file is, and which of them are examples
-  with placeholder keys, is in `doc/mvp-install.md`.
+  `p-act`, `p-ledge`, ...) that holds the files of the table above under
+  the crate they lie in, mode 0644. What each file is, and which of them
+  are examples with placeholder keys, is in `doc/mvp-install.md`.
 
-Check an archive, then its content:
+On darwin, `BUILD-INFO` has no `distribution:` and no `libc:` line, and
+these lines besides:
+
+```
+commit: <40 hex digits>
+system: darwin arm64
+macos: <sw_vers -productVersion> (<sw_vers -buildVersion>)
+xcode: <xcodebuild -version, first line> (<its build version>)
+sdk: <xcrun --show-sdk-version> (<xcrun --show-sdk-build-version>)
+deployment target: <rustc --print deployment-target; 11.0 by Rust's default>
+rustc: rustc 1.97.0 (...)
+cargo: cargo 1.97.0 (...)
+profile: release, --locked
+signature: the linker's ad-hoc one only; sign before use (doc/mvp-install.md)
+binary: pledge (package p-ledge, features: default)
+binary: pact (package p-act, features: pact,pact-tls)
+binary: preserve (package p-reserve, features: default)
+```
+
+There is no `keys:` line on darwin: none of the three has a `keys`
+command. The darwin binaries carry the linker's ad-hoc signature only; the
+operator signs copies of them on his Mac before use
+(`doc/mvp-install.md`, section 2), so a signed binary's digest is no
+longer the one in `SHA256SUMS`.
+
+Check an archive, then its content (on a Mac, `shasum -a 256 -c` where
+`sha256sum` is missing):
 
 ```
 sha256sum -c SHA256SUMS
-tar -xzf procession-<commit>-<architecture>-linux.tar.gz
-cd procession-<commit>-<architecture>-linux && sha256sum -c SHA256SUMS
+tar -xzf procession-<commit>-<architecture>-<system>.tar.gz
+cd procession-<commit>-<architecture>-<system> && sha256sum -c SHA256SUMS
 ```
 
 ## The settings keys in BUILD-INFO
@@ -131,9 +191,48 @@ every digest. Two runs on one machine were not compared.
 tests, as the builder, and brings the archive back in `results.tar` under
 `out/package/` (`ci/linux/README.md`). That archive is aarch64.
 
+`build-in-container.sh` makes the Linux archive of one commit in a fresh
+container of the image of `ci/linux/Containerfile`, as root:
+
+```
+sh build-in-container.sh BUNDLE OUT
+```
+
+`BUNDLE` is a git bundle of the commit (`git bundle create FILE HEAD`),
+readable by the user `builder`; `OUT` is where the archive and its
+`SHA256SUMS` go. Both are absolute paths. It makes `/work/cargo-home` and
+`/work/procession` for `builder` and gives it `OUT`, then, as `builder` in a
+login shell: the four git commands of `ci/linux/inside/clone-bundle.sh`
+(that script lies in the checkout made here, so it is not called), prints
+the commit, `cargo fetch --locked`, `cargo test --workspace --locked
+--offline --no-fail-fast -- --show-output`, and
+`sh ci/package/package.sh --offline --out OUT`. Exit code 0 the archive is
+made, 1 a step failed (a red test included), 2 it could not start; a
+`STOP:` or `FAIL:` line says why. Everything goes to standard output, so a
+log keeps cargo's lines and the tests' own in order. The release workflow
+runs it with docker on x86_64; the hand recipe on the node runs it too
+(`doc/mvp-install.md`, section 4).
+
 ## What has run
 
-On the Mac, with `--any-os`: the refusals (a changed file, an untracked
-file, an unknown name, an unknown option), and one whole run for `player`
-and `page`, whose archive was listed and whose two digest files were
-checked. On Linux: nothing.
+On the Mac, with `--any-os`, before darwin was a system of its own: the
+refusals (a changed file, an untracked file, an unknown name, an unknown
+option), and one whole run for `player` and `page`, whose archive was
+listed and whose two digest files were checked.
+
+On the Mac as darwin, at commit 4488afa on 2026-11-27 (macOS 27.2.1, SDK
+27.2, Rust 1.97.0): `sh ci/package/package.sh player` stopped with exit
+code 2, and so did a run while only the Command Line Tools were selected
+(`xcodebuild -version` fails there). With a stand-in for `xcodebuild` first
+on the `PATH` (so the `xcode:` line of that archive named the stand-in),
+the default run made `procession-4488afa270de-arm64-darwin.tar.gz` and a
+one-line `SHA256SUMS` in 165 s, from cold; the archive held `bin/pledge`,
+`bin/pact`, `bin/preserve` (0755) and pledge's `config.json` in the
+`p-ledge` directory under `contrib` (0644),
+owner 0/0; both digest files checked; `BUILD-INFO` had the darwin lines and
+no `keys:` line; the binaries were arm64 Mach-O with the linker's ad-hoc
+signature; the archive's `preserve catalog --format json` marked
+`snapshots`, `ls` and `restore` as not implemented.
+
+Not run: `build-in-container.sh` (only `sh -n`, shellcheck and its
+refusals on a Mac), the workflow, and this script on Linux.

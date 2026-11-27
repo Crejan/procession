@@ -365,6 +365,12 @@ as the person. What must be decided with the scripts' author: how the driver kno
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
 
+The `Containerfile` is also the build environment of the release workflow (`.github/workflows/release.yml`): on GitHub's
+x86_64 runner, docker builds it with the Rust version of `run.sh` (`RUST=`), and `ci/package/build-in-container.sh` tests
+and packages each release in it (`ci/package/README.md`). So a change to the `Containerfile` changes the next release's
+Linux binaries as well as this test run, and a change to `RUST=` changes both archives of a release (the macOS job reads it
+too).
+
 ## What the first runs showed
 
 The owner's run of 2026-11-20 at 807ccc2 (Rust 1.97.0, kernel 6.18.15, aarch64, about 19 minutes): every step PASS except
