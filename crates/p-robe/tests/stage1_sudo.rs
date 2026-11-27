@@ -91,7 +91,7 @@ fn the_cases_through_a_real_sudo_rule() {
     let (bundle, _) = pledge.start_agent(&dir, "bundle");
     let (agent, dropped) = pact(&bundle, &transport, Settings::new(120, None));
     assert!(dropped.is_empty(), "{dropped:?}");
-    let call = |tool: &str, params: &[&str]| told(&call_once(&agent, tool, &json!({"params": params})));
+    let call = |tool: &str, params: &[&str]| told(&call_once(&agent, tool, &json!({"host": HOST, "params": params})));
     let mut expected: Vec<(&str, Option<&str>)> = Vec::new();
 
     // 1. A real verb, as root through sudo: `sys kit` says what it is running as.

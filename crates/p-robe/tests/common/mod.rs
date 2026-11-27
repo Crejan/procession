@@ -567,7 +567,7 @@ impl Transport for InProcessMcp {
 pub fn pact(bundle: &[u8], transport: &Arc<InProcessMcp>, settings: Settings) -> (Context, Vec<String>) {
     let bundle = Bundle::parse(bundle, Timestamp::now().unwrap()).expect("pact reads the bundle pledge wrote");
     let services = bundle.config.services.clone();
-    let (catalogue, dropped) = Catalogue::build(&services, &settings, transport).expect("catalogue");
+    let (catalogue, dropped) = Catalogue::build(&services, &settings, transport);
     let context = Context::new(
         services,
         catalogue,

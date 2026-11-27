@@ -143,8 +143,7 @@ fn context(options: &Options) -> Result<Arc<Context>, String> {
         ));
     }
     let transport: Box<dyn Transport> = Box::new(HttpTransport::new(bundle.config.tls_root.clone()));
-    let (catalogue, dropped) =
-        Catalogue::build(&bundle.config.services, &settings, &*transport).map_err(|e| e.to_string())?;
+    let (catalogue, dropped) = Catalogue::build(&bundle.config.services, &settings, &*transport);
     dropped.iter().for_each(|d| log(d));
     log(&format!(
         "agent of {} (delegation {}), {} tools",

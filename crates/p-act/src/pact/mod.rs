@@ -69,3 +69,6 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 pub const PROGRESS_TEXT: &str = "waiting for an answer";
 /// At most this many calls wait in `pact` at once, as in the service.
 pub const MAX_WAITING: usize = 16;
+/// At most this many calls are held, unsigned, for a place among the waiting ones, first come first served; one more is
+/// told to try later. Each holds a thread and its message of at most `mcp::MAX_MESSAGE`.
+pub const MAX_HELD: usize = 64;

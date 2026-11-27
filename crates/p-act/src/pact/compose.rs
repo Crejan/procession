@@ -1,5 +1,5 @@
-//! A tool call becomes a call (`crates/p-act/doc/pact.md`, "A tool call becomes a call"): identifier,
-//! deadline from the setting (the model may only shorten), signature, and the
+//! A tool call becomes a call (`crates/p-act/doc/pact.md`, "A tool call becomes a call"): the bundle's entry
+//! the model's `host` selects, identifier, deadline from the setting (the model may only shorten), signature, and the
 //! `tools/call` request with `_meta`.
 
 use super::bundle::AgentKey;
@@ -21,6 +21,8 @@ pub struct ToolError(pub String);
 /// A call, signed, with the request that carries it.
 #[derive(Debug, Clone)]
 pub struct Prepared {
+    /// The bundle's entry the call is for and goes to: its `host` and `name` are the call's service, its `url` the target.
+    pub service: Service,
     pub id: CallId,
     pub call_hash: DocumentHash,
     pub deadline: Timestamp,
@@ -42,6 +44,7 @@ fn err(message: impl Into<String>) -> ToolError {
 
 /// What the model gave, checked against the tool's bounds. `params` and `claim` as given: no trimming.
 struct Arguments {
+    host: String,
     params: Vec<String>,
     claim: Option<String>,
     wait_seconds: Option<u64>,
@@ -54,10 +57,17 @@ fn read_arguments(tool: &Tool, arguments: &Value) -> Result<Arguments, ToolError
         Value::Object(m) => m,
         _ => return Err(err("arguments must be an object")),
     };
-    if let Some(unknown) = members.keys().find(|k| !["params", "claim", "wait_seconds"].contains(&k.as_str())) {
+    if let Some(unknown) = members.keys().find(|k| !["host", "params", "claim", "wait_seconds"].contains(&k.as_str())) {
         let shown: String = unknown.chars().take(40).collect();
-        return Err(err(format!("there is no argument `{shown}`; the arguments are params, claim and wait_seconds")));
+        return Err(err(format!(
+            "there is no argument `{shown}`; the arguments are host, params, claim and wait_seconds"
+        )));
     }
+    let host = match members.get("host") {
+        None => return Err(err("host is missing: name the host the call is for, one of the tool's hosts")),
+        Some(Value::String(h)) => h.clone(),
+        Some(_) => return Err(err("host must be a string, one of the tool's hosts")),
+    };
     let params = match members.get("params") {
         None => vec![],
         Some(Value::Array(items)) => items
@@ -88,7 +98,7 @@ fn read_arguments(tool: &Tool, arguments: &Value) -> Result<Arguments, ToolError
                 .ok_or_else(|| err("wait_seconds must be a whole number of seconds, 1 or more"))?,
         ),
     };
-    Ok(Arguments { params, claim, wait_seconds })
+    Ok(Arguments { host, params, claim, wait_seconds })
 }
 
 /// The seconds to wait: the setting, or what the model asked for if that is shorter, and never below the floor.
@@ -103,17 +113,22 @@ pub fn wait_seconds(settings: &Settings, asked: Option<u64>) -> u32 {
     }
 }
 
-/// Compose, sign and wrap one tool call for `tool` of `service`.
+/// Compose, sign and wrap one tool call for `tool` on the host its `host` argument names, one of the bundle's `services`.
 pub fn prepare(
     key: &AgentKey,
     settings: &Settings,
     clock: &dyn Clock,
     random: &dyn Random,
-    service: &Service,
+    services: &[Service],
     tool: &Tool,
     arguments: &Value,
 ) -> Result<Prepared, ToolError> {
     let args = read_arguments(tool, arguments)?;
+    // The model's string selects the entry and goes no further: the call's service and the URL are the entry's.
+    let Some(service) = tool.entry(services, &args.host) else {
+        let shown: String = args.host.chars().take(60).collect();
+        return Err(err(format!("`{shown}` is not one of this tool's hosts, which its schema lists under host")));
+    };
     let id = CallId::parse(&uuid_v4(random)).map_err(|e| err(format!("internal error: {e}")))?;
     let deadline = clock
         .now()
@@ -130,7 +145,8 @@ pub fn prepare(
     // Every other rule of the formats (the string rule, the sizes) is the parser's, and its text says which.
     let call = Call::compose(&content).map_err(|e| err(format!("the call is not valid: {e}")))?;
     let signature = key.sign_call(&call);
-    // `arguments` is built from the signed call, so it cannot differ from it; `wait_seconds` was pact's and is not sent.
+    // `arguments` is built from the signed call, so it cannot differ from it; `host` and `wait_seconds` were pact's and
+    // are not sent.
     let mut arguments = json!({"params": call.params()});
     if let Some(claim) = call.claim() {
         arguments["claim"] = json!(claim);
@@ -144,7 +160,7 @@ pub fn prepare(
             "progressToken": token(random),
         }
     });
-    Ok(Prepared { id, call_hash: call.hash(), deadline, params })
+    Ok(Prepared { service: service.clone(), id, call_hash: call.hash(), deadline, params })
 }
 
 #[cfg(test)]
@@ -163,10 +179,12 @@ mod tests {
         }
     }
 
-    pub(crate) fn tool() -> Tool {
+    /// `rt_procs` of `probe` on the bundle's entries 0 and 2 of [`services`].
+    fn tool() -> Tool {
         Tool {
             name: "rt_procs".into(),
-            service: 0,
+            service_name: "probe".into(),
+            hosts: vec![0, 2],
             wire_name: "rt_procs".into(),
             action: "rt procs".into(),
             title: None,
@@ -178,9 +196,17 @@ mod tests {
         }
     }
 
-    fn service() -> Service {
-        Service { host: "a.example".into(), name: "probe".into(), url: "http://127.0.0.1:1/mcp".into() }
+    fn services() -> Vec<Service> {
+        let entry =
+            |host: &str, name: &str, url: &str| Service { host: host.into(), name: name.into(), url: url.into() };
+        vec![
+            entry("a.example", "probe", "http://127.0.0.1:1/a"),
+            entry("b.example", "player", "http://127.0.0.1:1/b-player"),
+            entry("b.example", "probe", "http://127.0.0.1:1/b"),
+        ]
     }
+
+    const A: &str = "a.example";
 
     fn now() -> Timestamp {
         "2026-11-11T15:00:00Z".parse().unwrap()
@@ -198,7 +224,7 @@ mod tests {
     }
 
     fn prep(e: &Env, settings: &Settings, args: Value) -> Result<Prepared, ToolError> {
-        prepare(&e.key, settings, &Fixed(now()), &SystemRandomSource::default(), &service(), &tool(), &args)
+        prepare(&e.key, settings, &Fixed(now()), &SystemRandomSource::default(), &services(), &tool(), &args)
     }
 
     fn s() -> Settings {
@@ -208,7 +234,7 @@ mod tests {
     #[test]
     fn composes_a_call_the_service_and_the_broker_would_verify() {
         let e = env();
-        let p = prep(&e, &s(), json!({"params": ["pid=4711"], "claim": "why"})).unwrap();
+        let p = prep(&e, &s(), json!({"host": A, "params": ["pid=4711"], "claim": "why"})).unwrap();
         let meta = &p.params["_meta"];
         let call = Call::parse(STANDARD.decode(meta["procession/call"].as_str().unwrap()).unwrap()).unwrap();
         let sig = signature_from_base64(meta["procession/call_sig"].as_str().unwrap()).unwrap();
@@ -238,9 +264,53 @@ mod tests {
     }
 
     #[test]
+    fn a_call_for_a_host_is_signed_for_that_hosts_entry_and_goes_to_its_url() {
+        let e = env();
+        let p = prep(&e, &s(), json!({"host": "b.example", "params": ["pid=1"]})).unwrap();
+        // The entry of the tool's own type on that host: not the `player` on the same host.
+        assert_eq!(p.service, services()[2]);
+        let call =
+            Call::parse(STANDARD.decode(p.params["_meta"]["procession/call"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(call.service().principal(), "probe@b.example");
+        // `host` is pact's: it is not in what the service gets.
+        assert_eq!(p.params["arguments"], json!({"params": ["pid=1"]}));
+        assert_eq!(prep(&e, &s(), json!({"host": A})).unwrap().service, services()[0]);
+    }
+
+    #[test]
+    fn a_host_that_is_not_one_of_the_tools_hosts_is_an_error_and_signs_nothing() {
+        let e = env();
+        for (host, expected) in [
+            (None, "host is missing"),
+            (Some(json!(7)), "host must be a string"),
+            (Some(json!(["a.example"])), "host must be a string"),
+            (Some(json!(null)), "host must be a string"),
+            // Exact bytes only, and only the hosts of the tool's own type.
+            (Some(json!("A.EXAMPLE")), "is not one of this tool's hosts"),
+            (Some(json!("a.example ")), "is not one of this tool's hosts"),
+            (Some(json!("a.example\u{0}")), "is not one of this tool's hosts"),
+            (Some(json!("c.example")), "is not one of this tool's hosts"),
+            (Some(json!("")), "is not one of this tool's hosts"),
+        ] {
+            let mut args = json!({"params": ["pid=1"]});
+            if let Some(h) = host.clone() {
+                args["host"] = h;
+            }
+            let message = prep(&e, &s(), args).unwrap_err().0;
+            assert!(message.contains(expected), "{host:?}: {message}");
+        }
+        // An entry of another type on that host is never this tool's.
+        let mut t = tool();
+        t.hosts = vec![0, 1];
+        let args = json!({"host": "b.example"});
+        let r = prepare(&e.key, &s(), &Fixed(now()), &SystemRandomSource::default(), &services(), &t, &args);
+        assert!(r.unwrap_err().0.contains("is not one of this tool's hosts"));
+    }
+
+    #[test]
     fn params_is_always_present_and_claim_only_when_given() {
         let e = env();
-        for args in [json!({}), Value::Null, json!({"params": []})] {
+        for args in [json!({"host": A}), json!({"host": A, "params": []})] {
             let p = prep(&e, &s(), args).unwrap();
             assert_eq!(p.params["arguments"], json!({"params": []}));
         }
@@ -249,7 +319,11 @@ mod tests {
     #[test]
     fn the_model_may_only_shorten_the_wait() {
         let e = env();
-        let deadline = |args: Value, st: &Settings| prep(&e, st, args).unwrap().deadline.to_string();
+        let deadline = |args: Value, st: &Settings| {
+            let mut args = args;
+            args["host"] = json!(A);
+            prep(&e, st, args).unwrap().deadline.to_string()
+        };
         assert_eq!(deadline(json!({}), &s()), "2026-11-11T15:02:00Z");
         assert_eq!(deadline(json!({"wait_seconds": 30}), &s()), "2026-11-11T15:00:30Z");
         assert_eq!(deadline(json!({"wait_seconds": 120}), &s()), "2026-11-11T15:02:00Z");
@@ -268,7 +342,8 @@ mod tests {
         assert_eq!(deadline(json!({}), &Settings::new(600, None)), "2026-11-11T15:10:00Z");
         assert_eq!(wait_seconds(&s(), Some(u64::MAX)), 120);
         // `wait_seconds` is pact's and is not sent.
-        assert!(prep(&e, &s(), json!({"wait_seconds": 30})).unwrap().params["arguments"].get("wait_seconds").is_none());
+        let p = prep(&e, &s(), json!({"host": A, "wait_seconds": 30})).unwrap();
+        assert!(p.params["arguments"].get("wait_seconds").is_none());
     }
 
     #[test]
@@ -278,6 +353,7 @@ mod tests {
             (json!({"extra": 1}), "there is no argument `extra`"),
             (json!("x"), "arguments must be an object"),
             (json!([]), "arguments must be an object"),
+            (Value::Null, "host is missing"),
             (json!({"params": "pid=1"}), "params must be an array of strings"),
             (json!({"params": [1]}), "params must be an array of strings"),
             (json!({"params": ["a", "b", "c", "d"]}), "params has 4 items, at most 3"),
@@ -292,6 +368,10 @@ mod tests {
             (json!({"params": ["a\u{202e}b"]}), "bidirectional"),
             (json!({"claim": "line\nbreak"}), "control character"),
         ] {
+            let mut args = args;
+            if let Value::Object(m) = &mut args {
+                m.insert("host".into(), json!(A));
+            }
             let r = prep(&e, &s(), args.clone());
             let message = r.unwrap_err().0;
             assert!(message.contains(expected), "{args}: {message}");
@@ -301,13 +381,14 @@ mod tests {
     #[test]
     fn every_call_has_a_fresh_identifier() {
         let e = env();
-        let ids: Vec<String> = (0..20).map(|_| prep(&e, &s(), json!({})).unwrap().id.to_string()).collect();
+        let on_a = || json!({"host": A});
+        let ids: Vec<String> = (0..20).map(|_| prep(&e, &s(), on_a()).unwrap().id.to_string()).collect();
         let mut sorted = ids.clone();
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), 20);
         let tokens: Vec<String> = (0..5)
-            .map(|_| prep(&e, &s(), json!({})).unwrap().params["_meta"]["progressToken"].as_str().unwrap().to_owned())
+            .map(|_| prep(&e, &s(), on_a()).unwrap().params["_meta"]["progressToken"].as_str().unwrap().to_owned())
             .collect();
         assert!(tokens.windows(2).all(|w| w[0] != w[1]));
     }
@@ -322,8 +403,10 @@ mod tests {
         let mut largest = 0;
         for per_param in (1..=120).rev() {
             for items in (1..=64).rev() {
-                let args = json!({"params": vec!["\"".repeat(per_param); items], "claim": "\u{e9}".repeat(200)});
-                let Ok(p) = prepare(&e.key, &s(), &Fixed(now()), &SystemRandomSource::default(), &service(), &t, &args)
+                let args =
+                    json!({"host": A, "params": vec!["\"".repeat(per_param); items], "claim": "\u{e9}".repeat(200)});
+                let Ok(p) =
+                    prepare(&e.key, &s(), &Fixed(now()), &SystemRandomSource::default(), &services(), &t, &args)
                 else {
                     continue;
                 };

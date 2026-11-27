@@ -34,9 +34,9 @@ SH
 mark CALLER_MADE "$CALLER"
 
 say() { echo; echo ">>> $*"; }
-# pact_call TOOL JSON: prints pact's one line.
+# pact_call TOOL PARAMS: prints pact's one line; the arguments are this host and the JSON array PARAMS.
 # (stderr with stdout, and the exit code in PACT_RC: a failure shows everything pact said.)
-pact_call() { as_person "sh '$CALLER' call $1 '$2' 2>&1"; }
+pact_call() { as_person "sh '$CALLER' call $1 '{\"host\":\"$HOST\",\"params\":$2}' 2>&1"; }
 id_of() { printf '%s\n' "$1" | sed -n 's/.*"id":"\([0-9a-f-]\{36\}\)".*/\1/p' | head -1; }
 IDS=""
 # expect LABEL OUTPUT WANT: the outcome word of pact's result.
@@ -63,25 +63,25 @@ done
 
 # -- the calls ----------------------------------------------------------------------------------------------
 say "sys_kit: harmless, automatic: nothing to answer."
-R=$(pact_call sys_kit '{"params":[]}'); PACT_RC=$?; expect "sys_kit (automatic; the verb runs as root through the sudo rule)" "$R" done
+R=$(pact_call sys_kit '[]'); PACT_RC=$?; expect "sys_kit (automatic; the verb runs as root through the sudo rule)" "$R" done
 if printf '%s\n' "$R" | grep -q '"euid":0'; then pass "its answer says euid 0: the dispatcher ran as root"; else fail "its answer does not say euid 0; the whole answer follows"; show_output "${PACT_RC:-?}" "$R"; fi
 say "test_echo: harmless, automatic: nothing to answer."
-R=$(pact_call test_echo '{"params":["hello"]}'); PACT_RC=$?; expect "test_echo (automatic)" "$R" done
+R=$(pact_call test_echo '["hello"]'); PACT_RC=$?; expect "test_echo (automatic)" "$R" done
 if printf '%s\n' "$R" | grep -q 'hello'; then pass "its answer carries the argument"; else fail "its answer does not carry the argument; the whole answer follows"; show_output "${PACT_RC:-?}" "$R"; fi
 
 say "test_peak is rated at the top of a scale: pledge asks. In pledge's terminal answer  y  to the request and  y  to the presence check. This call waits for you."
-R=$(pact_call test_peak '{"params":[]}'); PACT_RC=$?; expect "test_peak, asked and confirmed" "$R" done
+R=$(pact_call test_peak '[]'); PACT_RC=$?; expect "test_peak, asked and confirmed" "$R" done
 
 say "test_peak again. This time answer  n  in pledge's terminal. This call waits for you."
-R=$(pact_call test_peak '{"params":[]}'); PACT_RC=$?; expect "test_peak, declined" "$R" declined
+R=$(pact_call test_peak '[]'); PACT_RC=$?; expect "test_peak, declined" "$R" declined
 
 say "test_read of /etc/hostname: a file outside the test's open place is rated secret: pledge asks. Answer  y  and  y. Its answer is a record with the file's bytes, which the service makes visible if they hold anything odd."
-R=$(pact_call test_read '{"params":["/etc/hostname"]}'); PACT_RC=$?; expect "test_read, asked and confirmed" "$R" done
+R=$(pact_call test_read '["/etc/hostname"]'); PACT_RC=$?; expect "test_read, asked and confirmed" "$R" done
 if printf '%s\n' "$R" | grep -q '"type":"file"'; then pass "its answer has a file record"; else fail "its answer has no file record; the whole answer follows"; show_output "${PACT_RC:-?}" "$R"; fi
 
 say "test_peak, the LONG one: pact gives up on a silent stream after 45 seconds; the service sends a comment every 15. WAIT at least 60 SECONDS in pledge's terminal before you answer  y  and  y. Start counting when the question appears."
 T0=$(date +%s)
-R=$(pact_call test_peak '{"params":[]}'); PACT_RC=$?; T1=$(date +%s)
+R=$(pact_call test_peak '[]'); PACT_RC=$?; T1=$(date +%s)
 expect "test_peak, answered late" "$R" done
 WAITED=$((T1 - T0))
 if [ "$WAITED" -ge 46 ]; then pass "the call lasted $WAITED s: past pact's 45 s idle timeout, so the service's keepalive comments arrived"; else fail "the call lasted only $WAITED s: not past pact's 45 s idle timeout, so it shows nothing about the keepalive (answer after 60 s)"; fi

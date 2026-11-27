@@ -10,14 +10,14 @@ use super::compose::prepare;
 use super::outcome::{Class, ModelResult, Outcome, from_response, from_transport_error, outcome_line};
 use super::rt::{Clock, Random};
 use super::transport::{CancelToken, Transport};
-use super::{MAX_WAITING, PROGRESS_TEXT, Service, Settings};
+use super::{MAX_HELD, MAX_WAITING, PROGRESS_TEXT, Service, Settings};
 use crate::exchange::LineReader;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 /// A message from the model's client is at most this long.
@@ -26,7 +26,7 @@ pub const MAX_MESSAGE: usize = 1024 * 1024;
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// What the model reads once, in plain words.
-pub const INSTRUCTIONS: &str = "These tools call services on other machines. A call may need your person's approval and then waits for it, up to its deadline. The first text of every result is one line of JSON with an outcome. done: it ran; the answer follows. declined: your person said no; do not repeat it unless they ask. refused: someone said no without asking your person; not-allowed means change your plan, invalid means fix the call, try-later means wait and ask again. expired: nothing was done; you may ask again as a new call after telling your person. unavailable: nothing was done, and trying again is safe. failed: the call was approved and the action was started, and it did not complete; there is no result and something may have happened on the host; do not repeat an action that changes something blindly, find out what happened first. unknown: the call was sent and whether it ran is not known; before you repeat anything that changes something, find out by a query.";
+pub const INSTRUCTIONS: &str = "These tools call services on other machines. Each tool takes the machine as its argument host, one of the hosts its schema lists, and one call is for one host. A call may need your person's approval and then waits for it, up to its deadline. The first text of every result is one line of JSON with an outcome. done: it ran; the answer follows. declined: your person said no; do not repeat it unless they ask. refused: someone said no without asking your person; not-allowed means change your plan, invalid means fix the call, try-later means wait and ask again. expired: nothing was done; you may ask again as a new call after telling your person. unavailable: nothing was done, and trying again is safe. failed: the call was approved and the action was started, and it did not complete; there is no result and something may have happened on the host; do not repeat an action that changes something blindly, find out what happened first. unknown: the call was sent and whether it ran is not known; before you repeat anything that changes something, find out by a query.";
 
 /// Everything a session needs; shared by the sessions of one `pact serve`.
 pub struct Context {
@@ -41,7 +41,7 @@ pub struct Context {
     pub log: Box<dyn Fn(&str) + Send + Sync>,
     /// How often a progress notification goes to the model's client while a call waits.
     pub progress_interval: Duration,
-    waiting: AtomicUsize,
+    places: Arc<Places>,
     rpc_id: AtomicU64,
 }
 
@@ -67,22 +67,102 @@ impl Context {
             random,
             log,
             progress_interval: super::PROGRESS_INTERVAL,
-            waiting: AtomicUsize::new(0),
+            places: Arc::default(),
             rpc_id: AtomicU64::new(1),
         }
     }
 
     /// Ask the services for their tools again.
     pub fn refresh(&self) {
-        match Catalogue::build(&self.services, &self.settings, &*self.transport) {
-            Ok((catalogue, dropped)) => {
-                dropped.iter().for_each(|d| (self.log)(d));
-                if let Ok(mut c) = self.catalogue.write() {
-                    *c = catalogue;
-                }
-            }
-            Err(e) => (self.log)(&format!("not refreshed: {e}")),
+        let (catalogue, dropped) = Catalogue::build(&self.services, &self.settings, &*self.transport);
+        dropped.iter().for_each(|d| (self.log)(d));
+        if let Ok(mut c) = self.catalogue.write() {
+            *c = catalogue;
         }
+    }
+}
+
+/// The places of the calls that wait (`MAX_WAITING`), and the calls held for one in the order they came (`MAX_HELD`).
+#[derive(Default)]
+struct Places {
+    state: Mutex<PlacesState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct PlacesState {
+    waiting: usize,
+    held: VecDeque<u64>,
+    next_ticket: u64,
+}
+
+/// A place taken, given back when dropped.
+struct Place<'a>(&'a Places);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.lock().waiting -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+/// Why a call got no place.
+enum NoPlace {
+    /// `MAX_HELD` calls are held already.
+    Full,
+    /// The call was cancelled while it was held.
+    Cancelled,
+}
+
+impl Places {
+    fn lock(&self) -> MutexGuard<'_, PlacesState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A place for one call: at once if one is free and nobody is held before it, else after the calls held before it,
+    /// held until then. Nothing of the call is composed or signed while it is held.
+    fn take(self: &Arc<Self>, cancel: &CancelToken) -> Result<Place<'_>, NoPlace> {
+        let mut s = self.lock();
+        if s.waiting < MAX_WAITING && s.held.is_empty() {
+            s.waiting += 1;
+            return Ok(Place(self));
+        }
+        if s.held.len() >= MAX_HELD {
+            return Err(NoPlace::Full);
+        }
+        let ticket = s.next_ticket;
+        s.next_ticket += 1;
+        s.held.push_back(ticket);
+        drop(s);
+        let places = Arc::clone(self);
+        cancel.on_cancel(move || {
+            // Under the lock, so that a holder between its check and its wait cannot miss it.
+            let _s = places.lock();
+            places.changed.notify_all();
+        });
+        let mut s = self.lock();
+        loop {
+            if cancel.is_cancelled() {
+                s.held.retain(|t| *t != ticket);
+                drop(s);
+                self.changed.notify_all();
+                return Err(NoPlace::Cancelled);
+            }
+            if s.waiting < MAX_WAITING && s.held.front() == Some(&ticket) {
+                s.held.pop_front();
+                s.waiting += 1;
+                drop(s);
+                // The next held call may find a place free too.
+                self.changed.notify_all();
+                return Ok(Place(self));
+            }
+            s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        self.lock().held.len()
     }
 }
 
@@ -224,41 +304,10 @@ pub fn call_once(ctx: &Context, name: &str, arguments: &Value) -> Value {
 }
 
 fn call(ctx: &Context, out: &Out, name: &str, params: &Value, cancel: &CancelToken) -> Value {
-    // At most 16 calls wait at once; the 17th is told to try later, and nothing is signed for it.
-    if ctx.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
-        ctx.waiting.fetch_sub(1, Ordering::SeqCst);
-        let line = outcome_line(Outcome::Refused(Class::TryLater), None);
-        return json!({"content": [{"type": "text", "text": line}], "isError": true});
-    }
-    let result = call_waiting(ctx, out, name, params, cancel);
-    ctx.waiting.fetch_sub(1, Ordering::SeqCst);
-    result
-}
-
-fn call_waiting(ctx: &Context, out: &Out, name: &str, params: &Value, cancel: &CancelToken) -> Value {
-    let found = ctx.catalogue.read().ok().and_then(|c| c.find(name).cloned());
-    let Some(tool) = found else {
-        // The model's own name, escaped and cut (`model_error` escapes the whole message again, so cut first).
-        let shown = p_ermit::text::escape_clipped(name, 60).text;
-        return ModelResult::model_error(&format!("there is no tool `{shown}`"));
-    };
-    let Some(service) = ctx.services.get(tool.service) else {
-        return ModelResult::model_error("there is no such tool");
-    };
-    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let prepared = match prepare(&ctx.key, &ctx.settings, &*ctx.clock, &*ctx.random, service, &tool, &arguments) {
-        Ok(p) => p,
-        Err(e) => return ModelResult::model_error(&e.0),
-    };
-    (ctx.log)(&format!(
-        "call {} {} to {}@{} until {}",
-        prepared.id, prepared.call_hash, service.name, service.host, prepared.deadline
-    ));
-    let request = prepared.request(ctx.rpc_id.fetch_add(1, Ordering::SeqCst));
-
-    // While it waits, the model's client hears every 15 seconds that it does; one fixed text, never a service's.
+    // While it is held or waits, the model's client hears every 15 seconds that it does; one fixed text, never a
+    // service's.
     let (stop, ticks) = mpsc::channel::<()>();
-    let posted = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         if let Some(token) = client_progress_token(params) {
             let interval = ctx.progress_interval;
             scope.spawn(move || {
@@ -269,10 +318,46 @@ fn call_waiting(ctx: &Context, out: &Out, name: &str, params: &Value, cancel: &C
                 }
             });
         }
-        let r = ctx.transport.post(service, &request, cancel);
+        // At most `MAX_WAITING` calls wait at once; one more is held, unsigned, until a place is free, so no deadline runs
+        // while it is held. Over `MAX_HELD` held, a call is told to try later, and nothing is signed for it.
+        let result = match ctx.places.take(cancel) {
+            Ok(place) => {
+                let result = call_waiting(ctx, name, params, cancel);
+                drop(place);
+                result
+            }
+            Err(NoPlace::Full) => {
+                (ctx.log)(&format!("a call was refused: {MAX_WAITING} calls wait and {MAX_HELD} are held"));
+                let line = outcome_line(Outcome::Refused(Class::TryLater), None);
+                json!({"content": [{"type": "text", "text": line}], "isError": true})
+            }
+            // Nobody reads it: a cancelled request gets no response.
+            Err(NoPlace::Cancelled) => ModelResult::model_error("the call was cancelled"),
+        };
         drop(stop); // wakes the ticker, which ends
-        r
-    });
+        result
+    })
+}
+
+fn call_waiting(ctx: &Context, name: &str, params: &Value, cancel: &CancelToken) -> Value {
+    let found = ctx.catalogue.read().ok().and_then(|c| c.find(name).cloned());
+    let Some(tool) = found else {
+        // The model's own name, escaped and cut (`model_error` escapes the whole message again, so cut first).
+        let shown = p_ermit::text::escape_clipped(name, 60).text;
+        return ModelResult::model_error(&format!("there is no tool `{shown}`"));
+    };
+    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+    let prepared = match prepare(&ctx.key, &ctx.settings, &*ctx.clock, &*ctx.random, &ctx.services, &tool, &arguments) {
+        Ok(p) => p,
+        Err(e) => return ModelResult::model_error(&e.0),
+    };
+    let service = &prepared.service;
+    (ctx.log)(&format!(
+        "call {} {} to {}@{} until {}",
+        prepared.id, prepared.call_hash, service.name, service.host, prepared.deadline
+    ));
+    let request = prepared.request(ctx.rpc_id.fetch_add(1, Ordering::SeqCst));
+    let posted = ctx.transport.post(service, &request, cancel);
     let (result, log) = match posted {
         Ok(response) => from_response(&response, &prepared.id),
         Err(e) => {
@@ -300,11 +385,16 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
-    use std::sync::Condvar;
     use std::sync::atomic::AtomicBool;
     use std::thread::JoinHandle;
 
     type Handler = dyn Fn(&Service, &Value, &CancelToken) -> Result<Value, TransportError> + Send + Sync;
+
+    const A: &str = "a.example";
+
+    fn on_a() -> Value {
+        json!({"host": A})
+    }
 
     fn schema() -> Value {
         json!({"type": "object", "properties": {"params": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 64}}, "claim": {"type": "string", "maxLength": 200}}, "additionalProperties": false})
@@ -347,7 +437,7 @@ mod tests {
                 move |s, r, c| if r["method"] == "tools/list" { Ok(listing()) } else { handler(s, r, c) },
             ));
         let settings = Settings::new(120, Some(1));
-        let (catalogue, _) = Catalogue::build(&services, &settings, &*transport).unwrap();
+        let (catalogue, _) = Catalogue::build(&services, &settings, &*transport);
         let mut ctx = Context::new(
             services,
             catalogue,
@@ -437,6 +527,7 @@ mod tests {
         {
             assert!(INSTRUCTIONS.contains(word), "{word}");
         }
+        assert!(INSTRUCTIONS.contains("argument host") && INSTRUCTIONS.contains("one call is for one host"));
         c.send(
             &json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}),
         );
@@ -450,6 +541,8 @@ mod tests {
         assert_eq!(r["result"]["tools"][0]["name"], "rt_procs");
         assert_eq!(r["result"]["tools"][0]["inputSchema"]["properties"]["params"]["maxItems"], 3);
         assert_eq!(r["result"]["tools"][0]["inputSchema"]["properties"]["wait_seconds"]["maximum"], 120);
+        assert_eq!(r["result"]["tools"][0]["inputSchema"]["properties"]["host"]["enum"], json!([A]));
+        assert_eq!(r["result"]["tools"][0]["inputSchema"]["required"], json!(["host"]));
         // Everything else is method not found, with the client's own id; notifications are ignored.
         for method in
             ["resources/list", "prompts/list", "sampling/createMessage", "completion/complete", "logging/setLevel"]
@@ -475,7 +568,7 @@ mod tests {
     fn a_tool_call_reaches_the_service_signed_and_the_answer_comes_back() {
         let e = env(|_, r, _| Ok(done(r, 0, r#"{"pid":1}"#)));
         let mut c = connect(&e.ctx);
-        c.call(7, "rt_procs", &json!({"params": ["pid=1"], "claim": "why", "wait_seconds": 30}), None);
+        c.call(7, "rt_procs", &json!({"host": A, "params": ["pid=1"], "claim": "why", "wait_seconds": 30}), None);
         let r = c.recv();
         assert_eq!(r["id"], 7);
         assert_eq!(r["result"]["isError"], false);
@@ -488,7 +581,7 @@ mod tests {
         let calls: Vec<_> = sent.iter().filter(|(_, r)| r["method"] == "tools/call").collect();
         assert_eq!(calls.len(), 1);
         let (service, request) = calls[0];
-        assert_eq!(service.host, "a.example");
+        assert_eq!(service, &e.ctx.services[0]);
         let params = &request["params"];
         assert_eq!(params["name"], "rt_procs");
         assert_eq!(params["arguments"], json!({"params": ["pid=1"], "claim": "why"}));
@@ -503,10 +596,13 @@ mod tests {
         let e = env(|_, _, _| unreachable!("nothing may be sent"));
         let mut c = connect(&e.ctx);
         for (i, (name, args, expected)) in [
-            ("rt_procs", json!({"params": ["a", "b", "c", "d"]}), "at most 3"),
-            ("rt_procs", json!({"nope": 1}), "no argument"),
-            ("rt_procs", json!({"params": [1]}), "array of strings"),
-            ("no_such", json!({}), "no tool"),
+            ("rt_procs", json!({"host": A, "params": ["a", "b", "c", "d"]}), "at most 3"),
+            ("rt_procs", json!({"host": A, "nope": 1}), "no argument"),
+            ("rt_procs", json!({"host": A, "params": [1]}), "array of strings"),
+            ("rt_procs", json!({"params": ["a"]}), "host is missing"),
+            ("rt_procs", json!({"host": 1, "params": ["a"]}), "host must be a string"),
+            ("rt_procs", json!({"host": "b.example", "params": ["a"]}), "not one of this tool's hosts"),
+            ("no_such", on_a(), "no tool"),
         ]
         .into_iter()
         .enumerate()
@@ -533,7 +629,7 @@ mod tests {
             let e2 = error.clone();
             let e = env(move |_, _, _| Err(e2.clone()));
             let mut c = connect(&e.ctx);
-            c.call(1, "rt_procs", &json!({}), None);
+            c.call(1, "rt_procs", &on_a(), None);
             let r = c.recv();
             let line = first_text(&r);
             assert_eq!(line["outcome"], outcome, "{error:?}");
@@ -568,7 +664,7 @@ mod tests {
             Err(TransportError::Lost("never cancelled".into()))
         });
         let mut c = connect(&e.ctx);
-        c.call(11, "rt_procs", &json!({}), None);
+        c.call(11, "rt_procs", &on_a(), None);
         started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         c.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 11, "reason": "changed my mind"}}));
         // The next thing the client hears is the answer to its next request, not to the cancelled one.
@@ -596,7 +692,7 @@ mod tests {
             Err(TransportError::Lost("gone".into()))
         });
         let mut c = connect(&e.ctx);
-        c.call(1, "rt_procs", &json!({}), None);
+        c.call(1, "rt_procs", &on_a(), None);
         started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         c.finish(); // closes its input: the server returns, having cancelled the call
         assert!(saw_cancel.load(Ordering::SeqCst));
@@ -617,7 +713,7 @@ mod tests {
             &["a.example"],
         );
         let mut c = connect(&e.ctx);
-        c.call(1, "rt_procs", &json!({}), Some(json!({"progressToken": "tok-1"})));
+        c.call(1, "rt_procs", &on_a(), Some(json!({"progressToken": "tok-1"})));
         let mut progress = vec![];
         let result = loop {
             let m = c.recv();
@@ -640,7 +736,7 @@ mod tests {
             assert!(p.get("id").is_none());
         }
         // A numeric token comes back as a number; with no token there is nothing.
-        c.call(2, "rt_procs", &json!({}), Some(json!({"progressToken": 5})));
+        c.call(2, "rt_procs", &on_a(), Some(json!({"progressToken": 5})));
         assert_eq!(
             loop {
                 let m = c.recv();
@@ -662,7 +758,7 @@ mod tests {
             &["a.example"],
         );
         let mut c = connect(&e.ctx);
-        c.call(1, "rt_procs", &json!({}), None);
+        c.call(1, "rt_procs", &on_a(), None);
         assert_eq!(c.recv()["id"], 1, "no notification came first");
         c.finish();
     }
@@ -677,14 +773,25 @@ mod tests {
             Ok(v)
         });
         let mut c = connect(&e.ctx);
-        c.call(1, "rt_procs", &json!({}), Some(json!({"progressToken": "t"})));
+        c.call(1, "rt_procs", &on_a(), Some(json!({"progressToken": "t"})));
         let r = c.recv();
         assert!(!r.to_string().contains("the service says hello"));
         c.finish();
     }
 
+    /// Polls `done` for up to ten seconds.
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..2000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("not reached: {what}");
+    }
+
     #[test]
-    fn the_seventeenth_call_waits_for_nobody_and_signs_nothing() {
+    fn a_call_over_the_waiting_limit_is_held_unsigned_until_a_place_is_free_and_then_runs() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let g = Arc::clone(&gate);
         let e = env(move |_, r, _| {
@@ -695,46 +802,58 @@ mod tests {
             }
             Ok(done(r, 0, "x"))
         });
+        let posted = || e.transport.sent().iter().filter(|(_, r)| r["method"] == "tools/call").count();
         let mut c = connect(&e.ctx);
-        for i in 0..16 {
-            c.call(100 + i, "rt_procs", &json!({}), None);
+        let waiting = MAX_WAITING as u64;
+        for i in 0..waiting {
+            c.call(100 + i, "rt_procs", &on_a(), None);
         }
-        // Wait until all sixteen are in the transport.
-        for _ in 0..2000 {
-            if e.transport.sent().iter().filter(|(_, r)| r["method"] == "tools/call").count() == 16 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        eventually("all places taken", || posted() == MAX_WAITING);
+        // Over the limit: held, and nothing of it composed, signed or sent.
+        c.call(200, "rt_procs", &on_a(), None);
+        c.call(201, "rt_procs", &on_a(), None);
+        eventually("two held", || e.ctx.places.held() == 2);
+        // A held call that is cancelled leaves its turn and is never signed.
+        c.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 201}}));
+        eventually("the cancelled one gone", || e.ctx.places.held() == 1);
+        // The held ones are bounded: one more than `MAX_HELD` is told to try later at once.
+        let held = MAX_HELD as u64;
+        for i in 1..held {
+            c.call(300 + i, "rt_procs", &on_a(), None);
         }
-        c.call(200, "rt_procs", &json!({}), None);
+        eventually("all held", || e.ctx.places.held() == MAX_HELD);
+        c.call(999, "rt_procs", &on_a(), None);
         let r = c.recv();
-        assert_eq!(r["id"], 200);
+        assert_eq!(r["id"], 999);
         let line = first_text(&r);
         assert_eq!((line["outcome"].clone(), line["reason"].clone()), (json!("refused"), json!("try-later")));
-        assert_eq!(
-            e.transport.sent().iter().filter(|(_, r)| r["method"] == "tools/call").count(),
-            16,
-            "nothing was signed for the 17th"
-        );
+        assert_eq!(posted(), MAX_WAITING, "nothing was sent for a held call");
         {
             let (lock, cv) = &*gate;
             *lock.lock().unwrap() = true;
             cv.notify_all();
         }
-        let mut ids: Vec<u64> = (0..16).map(|_| c.recv()["id"].as_u64().unwrap()).collect();
+        // Every call held then runs, as a place is free; the cancelled one never does.
+        let mut ids: Vec<u64> = (0..waiting + held)
+            .map(|_| {
+                let r = c.recv();
+                assert_eq!(first_text(&r)["outcome"], "done", "{r}");
+                r["id"].as_u64().unwrap()
+            })
+            .collect();
         ids.sort_unstable();
-        assert_eq!(ids, (100..116).collect::<Vec<_>>());
-        // And once they are done there is room again.
-        c.call(300, "rt_procs", &json!({}), None);
-        assert_eq!(first_text(&c.recv())["outcome"], "done");
+        let expected: Vec<u64> = (100..100 + waiting).chain([200]).chain(301..300 + held).collect();
+        assert_eq!(ids, expected);
+        assert_eq!(posted(), MAX_WAITING + MAX_HELD);
+        assert_eq!(e.ctx.places.held(), 0);
         c.finish();
     }
 
     #[test]
-    fn with_several_services_each_tool_goes_to_its_own() {
+    fn a_call_for_one_host_is_signed_for_it_and_goes_to_its_url_only() {
         let e = env_with(
             |s, r, _| {
-                let mut v = done(r, 0, &s.host);
+                let mut v = done(r, 0, &s.url);
                 v["result"]["isError"] = json!(false);
                 Ok(v)
             },
@@ -743,25 +862,25 @@ mod tests {
         );
         let mut c = connect(&e.ctx);
         c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
-        let names: Vec<String> = c.recv()["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(names, ["probe__a-example__rt_procs", "probe__b-example__rt_procs"]);
-        c.call(2, "probe__b-example__rt_procs", &json!({}), None);
+        let tools = c.recv()["result"]["tools"].clone();
+        assert_eq!(tools.as_array().unwrap().len(), 1, "one tool for both hosts: {tools}");
+        assert_eq!(tools[0]["name"], "rt_procs");
+        assert_eq!(tools[0]["inputSchema"]["properties"]["host"]["enum"], json!(["a.example", "b.example"]));
+        c.call(2, "rt_procs", &json!({"host": "b.example", "params": ["pid=1"]}), None);
         let r = c.recv();
-        assert_eq!(r["result"]["content"][1]["text"], "b.example");
-        c.call(3, "rt_procs", &json!({}), None);
-        assert_eq!(c.recv()["result"]["isError"], true, "the unprefixed name is not a tool here");
+        assert_eq!(r["result"]["content"][1]["text"], e.ctx.services[1].url);
+        c.call(3, "rt_procs", &json!({"host": "c.example"}), None);
+        assert_eq!(c.recv()["result"]["isError"], true, "a host that is not the tool's");
         c.finish();
         let sent = e.transport.sent();
-        let call = sent.iter().find(|(_, r)| r["method"] == "tools/call").unwrap();
-        assert_eq!(call.0.host, "b.example");
-        assert_eq!(call.1["params"]["name"], "rt_procs", "the service gets its own name");
+        let calls: Vec<_> = sent.iter().filter(|(_, r)| r["method"] == "tools/call").collect();
+        assert_eq!(calls.len(), 1, "the unknown host signed and sent nothing");
+        let (service, request) = calls[0];
+        assert_eq!(service, &e.ctx.services[1], "b.example's entry and URL only");
+        assert_eq!(request["params"]["name"], "rt_procs", "the service gets its own name");
+        assert_eq!(request["params"]["arguments"], json!({"params": ["pid=1"]}), "host is not sent");
         let signed =
-            Call::parse(STANDARD.decode(call.1["params"]["_meta"]["procession/call"].as_str().unwrap()).unwrap())
+            Call::parse(STANDARD.decode(request["params"]["_meta"]["procession/call"].as_str().unwrap()).unwrap())
                 .unwrap();
         assert_eq!(signed.service().principal(), "probe@b.example");
     }
@@ -796,22 +915,25 @@ mod tests {
         for structured in [false, true] {
             shape.store(structured, Ordering::SeqCst);
             id += 1;
-            c.call(id, "rt_procs", &json!({"params": ["a"], "claim": "c"}), None);
+            c.call(id, "rt_procs", &json!({"host": A, "params": ["a"], "claim": "c"}), None);
             lines.push(c.recv().to_string());
         }
         for p in &dirty {
             // The model's own names and arguments: an unknown tool, an unknown method, parameters with the probes.
             id += 1;
-            c.call(id, &format!("no{p}tool"), &json!({}), None);
+            c.call(id, &format!("no{p}tool"), &on_a(), None);
             lines.push(c.recv().to_string());
             id += 1;
             c.send(&json!({"jsonrpc": "2.0", "id": id, "method": format!("m{p}")}));
             lines.push(c.recv().to_string());
             id += 1;
-            c.call(id, "rt_procs", &json!({"params": [p], "claim": p}), None);
+            c.call(id, "rt_procs", &json!({"host": A, "params": [p], "claim": p}), None);
             lines.push(c.recv().to_string());
             id += 1;
-            c.call(id, "rt_procs", &json!({format!("k{p}"): p}), None);
+            c.call(id, "rt_procs", &json!({"host": A, format!("k{p}"): p}), None);
+            lines.push(c.recv().to_string());
+            id += 1;
+            c.call(id, "rt_procs", &json!({"host": p}), None);
             lines.push(c.recv().to_string());
         }
         c.finish();
@@ -873,7 +995,7 @@ mod tests {
     #[test]
     fn call_once_is_the_same_path() {
         let e = env(|_, r, _| Ok(done(r, 3, "x")));
-        let result = call_once(&e.ctx, "rt_procs", &json!({"params": ["a"]}));
+        let result = call_once(&e.ctx, "rt_procs", &json!({"host": A, "params": ["a"]}));
         assert_eq!(result["isError"], true);
         assert_eq!(serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()["rc"], 3);
         assert_eq!(e.transport.sent().iter().filter(|(_, r)| r["method"] == "tools/call").count(), 1);

@@ -566,7 +566,7 @@ fn every_tool_of_the_catalogue_passes_pacts_catalogue_with_nothing_dropped() {
     let listing = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": demo.listing()}});
     let transport = Memory::new(move |_, _, _| Ok(listing.clone()));
     let service = PactService { host: "a.example".into(), name: "demo".into(), url: "http://127.0.0.1:1/mcp".into() };
-    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport).unwrap();
+    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport);
     assert!(log.is_empty(), "{log:?}");
     assert_eq!(catalogue.tools.len(), demo.catalogue().len(), "nothing dropped");
     for spec in demo.catalogue() {
@@ -911,7 +911,7 @@ fn a_tool_with_positions_passes_pacts_catalogue_and_the_names_reach_what_the_cli
         serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": crate::service::catalogue::listing(&tools)}});
     let transport = Memory::new(move |_, _, _| Ok(listing.clone()));
     let service = PactService { host: "a.example".into(), name: "demo".into(), url: "http://127.0.0.1:1/mcp".into() };
-    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport).unwrap();
+    let (catalogue, log) = Catalogue::build(&[service], &PactSettings::new(120, None), &transport);
     assert!(log.is_empty(), "{log:?}");
     assert_eq!(catalogue.tools.len(), 2, "nothing dropped");
     let tool = catalogue.find("rt_procs").unwrap();

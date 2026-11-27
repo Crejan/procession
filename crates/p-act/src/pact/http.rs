@@ -669,7 +669,7 @@ mod tests {
         // The first two are good tools; a repeated key deep inside the second makes the whole listing refused.
         let body = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a_one","description":"d"},{"name":"b_two","description":"d","inputSchema":{"type":"object","type":"object"}}]}}"#;
         let Some(f) = listing(body) else { return };
-        let (catalogue, log) = Catalogue::build(&[service(&f.url)], &Settings::new(120, None), &quick()).unwrap();
+        let (catalogue, log) = Catalogue::build(&[service(&f.url)], &Settings::new(120, None), &quick());
         assert!(catalogue.tools.is_empty(), "no partial catalogue");
         assert!(log.len() == 1 && log[0].contains("twice") && log[0].contains("inputSchema"), "{log:?}");
     }

@@ -99,7 +99,8 @@ fn the_real_pact_calls_the_real_probe_over_http() {
     let server = runtime.spawn(accept_loop(listener, service, Limits::default(), shutdown));
 
     let (bundle, _) = pledge.start_agent(&dir, "bundle");
-    let told_by = |tool: &str, params: &[&str]| told(&pact_call(&bundle, tool, &json!({"params": params})));
+    let told_by =
+        |tool: &str, params: &[&str]| told(&pact_call(&bundle, tool, &json!({"host": HOST, "params": params})));
     let mut expected: Vec<(&str, Option<&str>)> = Vec::new();
 
     let echo = told_by("test_echo", &["via=http"]);

@@ -126,7 +126,9 @@ fn the_real_parts_against_each_other() {
     for expected in ["test_echo", "test_fail", "test_peak", "test_read", "sys_kit"] {
         assert!(names.contains(&expected.to_string()), "{expected} not in {names:?}");
     }
-    let call = |ctx: &Context, tool: &str, params: &[&str]| told(&call_once(ctx, tool, &json!({"params": params})));
+    let call = |ctx: &Context, tool: &str, params: &[&str]| {
+        told(&call_once(ctx, tool, &json!({"host": HOST, "params": params})))
+    };
     let mut expected: Vec<(&str, Option<&str>)> = Vec::new(); // what pledge's record must say, request by request
 
     // 1. `test echo` under a default delegation: harmless, automatic, done.

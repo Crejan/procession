@@ -238,7 +238,7 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
 
     // Approved: the person says yes (and yes to the presence check); the verb runs once, with what was approved.
     pledge.answer("y\ny\n");
-    let approved = told(&pact_call(&bundle, "test_peak", &json!({"params": ["via=broker"]})));
+    let approved = told(&pact_call(&bundle, "test_peak", &json!({"host": HOST, "params": ["via=broker"]})));
     assert!(is(&approved, "done", None), "{approved:?}\n{}", log.lock().unwrap().join("\n"));
     assert!(approved.rest.concat().contains("via=broker"), "{approved:?}");
     let id = approved.id.clone().expect("pact names the call");
@@ -260,7 +260,7 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
 
     // Declined: nothing is performed, and each part says so under the same request.
     pledge.answer("n\n");
-    let declined = told(&pact_call(&bundle, "test_peak", &json!({"params": ["via=broker-declined"]})));
+    let declined = told(&pact_call(&bundle, "test_peak", &json!({"host": HOST, "params": ["via=broker-declined"]})));
     assert!(is(&declined, "declined", None), "{declined:?}");
     let declined_id = declined.id.clone().expect("pact names the call");
     let line = service_line(&declined_id);
