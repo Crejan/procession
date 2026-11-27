@@ -214,8 +214,10 @@ fn assert_restores_with_matching_sha256(w: &Written, name: &str) {
     assert_eq!(summary.files as usize, want.values().filter(|v| !v.starts_with("->")).count());
     // each file one by one, as fundament's restore test does, to a path of its own
     for (path, sha) in want.iter().filter(|(_, v)| !v.starts_with("->")) {
+        // a name that is not UTF-8 has no string path; the whole-tree restore above covers it
+        let Some(rel) = path.to_str() else { continue };
         let one = w.scratch(&format!("{name}-one")).join("f");
-        w.engine.restore("latest", &w.path_in_snapshot(path.to_str().unwrap()), &one).unwrap();
+        w.engine.restore("latest", &w.path_in_snapshot(rel), &one).unwrap();
         assert_eq!(&sha256(&one), sha, "single file {}", path.display());
         fs::remove_dir_all(one.parent().unwrap()).unwrap();
     }
