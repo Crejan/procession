@@ -8,7 +8,8 @@
 #   sh /ci/inside/root-step.sh stage-a3       a3-run-cross.sh CHECKOUT; then the audit lines of probe, as syslog has them
 #   sh /ci/inside/root-step.sh stage-a-undo   undo.sh, then: is anything of Stage A left?
 #   sh /ci/inside/root-step.sh usher-linux-rt cargo test -p p-usher --test linux_rt as root; a test that skipped itself is a SKIP
-#   sh /ci/inside/root-step.sh package        ci/package/package.sh as the builder; the archive and its digests go to /ci/out/package
+#   sh /ci/inside/root-step.sh package        ci/package/package.sh as the builder, in a new, empty target; the archive and
+#                                             its digests go to /ci/out/package
 #   sh /ci/inside/root-step.sh collect        what goes back to the Mac, as one tar file, and printed
 # The names of accounts, groups and directories are never repeated here: where this script needs them (to see what an undo
 # left behind) it reads them from the workspace's own common.sh and b-common.sh. The exit code is the script's own; a
@@ -181,7 +182,7 @@ case "$WHICH" in
     # root's lands in the builder's target/. CARGO_HOME is the builder's: this step runs after every step that builds as
     # the builder. PUSHER_TESTS_STRICT is not in STRICT_ENV: a container without CAP_SYS_NICE makes this a SKIP, not a FAIL.
     need_checkout
-    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$WORK/target-root $STRICT_ENV cargo test -p p-usher --offline --test linux_rt -- --show-output"
+    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$ROOT_TARGET $STRICT_ENV cargo test -p p-usher --offline --test linux_rt -- --show-output"
     say_command "su - root -c '$COMMAND'"
     echo "root's effective capabilities (CapEff): $(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
     echo "online CPUs: $(cat /sys/devices/system/cpu/online 2>/dev/null)"
@@ -202,10 +203,13 @@ case "$WHICH" in
     ;;
 
   package)
-    # Built by the builder outside the checkout's tracked files; root copies the result to where collect packs it.
+    # Built by the builder in a target of its own, made empty first: what ships never comes from the build cache. Root
+    # copies the result to where collect packs it.
     need_checkout; need_script "$CHECKOUT/ci/package/package.sh"
-    PACKAGE_DIR=$WORK/package
-    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never sh ci/package/package.sh --offline --out $PACKAGE_DIR"
+    fresh_package_dirs "$BUILDER" || stop "cannot make $PACKAGE_TARGET and $PACKAGE_DIR empty for $BUILDER"
+    # usher-linux-rt ran cargo as root just before, on the builder's CARGO_HOME.
+    chown -R "$BUILDER:$BUILDER" "$CARGO_HOME_DIR" || stop "cannot give $CARGO_HOME_DIR back to $BUILDER"
+    COMMAND=$(package_command)
     say_command "su - $BUILDER -c '$COMMAND'"
     as_builder "$COMMAND"
     RC=$?

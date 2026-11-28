@@ -11,6 +11,10 @@ BUILDER=builder            # the account that builds and tests (made by the Cont
 WORK=/work                 # the work volume
 CHECKOUT=$WORK/procession  # the clone of the commit under test, owned by $BUILDER
 CARGO_HOME_DIR=$WORK/cargo-home   # the same path as CARGO_HOME in /etc/profile.d/ci-rust.sh
+TARGET_DIR=$WORK/target    # the builder's build output: CARGO_TARGET_DIR in /etc/profile.d/ci-target.sh (prepare writes it)
+ROOT_TARGET=$WORK/target-root     # root's build output (usher-linux-rt)
+PACKAGE_TARGET=$WORK/target-package   # the release build of the step package: new every time, never the cache
+PACKAGE_DIR=$WORK/package  # the archive the step package makes
 OUT=/ci/out                # what goes back to the Mac
 # Where a2-check-rule.sh looks for the audit lines besides the journal; the syslog step proves that one of them gets them.
 SYSLOG_FILES="/var/log/auth.log /var/log/syslog /var/log/messages /var/log/secure"
@@ -39,6 +43,16 @@ usher_rt_skips() { sed -n -e 's/^SKIPPED: //p' -e 's/^skipped: //p' "$1" 2>/dev/
 
 # as_builder COMMAND: as the builder in a login shell, so that cargo is on the PATH as /etc/profile.d puts it.
 as_builder() { su - "$BUILDER" -c "$1"; }
+
+# The release build never uses the build cache. fresh_package_dirs OWNER: PACKAGE_TARGET and PACKAGE_DIR removed and made
+# again, empty, for OWNER. package_command: what OWNER runs in the checkout, with CARGO_TARGET_DIR set over the profile's.
+fresh_package_dirs() {
+  rm -rf "$PACKAGE_TARGET" "$PACKAGE_DIR" || return 1
+  install -d -o "$1" -m 0755 "$PACKAGE_TARGET" "$PACKAGE_DIR"
+}
+package_command() {
+  echo "cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$PACKAGE_TARGET sh ci/package/package.sh --offline --out $PACKAGE_DIR"
+}
 
 # show_output RC OUTPUT: the whole of what a call printed and its exit code, indented, so that the cause is on the screen.
 show_output() {

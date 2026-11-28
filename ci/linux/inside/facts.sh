@@ -49,6 +49,7 @@ fact builder id "$BUILDER"
 fact rustc as_builder "rustc --version"
 fact cargo as_builder "cargo --version"
 fact clippy as_builder "cargo clippy --version"
+fact cargo-target-dir as_builder 'echo "${CARGO_TARGET_DIR:-not set}"'
 fact cc cc --version
 fact git git --version
 fact ssh ssh -V

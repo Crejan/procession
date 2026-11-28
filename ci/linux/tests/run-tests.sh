@@ -2,11 +2,15 @@
 # Tests of what can be tested without Apple's `container` tool and without Linux:
 #   sh ci/linux/tests/run-tests.sh
 # 1. `sh -n` on every script of ci/linux.
-# 2. The helpers of lib.sh (the result line, the names, the record of the steps).
-# 3. inside/step.sh and inside/clone-bundle.sh, which have nothing special to the container: the bundle is made from a
-#    checkout and from a LINKED WORK TREE of it (whose .git is a file), and cloned the way the prepare step does.
+# 2. The helpers of lib.sh (the result line, the names, the record of the steps, the cache's key, the limits).
+# 3. The scripts of inside/ that have nothing special to the container: step.sh (its limit too), clone-bundle.sh and
+#    move-checkout.sh (from a checkout and from a LINKED WORK TREE, whose .git is a file), cache.sh, and the package step's
+#    fresh target (common.sh).
 # 4. run.sh's own flow against tests/fake-container.sh, a stand-in that runs no container: which step runs after which, what a
-#    failure stops, what the exit code is, what is deleted, and that the checkout is not changed.
+#    failure stops, what the exit code is, what is deleted, the cache and its lock, the limits, and that the checkout is not
+#    changed.
+# The three durable checks are sections of their own: cache_is_never_shared_between_keys,
+# cache_is_mounted_by_one_container_at_a_time, release_binaries_never_come_from_the_cache.
 # Also ci/package/package.sh's guard against test features, its own function on hand-written cargo message lines.
 # WHAT THIS DOES NOT TEST: anything of the real tool, the image, or any step inside Linux. See README.md, "NEVER RUN".
 # It writes only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
@@ -30,6 +34,12 @@ same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', wanted '$3'";
 # has WHAT FILE TEXT: the file has a line containing the text.
 has() { if grep -qF -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1: '$3' is not in $2"; [ -f "$2" ] && sed 's/^/    | /' "$2"; fi; }
 hasnot() { if grep -qF -- "$3" "$2" 2>/dev/null; then bad "$1: '$3' is in $2"; else ok "$1"; fi; }
+# holds WHAT COMMAND...: the command (a test) is true.
+holds() { what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
+# gone WHAT PATH...: none of the paths exists. present WHAT PATH...: every one does.
+gone() { what=$1; shift; for p in "$@"; do if [ -e "$p" ]; then bad "$what: $p is there"; return; fi; done; ok "$what"; }
+present() { what=$1; shift; for p in "$@"; do if [ ! -e "$p" ]; then bad "$what: $p is not there"; return; fi; done; ok "$what"; }
+mtime() { stat -f %Fm "$1" 2>/dev/null || stat -c %.9Y "$1"; }
 
 # -- 1. syntax ------------------------------------------------------------------------------------------------------------
 echo "== sh -n"
@@ -104,14 +114,60 @@ show_file "exit code 3" "$T/r6" > "$T/shown"
 has "show_file says so when a step printed nothing" "$T/shown" "(it printed nothing)"
 has "show_file says how the step ended" "$T/shown" "ended with: exit code 3"
 
-# -- 3. step.sh and the bundle ------------------------------------------------------------------------------------------
+for s in image start copy-in unpack $INSIDE_STEPS copy-out cleanup; do check "step_timeout has a limit for $s" step_timeout "$s"; done
+refuse "step_timeout refuses a name that is not a step" step_timeout no-such-step
+check "valid_timeout clippy=60" valid_timeout clippy=60
+for v in clippy clippy= clippy=0 clippy=x =60 no-such-step=60; do refuse "valid_timeout refuses '$v'" valid_timeout "$v"; done
+same "limit_of: the default" "$(TIMEOUTS='' limit_of reserve-engine)" 7200
+same "limit_of: the last --timeout that names the step" "$(TIMEOUTS="clippy=5 fetch=9 clippy=7" limit_of clippy)" 7
+same "part_of_run: a default run has clippy" "$(part_of_run clippy 0 0 && echo yes)" yes
+same "part_of_run: a default run has no test-umask-002" "$(part_of_run test-umask-002 0 0 || echo no)" no
+same "part_of_run: --package adds package" "$(part_of_run package 0 1 && echo yes)" yes
+same "part_of_run: --package adds nothing else" "$(part_of_run reserve-engine 0 1 || echo no)" no
+same "part_of_run: --full has reserve-engine" "$(part_of_run reserve-engine 1 0 && echo yes)" yes
+
+S0=$(date +%s); run_limited 1 sleep 30 2>/dev/null; RL=$?
+same "run_limited stops a command past its limit, and says so with 124" "$RL" 124
+holds "run_limited returns soon after the limit" [ $(( $(date +%s) - S0 )) -lt 8 ]
+run_limited 30 sh -c 'exit 4'; same "run_limited returns the command's own exit code" "$?" 4
+S0=$(date +%s)
+same "run_limited passes the command's output through" "$(run_limited 30 echo out)" out
+holds "run_limited's watchdog holds no pipe of the caller open (it returns at once)" [ $(( $(date +%s) - S0 )) -lt 5 ]
+
+# -- 3. inside/: step.sh, the checkout, the cache, the package step ---------------------------------------------------------
 echo "== inside/step.sh"
-sh "$CI/inside/step.sh" demo sh -c 'printf "to stdout, no newline"; echo "to stderr" >&2; exit 7' > "$T/step.log" 2>"$T/step.err"
+STEPTMP=$T/steptmp; mkdir "$STEPTMP"
+step_sh() { env TMPDIR="$STEPTMP" sh "$CI/inside/step.sh" "$@"; }
+step_sh demo sh -c 'printf "to stdout, no newline"; echo "to stderr" >&2; exit 7' > "$T/step.log" 2>"$T/step.err"
 same "step.sh exits with the command's exit code" "$?" 7
 same "step.sh ends the output with the result line, although the command's last line had no newline" "$(result_rc "$T/step.log" demo)" 7
 has "step.sh joins standard error to standard output" "$T/step.log" "to stderr"
 same "step.sh writes nothing to standard error itself" "$(wc -c < "$T/step.err" | tr -d ' ')" 0
-refuse "step.sh without a command is refused" sh "$CI/inside/step.sh" demo
+refuse "step.sh without a command is refused" step_sh demo
+S0=$(date +%s)
+step_sh --timeout 30 demo sh -c 'echo quick; exit 5' > "$T/step-quick.log" 2>&1
+same "step.sh within its limit: the command's exit code" "$(result_rc "$T/step-quick.log" demo)" 5
+holds "step.sh within its limit returns at once, not at the limit" [ $(( $(date +%s) - S0 )) -lt 5 ]
+same "step.sh within its limit has no timeout line" "$(timeout_line "$T/step-quick.log")" ""
+S0=$(date +%s)
+step_sh --timeout 1 demo sh -c "sleep 30 & echo \$! > '$T/grandchild'; exec sleep 30" > "$T/step-late.log" 2>&1
+same "step.sh past its limit: rc=124" "$(result_rc "$T/step-late.log" demo)" 124
+holds "step.sh past its limit ends soon after it, not when the command would have" [ $(( $(date +%s) - S0 )) -lt 15 ]
+same "step.sh past its limit: the log says timeout" "$(timeout_line "$T/step-late.log")" "CI-LINUX-TIMEOUT step=demo limit=1"
+has "and why, in words" "$T/step-late.log" "timeout: the step ran past its limit of 1 s"
+if ps -e -o pid= >/dev/null 2>&1; then
+  if kill -0 "$(cat "$T/grandchild")" 2>/dev/null; then bad "step.sh past its limit: a process below the command is still running"; kill "$(cat "$T/grandchild")"
+  else ok "step.sh past its limit: the process below the command is stopped too"; fi
+else
+  echo "NOTE: not checked here: that step.sh stops the processes below a command (ps is not permitted in this shell; inside the container it reads /proc)"
+  kill "$(cat "$T/grandchild")" 2>/dev/null
+fi
+S0=$(date +%s)
+CI_STEP_GRACE=1 step_sh --timeout 1 demo sh -c 'trap "" TERM; exec sleep 30' > "$T/step-deaf.log" 2>&1
+same "step.sh: a command that ignores TERM gets KILL" "$(result_rc "$T/step-deaf.log" demo)" 124
+holds "and it ends after the grace, not when the command would have" [ $(( $(date +%s) - S0 )) -lt 10 ]
+check "step.sh --stop with no step running" step_sh --stop
+same "step.sh leaves no state of its own behind" "$(ls -A "$STEPTMP")" ""
 
 echo "== the commit as a bundle, from a checkout and from a linked work tree"
 g() { git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false "$@"; }
@@ -174,55 +230,186 @@ checkout_state "$REPO"
 same "checkout_state: one tracked file differs" "$DIRTY" 1
 g -C "$REPO" checkout -q -- Cargo.toml
 
+echo "== inside/move-checkout.sh: the kept checkout moved to the next commit by git"
+# clone1 is at the first commit. Left in it as a run might: a changed tracked file, an untracked one, an ignored one.
+UNCHANGED=$(mtime "$T/clone1/Cargo.lock")
+echo "changed by a test" >> "$T/clone1/Cargo.toml"
+echo stray > "$T/clone1/crates/left-by-a-test"
+mkdir "$T/clone1/target"; echo built > "$T/clone1/target/product"
+check "move-checkout.sh moves the kept checkout to the linked work tree's commit" sh "$CI/inside/move-checkout.sh" "$T/linked.bundle" "$T/clone1" "$LINKED_COMMIT"
+same "the checkout is at that commit" "$(git -C "$T/clone1" rev-parse HEAD)" "$LINKED_COMMIT"
+holds "the commit's new file is there" [ -f "$T/clone1/second.txt" ]
+same "the changed tracked file is the commit's again" "$(cat "$T/clone1/Cargo.toml")" "stands for Cargo.toml"
+gone "the untracked and the ignored file are gone" "$T/clone1/crates/left-by-a-test" "$T/clone1/target"
+same "a file the commits share was not written again (so cargo does not rebuild for it)" "$(mtime "$T/clone1/Cargo.lock")" "$UNCHANGED"
+refuse "move-checkout.sh stops if the bundle is not of the commit it was told" sh "$CI/inside/move-checkout.sh" "$T/repo.bundle" "$T/clone1" "$LINKED_COMMIT"
+has "and says both commits" "$T/last.out" "STOP: the checkout is at $REPO_COMMIT"
+mkdir "$T/not-a-checkout"
+refuse "move-checkout.sh stops where there is no kept checkout" sh "$CI/inside/move-checkout.sh" "$T/repo.bundle" "$T/not-a-checkout" "$REPO_COMMIT"
+
+echo "== cache_is_never_shared_between_keys"
+D0=sha256:$(printf '%064d' 0)
+k() { cache_key "$1" "$2" "$3" | cache_name; }
+BASE=$(k img:a "$D0" "1 1")
+case "$BASE" in procession-ci-cache-[0-9]*) ok "cache_is_never_shared_between_keys: the name is procession-ci-cache-<CRC>: $BASE" ;; *) bad "cache_is_never_shared_between_keys: the name: $BASE" ;; esac
+same "cache_is_never_shared_between_keys: the same key, the same cache" "$(k img:a "$D0" "1 1")" "$BASE"
+holds "cache_is_never_shared_between_keys: another image tag (toolchain, Containerfile), another cache" [ "$(k img:b "$D0" "1 1")" != "$BASE" ]
+holds "cache_is_never_shared_between_keys: another image digest (the image built again), another cache" [ "$(k img:a sha256:"$(printf '%064d' 1)" "1 1")" != "$BASE" ]
+holds "cache_is_never_shared_between_keys: another Cargo.lock, another cache" [ "$(k img:a "$D0" "2 1")" != "$BASE" ]
+# shellcheck disable=SC2034
+holds "cache_is_never_shared_between_keys: another layout, another cache" [ "$( CACHE_LAYOUT=2; k img:a "$D0" "1 1")" != "$BASE" ]
+same "image_digest takes the digest from what image inspect printed" "$(printf '[{"id": "%s"}]\n' "$D0" > "$T/inspect"; image_digest "$T/inspect")" "$D0"
+printf '[{"stand-in": true}]\n' > "$T/inspect-none"
+refuse "image_digest: none there, none made up" image_digest "$T/inspect-none"
+same "lock_sum is of the commit's Cargo.lock, not the work tree's" "$(echo changed >> "$REPO/Cargo.lock"; lock_sum "$REPO" "$REPO_COMMIT"; g -C "$REPO" checkout -q -- Cargo.lock)" "$(git -C "$REPO" show "$REPO_COMMIT:Cargo.lock" | cksum | awk '{print $1 " " $2}')"
+
+# inside/cache.sh on a stand-in for /work.
+cache_work() {
+  rm -rf "$T/work"; mkdir -p "$T/work/cargo-home/registry" "$T/work/target/debug/deps" "$T/work/target/debug/.fingerprint" \
+    "$T/work/target/tmp" "$T/work/target-root/debug" "$T/work/procession/.git" "$T/work/target-package/release" "$T/work/package" "$T/work/lost+found"
+  echo crate > "$T/work/cargo-home/registry/crate"; echo lib > "$T/work/target/debug/deps/libx.rlib"
+  echo fp > "$T/work/target/debug/.fingerprint/x"; echo old > "$T/work/target/debug/pledge"
+  echo t > "$T/work/target/tmp/left"; echo old > "$T/work/target-root/debug/linux_rt"
+  echo old > "$T/work/target-package/release/player"; echo old > "$T/work/package/old.tar.gz"
+  echo stray > "$T/work/stray"; echo dot > "$T/work/.dotfile"
+}
+printf 'procession-linux-ci cache layout 1\nimage a\nimage-digest d\ncargo-lock 1 1\n' > "$T/key-a"
+printf 'procession-linux-ci cache layout 1\nimage a\nimage-digest d\ncargo-lock 2 1\n' > "$T/key-b"
+cache_work; cp "$T/key-b" "$T/work/KEY"
+CI_CACHE_FULL=101 sh "$CI/inside/cache.sh" "$T/work" "$T/key-a" > "$T/cache.out" 2>&1
+same "cache_is_never_shared_between_keys: a volume made for another key (a CRC that collides, too) is cold" "$(sed -n 's/^FACT cache=\([a-z-]*\).*/\1/p' "$T/cache.out")" cold
+gone "cache_is_never_shared_between_keys: nothing of the other key is left: no crate, no build output, no checkout" \
+  "$T/work/cargo-home" "$T/work/target" "$T/work/target-root" "$T/work/procession"
+holds "cache_is_never_shared_between_keys: the volume now holds this run's key" cmp -s "$T/work/KEY" "$T/key-a"
+holds "lost+found stays" [ -d "$T/work/lost+found" ]
+cache_work
+CI_CACHE_FULL=101 sh "$CI/inside/cache.sh" "$T/work" "$T/key-a" > "$T/cache.out" 2>&1
+same "cache_is_never_shared_between_keys: a volume with no key is cold too" "$(sed -n 's/^FACT cache=\([a-z-]*\).*/\1/p' "$T/cache.out")" cold
+gone "and is emptied" "$T/work/target" "$T/work/cargo-home"
+cache_work; cp "$T/key-a" "$T/work/KEY"
+CI_CACHE_FULL=101 sh "$CI/inside/cache.sh" "$T/work" "$T/key-a" > "$T/cache.out" 2>&1
+same "the same key is warm" "$(sed -n 's/^FACT cache=\([a-z-]*\).*/\1/p' "$T/cache.out")" warm
+present "warm: the crates, the build output and the checkout are kept" "$T/work/cargo-home/registry/crate" "$T/work/target/debug/deps/libx.rlib" \
+  "$T/work/target/debug/.fingerprint/x" "$T/work/procession/.git"
+gone "warm: the binaries cargo copied into debug/ (last build wins) and target/tmp are removed" \
+  "$T/work/target/debug/pledge" "$T/work/target-root/debug/linux_rt" "$T/work/target/tmp"
+gone "warm: everything else on /work is removed, dot files too" "$T/work/stray" "$T/work/.dotfile"
+cache_work; cp "$T/key-a" "$T/work/KEY"
+CI_CACHE_FULL=0 sh "$CI/inside/cache.sh" "$T/work" "$T/key-a" > "$T/cache.out" 2>&1
+same "a warm cache over its fill limit is reset" "$(sed -n 's/^FACT cache=\([a-z-]*\).*/\1/p' "$T/cache.out")" reset-full
+gone "reset: the build output goes" "$T/work/target" "$T/work/target-root"
+present "reset: the crates stay" "$T/work/cargo-home/registry/crate"
+
+echo "== release_binaries_never_come_from_the_cache"
+cache_work; cp "$T/key-a" "$T/work/KEY"
+CI_CACHE_FULL=101 sh "$CI/inside/cache.sh" "$T/work" "$T/key-a" > /dev/null 2>&1
+gone "release_binaries_never_come_from_the_cache: a run with the cache starts without the release target and archive of the last" \
+  "$T/work/target-package" "$T/work/package"
+# The package step's own functions (inside/common.sh), on a stand-in for /work with a stale release build and the cache's.
+cache_work
+mkdir -p "$T/work/procession/ci/package"
+cat > "$T/work/procession/ci/package/package.sh" <<'STUB'
+#!/bin/sh
+# Stand-in for package.sh: what the build would see.
+{ echo "target=$CARGO_TARGET_DIR"; echo "args=$*"; echo "in-target=$(ls -A "$CARGO_TARGET_DIR" | tr '\n' ' ')"; } > "$PACKAGE_SEEN"
+STUB
+(
+  . "$CI/inside/common.sh"
+  # shellcheck disable=SC2034
+  WORK=$T/work CHECKOUT=$T/work/procession
+  # shellcheck disable=SC2034
+  TARGET_DIR=$WORK/target PACKAGE_TARGET=$WORK/target-package PACKAGE_DIR=$WORK/package
+  fresh_package_dirs "$(id -un)" || exit 1
+  # CARGO_TARGET_DIR is the cache's, as /etc/profile.d/ci-target.sh sets it for the builder's login shells.
+  env CARGO_TARGET_DIR="$TARGET_DIR" PACKAGE_SEEN="$T/package.seen" sh -c "$(package_command)"
+) > "$T/package.out" 2>&1
+has "release_binaries_never_come_from_the_cache: package.sh builds in its own target, not the cache's" "$T/package.seen" "target=$T/work/target-package"
+has "release_binaries_never_come_from_the_cache: that target is empty when the build starts" "$T/package.seen" "in-target="
+same "release_binaries_never_come_from_the_cache: nothing of an older release build is in it" "$(sed -n 's/^in-target=//p' "$T/package.seen" | tr -d ' ')" ""
+holds "release_binaries_never_come_from_the_cache: no older archive is left where the new one goes" [ ! -e "$T/work/package/old.tar.gz" ]
+has "release_binaries_never_come_from_the_cache: the step package uses those functions" "$CI/inside/root-step.sh" 'fresh_package_dirs "$BUILDER"'
+has "and builds with their command" "$CI/inside/root-step.sh" 'COMMAND=$(package_command)'
+
 # -- 4. run.sh against the stand-in --------------------------------------------------------------------------------------
 echo "== run.sh against the stand-in (no container runs)"
 BIN=$T/bin; mkdir "$BIN"
 printf '#!/bin/sh\nexec sh "%s/tests/fake-container.sh" "$@"\n' "$CI" > "$BIN/container-stand-in"
-chmod 0755 "$BIN/container-stand-in"
+# The df stand-in: the free space the stand-in's state says (default 200 GiB).
+cat > "$BIN/df-stand-in" <<'DF'
+#!/bin/sh
+kib=$(cat "$FAKE_STATE/free-kib" 2>/dev/null) || kib=209715200
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "stand-in 999999999 1 $kib 1% /"
+DF
+chmod 0755 "$BIN/container-stand-in" "$BIN/df-stand-in"
 N=0
+SHARED=
 # (--cpus is always given here: the default reads `sysctl -n hw.ncpu`, which a sandboxed shell may be denied. The default itself
 # is therefore not exercised by these tests.)
-# drive NAME [VAR=VALUE...] -- [RUN.SH ARGUMENTS...]: one run of run.sh against a fresh stand-in. Sets RC, OUTDIR, STATE, SCREEN.
+# drive NAME [VAR=VALUE...] -- [RUN.SH ARGUMENTS...]: one run of run.sh against the stand-in, a fresh one unless SHARED names
+# the state of an earlier one (the tool's volumes and containers, the lock). Sets RC, OUTDIR, STATE, SCREEN.
 drive() {
   N=$((N + 1)); label=$1; shift
-  STATE=$T/state$N; OUTDIR=$T/out$N; SCREEN=$T/screen$N; mkdir "$STATE"
+  if [ -n "$SHARED" ]; then STATE=$SHARED; else STATE=$T/state$N; mkdir "$STATE"; fi
+  OUTDIR=$T/out$N; SCREEN=$T/screen$N
   vars=
   while [ "$1" != -- ]; do vars="$vars $1"; shift; done
   shift
   # shellcheck disable=SC2086
-  env FAKE_STATE="$STATE" CONTAINER_BIN="$BIN/container-stand-in" $vars sh "$CI/run.sh" --cpus 4 --out "$OUTDIR" "$@" > "$SCREEN" 2>&1
+  env FAKE_STATE="$STATE" CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_DF="$BIN/df-stand-in" CI_LINUX_STATE="$STATE/home" \
+    $vars sh "$CI/run.sh" --cpus 4 --out "$OUTDIR" "$@" > "$SCREEN" 2>&1
   RC=$?
   echo "-- $label: exit code $RC"
 }
+# tool_in STATE ARGUMENT...: the stand-in, as the operator would call the tool by hand.
+tool_in() { s=$1; shift; env FAKE_STATE="$s" sh "$CI/tests/fake-container.sh" "$@"; }
 state_of() { status_of "$OUTDIR/steps.tsv" "$1"; }
+steps_run() { awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv"; }
+volumes() { ls "$STATE/volumes" 2>/dev/null | tr '\n' ' '; }
+containers() { ls "$STATE/containers" 2>/dev/null | tr '\n' ' '; }
 before() { g -C "$REPO" status --porcelain --ignored; find "$REPO" -type f ! -path '*/.git/*' | sort; }
+IMAGE_TAG=$(image_tag 1.97.0 "$CI/Containerfile")
+# key_name CHECKOUT [DIGEST]: the cache's name a run of that checkout's commit must use.
+key_name() { cache_key "$IMAGE_TAG" "${2:-$D0}" "$(lock_sum "$1" "$(git -C "$1" rev-parse HEAD)")" | cache_name; }
+CACHE1=$(key_name "$REPO")
+
+DEFAULT_STEPS="image start copy-in unpack prepare fetch test-umask-022 clippy pact-guard player-service admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect copy-out cleanup"
+FULL_STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect copy-out cleanup"
 
 before > "$T/before"
-drive "every step passes" -- "$REPO"
+drive "a default run, every step passes" -- "$REPO"
 same "exit code 0 when every step passed" "$RC" 0
 has "RESULT.txt says PASSED" "$OUTDIR/RESULT.txt" "RESULT: PASSED"
+same "the steps of a default run, in order" "$(steps_run)" "$DEFAULT_STEPS "
+has "RESULT.txt names the steps that are not part of a default run, as such" "$OUTDIR/RESULT.txt" "not part of this run (--full adds them): test-umask-002 test-umask-077 clippy-sets probe-test-verbs reserve-engine package"
+hasnot "and they are not in the table of steps" "$OUTDIR/steps.tsv" "reserve-engine"
+has "the screen names them too" "$SCREEN" "not part of this run (--full adds them):"
 has "RESULT.txt has the commit" "$OUTDIR/RESULT.txt" "commit:        $REPO_COMMIT"
 has "RESULT.txt has the architecture the prepare step wrote" "$OUTDIR/RESULT.txt" "architecture=aarch64"
 has "RESULT.txt says that the earlier runs were on x86-64" "$OUTDIR/RESULT.txt" "x86-64"
 has "RESULT.txt names the image" "$OUTDIR/RESULT.txt" "image:         procession-linux-ci:rust-1.97.0-c"
 has "RESULT.txt counts the untracked file that was not tested" "$OUTDIR/RESULT.txt" "untracked:     1 file(s)"
-has "RESULT.txt holds the logs whole" "$OUTDIR/RESULT.txt" "==================== test-umask-077: PASS"
-STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect copy-out cleanup"
-same "the steps, in order" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "$STEPS "
-[ ! -e "$STATE/container" ] && [ ! -e "$STATE/volume" ] && ok "the container and the volume were deleted" || bad "the container or the volume is still there"
+has "RESULT.txt holds the logs whole" "$OUTDIR/RESULT.txt" "==================== test-umask-022: PASS"
+has "RESULT.txt names the build cache and that it was cold" "$OUTDIR/RESULT.txt" "build cache:   $CACHE1, cold"
+has "RESULT.txt has the free space" "$OUTDIR/RESULT.txt" "free space:    200 GiB at the start, 200 GiB at the end"
+has "RESULT.txt has the step limits" "$OUTDIR/RESULT.txt" "test-umask-022=3600"
+has "the cache volume was made with its cap" "$STATE/calls" "volume create -s 40g --label procession-ci-key=${CACHE1#procession-ci-cache-} $CACHE1"
+has "the container has the cache as /work" "$STATE/calls" "--volume $CACHE1:/work"
+has "the prepare step was told the cache is used" "$STATE/calls" "prepare.sh $REPO_COMMIT 1.97.0 cached"
+has "each step inside runs with its limit" "$STATE/calls" "step.sh --timeout 3600 test-umask-022 sh /ci/inside/user-step.sh test 022"
+same "the container was deleted, and the build cache stays" "$(containers)|$(volumes)" "|$CACHE1 "
+holds "the lock was released" [ ! -e "$STATE/home/cache.lock" ]
 [ ! -e "$OUTDIR/stage" ] && ok "the staging directory was removed" || bad "the staging directory is still there"
 [ -s "$OUTDIR/results.tar" ] && ok "the packed file from the container is in the result directory" || bad "no results.tar"
 tar -tf "$STATE/in.tar" > "$T/in.list" 2>&1
 has "what was copied in holds the bundle" "$T/in.list" "head.bundle"
 has "what was copied in holds the steps' scripts" "$T/in.list" "inside/step.sh"
+has "what was copied in holds the cache's key" "$T/in.list" "cache-key"
 hasnot "what was copied in holds no Apple metadata file" "$T/in.list" "._"
-has "the test run was asked for with umask 077" "$STATE/calls" "user-step.sh test 077"
-has "clippy per feature set is its own step, after the workspace's clippy" "$STATE/calls" "step.sh clippy-sets sh /ci/inside/user-step.sh clippy-sets"
-same "step_script: clippy-sets" "$(step_script clippy-sets)" "user-step.sh clippy-sets"
-has "player service is its own step, after probe-test-verbs" "$STATE/calls" "step.sh player-service sh /ci/inside/user-step.sh player-service"
+has "player service is its own step, after pact-guard" "$STATE/calls" "step.sh --timeout 1800 player-service sh /ci/inside/user-step.sh player-service"
 has "and it builds p-layer with the feature service-tests" "$CI/inside/user-step.sh" "cargo test -p p-layer --offline --features service-tests"
-has "the repository engine is its own step, after player-service" "$STATE/calls" "step.sh reserve-engine sh /ci/inside/user-step.sh reserve-engine"
-has "and it builds p-reserve-core and p-reserve with the engine" "$CI/inside/user-step.sh" "cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests"
+has "the repository engine builds p-reserve-core and p-reserve with the engine" "$CI/inside/user-step.sh" "cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests"
+same "step_script: clippy-sets" "$(step_script clippy-sets)" "user-step.sh clippy-sets"
 has "the image is asked to have node: the Containerfile installs nodejs" "$CI/Containerfile" " nodejs "
 has "prepare refuses an image without node" "$CI/inside/prepare.sh" "restic cc node; do"
 has "the facts say node's version" "$CI/inside/facts.sh" "fact node node --version"
@@ -231,29 +418,44 @@ hasnot "no feature set is named in ci/linux's step" "$CI/inside/user-step.sh" "h
 has "the container's clippy sets are ci/clippy-sets.txt" "$CI/../../crates/p-act/proposals/clippy-sets.sh" "SETS=ci/clippy-sets.txt"
 has "the sweep's clippy sets are the same list" "$CI/../sweep/sweep.sh" "done < ci/clippy-sets.txt"
 has "the container was started with --init and the work volume" "$STATE/calls" "--init"
+has "the release workflow can read the Rust version (RUST= at the start of a line)" "$CI/run.sh" "RUST=1.97.0"
 before > "$T/after"
 if cmp -s "$T/before" "$T/after"; then ok "the checkout is as it was: no file added, removed or reported changed by git"; else bad "the run changed the checkout"; diff "$T/before" "$T/after" | sed 's/^/    | /'; fi
 
-drive "one test run fails" FAKE_FAIL_STEP=test-umask-002 -- "$REPO"
+drive "--full" -- --full "$REPO"
+same "exit code 0" "$RC" 0
+same "the steps of --full, in order" "$(steps_run)" "$FULL_STEPS "
+has "RESULT.txt says it was the full run" "$OUTDIR/RESULT.txt" "run:           full (--full)"
+has "the test run was asked for with umask 077" "$STATE/calls" "user-step.sh test 077"
+has "clippy per feature set is its own step, after the workspace's clippy" "$STATE/calls" "step.sh --timeout 3600 clippy-sets sh /ci/inside/user-step.sh clippy-sets"
+has "the repository engine is its own step, with its own limit" "$STATE/calls" "step.sh --timeout 7200 reserve-engine sh /ci/inside/user-step.sh reserve-engine"
+has "package runs through root-step.sh" "$STATE/calls" "step.sh --timeout 3600 package sh /ci/inside/root-step.sh package"
+
+drive "one test run fails" FAKE_FAIL_STEP=test-umask-022 -- "$REPO"
 same "exit code 1 when a step failed" "$RC" 1
 has "RESULT.txt says FAILED" "$OUTDIR/RESULT.txt" "RESULT: FAILED"
+same "the failed step is FAIL" "$(state_of test-umask-022)" FAIL
+same "clippy after it still ran" "$(state_of clippy)" PASS
+same "Stage A still ran" "$(state_of stage-a3)" PASS
+has "the screen shows the failed step's whole output" "$SCREEN" "| CI-LINUX-RESULT step=test-umask-022 rc=3"
+has "and that the cache can be ruled out" "$SCREEN" "to rule the cache out:  sh $CI/run.sh --fresh"
+same "the container was deleted after a failure" "$(containers)" ""
+drive "--full: a test run of --full fails" FAKE_FAIL_STEP=test-umask-002 -- --full "$REPO"
 same "the failed step is FAIL" "$(state_of test-umask-002)" FAIL
 same "the test run after it still ran" "$(state_of test-umask-077)" PASS
-same "Stage A still ran" "$(state_of stage-a3)" PASS
-has "the screen shows the failed step's whole output" "$SCREEN" "| CI-LINUX-RESULT step=test-umask-002 rc=3"
-[ ! -e "$STATE/container" ] && ok "the container was deleted after a failure" || bad "the container stayed after a failure"
 
 drive "prepare fails" FAKE_FAIL_STEP=prepare -- "$REPO"
 same "exit code 1" "$RC" 1
 for s in fetch test-umask-022 clippy admin-check admin-undo syslog stage-a1 stage-a-undo collect copy-out; do same "$s is NOT-RUN after prepare failed" "$(state_of "$s")" NOT-RUN; done
 same "cleanup still ran" "$(state_of cleanup)" PASS
-has "RESULT.txt says that kernel and architecture are unknown... no: prepare printed them before it failed" "$OUTDIR/RESULT.txt" "architecture=aarch64"
+has "RESULT.txt has what prepare printed before it failed" "$OUTDIR/RESULT.txt" "architecture=aarch64"
 
 drive "the image does not build" FAKE_FAIL_STEP=image -- "$REPO"
 same "exit code 1" "$RC" 1
 same "start is NOT-RUN" "$(state_of start)" NOT-RUN
 has "RESULT.txt says kernel and architecture are unknown" "$OUTDIR/RESULT.txt" "UNKNOWN: the prepare step did not get as far"
 hasnot "no container was started" "$STATE/calls" "run --detach"
+holds "the lock was released" [ ! -e "$STATE/home/cache.lock" ]
 
 drive "a1 fails" FAKE_FAIL_STEP=stage-a1 -- "$REPO"
 same "exit code 1" "$RC" 1
@@ -287,7 +489,7 @@ same "exit code 1: a skipped step is not a pass" "$RC" 1
 same "the step is SKIP" "$(state_of usher-linux-rt)" SKIP
 has "RESULT.txt says INCOMPLETE" "$OUTDIR/RESULT.txt" "RESULT: INCOMPLETE"
 has "RESULT.txt says why" "$OUTDIR/RESULT.txt" "the stand-in's tests skipped themselves"
-has "the step ran as root, through root-step.sh" "$STATE/calls" "step.sh usher-linux-rt sh /ci/inside/root-step.sh usher-linux-rt"
+has "the step ran as root, through root-step.sh" "$STATE/calls" "usher-linux-rt sh /ci/inside/root-step.sh usher-linux-rt"
 same "collect still ran" "$(state_of collect)" PASS
 drive "linux_rt skips and fails" FAKE_SKIP_STEP=usher-linux-rt FAKE_FAIL_STEP=usher-linux-rt -- "$REPO"
 same "a skip line with a failed command is FAIL" "$(state_of usher-linux-rt)" FAIL
@@ -295,8 +497,7 @@ has "RESULT.txt says FAILED" "$OUTDIR/RESULT.txt" "RESULT: FAILED"
 
 drive "--package: the archive step is asked for" -- --package "$REPO"
 same "exit code 0" "$RC" 0
-same "package runs after the tests and before collect" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "${STEPS%collect copy-out cleanup}package collect copy-out cleanup "
-has "the step ran through root-step.sh" "$STATE/calls" "step.sh package sh /ci/inside/root-step.sh package"
+same "package runs after the tests and before collect, and nothing else of --full" "$(steps_run)" "${DEFAULT_STEPS%collect copy-out cleanup}package collect copy-out cleanup "
 drive "--package: the archive step fails" FAKE_FAIL_STEP=package -- --package "$REPO"
 same "exit code 1" "$RC" 1
 same "collect still ran" "$(state_of collect)" PASS
@@ -305,27 +506,163 @@ drive "the copy out fails" FAKE_FAIL_STEP=copy-out -- "$REPO"
 same "exit code 1" "$RC" 1
 same "copy-out is FAIL" "$(state_of copy-out)" FAIL
 
+echo "== --fresh"
+drive "--fresh" -- --fresh "$REPO"
+same "exit code 0" "$RC" 0
+has "RESULT.txt says no build cache was used" "$OUTDIR/RESULT.txt" "build cache:   none (--fresh)"
+has "a volume of its own was made, with --work-size's default" "$STATE/calls" "volume create -s 60g procession-ci-"
+same "and deleted with the container: nothing is left" "$(containers)|$(volumes)" "|"
+has "the prepare step was told fresh" "$STATE/calls" "1.97.0 fresh"
+tar -tf "$STATE/in.tar" | grep -q cache-key && bad "--fresh copied a cache's key in" || ok "--fresh copies no cache's key in"
+holds "--fresh takes no lock" [ ! -e "$STATE/home" ]
+drive "--work-size without --fresh" -- --work-size 80g "$REPO"
+same "exit code 2: the cache's size is fixed" "$RC" 2
+drive "no image digest can be read" FAKE_NO_DIGEST=1 -- "$REPO"
+same "exit code 0: the run goes as --fresh" "$RC" 0
+has "and RESULT.txt says why" "$OUTDIR/RESULT.txt" "build cache:   none (no image digest in what container image inspect printed"
+same "nothing is left of it" "$(containers)|$(volumes)" "|"
+
+echo "== cache_is_never_shared_between_keys: the runs"
+mkdir "$T/keys"; SHARED=$T/keys
+drive "first run with the cache" -- "$REPO"
+same "cache_is_never_shared_between_keys: the first run builds in the volume of its key" "$(volumes)" "$CACHE1 "
+drive "the same commit again" -- "$REPO"
+has "cache_is_never_shared_between_keys: the same key reuses its cache, warm" "$OUTDIR/RESULT.txt" "build cache:   $CACHE1, warm"
+has "a warm run needs no new volume" "$SCREEN" "build cache: $CACHE1 (there: it is reused)"
+echo "changed" >> "$REPO/Cargo.lock"; g -C "$REPO" commit -q -a -m "another Cargo.lock"
+CACHE2=$(key_name "$REPO")
+holds "another Cargo.lock in the commit gives another name" [ "$CACHE2" != "$CACHE1" ]
+drive "a commit with another Cargo.lock" -- "$REPO"
+same "exit code 0" "$RC" 0
+has "cache_is_never_shared_between_keys: another Cargo.lock mounts another cache" "$STATE/calls" "--volume $CACHE2:/work"
+has "cache_is_never_shared_between_keys: and that one is cold" "$OUTDIR/RESULT.txt" "build cache:   $CACHE2, cold"
+same "cache_is_never_shared_between_keys: the old cache is deleted, one is kept" "$(volumes)" "$CACHE2 "
+has "RESULT.txt says which cache was deleted" "$OUTDIR/RESULT.txt" "deleted, made for another key: $CACHE1"
+CACHE3=$(key_name "$REPO" "sha256:$(printf '%064d' 3)")
+drive "the image built again (another digest)" FAKE_DIGEST="sha256:$(printf '%064d' 3)" -- "$REPO"
+has "cache_is_never_shared_between_keys: another image digest mounts another cache" "$STATE/calls" "--volume $CACHE3:/work"
+same "and only that one is left" "$(volumes)" "$CACHE3 "
+tool_in "$T/keys" volume create procession-ci-20261120-100446-67848
+drive "a volume of an older single run is there" FAKE_DIGEST="sha256:$(printf '%064d' 3)" -- "$REPO"
+has "it is named, with how to delete it" "$SCREEN" "container volume delete procession-ci-20261120-100446-67848"
+same "and not deleted by the run" "$(volumes)" "procession-ci-20261120-100446-67848 $CACHE3 "
+SHARED=
+
+echo "== free space on the Mac"
+mkdir "$T/space"; SHARED=$T/space
+echo $((40 * 1048576)) > "$T/space/free-kib"
+drive "a cold run with 40 GiB free" -- "$REPO"
+same "exit code 2: refused" "$RC" 2
+has "the STOP line says how much is free and needed" "$SCREEN" "STOP: the Mac has 40 GiB free"
+hasnot "no container was started" "$STATE/calls" "run --detach"
+holds "the lock was released" [ ! -e "$STATE/home/cache.lock" ]
+echo $((200 * 1048576)) > "$T/space/free-kib"
+drive "a cold run with 200 GiB free" -- "$REPO"
+same "exit code 0" "$RC" 0
+echo $((40 * 1048576)) > "$T/space/free-kib"
+drive "a warm run with 40 GiB free" -- "$REPO"
+same "exit code 0: a warm run needs less" "$RC" 0
+has "but it warns" "$SCREEN" "WARN: the Mac has 40 GiB free"
+has "and names the cache, with how to drop it" "$SCREEN" "--drop-cache"
+drive "--fresh with 40 GiB free" -- --fresh "$REPO"
+same "exit code 2: --fresh builds everything" "$RC" 2
+echo $((200 * 1048576)) > "$T/space/free-kib"
+drive "the disk fills during the run" FAKE_LOW_AFTER=test-umask-022 -- "$REPO"
+same "exit code 1" "$RC" 1
+same "the step during which it filled is as it ended" "$(state_of test-umask-022)" PASS
+same "the next step is NOT-RUN" "$(state_of clippy)" NOT-RUN
+has "with the reason" "$OUTDIR/steps.tsv" "the Mac has 5 GiB free: a step now could fail from EIO, not from the commit"
+same "Stage A is NOT-RUN" "$(state_of stage-a1)" NOT-RUN
+same "collect still runs" "$(state_of collect)" PASS
+same "copy-out still runs" "$(state_of copy-out)" PASS
+same "cleanup still runs" "$(state_of cleanup)" PASS
+SHARED=
+
+echo "== step limits"
+drive "a step past its limit" FAKE_TIMEOUT=clippy -- --timeout clippy=7 "$REPO"
+same "exit code 1" "$RC" 1
+same "the step is FAIL" "$(state_of clippy)" FAIL
+has "with the cause timeout" "$OUTDIR/steps.tsv" "timeout: past its limit of 7 s, stopped inside the container"
+has "it was given the limit of --timeout" "$STATE/calls" "step.sh --timeout 7 clippy"
+same "the run goes on with the next step" "$(state_of pact-guard)" PASS
+same "and to its end" "$(state_of cleanup)" PASS
+drive "container exec does not return" FAKE_HANG=clippy CI_LINUX_BACKSTOP=1 -- --timeout clippy=1 "$REPO"
+same "exit code 1" "$RC" 1
+has "the step is FAIL with the cause timeout" "$OUTDIR/steps.tsv" "timeout: past its limit of 1 s, and container exec did not return"
+has "run.sh stopped the step inside" "$STATE/calls" "sh /ci/inside/step.sh --stop"
+same "the container answered, so the run goes on" "$(state_of pact-guard)" PASS
+if kill -0 "$(cat "$STATE/hang.pid")" 2>/dev/null; then bad "the container exec that did not return is still running"; kill "$(cat "$STATE/hang.pid")"; else ok "the container exec that did not return was stopped"; fi
+drive "--timeout with a step that does not exist" -- --timeout no-such-step=5 "$REPO"
+same "exit code 2" "$RC" 2
+
+echo "== cache_is_mounted_by_one_container_at_a_time"
+mkdir "$T/lockrun"
+env FAKE_STATE="$T/lockrun" FAKE_HANG=clippy CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_DF="$BIN/df-stand-in" \
+  CI_LINUX_STATE="$T/lockrun/home" sh "$CI/run.sh" --cpus 4 --out "$T/out-first" "$REPO" > "$T/screen-first" 2>&1 &
+FIRST=$!
+n=0
+while [ ! -s "$T/lockrun/hang.pid" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+holds "the first run is in a step" [ -s "$T/lockrun/hang.pid" ]
+SHARED=$T/lockrun
+drive "a second run while the first uses the cache" -- "$REPO"
+same "cache_is_mounted_by_one_container_at_a_time: the second run stops (exit code 2)" "$RC" 2
+has "cache_is_mounted_by_one_container_at_a_time: and says which run has the cache" "$SCREEN" "the run with pid $FIRST uses it"
+same "cache_is_mounted_by_one_container_at_a_time: only the first run started a container" "$(grep -c 'run --detach' "$T/lockrun/calls")" 1
+holds "the second run made no result directory" [ ! -e "$OUTDIR" ]
+kill -TERM "$FIRST"; wait "$FIRST"; FIRST_RC=$?
+same "the interrupted run ends with 143" "$FIRST_RC" 143
+same "the interrupted run deleted its container, and the cache stays" "$(containers)|$(volumes)" "|$CACHE2 "
+holds "cache_is_mounted_by_one_container_at_a_time: the interrupted run released the lock" [ ! -e "$T/lockrun/home/cache.lock" ]
+if kill -0 "$(cat "$T/lockrun/hang.pid")" 2>/dev/null; then bad "the interrupted run left its container exec running"; kill "$(cat "$T/lockrun/hang.pid")"; else ok "the interrupted run stopped its container exec"; fi
+has "and said what it did" "$T/screen-first" "deleted the container"
+drive "a run after the interrupted one" -- "$REPO"
+same "exit code 0" "$RC" 0
+has "warm: the interrupted run left the cache usable" "$OUTDIR/RESULT.txt" "build cache:   $CACHE2, warm"
+SHARED=
+
+mkdir "$T/kept"; SHARED=$T/kept
 drive "--keep" -- --keep "$REPO"
 same "exit code 0" "$RC" 0
-[ -e "$STATE/container" ] && [ -e "$STATE/volume" ] && ok "--keep leaves the container and the volume" || bad "--keep deleted something"
+KEPT_NAME=$(containers | tr -d ' ')
+case "$KEPT_NAME" in procession-ci-2*) ok "--keep leaves the container" ;; *) bad "--keep left: '$KEPT_NAME'" ;; esac
 hasnot "--keep calls no delete" "$STATE/calls" "delete"
-has "--keep prints how to delete" "$SCREEN" "container delete --force"
-
+has "--keep prints how to delete" "$SCREEN" "container delete --force $KEPT_NAME"
+has "--keep says the kept container holds the cache" "$SCREEN" "it has the build cache $CACHE2 mounted"
 has "--keep prints how to run one step again, with the container's name" "$SCREEN" "--only STEP --container procession-ci-"
-has "RESULT.txt has, per step, how the driver started it" "$OUTDIR/RESULT.txt" "sh /ci/inside/step.sh test-umask-077 sh /ci/inside/user-step.sh test 077"
+has "RESULT.txt has, per step, how the driver started it" "$OUTDIR/RESULT.txt" "sh /ci/inside/step.sh --timeout 1800 clippy sh /ci/inside/user-step.sh clippy"
 has "RESULT.txt has, per step, the command the step says it ran inside" "$OUTDIR/RESULT.txt" "inside, as root:  the stand-in's command of stage-a2"
-has "the prepare step was given the commit and the Rust version" "$STATE/calls" "prepare.sh $REPO_COMMIT 1.97.0"
+has "cache_is_mounted_by_one_container_at_a_time: the lock stays with the kept container" "$STATE/home/cache.lock/owner" "container=$KEPT_NAME keep=1"
+drive "a run while a kept container has the cache" -- "$REPO"
+same "cache_is_mounted_by_one_container_at_a_time: it stops (exit code 2)" "$RC" 2
+has "cache_is_mounted_by_one_container_at_a_time: and says how to free the cache" "$SCREEN" "container delete --force $KEPT_NAME"
+same "cache_is_mounted_by_one_container_at_a_time: no second container was started" "$(grep -c 'run --detach' "$STATE/calls")" 1
+env FAKE_STATE="$T/kept" CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_STATE="$T/kept/home" sh "$CI/run.sh" --drop-cache > "$T/screen-drop" 2>&1
+same "cache_is_mounted_by_one_container_at_a_time: --drop-cache is refused while the kept container has the cache" "$?" 2
+same "and the cache is still there" "$(volumes)" "$CACHE2 "
+tool_in "$T/kept" delete --force "$KEPT_NAME"
+drive "a run after the kept container was deleted" -- "$REPO"
+same "exit code 0: the lock of the kept container is taken over" "$RC" 0
+has "and the screen says so" "$SCREEN" "note: taking over the lock"
+env FAKE_STATE="$T/kept" CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_STATE="$T/kept/home" sh "$CI/run.sh" --drop-cache > "$T/screen-drop" 2>&1
+same "--drop-cache: exit code 0" "$?" 0
+has "--drop-cache says what it deleted" "$T/screen-drop" "deleted the build cache $CACHE2"
+same "no cache is left" "$(volumes)" ""
+env FAKE_STATE="$T/kept" CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_STATE="$T/kept/home" sh "$CI/run.sh" --drop-cache --fresh > "$T/screen-drop" 2>&1
+same "--drop-cache with anything else: exit code 2" "$?" 2
+SHARED=
 
+echo "== --only"
 drive "--only: one step in a kept container" -- --only clippy --container kept-one "$REPO"
 same "exit code 0" "$RC" 0
-same "the steps: the scripts copied in and unpacked, then the one step" "$(awk -F '\t' '{ printf "%s ", $1 }' "$OUTDIR/steps.tsv")" "copy-in unpack clippy "
-has "the step ran in the container that was named" "$STATE/calls" "exec kept-one sh /ci/inside/step.sh clippy sh /ci/inside/user-step.sh clippy"
+same "the steps: the scripts copied in and unpacked, then the one step" "$(steps_run)" "copy-in unpack clippy "
+has "the step ran in the container that was named" "$STATE/calls" "exec kept-one sh /ci/inside/step.sh --timeout 1800 clippy sh /ci/inside/user-step.sh clippy"
 for word in build "run --detach" "volume create" delete; do hasnot "--only calls no '$word'" "$STATE/calls" "$word"; done
 tar -tf "$STATE/in.tar" > "$T/only.list" 2>&1
 has "--only copies the scripts in afresh" "$T/only.list" "inside/root-step.sh"
 hasnot "--only does not copy a bundle in" "$T/only.list" "head.bundle"
 has "RESULT.txt says that this was one step, not a run" "$OUTDIR/RESULT.txt" "THIS IS ONE STEP, clippy"
 [ ! -e "$OUTDIR/stage" ] && ok "the staging directory was removed" || bad "the staging directory is still there"
+holds "--only takes no lock: the kept container holds it" [ ! -e "$STATE/home" ]
 drive "--only: the step fails" FAKE_FAIL_STEP=stage-a2 -- --only stage-a2 --container kept-one "$REPO"
 same "exit code 1" "$RC" 1
 hasnot "a failed --only deletes nothing" "$STATE/calls" "delete"
@@ -339,12 +676,16 @@ has "a STOP line lists the steps" "$SCREEN" "the steps are: prepare fetch"
 drive "--only without --container" -- --only clippy "$REPO"
 same "exit code 2" "$RC" 2
 has "a STOP line says they go together" "$SCREEN" "go together"
+drive "--only with --full" -- --only clippy --container kept-one --full "$REPO"
+same "exit code 2" "$RC" 2
 for s in $INSIDE_STEPS; do check "step_script knows $s" step_script "$s"; done
 refuse "step_script refuses a name that is not a step" step_script cleanup
-COMMIT=abc RUST=1.2.3
-same "step_script: prepare gets the commit and the Rust version" "$(step_script prepare)" "prepare.sh abc 1.2.3"
+# shellcheck disable=SC2034
+COMMIT=abc RUST=1.2.3 CACHE_MODE=cached
+same "step_script: prepare gets the commit, the Rust version and the cache mode" "$(step_script prepare)" "prepare.sh abc 1.2.3 cached"
 same "step_script: a test run gets its umask" "$(step_script test-umask-002)" "user-step.sh test 002"
 
+echo "== refusals"
 drive "the services are not started" FAKE_STATUS_DOWN=1 -- "$REPO"
 same "exit code 2" "$RC" 2
 has "a STOP line says how to start them" "$SCREEN" "container system start"
@@ -371,7 +712,7 @@ has "a STOP line names the missing file" "$SCREEN" "has no Cargo.lock"
 
 mkdir "$T/full"; echo old > "$T/full/RESULT.txt"
 STATE=$T/state-full; mkdir "$STATE"
-env FAKE_STATE="$STATE" CONTAINER_BIN="$BIN/container-stand-in" sh "$CI/run.sh" --cpus 4 --out "$T/full" "$REPO" > "$T/screen-full" 2>&1
+env FAKE_STATE="$STATE" CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_DF="$BIN/df-stand-in" CI_LINUX_STATE="$STATE/home" sh "$CI/run.sh" --cpus 4 --out "$T/full" "$REPO" > "$T/screen-full" 2>&1
 same "exit code 2 for a result directory that is not empty" "$?" 2
 same "the older result is untouched" "$(cat "$T/full/RESULT.txt")" old
 env FAKE_STATE="$STATE" CONTAINER_BIN="$BIN/container-stand-in" sh "$CI/run.sh" --no-such-option > "$T/screen-opt" 2>&1
@@ -383,6 +724,8 @@ env FAKE_STATE="$STATE" CONTAINER_BIN="$T/no-such-tool" sh "$CI/run.sh" --cpus 4
 same "exit code 2 when the tool is not installed" "$?" 2
 has "and the STOP line names the tool" "$T/screen-tool" "the container tool is not on the PATH"
 check "--help" sh "$CI/run.sh" --help
+has "--help says --fresh --full before a release" "$T/last.out" "sh ci/linux/run.sh --fresh --full"
+has "--help lists the default limits" "$T/last.out" "reserve-engine=7200"
 
 # -- the package script's guard against test features, its own function on cargo's message lines -----------------------
 echo "== package.sh: no test feature in a packaged build"
