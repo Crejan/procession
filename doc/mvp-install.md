@@ -1592,25 +1592,20 @@ remove the drop-in. Neither drop-in has been tried anywhere.
 Where the code today and what the roll-out's side asks do not meet, or a
 point is open. Neither side is bent here.
 
-1. **The owner and mode of a TLS key.** Settled for this installation,
-   and confirmed by the roll-out's side, whose roles assert the same rule
-   and take no read group: the key is owned by the service's account, mode
-   0600, on both guests (`page-svc` on the broker guest,
-   `player-svc` on the p-layer guest); certificates and the root are
-   root's, 0644. Open for later:
-   the roll-out's host TLS gives the key to a group at 0640, which the
-   shared service layer refuses. `read_pair` in
-   `crates/p-act/src/service/http_tls.rs` reads the key with
-   `read_secret_checked`, and `check_secret_owner_and_mode` in
-   `crates/p-ermit/src/settings.rs` refuses a file with any permission bit
-   for group or others, and one owned by neither root nor the running
+1. **The owner and mode of a TLS key.** Settled, and the rule is not
+   widened. `read_pair` in `crates/p-act/src/service/http_tls.rs` reads
+   the key with `read_secret_checked`, and `check_secret_owner_and_mode`
+   in `crates/p-ermit/src/settings.rs` refuses a file with any permission
+   bit for group or others, and one owned by neither root nor the running
    user; a key owned by root at 0600 passes the rule and cannot be opened
-   by the service's account at all, so the account's own file at 0600 (or
-   0400) is the one form it takes. Whether the roll-out delivers a key
-   file per service or the rule is widened is not decided, and nothing is
-   widened meanwhile. `page` itself applies no rule to `tls_key` today
-   (`prepare` in `crates/p-age/src/main.rs` reads it as a plain file) and
-   gets the same secret rule later.
+   by the service's account at all. This installation gives the key to
+   the service's account at 0600 on both guests (`page-svc` on the broker
+   guest, `player-svc` on the p-layer guest); certificates and the root
+   are root's, 0644. The roll-out does not hand a service the host's key
+   file in place: a drop-in gives it to the unit with `LoadCredential=`
+   (point 6). `page` itself applies no rule to `tls_key` today (`prepare`
+   in `crates/p-age/src/main.rs` reads it as a plain file) and gets the
+   same secret rule later.
 2. **Section 6 against the roll-out's text on the hand-made TLS**, where
    the code decides. `page` takes the first private key of a key file
    that holds several; only the shared layer refuses a second one and a
@@ -1639,15 +1634,24 @@ point is open. Neither side is bent here.
    section 2 (`SiteFile` in `crates/p-age/src/site.rs`): lists, no
    `services`, no `ca`, no `settings`. `crates/p-age/SPEC.md` says the
    forms freeze with stage 3.
-6. **A TLS key from systemd's credentials**, after the first installation.
-   For a later switch to TLS from a site CA, the roll-out's side proposes
-   `LoadCredential=`. The secret rule (`check_secret_owner_and_mode` in
-   `crates/p-ermit/src/settings.rs`: a regular file, no permission bit for
-   group or others, owned by root or the running user) takes a file owned
-   by the service's account at 0400. Whether systemd delivers that, or a
-   root-owned file with an access list, is to be seen on a Debian 13 guest:
-   in a unit with `LoadCredential=` and `User=`, run `stat -c '%U %G %a'`
-   and `getfacl` on the file under `$CREDENTIALS_DIRECTORY`.
+6. **A TLS key from systemd's credentials.** Decided by the operator on
+   2026-11-28 and built by the roll-out: every site has its own CA, and
+   both guests take their TLS pair from it. A drop-in `tls.conf` gives
+   the unit (`page.service`, `p-layer-agents.service`) the host's key with
+   `LoadCredential=tls.key:<the host's key>`; systemd copies it at each
+   start into `/run/credentials/<unit>/`, and the settings name `tls_key`
+   there; the certificate and the root are read in place. The copy is
+   made only at start, so a new key needs a restart, which the roll-out
+   does; a renewed certificate under the same key is read again within a
+   minute. A unit's credentials exist only while it runs, so the roll-out
+   runs `check` in a transient unit given the same credential. Not
+   verified: whether the copy passes the secret rule (a regular file, no
+   permission bit for group or others, owned by root or the running
+   user). systemd delivers it either owned by the account at 0400, which
+   passes, or root-owned with an access list for the account, which shows
+   as a group bit and is refused. The roll-out's hand check H10 sees it
+   on each guest. If it finds the key refused, how the rule changes here
+   is not decided, and nothing is widened meanwhile.
 
 Settled on 2026-11-24 and built here: the administrators' group reaches
 the unit through a drop-in, not through the shipped unit; both programs

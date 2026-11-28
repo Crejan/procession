@@ -7,14 +7,17 @@ After=network.target p-layer.service
 Type=simple
 # Never root: player service serve refuses to start as uid 0.
 User=player-svc
-# Needs, made by the roll-out before the first start: /etc/player.json; the TLS files it names
-# (/etc/player/tls/host.pem, ca.pem, and host.key owned by player-svc, 0600); /etc/player/site-ca.pub;
-# the service key /etc/player/service-key owned by player-svc, 0600, with its certificate beside it
-# (player service setup, then chown player-svc: /etc/player/service-key); /var/lib/player/used owned by
-# player-svc, 0700 (serve cannot make it under a root-owned /var/lib/player). `player service check`
-# finds what is missing; `player service status` says when it is ready.
+# Needs, made by the roll-out before the first start: /etc/player.json; the TLS files it names (the
+# certificate and the root, root's, 0644; the key either owned by player-svc, 0600, or given to this unit
+# by a drop-in with LoadCredential= and named under /run/credentials/p-layer-agents.service/);
+# /etc/player/site-ca.pub; the service key /etc/player/service-key owned by player-svc, 0600, with its
+# certificate beside it (player service setup, then chown player-svc: /etc/player/service-key);
+# /var/lib/player/used owned by player-svc, 0700 (serve cannot make it under a root-owned
+# /var/lib/player). `player service check` finds what is missing; `player service status` says when it
+# is ready.
 # A renewed certificate needs no restart: every signature reads it from disk (ssh-keygen -Y sign), and
-# the TLS pair is read again every 60 seconds.
+# the TLS pair is read again every 60 seconds. A key given by LoadCredential= is copied only at start,
+# so a new key needs a restart.
 ExecStart=/usr/local/bin/player service serve --config /etc/player.json
 Restart=on-failure
 RestartSec=5
