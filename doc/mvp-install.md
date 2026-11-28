@@ -326,11 +326,9 @@ engine, with exit code 3. Building from the checkout
 developer's way; such a build is unsigned too.
 
 **The identifiers.** Each binary is signed under a fixed identifier:
-`<reverse domain>.procession.pledge`, `<reverse domain>.procession.pact` and
-`<reverse domain>.procession.preserve`, where `<reverse domain>` is the
-operator's domain reversed (`org.example` for `example.org`). The domain is
-not given yet, so `<reverse domain>` is a placeholder; once it is given it
-is written here and never changes. The keychain trusts pledge by its
+`com.c-it-work.procession.pledge`, `com.c-it-work.procession.pact` and
+`com.c-it-work.procession.preserve`, under the operator's Developer ID for
+`c-it-work.com`. These identifiers never change. The keychain trusts pledge by its
 designated requirement, the team and the identifier: a program of the same
 team under another identifier meets the keychain's dialog
 ([`mac-key-handles-in-the-keychain.md`](../crates/p-ledge/adr/mac-key-handles-in-the-keychain.md)),
@@ -346,8 +344,7 @@ signing works on copies, so the unpacked directory still checks. After
 signing, `codesign --verify` and the team identifier are the check.
 
 In Terminal on the operator's Mac, with `<owner>` (the GitHub owner of
-procession), `<tag>`, `<commit12>`, the identity and `<reverse domain>`
-filled in:
+procession), `<tag>`, `<commit12>` and the identity filled in:
 
 ```
 mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
@@ -359,9 +356,9 @@ tar -xzf procession-<commit12>-arm64-darwin.tar.gz
 (cd procession-<commit12>-arm64-darwin && shasum -a 256 -c SHA256SUMS)
 mkdir signed
 cp procession-<commit12>-arm64-darwin/bin/pledge procession-<commit12>-arm64-darwin/bin/pact procession-<commit12>-arm64-darwin/bin/preserve signed/
-codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
-codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.pact --sign '<Developer ID Application identity>' signed/pact
-codesign --force --options runtime --timestamp --identifier <reverse domain>.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
+codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
+codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.pact --sign '<Developer ID Application identity>' signed/pact
+codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
 codesign --verify --strict --verbose=2 signed/pledge signed/pact signed/preserve
 codesign --display --verbose=2 signed/pledge
 sudo install -d -m 0755 /usr/local/bin
