@@ -189,7 +189,10 @@ every digest. Two runs on one machine were not compared.
 
 `sh ci/linux/run.sh --package` runs the script as one more step after the
 tests, as the builder, and brings the archive back in `results.tar` under
-`out/package/` (`ci/linux/README.md`). That archive is aarch64.
+`out/package/` (`ci/linux/README.md`). That archive is aarch64. The step
+builds in a target of its own, made empty first, never in the run's build
+cache; a run with `--full` has the step too. Before a release the Linux run
+is `sh ci/linux/run.sh --fresh --full`: no build cache at all.
 
 `build-in-container.sh` makes the Linux archive of one commit in a fresh
 container of the image of `ci/linux/Containerfile`, as root:

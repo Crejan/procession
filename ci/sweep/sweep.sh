@@ -9,8 +9,8 @@
 #                                          of the crates whose files changed since <commit> only; docslint alone when
 #                                          only documentation changed
 #
-# The tests run once, under umask 022. ci/linux runs them under 022, 002 and 077, and runs the p-act guard (serde_json's
-# preserve_order for the whole build, with pact-tls and toml), which no build here can share.
+# The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
+# (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
 since=
 case "$1" in
@@ -40,7 +40,8 @@ lints='^(error|warning)'
 # Crates with code that only a Linux target compiles (cfg target_os = "linux"). p-act, p-age and p-robe have such code
 # too but need ring, a C build script, which needs a C cross compiler: ci/linux checks them.
 linux_only="p-ermit p-lumber p-roc p-usher"
-# Sets of ci/clippy-sets.txt that the sweep leaves to ci/linux, which lints them all. Each compiles no code that the
+# Sets of ci/clippy-sets.txt that the sweep leaves to ci/linux --full (its step clippy-sets lints them all; a run without
+# --full does not). Each compiles no code that the
 # workspace run or a set the sweep keeps does not compile too; its own findings are lints of an item it leaves unused,
 # or a compile error in the configuration of a release binary, which ci/package/package.sh builds. The sweep keeps the
 # sets with a feature off in the workspace run or a not(feature) branch: pact-tls, toml, not(service-broker),

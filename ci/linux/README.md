@@ -2,60 +2,70 @@
 
 *Runbook.*
 
-One command, a fresh Linux each time, one result:
+One command, a fresh container each time, the build kept between runs, one result:
 
 ```
-sh ci/linux/run.sh                 # tests the commit of the checkout this script lies in
+sh ci/linux/run.sh                 # tests the commit of the checkout this script lies in: the default run, with the build cache
 sh ci/linux/run.sh /path/CHECKOUT  # or of another checkout
+sh ci/linux/run.sh --fresh --full  # every step, built from nothing: required before a release
 sh ci/linux/run.sh --help
 ```
 
 It needs Apple's `container` tool with its services started (`container system start`), and network (see "Network").
-Exit code 0 only if every step passed; 1 if a step failed or was not run; 2 if it could not start (a `STOP:` line says why).
-The result is `RESULT.txt` in the result directory (default: a new directory under `$TMPDIR`, printed in the first line;
-`--out DIR` to choose): PASS, SKIP or FAIL per step, the commit, the image, kernel and architecture, and every log whole. The logs
-are also files in `logs/`.
+Exit code 0 only if every step of the run passed; 1 if a step failed or was not run; 2 if it could not start (a `STOP:` line
+says why). The result is `RESULT.txt` in the result directory (default: a new directory under `$TMPDIR`, printed in the first
+line; `--out DIR` to choose): PASS, SKIP or FAIL per step, the commit, the image, the build cache, kernel and architecture, and
+every log whole. The logs are also files in `logs/`.
 
-It was written where the tool answers "Operation not permitted". The owner has since run it (2026-11-20, three runs; see
-"What has run, and what never has" at the end). What was added after those runs has not run.
+It was written where the tool answers "Operation not permitted". The owner has since run it (from 2026-11-20; see "What has
+run, and what never has" at the end). The build cache, the step limits, `--full`, `--drop-cache` and the interrupt handling
+were added after those runs and have not run with the real tool.
 
 ## What a run does
+
+The default run is the lean one: the steps marked `--full` in the table are not part of it, and `RESULT.txt` and the screen
+name them as "not part of this run". They are not `SKIP` and not `NOT-RUN`, and they count for nothing: a default run whose
+steps all passed is `RESULT: PASSED`. `--full` adds them; it is required before a release, together with `--fresh`.
 
 | Step | Who | What |
 |---|---|---|
 | `image` | Mac | `container build` from `Containerfile`: Debian 13 (trixie), Rust by rustup in one named version, the tools |
-| `start` | Mac | a work volume (`--work-size`, default 60g) and a fresh container (`--cpus`, `--memory`) |
-| `copy-in`, `unpack` | Mac, root | the commit as a git bundle and the scripts of `inside/`, one tar file, copied in and unpacked |
-| `prepare` | root | checks the image tool by tool, clones the commit as the user `builder`, writes kernel, architecture and versions |
+| `start` | Mac | the work volume (the build cache, or with `--fresh` a new one of `--work-size`, default 60g) and a fresh container (`--cpus`, default 6; `--memory`) |
+| `copy-in`, `unpack` | Mac, root | the commit as a git bundle, the scripts of `inside/` and the cache's key, one tar file, copied in and unpacked |
+| `prepare` | root | checks the image tool by tool, makes the build cache ready (`inside/cache.sh`), brings the checkout to the commit as the user `builder` (a kept one moved by git, or a clone), writes kernel, architecture and versions |
 | `fetch` | builder | `cargo fetch --locked`: the only step inside that uses the network |
-| `test-umask-022`, `-002`, `-077` | builder | `cargo test --workspace --offline --no-fail-fast -- --show-output` under that umask, every strict switch set |
+| `test-umask-022`; `-002`, `-077` with `--full` | builder | `cargo test --workspace --offline --no-fail-fast -- --show-output` under that umask, every strict switch set |
 | `clippy` | builder | `cargo clippy --workspace --all-targets --offline -- -D warnings`: the workspace as one build, features unified |
-| `clippy-sets` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of `ci/clippy-sets.txt` on its own |
+| `clippy-sets`, with `--full` | builder | `sh crates/p-act/proposals/clippy-sets.sh`, unchanged: clippy for each feature set of `ci/clippy-sets.txt` on its own |
 | `pact-guard` | builder | `cargo test -p p-act --offline --features pact-tls,toml,guard-preserve-order -- --show-output`, strict switches set |
-| `probe-test-verbs` | builder | `cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output`, strict switches set: the test targets that `cargo test --workspace` does not build |
+| `probe-test-verbs`, with `--full` | builder | `cargo test -p p-robe --offline --features test-verbs --no-fail-fast -- --show-output`, strict switches set: the test targets that `cargo test --workspace` does not build |
 | `player-service` | builder | `cargo test -p p-layer --offline --features service-tests --no-fail-fast -- --show-output`, strict switches set: `player service` and its tests, behind a feature that `cargo test --workspace` does not turn on |
-| `reserve-engine` | builder | `cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output`, strict switches set: the repository engine on `rustic_core` and its tests (repositories written by `rustic_core` and by the image's `restic`; `preserve snapshots`, `ls` and `restore` as processes), behind features that `cargo test --workspace` does not turn on |
+| `reserve-engine`, with `--full` | builder | `cargo test -p p-reserve-core -p p-reserve --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output`, strict switches set: the repository engine on `rustic_core` and its tests (repositories written by `rustic_core` and by the image's `restic`; `preserve snapshots`, `ls` and `restore` as processes), behind features that `cargo test --workspace` does not turn on |
 | `admin-check` | root | `crates/p-age/proposals/admin-group-check/check-administrators.sh CHECKOUT`, unchanged |
 | `admin-undo` | root | its `undo-administrators.sh`, then a look for leftovers (accounts, group, directories) |
 | `syslog` | root | starts `rsyslogd` and proves that an `auth.info` line written with `logger` reaches a file `a2` reads |
 | `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
 | `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
 | `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set (not `PUSHER_TESTS_STRICT`), its own target directory `/work/target-root`; SKIP if a test skipped itself |
-| `package` | builder, root | only with `--package`: `sh ci/package/package.sh --offline --out /work/package`, then the archive and its `SHA256SUMS` copied to where `collect` packs them (`out/package/`) |
+| `package`, with `--full` or `--package` | builder, root | `/work/target-package` and `/work/package` made new and empty, then `sh ci/package/package.sh --offline --out /work/package` with `CARGO_TARGET_DIR=/work/target-package`: the release build never comes from the cache. The archive and its `SHA256SUMS` are copied to where `collect` packs them (`out/package/`) |
 | `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
-| `cleanup` | Mac | the container and the volume deleted (`--keep` leaves them and prints how to enter and delete) |
+| `cleanup` | Mac | the container deleted, and a `--fresh` run's volume; the build cache stays (`--keep` leaves the container and prints how to enter and delete) |
 
 What depends on what: nothing inside runs unless `image` to `fetch` passed. After that each of the test runs, clippy, the guard
 and the administrators' check runs whatever the others said. `a1` runs only after `syslog` passed, `a2` only after `a1`, `a3`
 only after `a2` (the runbook's rule: no script after one that did not end well). An undo runs whenever its check was started.
 A step that was not run is `NOT-RUN` and counts as not passed. `usher-linux-rt` runs after every step that builds as `builder`,
-because as root it shares their `CARGO_HOME`.
+because as root it shares their `CARGO_HOME`. A step past its limit is `FAIL` with the cause `timeout`, and the run goes on
+("Step limits"). When the Mac has less than 10 GiB free before a step, that step and every later one but `collect` and
+`copy-out` are `NOT-RUN` with the reason "the Mac has N GiB free: a step now could fail from EIO, not from the commit".
 
-`package` is not part of a run unless `--package` is given; then it runs after every test step, and its failure fails
-the run like any other step. The archive comes back inside `results.tar`: `tar -xf DIR/results.tar -C DIR out/package`.
-In a kept container, `--only package` makes it again and `container cp NAME:/ci/out/package/FILE DIR/` fetches a file
-(the step's log lists the names). The archive is for the container's architecture, aarch64 (`ci/package/README.md`).
-The step has never run.
+`package` is in a run with `--full`, and `--package` adds it to a default run (it works as before the cache: one more step,
+after every test step, whose failure fails the run like any other). The archive comes back inside `results.tar`:
+`tar -xf DIR/results.tar -C DIR out/package`. In a kept container, `--only package` makes it again, in a new target again,
+and `container cp NAME:/ci/out/package/FILE DIR/` fetches a file (the step's log lists the names). The archive is for the
+container's architecture, aarch64 (`ci/package/README.md`). The step has never run. Its crates come from `CARGO_HOME`, which
+in a cached run is the cache's (the crates of `Cargo.lock`, checked by cargo when they were downloaded); `--fresh` has a new
+one.
 
 A step whose command passed while its tests did not run is `SKIP`: it says so with a line `CI-LINUX-SKIP <reason>`
 (`say_skip` in `inside/common.sh`). Only `usher-linux-rt` does: the tests of `crates/p-usher/tests/linux_rt.rs` print
@@ -82,11 +92,14 @@ it is what ran, not a copy of it kept elsewhere.
 The first runs will fail in these scripts, not in the workspace. For that:
 
 ```
-sh ci/linux/run.sh --keep                                     # the container and the volume stay; their name is printed
+sh ci/linux/run.sh --keep                                     # the container stays; its name is printed
 sh ci/linux/run.sh --only stage-a2 --container NAME           # that one step again, in the kept container
 container exec --interactive --tty NAME bash                  # or go in and type the command from RESULT.txt
-container delete --force NAME && container volume delete NAME # when done
+container delete --force NAME                                 # when done (after --fresh --keep also: container volume delete NAME)
 ```
+
+A kept container has the build cache mounted and holds its lock: no run with the cache starts until the container is
+deleted (a run started meanwhile stops and names the command). `--fresh --keep` keeps a volume of its own instead.
 
 `--only` copies the scripts of `inside/` in afresh first, so a corrected script is the one that runs. It builds, starts and
 deletes nothing, applies no "this step depends on that one", and writes its own result directory, whose `RESULT.txt` says at
@@ -95,9 +108,134 @@ the kept run; a correction to the workspace's own scripts (a1, check-administrat
 simply be repeated: `prepare` stops when the checkout is there already, and `admin-check` and `stage-a1` stop on their own
 leftovers until their undo step (`--only admin-undo`, `--only stage-a-undo`) has run.
 
+## The build cache
+
+By default the work volume, mounted at `/work`, is kept between runs as the volume `procession-ci-cache-<CRC>`, so that a run
+builds only what changed since the last one. Measured before it was built (seven runs, 2026-11-20 to 27): building was 56 to
+77 % of a run, and the same cold build of 228 units took between 74 s and 633 s, by what else the Mac was doing.
+
+| On `/work` | Kept | Why |
+|---|---|---|
+| `KEY` | yes | the key the volume was made for |
+| `cargo-home` | yes | `CARGO_HOME` (the image's `/etc/profile.d/ci-rust.sh`): the crates of `Cargo.lock` |
+| `target` | yes | the builder's build output: `CARGO_TARGET_DIR` for every login shell, written by `prepare` to `/etc/profile.d/ci-target.sh` in the container's fresh root file system |
+| `target-root` | yes | root's build of `usher-linux-rt` |
+| `procession` | yes | the checkout, moved to the next commit by git (below) |
+| everything else (`package`, `target-package`, anything a script left) | no | removed by `prepare` before anything runs |
+
+`/tmp`, `/etc`, `/var`, every account and file the root checks make, and the result directory are new each run, as before:
+the cache never holds test state. In the build output, the binaries cargo copies straight into `target/debug/` and
+`target/release/` (the last build of a name wins, whatever its features) and `target/tmp/` are removed at the start of every
+run; cargo puts back the ones this commit builds.
+
+**The key** is a small text, `/work/KEY` inside and `cache-key` in what is copied in:
+
+```
+procession-linux-ci cache layout 1
+image procession-linux-ci:rust-1.97.0-c79681115
+image-digest sha256:<64 hex>
+cargo-lock <cksum CRC> <length>
+```
+
+`layout` changes with what lies on the volume (`CACHE_LAYOUT` in `lib.sh`); `image` carries the Rust version and the
+Containerfile's checksum; `image-digest` is the first `sha256:` digest in what `container image inspect` printed, and changes
+when the image is built again with newer Debian packages (the C compiler that builds `aws-lc-sys` and `ring` is in no cargo
+fingerprint); `cargo-lock` is the `cksum` of the commit's `Cargo.lock` (`git show COMMIT:Cargo.lock`, not the work tree's). The
+volume's name is `procession-ci-cache-` and the `cksum` CRC of the text. Another key is another volume, built from nothing;
+every other `procession-ci-cache-*` volume is deleted, so there is at most one. `prepare` compares the whole text with
+`/work/KEY` (`inside/cache.sh`): a volume without a key or with another one (a CRC that collides) is emptied first. If no
+digest can be read, or `container volume list` fails, the run goes as `--fresh` and `RESULT.txt` says why.
+
+**One container at a time.** Every container is its own virtual machine; two of them mounting one ext4 volume would break
+it, and nothing documented in the tool prevents that. A run with the cache takes a lock first, before it builds or makes
+anything: the directory `~/Library/Caches/procession-linux-ci/cache.lock` (`mkdir` is atomic) with a file `owner`
+(`pid=`, `container=`, `keep=`, `started=`). It is held while that run lives or while its container exists, a kept one
+(`--keep`) or one whose run was killed (`container list --all --quiet`). A run that finds it held stops with exit code 2 and
+says who holds it; a lock no run and no container holds any more is taken over. The lock is released at the end of a run,
+and when a run is interrupted; `--keep` leaves it with the container.
+
+**The checkout is kept too** (`inside/move-checkout.sh`, as `builder`): `git fetch` of the bundle, `git checkout --force
+--detach FETCH_HEAD`, `git clean -ffdx`, then the checks of the clone: HEAD is the commit, and `git status --porcelain
+--ignored` is empty. Git writes only the files that differ, so cargo, which judges a workspace crate by its files' times,
+rebuilds only the crates that changed and those that depend on them; a fresh clone would give every file a new time. The tree
+is exactly the commit all the same. The build output lies outside the checkout, so `git clean -x` takes nothing of value. A
+checkout that cannot be moved is cloned afresh, and the log says so.
+
+**What a reused build could hide, and what keeps it out.** Cargo's fingerprints (source times and dep-info for workspace
+crates, version and checksum for crates.io crates, the rustc version, features and profile in every unit's hash) and the
+build scripts' own `rerun-if-changed` (`ci/built_from.rs` watches `crates/`, `Cargo.lock` and `.git/HEAD`). The key covers
+what cargo does not track: the toolchain, the system's libraries and C compiler. Not covered: a rustc incremental-compilation
+fault, and a crate whose build script writes into its own source in `cargo-home`. That, and anything else, is what `--fresh`
+is for:
+
+- **`--fresh`**: no cache and no lock; a new volume (`--work-size`, default 60g), deleted at the end, and everything built
+  from nothing: the run as it was before the cache. **Required before a release, with `--full`:**
+  `sh ci/linux/run.sh --fresh --full`.
+- After a failed run with the cache, its last line says so: `this run used the build cache NAME (warm); to rule the cache
+  out: sh ci/linux/run.sh --fresh`. A failure that `--fresh` does not repeat is a fault of the cache: a question to the owner.
+- **`--drop-cache`** deletes every `procession-ci-cache-*` volume and stops; refused while the lock is held. By hand:
+  `container volume delete NAME`.
+
+**Size.** The volume is made with `-s 40g` (the cap; it is sparse, so the Mac holds what was written, at most 40 GiB; whether
+the tool gives back what is deleted inside is not known). The whole `/work` was 19 GB during `reserve-engine` on
+2026-11-27. Over 80 % of `/work` used, `prepare` removes `target` and `target-root` (`cache=reset-full`). `RESULT.txt` names
+the cache and its state: `warm`, `cold` or `reset-full`, or `none` with the reason.
+
+**Free space on the Mac** (`df` of `~/Library/Application Support/com.apple.container`, the tool's store), before the
+container starts, and before every step:
+
+| The run | Stops (exit code 2) below | Warns below |
+|---|---|---|
+| cold (a new cache) or `--fresh` | 45 GiB | 75 GiB |
+| warm | 25 GiB | 55 GiB |
+| during the run, before a step | 10 GiB: that step and the rest are `NOT-RUN`; `collect`, `copy-out` and `cleanup` still run | |
+
+The message names the free space, the cache and every volume of an earlier `--fresh` or `--keep` run, with the command that
+deletes it. `RESULT.txt` has the free space and the Mac's load averages at the start and the end.
+
+## Step limits
+
+Every step has a limit. Inside the container, `inside/step.sh` keeps it: past the limit it stops the step there, so that the
+container serves the next step: `TERM` to the command, every process below it (from `/proc`) and every process of `builder`,
+`KILL` to what is left 10 s later. The step's log then has a line `CI-LINUX-TIMEOUT step=NAME limit=N` and why, the step is
+`FAIL` with the cause `timeout`, and the run goes on with the next step. If `container exec` has not returned 300 s after the
+limit, run.sh stops waiting, runs `sh /ci/inside/step.sh --stop` in the container (the same stop, for whatever runs), and goes
+on; if the container does not answer that either, the remaining steps are `NOT-RUN`. The commands on the Mac (`container
+build`, `cp`, `run`, `delete`) have their step's limit too. `--timeout STEP=SECONDS` changes one (repeatable); `--help` lists
+them.
+
+The defaults, against the times measured on 2026-11-26 and 27 (runs JDWUJ3 and NrR6VZ, cold builds), with wide room for a
+Mac that is busy (the same cold build took 8.5 times as long on a busy day):
+
+| Step | Measured | Limit |
+|---|---|---|
+| `test-umask-022` (the cold build) | about 12 min | 60 min |
+| `test-umask-002`, `-077` | about 80 s each (no build) | 30 min |
+| `clippy`, `pact-guard`, `player-service` | about 80 to 100 s | 30 min |
+| `clippy-sets` | 7 to 8 min | 60 min |
+| `probe-test-verbs` | 3 to 4 min | 40 min |
+| `reserve-engine` | 91m 40s of build once (2026-11-26, the day the disk ran full); stalled over an hour once (2026-11-27) | 120 min |
+| `admin-check`, `stage-a1`, `stage-a3`, `usher-linux-rt` (they build) | all steps after `reserve-engine` together about 1 min | 30 min |
+| `admin-undo`, `stage-a2`, `stage-a-undo`, `prepare` | seconds | 10 min |
+| `syslog`, `unpack`, `collect` | seconds | 5 min |
+| `fetch` | (not measured apart) | 30 min |
+| `package` (a release build from nothing) | 165 s on the Mac, from cold | 60 min |
+| `image` (the image built from nothing; usually cached) | (not measured) | 60 min |
+| `start`, `copy-in`, `copy-out`, `cleanup` | seconds | 10 min |
+
+## When a run is interrupted
+
+Ctrl-C (INT), TERM or HUP: run.sh stops the command it waits for, deletes its container (and a `--fresh` run's volume; never
+the cache) and releases the lock, then exits with 130, 143 or 129. It waits for every long command in the background, so that
+the signal reaches run.sh itself at once and not through the tool, whose own forwarding failed on 2026-11-27 ("failed to send
+signal ... missing signal in xpc message"). With `--keep` the container stays, with the lock; what its step started is
+stopped inside (`step.sh --stop`). A run killed with KILL cannot do any of this: its container then holds the lock until
+`container delete --force NAME`.
+
 ## The checkout goes in as a commit
 
-`git bundle create ... HEAD` on the Mac (the checkout is only read), cloned inside as `builder`. So:
+`git bundle create ... HEAD` on the Mac (the checkout is only read), cloned inside as `builder`, or with the cache moved there
+from the commit before ("The build cache"). So:
 
 - `target/`, and every other untracked or ignored file, never goes in: nothing is excluded by a list that could miss something.
 - The clone has a real `.git` directory. The workspace's root scripts want `CHECKOUT/.git` to be a directory; a linked work
@@ -115,9 +253,11 @@ leftovers until their undo step (`--only admin-undo`, `--only stage-a-undo`) has
 Why fetch and not a copy of `~/.cargo/registry`: `Cargo.lock` carries a checksum for every crate, so a fetch gives the same
 bytes on every run and tests nothing but what the lock names. A copy of the owner's registry cache would need no network, but
 it reads outside the checkout, carries whatever else is in that cache (593 MB when this was written), and a crate missing from
-it would fail the run for a reason that has nothing to do with the commit. The cost of the choice: every run downloads the
-crates again, and there is no run without network. Assumed and not verified: that a container has outbound network through the
-Mac's connection (the tool's documented examples pull and serve over it).
+it would fail the run for a reason that has nothing to do with the commit. The cost of the choice: a cold run (and every
+`--fresh` run) downloads the crates again, and there is no run without network. With a warm cache the crates of this
+`Cargo.lock` are on the volume already (another `Cargo.lock` is another cache); whether `cargo fetch` then still asks the
+index is not verified. Assumed and not verified: that a container has outbound network through the Mac's connection (the
+tool's documented examples pull and serve over it).
 
 ## The strict switches
 
@@ -211,11 +351,13 @@ subcommand could not be read here.
 | `container --version` | in `container --help` | |
 | `container build --progress plain --tag T --file F --build-arg K=V DIR` | every flag; `--progress auto\|plain\|tty` | that an unchanged Containerfile is not rebuilt (the builder's cache). If it is, the cost is time |
 | `container image inspect T` | the command; JSON | nothing is read from the JSON: it is kept whole as `image-inspect.json` |
-| `container volume create -s 60g NAME` | `-s`: "size ... with optional K, M, G, T, or P suffix" | a small letter (`60g`): the reference's own example writes `size=10g` |
+| `container volume create -s 60g NAME` (`--fresh`), `container volume create -s 40g --label procession-ci-key=CRC NAME` (the cache) | `-s`: "size ... with optional K, M, G, T, or P suffix"; `--label` | a small letter (`60g`): the reference's own example writes `size=10g`. Always made before `run`: `-v NAME:/work` with an unknown name would make the volume implicitly, without the cap |
+| `container volume list --quiet` | names only | that the names are one per line; the cache is picked by name from them |
+| `container list --all --quiet` (the lock) | IDs only; the ID is the `--name` | that a stopped container is listed too (`--all`) |
 | `container run --detach --init --name N --cpus C --memory M --volume NAME:/work T sleep infinity` | every flag; `--init`: "an init process ... that forwards signals and reaps processes"; `-v myvolume:/path`; defaults 4 CPUs and 1 GiB (how-to) | that the volume is mounted so that programs on it can run and root can give directories to `builder`: `prepare` proves both or stops |
 | `container cp FILE N:/ci/` and `container cp N:/ci/results.tar DIR/` | both directions, in exactly this form, in the reference's examples; "the container must be running" | owner and mode of the copy. `unpack` lists `/ci` first, and unpacks with `--no-same-owner` |
 | `container exec N COMMAND ARG...` | the usage line | **that the command's exit code is passed through: not relied on**, see the result line above. That root is the user when no `--user` is given (the image names none): every script of `inside/` that needs root checks `id -u` and stops otherwise |
-| `container delete --force N`, `container volume delete NAME` | both; "volumes in use by containers cannot be deleted", hence the order | |
+| `container delete --force N`, `container volume delete NAME` | both; "volumes in use by containers cannot be deleted", hence the order | that deleting a container ends the `container exec` sessions in it (the interrupt relies on it) |
 | `container exec --interactive --tty N bash` (printed for `--keep`) | the flags | |
 
 Not from the tool's documentation, and from memory: the names of the Debian packages, the options of `rustup-init`
@@ -225,7 +367,8 @@ Not from the tool's documentation, and from memory: the names of the Debian pack
 did not arrive and lists `/var/log`).
 
 Why a volume: the size of a container's root file system is not in the documentation, and the Mac's `target/` of this
-workspace was 17 GB. A volume has a documented size. The checkout, `CARGO_HOME` and `target/` are on it.
+workspace was 17 GB. A volume has a documented size. The checkout, `CARGO_HOME` and the build output are on it, and it can
+outlive the container (the build cache).
 
 ## Choices that are the owner's
 
@@ -233,13 +376,18 @@ workspace was 17 GB. A volume has a documented size. The checkout, `CARGO_HOME` 
    `-D warnings` depends on the version. One image per version (the image's name carries it and a checksum of the Containerfile).
 2. **Network** on every run (above), or a copy of his registry cache instead.
 3. **Where results go.** Default: a new directory under `$TMPDIR` per run; nothing removes old ones.
-4. **Time.** Not measured, cannot be here. Three workspace test runs, clippy, the guard and the builds of the root checks, on an empty `target/`:
-   expect tens of minutes. No time limit is built in; Ctrl-C deletes the container and the volume. Each step's time is on the screen.
+4. **Time.** The owner's runs of 2026-11-24 to 27, everything built from nothing: 411 s to more than 1987 s up to
+   `reserve-engine`, 56 to 77 % of it building. With the build cache a run builds only what changed. Every step has a limit ("Step limits"); Ctrl-C deletes the container ("When a
+   run is interrupted"). Each step's time is on the screen.
 5. **A checkout with changes** is refused unless `--head-only` (above). The alternative, testing the changes, would mean
    copying files instead of a commit.
-6. **Resources.** Default: all processors, 8g memory, a 60g volume (as large as it is filled, if the tool makes it sparse:
-   not verified).
+6. **Resources.** Default: 6 processors (fewer if the Mac has fewer; the Mac keeps the rest for its own builds), 8g memory;
+   the build cache at most 40 GiB, a `--fresh` volume 60g (sparse: as large as it is filled).
 7. **The SKIPPED of `ethtool_captures`** is a warning, not a failure (above).
+8. **The build cache** is on by default (decided 2026-11-27). **Before a release: `sh ci/linux/run.sh --fresh --full`**, every
+   step built from nothing. The default run is the lean one (`--full` adds `test-umask-002`, `test-umask-077`, `clippy-sets`,
+   `probe-test-verbs`, `reserve-engine` and `package`); the sweep leaves some feature sets of `ci/clippy-sets.txt` to the step
+   `clippy-sets`, so those are linted by a `--full` run only.
 
 ## Tier 2: Stage B (design only; nothing of it is built)
 
@@ -356,11 +504,14 @@ as the person. What must be decided with the scripts' author: how the driver kno
 
 ## Files
 
-- `run.sh`: the driver on the Mac. `lib.sh`: its helpers (result line, names, the record of steps, the bundle).
+- `run.sh`: the driver on the Mac. `lib.sh`: its helpers (result line, names, the record of steps, the bundle, the cache's
+  key and lock, the limits, the free space).
 - `Containerfile`: the image. It holds the environment only: no source, no crates, none of the scripts below.
-- `inside/step.sh` (the result line), `inside/common.sh` (names, the strict switches), `inside/prepare.sh`,
-  `inside/facts.sh`, `inside/clone-bundle.sh`, `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh`
-  (the two root checks, their undos, syslog, `usher-linux-rt`, collect).
+- `inside/step.sh` (the result line and the step's limit), `inside/common.sh` (names, the strict switches, the package
+  step's fresh target), `inside/prepare.sh`, `inside/cache.sh` (the cache made ready), `inside/facts.sh`,
+  `inside/clone-bundle.sh` (a fresh clone), `inside/move-checkout.sh` (the kept checkout moved to the commit),
+  `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh` (the two root checks, their undos, syslog,
+  `usher-linux-rt`, package, collect).
 - `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
@@ -400,16 +551,25 @@ container, the copy in and out, the clone, the fetch, the three test runs (faili
 `admin-check` and its undo, `syslog`, Stage A a1 to a3 and its undo, `collect`, `cleanup`. All of that was the state before
 node and `clippy-sets` were added.
 
-Not run since those were added, or never: the image with `nodejs` (the package name is Debian's; whether its node is new
-enough for `crates/p-lace/tests/app_js_test.js` is not known); the step `clippy-sets`; the step `package` (`--package`); `--only` and `--keep` (unless the owner used them);
-`--rust 1.91.0`; the Ctrl-C path; the step `usher-linux-rt` (whether the tool gives root CAP_SYS_NICE, and so whether
-it passes or is SKIP); everything of tier 2. The list below is the one written before the first run and is kept
-as it was.
+Run by the owner until 2026-11-27 (runs JDWUJ3 and NrR6VZ among them): the image with `nodejs`, `clippy-sets`,
+`probe-test-verbs`, `player-service`, `reserve-engine` (once 91m 40s of build, once stalled; the reason for the step limits),
+and the Ctrl-C path of that time, which failed in the tool.
+
+Never run with the real tool (written 2026-11-28, tested only against the stand-in, `ci/linux/tests/run-tests.sh`): the build cache
+(`volume list`, `volume create --label`, a volume mounted by a second container after the first was deleted, `cache.sh` and
+`move-checkout.sh` on Debian, the profile file `ci-target.sh`, what cargo rebuilds in a warm run), the lock against
+`container list --all --quiet`, the step limits (the stop inside reads `/proc`, which the Mac has not; on the Mac only the
+command itself was stopped in the tests), the backstop and `step.sh --stop`, `--full`, `--drop-cache`, the free-space checks
+against the real store, the default `--cpus` (`sysctl -n hw.ncpu`), the interrupt handling, and the step `package` (with its
+new target). Also never: `--rust 1.91.0`; the step `usher-linux-rt` (whether the tool gives root CAP_SYS_NICE, and so whether
+it passes or is SKIP); everything of tier 2. The list below is the one written before the first run and is kept as it was.
 
 ## NEVER RUN (as written before the first run)
 
 Run here (a Mac, in a sandbox where `container` answers "Operation not permitted"): `sh ci/linux/tests/run-tests.sh`,
-236 checks at the time of the last change, all passed. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
+452 checks at the time of the last change (2026-11-28), all passed; the three durable checks are its sections
+`cache_is_never_shared_between_keys`, `cache_is_mounted_by_one_container_at_a_time` and
+`release_binaries_never_come_from_the_cache`. That covers: `sh -n` on every script; the helpers of `lib.sh`; `inside/step.sh`;
 `inside/clone-bundle.sh` with bundles made from a checkout and from a linked work tree (macOS git); and the flow of `run.sh`
 against `ci/linux/tests/fake-container.sh`, which runs no container (order of steps, what a failure stops, exit codes, the result file
 with its commands, deletion, `--keep`, `--only`, the refusals, and that the checkout is unchanged afterwards).
