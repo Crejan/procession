@@ -85,6 +85,17 @@ impl Desk {
         self.server._dir.join("jan-home.enrolment")
     }
 
+    /// Everything `pledge serve` wrote up to and including a line with `until`. `wait_for` drops what comes before.
+    fn written_until(&self, until: &str) -> String {
+        let mut written = String::new();
+        while !written.contains(until) {
+            let line = self.server.lines.recv_timeout(PATIENCE);
+            written += &line.unwrap_or_else(|e| panic!("no {until:?} ({e}) in:\n{written}"));
+            written.push('\n');
+        }
+        written
+    }
+
     /// Nothing was made, and nobody was asked.
     fn untouched(&self) {
         assert!(!self.enrolment().exists() && !self.server._dir.join("args").exists());
@@ -151,9 +162,9 @@ fn the_code_is_in_no_file_and_in_nothing_pledge_serve_writes_and_the_link_starts
     assert!(matches!(&declined, Err(ClientError::Refused(why)) if why == "presence-denied"), "{declined:?}");
     let reply = call(CODE).expect("set up");
     assert!(reply["enrolment"].is_string());
-    let why = desk.server.wait_for("pledge: cannot reach the broker");
-    let written: Vec<String> = desk.server.lines.try_iter().collect();
-    let everything = format!("{reply}{why}{}{}", written.join("\n"), all_text(&desk.server.state)).to_uppercase();
+    let written = desk.written_until("pledge: cannot reach the broker");
+    assert!(written.contains("set up pledge for jan"), "from before the first question on: {written}");
+    let everything = format!("{reply}{written}{}", all_text(&desk.server.state)).to_uppercase();
     for form in ["TEST-CODE", "TESTCODE", "TEST CODE", "ONLY-2345", "TEST-C0DE"] {
         assert!(!everything.contains(form), "{form}");
     }
@@ -175,7 +186,7 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     terminal.type_text("WRONG\u{15}TEST-CODE-ONLY-234X\u{7f}5").expect("type");
     terminal.type_line("").expect("type");
     terminal.read_until("within 60 seconds", PATIENCE).expect("asks in pledge serve");
-    let question = desk.server.wait_for("set up pledge for jan at the site home");
+    let question = desk.written_until("set up pledge for jan at the site home");
     assert!(question.contains("confirmed, automatic, delegation and connection"), "{question}");
     desk.server.answer("y\n");
     let shown = terminal.read_until("work.sock", PATIENCE).expect("done");
@@ -199,10 +210,10 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
     assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
     let record = fs::read_to_string(desk.server.state.join("record.jsonl")).expect("record");
-    let written: Vec<String> = desk.server.lines.try_iter().collect();
+    let written = format!("{question}{}", desk.server.lines.try_iter().collect::<Vec<_>>().join("\n"));
     assert!(record.contains("\"event\":\"setup\""), "{record}");
     for form in ["TEST-CODE", "TESTCODE", "ONLY-2345"] {
-        assert!(!record.contains(form) && !written.join("\n").contains(form), "{form}");
+        assert!(!record.contains(form) && !written.contains(form), "{form}");
     }
 }
 
