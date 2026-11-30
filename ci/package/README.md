@@ -165,7 +165,7 @@ After `player` is built and copied, the script runs the copied binary as
 
 ```
 keys: player /etc/p-layer.toml socket listen admin_group user_group sample_interval debug_wrapper debug_wrapper.id debug_wrapper.command change_socket_account change_socket_group
-keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key
+keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key url host_cert
 ```
 
 A line is the settings file's path, then the keys the binary accepts in

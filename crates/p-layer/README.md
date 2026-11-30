@@ -104,8 +104,9 @@ The read-only daemon of phase 1, and changes to a person's own thread
   `ring`): `player service serve`, the service `player` of the approval
   system on p-act's shared service layer, approvals from the site's broker
   only. It refuses to run as root, reads `/etc/player.json`
-  (`contrib/player.json`: the shared layer's broker form and p-layer's
-  `daemon_socket` and `host_key`; `host` has no default), serves MCP over
+  (`contrib/player.json`: the shared layer's broker form, `url` and
+  `host_cert` of the service's entry, and p-layer's `daemon_socket` and
+  `host_key`; `host` has no default), serves MCP over
   HTTP or HTTPS on `listen`, and offers four read-only tools:
   `player_host`, `player_irqs` and `player_kernel` rated exposure open,
   `player_threads` rated exposure internal (command lines), all with damage
@@ -126,7 +127,8 @@ The read-only daemon of phase 1, and changes to a person's own thread
   refuses a missing used-identifier directory (`serve` runs as its account
   and cannot make it under a root-owned parent); `player service status`
   exits 0 when the daemon answers `/api/host`, the broker settings load and
-  something accepts on `listen`, else 3 with the first reason;
+  something accepts on `listen`, else 3 with the first reason, and says in a
+  second line whether the service is in the broker's list of services;
   `player service setup [--if-due]` makes or renews the service's key and
   its certificate as `player@<host>` from the host key.
 

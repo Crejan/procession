@@ -18,8 +18,8 @@ clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
 (`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`,
 and `check`;
 blocking a person, a key or a delegation; the certificates the broker carries
-and its own certificate. Not built: check 4 (R10; the membership is read, the
-rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
+and its own certificate; the list of services. Not built: check 4 (R10; the
+membership is read, the rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
 `directory.json`, and renewals. The name is a working name.
 
 ## What it is for
@@ -67,7 +67,8 @@ that cannot verify both treats it as absent.
 - from a person's pledge, signed in with that person's connection key. It
   stays open while the machine is awake.
 - from a service, which signs each request with its own key, certified by
-  its host's key; the connection itself needs no sign-in.
+  its host's key; the connection itself needs no sign-in. A connection that
+  begins with `service` brings a service's entry and nothing else.
 
 **For a request from a service**, in this order; the first failure is the
 answer, a refusal with its reason:
@@ -141,6 +142,32 @@ request, is as it always was.
 
 It does not check the approval. That is the service's.
 
+**For a service's entry** (`doc/approval-formats.md`, section 13; the message,
+the answers and the limits: `doc/approval-connections.md`, section 4), the
+first failure is the answer:
+
+1. It reads: the message's form, the sizes, the document.
+2. Its host is in the site file, and the host's certificate certifies the key
+   the file has for it.
+3. It is good, with that key as the trust in the host's key.
+4. It is later than the entry of the same host and name in the list, which was
+   taken at least 60 seconds ago; or it is a new service and there is room for
+   it (8 entries of a host, 512 in all).
+5. It can be stored. What cannot be stored is not kept: what a pledge was told
+   must survive a restart.
+
+Then it takes the place of the older one, is stored, and is sent to every
+pledge that has its standing; the service is answered `kept`. Until a signature
+by a host of the site verified, the service is told `bad-entry` and nothing
+more. The log has one line for every entry that was looked at, with the host,
+the name, the hash of the document and the code: `entry-kept`,
+`entry-refused:<code>`, and at the start `entry-dropped:<code>`. Nothing else
+of an entry is logged, and no key.
+
+The broker keeps an entry only so that a pledge need not ask the service. It
+makes no entry and alters none, and **what it keeps decides nothing**: a pledge
+verifies each entry itself, against an anchor the broker does not have.
+
 **For a pledge:**
 
 - it registers a delegation the pledge sends: the certificate, verified
@@ -148,7 +175,11 @@ It does not check the approval. That is the service's.
 - it takes withdrawals from the delegation's own person;
 - it sends what the pledge needs: an administrator's withdrawals and blocks
   concerning this person, renewed certificates, the names of the person's
-  groups.
+  groups, the release of pledge the site has pinned (the optional setting
+  `client_release`, `{"tag", "sha256"}`, which decides nothing);
+- after the standing it sends the entry of every service in its list, and each
+  new one as it comes. A pledge that was told `not-ready` gets them with its
+  standing.
 
 **For an administrator**, on the broker's host: `page block` blocks a person or
 one key, `page unblock` lifts a block, `page withdraw` withdraws a delegation
@@ -187,6 +218,10 @@ print this table:
 | 5 | the broker is degraded: the register cannot be stored, or there is no valid `directory.json` (`status` only; nothing else returns it) |
 | 6 | an enabled person has no valid certificate for a purpose (`status` only) |
 | 7 | the broker has no valid certificate of its own and issues no clearances (`status` only) |
+
+`page status` also says how many services are in the list, and the host, the
+name and the `at` of each: `services listed: N`, then a line for each. They
+change no exit code.
 
 When more than one of 5, 6 and 7 holds, `status` returns the gravest, 7, then 5, then 6 (nothing is vouched for at all; the register cannot be stored; some person cannot be approved), and prints a line for each; the exit code is the gravest condition and the lines are the complete list. Each code has one meaning.
 
@@ -429,9 +464,19 @@ directory is. It holds a copy and nothing else: no rule is made here.
   `not-registered` with the reason `unavailable`, and the connection stays
   open.
 - Blocks, until lifted.
-- A log of every request: when, from which host, for which person, what
-  became of it. Not the parameters of the action; those are in the person's
-  record and the service's. The setting `log` names a file the lines are
+- The list of services: the latest entry of each service, as the service signed
+  it. On disk it is `services.json` beside the register, in the form
+  `{"v":1,"entries":[...]}` with each entry in the form of
+  `doc/approval-formats.md`, section 13; mode 0600, replaced by writing a new
+  file and renaming it. The broker refuses to start on a list it cannot read
+  whole. **A missing one is an empty list**, unlike a missing register: it
+  holds no block, and nothing that a service does not say again. When the site
+  file is read, an entry is dropped, from the file as well, if its host is not
+  in the site file or the site file has another key for it. `page check` reads
+  the list and writes nothing.
+- A log of every request and every service's entry: when, from which host, for
+  which person, what became of it. Not the parameters of the action; those are
+  in the person's record and the service's. The setting `log` names a file the lines are
   appended to, or is `stderr`: the same JSON lines on standard error, and no
   file made (a file of that name is written `./stderr`). There an entry is a
   line that starts with `{`; what the broker says to the operator starts

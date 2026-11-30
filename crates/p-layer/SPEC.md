@@ -139,6 +139,17 @@ by one path for a person's agent and for a person's browser.
   approved act to the daemon over a socket that only its account can
   open: the person, the call's identifier, the act. It decides nothing
   about who may what.
+- **The service's entry.** With the settings `url` (where agents reach it)
+  and `host_cert` (the path of the host's SSH host certificate), both or
+  neither, the service enters itself in the broker's list of services
+  ([`doc/approval-formats.md`](../../doc/approval-formats.md), section 13):
+  once it listens, and again when its certificate or the host's has
+  changed. With neither it sends nothing. Entering never stops or delays
+  serving: a failure is a line in the service's log, the same one at most
+  once an hour, and a second line of `player service status`, which changes
+  no exit code. `status` reads it from `broker-entry.json` in `used_dir`.
+  `player service check` makes an entry and verifies it, sends nothing, and
+  exits 3 if it would not be good. The code is the shared service layer's.
 - **The service's account and the change socket.** The account is
   `player-svc`. Whoever holds it can act as any member of `user_group`,
   within the table of what may be changed. Two settings of the daemon,

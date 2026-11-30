@@ -296,16 +296,17 @@ the person the call's certificate names, whoever that is.
 
 **One address, and the first message says which exchange this is.** The broker
 listens for services and for pledges on the same address. A connection whose
-first message is `submit` is a service's; one whose first message is `hello`
-(section 5) is a pledge's. A well-formed `hello` or `submit` with a
-`schema_version` the broker does not know is answered `error`
+first message is `submit` is a service's; one whose first message is `service`
+brings a service's entry (below, "A service's entry"); one whose first message
+is `hello` (section 5) is a pledge's. A well-formed `hello`, `submit` or
+`service` with a `schema_version` the broker does not know is answered `error`
 `unsupported-version` and the connection is closed: that tells a peer only
 which version the broker speaks, and makes a later change of version
 diagnosable. Any other first message is an `error` `malformed-line`, which says nothing more than that, and the connection is
 closed. The broker never speaks first: a connection that sends nothing
 within 10 s is closed without a word. Where a connection arrived
 means nothing: what authenticates it is the signature inside, the signed
-request here and the sign-in there. A site may let the broker listen on
+request or entry here and the sign-in there. A site may let the broker listen on
 several addresses; all behave the same. Limits per address are per peer
 address.
 
@@ -418,10 +419,54 @@ meaning), held and delivered like any other answer, the approval is dropped
 with it, and the broker logs `approval-lost:sign`. Each failed attempt is a
 log line with `ssh-keygen`'s exit status, never its output.
 
-**Limits** (the port is open to anyone who can reach it). The signature is
-checked after the cheap checks (size, parse, deadline, host and service
-known), so that a stranger's line costs little. The numbers, for both
-transports of the broker:
+### A service's entry
+
+A service enters itself in the broker's list of services
+([`approval-formats.md`](approval-formats.md), section 13). It opens a
+connection as above and sends one message, its first and only one:
+
+```json
+{"schema_version":1,"type":"service","doc":"eyJ2IjoxLCJ0eXBlIjoic2VydmljZSIs...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","host_cert":"ssh-ed25519-cert-v01@openssh.com AAAA..."}
+```
+
+`doc`, `doc_sig` and `host_cert` are the entry's. The broker answers once, with
+the hash of the document's bytes, and closes; it reads nothing more:
+
+```json
+{"schema_version":1,"type":"kept","entry":"sha256:5b1f..."}
+{"schema_version":1,"type":"not-kept","entry":"sha256:5b1f...","reason":"not-later"}
+```
+
+`kept` says that the entry is in the list and stored. After `not-kept` the list
+is as it was. The reasons are a closed list, and a reader maps one it does not
+know to `unknown`:
+
+| `reason` | Meaning |
+|---|---|
+| `bad-entry` | the entry does not read, its host is not in the site file, the host's certificate does not certify the key the file has, or it does not verify. One code for all of it, as a request's `bad-request`: until a signature by a host of the site verified, the peer is a stranger and is told nothing of the site. The broker's log has the code |
+| `at-ahead` | its `at` is more than 60 s ahead of the broker's clock |
+| `not-later` | the list has an entry of this host and name whose `at` is not earlier |
+| `too-soon` | the list took an entry of this host and name less than 60 s ago |
+| `list-full` | it is a new service, and the list or its host's part of it is full (the limits below) |
+| `busy` | the broker's own limits: too much signature work, try again soon |
+| `unavailable` | the broker could not verify or store it now |
+
+A `service` that breaks the message's form is answered `error`
+`malformed-line`, like every other first message the broker does not take.
+
+**The service's side.** It sends its entry when it starts, once agents can
+reach it, and again when its certificate or the host's has changed; it looks at
+both files every 60 s. It sends only an entry it has verified itself, with the
+key `host_cert` certifies. An attempt that did not reach the broker, and one
+answered `busy`, `too-soon` or `unavailable`, is made again after 60 s; one
+refused otherwise after 600 s, or at once when a file has changed. Each attempt
+is a new entry with a new `at`. Entering never stops or delays serving.
+
+### Limits
+
+The port is open to anyone who can reach it. The signature is checked after
+the cheap checks (size, parse, deadline, host and service known), so that a
+stranger's line costs little. The numbers, for both transports of the broker:
 
 | What | Value | Setting |
 |---|---|---|
@@ -430,18 +475,21 @@ transports of the broker:
 | TLS handshake | 10 s | no |
 | back-off after a failed accept | 100 ms | no |
 | a begun line is finished | within 10 s | no |
-| the first line (a service's `submit`, a pledge's `hello`) | within 10 s of connecting | no |
+| the first line (a service's `submit` or `service`, a pledge's `hello`) | within 10 s of connecting | no |
 | the sign-in is answered | within 10 s of the challenge (apart from the nonce, which is good for 30 s, section 5) | no |
 | silence, after which a connection is closed (`error` `timeout`) | 90 s | no |
 | the sweep of deadlines and of the broker's own readiness | every 1 s | no |
 | the broker's certificate and the certificates directory are read again | every 60 s | no |
 | the register is tried again while it cannot be stored | every 60 s | no |
 | `admin.sock` | one command per connection, sent within 10 s, at most 4096 bytes | no |
-| `ssh-keygen` runs at once | 8; above it the answer is `refused` `busy` | no: a property of the program, not of a site |
+| `ssh-keygen` runs at once | 8; above it the answer is `refused` `busy`, to an entry `not-kept` `busy` | no: a property of the program, not of a site |
+| entries of one host in the list of services | 8: a host has at most one service of a type, and the catalogue has fewer types; a host certifies service names of its own choosing, so it must not be able to fill the list | no |
+| entries in the list | 512: 64 hosts with 8 each. Every pledge is sent the whole list at sign-in, about 1 MiB in practice, at most 8 MiB | no |
+| entries of one service | one per 60 s: each one kept is stored and sent to every pledge, which verifies it | no |
 | requests waiting per agent | 5; above it `too-many-waiting` | `waiting_per_agent` |
 | a deadline | at most 600 s ahead, plus 60 s of tolerated clock difference | no (`p-act`) |
 | a delegation | at most 24 h | no (`p-act`) |
-| sizes | a line 96 KiB, a request 32 KiB, a call 16 KiB, a connection document 1 KiB, a standing 64 KiB | no (`p-act`) |
+| sizes | a line 96 KiB, a request 32 KiB, a call 16 KiB, a connection document 1 KiB, a standing 64 KiB, an entry 16 KiB | no (`p-act`) |
 
 **No limit per person and none in total on held requests.** A request is
 held only after checks 0 to 2, so only under a registered delegation. A
@@ -511,9 +559,9 @@ once, for 30 s by its own timer. On success:
 {"schema_version":1,"type":"ready"}
 ```
 
-then, in this order: the **standing** (below), a carried document if it holds
-one, then every request that waited (below). On failure: `error` with `signin`,
-and close. After the signature verified, a sign-in is refused with `error`
+then, in this order: the **standing** (below), every carried document it holds
+(the services' entries), then every request that waited (below). On failure:
+`error` with `signin`, and close. After the signature verified, a sign-in is refused with `error`
 `blocked`, and closed, for a blocked person and for a blocked connection
 key. A blocked approval key does not stop a sign-in: it appears in
 `blocked_keys` of the standing.
@@ -542,8 +590,8 @@ for what the person is told. On it only what restricts is served: `withdraw`
 is taken and answered as always, and nothing that permits (a registration is
 answered `not-registered` with `unavailable`). When the certificate becomes
 valid, or the directory data usable again, the broker sends the standing
-without a new sign-in, followed by every waiting request, as at sign-in. The
-standing's `n` does not start again: it continues from the last standing of
+without a new sign-in, followed by the carried documents and every waiting
+request, as at sign-in. The standing's `n` does not start again: it continues from the last standing of
 this connection, and pledge keeps the last `n` while it has no standing. A
 pledge that is connected when the certificate ends
 or the directory data becomes unusable is told `not-ready` once on its connection,
@@ -609,10 +657,11 @@ with `doc` the bytes of
 | `withdrawn` | identifiers of delegations an administrator withdrew and that have not ended. The broker forgets an ended one |
 | `certificates` | the person's current certificates for the approval keys, as the issuer (whoever holds the site CA's key) made them and the site's data gave them to the broker (required, may be empty) |
 | `groups` | the names of the person's groups, from `directory.json` (required, may be empty) |
+| `client_release` | the release of pledge the site has pinned, `{"tag": ..., "sha256": ...}` in the site bundle's forms (`approval-formats.md`, section 10), from the broker's settings. Left out when they name none. It decides nothing: pledge tells its person |
 
-Every member is required; a standing that lacks one is refused, as one with an
-unknown member is. The lists are sets: a writer writes each entry once, sorted;
-a reader does not depend on the order and refuses a list with a duplicate, which
+Every member but `client_release` is required; a standing that lacks one is
+refused, as one with an unknown member is. The lists are sets: a writer writes
+each entry once, sorted; a reader does not depend on the order and refuses a list with a duplicate, which
 can only be a writer's fault. A standing is at most 64 KiB. The receiver
 verifies the signature first and reads the document only then.
 
@@ -651,10 +700,32 @@ site's data is converged, and nothing scheduled does**: what an administrator do
 at the broker reaches a connected pledge at once, and a pledge that was away gets
 it before its first request.
 
-**Signed documents the broker did not sign.** The connection must be able to
-carry a document that someone else signed and the broker cannot alter. The one
-that exists is the list of hosts' keys (`approval-formats.md` section 6.1, a
-draft, stage 3), signed by the issuer with the site CA's key itself (not a certified key).
+**Signed documents the broker did not sign.** The connection carries documents
+that someone else signed and the broker cannot alter. `carried` has one, with
+the namespace it was signed in. Two kinds exist.
+
+**A service's entry** (`approval-formats.md`, section 13), signed by the
+service. Its `carried` has a third part, `host_cert`, which is there exactly
+when the namespace is `service-v1@procession`:
+
+```json
+{"schema_version":1,"type":"carried","namespace":"service-v1@procession","doc":"eyJ2IjoxLCJ0eXBlIjoic2VydmljZSIs...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","host_cert":"ssh-ed25519-cert-v01@openssh.com AAAA..."}
+```
+
+The broker sends every entry of its list to every pledge that has its standing:
+all of them after the standing, at every sign-in and whenever it can vouch
+again, one message each; and one at once when it has kept a new one. No message
+says that an entry has left the list. pledge's side is not built: it ignores
+every `carried`. That it takes the hosts' keys from entries is proposed, not
+decided (the draft
+[host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
+**Tempting:** a pledge that uses an entry, its URL or the key its certificate
+certifies because the broker kept it. The broker verified it against its site
+file; for pledge an entry is good only once pledge has verified it against the
+site's SSH CA, which the broker does not have.
+
+**The list of hosts' keys** (`approval-formats.md` section 6.1, a draft, stage
+3), signed by the issuer with the site CA's key itself (not a certified key).
 
 ```json
 {"schema_version":1,"type":"carried","namespace":"hosts-v1@procession","doc":"eyJ2IjoxLCJ0eXBlIjoiaG9zdHMi...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K..."}
@@ -668,8 +739,7 @@ pledge verifies it with a plain line, `hosts namespaces="hosts-v1@procession"
 not verify, one with a `namespace` its own code does not know, and one whose
 `at` is not later than that of the list it holds. The newest wins; a list does
 not expire (`approval-formats.md` section 6.1). In stage 2 pledge reads hosts from its own
-configuration and the broker carries no such document; the message exists so
-that stage 3 changes no protocol. **Tempting:** a pledge that treats a host key as
+configuration and the broker carries no list of hosts' keys. **Tempting:** a pledge that treats a host key as
 good because the broker sent it. It is good only if the CA's signature verifies.
 
 ### What goes from pledge to the broker
@@ -779,7 +849,7 @@ died without a word is noticed from either side.
   comes, a `cancel` arrives or the deadline passes, whether or not it wrote it to
   a connection: a write into a connection whose machine fell asleep is not a
   delivery.
-- **On every sign-in** the broker sends the standing, a carried document if any,
+- **On every sign-in** the broker sends the standing, the carried documents,
   and then **all** waiting requests as `submit`, in the order they arrived,
   **again**, including those it had written to the old connection. A request
   whose deadline has passed is not sent and not kept.
@@ -814,11 +884,13 @@ In the manner of `approval-formats.md` section 7. `<person>`, `<service>`,
 | `signin` (`doc`, `doc_sig`: the connection document) | the person's connection key | `connection-v1@procession` | the broker | `<person>` | the person's connection key, site project |
 | `answer`'s `approval` | the person's confirmed or automatic approval key, certified by the site CA | `approval-v1@procession` | **the service** (the broker only reads it) | `<person>:confirmed` or `<person>:automatic` | the site CA's key |
 | `answer`'s `clearance`, `clearance_sig` | the broker's key, certified by the site CA | `clearance-v1@procession` | the service | `broker` | the site CA's key |
+| `service`, and the `carried` that has it on (`doc`, `doc_sig`: the entry) | the service's key, certified by its host's key | `service-v1@procession` | the broker **and** pledge (pledge: not built) | `<name>@<host>`, from the entry | the key `host_cert` certifies |
+| an entry's `host_cert` | the site's SSH CA | (a certificate) | the broker and pledge | `<host>`, one of its principals | the broker: the host's key in the site file, which it must certify; pledge: the site's SSH CA, from the site bundle |
 | `carried` (the list of hosts' keys, stage 3) | the issuer, with the site CA's key itself | `hosts-v1@procession` | pledge | `hosts` (a plain line, not `cert-authority`) | the site CA's key |
 | `notice` (`doc`, `doc_sig`: the standing) | the broker's key, certified by the site CA | `broker-v1@procession` | pledge | `broker` | the site CA's key |
 | a certificate in the standing | the site CA | (a certificate) | pledge | its own key and `<person>:confirmed` / `:automatic` | the site CA's key |
 | `delegation`'s `cert` (a certificate, not a signature) | the person's delegation key | (a certificate) | the broker, with `p-act` | the person, as its only principal | the person's delegation key, site project |
-| the messages themselves, and `answer` without approval (`declined`, `refused`, `expired`), `cancel`, `withdraw`, `ping`, `pong`, `ack`, `registered`, `not-registered`, `withdrawn`, `not-ready`, `hello`, `challenge`, `ready`, `error` | nobody | none | nobody | none | TLS and, on pledge's connection, the sign-in |
+| the messages themselves, and `answer` without approval (`declined`, `refused`, `expired`), `cancel`, `withdraw`, `ping`, `pong`, `ack`, `kept`, `not-kept`, `registered`, `not-registered`, `withdrawn`, `not-ready`, `hello`, `challenge`, `ready`, `error` | nobody | none | nobody | none | TLS and, on pledge's connection, the sign-in |
 
 Allowed-signers lines (`namespaces` are what keeps one document from
 verifying as another):
@@ -833,6 +905,8 @@ broker cert-authority,namespaces="clearance-v1@procession" <the site CA's public
 broker cert-authority,namespaces="broker-v1@procession" <the site CA's public key>
 # the broker, for a call (as pledge does)
 <person> cert-authority,namespaces="call-v1@procession" <the person's delegation public key>
+# the broker and pledge, for a service's entry
+<name>@<host> cert-authority,namespaces="service-v1@procession" <the key host_cert certifies>
 # pledge, for the list of hosts' keys (stage 3): plain, the CA's key itself
 hosts namespaces="hosts-v1@procession" <the site CA's public key>
 ```
@@ -851,7 +925,8 @@ namespace it is verifying. So a standing never verifies as a clearance, and the 
 cannot be made to say anything to a service that it did not say as a
 clearance.
 
-`broker-v1@procession` and `connection-v1@procession` are on no service's line.
+`broker-v1@procession`, `connection-v1@procession` and `service-v1@procession`
+are on no service's line.
 
 ## 7. Checked against the specification
 
@@ -954,10 +1029,11 @@ small files that the provisioning writes.
 ## 8a. What the broker never says
 
 Where a service is reached. The addresses an agent sends its calls to come
-from the person's own file or options in stages 1 and 2, and from stage 3
-from data the site signed, verified by pledge like the list of hosts' keys.
-The broker is not trusted for where anything is, so there is no "services"
-message on its connections, and none is to be added.
+from the person's own file or options in stages 1 and 2. The broker is not
+trusted for where anything is, so it says nothing of its own about it, and no
+message in its name that does is to be added. What it carries is what each
+service said and signed of itself, its entry (section 5), of which a pledge
+believes nothing that it has not verified itself.
 
 ## 9. Open, decided, and for p-act
 

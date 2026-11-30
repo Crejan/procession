@@ -82,6 +82,7 @@ accepted by fundament on 2026-11-24.
 | state directory | `/var/lib/page` | `page-svc`, `page-svc`, 0700 as the installer makes it; `page-svc`, the administrators' group, 0710 once the broker has run | `state_dir`; made once by the installer, by no line of the unit, so that systemd leaves its mode and group alone |
 | register | `/var/lib/page/register.json` | `page-svc`, `page-svc`, 0600 | made by `page init`, once |
 | administrators' socket | `/var/lib/page/admin.sock` | `page-svc`, `page-admins`, 0660 | made by the broker at each start |
+| list of services | `/var/lib/page/services.json`, 0600, made by the broker when the first service enters itself | | a missing one is an empty list; one that cannot be read whole refuses the start |
 | log | standard error, one JSON line per request, kept by the journal of `page.service` | | `log` is `"stderr"`; no log file and no log directory. Read it with `journalctl -u page.service`: an entry is a line that starts with `{`, what the broker says to the operator starts with `page` |
 | listener | TCP 8443 on every address, TLS 1.3 only | | `listen` in the settings, a list of `host:port`; the port is this document's choice, the code has no default |
 | needs | `/usr/bin/ssh-keygen`, OpenSSH 8.9 or later (the version from `ssh -V` beside it), owned by root with every directory above it; on Debian 13 the package `openssh-client`. Also `sudo`, through which the roll-out runs commands as `page-svc` | | the broker signs and verifies with it and with nothing else, at that fixed path, never through `PATH`. Without it the broker starts but can verify and sign nothing, and `page status` reports the condition `ssh-keygen-unusable` with exit 7 |
@@ -90,9 +91,15 @@ The broker's settings, `crates/p-age/contrib/page.json`, as installed:
 
 - Required: `site`, `listen` (at least one address), `tls_cert`, `tls_key`,
   `broker_key`, `state_dir`, `log`, `site_ca`. Optional: `certificates`,
-  `administrators_group`, and `waiting_per_agent` (5), `max_connections`
-  (512), `max_connections_per_address` (64). An unknown member, a member
-  twice, anything that is not one object: refused.
+  `administrators_group`, `client_release`, and `waiting_per_agent` (5),
+  `max_connections` (512), `max_connections_per_address` (64). An unknown
+  member, a member twice, anything that is not one object: refused.
+- `client_release` (`tag`, and `sha256` as `sha256:` and 64 hex digits) is
+  the release of pledge the site has pinned; the broker names it to every
+  pledge, and it decides nothing. The example's value is a placeholder:
+  write the pinned release, or leave the member out. **A pledge built before
+  the member existed refuses every standing that has it**, so it is set only
+  once every person's pledge is from this commit or later.
 - The file must be a regular file owned by root or the broker's account,
   with no write bit for group or others. The same rule holds for the site
   file, `directory.json`, the site CA's public half, the certificates
@@ -221,8 +228,10 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   broker only. Exit 3 when it cannot start.
 - `player service check [-c PATH]`: reads and checks what `serve` would,
   the settings file, the two anchors, the TLS pair and the service key with
-  its certificate, and that the used-identifier directory exists; binds and
-  makes nothing; exit 0 or 3. It says in one line what it did not check:
+  its certificate, that the used-identifier directory exists, and, with
+  `url` and `host_cert`, that the service's entry in the broker's list can
+  be made and would be good; binds and makes nothing; exit 0 or 3. It says
+  in one line what it did not check:
   binding `listen`, reaching the broker, the daemon's socket, the account
   it runs as and whether that account owns the used directory.
 - `player service status [-c PATH]`: whether the service is ready, asked
@@ -231,7 +240,9 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   `listen` (on loopback for an unspecified address). `serve` binds only
   after it has loaded its settings and built its broker link. Exit 0 ready,
   3 not ready with the first reason. Whether the broker can be reached is
-  not known before a call: the link connects per call.
+  not known before a call: the link connects per call. With `url` and
+  `host_cert` a second line says whether the service is in the broker's
+  list of services, or why not; it changes no exit code.
 - `player service setup [--if-due] [-c PATH]`: as root, makes the service
   key `/etc/player/service-key` (0600, root's when made) and its
   certificate as `player@<host>` from the host key `host_key`, valid 30
@@ -273,7 +284,8 @@ it does not own; `setup` reads the host key, which is root's at 0600.
 - **The settings, `/etc/player.json`**, one JSON object read under p-act's
   rules (root's or the reader's, no write bit for group or others; an
   unknown member refused, every member of the local form included). The
-  broker form of the shared layer and p-layer's own two members;
+  broker form of the shared layer, the two of the service's entry and
+  p-layer's own two members;
   `crates/p-layer/contrib/player.json` is the example:
 
   | Member | Default | What |
@@ -287,6 +299,20 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   | `broker` | none: required | `address` (`host:port`), `server_name`, `tls_root` (a PEM file of one certificate), `site_ca` (a file of one public key line); both files read once at start |
   | `daemon_socket` | `/run/p-layer/p-layer.sock` | the daemon's socket whose `GET` routes the views are |
   | `host_key` | `/etc/ssh/ssh_host_ed25519_key` | the host key `setup` certifies the service key with |
+  | `url` | none | where agents reach the service, `https` with a DNS name, with the path `/mcp`: what pledge's `services` has as `url`. Both or neither with `host_cert`; with both the service enters itself in the broker's list of services, with neither it sends nothing |
+  | `host_cert` | none | the host's SSH host certificate, an absolute path: one line, for the key of `host_key`, with `host` among its principals, issued by the site's SSH CA. root's, readable by `player-svc`, no write bit for group or others (0644) |
+
+- **Where the host's certificate is.** The converge of a site with an SSH CA
+  writes it; OpenSSH's own name for it, and the example's, is
+  `/etc/ssh/ssh_host_ed25519_key-cert.pub`, beside the key. A renewed one
+  needs no restart: the service looks at it, and at its own certificate,
+  every 60 seconds and enters itself again when one has changed. A site
+  without an SSH CA leaves both members out.
+- **The order.** The broker is upgraded before a service that enters itself
+  (an older one answers `error` `malformed-line`, which is a line in the
+  service's log and nothing else). **Every person's pledge is upgraded before
+  the first service enters itself**: a pledge built before ends its connection
+  at a `carried` with `host_cert`, again at every sign-in.
 
 The names below were reserved by this document; the service confirms them.
 
@@ -298,7 +324,7 @@ The names below were reserved by this document; the service confirms them.
 | settings | `/etc/player.json`, JSON, root's, 0644 |
 | service key and its certificate | `/etc/player/service-key`, `player-svc`'s after the first setup, 0600; the certificate beside it, 0644 |
 | site CA, public half | `/etc/player/site-ca.pub` |
-| used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out |
+| used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out; with `url` and `host_cert` it also holds `broker-entry.json`, how entering ended the last time |
 | change socket (`POST /act`) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group (`change_socket_account`, `change_socket_group`), looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
 | TLS files | `/etc/player/tls/host.pem`, `host.key`, and `ca.pem` as `tls_root`; the key `player-svc`'s own, 0600, the two others root's, 0644 |
@@ -551,7 +577,7 @@ own `player keys` printed when it was packaged (`ci/package/README.md`):
 
 ```
 keys: player /etc/p-layer.toml socket listen admin_group user_group sample_interval debug_wrapper debug_wrapper.id debug_wrapper.command change_socket_account change_socket_group
-keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key
+keys: player /etc/player.json host service_key used_dir listen tls_cert tls_key max_waiting broker broker.address broker.server_name broker.tls_root broker.site_ca daemon_socket host_key url host_cert
 ```
 
 A roll-out can check that every key it writes is in that file's line
@@ -574,7 +600,8 @@ For a release without the line, the keys to go by are those of commit
 What changed after it, all in `/etc/p-layer.toml`: `change_socket_account`
 and `change_socket_group` came with commit `44a747e`; `user_group` came
 and `max_user_priority` went with commit `df7e2e6`. `/etc/player.json`
-has not changed since `ab530d0`. So a release without the line from
+gained `url` and `host_cert` after the line existed. So a release without
+the line from
 `df7e2e6` or later refuses `max_user_priority`, and one from before
 `44a747e` refuses the three newer keys.
 
@@ -1245,7 +1272,8 @@ root-owned key at 0600 could not be read by it.
    changes the mode or group of one that is.
 
 6. The files, each with the owner and mode of section 2: the settings
-   (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
+   (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`,
+   then `client_release` edited or removed, section 2),
    the site file, `directory.json`, the site CA's public half, the persons'
    certificates, the broker's key with its public half and its certificate.
    The three TLS files are in place since step 2.
@@ -1474,7 +1502,8 @@ The hand form:
       install -d -o root -g root -m 0755 /etc/player /etc/player/tls /var/lib/player
       install -d -o player-svc -g player-svc -m 0700 /var/lib/player/used
       install -o root -g root -m 0644 ./contrib/p-layer/player.json /etc/player.json
-      # edit /etc/player.json: host, broker.address, broker.server_name
+      # edit /etc/player.json: host, broker.address, broker.server_name, url;
+      # without a site SSH CA remove url and host_cert
       # the TLS files of section 6 under /etc/player/tls (host.key player-svc's, 0600), and /etc/player/site-ca.pub
       /usr/local/bin/player service setup --config /etc/player.json
       chown player-svc: /etc/player/service-key

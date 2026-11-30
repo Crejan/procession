@@ -70,7 +70,8 @@ reader refuses a `v` it does not know.
   broker's own and the persons' certificates as far as stage 2 uses them.
 - With stage 3: the broker's site file in its target form (what `page load`
   reads), the list of hosts' keys, the certificates the site CA issues, the
-  site bundle, the code's tag, the enrolment request, the service entry.
+  site bundle, the code's tag, the enrolment request, the service entry and
+  the messages that bring it to the broker and carry it.
 
 ## 2. Common rules
 
@@ -646,10 +647,10 @@ What a service says of itself to the persons of its site: that it is there,
 and where. A service sends its entry to the broker; the broker keeps the
 latest of each service in **the broker's list of services** and carries it to
 every signed-in pledge as it is. The message that brings an entry to the
-broker has the type `service`; how it is sent and carried belongs to the
-connections and is not built. (The onboarding design calls the list "the
-register". The broker's register is the delegations, so neither the list nor
-the message has that name.)
+broker has the type `service`; how it is sent and carried is in
+[`approval-connections.md`](approval-connections.md), sections 4 and 5. (The
+onboarding design calls the list "the register". The broker's register is the
+delegations, so neither the list nor the message has that name.)
 
 ```json
 {"doc":"eyJ2IjoxLCJ0eXBlIjoic2VydmljZSIs...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","host_cert":"ssh-ed25519-cert-v01@openssh.com AAAA..."}
@@ -673,8 +674,11 @@ host certificate, as `<type> <base64>` without a comment. The document:
 - `service-v1@procession` is not `request-v1@procession`, although one key
   signs in both: an entry never verifies as a request.
 
-**When an entry is good** (not built; what is built reads an entry and
-verifies nothing of it). All of these, and an entry that fails one is not used:
+**When an entry is good.** All of these, and an entry that fails one is not
+used. They are one function (`ServiceEntry::verify`), with one of two kinds of
+trust in the host's key: the site's SSH CA, for pledge, and the host's key
+itself, for the broker, which has it from its site file. Built: the function,
+and the broker's use of it. Not built: pledge's.
 
 1. `host_cert` is a host certificate for an Ed25519 or P-256 key. It is
    issued by the bundle's `ssh_ca` and no other key, is valid now, and has no
@@ -689,16 +693,27 @@ verifies nothing of it). All of these, and an entry that fails one is not used:
    ```
    ssh-keygen -Y verify -f allowed -I <name>@<host> -n service-v1@procession -s doc.sig < doc
    ```
-3. Its `at` is later than that of the entry pledge holds for the same host
-   and name.
+3. Its `at` is later than that of the entry the reader holds for the same
+   host and name.
 4. Its `at` is at most 60 seconds ahead of the reader's clock, the tolerated
    clock difference (`p_act::limits::CLOCK_TOLERANCE_SECONDS`). One further
    ahead is refused: by point 3 a service with a wrong clock would otherwise
    lock out its own later entries.
 
-The key `host_cert` certifies is then the host's key that requests are
-checked against. The broker can withhold an entry or repeat an older one; it
-cannot make one.
+The key `host_cert` certifies is then, for pledge, the host's key that
+requests are checked against. The broker can withhold an entry or repeat an
+older one; it cannot make one.
+
+**The broker's trust is another one.** It has no SSH CA. Point 1 is for it:
+the certificate certifies exactly the key its site file has for the host, its
+own signature is good, and everything else of the point holds but the issuer.
+Points 2 to 4 are the same. So a certificate by another CA for the host's own
+key would pass the broker, and is pledge's to refuse: what the broker keeps
+decides nothing.
+
+Verified in this order: what needs no `ssh-keygen`, then `doc_sig`, then the
+certificate's own signature and issuer. A host's certificate is public, so a
+stranger's entry ends at `doc_sig`.
 
 Example: `crates/p-ledge/contrib/service-entry.json`. The entry lives in
 `p-act`, which the broker, the services and pledge share
