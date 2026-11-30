@@ -157,13 +157,16 @@ is its events, including adapter actions (never their secret results).
 ### 3.4 Link templates
 
 A link's `url` is a `minijinja` template over `id`, `kind`, `name`,
-`labels`, `attributes`; values are inserted URL-encoded (the server's
-auto-escape for this template kind), so a label cannot break out of its
-query parameter. The result must be an `http` or `https` URL, else the
+`labels`, `attributes`; values are inserted percent-encoded, so a label
+cannot break out of its query parameter. The result must be an `http` or `https` URL, else the
 link is dropped and the import reports it. Example:
 `https://grafana.example.org/d/node?var-instance={{ id }}.example.org`.
 Server-wide templates per kind (`[links.<kind>]` in the configuration)
 apply to every resource of that kind.
+
+A `status.query` and a `status.facts` query (section 9) are templates of
+another kind: values are inserted escaped for a PromQL string (backslash,
+double quote, newline), never percent-encoded.
 
 ## 4. Import from provisioning
 
@@ -398,11 +401,20 @@ says whose reservation ends (R9):
 | `holder` is someone else | `open` | `lasting` | `outage` |
 
 Adapter tools are generated from `describe` (7.2): one tool per action,
-named `place_<capability>_<action>` (`-` becomes `_`), its arguments
-`resource` plus the action's parameter schema, its rating the one the
+named `place_<capability>_<action>`; the mapping is spaces to `_` only, so
+`-` stays (`place_dcv_connect-new`). An action whose words are not valid
+action words (`[a-z][a-z0-9-]*`), or whose tool name is the same as
+another's, is not offered, and place logs it. Its rating is the one the
 action declares. An action whose result is `secret-url` is not offered as
 a tool: a connect link is a bearer secret and does not belong in a
-model's context.
+model's context. The parameters of a call are a list of strings,
+`resource` first. An adapter action's parameters are offered over MCP
+only if the adapter lists them in order (`params_order`, 7.2), every one
+flattens to a string (text, enum, number, bool, timestamp), and there are
+no nested or array parameters; otherwise the action is not offered to
+agents. The tool list is fixed when the server starts: a SIGHUP that
+changes the adapters does not reach agents until restart; place logs
+that, and a call for a tool whose adapter is gone ends `unavailable`.
 
 Exposure of the core tools is `open`: who holds what is shown to every
 person who may see the register. With the default automatic ceiling
@@ -531,8 +543,11 @@ exit 0 is a failure.
 - `actions`: name, title, `requires` (`holder`, `holder-or-sharee`,
   `reserve-group`, `admin`), a JSON Schema for the parameters (the UI
   builds a form from it; enums become choices), `result` (`none`, `text`,
-  `url`, `secret-url`), a `rating` for MCP, and optionally `confirm` (a
-  text the UI shows before running it).
+  `url`, `secret-url`), a `rating` for MCP, optionally `confirm` (a
+  text the UI shows before running it), and optionally `params_order`:
+  the names of the parameters, in the order a flat list of strings
+  carries them, never the member order of the JSON object. An action
+  without it is not offered over MCP.
 - `events`: which events the adapter wants.
 
 The core checks `requires` and validates `params` against the schema
@@ -873,6 +888,8 @@ go through `place host claim` / `unclaim`. Exit codes: 0 done, 1 refused
 
 `/etc/p-lace.toml`, every key optional, defaults work for a server on
 loopback behind a proxy on the same host (conventions). `toml` + `serde`.
+A duration is written as digits and one of `s`, `m`, `h`, `d` (no `1.5h`,
+no `1h30m`).
 
 ```toml
 [server]
@@ -886,6 +903,9 @@ max_until = "90d"
 token_groups_max_age = "7d"
 mcp_listen = ""                     # off
 prometheus_url = ""                 # no status
+adapter_retries = 5
+adapter_parallel = 8
+status_cache = "15s"
 
 [links.workstation]
 dashboard = "https://grafana.example.org/d/node?var-host={{ id }}"
