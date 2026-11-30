@@ -79,13 +79,65 @@ shows the person, the site, the four keys, and whether pledge is connected.
 **What `pledge setup` does not do.** It replaces no key and overwrites no
 setting of another person, site, broker or anchor; the person's own members of
 `config.json` (`hosts`, `services`, `tls_root`, `deadline_seconds`,
-`max_waiting`, `service_group`) stay. Each refusal says what to do. If the
-enrolment file is lost after the setup was made, the four keys are retired
-with `pledge keys retire`, with `pledge serve` running, and the setup is run
-again with the same bundle and code, as long as the bundle has not expired and
-the administrator has not taken an enrolment for it. A bundle with a VPN is
-refused: that is not built. The order of what it does, and what a failure
-leaves, is `crates/p-ledge/SPEC.md`, section 7.
+`max_waiting`, `service_group`) stay. Each refusal says what to do. A bundle
+with a VPN is refused: that is not built. The order of what it does, and what a
+failure leaves, is `crates/p-ledge/SPEC.md`, section 7.
+
+### After an expiry: the same command, the same keys
+
+When what the site gave has expired, the administrator invites the person again
+and sends what the first time was sent: a bundle and, by another channel, a
+one-time code. Nothing is retired and nothing is made beforehand. The first
+enrolment file is moved away if it still lies where the bundle is saved: the
+new one has the same name, and no file is replaced. With `pledge serve` running:
+
+```
+pledge setup ~/Downloads/jan-home.pledge
+```
+
+Because pledge is set up for this person and this site already, the question in
+the terminal of `pledge serve` is another one:
+
+```
+pledge: presence check
+  name the four existing keys of jan to the site home again: confirmed, automatic, delegation and connection; none is made
+    site: home
+    person: jan
+    broker: page.example:8443 (TLS name page.example)
+    TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F
+    approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
+    SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI
+    confirmed key: SHA256:<43 characters>
+    automatic key: SHA256:<43 characters>
+    delegation key: SHA256:<43 characters>
+    connection key: SHA256:<43 characters>
+Allow? [y/N]
+```
+
+If it begins with `set up pledge for` instead, pledge has no keys (another
+state directory, another machine): answer nothing and find out why. After `y`
+the second terminal says:
+
+```
+Nothing was made: pledge is set up for jan at the site home already, and the request names the four keys there are.
+Send this file to the administrator, who enrols you again: /Users/jan/Downloads/jan-home.enrolment
+pact was not registered with Claude Code again. If it has to be, run: claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock
+```
+
+Keys and `config.json` are what they were. The same way makes a **lost
+enrolment file** again: the same bundle and code, as long as the bundle has not
+expired and the administrator has not taken an enrolment for it.
+
+It is refused, and nothing is asked, where pledge is not set up as the bundle
+says:
+
+| What it says | What to do |
+|---|---|
+| there are keys already, and this pledge is not one that is set up | one of the four is missing, or there are two of one, or `config.json` has no person or broker (a setup that could not be finished): retire each key it lists with `pledge keys retire`, with `pledge serve` running, and run the command again. New keys are made |
+| `broker` in config.json has no `site` or no `ssh_ca` | a configuration written by hand: ask the administrator for both, stop `pledge serve`, add them (section 5), start it, run the command again |
+| one of the four keys has ended or is blocked by the broker | `pledge status` shows which. Ask the administrator why; to begin anew, retire all four and run the command again |
+| the keys changed while the question was open | look at them with `pledge status`, and run the command again |
+| config.json is another person's, of another site, names another broker, an anchor is another one | as in a first setup: the words say what to do. Keys are not named to a site they were not made for |
 
 **Until the service entries are built**, the hosts and services an agent may
 reach are still written into `config.json` by hand (section 5).
@@ -302,7 +354,7 @@ each means and what is checked (`crates/p-ledge/src/config.rs`):
 | `broker.server_name` | the name the broker's certificate must have; the host part of `address` if absent | a name without white space |
 | `broker.tls_root` | the site's TLS root, PEM text, not a path: the only anchor for reaching the broker | one or more PEM certificates and nothing else; the key of `site_ca` must not be in any of them |
 | `broker.site_ca` | the approvals CA's public key line, text, not a path: the anchor for who signed what | an Ed25519 or ECDSA P-256 key line; not the TLS root's key |
-| `broker.ssh_ca` | the site's SSH CA's public key line, text; optional. Nothing reads it yet but the check | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
+| `broker.ssh_ca` | the site's SSH CA's public key line, text; optional, but `pledge setup` after an expiry needs it and `site`. Nothing reads it yet but the check | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
 | `broker.site` | the site's name; optional. Shown by `pledge status`, and compared by `pledge setup` | the site's name as a site bundle has it (`approval-formats.md`, section 10) |
 
 The file is read by the shared settings reader: a regular file, owned by root

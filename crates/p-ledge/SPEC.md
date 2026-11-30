@@ -67,7 +67,9 @@ in the namespace `connection-v1@procession`.
   goes to an administrator (section 7). Made one by one with `pledge keys
   create`, they go as one block, as `pledge keys list` prints them. Either way
   the administrator enters them in the site project; nothing else makes them
-  valid. There is one key per purpose, whichever way it is made. A bound or shared
+  valid. There is one key per purpose, whichever way it is made. A pledge that
+  is set up answers a later bundle of its site, after an expiry, with the four
+  keys it has (section 7, "Setting pledge up again"). A bound or shared
   key's public part goes wherever the person wants to log in with it, as
   with any SSH key.
 - **A bound key** is created for one program and one login (user and host
@@ -417,8 +419,11 @@ word:
   `presence-prompt-words-never-cut`).
 - The question of a setup shows the site, the person, the broker's address
   and TLS name, and the fingerprints of the three anchors as `openssl x509
-  -fingerprint -sha256` and `ssh-keygen -l` print them. It closes after 60
-  seconds, and when the command that asked for it is gone.
+  -fingerprint -sha256` and `ssh-keygen -l` print them; where the keys there
+  are are named again, also the four keys' fingerprints. The two questions
+  begin with different words (`set up pledge for`, `name the four existing keys
+  of`). It closes after 60 seconds, and when the command that asked for it is
+  gone.
 - A dialog for a request closes at the request's deadline, and the request
   is recorded as expired. A dialog for a login closes after 60 seconds, and
   the signing request is refused.
@@ -451,7 +456,9 @@ A setup has one event `key-created` for each key, as `pledge keys create` has,
 and one event `setup`: site, person, the invitation's id, the bundle's hash,
 the broker, the fingerprints of the three anchors and of the four keys. A setup
 that ended after it began to make keys has the event `setup-unfinished` with
-the reason. No entry holds the one-time code or a tag made with it.
+the reason. A request that names the keys there are again has one event
+`setup-again`, with the members of `setup`. No entry holds the one-time code or
+a tag made with it.
 
 The time of an entry is the machine's clock at the moment the entry is written, under the lock that orders entries; the order
 is `seq` and `prev`, and a time earlier than the entry before is reported by `pledge history --verify` as a notice ("the clock
@@ -533,20 +540,21 @@ and not inside the JSON reader and the HMAC key.
 1. the code's form, the tag, and only then the document. A wrong code and a
    changed bundle are one refusal (`tag-mismatch`): the tag tells no more;
 2. `expires` by its own clock; `config.json`, both as it was read at the start
-   and as it lies there now; whether one of the four purposes has a key; a
-   `vpn` member (`not-built`); whether the broker's TLS root and name can be
-   used. `config.json` must not name another person, site, broker or anchor,
-   must not be a symlink and must be readable. An anchor is compared as the
-   key or the certificates it is, not as text;
+   and as it lies there now; which of the four purposes has a key (none: it goes
+   on here; each exactly one: "Setting pledge up again" below; else refused,
+   `already-exists`); a `vpn` member (`not-built`); whether the broker's TLS root
+   and name can be used. `config.json` must not name another person, site,
+   broker or anchor, must not be a symlink and must be readable. An anchor is
+   compared as the key or the certificates it is, not as text;
 3. one presence check, which names the site, the person and the four purposes
    (ADR `presence-for-acts-without-a-signature`). With keys in files it is the
    question on the terminal. With a holder that asks, the question comes first
    and the holder's check after it, with the words handed in; neither alone is
    enough. Making the keys and signing the request ask nothing more, since the
-   connection key is one that does not ask. If the command that asked is gone,
-   nothing is made;
-4. everything of point 2 once more, under the lock that every key of the four
-   purposes is made under;
+   connection key is one that does not ask;
+4. under the lock that every key is made and retired under: whether the command
+   that asked is still there (else nothing is made), the keys as the holder
+   lists them now, and everything of point 2 once more;
 5. the new configuration, written beside the old one and synced: what lies
    there with `person` and `broker` replaced, so that every other member stays.
    A configuration pledge would not start on is not written;
@@ -566,13 +574,14 @@ some or all of the four keys, and a `config.json` that does not name the broker
 `unfinished` too, but `config.json` names the broker already: the running pledge
 does not take it, a restart does. After 9: a pledge that is set up, also if the
 reply is lost.
-From point 6 on pledge undoes nothing: it deletes no key by itself. A second
-`pledge setup` then makes nothing and says which purposes have a key
+From point 6 on pledge undoes nothing: it deletes no key by itself. After an
+unfinished setup a second one makes nothing and says which keys there are
 (`already-exists`); they are retired with `pledge keys retire`, while
 `pledge serve` runs, and the setup run again. (Where `config.json` names the
-broker already, `pledge serve` does not start without a connection key.) If the
-request cannot be written into its file after all, the command prints it: it
-holds public keys and a tag.
+broker already, `pledge serve` does not start without a connection key.) After
+9, also if the reply was lost, the same command answers the same bundle again
+with the keys that were made. If the request cannot be written into its file
+after all, the command prints it: it holds public keys and a tag.
 
 Afterwards the command says which file to send to the administrator, and says
 it when the site has pinned another release than this one. It registers pact
@@ -580,6 +589,46 @@ with Claude Code: where a program `claude` is on the `PATH` (absolute entries
 only) it prints and then runs, without a shell, `claude mcp add --scope user
 approvals -- pact stdio --socket <home>/.pact/work.sock`; else it prints the
 line. A failure there does not fail the setup.
+
+**Setting pledge up again.** The same command, for a bundle of the site pledge
+is set up for (after an expiry the person is enrolled again). It makes no key,
+replaces and retires none, and writes nothing but a record entry: `config.json`
+and the keys are byte for byte what they were. It is this case, and no other
+refusal of point 2 applies, when
+
+- each of the four purposes has exactly one key. Where only some have one, as
+  an unfinished setup can leave them, or one has two, it is refused
+  (`already-exists`);
+- `config.json`, as it was read at the start and as it lies there now, names the
+  bundle's person, site, broker (address and TLS name), TLS root, approvals CA
+  and SSH CA, every one of them. Without a person or a broker it is refused
+  with `already-exists`. A configuration written by hand that names no `site`
+  or no `ssh_ca` is refused with `incomplete-config`: pledge adds no anchor
+  here, the person writes both into it and starts pledge again, and what they
+  wrote is then compared with the bundle;
+- none of the four has ended (the holder cannot sign with it any more) or is
+  blocked by the broker (`key-ended`): a block ends a key (section 2), and
+  naming it again is not the way back. A block of the person does not refuse
+  it: pledge may not have heard that it was lifted, and the request widens
+  nothing by itself.
+
+Then: one presence check as in point 3, with words of its own, the anchors and
+the four keys' fingerprints; point 4, and the four keys must be exactly those
+the person was asked about, else it is refused (`changed`: also if a first setup
+was asked for and pledge was set up meanwhile, or the keys went); the request,
+signed by the connection key there is and read back; the record entry
+`setup-again`; what is told on pledge's terminal (nothing was made, the
+administrator enrols again); the reply. The connection to the broker is left as
+it is. A failure anywhere leaves nothing but, from the entry on, the entry: then
+a request was made that may not have arrived, and the command can be run again.
+
+The bundle need not be a new one: one that was answered already is answered
+again while it has not expired, so a lost request file costs no key. Whether
+the site takes it is the site's (it deletes the code once it took one). The
+command line is as above, the rule for the file included (a request's file that
+is still there is not replaced), and says that nothing was made and that the
+administrator enrols the person again. It runs no `claude`, and prints the line
+that registers pact.
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed
