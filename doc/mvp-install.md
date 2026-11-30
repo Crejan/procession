@@ -342,14 +342,15 @@ darwin archive of a release, `procession-<commit12>-arm64-darwin.tar.gz`
 (section 4), which the release workflow builds and tests on GitHub's hosted
 macOS runner. They are published unsigned, with the linker's ad-hoc
 signature only: no certificate and no Apple credential goes into GitHub.
-The operator checks the archive, signs copies of the three binaries on his
-Mac with his Developer ID and the hardened runtime, and installs the signed
-copies in `/usr/local/bin`. `preserve` is built without its engine:
-`snapshots`, `ls` and `restore` answer that the build has no repository
-engine, with exit code 3. Building from the checkout
+The operator signs copies of the three on their own Mac, with their Developer
+ID and the hardened runtime, and makes one signed and notarized package of
+them with `ci/package/sign-mac.sh` (below). A person opens the package, and it
+installs the three into `/usr/local/bin`. `preserve` is built without its
+engine: `snapshots`, `ls` and `restore` answer that the build has no
+repository engine, with exit code 3. Building from the checkout
 (`cargo build --release -p p-ledge` and
 `cargo build --release -p p-act --features pact,pact-tls`) stays as the
-developer's way; such a build is unsigned too.
+developer's way; such a build is unsigned.
 
 **The identifiers.** Each binary is signed under a fixed identifier:
 `de.c-it-work.procession.pledge`, `de.c-it-work.procession.pact` and
@@ -360,47 +361,170 @@ team under another identifier meets the keychain's dialog
 ([`mac-key-handles-and-the-identity-on-the-same-mac.md`](../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md)),
 so a release signed under another identifier would lose unasked access to
 the keys of the earlier one, and `preserve` its bound key and its Full Disk
-Access.
+Access. The package has one of its own, `de.c-it-work.procession.pkg`, by
+which macOS knows another package of the three as the same one.
 
 **The digests.** Signing writes the signature into the file, so a signed
 binary's sha256 is not the one in the archive's `SHA256SUMS`. The release's
 `SHA256SUMS`, the archive's own and the attestation cover the unsigned
 build as published: they are checked before signing, never after. The
 signing works on copies, so the unpacked directory still checks. After
-signing, `codesign --verify` and the team identifier are the check.
+signing, `codesign --verify` and the team identifier are the check. The
+package's own digest is taken after the notary's ticket is stapled to it,
+since stapling changes the file; a site pins this one (`client_release`, under
+"The broker guest" above).
 
-In Terminal on the operator's Mac, with `<owner>` (the GitHub owner of
-procession), `<tag>`, `<commit12>` and the identity filled in:
+#### Once, on the signing Mac
+
+1. The two identities. In Terminal:
+
+   ```
+   security find-identity -v
+   ```
+
+   It prints names, no secret. Expect one line with
+   `"Developer ID Application: <company> (<team>)"` and one with
+   `"Developer ID Installer: <company> (<team>)"`, each exactly once for the
+   team; other lines do not matter. The first signs the programs, the second
+   the package. If one is missing, it is made like this (only the team's
+   Account Holder can do the second point):
+   - Keychain Access, menu Keychain Access, Certificate Assistant, "Request a
+     Certificate From a Certificate Authority": the account's mail address, a
+     common name of its own (each identity has a key of its own), "Saved to
+     disk", "Let me specify key pair information", 2048 bits, RSA.
+   - developer.apple.com, Account, Certificates, the plus button, "Developer ID
+     Application" or "Developer ID Installer", with that request. Download the
+     `.cer` and open it: it stands in Keychain Access under My Certificates,
+     with its private key under it.
+   - The command above again.
+   - A backup: Keychain Access, My Certificates, Export, as a `.p12` with a
+     strong passphrase. It never goes into a repository.
+2. The notary profile. In Terminal, with `<apple account>` the mail address of
+   the Apple account and `<profile>` a name of your choice:
+
+   ```
+   xcrun notarytool store-credentials '<profile>' --apple-id '<apple account>' --team-id <team>
+   ```
+
+   It asks for an app-specific password (made at account.apple.com), shows
+   nothing while it is typed, checks it with Apple and stores it in the login
+   keychain. Do not give it with `--password`: it would stand in the shell's
+   history. The script names the profile and never sees the password.
+3. The GitHub CLI: `gh auth login`, as an account that may make releases in the
+   repository. Expect that `gh auth status` names it.
+4. On GitHub, in the repository's settings, immutable releases are on. A
+   published `mac-<tag>` can then not be replaced: a wrong one means a new
+   `<tag>`.
+
+#### Per release
+
+When the release `<tag>` exists (section 4), in Terminal on that Mac, in the
+operator's own account. `<main checkout>` is the directory of the main checkout
+of procession, `<owner>/<name>` the repository on GitHub, `<team>` and
+`<profile>` as above:
 
 ```
-mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
-curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-arm64-darwin.tar.gz
-curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
-grep -e '-arm64-darwin.tar.gz$' SHA256SUMS | shasum -a 256 -c
-gh attestation verify procession-<commit12>-arm64-darwin.tar.gz --repo <owner>/procession
-tar -xzf procession-<commit12>-arm64-darwin.tar.gz
-(cd procession-<commit12>-arm64-darwin && shasum -a 256 -c SHA256SUMS)
-mkdir signed
-cp procession-<commit12>-arm64-darwin/bin/pledge procession-<commit12>-arm64-darwin/bin/pact procession-<commit12>-arm64-darwin/bin/preserve signed/
-codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
-codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.pact --sign '<Developer ID Application identity>' signed/pact
-codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
-codesign --verify --strict --verbose=2 signed/pledge signed/pact signed/preserve
-codesign --display --verbose=2 signed/pledge
-sudo install -d -m 0755 /usr/local/bin
-sudo install -m 0755 signed/pledge signed/pact signed/preserve /usr/local/bin/
+sh <main checkout>/ci/package/sign-mac.sh <tag> --repo <owner>/<name> --team <team> --profile '<profile>'
 ```
 
-Expect `OK` from both `shasum` checks, and a verified attestation that
-names the workflow `.github/workflows/release.yml` and the tag's commit.
-`codesign --verify` prints `valid on disk` and `satisfies its Designated
-Requirement` for each file; `--display` shows `Authority=Developer ID
-Application: ...`, the team as `TeamIdentifier`, and
-`flags=0x10000(runtime)`. The identity's exact name is what
-`security find-identity -v -p codesigning` lists. Files fetched with curl
-carry no quarantine attribute, so neither Gatekeeper nor notarization is in
-this path. Not covered: signed binaries on another person's Mac, and
-notarization. None of these commands has run: no release exists yet.
+It publishes nothing. Expect, in this order:
+
+```
+== 1. the work directory
+   <home>/procession-archives/<tag>/mac
+== 2. the release <tag> of <owner>/<name>: fetched and checked
+   commit: <commit>
+   archive: procession-<commit12>-arm64-darwin.tar.gz, both digests checked
+   attestation: .github/workflows/release.yml at refs/tags/<tag>, that commit
+== 3. the identities of the team <team>
+   programs: Developer ID Application: <company> (<team>)
+   package:  Developer ID Installer: <company> (<team>)
+== 4. signing pledge pact preserve (codesign asks for the key of the first identity: Allow, never Always Allow)
+   pledge: de.c-it-work.procession.pledge, team <team>, hardened runtime, timestamp <time>
+   pact: de.c-it-work.procession.pact, team <team>, hardened runtime, timestamp <time>
+   preserve: de.c-it-work.procession.preserve, team <team>, hardened runtime, timestamp <time>
+== 5. what the signed pledge says it is
+   pledge 0.0.0 (release <tag>, built from <commit12>)
+== 6. the package (pkgbuild asks for the key of the second identity: Allow, never Always Allow)
+   procession-<tag>-arm64.pkg: signed by Developer ID Installer: <company> (<team>), timestamp <time>
+== 7. the notary (it takes minutes), the staple, Gatekeeper
+   submission <id>: Accepted
+   stapled; Gatekeeper: accepted, source=Notarized Developer ID
+== 8. the package of <tag>
+   <home>/procession-archives/<tag>/mac/release/procession-<tag>-arm64.pkg
+   tag: <tag>
+   sha256:<64 hex digits>
+   "client_release": {"tag": "<tag>", "sha256": "sha256:<64 hex digits>"}
+not published: --publish was not given. A run with --publish makes another package, with another digest: pin that one.
+```
+
+Compare the commit of step 2 with the one that was tagged, before the first
+dialog is answered.
+
+**What the keychain asks.** Each dialog names the program that asks. The answer
+is the keychain's password and **Allow, never Always Allow**: that dialog is
+what stands between a program that runs as the operator and the identity
+([`mac-key-handles-and-the-identity-on-the-same-mac.md`](../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md)),
+and Always Allow takes it away for good.
+
+| Who asks | When | For what |
+|---|---|---|
+| `codesign` | step 4, for each of the three programs | the private key of the Developer ID Application identity, to sign the program |
+| `pkgbuild` | step 6 | the private key of the Developer ID Installer identity, to sign the package |
+| `notarytool` | step 7, if at all | the notary profile, which it stored itself |
+| `gh` | steps 2 and 9, if at all | its own login on GitHub |
+
+A dialog does not say what is signed, so a `codesign` that another program
+started looks the same: count them. Their number is the same in every run. One
+more than in the run before, a dialog at another time, or one of a program that
+is not in the table: Deny, then end the script with Ctrl-C. No dialog at all in
+step 4 or 6: that key lets the program pass unasked. Look at it in Keychain
+Access (the private key, Get Info, Access Control): "Confirm before allowing
+access" is to be chosen, and no program listed.
+
+**A STOP.** Whatever fails ends the run, after what the tool printed, with the
+two lines
+
+```
+STOP: <what failed>
+NOT DONE: <what was not done, and that nothing was published>
+```
+
+and the exit code 1, or 2 if it could not start. Nothing is tried again and
+nothing skipped. What the tools printed lies in
+`~/procession-archives/<tag>/mac/log`. A run wants `mac` there to be new or
+empty, so before the next one it is moved away:
+
+```
+mv ~/procession-archives/<tag>/mac ~/procession-archives/<tag>/mac-1
+```
+
+**Publishing.** Move the directory away as above, then give the same command
+with `--publish` at its end. It does everything again, with the same dialogs,
+so the package and its digest are new: what a site pins is what **this** run
+prints in step 8. It stops in step 2 if there is a release (a draft too) or a
+tag `mac-<tag>` already. After step 8, expect
+
+```
+== 9. the release mac-<tag>
+   https://github.com/<owner>/<name>/releases/tag/mac-<tag>
+```
+
+and nothing more. The release has the package and a `SHA256SUMS` of it, at the
+commit of `<tag>`. It is a draft until the package, fetched back from it, has
+the digest of step 8; a STOP before that says how to look at the draft and
+delete it. It is named `mac-<tag>`, since a tag `<tag>-mac` would begin with
+`release-` and start the release workflow again. The tag a site pins is
+`<tag>`, which `pledge --version` names
+([`approval-formats.md`](approval-formats.md), section 10), with the digest of
+the package of `mac-<tag>`.
+
+None of this has run: no release exists yet, and the script's tests run it
+against stand-ins that model neither Apple nor GitHub
+(`ci/package/README.md`). The first run, without `--publish`, is the hand
+check.
+
+#### What pledge and pact need there
 
 - pledge reads `config.json` in its state directory;
   `crates/p-ledge/contrib/config.json` is the example. Members, all
@@ -1726,10 +1850,12 @@ built from (section 4).
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.
-- The steps on the person's Mac (section 2): no release was fetched, no
-  binary signed under the three identifiers, whose domain is not given
-  yet. The darwin archive was made once by `package.sh` on a Mac, with a
-  stand-in for `xcodebuild` (`ci/package/README.md`).
+- The steps on the signing Mac (section 2): no release was fetched, nothing
+  signed under the four identifiers, no package built, notarized, published
+  or installed. `ci/package/sign-mac.sh` ran only against stand-ins. Not seen
+  either: what the keychain asks and how often, and the package on another
+  person's Mac. The darwin archive was made once by `package.sh` on a Mac, with
+  a stand-in for `xcodebuild` (`ci/package/README.md`).
 - `player service` never ran on a host or on Linux: its tests run on a Mac
   against a scripted broker and the daemon's own code on a fixture tree.
   No real broker, pledge, pact or agent; no TCP or TLS listener of it was

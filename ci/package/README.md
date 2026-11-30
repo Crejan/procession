@@ -2,10 +2,18 @@
 
 *Runbook.*
 
-One script makes, for the commit of its checkout, one archive of release
-binaries with their units and example settings for the system and the
-architecture it runs on, and a file of digests. Nothing is uploaded and
-nothing is signed.
+What is here:
+
+- `package.sh` makes, for the commit of its checkout, one archive of release
+  binaries with their units and example settings for the system and the
+  architecture it runs on, and a file of digests. Nothing is uploaded and
+  nothing is signed. All sections but "Signing the Mac programs" are about it.
+- `build-in-container.sh` makes the Linux archive in a fresh container
+  ("In the container of `ci/linux`").
+- `sign-mac.sh` signs the Mac programs of a release and makes their notarized
+  package; the operator runs it on their Mac ("Signing the Mac programs").
+- `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
+  tests of `sign-mac.sh`, against stand-ins.
 
 ```
 sh ci/package/package.sh                  # the default set of this system
@@ -156,9 +164,8 @@ binary: preserve (package p-reserve, features: default)
 
 There is no `keys:` line on darwin: none of the three has a `keys`
 command. The darwin binaries carry the linker's ad-hoc signature only; the
-operator signs copies of them on his Mac before use
-(`doc/mvp-install.md`, section 2), so a signed binary's digest is no
-longer the one in `SHA256SUMS`.
+operator signs copies of them on their Mac before use (`sign-mac.sh`), so a
+signed binary's digest is no longer the one in `SHA256SUMS`.
 
 Check an archive, then its content (on a Mac, `shasum -a 256 -c` where
 `sha256sum` is missing):
@@ -228,7 +235,65 @@ log keeps cargo's lines and the tests' own in order. The release workflow
 runs it with docker on x86_64; the hand recipe on the node runs it too
 (`doc/mvp-install.md`, section 4).
 
+## Signing the Mac programs
+
+```
+sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
+```
+
+The operator's steps, what it prints and what the keychain asks:
+`doc/mvp-install.md`, section 2. `--repo`, `--team` and `--profile` are
+required and have no default. It takes no secret: the notary's credential lies
+in the keychain under the profile's name. It builds nothing; it takes the
+macOS archive of the release `TAG`, writes only in
+`~/procession-archives/TAG/mac` (`gh` and Apple's tools keep caches of their
+own), and publishes only with `--publish`, as the release `mac-TAG`. Apple's
+tools come from the system's directories, whatever the `PATH` says; only `gh`
+is looked up on it.
+
+It stops, with a STOP line and a NOT DONE line, at:
+
+- a `TAG` that is not `release-...` of letters, digits and `. _ -`, at most 64
+  characters; a missing or misshapen `--repo`, `--team` or `--profile`; an
+  option it does not have; a system that is no Mac; the account root; a tool
+  that is missing (all exit code 2);
+- a work directory that is not empty or a link (exit code 2);
+- no such tag, an archive that `SHA256SUMS` does not name, an attestation that
+  is not of `.github/workflows/release.yml` at `refs/tags/TAG` and the tag's
+  commit on GitHub's own runners, a file that the archive's `SHA256SUMS` does
+  not name, a `BUILD-INFO` of another commit;
+- not exactly one `Developer ID Application: ... (TEAMID)` or not exactly one
+  `Developer ID Installer: ... (TEAMID)`, with the list;
+- a program whose signature does not verify, or whose identifier, team,
+  authority, flags or timestamp, read back, are not the ones asked for;
+- a signed `pledge` whose `--version` does not name `TAG` and the commit of the
+  archive;
+- a package that is not signed by that Installer identity with a timestamp;
+- a notary's status other than `Accepted`, or an exit code other than 0 (the
+  submission's id and the notary's log are shown); a staple that fails or does
+  not validate; a Gatekeeper that does not say accepted, source=Notarized
+  Developer ID;
+- with `--publish`, a release or a tag `mac-TAG` (looked for before the signing
+  and again before the publishing), and a package in the draft that is not the
+  one whose digest was printed. The release is a draft until then.
+
+The tests, on a Mac:
+
+```
+sh ci/package/tests/run-tests.sh
+```
+
+They run the script against stand-ins for `gh`, `security`, `codesign`,
+`pkgbuild`, `pkgutil`, `xcrun` and `spctl`, and check what it refuses, in which
+order it calls what, with which arguments, what it prints, and that nothing is
+published after a stop. Each run of the script is held to 1 MiB per file and
+10 s of CPU, so the kernel ends a run that loops, and that case fails. **The stand-ins do not model Apple or GitHub, so the
+tests are no check of either**: whether the tools take these arguments and
+answer like this is seen in the operator's first run.
+
 ## What has run
+
+`sign-mac.sh`: its tests, on a Mac, and nothing else.
 
 On the Mac, with `--any-os`, before darwin was a system of its own: the
 refusals (a changed file, an untracked file, an unknown name, an unknown
