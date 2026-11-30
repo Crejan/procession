@@ -186,6 +186,20 @@ impl Gate {
     }
 }
 
+/// A client of [`serve_holder`](crate::holder::serve_holder) running in a thread on the keys in `keys`, and that
+/// thread. One pipe per direction, as the child holder has: dropping the client ends the thread, and the thread's
+/// end ends the client's reader.
+pub(crate) fn holder_in_thread(
+    keys: &Path,
+) -> (crate::holder::HolderClient<std::io::PipeWriter>, std::thread::JoinHandle<crate::error::Result<()>>) {
+    let (input, requests) = std::io::pipe().expect("pipe");
+    let (replies, output) = std::io::pipe().expect("pipe");
+    let store = crate::holder::KeyStore::open(keys).expect("store");
+    let holder = std::thread::spawn(move || crate::holder::serve_holder(store, input, output));
+    let client = crate::holder::HolderClient::new(replies, requests).expect("version agreed");
+    (client, holder)
+}
+
 /// A complete `Shared` with an in-process key holder, scripted dialogs and a
 /// real record in a temporary directory.
 #[cfg(test)]
@@ -200,7 +214,7 @@ mod rig {
     use super::TestDir;
     use crate::agent_conn::serve;
     use crate::dialog::{Answer, Outcome, Scripted};
-    use crate::holder::{HolderClient, KeyHolder, KeyStore, KeyType, serve_holder};
+    use crate::holder::{KeyHolder, KeyType};
     use crate::record::{Record, read_and_verify};
     use crate::shared::{KeyMeta, Parts, Shared};
 
@@ -278,13 +292,7 @@ mod rig {
             live: bool,
             holder: Option<Box<dyn KeyHolder>>,
         ) -> Shared {
-            let holder = holder.unwrap_or_else(|| {
-                let (reader_side, holder_side) = UnixStream::pair().expect("pair");
-                let store = KeyStore::open(&dir.path().join("keys")).expect("store");
-                let (input, output) = (holder_side.try_clone().expect("clone"), holder_side);
-                thread::spawn(move || serve_holder(store, input, output));
-                Box::new(HolderClient::new(reader_side.try_clone().expect("clone"), reader_side).expect("holder"))
-            });
+            let holder = holder.unwrap_or_else(|| Box::new(super::holder_in_thread(&dir.path().join("keys")).0));
             let (record, _) =
                 Record::open(&dir.path().join("record.jsonl"), crate::shared::system_clock()).expect("record");
             let mut shared = Shared::new(Parts {

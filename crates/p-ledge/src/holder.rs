@@ -1029,17 +1029,25 @@ mod tests {
 
     type Client = HolderClient<UnixStream>;
 
-    /// A client wired to a holder running in a thread, over a socket pair.
-    fn start(dir: &Path) -> Client {
-        let (reader_side, holder_side) = UnixStream::pair().expect("pair");
-        let store = KeyStore::open(dir).expect("store");
-        let (input, output) = (holder_side.try_clone().expect("clone"), holder_side);
-        thread::spawn(move || serve_holder(store, input, output));
-        HolderClient::new(reader_side.try_clone().expect("clone"), reader_side).expect("version agreed")
+    /// A client wired to a holder running in a thread.
+    fn start(dir: &Path) -> HolderClient<std::io::PipeWriter> {
+        crate::testing::holder_in_thread(dir).0
     }
 
     fn ask(words: &str) -> (String, Wait<'static>) {
         (words.to_owned(), Wait::up_to(Duration::from_secs(60)))
+    }
+
+    #[test]
+    fn dropping_the_client_of_a_holder_in_a_thread_ends_the_thread() {
+        let dir = TestDir::new("holder-drop");
+        let (client, holder) = crate::testing::holder_in_thread(&dir.path().join("keys"));
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holder.is_finished() {
+            assert!(Instant::now() < deadline, "the holder thread still runs 5 s after its client was dropped");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
