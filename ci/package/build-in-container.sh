@@ -40,6 +40,10 @@ if [ "${1:-}" = --builder ]; then
   CHANGED=$(git status --porcelain) || stop "git status failed in the clone"
   [ -z "$CHANGED" ] || stop "the clone has files that differ from the commit $COMMIT: $CHANGED"
   echo "commit: $COMMIT"
+  echo "== the limit of open files"
+  # dash, the sh of the image, has -n and -H.
+  # shellcheck disable=SC3045
+  echo "open files: soft $(ulimit -n), hard $(ulimit -Hn)"
   echo "== cargo fetch --locked"
   cargo fetch --locked || fail "cargo fetch --locked failed"
   # --show-output: what a passing test printed is in the log too, its SKIPPED lines included.

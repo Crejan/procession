@@ -226,7 +226,8 @@ readable by the user `builder`; `OUT` is where the archive and its
 `/work/procession` for `builder` and gives it `OUT`, then, as `builder` in a
 login shell: the four git commands of `ci/linux/inside/clone-bundle.sh`
 (that script lies in the checkout made here, so it is not called), prints
-the commit, `cargo fetch --locked`, `cargo test --workspace --locked
+the commit and the limit of open files (soft and hard, set nowhere),
+`cargo fetch --locked`, `cargo test --workspace --locked
 --offline --no-fail-fast -- --show-output`, and
 `sh ci/package/package.sh --offline --out OUT`. Exit code 0 the archive is
 made, 1 a step failed (a red test included), 2 it could not start; a

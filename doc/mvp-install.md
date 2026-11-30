@@ -1839,9 +1839,10 @@ built from (section 4).
 
 ## 15. Not verified
 
-- The release workflow (section 4): its first run has not happened, by
-  hand or by a tag. Not seen: the docker build of `ci/linux/Containerfile`
-  on x86_64, the workspace tests on x86_64 Linux and on a hosted Mac,
+- The release workflow (section 4): its first run, a dry run on
+  2026-11-30 at 8a674dd, built and tested on x86_64 Linux in docker, with
+  one test target red for a fault of its fixture; its macOS job got no
+  runner. Not seen: the workspace tests on a hosted Mac,
   whether the hosted `xcode-27` runner is a standard one, the time and the
   disk a run takes, the darwin `BUILD-INFO` of a hosted image, the join of
   the digests, the attestation, the draft and its publishing, a fetch by
