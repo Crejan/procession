@@ -4,6 +4,8 @@
 //!
 //! Everything that can be refused is refused before anything is made. From the first key on nothing is undone: a
 //! setup that fails there leaves keys, and a second one says so ([`Code::AlreadyExists`]). It never replaces a key.
+//!
+//! A pledge that is set up as the bundle says answers it with the keys there are ([`Case::Again`]).
 
 use std::fs;
 use std::io::Write as _;
@@ -60,6 +62,15 @@ fn say(why: &str) {
     eprintln!("pledge: setup: {}", crate::outside::bounded(why, 300));
 }
 
+/// What a setup comes to.
+#[derive(PartialEq, Eq)]
+enum Case {
+    /// No purpose has a key: they are made.
+    First,
+    /// pledge is set up as the bundle says. The key of each purpose, in the order of [`PURPOSES`].
+    Again(Box<[KeyInfo; 4]>),
+}
+
 /// Runs the setup. `gone` says that whoever asked is no longer there: the question closes.
 ///
 /// # Errors
@@ -73,7 +84,7 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     let file = STANDARD.decode(bundle).map_err(|_| Code::BadArguments)?;
     let bundle = SiteBundle::open(&file, &code).map_err(|e| code_of(&e))?;
     let content = bundle.content();
-    check(shared, content)?;
+    let (asked, _) = check(shared, content)?;
     if content.vpn.is_some() {
         return Err(Code::NotBuilt);
     }
@@ -81,19 +92,43 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
         say(&format!("the bundle's broker cannot be used: {e}"));
         Code::BadBundle
     })?;
-    ask(shared, content, gone)?;
-    // No key is made beside this from here on, and what was true before the question is looked at again.
+    ask(shared, content, &asked, gone)?;
+    // No key is made or retired beside this from here on, and what was true before the question is looked at again,
+    // with the keys as the holder has them now.
     let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
-    let members = check(shared, content)?;
+    // Gone with the answer on its way: nobody would get the request.
+    if gone() {
+        return Err(Code::Unavailable);
+    }
+    shared.reload_keys().map_err(|e| unavailable(&format!("the keys could not be listed: {e}")))?;
+    let (case, members) = check(shared, content)?;
+    if case != asked {
+        return Err(Code::Changed);
+    }
+    match case {
+        Case::First => first(shared, &bundle, &code, members, plan),
+        Case::Again(keys) => again(shared, &bundle, &code, &keys),
+    }
+}
+
+/// Makes the keys, the configuration and the request.
+fn first(
+    shared: &Arc<Shared>,
+    bundle: &SiteBundle,
+    code: &SetupCode,
+    members: Map<String, Value>,
+    plan: LinkPlan,
+) -> Result<Value, Code> {
+    let content = bundle.content();
     let path = shared.config_file();
     let prepared = Prepared::write(&path, &merged(members, content, &path)?)?;
     let keys = make_keys(shared)?;
-    let request = request(shared, &bundle, &code, &keys)
+    let request = request(shared, bundle, code, &keys)
         .map_err(|e| unfinished(shared, &format!("the enrolment request could not be made: {e}")))?;
     // No record, no setup: the entry is there before the configuration names the broker and before the request goes
     // out.
     shared
-        .append(entry(&bundle, &keys))
+        .append(entry("setup", bundle, &keys))
         .map_err(|e| unfinished(shared, &format!("the setup could not be recorded: {e}")))?;
     prepared.commit().map_err(|e| unfinished(shared, &format!("config.json could not be written: {e}")))?;
     shared.approvals.adopt(&content.person, &content.broker);
@@ -104,7 +139,21 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     if shared.link().is_none() {
         start_link(shared, content.person.clone(), plan);
     }
-    Ok(json!({"enrolment": STANDARD.encode(request)}))
+    Ok(json!({"enrolment": STANDARD.encode(request), "again": false}))
+}
+
+/// Answers the bundle with the keys there are. No record, no request; nothing else is written.
+fn again(shared: &Shared, bundle: &SiteBundle, code: &SetupCode, keys: &[KeyInfo; 4]) -> Result<Value, Code> {
+    let request = request(shared, bundle, code, keys)
+        .map_err(|e| unavailable(&format!("the enrolment request could not be made: {e}")))?;
+    shared
+        .append(entry("setup-again", bundle, keys))
+        .map_err(|e| unavailable(&format!("the enrolment request could not be recorded: {e}")))?;
+    let Content { person, site, .. } = bundle.content();
+    shared.dialogs.tell(&format!(
+        "an enrolment request names the four keys of {person} to the site {site} again. Nothing was made; the administrator enrols them again"
+    ));
+    Ok(json!({"enrolment": STANDARD.encode(request), "again": true}))
 }
 
 fn request(
@@ -124,20 +173,43 @@ fn request(
     Enrolment::write(bundle, code, &keys, shared.now(), &Connection { shared, key: connection })
 }
 
-/// Everything of this pledge that a setup is refused for; the members of `config.json` as it lies there.
-fn check(shared: &Shared, content: &Content) -> Result<Map<String, Value>, Code> {
+/// Everything of this pledge that a setup is refused for; else what it comes to, and the members of `config.json` as it
+/// lies there.
+fn check(shared: &Shared, content: &Content) -> Result<(Case, Map<String, Value>), Code> {
     // "From this time on the bundle is void."
     if shared.now() >= content.expires {
         return Err(Code::Expired);
     }
     // The configuration pledge runs with and the one that lies there now: neither is another person's or site's.
-    differs(&shared.approvals.config(), content).map_or(Ok(()), Err)?;
+    let running = shared.approvals.config();
+    differs(&running, content).map_or(Ok(()), Err)?;
     let (members, on_disk) = read_config(&shared.config_file())?;
     differs(&on_disk, content).map_or(Ok(()), Err)?;
-    if PURPOSES.into_iter().any(|purpose| shared.key_with_purpose(purpose).is_some()) {
-        return Err(Code::AlreadyExists);
+    let keys = shared.keys.read().map_err(|_| Code::Unavailable)?.clone();
+    let made_for = |key: &KeyInfo, purpose| key.meta.as_ref().is_some_and(|meta| meta.purpose == purpose);
+    let keys = PURPOSES.map(|purpose| keys.iter().filter(|key| made_for(key, purpose)).collect::<Vec<_>>());
+    if keys.iter().all(Vec::is_empty) {
+        return Ok((Case::First, members));
     }
-    Ok(members)
+    let [[confirmed], [automatic], [delegation], [connection]] = keys.each_ref().map(Vec::as_slice) else {
+        return Err(Code::AlreadyExists);
+    };
+    complete(&running)?;
+    complete(&on_disk)?;
+    let four = [confirmed, automatic, delegation, connection].map(|key| KeyInfo::clone(key));
+    if four.iter().any(|key| key.ended || shared.broker_state.is_key_blocked(&key.fingerprint)) {
+        return Err(Code::KeyEnded);
+    }
+    Ok((Case::Again(Box::new(four)), members))
+}
+
+/// Whether `config`, which names nothing that is not the bundle's, names all of it.
+fn complete(config: &Config) -> Result<(), Code> {
+    match (&config.person, &config.broker) {
+        (Some(_), Some(BrokerEntry { site: Some(_), ssh_ca: Some(_), .. })) => Ok(()),
+        (Some(_), Some(_)) => Err(Code::IncompleteConfig),
+        _ => Err(Code::AlreadyExists),
+    }
 }
 
 /// Why `config` is not the one of this bundle's person and site, if it names any.
@@ -185,23 +257,36 @@ fn anchors(broker: &BrokerEntry) -> [(&'static str, String); 3] {
     ]
 }
 
-/// What the presence check names: the person, the site and the four purposes. A holder that asks takes it whole
-/// (`MAX_WORDS_CHARS`), whatever the two names.
+/// What the presence check names where the keys are made: the person, the site and the four purposes. A holder that
+/// asks takes it whole (`MAX_WORDS_CHARS`), whatever the two names.
 pub(crate) fn words(person: &str, site: &str) -> String {
     let [a, b, c, d] = PURPOSES;
     format!("set up pledge for {person} at the site {site}: make the keys {a}, {b}, {c} and {d}")
 }
 
+/// [`words`] where the keys there are are named again. The two differ from their first word on.
+pub(crate) fn words_again(person: &str, site: &str) -> String {
+    let [a, b, c, d] = PURPOSES;
+    format!("name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; none is made")
+}
+
 /// The one presence check of a setup (`adr/presence-for-acts-without-a-signature.md`). Keys in files: the question on
 /// the terminal is the check. A holder that asks: the question first, then the check with the words handed in.
-fn ask(shared: &Shared, content: &Content, gone: &(dyn Fn() -> bool + Sync)) -> Result<(), Code> {
-    let words = words(&content.person, &content.site);
+fn ask(shared: &Shared, content: &Content, case: &Case, gone: &(dyn Fn() -> bool + Sync)) -> Result<(), Code> {
+    let words = match case {
+        Case::First => words(&content.person, &content.site),
+        Case::Again(_) => words_again(&content.person, &content.site),
+    };
     let mut fields = vec![
         ("site", content.site.clone()),
         ("person", content.person.clone()),
         ("broker", format!("{} (TLS name {})", content.broker.address, content.broker.name())),
     ];
     fields.extend(anchors(&content.broker));
+    if let Case::Again(keys) = case {
+        let labels = ["confirmed key", "automatic key", "delegation key", "connection key"];
+        fields.extend(labels.into_iter().zip(keys.iter().map(|key| key.fingerprint.clone())));
+    }
     let question = Description { title: words.clone(), fields }.render();
     let question = question.trim();
     let wait = Wait { timeout: crate::control::PRESENCE_TIMEOUT, cancelled: gone };
@@ -212,12 +297,10 @@ fn ask(shared: &Shared, content: &Content, gone: &(dyn Fn() -> bool + Sync)) -> 
             Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
             Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),
         }
-        presence_within(shared, &words, &wait)?;
+        presence_within(shared, &words, &wait)
     } else {
-        presence_within(shared, question, &wait)?;
+        presence_within(shared, question, &wait)
     }
-    // Gone with the answer on its way: nobody would get the request.
-    if gone() { Err(Code::Unavailable) } else { Ok(()) }
 }
 
 fn make_keys(shared: &Shared) -> Result<[KeyInfo; 4], Code> {
@@ -239,13 +322,19 @@ fn unfinished(shared: &Shared, why: &str) -> Code {
     Code::Unfinished
 }
 
-fn entry(bundle: &SiteBundle, keys: &[KeyInfo; 4]) -> Value {
+/// A request that was not made: said on pledge's own terminal.
+fn unavailable(why: &str) -> Code {
+    say(why);
+    Code::Unavailable
+}
+
+fn entry(event: &str, bundle: &SiteBundle, keys: &[KeyInfo; 4]) -> Value {
     let content = bundle.content();
     let anchors = anchors(&content.broker).map(|(_, fingerprint)| fingerprint);
     let keys: Map<String, Value> =
         PURPOSES.iter().zip(keys).map(|(p, key)| ((*p).to_owned(), key.fingerprint.clone().into())).collect();
     crate::shared::event_entry(
-        "setup",
+        event,
         json!({
             "site": content.site, "person": content.person, "invite": content.invite, "bundle": bundle.hash().to_string(),
             "broker": content.broker.address, "server_name": content.broker.name(),

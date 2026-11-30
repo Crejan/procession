@@ -1,6 +1,7 @@
 //! `pledge setup`, the command line's side: reads the bundle's file and the code, writes the enrolment request beside
-//! the bundle, registers the MCP server. It decides nothing (`adr/control-sock-client-holds-no-decision.md`): it opens
-//! the bundle only for the names of the file it writes and for the release it compares.
+//! the bundle, registers the MCP server (a first time, not again). It decides nothing
+//! (`adr/control-sock-client-holds-no-decision.md`): it opens the bundle only for the names of the file it writes and
+//! for the release it compares.
 
 use std::ffi::OsString;
 use std::fs;
@@ -17,6 +18,7 @@ use crate::cli::{Done, Failure, client};
 use crate::control::{Client, ClientError, Code, MAX_LINE};
 use crate::outside;
 use crate::paths::Paths;
+use crate::setup::PURPOSES;
 use crate::setup_code::SetupCode;
 use crate::site_bundle::{MAX_FILE_BYTES, SiteBundle};
 use crate::terminal::{NoAnswer, Typed, ask_hidden};
@@ -55,7 +57,16 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
         }
         "presence-denied" => "the person did not say yes in the terminal of pledge serve. Nothing was made",
         "unavailable" => {
-            "pledge serve could not ask or could not write; its terminal says why, if it has one. Nothing was made"
+            "pledge serve could not ask, sign or write; its terminal says why, if it has one. Nothing was made"
+        }
+        "incomplete-config" => {
+            "the four keys are there, but `broker` in config.json has no `site` or no `ssh_ca`. Nothing was made, nothing was written. Ask the administrator for both, stop pledge serve, put them into config.json, start pledge serve, run the command again"
+        }
+        "key-ended" => {
+            "one of the four keys has ended or is blocked by the broker (`pledge status` shows which) and is not named again. Nothing was made. To begin anew, retire each of the four (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped"
+        }
+        "changed" => {
+            "the keys changed while the question was open: they are not those the person was asked about. Nothing was made. Look at them with `pledge status`, then run the command again"
         }
         "unfinished" => {
             "pledge serve began to make the keys and could not finish; its terminal says why. `pledge status` shows the keys there are: retire each (`pledge keys retire FINGERPRINT`), then run the command again"
@@ -68,21 +79,22 @@ fn refused(code: &str) -> Failure {
     Failure::Refused(words(code).map_or_else(|| code.to_owned(), str::to_owned))
 }
 
-/// Setup replaces no key: which there are, and what to do, from pledge's own status.
+/// Setup replaces no key: which there are, all of them, and what to do.
 fn already_exists(control: &mut Client) -> Failure {
     let there: Vec<String> = control
-        .call("status", json!({}))
+        .call("keys.list", json!({}))
         .ok()
-        .and_then(|data| data["purposes"].as_array().cloned())
+        .and_then(|data| data["keys"].as_array().cloned())
         .into_iter()
         .flatten()
-        .filter_map(|p| Some(format!("{} {}", p["purpose"].as_str()?, p["fingerprint"].as_str()?)))
+        .filter(|key| PURPOSES.iter().any(|purpose| key["purpose"] == *purpose))
+        .filter_map(|key| Some(format!("{} {}", key["purpose"].as_str()?, key["fingerprint"].as_str()?)))
         .collect();
     for key in &there {
         eprintln!("pledge: there is a key already: {}", outside::bounded(key, 100));
     }
     Failure::Refused(
-        "setup replaces no key. Nothing was made. If this pledge is set up, there is nothing to do; to begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped".into(),
+        "there are keys already, and this pledge is not one that is set up (one key of each of the four purposes, and config.json with the person and the broker). setup replaces no key. Nothing was made. To begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped".into(),
     )
 }
 
@@ -204,21 +216,35 @@ pub(crate) fn with_code(
         .and_then(|b64| STANDARD.decode(b64).ok())
         .ok_or_else(|| Failure::Failed("the reply of pledge serve has no enrolment request".into()))?;
     if let Err(e) = enrolment.write(&request) {
-        // Public keys and a tag, no secret: shown, because pledge does not make it a second time.
+        // Public keys and a tag, no secret.
         let _ = writeln!(out, "{}", outside::text(String::from_utf8_lossy(&request).trim_end()));
         return Err(failed(
             &enrolment.path,
             format!("{e}. pledge is set up; the line above is what belongs into that file"),
         ));
     }
+    let again = data["again"] == true;
+    let path = outside::text(&enrolment.path.display().to_string());
     // A closed standard output does not undo a setup.
     let mut say = |line: &str| drop(writeln!(out, "{line}").and_then(|()| out.flush()));
-    say(&format!("pledge is set up for {} at the site {}.", content.person, content.site));
-    say(&format!("Send this file to the administrator: {}", outside::text(&enrolment.path.display().to_string())));
+    if again {
+        say(&format!(
+            "Nothing was made: pledge is set up for {} at the site {} already, and the request names the four keys there are.",
+            content.person, content.site
+        ));
+        say(&format!("Send this file to the administrator, who enrols you again: {path}"));
+    } else {
+        say(&format!("pledge is set up for {} at the site {}.", content.person, content.site));
+        say(&format!("Send this file to the administrator: {path}"));
+    }
     if let Some(notice) = pin_notice(&content.release.tag, version::release()) {
         say(&notice);
     }
-    register_mcp(around, &mut say);
+    if again {
+        say(&format!("pact was not registered with Claude Code again. If it has to be, run: {MCP_LINE}"));
+    } else {
+        register_mcp(around, &mut say);
+    }
     Ok(0)
 }
 

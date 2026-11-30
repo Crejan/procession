@@ -142,7 +142,7 @@ pub struct Shared {
     pub broker_state: crate::broker_state::BrokerState,
     /// The connection to the broker, if one is configured and started.
     pub link: std::sync::OnceLock<Arc<crate::broker_link::BrokerLink>>,
-    /// Held from the check that a purpose has no key to the key being there.
+    /// Held from the check which keys the purposes have to what follows from it: a key made, retired or named.
     pub making: Mutex<()>,
 }
 

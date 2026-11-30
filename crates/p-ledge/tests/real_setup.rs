@@ -172,6 +172,25 @@ fn the_code_is_in_no_file_and_in_nothing_pledge_serve_writes_and_the_link_starts
     assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
     assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
     assert!(desk.server.ok(&["history", "--verify"]).contains("setup site=home person=jan"));
+
+    // Set up as it is, it answers the bundle again with the keys there are.
+    let kept = |desk: &Desk| {
+        let config = fs::read(desk.server.state.join("config.json")).expect("config.json");
+        (config, desk.server.ok(&["keys", "list"]), all_text(&desk.server.state.join("keys")))
+    };
+    let before = kept(&desk);
+    desk.server.answer("y\n");
+    let again = call(CODE).expect("named again");
+    assert_eq!(again["again"], true);
+    assert_eq!(kept(&desk), before);
+    let written = desk.written_until("the administrator enrols them again");
+    assert!(written.contains("name the four existing keys of jan to the site home again"), "{written}");
+    let file = STANDARD.decode(again["enrolment"].as_str().expect("enrolment")).expect("base64");
+    let request = Enrolment::open(&file, &SetupCode::parse(CODE).expect("code")).expect("opens");
+    assert!(before.1.contains(&request.keys.connection.to_string()), "{}", before.1);
+    assert!(desk.server.ok(&["history", "--verify"]).contains("setup-again site=home person=jan"));
+    let everything = format!("{again}{written}{}", all_text(&desk.server.state)).to_uppercase();
+    assert!(!everything.contains("TEST-CODE") && !everything.contains("TESTCODE"));
 }
 
 #[test]

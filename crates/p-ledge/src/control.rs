@@ -192,6 +192,12 @@ pub enum Code {
     BadConfig,
     /// `setup`: it ended after it began to make keys.
     Unfinished,
+    /// `setup`: the four keys are there, and `config.json` names no site or no SSH CA.
+    IncompleteConfig,
+    /// `setup`: one of the four keys has ended or is blocked.
+    KeyEnded,
+    /// `setup`: the keys are not those the person was asked about.
+    Changed,
 }
 
 impl Code {
@@ -219,6 +225,9 @@ impl Code {
             Self::NotBuilt => "not-built",
             Self::BadConfig => "bad-config",
             Self::Unfinished => "unfinished",
+            Self::IncompleteConfig => "incomplete-config",
+            Self::KeyEnded => "key-ended",
+            Self::Changed => "changed",
         }
     }
 }
@@ -510,6 +519,8 @@ fn keys_retire(shared: &Shared, fingerprint: &str) -> Result<Value, Code> {
     if key.protection != Protection::Presence {
         presence(shared, &question)?;
     }
+    // Not while a setup names the keys there are.
+    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
     let wait = Wait::up_to(PRESENCE_TIMEOUT);
     shared.retire_key(fingerprint, &Ask { words: &question, wait: &wait }).map_err(|e| match e {
         crate::error::Error::Refused(_) => Code::PresenceDenied,
