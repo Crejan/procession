@@ -115,6 +115,7 @@ impl W {
             withdrawn: vec![],
             certificates: vec![],
             groups: vec!["ops".into()],
+            client_release: None,
         }
     }
 
@@ -217,7 +218,7 @@ fn what_is_out_of_order_ends_the_connection_and_carried_is_ignored() {
     assert!(w.link.is_ready());
     let content = w.content();
     let ToPledge::Notice(signed) = w.notice(&content) else { unreachable!("a notice") };
-    let carried = ToPledge::Carried { namespace: "hosts-v1@procession".into(), signed };
+    let carried = ToPledge::Carried { namespace: "hosts-v1@procession".into(), signed, host_cert: None };
     assert!(w.feed(&carried).expect("ignored, by type").is_empty());
     assert!(matches!(w.session.handle(b"not json"), Err(End::Protocol(_))));
     let mut w = W::new();
@@ -901,6 +902,7 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
             withdrawn: vec![],
             certificates: vec![],
             groups: vec![],
+            client_release: None,
         };
         let standing = Standing::compose(&content).expect("standing");
         let sig = standing.sign(&w.lab.material.signer("broker")).expect("signed");

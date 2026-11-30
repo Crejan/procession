@@ -828,6 +828,7 @@ mod tests {
             withdrawn: vec![],
             certificates: vec![],
             groups: vec![],
+            client_release: None,
         })
         .unwrap();
         let sig = standing.sign(&HolderSigner(broker)).unwrap();

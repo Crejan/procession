@@ -76,6 +76,14 @@ impl Object {
         })
     }
 
+    pub(crate) fn take_optional_object(
+        &mut self,
+        name: &'static str,
+        prefix: &'static str,
+    ) -> Result<Option<Object>, ParseError> {
+        if self.members.iter().any(|(n, _)| n == name) { self.take_object(name, prefix).map(Some) } else { Ok(None) }
+    }
+
     /// A string without control characters or bidirectional marks.
     pub(crate) fn take_string(&mut self, name: &'static str) -> Result<String, ParseError> {
         let raw = self.take_raw(name)?;

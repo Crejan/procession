@@ -882,6 +882,7 @@ impl Core {
             withdrawn: self.register.withdrawn_of(person, now).iter().filter_map(|fp| fp.parse().ok()).collect(),
             certificates: self.certs.as_ref().map(|s| s.loaded.lines_for(person, now)).unwrap_or_default(),
             groups: known.map(|p| p.groups.clone()).unwrap_or_default(),
+            client_release: None,
         };
         // `compose` writes every member, the lists sorted and without duplicates, and checks the result.
         let standing = Standing::compose(&content)

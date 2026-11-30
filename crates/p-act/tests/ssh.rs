@@ -20,7 +20,9 @@ use p_act::sign::{
 use p_act::sign::{
     certificate_issuer, sign_broker, sign_connection, verify_agent_certificate, verify_broker, verify_connection,
 };
-use p_act::{Call, CallContent, CallId, Clearance, Document, Request, ServiceId, Timestamp};
+use p_act::{
+    Call, CallContent, CallId, Clearance, Document, EntryFault, HostTrust, Request, ServiceEntry, ServiceId, Timestamp,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
@@ -1623,6 +1625,7 @@ fn standing_content(nonce: [u8; 32]) -> StandingContent {
         withdrawn: vec!["SHA256:Qm3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".parse().unwrap()],
         certificates: vec![],
         groups: vec!["ops".into(), "rt".into()],
+        client_release: None,
     }
 }
 
@@ -2214,4 +2217,177 @@ fn a_clearance_names_one_approval_and_a_service_holding_another_refuses_it() {
         &ca,
         &confirmed
     )));
+}
+
+// ---------------------------------------------------------------------------
+// The service entry (formats section 13)
+// ---------------------------------------------------------------------------
+
+/// A host of a site with an SSH CA, its service `probe`, and the two keys an entry can be checked against.
+struct Entering {
+    h: Host,
+    ssh_ca: PathBuf,
+    ca: PublicKey,
+    host_key: PublicKey,
+}
+
+const ENTRY_AT: i64 = 1_794_409_481;
+const ENTRY_URL: &str = "https://a.home.example:8444/mcp";
+
+fn entering() -> Entering {
+    let h = host();
+    let ssh_ca = h.keys.key("ssh-ca");
+    let (ca, host_key) = (h.keys.public(&ssh_ca), h.keys.public(&h.host_key));
+    Entering { h, ssh_ca, ca, host_key }
+}
+
+impl Entering {
+    /// A certificate for `key`'s public half by `ca`, as `<type> <base64>`: a host certificate unless `options` say `user`.
+    fn cert(&self, ca: &Path, key: &Path, principals: &str, validity: &str, options: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("host.pub");
+        std::fs::copy(format!("{}.pub", key.display()), &copy).unwrap();
+        let mut args = vec!["-q", "-s", ca.to_str().unwrap(), "-I", "host", "-V", validity];
+        if !options.contains(&"user") {
+            args.push("-h");
+        }
+        if !principals.is_empty() {
+            args.extend(["-n", principals]);
+        }
+        for o in options.iter().filter(|o| **o != "user") {
+            args.extend(["-O", o]);
+        }
+        args.push(copy.to_str().unwrap());
+        self.h.keys.keygen(&args);
+        let line = std::fs::read_to_string(dir.path().join("host-cert.pub")).unwrap();
+        line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+    }
+
+    fn host_cert(&self) -> String {
+        self.cert(&self.ssh_ca, &self.h.host_key, "a.example,a.home.example", VALID, &[])
+    }
+
+    fn entry_with(&self, signer: &Signer, at: i64, host_cert: &str) -> Result<ServiceEntry, SignError> {
+        let service = ServiceId { host: "a.example".into(), name: "probe".into() };
+        ServiceEntry::compose(signer, &service, ENTRY_URL, Timestamp::from_unix(at).unwrap(), host_cert)
+    }
+
+    fn entry(&self, at: i64) -> ServiceEntry {
+        self.entry_with(&self.h.service, at, &self.host_cert()).unwrap()
+    }
+
+    /// The outcome under each kind of trust: the site's SSH CA, the host's key.
+    fn both(&self, e: &ServiceEntry) -> [Result<(), EntryFault>; 2] {
+        let now = Timestamp::from_unix(ENTRY_AT).unwrap();
+        [HostTrust::SshCa(&self.ca), HostTrust::HostKey(&self.host_key)].map(|trust| e.verify(trust, None, now))
+    }
+
+    fn codes(&self, e: &ServiceEntry) -> [&'static str; 2] {
+        self.both(e).map(|r| r.map_or_else(|f| f.code(), |()| "good"))
+    }
+}
+
+#[test]
+fn an_entry_verifies_under_the_sites_ssh_ca_and_under_the_hosts_key_and_survives_its_envelope() {
+    let t = entering();
+    let entry = t.entry(ENTRY_AT);
+    assert_eq!(
+        String::from_utf8(entry.doc.clone()).unwrap(),
+        format!(
+            r#"{{"v":1,"type":"service","host":"a.example","name":"probe","url":"{ENTRY_URL}","at":"{}"}}"#,
+            Timestamp::from_unix(ENTRY_AT).unwrap()
+        )
+    );
+    assert_eq!(t.codes(&entry), ["good", "good"]);
+    let read = ServiceEntry::parse_unverified(&entry.envelope()).unwrap();
+    assert_eq!(read, entry);
+}
+
+#[test]
+fn an_entry_whose_host_certificate_is_not_good_is_refused() {
+    let t = entering();
+    let (other_ca, other_key) = (t.h.keys.key("other-ca"), t.h.keys.key("other-host"));
+    let codes = |cert: &str| t.codes(&t.entry_with(&t.h.service, ENTRY_AT, cert).unwrap());
+    let cert = |ca: &Path, key: &Path, names: &str, validity: &str, options: &[&str]| {
+        codes(&t.cert(ca, key, names, validity, options))
+    };
+    let (ca, key) = (t.ssh_ca.as_path(), t.h.host_key.as_path());
+    // Point 1: named letter for letter, never by a pattern, never without a principal.
+    for names in ["a.home.example", "A.example", "*.example", "a.example.", ""] {
+        assert_eq!(cert(ca, key, names, VALID, &[]), ["host-certificate-name"; 2], "{names:?}");
+    }
+    assert_eq!(cert(ca, key, "a.example", EXPIRED, &[]), ["host-certificate-expired"; 2]);
+    assert_eq!(cert(ca, key, "a.example", "20980101Z:20990101Z", &[]), ["host-certificate-not-yet-valid"; 2]);
+    assert_eq!(cert(ca, key, "a.example", VALID, &["critical:x@y=1"]), ["host-certificate-option"; 2]);
+    // Another CA is pledge's to refuse: the broker's trust is the host's key and judges no issuer.
+    assert_eq!(cert(&other_ca, key, "a.example", VALID, &[]), ["host-certificate-issuer", "good"]);
+    // Another key than the host's: the broker refuses the certificate, pledge the signature under it.
+    assert_eq!(cert(ca, &other_key, "a.example", VALID, &[]), ["signature", "host-certificate-key"]);
+    // The certificate's own signature, damaged: refused whoever is trusted.
+    let good = t.host_cert();
+    let (kind, b64) = good.split_once(' ').unwrap();
+    use base64::Engine as _;
+    let standard = base64::engine::general_purpose::STANDARD;
+    let mut blob = standard.decode(b64).unwrap();
+    *blob.last_mut().unwrap() ^= 1;
+    assert_eq!(codes(&format!("{kind} {}", standard.encode(&blob))), ["host-certificate-signature"; 2]);
+    // A user certificate is none of a host, whoever issued it.
+    let user = t.cert(ca, key, "a.example", VALID, &["user"]);
+    assert!(matches!(t.entry_with(&t.h.service, ENTRY_AT, &user), Err(SignError::NotHostCertificate)));
+}
+
+#[test]
+fn an_entry_verifies_only_as_the_service_its_host_certified() {
+    let t = entering();
+    let sign_as = |name: &str, ca: &Path, principal: &str, validity: &str| {
+        t.entry_with(&t.h.keys.certified(name, ca, principal, validity), ENTRY_AT, &t.host_cert()).unwrap()
+    };
+    let elsewhere = t.h.keys.key("elsewhere");
+    for (what, entry) in [
+        ("another service of the host", sign_as("s1", &t.h.host_key, "place@a.example", VALID)),
+        ("the service on another host", sign_as("s2", &t.h.host_key, "probe@b.example", VALID)),
+        ("certified by another host", sign_as("s3", &elsewhere, "probe@a.example", VALID)),
+        ("an ended certificate", sign_as("s4", &t.h.host_key, "probe@a.example", EXPIRED)),
+    ] {
+        assert_eq!(t.codes(&entry), ["signature"; 2], "{what}");
+    }
+    // Changed after it was signed.
+    let mut moved = t.entry(ENTRY_AT);
+    moved.doc = String::from_utf8(moved.doc).unwrap().replace("8444", "8445").into_bytes();
+    assert_eq!(t.codes(&moved), ["signature"; 2]);
+}
+
+#[test]
+fn a_request_never_verifies_as_an_entry_and_an_entry_never_as_a_request() {
+    let t = entering();
+    let host_cert = t.host_cert();
+    let request = request(&delegation("alice"), INTERNAL);
+    let mut entry = t.entry(ENTRY_AT);
+    // The same key, the same bytes, the other namespace.
+    let key = t.h.keys.path("service-cert.pub");
+    entry.doc_sig = raw_sign(&key, "request-v1@procession", &entry.doc);
+    assert_eq!(t.codes(&entry), ["signature"; 2]);
+    let as_entry = raw_sign(&key, "service-v1@procession", request.as_bytes());
+    assert!(is_rejected(verify_request(&request, &as_entry, &t.host_key)));
+    // A request's own signature over its own bytes is no entry either.
+    let sig = sign_request(&t.h.service, &request).unwrap();
+    assert!(ServiceEntry::from_parts(request.as_bytes().to_vec(), sig, host_cert).is_err());
+}
+
+#[test]
+fn an_entry_ahead_of_the_clock_or_not_later_than_the_one_held_is_refused() {
+    let t = entering();
+    let at = |secs| Timestamp::from_unix(secs).unwrap();
+    let entry = t.entry(ENTRY_AT);
+    for trust in [HostTrust::SshCa(&t.ca), HostTrust::HostKey(&t.host_key)] {
+        let code = |held: Option<i64>, now: i64| {
+            entry.verify(trust, held.map(at), at(now)).map_or_else(|f| f.code(), |()| "good")
+        };
+        assert_eq!(code(None, ENTRY_AT - 60), "good", "the tolerated difference");
+        assert_eq!(code(None, ENTRY_AT - 61), "at-ahead");
+        assert_eq!(code(None, ENTRY_AT + 365 * 86_400), "good", "an old entry is as good as its certificates");
+        assert_eq!(code(Some(ENTRY_AT - 1), ENTRY_AT), "good");
+        assert_eq!(code(Some(ENTRY_AT), ENTRY_AT), "not-later");
+        assert_eq!(code(Some(ENTRY_AT + 1), ENTRY_AT), "not-later");
+    }
 }

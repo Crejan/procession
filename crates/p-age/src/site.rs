@@ -249,6 +249,7 @@ fn group_name_ok(name: &str) -> bool {
         withdrawn: Vec::new(),
         certificates: Vec::new(),
         groups: vec![name.to_owned()],
+        client_release: None,
     };
     Standing::compose(&probe).is_ok()
 }

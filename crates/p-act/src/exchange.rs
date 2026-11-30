@@ -388,6 +388,8 @@ pub enum EncodeError {
     ClearanceNotAllowed,
     #[error("a reason this program does not know is not written")]
     UnknownReason,
+    #[error("a carried document has a host's certificate exactly when it is a service's entry")]
+    CarriedHostCertificate,
     #[error("the line would be longer than {MAX_LINE} bytes")]
     LineTooLong,
     #[error("write failed: {0}")]

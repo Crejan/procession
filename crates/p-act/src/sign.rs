@@ -953,6 +953,29 @@ pub fn verify_enrolment(person: &str, connection_key: &PublicKey, sig: &str, doc
     verify_plain(Namespace::Enrolment, person, connection_key, sig, document)
 }
 
+// ---------------------------------------------------------------------------
+// The service entry
+// ---------------------------------------------------------------------------
+
+/// Sign a service entry's document with the service's key, certified by its host's key: `service-v1@procession`.
+pub fn sign_service_entry(signer: &(impl SshsigSigner + ?Sized), document: &[u8]) -> Result<String, SignError> {
+    signer.sign(Namespace::Service, document)
+}
+
+/// Verify a service entry's signature as [`verify_request`] does a request's, in `service-v1@procession`: against
+/// `host_key`, under the principal `<name>@<host>` of `service`. The rest of what makes an entry good is
+/// [`crate::ServiceEntry::verify`].
+pub fn verify_service_entry(
+    service: &crate::call::ServiceId,
+    host_key: &PublicKey,
+    sig: &str,
+    document: &[u8],
+) -> Result<(), SignError> {
+    let principal = service.principal();
+    let allowed = ca_line(&principal, &[Namespace::Service], host_key);
+    verify(Namespace::Service, &allowed, &principal, sig, document)
+}
+
 /// Sign what the broker says in its own name (the standing) with the broker's key, certified by the
 /// site CA as `broker`: `broker-v1@procession`.
 pub fn sign_broker(signer: &(impl SshsigSigner + ?Sized), document: &[u8]) -> Result<String, SignError> {
@@ -1129,9 +1152,9 @@ fn site_certificate_shape(line: &str) -> Result<(Certificate, String), SignError
 }
 
 /// The signature and the issuer, by `ssh-keygen`, before anything of the certificate is believed: the issuer is
-/// `site_ca` and no other.
-fn issued_by(line: &str, site_ca: &PublicKey) -> Result<(), SignError> {
-    if certificate_issuer(line)? != site_ca.fingerprint() {
+/// `ca` and no other.
+pub(crate) fn issued_by(line: &str, ca: &PublicKey) -> Result<(), SignError> {
+    if certificate_issuer(line)? != ca.fingerprint() {
         return Err(SignError::WrongIssuer);
     }
     Ok(())
@@ -1163,7 +1186,7 @@ impl BrokerCertificate {
     }
 }
 
-fn valid_between(after: u64, before: u64, now: crate::time::Timestamp) -> Result<(), SignError> {
+pub(crate) fn valid_between(after: u64, before: u64, now: crate::time::Timestamp) -> Result<(), SignError> {
     let now = u64::try_from(now.unix()).unwrap_or(0);
     if now < after {
         Err(SignError::CertificateNotYetValid)

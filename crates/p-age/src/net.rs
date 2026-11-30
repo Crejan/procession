@@ -524,6 +524,10 @@ where
     };
     match first_kind(&first) {
         First::Service => service_loop(lines, wr, first, broker).await,
+        First::Entry => {
+            send_pledge_error(&mut wr, ErrorCode::MalformedLine).await;
+            let _ = wr.shutdown().await;
+        }
         First::Pledge => pledge_loop(lines, wr, binding, broker).await,
         First::Refuse(code) => {
             send_pledge_error(&mut wr, code).await;

@@ -30,8 +30,9 @@ pub const MAX_CLAIM_CHARS: usize = crate::call::MAX_CLAIM_CHARS;
 /// The furthest ahead a call's deadline may be when a program first sees it: 10 minutes (R7). It is also
 /// the longest `deadline_seconds` of an agent's bundle.
 pub const MAX_DEADLINE_AHEAD_SECONDS: i64 = 600;
-/// The tolerated difference between two clocks: 60 seconds. It is applied only where a bound is set on
-/// how far ahead a deadline may be, and never extends a deadline (`approval-connections.md` 3.6).
+/// The tolerated difference between two clocks: 60 seconds. It is applied only where a bound is set on how far ahead a
+/// time may be: a deadline, which it never extends (`approval-connections.md` 3.6), and a service entry's `at`
+/// (`approval-formats.md` section 13).
 pub const CLOCK_TOLERANCE_SECONDS: i64 = 60;
 /// A service accepts a clearance for this long after its `at`.
 pub const CLEARANCE_VALID_SECONDS: i64 = 60;

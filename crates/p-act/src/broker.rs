@@ -16,9 +16,10 @@ use crate::exchange::{ClearancePolicy, EncodeError, ErrorCode, ExchangeError, Me
 use crate::hash::{Document, DocumentHash};
 use crate::limits::{CONNECTION_SECRET_BYTES, MAX_CONNECTION_DOCUMENT_BYTES, MAX_STANDING_BYTES};
 use crate::object::{Object, check_bytes};
+use crate::service_entry::ServiceEntry;
 use crate::sign::{
-    Agent, Fingerprint, PublicKey, SignError, agent_certificate, certificate_line_blob, looks_armoured, sign_broker,
-    sign_connection, signature_to_base64, verify_broker, verify_connection,
+    Agent, Fingerprint, Namespace, PublicKey, SignError, agent_certificate, certificate_line_blob, looks_armoured,
+    sign_broker, sign_connection, signature_to_base64, verify_broker, verify_connection,
 };
 use crate::sshsig::SshsigSigner;
 use crate::text;
@@ -159,6 +160,38 @@ impl Document for ConnectionDocument {
 // The standing
 // ---------------------------------------------------------------------------
 
+/// The release of pledge a site has pinned, as the standing names it. It decides nothing: a pledge tells its person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientRelease {
+    tag: String,
+    sha256: DocumentHash,
+}
+
+impl ClientRelease {
+    /// `tag` is `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, `sha256` a hash (`sha256:...`): the site bundle's forms (formats
+    /// section 10).
+    pub fn new(tag: &str, sha256: &str) -> Result<ClientRelease, ParseError> {
+        let ok = tag.len() <= 64
+            && tag.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if !ok {
+            return Err(ParseError::MalformedName("client_release.tag"));
+        }
+        Ok(ClientRelease { tag: tag.to_owned(), sha256: sha256.parse()? })
+    }
+
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    /// The digest of that release's package.
+    #[must_use]
+    pub fn sha256(&self) -> DocumentHash {
+        self.sha256
+    }
+}
+
 /// What a standing says: completely, and every time, what the broker holds for one person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandingContent {
@@ -181,6 +214,8 @@ pub struct StandingContent {
     pub certificates: Vec<String>,
     /// The names of the person's groups.
     pub groups: Vec<String>,
+    /// The release of pledge the site has pinned. The one member that may be absent.
+    pub client_release: Option<ClientRelease>,
 }
 
 // The four lists are sets: written sorted, each entry once (`Standing::compose`).
@@ -190,6 +225,12 @@ pub struct StandingContent {
 pub struct Standing {
     bytes: Vec<u8>,
     content: StandingContent,
+}
+
+#[derive(Serialize)]
+struct ReleaseWire<'a> {
+    tag: &'a str,
+    sha256: String,
 }
 
 #[derive(Serialize)]
@@ -206,6 +247,8 @@ struct StandingWire<'a> {
     withdrawn: Vec<String>,
     certificates: Vec<String>,
     groups: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_release: Option<ReleaseWire<'a>>,
 }
 
 /// Why a standing was not accepted.
@@ -254,6 +297,10 @@ impl Standing {
             withdrawn: sorted_strings(&content.withdrawn),
             certificates: sorted_strings(&content.certificates),
             groups: sorted_strings(&content.groups),
+            client_release: content
+                .client_release
+                .as_ref()
+                .map(|r| ReleaseWire { tag: r.tag(), sha256: r.sha256().to_string() }),
         };
         Standing::parse_unverified(serde_json::to_vec(&wire).map_err(|e| ParseError::NotJson(e.to_string()))?)
     }
@@ -270,9 +317,17 @@ impl Standing {
         let blocked = o.take_bool("blocked")?;
         let blocked_keys = fingerprints(&mut o, "blocked_keys")?;
         let withdrawn = fingerprints(&mut o, "withdrawn")?;
-        // Every member is required, `certificates` and `groups` too (they may be empty).
+        // Every member but the last is required, `certificates` and `groups` too (they may be empty).
         let certificates = o.take_strings("certificates")?;
         let groups = o.take_strings("groups")?;
+        let client_release = match o.take_optional_object("client_release", "client_release.")? {
+            Some(mut r) => {
+                let (tag, sha256) = (r.take_string("tag")?, r.take_string("sha256")?);
+                r.finish()?;
+                Some(ClientRelease::new(&tag, &sha256)?)
+            }
+            None => None,
+        };
         o.finish()?;
         // The lists are sets: a reader does not depend on their order and refuses a duplicate, which can only be a writer's fault.
         for (member, entries) in [
@@ -296,7 +351,18 @@ impl Standing {
         }
         Ok(Standing {
             bytes,
-            content: StandingContent { to, nonce, n, at, blocked, blocked_keys, withdrawn, certificates, groups },
+            content: StandingContent {
+                to,
+                nonce,
+                n,
+                at,
+                blocked,
+                blocked_keys,
+                withdrawn,
+                certificates,
+                groups,
+                client_release,
+            },
         })
     }
 
@@ -361,6 +427,20 @@ closed_code! {
     NotReadyReason {
         Certificate => "certificate",
         Directory => "directory",
+    }
+}
+
+closed_code! {
+    /// Why the broker did not take a service's entry into its list. `BadEntry` is everything a stranger can bring about,
+    /// before a signature by a host of the site verified; which of it, only the broker's log says.
+    NotKeptReason {
+        BadEntry => "bad-entry",
+        AtAhead => "at-ahead",
+        NotLater => "not-later",
+        TooSoon => "too-soon",
+        ListFull => "list-full",
+        Busy => "busy",
+        Unavailable => "unavailable",
     }
 }
 
@@ -439,12 +519,15 @@ pub enum ToPledge {
         delegation: Fingerprint,
         stored: bool,
     },
-    /// A signed document the broker only carries (stage 3: the list of hosts' keys), byte for byte, with the
-    /// namespace it was signed in. The broker's own signature is not on it; whoever reads it verifies it
-    /// themselves, and ignores one whose namespace they do not know. Parsed so that it is not a protocol error.
+    /// A signed document the broker only carries (a service's entry; stage 3: the list of hosts' keys), byte for byte,
+    /// with the namespace it was signed in. The broker's own signature is not on it; whoever reads it verifies it
+    /// themselves (an entry: [`ServiceEntry::from_parts`], then [`ServiceEntry::verify`]), and ignores one whose namespace
+    /// they do not know. Parsed so that it is not a protocol error.
     Carried {
         namespace: String,
         signed: Signed,
+        /// The host's certificate: there exactly when `namespace` is `service-v1@procession`.
+        host_cert: Option<String>,
     },
     /// `submit`, `cancel`, `error` of the shared exchange.
     Exchange(Box<Message>),
@@ -455,20 +538,23 @@ pub enum ToPledge {
 pub enum First {
     /// `submit`: a service's exchange.
     Service,
+    /// `service`: a service's entry, read with [`EntryMessage::parse`].
+    Entry,
     /// `hello`: a pledge's.
     Pledge,
     /// Anything else: an `error` with this code and the end.
     Refuse(ErrorCode),
 }
 
-/// Tell from the first line which exchange this connection carries. A well-formed `hello` or `submit` with a
+/// Tell from the first line which exchange this connection carries. A well-formed `hello`, `submit` or `service` with a
 /// `schema_version` this code does not know is [`ErrorCode::UnsupportedVersion`] (it tells a peer only which version
-/// is spoken); anything else that is neither is `malformed-line`; a line over the limit is `line-too-long`.
+/// is spoken); anything else that is none of them is `malformed-line`; a line over the limit is `line-too-long`.
 #[must_use]
 pub fn first_kind(line: &[u8]) -> First {
     match Message::parse(line, ClearancePolicy::Refused) {
         Ok(Message::Submit(_)) | Err(ExchangeError::BadRequest { .. }) => First::Service,
         Ok(Message::Hello) => First::Pledge,
+        Err(ExchangeError::UnknownType) if EntryMessage::parse(line).is_ok() => First::Entry,
         Err(ExchangeError::UnsupportedVersion) if is_well_formed_first(line) => {
             First::Refuse(ErrorCode::UnsupportedVersion)
         }
@@ -477,8 +563,9 @@ pub fn first_kind(line: &[u8]) -> First {
     }
 }
 
-/// Whether `line`, whose `schema_version` is not 1, is otherwise exactly a `hello` or a `submit`: one object with
-/// a numeric `schema_version`, the type, and for a `submit` its two strings `request` and `request_sig`, nothing else.
+/// Whether `line`, whose `schema_version` is not 1, is otherwise exactly a `hello`, a `submit` or a `service`: one object
+/// with a numeric `schema_version`, the type, for a `submit` its two strings `request` and `request_sig`, for a `service`
+/// its three, nothing else.
 fn is_well_formed_first(line: &[u8]) -> bool {
     let Ok(text) = check_bytes(line, crate::exchange::MAX_LINE) else { return false };
     let Ok(mut o) = Object::parse(text, "") else { return false };
@@ -488,6 +575,7 @@ fn is_well_formed_first(line: &[u8]) -> bool {
     let members = match kind.as_str() {
         "hello" => true,
         "submit" => o.take_string("request").is_ok() && o.take_string("request_sig").is_ok(),
+        "service" => ["doc", "doc_sig", "host_cert"].into_iter().all(|m| o.take_string(m).is_ok()),
         _ => false,
     };
     version_is_a_number && members && o.finish().is_ok()
@@ -506,6 +594,8 @@ struct WithSigned<'a> {
     head: Head<'a>,
     doc: String,
     doc_sig: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_cert: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -515,6 +605,8 @@ struct CarriedWire<'a> {
     namespace: &'a str,
     doc: String,
     doc_sig: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_cert: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -532,6 +624,8 @@ struct WithText<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     request: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
 }
 
@@ -540,7 +634,16 @@ fn head(kind: &str) -> Head<'_> {
 }
 
 fn text_message(kind: &str) -> WithText<'_> {
-    WithText { head: head(kind), nonce: None, cert: None, delegation: None, stored: None, request: None, reason: None }
+    WithText {
+        head: head(kind),
+        nonce: None,
+        cert: None,
+        delegation: None,
+        stored: None,
+        request: None,
+        entry: None,
+        reason: None,
+    }
 }
 
 fn line<T: Serialize>(value: &T) -> Result<Vec<u8>, EncodeError> {
@@ -550,10 +653,104 @@ fn line<T: Serialize>(value: &T) -> Result<Vec<u8>, EncodeError> {
 }
 
 fn signed_line(kind: &str, s: &Signed) -> Result<Vec<u8>, EncodeError> {
+    signed_line_with(kind, s, None)
+}
+
+fn signed_line_with(kind: &str, s: &Signed, host_cert: Option<&str>) -> Result<Vec<u8>, EncodeError> {
     if !looks_armoured(&s.sig) {
         return Err(EncodeError::NotArmoured("doc_sig"));
     }
-    line(&WithSigned { head: head(kind), doc: STANDARD.encode(&s.doc), doc_sig: signature_to_base64(&s.sig) })
+    let (doc, doc_sig) = (STANDARD.encode(&s.doc), signature_to_base64(&s.sig));
+    line(&WithSigned { head: head(kind), doc, doc_sig, host_cert })
+}
+
+/// A service's entry on its way to the broker (`service`): the first and only message of its connection. Kept apart from
+/// [`FromService`], whose messages belong to a connection that began with a `submit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryMessage {
+    /// The entry's document and the service's signature.
+    pub signed: Signed,
+    /// The host's certificate, `<type> <base64>`.
+    pub host_cert: String,
+}
+
+impl EntryMessage {
+    /// The message that carries `entry`.
+    #[must_use]
+    pub fn of(entry: &ServiceEntry) -> EntryMessage {
+        let signed = Signed { doc: entry.doc.clone(), sig: entry.doc_sig.clone() };
+        EntryMessage { signed, host_cert: entry.host_cert_line.clone() }
+    }
+
+    /// Parse a line from a service. What it carries is not read ([`EntryMessage::entry`]).
+    pub fn parse(line: &[u8]) -> Result<EntryMessage, ExchangeError> {
+        let Some((_, mut o)) = broker_object(line, &["service"])? else { return Err(ExchangeError::UnknownType) };
+        let signed = take_signed(&mut o)?;
+        let host_cert = o.take_string("host_cert")?;
+        o.finish()?;
+        Ok(EntryMessage { signed, host_cert })
+    }
+
+    /// The line to write, with its `\n`.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        signed_line_with("service", &self.signed, Some(&self.host_cert))
+    }
+
+    /// What the answer names the entry by: the hash of the document's bytes.
+    #[must_use]
+    pub fn hash(&self) -> DocumentHash {
+        DocumentHash::of(&self.signed.doc)
+    }
+
+    /// The entry, read and **not verified**.
+    pub fn entry(&self) -> Result<ServiceEntry, SignError> {
+        ServiceEntry::from_parts(self.signed.doc.clone(), self.signed.sig.clone(), self.host_cert.clone())
+    }
+}
+
+/// The broker's answer to a service's entry: the last message of the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryAnswer {
+    /// The entry is in the broker's list, and stored.
+    Kept(DocumentHash),
+    /// It is not; what the list held stands.
+    NotKept { entry: DocumentHash, reason: NotKeptReason },
+    /// `error` of the shared exchange.
+    Error(ErrorCode),
+}
+
+impl EntryAnswer {
+    /// Parse a line from the broker.
+    pub fn parse(line: &[u8]) -> Result<EntryAnswer, ExchangeError> {
+        let Some((kind, mut o)) = broker_object(line, &["kept", "not-kept"])? else {
+            return match Message::parse(line, ClearancePolicy::Refused)? {
+                Message::Error(e) => Ok(EntryAnswer::Error(e.error)),
+                _ => Err(ExchangeError::UnknownType),
+            };
+        };
+        let entry = o.take_string("entry")?.parse().map_err(ExchangeError::Malformed)?;
+        let answer = match kind.as_str() {
+            "kept" => EntryAnswer::Kept(entry),
+            _ => EntryAnswer::NotKept { entry, reason: NotKeptReason::from_wire(&o.take_string("reason")?) },
+        };
+        o.finish()?;
+        Ok(answer)
+    }
+
+    /// The line to write, with its `\n`.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        match self {
+            EntryAnswer::Kept(entry) => line(&WithText { entry: Some(entry.to_string()), ..text_message("kept") }),
+            EntryAnswer::NotKept { entry, reason } => line(&WithText {
+                entry: Some(entry.to_string()),
+                reason: Some(reason.wire()),
+                ..text_message("not-kept")
+            }),
+            EntryAnswer::Error(error) => {
+                Message::Error(crate::exchange::ErrorMessage { error: *error }).encode(ClearancePolicy::Refused)
+            }
+        }
+    }
 }
 
 impl FromPledge {
@@ -638,6 +835,13 @@ impl ToService {
 }
 
 impl ToPledge {
+    /// The message that carries a service's entry to a pledge.
+    #[must_use]
+    pub fn carrying(entry: &ServiceEntry) -> ToPledge {
+        let EntryMessage { signed, host_cert } = EntryMessage::of(entry);
+        ToPledge::Carried { namespace: Namespace::Service.as_str().to_owned(), signed, host_cert: Some(host_cert) }
+    }
+
     /// Parse a line from the broker.
     pub fn parse(line: &[u8]) -> Result<ToPledge, ExchangeError> {
         let Some((kind, mut o)) = broker_object(
@@ -671,7 +875,13 @@ impl ToPledge {
                 {
                     return Err(ExchangeError::Malformed(ParseError::MalformedName("namespace")));
                 }
-                ToPledge::Carried { namespace, signed: take_signed(&mut o)? }
+                let signed = take_signed(&mut o)?;
+                let host_cert = o.take_optional_string("host_cert")?;
+                match (namespace == Namespace::Service.as_str(), &host_cert) {
+                    (true, None) => return Err(ParseError::MissingMember("host_cert").into()),
+                    (false, Some(_)) => return Err(ParseError::UnknownMember("host_cert".into()).into()),
+                    _ => ToPledge::Carried { namespace, signed, host_cert },
+                }
             }
             "registered" => ToPledge::Registered(take_fingerprint(&mut o, "delegation")?),
             "withdrawn" => {
@@ -703,15 +913,19 @@ impl ToPledge {
                 line(&WithText { reason: Some(reason.wire()), ..text_message("not-ready") })
             }
             ToPledge::Notice(s) => signed_line("notice", s),
-            ToPledge::Carried { namespace, signed } => {
+            ToPledge::Carried { namespace, signed, host_cert } => {
                 if !looks_armoured(&signed.sig) {
                     return Err(EncodeError::NotArmoured("doc_sig"));
+                }
+                if host_cert.is_some() != (namespace == Namespace::Service.as_str()) {
+                    return Err(EncodeError::CarriedHostCertificate);
                 }
                 line(&CarriedWire {
                     head: head("carried"),
                     namespace,
                     doc: STANDARD.encode(&signed.doc),
                     doc_sig: signature_to_base64(&signed.sig),
+                    host_cert: host_cert.as_deref(),
                 })
             }
             ToPledge::Registered(fp) => {
@@ -866,6 +1080,7 @@ mod tests {
             withdrawn: vec![fp('Q'), fp('b')],
             certificates: vec![],
             groups: vec!["ops".into(), "rt".into()],
+            client_release: None,
         }
     }
 
@@ -1645,6 +1860,7 @@ mod tests {
         let m = ToPledge::Carried {
             namespace: "hosts-v1@procession".into(),
             signed: Signed { doc: doc.clone(), sig: SIG.into() },
+            host_cert: None,
         };
         let line = m.encode().unwrap();
         assert_eq!(
@@ -1656,7 +1872,9 @@ mod tests {
             )
             .into_bytes()
         );
-        let ToPledge::Carried { namespace, signed } = ToPledge::parse(&line[..line.len() - 1]).unwrap() else {
+        let ToPledge::Carried { namespace, signed, host_cert: None } =
+            ToPledge::parse(&line[..line.len() - 1]).unwrap()
+        else {
             panic!()
         };
         assert_eq!((namespace.as_str(), signed.doc, signed.sig.as_str()), ("hosts-v1@procession", doc, SIG));
@@ -1689,9 +1907,141 @@ mod tests {
         assert_eq!(FromPledge::parse(text.as_bytes()), Err(ExchangeError::UnknownType));
         assert_eq!(FromService::parse(text.as_bytes()), Err(ExchangeError::UnknownType));
         assert!(matches!(
-            ToPledge::Carried { namespace: "x".into(), signed: Signed { doc: vec![], sig: "no".into() } }.encode(),
+            ToPledge::Carried {
+                namespace: "x".into(),
+                signed: Signed { doc: vec![], sig: "no".into() },
+                host_cert: None
+            }
+            .encode(),
             Err(EncodeError::NotArmoured(_))
         ));
+    }
+
+    // --- a service's entry -----------------------------------------------------------------------
+
+    const HOST_CERT: &str = "ssh-ed25519-cert-v01@openssh.com AAAA";
+
+    fn entry_message() -> EntryMessage {
+        EntryMessage { signed: signed(), host_cert: HOST_CERT.into() }
+    }
+
+    #[test]
+    fn a_services_first_message_and_the_brokers_answers_have_the_documents_forms() {
+        let (doc, sig) = (STANDARD.encode(b"{\"v\":1}"), signature_to_base64(SIG));
+        let text = format!(
+            r#"{{"schema_version":1,"type":"service","doc":"{doc}","doc_sig":"{sig}","host_cert":"{HOST_CERT}"}}"#
+        );
+        assert_eq!(entry_message().encode().unwrap(), format!("{text}\n").into_bytes());
+        assert_eq!(EntryMessage::parse(text.as_bytes()).unwrap(), entry_message());
+        assert_eq!(entry_message().hash(), DocumentHash::of(b"{\"v\":1}"));
+        let hash = entry_message().hash();
+        for (answer, tail) in [
+            (EntryAnswer::Kept(hash), r#""kept","entry":"#.to_owned() + &format!("\"{hash}\"")),
+            (
+                EntryAnswer::NotKept { entry: hash, reason: NotKeptReason::NotLater },
+                format!(r#""not-kept","entry":"{hash}","reason":"not-later""#),
+            ),
+            (EntryAnswer::Error(ErrorCode::MalformedLine), r#""error","error":"malformed-line""#.to_owned()),
+        ] {
+            let line = format!(r#"{{"schema_version":1,"type":{tail}}}"#);
+            assert_eq!(answer.encode().unwrap(), format!("{line}\n").into_bytes());
+            assert_eq!(EntryAnswer::parse(line.as_bytes()).unwrap(), answer);
+        }
+        // A code the reader does not know is `unknown`, and what was received is not kept.
+        let unknown = format!(r#"{{"schema_version":1,"type":"not-kept","entry":"{hash}","reason":"gremlins"}}"#);
+        assert_eq!(
+            EntryAnswer::parse(unknown.as_bytes()).unwrap(),
+            EntryAnswer::NotKept { entry: hash, reason: NotKeptReason::Unknown }
+        );
+        assert_eq!(
+            NotKeptReason::ALL.iter().map(|r| r.wire()).collect::<Vec<_>>(),
+            ["bad-entry", "at-ahead", "not-later", "too-soon", "list-full", "busy", "unavailable"]
+        );
+        // What is not one of them.
+        for bad in [
+            text.replace(r#","host_cert":"#, r#","x":1,"host_cert":"#),
+            text.replace(&format!(r#","host_cert":"{HOST_CERT}""#), ""),
+            text.replace(&doc, "!!!"),
+            text.replace("\"service\"", "\"submit\""),
+        ] {
+            assert!(EntryMessage::parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(EntryAnswer::parse(br#"{"schema_version":1,"type":"pong"}"#).is_err());
+    }
+
+    #[test]
+    fn a_first_line_service_is_told_apart_and_no_other_reader_takes_it() {
+        let line = entry_message().encode().unwrap();
+        let line = &line[..line.len() - 1];
+        assert_eq!(first_kind(line), First::Entry);
+        let text = std::str::from_utf8(line).unwrap();
+        let other_version = text.replace(r#""schema_version":1"#, r#""schema_version":2"#);
+        assert_eq!(first_kind(other_version.as_bytes()), First::Refuse(ErrorCode::UnsupportedVersion));
+        for bad in [
+            text.replace(r#","host_cert":"#, r#","x":1,"host_cert":"#),
+            text.replace(&format!(r#","host_cert":"{HOST_CERT}""#), ""),
+            other_version.replace(r#","host_cert":"#, r#","x":1,"host_cert":"#),
+        ] {
+            assert_eq!(first_kind(bad.as_bytes()), First::Refuse(ErrorCode::MalformedLine), "{bad}");
+        }
+        assert_eq!(FromService::parse(line), Err(ExchangeError::UnknownType));
+        assert_eq!(FromPledge::parse(line), Err(ExchangeError::UnknownType));
+        assert_eq!(ToPledge::parse(line), Err(ExchangeError::UnknownType));
+        let kept = EntryAnswer::Kept(entry_message().hash()).encode().unwrap();
+        assert_eq!(
+            ToService::parse(&kept[..kept.len() - 1], ClearancePolicy::Required),
+            Err(ExchangeError::UnknownType)
+        );
+    }
+
+    #[test]
+    fn a_carried_document_has_a_host_certificate_exactly_when_it_is_a_services_entry() {
+        let carried = |namespace: &str, host_cert: Option<&str>| ToPledge::Carried {
+            namespace: namespace.into(),
+            signed: signed(),
+            host_cert: host_cert.map(str::to_owned),
+        };
+        let m = carried("service-v1@procession", Some(HOST_CERT));
+        let line = m.encode().unwrap();
+        let (doc, sig) = (STANDARD.encode(b"{\"v\":1}"), signature_to_base64(SIG));
+        let text = format!(
+            r#"{{"schema_version":1,"type":"carried","namespace":"service-v1@procession","doc":"{doc}","doc_sig":"{sig}","host_cert":"{HOST_CERT}"}}"#
+        );
+        assert_eq!(line, format!("{text}\n").into_bytes());
+        assert_eq!(ToPledge::parse(text.as_bytes()).unwrap(), m);
+        for (namespace, host_cert) in [("service-v1@procession", None), ("hosts-v1@procession", Some(HOST_CERT))] {
+            assert!(matches!(carried(namespace, host_cert).encode(), Err(EncodeError::CarriedHostCertificate)));
+        }
+        assert_eq!(
+            ToPledge::parse(text.replace(&format!(r#","host_cert":"{HOST_CERT}""#), "").as_bytes()),
+            Err(ExchangeError::Malformed(ParseError::MissingMember("host_cert")))
+        );
+        assert_eq!(
+            ToPledge::parse(text.replace("service-v1@", "hosts-v1@").as_bytes()),
+            Err(ExchangeError::Malformed(ParseError::UnknownMember("host_cert".into())))
+        );
+    }
+
+    #[test]
+    fn the_standing_names_the_pinned_client_release_or_nothing() {
+        let sha = format!("sha256:{}", "ab".repeat(32));
+        let release = ClientRelease::new("release-1.2.0", &sha).unwrap();
+        let with = StandingContent { client_release: Some(release.clone()), ..content() };
+        let text = String::from_utf8(Standing::compose(&with).unwrap().as_bytes().to_vec()).unwrap();
+        let member = format!(r#","client_release":{{"tag":"release-1.2.0","sha256":"{sha}"}}"#);
+        assert!(text.ends_with(&format!("{member}}}")), "{text}");
+        assert_eq!(Standing::parse_unverified(text.clone()).unwrap().content(), &with);
+        let without = text.replace(&member, "");
+        assert_eq!(Standing::parse_unverified(without).unwrap().content(), &content());
+        for bad in ["{}", "null", "\"release-1\"", r#"{"tag":"a"}"#] {
+            let text = text.replace(&member, &format!(r#","client_release":{bad}"#));
+            assert!(Standing::parse_unverified(text).is_err(), "{bad}");
+        }
+        let extra = text.replace(r#""tag":"#, r#""x":1,"tag":"#);
+        assert_eq!(Standing::parse_unverified(extra), Err(ParseError::UnknownMember("client_release.x".into())));
+        for (tag, sha256) in [("", sha.as_str()), ("-a", &sha), ("a b", &sha), (&"a".repeat(65), &sha), ("a", "ab")] {
+            assert!(ClientRelease::new(tag, sha256).is_err(), "{tag:?} {sha256:?}");
+        }
     }
 
     fn m_doc() -> Vec<u8> {
