@@ -218,7 +218,7 @@ Mac that is busy (the same cold build took 8.5 times as long on a busy day):
 | `probe-test-verbs` | 3 to 4 min | 40 min |
 | `reserve-engine` | 91m 40s of build once (2026-11-26, the day the disk ran full); stalled over an hour once (2026-11-27) | 120 min |
 | `admin-check`, `stage-a1`, `stage-a3`, `usher-linux-rt` (they build) | all steps after `reserve-engine` together about 1 min | 30 min |
-| `admin-root` (a build of p-age in root's target, then 4 tests) | not measured | 60 min |
+| `admin-root` (a build of p-age in root's target, then the tests of one file) | not measured | 60 min |
 | `admin-undo`, `stage-a2`, `stage-a-undo`, `prepare` | seconds | 10 min |
 | `syslog`, `unpack`, `collect` | seconds | 5 min |
 | `fetch` | (not measured apart) | 30 min |

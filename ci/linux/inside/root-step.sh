@@ -8,8 +8,8 @@
 #   sh /ci/inside/root-step.sh stage-a3       a3-run-cross.sh CHECKOUT; then the audit lines of probe, as syslog has them
 #   sh /ci/inside/root-step.sh stage-a-undo   undo.sh, then: is anything of Stage A left?
 #   sh /ci/inside/root-step.sh usher-linux-rt cargo test -p p-usher --test linux_rt as root; a test that skipped itself is a SKIP
-#   sh /ci/inside/root-step.sh admin-root    cargo test -p p-age --test administrators as root; fails if not uid 0 or no test ran
-#   sh /ci/inside/root-step.sh package       ci/package/package.sh as the builder, in a new, empty target; the archive and
+#   sh /ci/inside/root-step.sh admin-root     cargo test -p p-age --test administrators as root; fails if not uid 0 or no test ran
+#   sh /ci/inside/root-step.sh package        ci/package/package.sh as the builder, in a new, empty target; the archive and
 #                                             its digests go to /ci/out/package
 #   sh /ci/inside/root-step.sh collect        what goes back to the Mac, as one tar file, and printed
 # The names of accounts, groups and directories are never repeated here: where this script needs them (to see what an undo
