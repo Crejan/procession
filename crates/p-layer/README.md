@@ -79,7 +79,14 @@ The read-only daemon of phase 1, and changes to a person's own thread
   this machine is thereby served nothing.
 - A request that carries an `Origin` is refused unless the origin names the
   host of its `Host` header. A request without `Origin` passes: it is not
-  from a browser page.
+  from a browser page, or it is a plain `GET`.
+- A request that carries a `Sec-Fetch-Site` is refused unless that is
+  exactly one `same-origin` or `none`, on every route and both listeners
+  (the ADR
+  [a-request-from-another-site-is-refused](adr/a-request-from-another-site-is-refused.md)).
+  A link on another site to a page is therefore refused: type the address
+  or bookmark it. No CORS header is sent, and a preflight is answered 405
+  like every method but `GET`.
 - The optional TCP listener (`listen`, loopback addresses only). It serves
   the same read-only routes, at most 256 connections at once; it has no
   peer uid, so no cap per uid.
@@ -266,11 +273,11 @@ one, so many clients cost one sample per interval.
 A page is HTML, an asset a stylesheet or a script, every other answer
 JSON. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
-with the check that refused the request: `host` (403), `origin` (403), `path` (404),
-`method` (405), `filter` (400), `websocket` (400), `read` (500); on the
-change socket `host` and `origin` (403), `not_built` (404), `method`
-(405), `length` (411), `too_large` (413), `content_type` (415), and the
-replies of `POST /act` below.
+with the check that refused the request: `host` (403), `origin` (403),
+`fetch_site` (403), `path` (404), `method` (405), `filter` (400),
+`websocket` (400), `read` (500); on the change socket `host` and `origin`
+(403), `not_built` (404), `method` (405), `length` (411), `too_large`
+(413), `content_type` (415), and the replies of `POST /act` below.
 The form of `/threads` sends its empty fields; the page takes an empty
 field as absent, and refuses a `text` with a control character or a
 bidirectional mark, since it shows the text again.

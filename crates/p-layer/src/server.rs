@@ -238,12 +238,25 @@ fn check_origin(headers: &HeaderMap) -> Result<(), &'static str> {
     }
 }
 
+/// A `Sec-Fetch-Site` that is present must be one `same-origin` or `none`: a page of another site, or of another
+/// port of the same machine, must not time a view. Only a browser sends it.
+fn check_fetch_site(headers: &HeaderMap) -> Result<(), &'static str> {
+    let mut values = headers.get_all("sec-fetch-site").iter().map(header::HeaderValue::as_bytes);
+    match (values.next(), values.next()) {
+        (None, _) | (Some(b"same-origin" | b"none"), None) => Ok(()),
+        _ => Err("Sec-Fetch-Site is neither same-origin nor none, or there is more than one"),
+    }
+}
+
 async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response {
     if let Err(why) = check_host(req.headers()) {
         return refusal(StatusCode::FORBIDDEN, "host", why);
     }
     if let Err(why) = check_origin(req.headers()) {
         return refusal(StatusCode::FORBIDDEN, "origin", why);
+    }
+    if let Err(why) = check_fetch_site(req.headers()) {
+        return refusal(StatusCode::FORBIDDEN, "fetch_site", why);
     }
     let path = req.uri().path().to_owned();
     let query = req.uri().query().unwrap_or_default();

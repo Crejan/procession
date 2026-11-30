@@ -225,20 +225,17 @@ impl World {
         (status, headers, String::from_utf8(body.to_vec()).unwrap())
     }
 
-    /// A GET of `path` with exactly these `Host` headers, one per entry, and nothing a client library adds;
-    /// `/ws` is asked as the WebSocket upgrade. The status, and the check of a refusal.
-    async fn get_as(&self, path: &str, hosts: &[&str], origin: Option<&str>) -> (StatusCode, Value) {
+    /// A request with exactly these headers and nothing a client library adds; a `GET` of `/ws`, with or without a
+    /// query, is the WebSocket upgrade. The status, the headers, and the check of a refusal.
+    async fn send(&self, method: &str, path: &str, headers: &[(&str, &[u8])]) -> (StatusCode, HeaderMap, Value) {
         let stream = UnixStream::connect(&self.sock).await.unwrap();
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(conn);
-        let mut req = Request::builder().method("GET").uri(path);
-        for host in hosts {
-            req = req.header("host", *host);
+        let mut req = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
         }
-        if let Some(origin) = origin {
-            req = req.header("origin", origin);
-        }
-        if path == "/ws" {
+        if method == "GET" && path.split('?').next() == Some("/ws") {
             req = req
                 .header("connection", "Upgrade")
                 .header("upgrade", "websocket")
@@ -246,13 +243,21 @@ impl World {
                 .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
         }
         let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
-        let status = resp.status();
+        let (status, headers) = (resp.status(), resp.headers().clone());
         if status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS {
-            return (status, Value::Null);
+            return (status, headers, Value::Null);
         }
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         let v: Value = serde_json::from_slice(&body).unwrap();
-        (status, v["error"]["check"].clone())
+        (status, headers, v["error"]["check"].clone())
+    }
+
+    /// A GET of `path` with exactly these `Host` headers, one per entry: the status, and the check of a refusal.
+    async fn get_as(&self, path: &str, hosts: &[&str], origin: Option<&str>) -> (StatusCode, Value) {
+        let hosts = hosts.iter().map(|host| ("host", host.as_bytes()));
+        let headers: Vec<_> = hosts.chain(origin.map(|o| ("origin", o.as_bytes()))).collect();
+        let (status, _, check) = self.send("GET", path, &headers).await;
+        (status, check)
     }
 
     async fn get(&self, path: &str) -> Value {
@@ -367,6 +372,50 @@ async fn a_request_with_a_foreign_origin_is_refused() {
     assert_eq!(w.request("GET", "/api/host", Some("http://LOCALHOST:8080")).await.0, StatusCode::OK);
     assert!(w.upgrade(Some("http://localhost:8080")).await.is_ok());
     assert!(w.upgrade(None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_whose_sec_fetch_site_is_neither_same_origin_nor_none_is_refused() {
+    let Some(w) = World::start().await else { return };
+    let get = async |path: &str, sites: &[&[u8]], origin: Option<&str>| {
+        let mut headers: Vec<(&str, &[u8])> = vec![("host", b"localhost:8080")];
+        headers.extend(sites.iter().map(|site| ("sec-fetch-site", *site)));
+        headers.extend(origin.map(|o| ("origin", o.as_bytes())));
+        let (status, _, check) = w.send("GET", path, &headers).await;
+        (status, check)
+    };
+    let refused = (StatusCode::FORBIDDEN, json!("fetch_site"));
+    for path in ["/api/threads?text=secret", "/ws", "/", "/assets/style.css"] {
+        let served = if path == "/ws" { StatusCode::SWITCHING_PROTOCOLS } else { StatusCode::OK };
+        for site in [&b"same-origin"[..], b"none"] {
+            assert_eq!(get(path, &[site], None).await.0, served, "{path}, {site:?}");
+        }
+        for site in [&b"cross-site"[..], b"same-site", b"", b"Same-Origin", b"none, none", b"\xff", b"none\xff"] {
+            assert_eq!(get(path, &[site], None).await, refused, "{path}, {site:?}");
+        }
+        let twice: [[&[u8]; 2]; 3] = [[b"none", b"none"], [b"same-origin", b"cross-site"], [b"cross-site", b"none"]];
+        for sites in twice {
+            assert_eq!(get(path, &sites, None).await, refused, "{path}, {sites:?}");
+        }
+        let (own, foreign) = (Some("http://localhost:8080"), Some("http://evil.example"));
+        assert_eq!(get(path, &[b"same-site"], own).await, refused, "{path}, with its own Origin");
+        assert_eq!(get(path, &[b"cross-site"], foreign).await.1, json!("origin"), "{path}: Origin comes first");
+    }
+    assert_eq!(get("/absent", &[b"cross-site"], None).await, refused, "a path that is not there");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_preflight_is_answered_and_no_cors_header_is_sent() {
+    let Some(w) = World::start().await else { return };
+    let cors = |headers: &HeaderMap| headers.keys().any(|k| k.as_str().starts_with("access-control-"));
+    let own: [(&str, &[u8]); 2] = [("host", b"localhost:8080"), ("origin", b"http://localhost:8080")];
+    let preflight: [(&str, &[u8]); 3] = [own[0], own[1], ("access-control-request-method", b"GET")];
+    for path in ["/api/host", "/ws", "/", "/assets/style.css"] {
+        let (status, headers, check) = w.send("OPTIONS", path, &preflight).await;
+        assert_eq!((status, check, cors(&headers)), (StatusCode::METHOD_NOT_ALLOWED, json!("method"), false), "{path}");
+        let (_, headers, _) = w.send("GET", path, &own).await;
+        assert!(!cors(&headers), "{path}: {headers:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
