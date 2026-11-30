@@ -765,8 +765,14 @@ mod tests {
         ] {
             assert_eq!(of(config, options).ok(), Some(expected), "{options:?}");
         }
-        for wrong in [&["probe@b", "b/probe=http://127.0.0.1/mcp"][..], &["b/probe"], &["probe"], &["b=x@y"]] {
-            assert!(matches!(of(&empty, wrong), Err(Failure::Usage(_))), "{wrong:?}");
+        for (wrong, words) in [
+            (&["probe@b", "b/probe=http://127.0.0.1/mcp"][..], "not both in one bundle"),
+            (&["b/probe"], "--service host/name=url"),
+            (&["probe"], "--service host/name=url"),
+            (&["b=x@y"], "--service host/name=url"),
+        ] {
+            let Err(Failure::Usage(text)) = of(&empty, wrong) else { panic!("{wrong:?}") };
+            assert!(text.contains(words), "{wrong:?}: {text}");
         }
     }
 

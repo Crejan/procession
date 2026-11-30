@@ -37,25 +37,15 @@ pub(crate) fn lab(hosts: &[(&str, &str)]) -> Lab {
     Lab::build_with(
         |m| {
             let path = |name: &str| m.dir.path().join(name).to_string_lossy().into_owned();
-            for key in ["ssh-ca", "other-ssh-ca", "other"] {
+            for key in ["ssh-ca", "other-ssh-ca", "other", "other-rogue"] {
                 keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path(key)]);
             }
-            let valid = "20200101Z:20990101Z";
-            let other = path("other.pub");
-            keygen(&[
-                "-q",
-                "-s",
-                &path("host"),
-                "-I",
-                "o",
-                "-n",
-                "other@a.example",
-                "-V",
-                valid,
-                "-O",
-                "clear",
-                &other,
-            ]);
+            // The service `other` of a.example, under each of the two hosts' keys.
+            for (ca, key) in [("host", "other.pub"), ("other-host", "other-rogue.pub")] {
+                let (ca, key) = (path(ca), path(key));
+                let for_whom = ["-I", "o", "-n", "other@a.example", "-V", "20200101Z:20990101Z", "-O", "clear", &key];
+                keygen(&[&["-q", "-s", &ca][..], &for_whom].concat());
+            }
             let line = |name: &str| std::fs::read_to_string(path(&format!("{name}.pub"))).expect("pub");
             let hosts: Vec<Value> =
                 hosts.iter().map(|(host, key)| json!({"host": host, "key": line(key).trim()})).collect();
@@ -634,6 +624,7 @@ fn where_the_persons_file_and_the_site_have_different_keys_for_a_host_its_reques
     let mut w = world(&[("a.example", "other-host")]);
     let agent = agent(&mut w, &["probe", "other"]);
     approval(&ask(&mut w, &agent, "probe", "rogue"));
+    approval(&ask(&mut w, &agent, "other", "other-rogue"));
     take(&mut w, &GOOD);
     for signer in ["svc", "rogue"] {
         assert_eq!(refusal(&ask(&mut w, &agent, "probe", signer)), PledgeReason::ServiceMismatch, "{signer}");
@@ -647,7 +638,9 @@ fn where_the_persons_file_and_the_site_have_different_keys_for_a_host_its_reques
     }
     assert_eq!(list(&w)[0]["own_key_differs"], true);
     // A service of the host the site says nothing of: the person's key is in doubt for it too.
-    assert_eq!(refusal(&ask(&mut w, &agent, "other", "other")), PledgeReason::ServiceMismatch);
+    for signer in ["other", "other-rogue"] {
+        assert_eq!(refusal(&ask(&mut w, &agent, "other", signer)), PledgeReason::ServiceMismatch, "{signer}");
+    }
     // The site's entry lapsed: the person's own key is what there is.
     edit_store(&w, |store| store["services"][0]["valid_before"] = (now() - 1).into());
     let mut w = w.restart();
