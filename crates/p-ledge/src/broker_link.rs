@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -108,8 +108,75 @@ enum Registration {
     NotRegistered(NotRegisteredReason),
 }
 
+/// Why a connection could not be made or ended: the closed list `pledge status` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFailure {
+    /// No connection to the broker's address.
+    Unreachable,
+    /// The TLS handshake failed: a certificate the TLS root does not vouch for, or not for that name.
+    Tls,
+    /// The broker did not accept the sign-in.
+    SigninRefused,
+    /// The broker refused the sign-in: the key or the person is blocked.
+    SigninBlocked,
+    /// Another program signed in with this key.
+    Superseded,
+    /// Nothing was received for [`SILENCE`].
+    Silent,
+    /// The broker said something that is not allowed here, or the sign-in did not finish.
+    Protocol,
+    /// The connection was lost.
+    Lost,
+}
+
+impl LinkFailure {
+    /// The code as it is shown.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Tls => "tls",
+            Self::SigninRefused => "signin-refused",
+            Self::SigninBlocked => "signin-blocked",
+            Self::Superseded => "superseded",
+            Self::Silent => "silent",
+            Self::Protocol => "protocol",
+            Self::Lost => "lost",
+        }
+    }
+
+    fn of_connect(error: &io::Error) -> Self {
+        // rustls's errors are `InvalidData`; what the operating system says is not.
+        if error.kind() == io::ErrorKind::InvalidData { Self::Tls } else { Self::Unreachable }
+    }
+
+    fn of_end(end: &End) -> Option<Self> {
+        match end {
+            End::Io(_) => Some(Self::Lost),
+            End::Protocol(_) => Some(Self::Protocol),
+            End::Blocked => Some(Self::SigninBlocked),
+            End::SignIn => Some(Self::SigninRefused),
+            End::Superseded => Some(Self::Superseded),
+            End::Silent => Some(Self::Silent),
+            End::Stopped => None,
+        }
+    }
+}
+
+/// The connection as `pledge status` shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkStatus {
+    /// Signed in on the current connection.
+    pub connected: bool,
+    /// Since when it is as `connected` says (Unix time); `None` until the link is started.
+    pub since: Option<i64>,
+    /// The last failure and when it was (Unix time).
+    pub last_failure: Option<(LinkFailure, i64)>,
+}
+
 /// What the rest of pledge sees of the connection.
 pub struct BrokerLink {
+    status: Mutex<LinkStatus>,
     out: Mutex<Sender<Vec<u8>>>,
     ready: AtomicBool,
     standing: AtomicBool,
@@ -121,6 +188,7 @@ pub struct BrokerLink {
 impl BrokerLink {
     pub(crate) fn new(out: Sender<Vec<u8>>) -> Arc<Self> {
         Arc::new(Self {
+            status: Mutex::new(LinkStatus { connected: false, since: None, last_failure: None }),
             out: Mutex::new(out),
             ready: AtomicBool::new(false),
             standing: AtomicBool::new(false),
@@ -140,6 +208,23 @@ impl BrokerLink {
     #[must_use]
     pub fn can_issue(&self) -> bool {
         self.is_ready() && self.standing.load(Ordering::SeqCst)
+    }
+
+    /// How the connection stands.
+    #[must_use]
+    pub fn status(&self) -> LinkStatus {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_connected(&self, connected: bool, now: i64) {
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        if status.connected != connected || status.since.is_none() {
+            *status = LinkStatus { connected, since: Some(now), ..*status };
+        }
+    }
+
+    fn note_failure(&self, failure: LinkFailure, now: i64) {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner).last_failure = Some((failure, now));
     }
 
     /// Ends the link thread at its next tick.
@@ -354,6 +439,7 @@ impl Session {
                 self.phase = Phase::Ready;
                 self.signed_in = true;
                 self.link.ready.store(true, Ordering::SeqCst);
+                self.link.note_connected(true, self.now());
                 self.shared.event("broker-signed-in", json!({}));
                 out.extend(self.withdrawals());
             }
@@ -585,6 +671,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.link.ready.store(false, Ordering::SeqCst);
         self.link.standing.store(false, Ordering::SeqCst);
+        self.link.note_connected(false, self.now());
     }
 }
 
@@ -661,6 +748,7 @@ pub fn start(
 ) -> Arc<BrokerLink> {
     let (tx, rx) = mpsc::channel();
     let link = BrokerLink::new(tx);
+    link.note_connected(false, shared.now().unix());
     let (shared, thread_link, cfg) = (Arc::clone(shared), Arc::clone(&link), Arc::new(cfg));
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
@@ -678,6 +766,9 @@ pub fn start(
                                 Session::new(Arc::clone(&shared), Arc::clone(&thread_link), Arc::clone(&cfg), binding);
                             let result = session.run(&mut transport, &rx);
                             signed_in = session.signed_in;
+                            if let Some(failure) = result.as_ref().err().and_then(LinkFailure::of_end) {
+                                thread_link.note_failure(failure, shared.now().unix());
+                            }
                             let pause = pause_of(&result);
                             paused = pause.is_some();
                             if let Some((event, why)) = pause {
@@ -703,10 +794,16 @@ pub fn start(
                                 );
                             }
                         }
-                        Err(e) => eprintln!("pledge: the broker connection cannot export its binding: {e}"),
+                        Err(e) => {
+                            thread_link.note_failure(LinkFailure::Protocol, shared.now().unix());
+                            eprintln!("pledge: the broker connection cannot export its binding: {e}");
+                        }
                     }
                 }
-                Err(e) => eprintln!("pledge: cannot reach the broker: {e}"),
+                Err(e) => {
+                    thread_link.note_failure(LinkFailure::of_connect(&e), shared.now().unix());
+                    eprintln!("pledge: cannot reach the broker: {e}");
+                }
             }
             if signed_in && !paused {
                 paused_for = None;
