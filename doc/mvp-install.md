@@ -351,9 +351,9 @@ engine, with exit code 3. Building from the checkout
 developer's way; such a build is unsigned too.
 
 **The identifiers.** Each binary is signed under a fixed identifier:
-`com.c-it-work.procession.pledge`, `com.c-it-work.procession.pact` and
-`com.c-it-work.procession.preserve`, under the operator's Developer ID for
-`c-it-work.com`. These identifiers never change. The keychain trusts pledge by its
+`de.c-it-work.procession.pledge`, `de.c-it-work.procession.pact` and
+`de.c-it-work.procession.preserve`, under the operator's Developer ID. These
+identifiers never change. The keychain trusts pledge by its
 designated requirement, the team and the identifier: a program of the same
 team under another identifier meets the keychain's dialog
 ([`mac-key-handles-and-the-identity-on-the-same-mac.md`](../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md)),
@@ -381,9 +381,9 @@ tar -xzf procession-<commit12>-arm64-darwin.tar.gz
 (cd procession-<commit12>-arm64-darwin && shasum -a 256 -c SHA256SUMS)
 mkdir signed
 cp procession-<commit12>-arm64-darwin/bin/pledge procession-<commit12>-arm64-darwin/bin/pact procession-<commit12>-arm64-darwin/bin/preserve signed/
-codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
-codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.pact --sign '<Developer ID Application identity>' signed/pact
-codesign --force --options runtime --timestamp --identifier com.c-it-work.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
+codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.pledge --sign '<Developer ID Application identity>' signed/pledge
+codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.pact --sign '<Developer ID Application identity>' signed/pact
+codesign --force --options runtime --timestamp --identifier de.c-it-work.procession.preserve --sign '<Developer ID Application identity>' signed/preserve
 codesign --verify --strict --verbose=2 signed/pledge signed/pact signed/preserve
 codesign --display --verbose=2 signed/pledge
 sudo install -d -m 0755 /usr/local/bin
