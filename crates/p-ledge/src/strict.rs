@@ -166,7 +166,7 @@ impl Members {
     }
 }
 
-/// Whether `name` is a site's name: `[a-z][a-z0-9-]{0,31}`.
+/// Whether `name` is a site's name: `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`.
 pub(crate) fn is_site_name(name: &str) -> bool {
-    name.len() <= 32 && crate::config::is_service_name(name)
+    name.len() <= 32 && crate::config::is_service_name(name) && !name.ends_with('-')
 }

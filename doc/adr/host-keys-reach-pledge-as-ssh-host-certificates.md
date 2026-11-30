@@ -39,8 +39,13 @@ else.
   now; the entry verifies under the key it certifies.
 - **pledge uses only entries that verify**, for the services it offers an
   agent and for the host keys it checks requests against.
-- **The site's SSH CA is an anchor of its own in pledge**, beside the TLS root
-  and the approvals CA, and never the same key as either.
+- **The site's SSH CA is one anchor of its own in pledge**, beside the TLS root
+  and the approvals CA, and never the same key as either. The bundle carries
+  exactly one, the site's own, and nothing of an origin's; pledge accepts no
+  second SSH CA that has no scope of names. A second one is not simply added,
+  because a host is known by its name alone, and of two CAs without a scope
+  either vouches for every name: a site's own hosts share names with hosts of
+  another site, and each site signs with its own CA.
 - **The list of hosts' keys is dropped**: the document `hosts`, its namespace
   `hosts-v1@procession` and its place in the freeze. The namespace is not used
   for anything else.
@@ -62,9 +67,10 @@ else.
   ends. As with the list, this is harmless by itself: the broker drops its
   entry and passes on nothing from a host it does not know.
 - An SSH host certificate names a host by more than one name (its name in the
-  site project and its DNS names). That no host's DNS name is another host's
-  name in the site project is the site project's to guarantee; otherwise the
-  one host could enter services as the other.
+  site project and its DNS names). A host whose DNS name is another host's
+  name could enter services as the other. Within one site the site project
+  refuses such a clash. Across an origin it cannot, which is why pledge has
+  the site's own SSH CA and no origin's.
 - A site without an SSH CA has no such entries. Every site has one, by the
   operator's decision; pledge's configuration of hosts stays for stages 1
   and 2.

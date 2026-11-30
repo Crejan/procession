@@ -436,7 +436,7 @@ checks the tag first and reads the document only then. The document:
 |---|---|---|
 | `v` | number | `1` |
 | `type` | string | `"pledge-setup"` |
-| `site` | string | the site's name: `[a-z][a-z0-9-]{0,31}` |
+| `site` | string | the site's name: `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`, so at most 32 characters and no hyphen at the end |
 | `person` | string | the person it was made for, a person's name (section 2) |
 | `invite` | string | a random id, a version 4 UUID, made for this invitation and never used again |
 | `expires` | string | from this time on the bundle is void |
@@ -444,10 +444,10 @@ checks the tag first and reads the document only then. The document:
 | `broker.server_name` | string | the DNS name the broker's TLS certificate is checked for. Always written |
 | `tls_root` | string | the site's TLS root: exactly one PEM certificate. The one string in which a line feed (U+000A) is allowed |
 | `approvals_ca` | string | the public key of the site CA of approvals (section 3.2), a key line |
-| `ssh_ca` | string | the public key of the site's SSH CA, which certifies its hosts' keys (section 13), a key line |
+| `ssh_ca` | string | the public key of the site's own SSH CA, which certifies its hosts' keys (section 13), one key line. Exactly one, and never an origin's |
 | `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `release.sha256` | string | the digest of that release's package, in a hash's form (section 2) |
-| `vpn` | string, optional | a mobileconfig, the base64 of its bytes, whose PKCS#12 is encrypted with the one-time code. Nothing reads it yet |
+| `vpn` | string, optional | a mobileconfig, the base64 of its bytes. The PKCS#12 inside is encrypted with the one-time code in the form the person sees and types: upper case, four groups of four joined by hyphens, 19 characters. (The tag's key is the 10 decoded bytes, not this text: section 11.) Nothing reads the member yet |
 
 - **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
   space, no comment, nothing after it; Ed25519 or ECDSA P-256.
@@ -455,6 +455,14 @@ checks the tag first and reads the document only then. The document:
   `tls_root`, `approvals_ca` and `ssh_ca` hold the same key is refused: each
   says something else (how the broker is reached, who may approve, which key
   is a host's), and one must never stand in for another.
+- **One SSH CA, the site's own.** A bundle carries nothing of another site,
+  an origin's included, and pledge accepts no second SSH CA that has no scope
+  of names. A second one is not simply added, because a host is known by its
+  name alone, and of two CAs without a scope either vouches for every name.
+  Within one site the site project refuses a clash of names; across an origin
+  it cannot: a site's own hosts share names with hosts of another site, and
+  each site signs with its own CA. A host of the one could then enter
+  services as a host of the other.
 - A bundle holds no hosts and no services: those come from the service
   entries (section 13), so that a new host needs no new bundle.
 - An absent `vpn` is left out, never `null`.

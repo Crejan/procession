@@ -141,6 +141,31 @@ fn a_typed_code_is_normalized_and_nothing_else_is_mapped() {
     }
 }
 
+#[test]
+fn a_site_name_keeps_to_the_grammar_shared_with_the_site_project() {
+    let doc = String::from_utf8(member(BUNDLE, "doc")).expect("UTF-8");
+    let long = "a".repeat(32);
+    let longer = "a".repeat(33);
+    for (site, taken) in [
+        ("a", true),
+        ("a-1", true),
+        (long.as_str(), true),
+        (longer.as_str(), false),
+        ("home-", false),
+        ("-", false),
+        ("1a", false),
+        ("Home", false),
+        ("", false),
+    ] {
+        let doc = doc.replacen(r#""site":"home""#, &format!(r#""site":"{site}""#), 1);
+        let mac = code().tag(Tagged::PledgeSetup, doc.as_bytes());
+        let envelope = serde_json::json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)});
+        let opened = SiteBundle::open(envelope.to_string().as_bytes(), &code());
+        assert_eq!(opened.is_ok(), taken, "{site}");
+        assert!(taken || matches!(opened, Err(FormatError::Wrong { member: "site", .. })), "{site}");
+    }
+}
+
 fn keygen(dir: &Path, name: &str) -> PublicKey {
     let file = dir.join(name);
     let status = Command::new("ssh-keygen")
