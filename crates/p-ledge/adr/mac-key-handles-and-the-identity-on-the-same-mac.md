@@ -2,7 +2,7 @@
 id: mac-key-handles-and-the-identity-on-the-same-mac
 title: On a Mac, key handles live in the keychain, readable only by pledge signed with the owner's developer identity, which for now lies on the owner's own Mac; the asking keys use user presence
 date: 2026-11-30
-status: proposed
+status: accepted
 supersedes: mac-key-handles-in-the-keychain
 ---
 

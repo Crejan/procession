@@ -58,7 +58,7 @@ flowchart TB
     broker["broker: blocks, standing"]
   end
 
-  subgraph build["Where pledge is built"]
+  subgraph build["The owner's Mac, where pledge is signed, for now"]
     devid["developer identity, private signing key"]
   end
 
@@ -77,7 +77,7 @@ flowchart TB
 | a handle (one per key; a bound key exists per program and login, so their number is not fixed) | an item in the login keychain | a program whose code signature the access list names (K1, K2) | yes, on this Mac; worthless on another |
 | the login password | the person's head | the person | yes; it opens the keychain and stands in for a finger |
 | fingerprint templates | the enclave | the enclave | yes |
-| the developer identity | the keychain of the machine that builds pledge | whoever builds releases | yes; it decides what counts as pledge |
+| the developer identity | for now the login keychain of the owner's own Mac, on which the owner also runs pledge (the ADR `mac-key-handles-and-the-identity-on-the-same-mac`) | the owner, and a program running as the owner that the key's own prompt lets use it | yes; it decides what counts as pledge |
 | public keys | pledge's directory; the site project | anyone | no |
 | the record | pledge's directory | the person's account | no; it protects against forgetting, not against the account |
 | an agent's key and certificate | the agent's sandbox, for at most 24 h | the signer there (`pact`) | yes, but narrow: every use still needs an approval from this Mac |
@@ -186,7 +186,7 @@ sequenceDiagram
 ```
 
 Why the handle is not in a file is
-[`mac-key-handles-in-the-keychain`](../adr/mac-key-handles-in-the-keychain.md).
+[`mac-key-handles-and-the-identity-on-the-same-mac`](../adr/mac-key-handles-and-the-identity-on-the-same-mac.md).
 
 ### 3.5 Retiring a key
 
@@ -231,7 +231,7 @@ the person's password.
 | 3 | A handle is copied, then the key is retired | as 1: nothing but pledge could copy it; pledge never writes a handle to a file, a log or its output | a copy made before the keychain was used (keys from before this design are retired through the administrator, not trusted) |
 | 4 | Code is put into the running pledge: a library, a debugger | pledge is built with the hardened runtime, without the entitlements that allow library loading or debugging; the system refuses both for such a program (Apple's documentation; no hand check yet, see section 5) | a fault in pledge itself |
 | 5 | pledge's file is replaced by another program | the access list names the signature, not the path: a program with another signature is case 1 (K5 shows the other half: a new build with the same identity still reads) | none on the keys. The person is deceived by a false pledge that shows dialogs; it cannot sign |
-| 6 | The developer identity is stolen: a program signed as pledge | the identity is kept by whoever builds releases, not on the person's Mac; Apple can end the identity's validity | until then, such a program is pledge to the keychain. This is the root of trust of the Mac side |
+| 6 | The developer identity is stolen, or a program that runs as the owner signs with it: a program signed as pledge | `codesign` asks the owner for the keychain password before it uses the key, as long as "Always Allow" was not pressed for it and no partition list lets it pass; Apple can end the identity's validity | if that prompt is passed, such a program is pledge to the keychain, on every Mac that runs pledge. This is the root of trust of the Mac side |
 | 7 | The attacker knows the login password | nothing in pledge: the password opens the keychain and stands in for the finger | everything the person can do. Bounded only outside the Mac: the administrator's block, the broker's checks, the services' logs |
 | 8 | Administrator rights or root on the Mac | nothing in this design. `../../../doc/approvals.md` section 4 trusts the key hardware, not the machine, and lists malware in the session as a threat: the enclave still asks for the person for the asking keys | as 7, and the asking keys once the person next gives a finger or the password |
 | 9 | The Mac is stolen, switched off | the disk's encryption; keys are expected to be unusable before the first login after a start (check 16, not run) | as 7 if the password is known |

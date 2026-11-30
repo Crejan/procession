@@ -102,7 +102,7 @@ ok reply with an ending (section 5).
   ID, or the login password where Touch ID is not possible or fails). There
   is no other value: no key is made with Touch ID only or bound to the current
   set of fingers
-  ([`../adr/mac-key-handles-in-the-keychain.md`](../adr/mac-key-handles-in-the-keychain.md)).
+  ([`../adr/mac-key-handles-and-the-identity-on-the-same-mac.md`](../adr/mac-key-handles-and-the-identity-on-the-same-mac.md)).
   Every key a hardware holder makes is usable "after first unlock, this
   device only"
   ([`../adr/mac-keys-after-first-unlock.md`](../adr/mac-keys-after-first-unlock.md)).

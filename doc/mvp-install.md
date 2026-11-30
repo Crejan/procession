@@ -356,7 +356,7 @@ developer's way; such a build is unsigned too.
 `c-it-work.com`. These identifiers never change. The keychain trusts pledge by its
 designated requirement, the team and the identifier: a program of the same
 team under another identifier meets the keychain's dialog
-([`mac-key-handles-in-the-keychain.md`](../crates/p-ledge/adr/mac-key-handles-in-the-keychain.md)),
+([`mac-key-handles-and-the-identity-on-the-same-mac.md`](../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md)),
 so a release signed under another identifier would lose unasked access to
 the keys of the earlier one, and `preserve` its bound key and its Full Disk
 Access.

@@ -2,7 +2,7 @@
 id: a-request-from-another-site-is-refused
 title: A request from another site is refused by its Sec-Fetch-Site
 date: 2026-11-30
-status: proposed
+status: accepted
 ---
 # A request from another site is refused by its Sec-Fetch-Site
 

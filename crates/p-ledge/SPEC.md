@@ -653,7 +653,8 @@ holders (one for the keys with a presence check, one for those without) and a
 dialog program in pledge's bundle that `pledge serve` starts, which holds no
 key and decides nothing (ADR `mac-process-split`). Key handles are kept in the
 keychain where only pledge's code signature, under the owner's developer
-identity, can read them (ADR `mac-key-handles-in-the-keychain`); every key is
+identity, can read them (ADR
+`mac-key-handles-and-the-identity-on-the-same-mac`); every key is
 "after first unlock, this device only" (ADR `mac-keys-after-first-unlock`).
 
 For development and for stage 1 of the approval system, pledge runs on Linux
@@ -696,7 +697,7 @@ involved.
   login-keychain item whose access list names pledge's signature or a
   permanent key under an access group, the owner decided on 2026-11-24,
   after the keychain hand checks, for the first (ADR
-  `mac-key-handles-in-the-keychain`). Nothing of step 4 is built before the
+  `mac-key-handles-and-the-identity-on-the-same-mac`). Nothing of step 4 is built before the
   owner has run the Mac hand checks 1 to 5.
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
