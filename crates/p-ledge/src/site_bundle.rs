@@ -37,8 +37,8 @@ pub struct Content {
     pub invite: String,
     /// From this time on it is void.
     pub expires: Timestamp,
-    /// The broker as a configuration has it, with two of the anchors: the TLS root and, as its `site_ca`, the
-    /// approvals CA.
+    /// The broker as `config.json` gets it, with the three anchors: the TLS root, as its `site_ca` the approvals CA,
+    /// and the SSH CA.
     pub broker: BrokerEntry,
     /// The site's SSH CA, which certifies its hosts' keys.
     pub ssh_ca: PublicKey,
@@ -123,11 +123,17 @@ fn read(doc: &[u8]) -> Result<Content, FormatError> {
     if tls_root.matches("-----BEGIN CERTIFICATE-----").count() != 1 {
         return Err(wrong("tls_root", "one PEM certificate"));
     }
-    let broker = BrokerEntry { address, server_name: Some(server_name), tls_root, site_ca: approvals_ca.to_string() };
+    let mut broker = BrokerEntry {
+        address,
+        server_name: Some(server_name),
+        tls_root,
+        site_ca: approvals_ca.to_string(),
+        ssh_ca: None,
+        site: Some(site.clone()),
+    };
     broker.check().map_err(|_| wrong("tls_root", "one PEM certificate of another key than the approvals CA's"))?;
-    if approvals_ca == ssh_ca || p_act::broker_tls::anchors_distinct(&broker.tls_root, &ssh_ca.to_string()).is_err() {
-        return Err(wrong("ssh_ca", "another key than the approvals CA's and the TLS root's"));
-    }
+    broker.ssh_ca = Some(ssh_ca.to_string());
+    broker.check().map_err(|_| wrong("ssh_ca", "another key than the approvals CA's and the TLS root's"))?;
     let vpn = vpn.map(|m| Vpn::read(m, &broker.tls_root, &approvals_ca, &ssh_ca)).transpose()?;
     Ok(Content { site, person, invite, expires, broker, ssh_ca, release: Release { tag, sha256 }, vpn })
 }

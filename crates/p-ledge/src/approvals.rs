@@ -23,9 +23,8 @@
 //! `received` before its dialog opens.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -38,7 +37,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::text::is_clean;
 use crate::answers::{Answers, Stored};
-use crate::config::Config;
+use crate::config::{BrokerEntry, Config};
 use crate::delegations::{Delegations, RatingWords};
 use crate::dialog::{Description, Outcome as Dialog, Wait};
 use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
@@ -94,8 +93,7 @@ struct Inflight {
 
 /// The state of approvals: configuration, delegations, answers, what is open.
 pub struct Approvals {
-    /// What the person told pledge.
-    pub config: Config,
+    config: RwLock<Arc<Config>>,
     /// The delegations pledge issued.
     pub delegations: Delegations,
     /// The store of answers and used identifiers.
@@ -110,13 +108,28 @@ impl Approvals {
     #[must_use]
     pub fn new(config: Config, delegations: Delegations, answers: Answers) -> Self {
         Self {
-            config,
+            config: RwLock::new(Arc::new(config)),
             delegations,
             answers,
             inflight: Mutex::new(HashMap::new()),
             muter: Mutex::new(Muter::default()),
             next_responder: AtomicU64::new(1),
         }
+    }
+
+    /// What the person told pledge, as of now.
+    #[must_use]
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Takes the person and the broker of a setup into the running configuration; the rest stays as it was read at
+    /// the start.
+    pub(crate) fn adopt(&self, person: &str, broker: &BrokerEntry) {
+        let mut config = self.config.write().unwrap_or_else(PoisonError::into_inner);
+        let adopted =
+            Config { person: Some(person.to_owned()), broker: Some(broker.clone()), ..config.as_ref().clone() };
+        *config = Arc::new(adopted);
     }
 
     /// A new responder identifier.
@@ -405,7 +418,7 @@ fn refuse(reason: PledgeReason) -> Ending {
 /// is configured (a service holds one CA line and nothing else), else the plain key (stage 1: the service
 /// lists the person's two keys). `Err` if a broker is configured and no certificate is held yet: not signed.
 fn approval_key_blob(shared: &Shared, key: &KeyInfo, role: &str) -> Result<Vec<u8>, ()> {
-    if shared.approvals.config.broker.is_none() {
+    if shared.approvals.config().broker.is_none() {
         return Ok(key.blob.clone());
     }
     let line = shared.broker_state.certificate_for(role).ok_or(())?;
@@ -594,7 +607,7 @@ fn process(
     let Some(delegation) = approvals.delegations.get(agent.delegation.as_str()) else {
         return refuse(PledgeReason::UnknownDelegation);
     };
-    if approvals.config.person.as_deref() != Some(agent.person.as_str()) || delegation.person != agent.person {
+    if approvals.config().person.as_deref() != Some(agent.person.as_str()) || delegation.person != agent.person {
         return refuse(PledgeReason::UnknownDelegation);
     }
     if delegation.withdrawn.is_some() || shared.broker_state.is_withdrawn(agent.delegation.as_str()) {
@@ -653,7 +666,7 @@ fn process(
 
     // 2. The request: signed by a service key that a known host certified,
     // and host and service are the ones the call names.
-    let Some(host_key) = approvals.config.host_key(&call.service().host) else {
+    let Some(host_key) = approvals.config().host_key(&call.service().host) else {
         return refuse(PledgeReason::ServiceMismatch);
     };
     if verify_request(request, submit.request_sig(), &host_key).is_err() {
@@ -678,7 +691,7 @@ fn process(
     if approvals.muter.lock().is_ok_and(|muter| muter.is_muted(agent_id, u64::try_from(now.unix()).unwrap_or(0))) {
         return refuse(PledgeReason::Muted);
     }
-    if approvals.waiting(agent_id, hash) >= approvals.config.max_waiting() {
+    if approvals.waiting(agent_id, hash) >= approvals.config().max_waiting() {
         return refuse(PledgeReason::Limit);
     }
 

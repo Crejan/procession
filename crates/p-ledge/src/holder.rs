@@ -519,6 +519,10 @@ impl KeyStore {
         let id = fingerprint(&blob).trim_start_matches("SHA256:").replace(['/', '+'], "_");
         write_private(&self.dir.join(format!("{id}.pk8")), &der)?;
         write_private(&self.dir.join(format!("{id}.meta")), meta)?;
+        // The names too: a key is there after a crash before anything that names it is.
+        fs::File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(Error::io(format!("writing {}", self.dir.display())))?;
         self.keys.push(Stored { id, blob: blob.clone(), meta: meta.to_vec(), pair });
         Ok(blob)
     }

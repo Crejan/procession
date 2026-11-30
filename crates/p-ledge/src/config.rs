@@ -41,7 +41,7 @@ pub struct ServiceEntry {
 }
 
 /// The broker (stage 2). Without it, stage 1 is unchanged: no connection, nothing registered.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerEntry {
     /// `host:port`.
@@ -54,6 +54,12 @@ pub struct BrokerEntry {
     /// The site CA's public key line: the anchor for *who signed what* (the broker's signature on the
     /// standing, the certificates of the person's keys).
     pub site_ca: String,
+    /// The site's own SSH CA's public key line, the anchor for its hosts' keys. Nothing reads it yet but the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_ca: Option<String>,
+    /// The site's name, if the configuration came from a site bundle. Shown, and compared by `pledge setup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
 }
 
 impl BrokerEntry {
@@ -78,6 +84,17 @@ impl BrokerEntry {
         // The two anchors, one rule for everyone given both (`p_act::broker_tls::anchors_distinct`): the TLS root is a PEM
         // certificate, the site CA an Ed25519 or ECDSA P-256 key line, and never the same key material.
         p_act::broker_tls::anchors_distinct(&self.tls_root, &self.site_ca).map_err(|e| format!("broker.{e}"))?;
+        // The third anchor, by the same rule, and not the approvals CA either.
+        if let Some(ssh_ca) = &self.ssh_ca {
+            let refused = |why: &str| format!("broker.ssh_ca: {why}");
+            p_act::broker_tls::anchors_distinct(&self.tls_root, ssh_ca).map_err(|e| refused(e.why()))?;
+            if PublicKey::parse(ssh_ca).ok() == PublicKey::parse(&self.site_ca).ok() {
+                return Err(refused("the same key as site_ca: the anchors never stand in for each other"));
+            }
+        }
+        if self.site.as_deref().is_some_and(|site| !crate::strict::is_site_name(site)) {
+            return Err("broker.site is not a site's name".into());
+        }
         Ok(())
     }
 }
@@ -137,17 +154,25 @@ impl Config {
         // running user, not writable by others, one JSON object, no member twice, no trailing text, no byte
         // order mark, at most 1 MiB. Unknown members are refused by `deny_unknown_fields` on these types.
         // Only absence is the empty configuration; anything else wrong with the file is an error.
-        let config: Self = match p_act::settings::read_optional(path) {
-            Ok(Some(config)) => config,
-            Ok(None) => return Ok(Self::default()),
+        match p_act::settings::read_checked(path, p_act::settings::DEFAULT_MAX_BYTES) {
+            Ok(bytes) => Self::parse(&bytes, path),
+            Err(p_act::settings::SettingsError::NotFound(_)) => Ok(Self::default()),
             Err(e) => {
-                return Err(Error::Corrupt {
-                    path: path.to_owned(),
-                    problem: crate::outside::bounded(&e.to_string(), 200),
-                });
+                Err(Error::Corrupt { path: path.to_owned(), problem: crate::outside::bounded(&e.to_string(), 200) })
             }
-        };
-        config.check().map_err(|problem| Error::Corrupt { path: path.to_owned(), problem })?;
+        }
+    }
+
+    /// The configuration in `bytes`, read from `path` or about to be written there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Corrupt`] if it does not parse or a member is not valid.
+    pub fn parse(bytes: &[u8], path: &Path) -> Result<Self> {
+        let corrupt = |problem: String| Error::Corrupt { path: path.to_owned(), problem };
+        let config: Self = p_act::settings::parse(bytes)
+            .map_err(|e: p_act::settings::SettingsError| corrupt(crate::outside::bounded(&e.to_string(), 200)))?;
+        config.check().map_err(corrupt)?;
         Ok(config)
     }
 
@@ -357,6 +382,31 @@ mod tests {
             assert!(matches!(load(&text), Err(Error::Corrupt { .. })), "{what}");
         }
         assert!(load("{}").expect("no broker").broker.is_none(), "stage 1: no broker, nothing changes");
+    }
+
+    #[test]
+    fn the_ssh_ca_is_a_third_key_and_a_site_is_a_sites_name() {
+        let root = include_str!("../testdata/tls_root.pem");
+        let root_key = include_str!("../testdata/tls_root_key.pub").trim();
+        let ca = include_str!("../testdata/other_key.pub").trim();
+        let with = |member: &str, value: &str| {
+            let mut config: serde_json::Value = serde_json::from_str(&broker(root, ca)).expect("json");
+            config["broker"][member] = value.into();
+            load(&config.to_string())
+        };
+        let good = with("ssh_ca", KEY).expect("three different keys").broker.expect("broker");
+        assert_eq!(good.ssh_ca.as_deref(), Some(KEY));
+        assert!(with("site", "home").is_ok());
+        for (what, member, value) in [
+            ("the TLS root's key", "ssh_ca", root_key),
+            ("the approvals CA's key", "ssh_ca", ca),
+            ("not a key", "ssh_ca", "nonsense"),
+            ("not a site's name", "site", "Home"),
+        ] {
+            let result = with(member, value);
+            let Err(Error::Corrupt { problem, .. }) = result else { panic!("{what}: {result:?}") };
+            assert!(problem.contains(member) && !problem.contains(value), "{what}: {problem}");
+        }
     }
 
     #[test]

@@ -50,6 +50,21 @@ pub struct KeyMeta {
     pub created: String,
 }
 
+impl KeyMeta {
+    /// The description of a new key of one of the approval system's four purposes, or of a shared key.
+    #[must_use]
+    pub fn of_purpose(purpose: &str) -> Self {
+        Self {
+            purpose: purpose.into(),
+            program: None,
+            use_: None,
+            comment: format!("pledge {purpose}"),
+            key_type: String::new(),
+            created: String::new(),
+        }
+    }
+}
+
 /// A key as the reader knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
@@ -127,6 +142,8 @@ pub struct Shared {
     pub broker_state: crate::broker_state::BrokerState,
     /// The connection to the broker, if one is configured and started.
     pub link: std::sync::OnceLock<Arc<crate::broker_link::BrokerLink>>,
+    /// Held from the check that a purpose has no key to the key being there.
+    pub making: Mutex<()>,
 }
 
 /// What a caller gives [`Shared::new`].
@@ -199,6 +216,7 @@ impl Shared {
             state_dir: parts.state_dir.clone(),
             broker_state,
             link: std::sync::OnceLock::new(),
+            making: Mutex::new(()),
         };
         shared.load_programs()?;
         shared.reload_keys()?;
@@ -213,14 +231,19 @@ impl Shared {
     ///
     /// [`Error::Io`] if the file cannot be rewritten.
     pub fn reverify_certificates(&self) -> Result<()> {
-        let broker = self.approvals.config.broker.as_ref();
-        let person = self.approvals.config.person.clone();
-        let ca = broker.and_then(|b| p_act::sign::PublicKey::parse(&b.site_ca).ok());
+        let config = self.approvals.config();
+        let person = config.person.clone();
+        let ca = config.broker.as_ref().and_then(|b| p_act::sign::PublicKey::parse(&b.site_ca).ok());
         let now = self.now().unix();
         self.broker_state.reverify(&|line| {
             let (person, ca) = (person.as_deref()?, ca.as_ref()?);
             crate::certs::check(self, line, person, ca, now).ok().map(|good| good.role.to_owned())
         })
+    }
+
+    /// Where `config.json` is.
+    pub(crate) fn config_file(&self) -> PathBuf {
+        self.state_dir.join("config.json")
     }
 
     /// The connection to the broker, if there is one.
@@ -229,7 +252,7 @@ impl Shared {
         self.link.get().cloned()
     }
 
-    /// The key made for `purpose` (`confirmed`, `automatic`, `delegation`), if there is one.
+    /// The key made for `purpose` (`confirmed`, `automatic`, `delegation`, `connection`), if there is one.
     #[must_use]
     pub fn key_with_purpose(&self, purpose: &str) -> Option<KeyInfo> {
         self.keys.read().ok()?.iter().find(|key| key.meta.as_ref().is_some_and(|m| m.purpose == purpose)).cloned()

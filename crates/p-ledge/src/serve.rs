@@ -136,21 +136,42 @@ pub fn run(config: Config) -> Result<()> {
 
 /// Starts the connection to the broker, in stage 2 (a `broker` member in `config.json`).
 fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) -> Result<()> {
-    use crate::broker_link::{self, SessionConfig, TlsLines};
     let person =
-        shared.approvals.config.person.clone().ok_or_else(|| {
+        shared.approvals.config().person.clone().ok_or_else(|| {
             Error::Refused("a broker is configured but no person is: set `person` in config.json".into())
         })?;
     if shared.key_with_purpose("connection").is_none() {
         return Err(Error::Refused("a broker is configured but there is no connection key: run `pledge keys create connection` and give its public part to an administrator".into()));
     }
-    let site_ca = p_act::sign::PublicKey::parse(&broker.site_ca).map_err(|e| Error::Refused(e.to_string()))?;
-    let tls = broker_link::client_config(&broker.tls_root).map_err(Error::Refused)?;
-    let name = broker.name().to_owned();
-    // A name a certificate cannot have is refused now, not at every attempt to connect.
-    rustls::pki_types::ServerName::try_from(name.clone())
-        .map_err(|e| Error::Refused(format!("broker.server_name: {e}")))?;
-    let address = broker.address.clone();
+    start_link(shared, person, LinkPlan::new(broker)?);
+    Ok(())
+}
+
+/// What the connection to a broker needs, read: whatever a `broker` block can be refused for is refused here, before
+/// anything is started.
+pub(crate) struct LinkPlan {
+    address: String,
+    name: String,
+    tls: Arc<rustls::ClientConfig>,
+    site_ca: p_act::sign::PublicKey,
+}
+
+impl LinkPlan {
+    pub(crate) fn new(broker: &crate::config::BrokerEntry) -> Result<Self> {
+        let site_ca = p_act::sign::PublicKey::parse(&broker.site_ca).map_err(|e| Error::Refused(e.to_string()))?;
+        let tls = crate::broker_link::client_config(&broker.tls_root).map_err(Error::Refused)?;
+        let name = broker.name().to_owned();
+        // A name a certificate cannot have is refused now, not at every attempt to connect.
+        rustls::pki_types::ServerName::try_from(name.clone())
+            .map_err(|e| Error::Refused(format!("broker.server_name: {e}")))?;
+        Ok(Self { address: broker.address.clone(), name, tls, site_ca })
+    }
+}
+
+/// Starts the connection `plan` describes, for `person`.
+pub(crate) fn start_link(shared: &Arc<Shared>, person: String, plan: LinkPlan) {
+    use crate::broker_link::{self, SessionConfig, TlsLines};
+    let LinkPlan { address, name, tls, site_ca } = plan;
     let connect = Box::new(move || -> std::io::Result<Box<dyn broker_link::DynTransport>> {
         use std::net::ToSocketAddrs as _;
         let mut last = std::io::Error::other("the broker's address has no address");
@@ -169,7 +190,6 @@ fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) 
     });
     let link = broker_link::start(shared, SessionConfig { person, site_ca }, connect);
     let _ = shared.link.set(link);
-    Ok(())
 }
 
 /// Binds `service.sock`. Without a group: socket 0600 in a directory 0700.

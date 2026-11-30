@@ -61,11 +61,11 @@ pub struct StartArgs {
 /// A [`Code`] for what is wrong: no person configured, no delegation key,
 /// arguments outside what a person may set, the presence check, issuing.
 pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Code> {
-    let person = shared.approvals.config.person.clone().ok_or(Code::Refused)?;
+    let person = shared.approvals.config().person.clone().ok_or(Code::Refused)?;
     // With a broker configured, issuing needs the connection and a standing verified on it: nothing is
     // issued otherwise, and never a local-only delegation.
     let link = shared.link();
-    if shared.approvals.config.broker.is_some() && !link.as_ref().is_some_and(|l| l.can_issue()) {
+    if shared.approvals.config().broker.is_some() && !link.as_ref().is_some_and(|l| l.can_issue()) {
         eprintln!("pledge: the broker cannot be reached (or has not sent its standing yet): nothing issued");
         return Err(Code::BrokerUnavailable);
     }
@@ -225,7 +225,7 @@ pub fn abandoned(shared: &Shared, id: &str) {
     shared.event("delegation-not-delivered", json!({"delegation": id}));
     // A registration that succeeded for a bundle that was never delivered is withdrawn at the broker,
     // through the same path as any withdrawal (re-sent until stored).
-    if shared.approvals.config.broker.is_some() {
+    if shared.approvals.config().broker.is_some() {
         withdraw_at_broker(shared, id);
     }
 }
@@ -251,7 +251,7 @@ pub fn withdraw_at_broker(shared: &Shared, id: &str) -> crate::broker_state::Wit
 pub fn withdraw(shared: &Shared, id: &str) -> Result<Value, Code> {
     match shared.approvals.delegations.withdraw(id, shared.now().unix()) {
         Ok(true) => {
-            let broker = shared.approvals.config.broker.is_some().then(|| withdraw_at_broker(shared, id).words());
+            let broker = shared.approvals.config().broker.is_some().then(|| withdraw_at_broker(shared, id).words());
             shared.event("delegation-withdrawn", json!({"delegation": id, "by": "person", "broker": broker}));
             Ok(json!({}))
         }
