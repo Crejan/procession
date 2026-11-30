@@ -61,6 +61,15 @@ fn doc() -> Value {
     doc
 }
 
+/// The `vpn` of the example bundle that has one. Its other anchors are those of [`doc`].
+fn vpn() -> Value {
+    let envelope: Value = serde_json::from_slice(include_bytes!("../contrib/eva-lab.pledge")).expect("json");
+    let doc = STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64");
+    let doc: Value = serde_json::from_slice(&doc).expect("json");
+    assert!(doc["vpn"].is_object());
+    doc["vpn"].clone()
+}
+
 /// The time `seconds` after the rig's clock.
 fn at(seconds: i64) -> Value {
     p_act::Timestamp::from_unix(1_800_000_000 + seconds).expect("time").to_string().into()
@@ -178,11 +187,7 @@ fn a_setup_makes_four_keys_the_configuration_and_a_request_that_answers_the_bund
     let file = STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64");
     let request = Enrolment::open(&file, &code()).expect("opens under the same code");
     let opened = SiteBundle::open(&bundle, &code()).expect("bundle");
-    let content = opened.content();
-    assert_eq!(
-        (&request.site, &request.person, &request.invite, request.bundle),
-        (&content.site, &content.person, &content.invite, opened.hash())
-    );
+    assert!(request.answers(&opened), "{request:?}");
     assert_eq!(request.at.unix(), 1_800_000_000, "by pledge's own clock");
     let line = |purpose: &str| {
         let line = rig.shared.key_with_purpose(purpose).expect("key").public_line();
@@ -278,7 +283,14 @@ fn a_bundle_or_a_code_that_is_not_good_makes_nothing_and_asks_nobody() {
         ("an unknown member under a good tag", with("extra", json!(1)), CODE, "bad-bundle"),
         ("the SSH CA is the approvals CA", with("ssh_ca", doc()["approvals_ca"].clone()), CODE, "bad-bundle"),
         ("expired this second", expired, CODE, "expired"),
-        ("a VPN profile", with("vpn", STANDARD.encode("x").into()), CODE, "not-built"),
+        ("a VPN", with("vpn", vpn()), CODE, "not-built"),
+        ("a VPN that is a string", with("vpn", STANDARD.encode("x").into()), CODE, "bad-bundle"),
+        (
+            "a VPN without its CA",
+            with("vpn", json!({"server": "a.example", "remote_id": "a.example"})),
+            CODE,
+            "bad-bundle",
+        ),
     ] {
         let rig = Rig::new([YES]);
         let before = state(&rig);
@@ -605,13 +617,13 @@ fn a_request_file_that_is_there_is_never_replaced_and_then_nothing_is_made() {
 fn a_refusal_leaves_no_file_runs_nothing_and_says_what_to_do_without_the_code() {
     let mut expired = doc();
     expired["expires"] = at(-1);
-    let mut vpn = doc();
-    vpn["vpn"] = STANDARD.encode(vec![0_u8; 100 * 1024]).into();
+    let mut with_vpn = doc();
+    with_vpn["vpn"] = vpn();
     for (what, file, typed, answers, told) in [
         ("a wrong code", bundle(), "TEST-CODE-ONLY-2346", vec![YES], "do not belong together"),
         ("no code", bundle(), "TEST-CODE-0NLY-2345", vec![YES], "not a one-time code"),
         ("expired", seal(&expired), CODE, vec![YES], "has expired"),
-        ("a VPN profile, too large for a line", seal(&vpn), CODE, vec![YES], "VPN profile"),
+        ("a VPN", seal(&with_vpn), CODE, vec![YES], "has a VPN"),
         ("declined", bundle(), CODE, vec![NO], "did not say yes"),
     ] {
         let desk = Desk::new(answers);
@@ -631,6 +643,26 @@ fn a_refusal_leaves_no_file_runs_nothing_and_says_what_to_do_without_the_code() 
     let (kind, text) = message(&done);
     assert!(kind == "refused" && text.contains("setup replaces no key"), "{kind} {text}");
     assert!(!desk.enrolment().exists());
+}
+
+#[test]
+fn what_cannot_be_set_up_is_not_sent_to_pledge_serve() {
+    let mut with_vpn = doc();
+    with_vpn["vpn"] = vpn();
+    // Blank lines a PEM may end with: a good bundle, and longer than a line of control.sock.
+    let mut long = doc();
+    long["tls_root"] = format!("{TLS_ROOT}{}", "\n".repeat(80_000)).into();
+    for (file, kind, told) in [(with_vpn, "refused", "has a VPN"), (long, "failed", "too large to be sent")] {
+        let dir = TestDir::new("setup-unsent");
+        // Nobody is at the other end: a command that was sent would end otherwise.
+        let mut nobody = Client::from_stream(UnixStream::pair().expect("pair").0);
+        let around = Surroundings { home: None, path: None };
+        let path = dir.path().join("b.pledge");
+        let done = with_code(&mut nobody, &path, &seal(&file), Typed::of(CODE), &around, &mut Vec::new());
+        let (found, text) = message(&done);
+        assert!(found == kind && text.contains(told), "{found} {text}");
+        assert_eq!(files(dir.path()), Files::new());
+    }
 }
 
 #[test]

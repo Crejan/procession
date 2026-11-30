@@ -446,7 +446,7 @@ checks the tag first and reads the document only then. The document:
 | `tls_root` | string | the site's TLS root: exactly one PEM certificate. It and `vpn.client_ca` are the strings in which a line feed (U+000A) is allowed |
 | `approvals_ca` | string | the public key of the site CA of approvals (section 3.2), a key line |
 | `ssh_ca` | string | the public key of the site's own SSH CA, which certifies its hosts' keys (section 13), one key line. Exactly one, and never an origin's |
-| `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
+| `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. It is the tag the source was built from, the one `pledge --version` names, so that the two can be compared; not the name of a page the signed package is published under |
 | `release.sha256` | string | the digest of that release's package, in a hash's form (section 2) |
 | `vpn` | object, optional | the site's VPN for persons. It holds no key and no password |
 | `vpn.server` | string | the DNS name the client connects to |

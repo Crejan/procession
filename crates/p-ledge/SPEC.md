@@ -21,7 +21,7 @@ TLS (stage 2). `pledge setup` from a site bundle, `pledge status` and
 `pledge --version` with release and commit are built (section 7). Not built:
 Secure Enclave keys and the presence check in hardware; the service entries
 (`doc/approval-formats.md`, section 13), the notice when the site pins another
-release later, and a site bundle's VPN profile. The name is a working name.
+release later, and a site bundle's VPN. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -562,7 +562,10 @@ and not inside the JSON reader and the HMAC key.
 **What a failure leaves.** Up to and including point 5: nothing (a crash there
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
 some or all of the four keys, and a `config.json` that does not name the broker
-(`unfinished`). After 9: a pledge that is set up, also if the reply is lost.
+(`unfinished`). If in 9 only the directory's sync fails, after the rename, it is
+`unfinished` too, but `config.json` names the broker already: the running pledge
+does not take it, a restart does. After 9: a pledge that is set up, also if the
+reply is lost.
 From point 6 on pledge undoes nothing: it deletes no key by itself. A second
 `pledge setup` then makes nothing and says which purposes have a key
 (`already-exists`); they are retired with `pledge keys retire`, while

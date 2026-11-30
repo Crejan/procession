@@ -48,7 +48,7 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
             "an anchor in config.json (TLS root, approvals CA or SSH CA) is another one than the bundle's. Nothing was made, nothing was overwritten. The anchors say whom pledge believes: ask the administrator"
         }
         "not-built" => {
-            "the bundle has a VPN profile, which this pledge cannot set up yet. Nothing was made. Ask the administrator for a bundle without one"
+            "the bundle has a VPN, which this pledge cannot set up yet. Nothing was made. Ask the administrator for a bundle without one"
         }
         "bad-config" => {
             "config.json cannot be used; the terminal of pledge serve says why. Nothing was made, nothing was overwritten"

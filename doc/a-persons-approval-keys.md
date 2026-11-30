@@ -83,9 +83,9 @@ setting of another person, site, broker or anchor; the person's own members of
 enrolment file is lost after the setup was made, the four keys are retired
 with `pledge keys retire`, with `pledge serve` running, and the setup is run
 again with the same bundle and code, as long as the bundle has not expired and
-the administrator has not taken an enrolment for it. A bundle with a VPN
-profile is refused: that is not built. The order of what it does, and what a
-failure leaves, is `crates/p-ledge/SPEC.md`, section 7.
+the administrator has not taken an enrolment for it. A bundle with a VPN is
+refused: that is not built. The order of what it does, and what a failure
+leaves, is `crates/p-ledge/SPEC.md`, section 7.
 
 **Until the service entries are built**, the hosts and services an agent may
 reach are still written into `config.json` by hand (section 5).
