@@ -37,6 +37,19 @@ fn it_says_at_start_that_the_form_protects_nothing() {
 }
 
 #[test]
+fn a_start_says_once_what_it_cut_off_and_removed() {
+    let server = Server::start_with("record-start", None, |state, _| {
+        let old =
+            r#"{"event":"entry","prev":null,"schema_version":1,"seq":7,"time":"2020-01-01T00:00:00Z","type":"event"}"#;
+        fs::write(state.join("record.jsonl"), format!("{old}\n{{\"seq\":8")).expect("write");
+    });
+    let history = server.history();
+    let entry = |i: usize| (history[i]["event"].as_str().expect("event"), history[i]["seq"].as_u64().expect("seq"));
+    assert_eq!([entry(0), entry(1), entry(2)], [("repaired", 8), ("trimmed", 9), ("started", 10)]);
+    assert_eq!((history.len(), &history[0]["dropped_bytes"], &history[1]["count"]), (3, &8.into(), &1.into()));
+}
+
+#[test]
 fn ssh_add_lists_nothing_then_the_key_pledge_made() {
     let mut server = Server::start("ssh-add", None);
     let empty = run(server.with_agent("ssh-add").arg("-l"));

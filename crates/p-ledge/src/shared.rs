@@ -281,8 +281,8 @@ impl Shared {
             .filter(|e| e["type"] == "request")
             .filter_map(|e| e["request_hash"].as_str())
             .collect();
-        // A start writes `repaired` and `trimmed` before it comes here, and may have failed since: they do not say that
-        // pledge was up.
+        // Opening the record writes `repaired` and `trimmed`, this start's and those of starts that came no further: they
+        // do not say that pledge was up.
         let last = report.entries.iter().rfind(|e| !matches!(e["event"].as_str(), Some("repaired" | "trimmed")));
         let last_seen = last.and_then(|e| e["time"].as_str()).map(str::to_owned);
         for received in report.entries.iter().filter(|e| e["type"] == "received") {
@@ -392,18 +392,14 @@ impl Shared {
         }
     }
 
-    /// Removes entries older than a year from the start of the record and appends the `trimmed` event, in one
-    /// hold of the record's lock. `pledge serve` calls it once a day; at start [`Record::open`] trims.
+    /// Removes entries older than a year from the start of the record, which then says so. `pledge serve` calls it
+    /// once a day; at start [`Record::open`] trims.
     pub fn trim_record(&self) {
-        let done = self.record.lock().map_err(|_| Error::Refused("the record's lock is poisoned".into())).and_then(
-            |mut record| {
-                let now = self.now();
-                match record.trim(now)? {
-                    Some(trimmed) => record.append(now, event_entry("trimmed", trimmed.members())),
-                    None => Ok(()),
-                }
-            },
-        );
+        let done = self
+            .record
+            .lock()
+            .map_err(|_| Error::Refused("the record's lock is poisoned".into()))
+            .and_then(|mut record| record.trim(self.now()));
         if let Err(e) = done {
             eprintln!("pledge: could not trim the record: {e}");
         }

@@ -18,6 +18,7 @@ use ring::digest;
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
+use crate::shared::event_entry;
 
 /// How long entries are kept: a year.
 pub const KEEP_SECONDS: i64 = 365 * 24 * 3600;
@@ -60,12 +61,48 @@ impl Trimmed {
     }
 }
 
+/// The end of the chain: what the next entry follows.
+#[derive(Clone, Default)]
+struct Tip {
+    seq: u64,
+    hash: Option<String>,
+}
+
+impl Tip {
+    /// The last of the whole lines in `bytes`.
+    fn of(bytes: &[u8]) -> Self {
+        let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+        lines.pop(); // after the final newline, or an unfinished line
+        lines.last().map_or_else(Self::default, |last| Self {
+            seq: field(last, "seq").and_then(|v| v.as_u64()).unwrap_or(lines.len() as u64),
+            hash: Some(hash_line(last)),
+        })
+    }
+
+    /// The line of `entry` as the next one, newline and all; from then on it is the last.
+    fn line(&mut self, now: Timestamp, entry: Value) -> Result<Vec<u8>> {
+        let Value::Object(mut members) = entry else {
+            return Err(Error::Refused("a record entry is an object".into()));
+        };
+        members.insert("schema_version".into(), 1.into());
+        members.insert("seq".into(), (self.seq + 1).into());
+        // The time is the clock's, as it said (read under the lock that orders entries, `Shared::append`): never changed here.
+        // What orders the record is `seq` and `prev`; a time earlier than the entry before is reported by `read_and_verify`
+        // as a clock notice, not as a break.
+        members.insert("time".into(), now.to_string().into());
+        members.insert("prev".into(), self.hash.clone().map_or(Value::Null, Value::String));
+        let mut line = serde_json::to_vec(&Value::Object(members)).map_err(|e| Error::Refused(e.to_string()))?;
+        *self = Self { seq: self.seq + 1, hash: Some(hash_line(&line)) };
+        line.push(b'\n');
+        Ok(line)
+    }
+}
+
 /// The record, open for appending.
 pub struct Record {
     path: PathBuf,
     file: Box<dyn Sink>,
-    seq: u64,
-    last_hash: Option<String>,
+    tip: Tip,
 }
 
 /// Where entries are written: a file, or in a test something that fails.
@@ -171,12 +208,9 @@ fn field(line: &[u8], name: &str) -> Option<Value> {
     p_ermit::json::from_slice::<Map<String, Value>>(line).ok()?.remove(name)
 }
 
-/// Removes from the start of the record at `path`, whose content is `bytes`, the entries older than a year before
-/// `now`. What is kept goes byte for byte to a new file, locked before it takes the record's place. Returns what
-/// went and the new file.
-fn remove_old(path: &Path, bytes: &[u8], now: Timestamp, wait: Duration) -> Result<Option<(Trimmed, File)>> {
-    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    lines.pop(); // after the final newline, or an unfinished line
+/// The entries at the start of `bytes` that are older than a year before `now`, and how many bytes they are.
+fn old_entries(bytes: &[u8], now: Timestamp) -> Option<(Trimmed, usize)> {
+    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
     let cutoff = now.unix() - KEEP_SECONDS;
     let old = lines
         .iter()
@@ -186,34 +220,59 @@ fn remove_old(path: &Path, bytes: &[u8], now: Timestamp, wait: Duration) -> Resu
                 .is_some_and(|t| t.unix() < cutoff)
         })
         .count();
-    let Some(last_removed) = old.checked_sub(1).map(|i| lines[i]) else { return Ok(None) };
+    let last_removed = lines[old.checked_sub(1)?];
     let trimmed = Trimmed {
         count: old as u64,
         through_seq: field(last_removed, "seq").and_then(|v| v.as_u64()).unwrap_or(0),
         through_time: field(last_removed, "time").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
     };
-    let kept: usize = lines[..old].iter().map(|line| line.len() + 1).sum();
+    Some((trimmed, lines[..old].iter().map(|line| line.len() + 1).sum()))
+}
+
+/// If the record at `path`, whose content is `bytes`, has an unfinished last line or, at its start, entries older than
+/// a year before `now`: puts a new file in its place that holds neither, the rest byte for byte, and after it the
+/// entries `repaired` and `trimmed`, which follow `tip` and move it. On an error the record and `tip` are as they were.
+///
+/// The new file is locked, whole and synced before the rename, the directory after it: whatever a crash leaves at `path`
+/// is the old file or a new one that says what it does not hold.
+fn rewrite(path: &Path, bytes: &[u8], tip: &mut Tip, now: Timestamp, wait: Duration) -> Result<Option<(Opened, File)>> {
+    let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let cut = (bytes.len() - end) as u64;
+    let old = old_entries(&bytes[..end], now);
+    if cut == 0 && old.is_none() {
+        return Ok(None);
+    }
+    let (trimmed, start) = old.map_or((None, 0), |(trimmed, len)| (Some(trimmed), len));
+    let opened = Opened { repaired_bytes: (cut > 0).then_some(cut), trimmed };
+    let (mut content, mut after) = (bytes[start..end].to_vec(), tip.clone());
+    if let Some(bytes) = opened.repaired_bytes {
+        content.extend(after.line(now, event_entry("repaired", json!({"dropped_bytes": bytes})))?);
+    }
+    if let Some(trimmed) = &opened.trimmed {
+        content.extend(after.line(now, event_entry("trimmed", trimmed.members()))?);
+    }
     let temp = path.with_extension("jsonl.new");
     // Locked before the rename, so that no second pledge serve can take the new file first.
     let mut out = open_locked(&temp, wait)?;
     out.set_len(0)
-        .and_then(|()| out.write_all(&bytes[kept..]))
+        .and_then(|()| out.write_all(&content))
         .and_then(|()| out.sync_all())
-        .map_err(Error::io("trimming the record"))?;
-    fs::rename(&temp, path).map_err(Error::io("trimming the record"))?;
+        .map_err(Error::io("writing the record anew"))?;
+    fs::rename(&temp, path).map_err(Error::io("writing the record anew"))?;
     // The rename made durable before anything is appended to the new file; best effort, it is the record already.
     if let Some(dir) = path.parent() {
         let _ = File::open(dir).and_then(|dir| dir.sync_all());
     }
-    Ok(Some((trimmed, out)))
+    *tip = after;
+    Ok(Some((opened, out)))
 }
 
 impl Record {
     /// Opens (creating it, mode 0600) and locks the record at `path`; cuts
     /// off an unfinished last line; removes entries older than a year before
     /// `now` from the start; the next entry follows the last one, kept or
-    /// removed. Appends nothing: the caller records `repaired` and `trimmed`
-    /// events from what is returned.
+    /// removed. What was cut off and removed the record then says itself, in
+    /// the entries `repaired` and `trimmed`: the caller appends neither.
     ///
     /// # Errors
     ///
@@ -231,41 +290,26 @@ impl Record {
         let mut file = open_locked(path, wait)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(Error::io(format!("reading {}", path.display())))?;
+        // The last line counts also where it is removed.
+        let mut tip = Tip::of(&bytes);
         let mut opened = Opened::default();
-        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-            let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-            opened.repaired_bytes = Some((bytes.len() - keep) as u64);
-            file.set_len(keep as u64).map_err(Error::io(format!("repairing {}", path.display())))?;
-            bytes.truncate(keep);
+        if let Some((done, new)) = rewrite(path, &bytes, &mut tip, now, wait)? {
+            (opened, file) = (done, new);
         }
-        if let Some((trimmed, new)) = remove_old(path, &bytes, now, wait)? {
-            opened.trimmed = Some(trimmed);
-            file = new;
-        }
-        // The content before the trim: the last line counts also when it was removed.
-        let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-        lines.pop(); // after the final newline
-        let (seq, last_hash) = match lines.last() {
-            Some(last) => {
-                let seq = field(last, "seq").and_then(|v| v.as_u64()).unwrap_or(lines.len() as u64);
-                (seq, Some(hash_line(last)))
-            }
-            None => (0, None),
-        };
-        Ok((Self { path: path.to_owned(), file: Box::new(file), seq, last_hash }, opened))
+        Ok((Self { path: path.to_owned(), file: Box::new(file), tip }, opened))
     }
 
-    /// Removes entries older than a year before `now` from the start, as [`open`](Self::open) does; the caller
-    /// records the `trimmed` event. The entries kept stay as they are and the next one follows the last.
+    /// Removes entries older than a year before `now` from the start, and cuts off what an append that failed left at
+    /// the end, as [`open`](Self::open) does. The entries kept stay as they are and the next one follows the last.
     ///
     /// # Errors
     ///
     /// [`Error::Io`]; the record is then as it was.
     pub fn trim(&mut self, now: Timestamp) -> Result<Option<Trimmed>> {
         let bytes = fs::read(&self.path).map_err(Error::io(format!("reading {}", self.path.display())))?;
-        let Some((trimmed, file)) = remove_old(&self.path, &bytes, now, LOCK_WAIT)? else { return Ok(None) };
+        let Some((done, file)) = rewrite(&self.path, &bytes, &mut self.tip, now, LOCK_WAIT)? else { return Ok(None) };
         self.file = Box::new(file);
-        Ok(Some(trimmed))
+        Ok(done.trimmed)
     }
 
     /// A record whose writes always fail, to test what happens then.
@@ -277,7 +321,7 @@ impl Record {
                 Err(std::io::Error::other("disk full"))
             }
         }
-        Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), seq: 0, last_hash: None }
+        Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), tip: Tip::default() }
     }
 
     /// From now on, an entry of `type` `request` (the ending of a request) is written only when `gate` lets it pass.
@@ -305,22 +349,10 @@ impl Record {
     /// [`Error::Io`] if the entry could not be written and flushed. Nothing
     /// may then be signed for it.
     pub fn append(&mut self, now: Timestamp, entry: Value) -> Result<()> {
-        let Value::Object(mut members) = entry else {
-            return Err(Error::Refused("a record entry is an object".into()));
-        };
-        members.insert("schema_version".into(), 1.into());
-        members.insert("seq".into(), (self.seq + 1).into());
-        // The time is the clock's, as it said (read under the lock that orders entries, `Shared::append`): never changed here.
-        // What orders the record is `seq` and `prev`; a time earlier than the entry before is reported by `read_and_verify`
-        // as a clock notice, not as a break.
-        members.insert("time".into(), now.to_string().into());
-        members.insert("prev".into(), self.last_hash.clone().map_or(Value::Null, Value::String));
-        let line = serde_json::to_vec(&Value::Object(members)).map_err(|e| Error::Refused(e.to_string()))?;
-        let mut data = line.clone();
-        data.push(b'\n');
-        self.file.write_durably(&data).map_err(Error::io(format!("writing {}", self.path.display())))?;
-        self.seq += 1;
-        self.last_hash = Some(hash_line(&line));
+        let mut tip = self.tip.clone();
+        let line = tip.line(now, entry)?;
+        self.file.write_durably(&line).map_err(Error::io(format!("writing {}", self.path.display())))?;
+        self.tip = tip;
         Ok(())
     }
 }
@@ -441,6 +473,10 @@ mod tests {
         read_and_verify(path).expect("reads")
     }
 
+    fn events(report: &Report) -> Vec<&str> {
+        report.entries.iter().map(|e| e["event"].as_str().unwrap_or("")).collect()
+    }
+
     #[test]
     fn entries_form_a_chain_over_their_own_bytes() {
         let dir = TestDir::new("record-chain");
@@ -523,10 +559,11 @@ mod tests {
         assert!(entries(&path).breaks.is_empty(), "a reader ignores it");
         let (mut record, opened) = Record::open(&path, at(NOW)).expect("open");
         assert_eq!(opened.repaired_bytes, Some(13));
-        record.append(at(NOW + 1), json!({"type":"event","event":"repaired"})).expect("append");
+        record.append(at(NOW + 1), json!({"type":"event","event":"after"})).expect("append");
         let report = entries(&path);
         assert!(report.breaks.is_empty(), "{:?}", report.breaks);
-        assert_eq!(report.entries.len(), 2);
+        assert_eq!(events(&report), ["", "repaired", "after"]);
+        assert_eq!(report.entries[1]["dropped_bytes"], 13);
     }
 
     #[test]
@@ -546,12 +583,12 @@ mod tests {
             Some(Trimmed { count: 2, through_seq: 2, through_time: at(NOW - KEEP_SECONDS - 10).to_string() })
         );
         let after: Vec<String> = fs::read_to_string(&path).expect("read").lines().map(str::to_owned).collect();
-        assert_eq!(after, before[2..], "the lines kept are the lines they were");
-        record.append(at(NOW), json!({"type":"event","event":"trimmed"})).expect("append");
+        assert_eq!(after[..2], before[2..], "the lines kept are the lines they were");
+        record.append(at(NOW), json!({"type":"event","event":"after"})).expect("append");
         let report = entries(&path);
         assert!(report.breaks.is_empty(), "{:?}", report.breaks);
         assert_eq!(report.starts_at, Some(3));
-        assert_eq!(report.entries.len(), 3);
+        assert_eq!(events(&report), ["", "", "trimmed", "after"]);
         assert!(
             matches!(Record::open_waiting(&path, at(NOW), std::time::Duration::ZERO), Err(Error::Locked(_))),
             "the new file is locked"
@@ -613,8 +650,7 @@ mod tests {
         });
         let report = entries(&path);
         assert!(report.breaks.is_empty(), "{:?}", report.breaks);
-        let events: Vec<&Value> = report.entries.iter().map(|e| &e["event"]).collect();
-        assert_eq!(events, ["first", "second"]);
+        assert_eq!(events(&report), ["trimmed", "first", "second"]);
     }
 
     #[test]
@@ -632,8 +668,135 @@ mod tests {
         record.append(at(NOW), json!({"type":"event","event":"started"})).expect("append");
         let report = entries(&path);
         assert!(report.breaks.is_empty(), "{:?}", report.breaks);
-        assert_eq!((report.starts_at, report.entries.len()), (Some(3), 1));
+        assert_eq!((report.starts_at, events(&report)), (Some(3), vec!["trimmed", "started"]));
         assert_eq!(report.entries[0]["prev"].as_str(), last.as_deref());
+    }
+
+    /// A record of `old` entries older than a year before `NOW`, `kept` that are not, and an unfinished last line if
+    /// `torn`.
+    fn lay(path: &Path, old: usize, kept: usize, torn: bool) {
+        let long_ago = NOW - 2 * KEEP_SECONDS;
+        let (mut record, _) = Record::open(path, at(long_ago)).expect("open");
+        for i in 0..old + kept {
+            let time = if i < old { long_ago } else { NOW - 100 };
+            record.append(at(time), json!({"type":"event","event":"entry"})).expect("append");
+        }
+        if torn {
+            tear(path);
+        }
+    }
+
+    /// What a write that ended in the middle of a line leaves.
+    fn tear(path: &Path) {
+        OpenOptions::new().append(true).open(path).expect("open").write_all(b"{\"seq\":9,\"tim").expect("write");
+    }
+
+    #[test]
+    fn a_crash_after_the_record_was_opened_leaves_it_saying_what_is_gone() {
+        for (old, kept, torn, starts_at, expected) in [
+            (2, 0, false, Some(3), vec!["trimmed"]),
+            (2, 0, true, Some(3), vec!["repaired", "trimmed"]),
+            (2, 1, true, Some(3), vec!["entry", "repaired", "trimmed"]),
+            (0, 1, true, None, vec!["entry", "repaired"]),
+            (0, 0, true, None, vec!["repaired"]),
+        ] {
+            let dir = TestDir::new("record-crash");
+            let path = dir.path().join("record.jsonl");
+            let what = format!("{old} old, {kept} kept, torn: {torn}");
+            // Crashes: nothing is appended after the record was opened. The second start finds nothing to say.
+            let said = || {
+                drop(Record::open(&path, at(NOW)).expect("open"));
+                let report = entries(&path);
+                assert!(report.breaks.is_empty(), "{what}: {:?}", report.breaks);
+                assert_eq!((report.starts_at, events(&report)), (starts_at, expected.clone()), "{what}");
+                fs::read(&path).expect("read")
+            };
+            lay(&path, old, kept, torn);
+            // What a crash before the rename leaves: never in the new file.
+            fs::write(path.with_extension("jsonl.new"), "x".repeat(4096)).expect("write");
+            let first = said();
+            assert_eq!(said(), first, "{what}");
+            let (mut record, _) = Record::open(&path, at(NOW)).expect("open");
+            record.append(at(NOW), json!({"type":"event","event":"after"})).expect("append");
+            let report = entries(&path);
+            assert!(report.breaks.is_empty(), "{what}: {:?}", report.breaks);
+            assert_eq!(report.entries.last().expect("entry")["seq"], old + expected.len() + 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_crash_after_a_trim_while_serving_leaves_the_record_saying_what_is_gone() {
+        for (torn, expected) in [(false, vec!["trimmed"]), (true, vec!["repaired", "trimmed"])] {
+            let dir = TestDir::new("record-crash-trim");
+            let path = dir.path().join("record.jsonl");
+            lay(&path, 0, 2, false);
+            let (mut record, _) = Record::open(&path, at(NOW)).expect("open");
+            if torn {
+                tear(&path); // an append that failed
+            }
+            record.trim(at(NOW + KEEP_SECONDS)).expect("trim").expect("removed");
+            drop(record);
+            let (_, opened) = Record::open(&path, at(NOW + KEEP_SECONDS)).expect("open");
+            assert_eq!(opened, Opened::default(), "the next start finds nothing to say");
+            let report = entries(&path);
+            assert!(report.breaks.is_empty(), "{:?}", report.breaks);
+            assert_eq!((report.starts_at, events(&report)), (Some(3), expected));
+            assert_eq!(report.entries.last().expect("entry")["count"], 2);
+        }
+    }
+
+    #[test]
+    fn a_new_file_that_cannot_be_written_or_put_in_place_leaves_the_record_as_it_was() {
+        use std::os::unix::fs::PermissionsExt as _;
+        type Fault = fn(&Path);
+        let faults: [(&str, Fault, Fault); 2] = [
+            ("the write", |temp| fs::create_dir(temp).expect("mkdir"), |temp| fs::remove_dir(temp).expect("rmdir")),
+            ("the rename", |temp| fs::write(temp, "").expect("write"), |_| {}),
+        ];
+        for (what, break_it, mend) in faults {
+            let dir = TestDir::new("record-fault");
+            let path = dir.path().join("record.jsonl");
+            let temp = path.with_extension("jsonl.new");
+            let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).expect("chmod");
+            // Whether `act` fails while nothing can be put into the directory, and leaves the record as it was.
+            let fails = |act: &mut dyn FnMut() -> Result<()>| {
+                let before = fs::read(&path).expect("read");
+                break_it(&temp);
+                mode(0o500);
+                let done = act();
+                mode(0o700);
+                mend(&temp);
+                matches!(done, Err(Error::Io { .. })) && fs::read(&path).expect("read") == before
+            };
+            lay(&path, 2, 1, true);
+            assert!(fails(&mut || Record::open(&path, at(NOW)).map(drop)), "{what}, at the start");
+            let (mut record, _) = Record::open(&path, at(NOW)).expect("open");
+            let later = at(NOW + KEEP_SECONDS + 1);
+            assert!(fails(&mut || record.trim(later).map(drop)), "{what}, while serving");
+            // It goes on where it was, and the next trim is whole.
+            record.append(later, json!({"type":"event","event":"after"})).expect("append");
+            assert_eq!(entries(&path).breaks, vec![], "{what}");
+            record.trim(later).expect("trim").expect("removed");
+            let report = entries(&path);
+            assert_eq!((report.breaks, report.starts_at), (vec![], Some(6)), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_entry_of_opening_the_record_does_not_say_that_pledge_was_up() {
+        let mut rig = crate::testing::Rig::new([]);
+        let path = rig.dir.path().join("record.jsonl");
+        rig.shared.append(json!({"type":"received","request_hash":"h"})).expect("append");
+        let received = rig.record()[0]["time"].clone();
+        tear(&path);
+        // A start that came no further than opening the record, then one that settles.
+        *rig.shared.record.lock().expect("lock") = Record::failing();
+        drop(Record::open(&path, at(NOW + 50)).expect("open"));
+        rig.restart();
+        let record = rig.record();
+        assert_eq!(record[1]["event"], "repaired");
+        assert_eq!((&record[2]["result"], &record[2]["last_entry_before_start"]), (&json!("lost"), &received));
+        assert_ne!(record[1]["time"], received);
     }
 
     #[test]

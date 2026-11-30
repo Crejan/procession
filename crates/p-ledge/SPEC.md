@@ -553,12 +553,15 @@ Kept for a year, readable with `pledge history`. Each entry carries the hash
 of the one before it, so that removing or changing one in the middle shows;
 entries older than a year are removed from the start without re-hashing what
 is kept, so the first one kept cannot say so itself: `pledge history` says it
-from that entry's `seq`, and a `trimmed` entry appended after the removal says
-how many went and up to where (ADR `record-is-a-chain-of-raw-lines`). When none is kept, the next entry of the same
-`pledge serve` takes its `seq` and `prev` from the last one removed. A start appends the `trimmed` entry before
-it goes on, and is refused if it cannot. The record is trimmed when `pledge serve`
-starts and about once a day while it runs, by the wall clock, so that time the machine slept counts. The record
-protects against forgetting, not against someone who controls the person's account.
+from that entry's `seq`, and a `trimmed` entry after what is kept says
+how many went and up to where (ADR `record-is-a-chain-of-raw-lines`). When none is kept, the next entry
+takes its `seq` and `prev` from the last one removed. The record is trimmed when `pledge serve`
+starts and about once a day while it runs, by the wall clock, so that time the machine slept counts. An unfinished
+last line is cut off at the same moments, and a `repaired` entry says so. Both go into a new file: what is kept and
+then these entries are written and synced before a rename puts it in the record's place, and the directory is synced
+after that. So a crash, or a write that fails, leaves the record as it was or one that says what it does not hold. A
+start that cannot write it is refused; a trim that cannot while `pledge serve` runs is tried again a day later. The
+record protects against forgetting, not against someone who controls the person's account.
 
 ## 7. Structure
 
