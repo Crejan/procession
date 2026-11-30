@@ -94,9 +94,14 @@ The catalogue (`p_act::pact::catalogue`) is the services' listings, checked by
 the rules of [pact-takes-the-host-as-a-parameter](../../../doc/adr/pact-takes-the-host-as-a-parameter.md),
 one tool per service type.
 `pact` asks every service of the bundle for `tools/list` at start and again
-every `REFRESH` (`p_act::pact::cli`); a service that cannot be reached keeps
-its last list, one never reached offers no tools, and every dropped or left-out
-tool is a line on standard error. `listChanged` is `false`.
+every `REFRESH` (`p_act::pact::cli`). A service that is not reached at a refresh
+(`TransportError::NotReached`: the connection is refused, has no route or is not
+made in time) keeps its last list, in memory only, and that list counts like a
+fresh one. Anything else drops the list until the service lists its tools again:
+a TLS refusal, an answer that is refused, malformed or empty, a lost answer,
+and a name that does not resolve. A service never reached offers no tools. Every
+service without a list and every dropped or left-out tool is a line on standard
+error. `listChanged` is `false`.
 
 - One tool per service type (the bundle's `name`) and tool name: the bare
   tool name `<noun>_<verb>` when the bundle has one type, `<name>__<noun>_<verb>`

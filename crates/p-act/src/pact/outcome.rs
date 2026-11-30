@@ -159,6 +159,7 @@ fn result(outcome: Outcome, id: Option<&CallId>, answer: Vec<String>) -> ModelRe
 #[must_use]
 pub fn from_transport_error(error: &TransportError, id: &CallId) -> (ModelResult, String) {
     let (outcome, log) = match error {
+        TransportError::NotReached(d) => (Outcome::Unavailable, format!("not reached: {d}")),
         TransportError::NotSent(d) => (Outcome::Unavailable, format!("not sent: {d}")),
         TransportError::Unavailable(d) => (Outcome::Unavailable, format!("unavailable: {d}")),
         TransportError::TryLater => (Outcome::Refused(Class::TryLater), "the service asked to try later".to_owned()),
@@ -635,7 +636,8 @@ mod tests {
     #[test]
     fn transport_errors_map_to_the_list() {
         for (e, expected) in [
-            (TransportError::NotSent("connection refused".into()), Outcome::Unavailable),
+            (TransportError::NotReached("refused by".into()), Outcome::Unavailable),
+            (TransportError::NotSent("refused by".into()), Outcome::Unavailable),
             (TransportError::Unavailable("redirect".into()), Outcome::Unavailable),
             (TransportError::TryLater, Outcome::Refused(Class::TryLater)),
             (TransportError::Lost("idle".into()), Outcome::Unknown),

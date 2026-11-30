@@ -72,9 +72,10 @@ impl Context {
         }
     }
 
-    /// Ask the services for their tools again.
+    /// Ask the services for their tools again ([`Catalogue::refreshed`]). Until they have answered the last list stands.
     pub fn refresh(&self) {
-        let (catalogue, dropped) = Catalogue::build(&self.services, &self.settings, &*self.transport);
+        let last = self.catalogue.read().map(|c| c.clone()).unwrap_or_default();
+        let (catalogue, dropped) = last.refreshed(&self.services, &self.settings, &*self.transport);
         dropped.iter().for_each(|d| (self.log)(d));
         if let Ok(mut c) = self.catalogue.write() {
             *c = catalogue;
@@ -624,7 +625,8 @@ mod tests {
     #[test]
     fn what_the_transport_could_not_do_is_in_the_closed_list_and_nothing_is_sent_twice() {
         for (error, outcome, reason) in [
-            (TransportError::NotSent("refused".into()), "unavailable", None),
+            (TransportError::NotReached("refused by".into()), "unavailable", None),
+            (TransportError::NotSent("refused by".into()), "unavailable", None),
             (TransportError::Unavailable("redirect".into()), "unavailable", None),
             (TransportError::TryLater, "refused", Some("try-later")),
             (TransportError::Lost("idle for 45 s".into()), "unknown", None),

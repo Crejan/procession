@@ -51,7 +51,9 @@ impl CancelToken {
 /// Why no JSON-RPC response came back. The detail is for the log; the model hears only the outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportError {
-    /// Nothing was sent: no connection, a refused connection, a failed TLS check.
+    /// No connection to the service came about: refused, unreachable, or not made in time. Nothing was sent.
+    NotReached(String),
+    /// Nothing was sent, for another reason: a failed TLS check, a URL or a build that cannot be used.
     NotSent(String),
     /// Sent and refused at the transport: a redirect, a `5xx` without `Retry-After`. Nothing ran.
     Unavailable(String),

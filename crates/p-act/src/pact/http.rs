@@ -239,10 +239,22 @@ impl HttpTransport {
     }
 }
 
-/// Which errors mean nothing was sent. Anything else after a connection may have reached the service.
+/// What an error without a response means. Anything that is not certain is a lost answer: the request may have reached
+/// the service.
+fn failure(e: &ureq::Error) -> TransportError {
+    let text = e.to_string();
+    if not_sent(e) {
+        TransportError::NotSent(text)
+    } else if not_reached(e) {
+        TransportError::NotReached(text)
+    } else {
+        lost(text)
+    }
+}
+
+/// Which errors mean nothing was sent, without saying that the service could not be reached.
 fn not_sent(e: &ureq::Error) -> bool {
     use ureq::Error as E;
-    use ureq::Timeout as T;
     match e {
         E::HostNotFound
         | E::ConnectionFailed
@@ -253,11 +265,21 @@ fn not_sent(e: &ureq::Error) -> bool {
         | E::TlsRequired
         | E::ConnectProxyFailed(_)
         | E::Http(_) => true,
-        E::Timeout(t) => matches!(t, T::Resolve | T::Connect),
+        E::Timeout(t) => matches!(t, ureq::Timeout::Resolve),
+        E::Io(io) => is_handshake_refusal(io),
+        _ => false,
+    }
+}
+
+/// Which errors mean that no connection came about. `ureq` gives a name that does not resolve no kind of its own, and its
+/// connect timeout covers the TLS handshake: the first is not here, and a peer that stalls in the handshake is.
+fn not_reached(e: &ureq::Error) -> bool {
+    use ureq::Error as E;
+    match e {
+        E::Timeout(t) => matches!(t, ureq::Timeout::Connect),
         // `ureq` reports a failed connect as a plain I/O error. These kinds can only come from making the connection
         // (a refused or unreachable address, or an environment that does not allow it); a reset, a broken pipe or a
         // timeout can come from a request that was sent, and are a lost answer.
-        E::Io(io) if is_handshake_refusal(io) => true,
         E::Io(io) => matches!(
             io.kind(),
             std::io::ErrorKind::ConnectionRefused
@@ -319,16 +341,7 @@ impl Transport for HttpTransport {
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .send(&body[..])
-            .map_err(|e| {
-                let text = e.to_string();
-                if cancel.is_cancelled() {
-                    lost("cancelled")
-                } else if not_sent(&e) {
-                    TransportError::NotSent(text)
-                } else {
-                    lost(text)
-                }
-            })?;
+            .map_err(|e| if cancel.is_cancelled() { lost("cancelled") } else { failure(&e) })?;
         let status = response.status().as_u16();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (content_type, retry_after) = (header("content-type").unwrap_or_default(), header("retry-after").is_some());
@@ -838,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_listening_means_nothing_was_sent() {
+    fn nothing_listening_means_not_reached() {
         let listener = match TcpListener::bind("127.0.0.1:0") {
             Ok(l) => l,
             Err(e) => {
@@ -850,7 +863,7 @@ mod tests {
         drop(listener);
         assert!(matches!(
             quick().post(&service(&url), &request(), &CancelToken::default()),
-            Err(TransportError::NotSent(_))
+            Err(TransportError::NotReached(_))
         ));
         assert!(matches!(
             quick().post(&service("ftp://127.0.0.1/"), &request(), &CancelToken::default()),
@@ -859,10 +872,10 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_connection_is_not_sent_even_without_a_server_of_ours() {
+    fn a_refused_connection_is_not_reached_even_without_a_server_of_ours() {
         // Port 1 has nobody on it; where the environment forbids even connecting the same words are said.
         let r = quick().post(&service("http://127.0.0.1:1/mcp"), &request(), &CancelToken::default());
-        assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
+        assert!(matches!(r, Err(TransportError::NotReached(_))), "{r:?}");
     }
 
     #[test]
@@ -915,10 +928,17 @@ mod tests {
     #[cfg(feature = "pact-tls")]
     mod tls {
         use super::*;
+        use crate::pact::Settings;
+        use crate::pact::bundle::Bundle;
+        use crate::pact::catalogue::Catalogue;
+        use crate::pact::fixture::Fixture;
+        use crate::pact::mcp::Context;
+        use crate::pact::rt::{SystemClock, SystemRandomSource};
+        use crate::pact::testnet::Dial;
         use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, SanType};
         use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
         use std::net::{IpAddr, Ipv4Addr};
-        use std::sync::Arc;
+        use std::sync::{Arc, Mutex};
 
         struct Pki {
             root_pem: String,
@@ -1087,21 +1107,25 @@ mod tests {
 
         /// A TLS server on a Unix socket, and the way to dial it.
         struct UnixFake {
-            dial: crate::pact::testnet::Dial,
+            dial: Dial,
             requests: mpsc::Receiver<String>,
             _dir: tempfile::TempDir,
+        }
+
+        fn socket_dir() -> tempfile::TempDir {
+            let base = if std::path::Path::new("/tmp/claude").is_dir() {
+                std::path::PathBuf::from("/tmp/claude")
+            } else {
+                std::env::temp_dir()
+            };
+            tempfile::Builder::new().prefix("pk").tempdir_in(base).unwrap()
         }
 
         fn fake_unix(
             config: Arc<rustls::ServerConfig>,
             respond: impl Fn(&mut dyn Stream) + Send + Sync + 'static,
         ) -> UnixFake {
-            let base = if std::path::Path::new("/tmp/claude").is_dir() {
-                std::path::PathBuf::from("/tmp/claude")
-            } else {
-                std::env::temp_dir()
-            };
-            let dir = tempfile::Builder::new().prefix("pk").tempdir_in(base).unwrap();
+            let dir = socket_dir();
             let socket = dir.path().join("s");
             let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket can be bound here");
             let (tx, requests) = mpsc::channel();
@@ -1116,7 +1140,7 @@ mod tests {
                     });
                 }
             });
-            let dial = crate::pact::testnet::Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)));
+            let dial = Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)));
             UnixFake { dial, requests, _dir: dir }
         }
 
@@ -1203,6 +1227,187 @@ mod tests {
             // And the 1.3 server of the same certificate is served, so it was the version that was refused.
             let ok = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
             assert_eq!(post_to("broker.test", &p.root_pem, &ok).unwrap()["id"], 7);
+        }
+
+        // ---- what a refresh keeps of a service's tool list: the real client and TLS, over Unix sockets ----
+
+        /// A service's address, behind which a test puts a server or nobody.
+        #[derive(Clone)]
+        struct Behind(Arc<Mutex<Dial>>);
+
+        impl Behind {
+            fn nobody() -> Behind {
+                let behind = Behind(Arc::new(Mutex::new(Dial(Arc::new(|| unreachable!())))));
+                behind.take_down();
+                behind
+            }
+
+            fn put(&self, server: &UnixFake) {
+                *self.0.lock().unwrap() = server.dial.clone();
+            }
+
+            /// Nobody listens: the kernel refuses the connection.
+            fn take_down(&self) {
+                let dir = socket_dir();
+                drop(std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap());
+                *self.0.lock().unwrap() =
+                    Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(dir.path().join("s"))));
+            }
+
+            fn client(&self, root: &str) -> HttpTransport {
+                let behind = self.clone();
+                with_root(root).with_dial(Dial(Arc::new(move || {
+                    let dial = behind.0.lock().unwrap().clone();
+                    (dial.0)()
+                })))
+            }
+        }
+
+        /// One client for each service: a [`Dial`] is not told where to.
+        struct PerHost(Vec<(String, HttpTransport)>);
+
+        impl Transport for PerHost {
+            fn post(&self, s: &Service, request: &Value, cancel: &CancelToken) -> Result<Value, TransportError> {
+                self.0.iter().find(|(host, _)| *host == s.host).unwrap().1.post(s, request, cancel)
+            }
+        }
+
+        /// A session with the service `probe` on each of `hosts`, asked for nothing yet, and what it logs.
+        fn session(root: &str, hosts: &[(&str, &Behind)]) -> (Context, Arc<Mutex<Vec<String>>>) {
+            let now = "2026-11-11T15:00:00Z".parse().unwrap();
+            let bundle = Fixture::new("alice", &[]).bundle(&Fixture::default_config("http://127.0.0.1:1/"));
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let lines = Arc::clone(&log);
+            let context = Context::new(
+                hosts
+                    .iter()
+                    .map(|(h, _)| Service { host: (*h).into(), ..service("https://broker.test/mcp") })
+                    .collect(),
+                Catalogue::default(),
+                Bundle::parse(&bundle, now).unwrap().key,
+                Settings::new(120, None),
+                Box::new(PerHost(hosts.iter().map(|(h, b)| ((*h).into(), b.client(root))).collect())),
+                Box::new(SystemClock),
+                Box::new(SystemRandomSource::default()),
+                Box::new(move |l| lines.lock().unwrap().push(l.to_owned())),
+            );
+            (context, log)
+        }
+
+        /// Asks the services again: the hosts that `rt_procs` is then offered for, and its description.
+        fn refreshed(context: &Context) -> (Vec<String>, String) {
+            context.refresh();
+            let catalogue = context.catalogue.read().unwrap();
+            let Some(tool) = catalogue.find("rt_procs") else { return (vec![], String::new()) };
+            (tool.hosts.iter().map(|i| context.services[*i].host.clone()).collect(), tool.description.clone())
+        }
+
+        fn replies(head: &str, body: &str) -> impl Fn(&mut dyn Stream) + Send + Sync + use<> {
+            let reply = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            move |s| send(s, &reply)
+        }
+
+        const JSON: &str = "200 OK\r\nContent-Type: application/json";
+
+        fn result(result: Value) -> String {
+            json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string()
+        }
+
+        fn lists(description: &str) -> String {
+            result(json!({"tools": [{
+                "name": "rt_procs", "description": description, "_meta": {"procession/host_text": false},
+                "inputSchema": {"type": "object", "properties": {"params": {"type": "array", "items": {"type": "string"}}}},
+            }]}))
+        }
+
+        #[test]
+        fn a_service_not_reached_at_a_refresh_keeps_its_last_tool_list_which_counts_like_a_fresh_one() {
+            let p = pki_for(&["broker.test"], Shape::default());
+            let server = |description: &str| {
+                fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), replies(JSON, &lists(description)))
+            };
+            let (old, new) = (server("old"), server("new"));
+            let (a, b) = (Behind::nobody(), Behind::nobody());
+            let (context, log) = session(&p.root_pem, &[("a.example", &a), ("b.example", &b)]);
+            let offered = |hosts: &[&str], description: &str| {
+                assert_eq!(refreshed(&context), (hosts.iter().map(|h| (*h).into()).collect(), description.into()));
+                std::mem::take(&mut *log.lock().unwrap()).join("\n")
+            };
+            a.put(&old);
+            let said = offered(&["a.example"], "old");
+            assert!(said.contains("probe@b.example: no tool list: NotReached"), "never reached, nothing kept: {said}");
+            b.put(&old);
+            offered(&["a.example", "b.example"], "old");
+            b.take_down();
+            for _ in 0..2 {
+                let said = offered(&["a.example", "b.example"], "old");
+                assert!(said.contains("probe@b.example: no tool list, the last one is kept: NotReached"), "{said}");
+            }
+            // The kept definition must agree with the fresh one as any other: here the bundle's order decides.
+            a.put(&new);
+            let said = offered(&["a.example"], "new");
+            assert!(said.contains("probe@b.example: left out of tool `rt_procs`"), "{said}");
+            a.put(&old);
+            offered(&["a.example", "b.example"], "old");
+            // All of them down, and then one that lists something else.
+            a.take_down();
+            offered(&["a.example", "b.example"], "old");
+            a.put(&new);
+            offered(&["a.example"], "new");
+            // Not made in time, and no route.
+            for e in [
+                ureq::Error::Timeout(ureq::Timeout::Connect),
+                ureq::Error::Io(std::io::ErrorKind::HostUnreachable.into()),
+                ureq::Error::Io(std::io::ErrorKind::NetworkUnreachable.into()),
+            ] {
+                assert!(matches!(failure(&e), TransportError::NotReached(_)), "{e:?}");
+            }
+        }
+
+        #[test]
+        fn a_refused_certificate_or_an_answer_that_is_no_tool_list_drops_the_last_one_for_good() {
+            let p = pki_for(&["broker.test"], Shape::default());
+            let stranger = pki_for(&["broker.test"], Shape::default());
+            let tls13 = |p: &Pki| server_config_for(p, &[&rustls::version::TLS13]);
+            let answers = |head: &str, body: &str| fake_unix(tls13(&p), replies(head, body));
+            let good = answers(JSON, &lists("d"));
+            let error = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no"}}"#;
+            let a = Behind::nobody();
+            let (context, log) = session(&p.root_pem, &[("a.example", &a)]);
+            for (what, server) in [
+                ("a certificate of another root", fake_unix(tls13(&stranger), replies(JSON, &lists("d")))),
+                (
+                    "TLS 1.2 only",
+                    fake_unix(server_config_for(&p, &[&rustls::version::TLS12]), replies(JSON, &lists("d"))),
+                ),
+                ("no word", fake_unix(tls13(&p), |_| ())),
+                ("403", answers("403 Forbidden", "")),
+                ("503", answers("503 Service Unavailable", "")),
+                ("503 for now", answers("503 Service Unavailable\r\nRetry-After: 5", "")),
+                ("a redirect", answers("302 Found\r\nLocation: https://broker.test/elsewhere", "")),
+                ("not JSON", answers(JSON, "no")),
+                ("an error", answers(JSON, error)),
+                ("no list", answers(JSON, &result(json!({})))),
+                ("an empty list", answers(JSON, &result(json!({"tools": []})))),
+                ("a tool that breaks a rule", answers(JSON, &lists("two\nlines"))),
+            ] {
+                a.put(&good);
+                assert_eq!(refreshed(&context).0, ["a.example"], "{what}");
+                a.put(&server);
+                assert!(refreshed(&context).0.is_empty(), "{what}: {log:?}");
+                a.take_down();
+                assert!(refreshed(&context).0.is_empty(), "{what}: what was dropped is not kept afterwards");
+            }
+            // What does not say for certain that the service was not reached.
+            for e in [
+                ureq::Error::Timeout(ureq::Timeout::PerRead),
+                ureq::Error::HostNotFound,
+                ureq::Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+                ureq::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
+                ureq::Error::Io(std::io::ErrorKind::Other.into()),
+            ] {
+                assert!(!matches!(failure(&e), TransportError::NotReached(_)), "{e:?}");
+            }
         }
 
         #[test]

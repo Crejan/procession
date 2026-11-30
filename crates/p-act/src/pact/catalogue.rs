@@ -2,7 +2,7 @@
 //! (`crates/p-act/doc/pact.md`, "The tools"). The service's schema passes through; what `pact` adds is only that no
 //! bound is ever widened, and `host` and `wait_seconds`, which are its own.
 
-use super::transport::{CancelToken, Transport};
+use super::transport::{CancelToken, Transport, TransportError};
 use super::{Service, Settings};
 use crate::call::{MAX_CLAIM_CHARS, MAX_PARAM_BYTES, MAX_PARAMS};
 use crate::text;
@@ -105,6 +105,8 @@ struct Definition {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalogue {
     pub tools: Vec<Tool>,
+    /// Each host's checked definitions, by its index in the bundle's services and in their order.
+    offers: Vec<(usize, Definition)>,
 }
 
 impl Catalogue {
@@ -124,15 +126,32 @@ impl Catalogue {
     /// offers nothing and is named in the log.
     #[must_use]
     pub fn build(services: &[Service], settings: &Settings, transport: &dyn Transport) -> (Catalogue, Vec<String>) {
+        Catalogue::default().refreshed(services, settings, transport)
+    }
+
+    /// As [`Catalogue::build`], after `self`, which is of the same services and settings: a service that is not reached
+    /// ([`TransportError::NotReached`]) keeps the definitions it has in `self`, and they count like any other host's.
+    /// Whatever else happens leaves a service what it lists now.
+    #[must_use]
+    pub fn refreshed(
+        &self,
+        services: &[Service],
+        settings: &Settings,
+        transport: &dyn Transport,
+    ) -> (Catalogue, Vec<String>) {
         let mut log = Vec::new();
-        // Each host's checked definitions, in the bundle's order.
         let mut offers: Vec<(usize, Definition)> = Vec::new();
         for (index, service) in services.iter().enumerate() {
             let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
             let listed = match transport.post(service, &request, &CancelToken::default()) {
                 Ok(response) => response.get("result").and_then(|r| r.get("tools")).and_then(Value::as_array).cloned(),
                 Err(e) => {
-                    log.push(format!("{}@{}: no tool list: {e:?}", service.name, service.host));
+                    let others = offers.len();
+                    if matches!(e, TransportError::NotReached(_)) {
+                        offers.extend(self.offers.iter().filter(|(i, _)| *i == index).cloned());
+                    }
+                    let kept = if offers.len() > others { ", the last one is kept" } else { "" };
+                    log.push(format!("{}@{}: no tool list{kept}: {e:?}", service.name, service.host));
                     continue;
                 }
             };
@@ -198,7 +217,7 @@ impl Catalogue {
             let name = if several_types { format!("{service_name}__{wire_name}") } else { wire_name.to_owned() };
             tools.push(tool(name, service_name, hosts, definition, services));
         }
-        (Catalogue { tools }, log)
+        (Catalogue { tools, offers }, log)
     }
 }
 
@@ -460,7 +479,7 @@ fn check_schema(schema: &Value, settings: &Settings) -> Result<(Value, Bounds), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pact::transport::{Memory, TransportError};
+    use crate::pact::transport::Memory;
 
     pub(crate) fn svc(name: &str, host: &str) -> Service {
         Service { host: host.into(), name: name.into(), url: "http://127.0.0.1:1/mcp".into() }
@@ -946,7 +965,7 @@ mod tests {
     fn a_service_that_cannot_be_reached_offers_nothing_and_is_named() {
         let t = Memory::new(|s, _, _| {
             if s.host == "down.example" {
-                Err(TransportError::NotSent("refused".into()))
+                Err(TransportError::NotReached("refused".into()))
             } else {
                 Ok(list(vec![tool("rt_procs", "d", schema(json!({})))]))
             }
