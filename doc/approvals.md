@@ -466,7 +466,7 @@ work).
 | a host | a service | its own key, with the certificate the host key issued for it; the site CA's public key |
 | the broker's host | the broker (`page`); a job that reads group memberships where the site keeps them and writes them in the form `page load` takes | its key, with the certificate the site CA issued for it; its TLS certificate; requests waiting for a person, until their deadlines; persons and their keys, hosts with their keys, and which groups may use which service on which host, from the site project; who is in which group, from the site project or the directory; for each of these where it came from and when; the register of delegations |
 | the site's provisioning | the site project, the roll-out | |
-| the issuer: the operator, at a converge (section 10). Never the broker's host, and no host that is always on | the site CA | the site CA's key |
+| the issuer: the operator, at a converge (section 10). Never the broker's host, and no host that is always on | the site CA; the site's SSH CA | the site CA's key; the site's SSH CA key |
 
 ```
  person's machine                         broker's host
@@ -636,7 +636,10 @@ specifications:
   roll-out, like everything else. Its clearance says "passed" and nothing
   more.
 - The issuer is the operator at a converge: the site CA's key is used there
-  and nowhere else, and no host that is always on holds it. Certificates
+  and nowhere else, and no host that is always on holds it. No host that is
+  always on holds the site's SSH CA key either, and never the broker's host:
+  that key is the issuer's, used at a converge and nowhere else
+  ([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)). Certificates
   the site CA issues are valid 90 days and renewed at any converge once
   fewer than 60 remain, with an alert when one nears its end. Nothing
   scheduled depends on a converge: the broker's data from the site project
