@@ -5,8 +5,8 @@
 One file per decision in each ADR home (`doc/adr/`, `crates/*/adr/`),
 named by its slug, which no other ADR uses; a reference is
 the bare slug. Oldest first. An ADR is a draft while
-its status is `proposed`; once accepted it is immutable, and a change is
-a new ADR that names the old one under `supersedes`.
+its status is `proposed`; once accepted it changes only by a correction
+listed in it, or is superseded by a new ADR that names it under `supersedes`.
 
 | Home | ADR | Date | Title | Status | Supersedes | Superseded by |
 |---|---|---|---|---|---|---|
