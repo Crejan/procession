@@ -21,7 +21,7 @@ fn the_shipped_example_settings_are_read_by_page() {
     assert_eq!(config.state_dir, Path::new("/var/lib/page"));
     assert_eq!(config.administrators_group.as_deref(), Some("page-admins"));
     assert_eq!(config.log, Path::new(p_age::config::LOG_TO_STDERR), "the shipped broker logs to the journal");
-    assert_eq!(config.client_release.map(|r| r.tag).as_deref(), Some("release-0.0.0"));
+    assert!(config.client_release.is_none(), "copied as it is, the example pins no release");
 }
 
 #[test]

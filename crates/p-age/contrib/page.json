@@ -9,10 +9,6 @@
   "state_dir": "/var/lib/page",
   "log": "stderr",
   "administrators_group": "page-admins",
-  "client_release": {
-    "tag": "release-0.0.0",
-    "sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  },
   "waiting_per_agent": 5,
   "max_connections": 512,
   "max_connections_per_address": 64

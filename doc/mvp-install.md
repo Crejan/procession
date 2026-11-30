@@ -96,8 +96,7 @@ The broker's settings, `crates/p-age/contrib/page.json`, as installed:
   member, a member twice, anything that is not one object: refused.
 - `client_release` (`tag`, and `sha256` as `sha256:` and 64 hex digits) is
   the release of pledge the site has pinned; the broker names it to every
-  pledge, and it decides nothing. The example's value is a placeholder:
-  write the pinned release, or leave the member out. **A pledge built before
+  pledge, and it decides nothing. The example has none. **A pledge built before
   the member existed refuses every standing that has it**, so it is set only
   once every person's pledge is from this commit or later.
 - The file must be a regular file owned by root or the broker's account,
@@ -1272,8 +1271,7 @@ root-owned key at 0600 could not be read by it.
    changes the mode or group of one that is.
 
 6. The files, each with the owner and mode of section 2: the settings
-   (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`,
-   then `client_release` edited or removed, section 2),
+   (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
    the site file, `directory.json`, the site CA's public half, the persons'
    certificates, the broker's key with its public half and its certificate.
    The three TLS files are in place since step 2.
