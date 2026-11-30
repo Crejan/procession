@@ -13,5 +13,7 @@
     "site_ca": "/etc/player/site-ca.pub"
   },
   "daemon_socket": "/run/p-layer/p-layer.sock",
-  "host_key": "/etc/ssh/ssh_host_ed25519_key"
+  "host_key": "/etc/ssh/ssh_host_ed25519_key",
+  "url": "https://player.example:8444/mcp",
+  "host_cert": "/etc/ssh/ssh_host_ed25519_key-cert.pub"
 }

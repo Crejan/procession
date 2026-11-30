@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use p_act::service::Actions as _;
+use p_act::service::{Actions as _, Approver, BrokerLink, Entrant, EntrySender, EntryState};
 
 use super::settings::{DEFAULT_FILE, Settings};
 use super::{PlayerActions, SERVICE_NAME, Service};
@@ -45,6 +45,30 @@ pub fn build(settings: &Settings, log: Box<dyn Fn(&str) + Send + Sync>) -> Resul
     Service::open(&shared, actions, log)
 }
 
+/// What the service's entry in the broker's list is made of, if the settings name one.
+///
+/// # Errors
+/// The settings break a rule.
+pub fn entrant(settings: &Settings) -> Result<Option<Entrant>, String> {
+    let Some(entry) = settings.entry_settings()? else { return Ok(None) };
+    Ok(Some(Entrant::new(entry, &settings.shared()?, SERVICE_NAME)))
+}
+
+/// What enters the service in the broker's list, not yet started, if the settings name an entry.
+///
+/// # Errors
+/// The settings break a rule.
+pub fn entry_sender(
+    settings: &Settings,
+    log: Box<dyn Fn(&str) + Send>,
+    link: impl FnOnce(&p_act::service::Broker) -> Result<BrokerLink, String>,
+) -> Result<Option<EntrySender>, String> {
+    let Some(entrant) = entrant(settings)? else { return Ok(None) };
+    let shared = settings.shared()?;
+    let Approver::Broker(broker) = shared.approver() else { return Ok(None) };
+    Ok(Some(EntrySender::new(entrant, link(broker)?, shared.used_dir(), log)))
+}
+
 /// `player service serve`: until the process ends.
 ///
 /// # Errors
@@ -60,8 +84,14 @@ pub fn serve(config: Option<PathBuf>) -> Result<(), String> {
         settings.broker.address,
         settings.daemon_socket.display()
     );
+    let sender = entry_sender(&settings, Box::new(|line: &str| eprintln!("player service: {line}")), BrokerLink::new);
     p_act::service::http::serve(&listener, Arc::new(service), |bound| {
         eprintln!("player service: listening on {bound}");
+        // Only now that agents can reach it, and whatever comes of it the service serves.
+        let started = sender.and_then(|s| s.map_or(Ok(()), |s| s.start().map_err(|e| e.to_string())));
+        if let Err(e) = started {
+            eprintln!("player service: NOT entered in the broker's list of services: {e}");
+        }
     })
 }
 
@@ -101,22 +131,41 @@ pub fn check(config: Option<PathBuf>) -> Result<Vec<String>, String> {
     }
     p_act::sign::Signer::certified(&settings.service_key)
         .map_err(|e| format!("{}: {e}", settings.service_key.display()))?;
-    Ok(vec![
-        format!("player service check: `player service serve` would start with {}", path.display()),
-        NOT_CHECKED.into(),
-    ])
+    let mut lines = vec![format!("player service check: `player service serve` would start with {}", path.display())];
+    lines.push(match entrant(&settings)? {
+        Some(entrant) => {
+            let now = p_act::Timestamp::now().ok_or("the clock cannot be read")?;
+            entrant.check(now).map_err(|e| format!("the service's entry in the broker's list: {e}"))?;
+            "player service check: the service's entry in the broker's list can be made".into()
+        }
+        None => "player service check: no entry in the broker's list (url and host_cert are not set)".into(),
+    });
+    lines.push(NOT_CHECKED.into());
+    Ok(lines)
 }
 
 /// `player service status`: whether the service on this host is ready, from outside the process (it has no control
-/// socket). The line to print.
+/// socket), and how entering it in the broker's list ended the last time. The lines to print.
 ///
 /// # Errors
 /// Not ready, and the first reason.
-pub fn status(config: Option<PathBuf>) -> Result<String, String> {
+pub fn status(config: Option<PathBuf>) -> Result<Vec<String>, String> {
     let settings = Settings::load(&path_or_default(config))?;
-    readiness(&settings, &|address| {
+    let ready = readiness(&settings, &|address| {
         std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2)).is_ok()
-    })
+    })?;
+    Ok([Some(ready), entry_line(&settings)].into_iter().flatten().collect())
+}
+
+/// What `status` says of the service's entry: nothing without one in the settings. It changes nothing of the readiness.
+#[must_use]
+pub fn entry_line(settings: &Settings) -> Option<String> {
+    settings.entry_settings().ok().flatten()?;
+    let state = EntryState::read(&settings.used_dir).map_or_else(
+        || "it is not known whether it is in the broker's list of services (no state in used_dir)".to_owned(),
+        |state| state.to_string(),
+    );
+    Some(shown(&format!("player service status: {state}")))
 }
 
 /// Ready when the daemon answers `GET /api/host` with 200 on `daemon_socket`, the broker settings load as `serve` loads

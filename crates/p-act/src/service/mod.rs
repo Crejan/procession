@@ -23,6 +23,8 @@ pub mod certificate;
 #[doc(hidden)]
 pub mod clock;
 mod core;
+#[cfg(feature = "service-broker")]
+pub mod entry;
 #[cfg(feature = "service-http")]
 pub mod http;
 #[cfg(feature = "service-http")]
@@ -46,6 +48,8 @@ pub mod text_rule;
 pub use broker_link::{BrokerLink, Timing};
 pub use catalogue::{ParamSpec, ToolSpec};
 pub use core::{Actions, Approved, Caller, Clock, Event, Found, Handled, Rejected, Service, ToolCall, Trust};
+#[cfg(feature = "service-broker")]
+pub use entry::{ENTRY_MEMBERS, Entrant, EntrySender, EntrySettings, EntryState};
 pub use settings::{
     Approver, BROKER_MEMBERS, Broker, BrokerBlock, BrokerParts, CommonParts, Local, LocalParts, Settings,
     SettingsError, certificate_path,

@@ -1,6 +1,7 @@
 //! `/etc/player.json`: the service's settings, the broker form of the shared layer (its common members and the `broker`
-//! block) and p-layer's own: `daemon_socket` and `host_key`. One JSON object, read under p-act's rules; an unknown member,
-//! and so every member of the local form, is refused. `host` has no default: it must be the site file's name for this
+//! block), those of the service's entry in the broker's list (`url` and `host_cert`, both or neither) and p-layer's own:
+//! `daemon_socket` and `host_key`. One JSON object, read under p-act's rules; an unknown member, and so every member of the
+//! local form, is refused. `host` has no default: it must be the site file's name for this
 //! host, byte for byte, and the system's name is not that by any rule.
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,13 @@ pub struct Settings {
     /// The host key `player service setup` certifies the service's key with.
     #[serde(default = "default_host_key")]
     pub host_key: PathBuf,
+    /// The URL agents reach the service at. With it and `host_cert` the service enters itself in the broker's list of
+    /// services; with neither it does not.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The host's SSH host certificate, the one of `host_key`.
+    #[serde(default)]
+    pub host_cert: Option<PathBuf>,
 }
 
 impl Settings {
@@ -79,6 +87,7 @@ impl Settings {
             return Err("host: not a host's name".into());
         }
         self.http_settings()?;
+        self.entry_settings()?;
         for (member, path) in [("daemon_socket", &self.daemon_socket), ("host_key", &self.host_key)] {
             if !path.is_absolute() {
                 return Err(format!("{member}: not an absolute path"));
@@ -93,6 +102,15 @@ impl Settings {
     /// The member and the rule, never the value.
     pub fn http_settings(&self) -> Result<p_act::service::http::HttpSettings, String> {
         p_act::service::http::HttpSettings::configured(&self.listen, self.tls_cert.as_deref(), self.tls_key.as_deref())
+            .map_err(|e| e.to_string())
+    }
+
+    /// What the service's entry in the broker's list is made with; `None` if it enters itself nowhere.
+    ///
+    /// # Errors
+    /// `url` without `host_cert` or the reverse, or the rule a member breaks; never the value.
+    pub fn entry_settings(&self) -> Result<Option<p_act::service::EntrySettings>, String> {
+        p_act::service::EntrySettings::configured(self.url.as_deref(), self.host_cert.as_deref())
             .map_err(|e| e.to_string())
     }
 
@@ -130,6 +148,7 @@ mod tests {
         let names = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
         let mut wanted: BTreeSet<String> = COMMON_MEMBERS.iter().map(|m| (*m).to_owned()).collect();
         wanted.extend(["broker", "daemon_socket", "host_key"].map(str::to_owned));
+        wanted.extend(p_act::service::ENTRY_MEMBERS.map(str::to_owned));
         assert_eq!(names(&value), wanted);
         assert_eq!(names(&value["broker"]), BROKER_MEMBERS.iter().map(|m| (*m).to_owned()).collect());
     }
@@ -146,6 +165,20 @@ mod tests {
         assert!(error.starts_with("listen: not a loopback address"), "{error}");
         value["listen"] = "127.0.0.1:8444".into();
         assert!(Settings::parse(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn one_of_the_two_settings_of_the_entry_without_the_other_is_refused() {
+        let example: serde_json::Value = serde_json::from_str(include_str!("../../contrib/player.json")).unwrap();
+        let without = |members: &[&str]| {
+            let mut value = example.clone();
+            members.iter().for_each(|m| drop(value.as_object_mut().unwrap().remove(*m)));
+            Settings::parse(&value.to_string())
+        };
+        assert!(without(&[]).unwrap().entry_settings().unwrap().is_some());
+        assert_eq!(without(&["url", "host_cert"]).unwrap().entry_settings(), Ok(None));
+        assert!(without(&["url"]).unwrap_err().starts_with("url: host_cert is given"));
+        assert!(without(&["host_cert"]).unwrap_err().starts_with("host_cert: url is given"));
     }
 
     #[test]

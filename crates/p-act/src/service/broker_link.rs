@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use rustls::ClientConfig;
 
 use crate::Timestamp;
-use crate::broker::{FromService, ToService};
+use crate::broker::{EntryAnswer, EntryMessage, FromService, ToService};
 use crate::broker_tls::{LineTooLong, TlsLines, Wire, client_config};
 use crate::exchange::{
     Answer, Cancel, ClearancePolicy, ErrorCode, ErrorMessage, ExchangeError, Message, Outcome, Submit,
@@ -45,6 +45,9 @@ use crate::service::settings::Broker;
 
 /// The answers of a broker to a service carry a clearance, configured and never read from what arrives.
 pub const POLICY: ClearancePolicy = ClearancePolicy::Required;
+
+/// How long the broker may take to answer a service's entry.
+const ENTRY_WITHIN: Duration = Duration::from_secs(30);
 
 /// The times of the exchange. The ones the connections document fixes (section 4) are the defaults and what a service
 /// runs with; a test builds shorter ones.
@@ -177,6 +180,29 @@ impl BrokerLink {
                 return over;
             }
         }
+    }
+
+    /// One connection for a service's entry: the message out, the broker's one answer in, within [`ENTRY_WITHIN`]. No
+    /// second attempt: when to try again is the caller's.
+    ///
+    /// # Errors
+    /// Where it ended, in a word a log can hold.
+    pub(crate) fn send_entry(&self, message: &EntryMessage) -> Result<EntryAnswer, String> {
+        let word = |what: &str, e: &io::Error| format!("{what}:{}", e.kind().to_string().replace(' ', "-"));
+        let wire = (self.connector)().map_err(|e| word("connect", &e))?;
+        let mut conn = TlsLines::connect(self.config.clone(), &self.name, wire, self.timing.io)
+            .map_err(|e| format!("tls:{}", tls_words(&e)))?;
+        let line = message.encode().map_err(|e| e.to_string())?;
+        conn.write_line(&line, self.timing.io).map_err(|e| word("send", &e))?;
+        let until = Instant::now() + ENTRY_WITHIN;
+        while Instant::now() < until {
+            match conn.read_line(self.timing.tick) {
+                Ok(Some(line)) => return EntryAnswer::parse(&line).map_err(|_| "answer:not-understood".into()),
+                Ok(None) => {}
+                Err(e) => return Err(word("answer", &e)),
+            }
+        }
+        Err("answer:none".into())
     }
 
     /// The pause before a new attempt, looking at the deadline and the cancel each tick.

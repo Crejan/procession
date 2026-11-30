@@ -15,9 +15,10 @@ User=player-svc
 # /var/lib/player/used owned by player-svc, 0700 (serve cannot make it under a root-owned
 # /var/lib/player). `player service check` finds what is missing; `player service status` says when it
 # is ready.
+# With url and host_cert in the settings: the host's SSH host certificate, root's, 0644.
 # A renewed certificate needs no restart: every signature reads it from disk (ssh-keygen -Y sign), and
-# the TLS pair is read again every 60 seconds. A key given by LoadCredential= is copied only at start,
-# so a new key needs a restart.
+# the TLS pair and the host's SSH host certificate are read again every 60 seconds. A key given by
+# LoadCredential= is copied only at start, so a new key needs a restart.
 ExecStart=/usr/local/bin/player service serve --config /etc/player.json
 Restart=on-failure
 RestartSec=5

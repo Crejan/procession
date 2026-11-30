@@ -139,6 +139,17 @@ fn key(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// The host's SSH host certificate, by a CA of its own, as the site's converge leaves it: readable by everyone.
+fn host_certificate(dir: &Path, host_key: &Path) -> PathBuf {
+    let ca = key(dir, "ssh-ca");
+    let public = format!("{}.pub", host_key.display());
+    let names = format!("{HOST},player.home.test");
+    keygen(&["-q", "-h", "-s", ca.to_str().unwrap(), "-I", "h", "-n", &names, "-V", "20200101Z:20990101Z", &public]);
+    let cert = PathBuf::from(format!("{}-cert.pub", host_key.display()));
+    fs::set_permissions(&cert, fs::Permissions::from_mode(0o644)).unwrap();
+    cert
+}
+
 /// jan's agent: a key certified by jan's delegation key, as pledge issues it.
 fn agent(dir: &Path) -> Signer {
     let delegation = key(dir, "jan-delegation");
@@ -183,6 +194,7 @@ impl Rig {
         let tls = TestTls::new("broker.test");
         let site = Site::new("jan");
         let broker = ScriptedBroker::start_with(tls.server(), tls.root_pem().to_owned(), script(&site));
+        let host_cert = host_certificate(p, &host_key);
         let root = p.join("root.pem");
         let ca = p.join("site-ca.pub");
         put(&root, tls.root_pem());
@@ -195,6 +207,8 @@ impl Rig {
             "max_waiting": 4,
             "broker": {"address": "broker.test:8443", "server_name": "broker.test", "tls_root": root, "site_ca": ca},
             "daemon_socket": sock,
+            "url": "https://player.test:8444/mcp",
+            "host_cert": host_cert,
         })
         .to_string();
         let settings = Settings::parse(&text).unwrap();
@@ -382,7 +396,8 @@ fn http(status: &str, body: &str) -> Option<String> {
 }
 
 fn refused(class: &str) -> Option<String> {
-    let body = serde_json::json!({"schema_version": 1, "error": {"check": "some_check", "class": class, "message": "m"}});
+    let body =
+        serde_json::json!({"schema_version": 1, "error": {"check": "some_check", "class": class, "message": "m"}});
     http("422 Unprocessable Entity", &body.to_string())
 }
 
@@ -414,7 +429,8 @@ fn change_socket(path: &Path, answers: Vec<Canned>) -> Option<std::thread::JoinH
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let act = p_layer::act::parse(&body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&body)));
+                let act =
+                    p_layer::act::parse(&body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&body)));
                 if let Some(text) = answer(&act) {
                     reader.get_mut().write_all(text.as_bytes()).unwrap();
                 }
@@ -443,10 +459,16 @@ fn each_answer_of_the_change_socket_gives_its_outcome() {
         (|_| refused("refused/invalid"), Outcome::Refused(Why::Invalid), "daemon:refused:some_check"),
         (|_| refused("unavailable"), Outcome::Unavailable, "daemon:refused:some_check"),
         (|_| refused("refused/try-later"), Outcome::Unavailable, ":status:422:some_check"),
-        (|_| http("400 Bad Request", r#"{"schema_version":1,"error":{"check":"malformed","message":"m"}}"#),
-         Outcome::Unavailable, ":status:400:malformed"),
-        (|_| http("500 Internal Server Error", r#"{"schema_version":1,"error":{"check":"failed","message":"m"}}"#),
-         Outcome::Failed, ":status:500:failed"),
+        (
+            |_| http("400 Bad Request", r#"{"schema_version":1,"error":{"check":"malformed","message":"m"}}"#),
+            Outcome::Unavailable,
+            ":status:400:malformed",
+        ),
+        (
+            |_| http("500 Internal Server Error", r#"{"schema_version":1,"error":{"check":"failed","message":"m"}}"#),
+            Outcome::Failed,
+            ":status:500:failed",
+        ),
         (|_| http("200 OK", "not a record"), Outcome::Failed, ":answer:not-done"),
         (|_| None, Outcome::Failed, ":not-http"),
     ];
@@ -492,4 +514,90 @@ fn status_is_ready_only_when_the_daemon_answers_the_broker_settings_load_and_the
     let no_broker = run::readiness(&broken, &accepts(true)).unwrap_err();
     assert!(no_broker.starts_with("not ready: the broker settings: broker.site_ca"), "{no_broker}");
     assert_eq!(*asked.lock().unwrap(), ["127.0.0.1:8444", "127.0.0.1:8444"], "asked only once the rest was ready");
+}
+
+/// The way of the service's entry to its broker, as `connect` says it, over the settings `serve` would use.
+fn sender(
+    settings: &Settings,
+    connect: impl Fn() -> std::io::Result<Box<dyn p_act::broker_tls::Wire>> + Send + Sync + 'static,
+) -> p_act::service::EntrySender {
+    let link = |broker: &p_act::service::Broker| BrokerLink::with_connector(broker, Box::new(connect), TIMING);
+    run::entry_sender(settings, Box::new(|_: &str| ()), link).unwrap().expect("the settings name an entry")
+}
+
+#[test]
+fn a_service_whose_broker_takes_no_entry_serves_all_the_same() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    // A broker that cannot be reached, and one on which the attempt hangs, on the thread `serve` starts.
+    for hang in [Duration::ZERO, Duration::from_secs(600)] {
+        let (tell, asked) = std::sync::mpsc::channel();
+        let connect = move || {
+            let _ = tell.send(());
+            std::thread::sleep(hang);
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        };
+        sender(&rig.settings, connect).start().unwrap();
+        asked.recv_timeout(Duration::from_secs(30)).expect("the entry was tried");
+        let (outcome, line) = rig.call("player host", &[]);
+        assert_eq!(record(&outcome)["schema_version"], 1, "{line}");
+    }
+}
+
+#[test]
+fn status_says_how_entering_ended_and_is_as_ready_as_without() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
+    let line = |settings: &Settings| run::entry_line(settings);
+    assert!(line(&rig.settings).unwrap().contains("not known"), "{:?}", line(&rig.settings));
+    let now = Timestamp::now().unwrap();
+    sender(&rig.settings, || Err(std::io::ErrorKind::ConnectionRefused.into())).step(now);
+    let said = line(&rig.settings).unwrap();
+    assert!(said.contains("NOT entered") && said.contains("connect:connection-refused"), "{said}");
+    assert!(run::readiness(&rig.settings, &|_| true).is_ok());
+    let mut without = rig.settings.clone();
+    (without.url, without.host_cert) = (None, None);
+    assert_eq!(line(&without), None);
+    assert!(run::entrant(&without).unwrap().is_none(), "nothing is sent");
+}
+
+#[test]
+fn check_says_whether_the_entry_can_be_made() {
+    let Some(rig) = Rig::new(approving) else { return };
+    let path = rig.dir.path().join("player.json");
+    let write = |settings: serde_json::Value| put(&path, &settings.to_string());
+    let p = rig.dir.path();
+    let settings = serde_json::json!({
+        "host": HOST,
+        "service_key": p.join("player/service-key"),
+        "used_dir": p.join("used"),
+        "broker": {"address": "broker.test:8443", "server_name": "broker.test",
+                   "tls_root": p.join("root.pem"), "site_ca": p.join("site-ca.pub")},
+        "url": "https://player.test:8444/mcp",
+        "host_cert": p.join("host-cert.pub"),
+    });
+    write(settings.clone());
+    let lines = run::check(Some(path.clone())).unwrap();
+    assert!(lines.iter().any(|l| l.contains("entry in the broker's list can be made")), "{lines:?}");
+    let other = key(p, "other-host");
+    let mut wrong = settings.clone();
+    wrong["host_cert"] = host_certificate_of(p, &other).to_str().unwrap().into();
+    write(wrong);
+    let error = run::check(Some(path.clone())).unwrap_err();
+    assert!(error.contains("by the key host_cert certifies"), "{error}");
+    let mut without = settings;
+    let members = without.as_object_mut().unwrap();
+    for member in ["url", "host_cert"] {
+        members.remove(member);
+    }
+    write(without);
+    let lines = run::check(Some(path)).unwrap();
+    assert!(lines.iter().any(|l| l.contains("no entry in the broker's list")), "{lines:?}");
+}
+
+/// A host certificate for another key than the host's, by the CA that is there.
+fn host_certificate_of(dir: &Path, host_key: &Path) -> PathBuf {
+    let sub = dir.join("other");
+    fs::create_dir(&sub).unwrap();
+    host_certificate(&sub, host_key)
 }

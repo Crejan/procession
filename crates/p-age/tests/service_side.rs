@@ -297,3 +297,55 @@ async fn a_request_the_broker_refuses_is_told_to_the_agent_by_the_brokers_reason
     // `bad-request` is refused/invalid for an agent; the exact code is the log's.
     assert_eq!((outcome.word(), outcome.reason()), ("refused", Some("invalid")), "{outcome:?}");
 }
+
+/// The whole way: the sender of the shared service layer, as a service runs it, the real broker over real TLS, and what
+/// a pledge is sent.
+#[tokio::test]
+async fn a_service_enters_itself_at_the_real_broker_which_carries_the_entry_to_a_pledge() {
+    use p_act::service::{Approver, Entrant, EntrySender, EntrySettings, EntryState};
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let site = Site::start(&w);
+    let mut pledge = open_pledge(&w).await;
+    pledge.connect_as("jan", &w.jan_connection).await;
+
+    // The host's SSH host certificate, as the site's converge leaves it.
+    let ssh_ca = w.keys.key("ssh-ca");
+    let host_pub = format!("{}.pub", w.host_key.display());
+    w.keys.keygen(&["-q", "-h", "-s", ssh_ca.to_str().unwrap(), "-I", "h", "-n", "a.example", "-V", VALID, &host_pub]);
+    let host_cert = PathBuf::from(format!("{}-cert.pub", w.host_key.display()));
+    std::fs::set_permissions(&host_cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let used = w.keys.path("used");
+    std::fs::create_dir(&used).unwrap();
+    let settings = Settings::broker(BrokerParts {
+        host: "a.example".into(),
+        service_key: w.service.clone(),
+        used_dir: used.clone(),
+        max_waiting: 4,
+        address: "broker.test:8443".into(),
+        server_name: Some("broker.test".into()),
+        tls_root: site.root_pem.clone(),
+        site_ca: w.ca().to_string(),
+    })
+    .expect("settings");
+    let Approver::Broker(broker) = settings.approver() else { panic!("broker") };
+    let socket = site.socket.clone();
+    let connector =
+        Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn p_act::broker_tls::Wire>));
+    let link = BrokerLink::with_connector(broker, connector, Timing::default()).expect("link");
+    let entry = EntrySettings::configured(Some("https://a.home.example:8444/mcp"), Some(&host_cert)).unwrap().unwrap();
+    let mut sender = EntrySender::new(Entrant::new(entry, &settings, "probe"), link, &used, Box::new(|_: &str| ()));
+    let now = Timestamp::from_unix(w.clock.unix()).unwrap();
+    tokio::task::spawn_blocking(move || sender.step(now)).await.unwrap();
+
+    assert_eq!(EntryState::read(&used), Some(EntryState::Entered { at: now }));
+    let carried = pledge.recv().await;
+    let text = |m: &str| carried[m].as_str().unwrap().to_owned();
+    let doc = base64::engine::general_purpose::STANDARD.decode(text("doc")).unwrap();
+    let sig = p_act::sign::signature_from_base64(&text("doc_sig")).unwrap();
+    let got = p_act::ServiceEntry::from_parts(doc, sig, text("host_cert")).unwrap();
+    got.verify(p_act::HostTrust::SshCa(&w.keys.public(&ssh_ca)), None, now).unwrap();
+    assert_eq!((got.service.principal().as_str(), got.at), ("probe@a.example", now));
+    assert_eq!(w.log.entries().last().map(|l| l.result.clone()).as_deref(), Some("entry-kept"));
+}
