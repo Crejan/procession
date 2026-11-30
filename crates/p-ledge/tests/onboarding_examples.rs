@@ -8,16 +8,21 @@ use std::process::Command;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use p_act::sign::{PublicKey, Signer};
+use p_act::sign::{PublicKey, Signer, sign_enrolment, signature_to_base64};
 use p_act::{DocumentHash, ServiceEntry, Timestamp};
 use p_ledge::enrolment::{Enrolment, Keys};
 use p_ledge::setup_code::{SetupCode, Tagged};
 use p_ledge::site_bundle::SiteBundle;
 use p_ledge::strict::FormatError;
+use p_ledge::vpn::VpnRequest;
 use ring::hmac;
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
 const BUNDLE: &[u8] = include_bytes!("../contrib/jan-home.pledge");
 const REQUEST: &[u8] = include_bytes!("../contrib/jan-home.enrolment");
+const VPN_BUNDLE: &[u8] = include_bytes!("../contrib/eva-lab.pledge");
+const VPN_REQUEST: &[u8] = include_bytes!("../contrib/eva-lab.enrolment");
 const ENTRY: &[u8] = include_bytes!("../contrib/service-entry.json");
 
 // The worked examples' values, as the document writes them.
@@ -32,7 +37,7 @@ struct Worked {
     tag: &'static str,
 }
 
-const WORKED: [Worked; 2] = [
+const WORKED: [Worked; 4] = [
     Worked {
         file: BUNDLE,
         kind: Tagged::PledgeSetup,
@@ -48,6 +53,22 @@ const WORKED: [Worked; 2] = [
         length: 685,
         sha256: "a04ce122fa2ce0c0983d2a90d774430b6b88722d1e0606b9996ce5f7b76ca29a",
         tag: "4f4aa98bf1e696e99e17032b6491e62a6f88f120a537b0ad518f0d717ad14a3e",
+    },
+    Worked {
+        file: VPN_BUNDLE,
+        kind: Tagged::PledgeSetup,
+        label: "pledge-setup-v1@procession",
+        length: 1731,
+        sha256: "16fb5d0f944247eac4a30eb8243f0ddf42d139127d2cd96d46179e02d863b8e7",
+        tag: "cce74d2c5da907ee8f08b057cd9608fc91df51bc1dc1969bb2d41179526b729c",
+    },
+    Worked {
+        file: VPN_REQUEST,
+        kind: Tagged::Enrolment,
+        label: "enrolment-v1@procession",
+        length: 973,
+        sha256: "96ff9d2a7b7ba1b01bd7556b70304704b8cdf56ed6018175cad62f5f70e96848",
+        tag: "6875c04b57c156688438192ad0a7f5bae3210b4f545d720d81055ca9651e1250",
     },
 ];
 
@@ -77,7 +98,7 @@ fn the_examples_are_read_and_answer_each_other() {
     let content = bundle.content();
     assert_eq!((content.site.as_str(), content.person.as_str()), ("home", "jan"));
     assert_eq!(content.broker.name(), "page.example");
-    assert_eq!((content.release.tag.as_str(), content.vpn.as_deref()), ("v0.2.0-mac", None));
+    assert_eq!((content.release.tag.as_str(), content.vpn.as_ref()), ("v0.2.0-mac", None));
 
     let request = Enrolment::open(REQUEST, &code()).expect("the request: its tag and its signature");
     assert_eq!(
@@ -197,4 +218,199 @@ fn a_request_pledge_writes_is_read_and_only_the_connection_key_can_sign_it() {
     let twice = Keys { automatic: keys.confirmed.clone(), ..keys };
     let twice = Enrolment::write(&bundle, &code(), &twice, at, &Signer::plain(dir.join("connection")));
     assert!(matches!(twice, Err(FormatError::Wrong { member: "keys", .. })), "{twice:?}");
+}
+
+fn sealed(doc: &serde_json::Value) -> Vec<u8> {
+    let doc = doc.to_string();
+    let mac = code().tag(Tagged::PledgeSetup, doc.as_bytes());
+    serde_json::json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)}).to_string().into_bytes()
+}
+
+fn vpn_doc() -> serde_json::Value {
+    serde_json::from_slice(&member(VPN_BUNDLE, "doc")).expect("the document")
+}
+
+#[test]
+fn the_examples_with_a_vpn_are_read_and_answer_each_other_only() {
+    let bundle = SiteBundle::open(VPN_BUNDLE, &code()).expect("the bundle");
+    let vpn = bundle.content().vpn.as_ref().expect("the VPN");
+    assert_eq!((vpn.server.as_str(), vpn.remote_id.as_str()), ("vpn.lab.example", "gate.lab.example"));
+    let request = Enrolment::open(VPN_REQUEST, &code()).expect("the request");
+    assert!(request.vpn_request.is_some() && request.answers(&bundle));
+    let without = SiteBundle::open(BUNDLE, &code()).expect("the bundle without a VPN");
+    assert!(!request.answers(&without));
+    assert!(Enrolment::open(REQUEST, &code()).expect("the request without one").answers(&without));
+    // The same request answers no bundle that differs from its own in the VPN alone.
+    let same_but_vpn = Enrolment { vpn_request: None, ..request };
+    assert!(!same_but_vpn.answers(&bundle));
+}
+
+#[test]
+fn a_vpn_authority_is_a_ca_of_its_own() {
+    let pem = vpn_doc()["vpn"]["client_ca"].as_str().expect("PEM").to_owned();
+    let der = STANDARD.decode(pem.lines().filter(|l| !l.starts_with('-')).collect::<String>()).expect("DER");
+    let as_pem =
+        |der: &[u8]| format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", STANDARD.encode(der));
+    let patched = |from: &[u8], to: &[u8]| {
+        let at = der.windows(from.len()).position(|w| w == from).expect("the bytes to change");
+        let mut der = der.clone();
+        der[at..at + from.len()].copy_from_slice(to);
+        as_pem(&der)
+    };
+    let point = der.windows(4).position(|w| w == [0x03, 0x42, 0x00, 0x04]).map(|at| &der[at + 3..at + 68]);
+    let line = p256_line(point.expect("the key's point"));
+    assert!(SiteBundle::open(&sealed(&vpn_doc()), &code()).is_ok(), "the document itself");
+    let root = vpn_doc()["tls_root"].clone();
+    for (what, member, value) in [
+        (
+            "basic constraints that say no CA",
+            "client_ca",
+            patched(&[0x01, 0x01, 0xff, 0x02], &[0x01, 0x01, 0x00, 0x02]),
+        ),
+        ("no basic constraints", "client_ca", patched(&[0x55, 0x1d, 0x13], &[0x55, 0x1d, 0x12])),
+        ("the TLS root", "client_ca", root.as_str().expect("PEM").to_owned()),
+        ("two certificates", "client_ca", pem.repeat(2)),
+        ("no certificate", "client_ca", "x".into()),
+        ("a certificate cut short", "client_ca", as_pem(&der[..der.len() / 2])),
+        ("an address", "server", "192.0.2.1".into()),
+        ("a name with a port", "server", "vpn.lab.example:500".into()),
+        ("no DNS name", "remote_id", "jan@example".into()),
+    ] {
+        let mut doc = vpn_doc();
+        doc["vpn"][member] = value.into();
+        let opened = SiteBundle::open(&sealed(&doc), &code());
+        assert!(matches!(opened, Err(FormatError::Wrong { member: m, .. }) if m == member), "{what}: {opened:?}");
+    }
+    for anchor in ["approvals_ca", "ssh_ca"] {
+        let mut doc = vpn_doc();
+        doc[anchor] = line.clone().into();
+        let opened = SiteBundle::open(&sealed(&doc), &code());
+        assert!(matches!(opened, Err(FormatError::Wrong { member: "client_ca", .. })), "{anchor}: {opened:?}");
+    }
+    let mut doc = vpn_doc();
+    doc["vpn"]["key"] = "x".into();
+    assert!(matches!(SiteBundle::open(&sealed(&doc), &code()), Err(FormatError::Unknown(_))));
+}
+
+fn p256_line(point: &[u8]) -> String {
+    let mut blob = Vec::new();
+    for part in [&b"ecdsa-sha2-nistp256"[..], b"nistp256", point] {
+        blob.extend_from_slice(&u32::try_from(part.len()).expect("a length").to_be_bytes());
+        blob.extend_from_slice(part);
+    }
+    format!("ecdsa-sha2-nistp256 {}", STANDARD.encode(blob))
+}
+
+fn p256() -> EcdsaKeyPair {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).expect("a key");
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).expect("the key")
+}
+
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let content = parts.concat();
+    let length = match u8::try_from(content.len()) {
+        Ok(short @ 0..=0x7f) => vec![short],
+        Ok(long) => vec![0x81, long],
+        Err(_) => [&[0x82][..], &u16::try_from(content.len()).expect("a length").to_be_bytes()].concat(),
+    };
+    [&[tag][..], &length, &content].concat()
+}
+
+/// What a signing request is made of; [`csr`] signs it.
+struct Parts {
+    name: Vec<u8>,
+    curve: u8,
+    attributes: Vec<u8>,
+    version: u8,
+}
+
+fn name(tag: u8, text: &str) -> Vec<u8> {
+    der(0x31, &[&der(0x30, &[&[0x06, 0x03, 0x55, 0x04, 0x03], &der(tag, &[text.as_bytes()])])])
+}
+
+fn good() -> Parts {
+    Parts { name: name(0x0c, "eva"), curve: 7, attributes: Vec::new(), version: 0 }
+}
+
+fn csr(parts: &Parts, key: &EcdsaKeyPair, signer: &EcdsaKeyPair) -> Vec<u8> {
+    let algorithm = [
+        &[0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01][..],
+        &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, parts.curve],
+    ]
+    .concat();
+    let spki = der(0x30, &[&algorithm, &der(0x03, &[&[0], key.public_key().as_ref()])]);
+    let info =
+        der(0x30, &[&[0x02, 0x01, parts.version], &der(0x30, &[&parts.name]), &spki, &der(0xa0, &[&parts.attributes])]);
+    let signature = signer.sign(&SystemRandom::new(), &info).expect("signed");
+    let with_sha256 = [0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    der(0x30, &[&info, &with_sha256, &der(0x03, &[&[0], signature.as_ref()])])
+}
+
+#[test]
+fn a_signing_request_has_one_form_and_is_signed_by_its_own_key() {
+    let (key, other) = (p256(), p256());
+    let taken = |der: Vec<u8>| VpnRequest::read(der, "eva").is_ok();
+    let made = csr(&good(), &key, &key);
+    assert!(taken(made.clone()), "the one form");
+    assert!(VpnRequest::read(made.clone(), "jan").is_err(), "another person");
+    for (what, parts) in [
+        ("another name", Parts { name: name(0x0c, "jan"), ..good() }),
+        ("a printable string", Parts { name: name(0x13, "eva"), ..good() }),
+        ("no name", Parts { name: Vec::new(), ..good() }),
+        ("a second name", Parts { name: name(0x0c, "eva").repeat(2), ..good() }),
+        ("an attribute", Parts { attributes: der(0x30, &[&[0x06, 0x01, 0x2a]]), ..good() }),
+        ("another curve", Parts { curve: 6, ..good() }),
+        ("another version", Parts { version: 1, ..good() }),
+    ] {
+        assert!(!taken(csr(&parts, &key, &key)), "{what}");
+    }
+    assert!(!taken(csr(&good(), &key, &other)), "signed by another key");
+    assert!(!taken([&made[..], &[0]].concat()), "a byte after it");
+    assert!(!taken(made[..made.len() - 1].to_vec()), "a byte short");
+    let long = Parts { name: name(0x0c, &"e".repeat(1024)), ..good() };
+    assert!(VpnRequest::read(csr(&long, &key, &key), &"e".repeat(1024)).is_err(), "too long");
+    // A length that could be shorter, at the outermost element.
+    assert_eq!(made[1], 0x81);
+    assert!(!taken([&[0x30, 0x82, 0x00, made[2]], &made[3..]].concat()), "a length not in its shortest form");
+}
+
+#[test]
+fn the_vpns_key_is_none_of_the_four_and_pledge_writes_no_request_without_it() {
+    let dir = common::Dir::new("vpn-request");
+    let dir = dir.join("");
+    let connection = keygen(&dir, "connection");
+    let key = p256();
+    let request = |confirmed: String| {
+        let doc = serde_json::json!({
+            "v": 1, "type": "enrolment", "site": "lab", "person": "eva",
+            "invite": vpn_doc()["invite"], "bundle": DocumentHash::of(b"x").to_string(), "at": "2026-11-30T11:00:00Z",
+            "keys": {
+                "confirmed": confirmed, "automatic": keygen(&dir, "automatic").to_string(),
+                "delegation": keygen(&dir, "delegation").to_string(), "connection": connection.to_string(),
+            },
+            "vpn_request": STANDARD.encode(csr(&good(), &key, &key)),
+        })
+        .to_string();
+        ["automatic", "delegation"].iter().for_each(|name| {
+            std::fs::remove_file(dir.join(name)).expect("removed");
+            std::fs::remove_file(dir.join(format!("{name}.pub"))).expect("removed");
+        });
+        let sig = sign_enrolment(&Signer::plain(dir.join("connection")), doc.as_bytes()).expect("signed");
+        serde_json::json!({
+            "doc": STANDARD.encode(&doc), "doc_sig": signature_to_base64(&sig),
+            "mac": STANDARD.encode(code().tag(Tagged::Enrolment, doc.as_bytes())),
+        })
+        .to_string()
+    };
+    let own = request(p256_line(p256().public_key().as_ref()));
+    assert!(Enrolment::open(own.as_bytes(), &code()).is_ok(), "a key of its own");
+    let same = Enrolment::open(request(p256_line(key.public_key().as_ref())).as_bytes(), &code());
+    assert!(matches!(same, Err(FormatError::Wrong { member: "vpn_request", .. })), "{same:?}");
+
+    let bundle = SiteBundle::open(VPN_BUNDLE, &code()).expect("the bundle");
+    let keys = Enrolment::open(VPN_REQUEST, &code()).expect("the request").keys;
+    let at = Timestamp::from_unix(1_796_000_000).expect("a time");
+    let written = Enrolment::write(&bundle, &code(), &keys, at, &Signer::plain(dir.join("connection")));
+    assert!(matches!(written, Err(FormatError::Missing("vpn_request"))), "{written:?}");
 }

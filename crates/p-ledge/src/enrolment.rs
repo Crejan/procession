@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::setup_code::{SetupCode, Tagged};
 use crate::site_bundle::SiteBundle;
 use crate::strict::{FormatError, Members, is_site_name, wrong};
+use crate::vpn::VpnRequest;
 
 /// A request's document is at most this many bytes.
 pub const MAX_DOC_BYTES: usize = 4 * 1024;
@@ -45,6 +46,8 @@ pub struct Enrolment {
     pub at: Timestamp,
     /// The person's keys.
     pub keys: Keys,
+    /// The signing request for the VPN's key, which is none of the four.
+    pub vpn_request: Option<VpnRequest>,
 }
 
 #[derive(Serialize)]
@@ -85,7 +88,8 @@ impl Enrolment {
     ///
     /// # Errors
     ///
-    /// [`FormatError`]: the signing failed, or what came of it is not a request [`open`](Self::open) takes.
+    /// [`FormatError`]: the signing failed, or what came of it is not a request [`open`](Self::open) takes, or
+    /// `bundle` has a VPN, for which no signing request is made yet.
     pub fn write(
         bundle: &SiteBundle,
         code: &SetupCode,
@@ -94,6 +98,9 @@ impl Enrolment {
         connection: &(impl SshsigSigner + ?Sized),
     ) -> Result<Vec<u8>, FormatError> {
         let content = bundle.content();
+        if content.vpn.is_some() {
+            return Err(FormatError::Missing("vpn_request"));
+        }
         let doc = to_line(&Doc {
             v: 1,
             kind: "enrolment",
@@ -137,6 +144,16 @@ impl Enrolment {
         verify_enrolment(&request.person, &request.keys.connection, &sig, &doc)?;
         Ok(request)
     }
+
+    /// Whether it answers `bundle`: the same site, person and invitation, the digest of its document, and a signing
+    /// request exactly when the bundle has a VPN.
+    #[must_use]
+    pub fn answers(&self, bundle: &SiteBundle) -> bool {
+        let content = bundle.content();
+        (&self.site, &self.person, &self.invite, self.bundle)
+            == (&content.site, &content.person, &content.invite, bundle.hash())
+            && self.vpn_request.is_some() == content.vpn.is_some()
+    }
 }
 
 fn read(doc: &[u8]) -> Result<Enrolment, FormatError> {
@@ -155,10 +172,15 @@ fn read(doc: &[u8]) -> Result<Enrolment, FormatError> {
         connection: k.key("connection")?,
     };
     k.finish()?;
+    let vpn_request = m.has("vpn_request").then(|| m.base64("vpn_request")).transpose()?;
     m.finish()?;
     let all = [&keys.confirmed, &keys.automatic, &keys.delegation, &keys.connection];
     if all.iter().enumerate().any(|(i, key)| all[..i].contains(key)) {
         return Err(wrong("keys", "four different keys"));
     }
-    Ok(Enrolment { site, person, invite, bundle, at, keys })
+    let vpn_request = vpn_request.map(|der| VpnRequest::read(der, &person)).transpose()?;
+    if vpn_request.as_ref().is_some_and(|request| all.iter().any(|key| request.is_key(key))) {
+        return Err(wrong("vpn_request", "for a key that is none of the four"));
+    }
+    Ok(Enrolment { site, person, invite, bundle, at, keys, vpn_request })
 }

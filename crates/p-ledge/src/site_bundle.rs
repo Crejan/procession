@@ -10,6 +10,7 @@ use p_act::{CallId, DocumentHash, Timestamp};
 use crate::config::BrokerEntry;
 use crate::setup_code::{SetupCode, Tagged};
 use crate::strict::{FormatError, Members, is_site_name, wrong};
+use crate::vpn::Vpn;
 
 /// A bundle's document is at most this many bytes.
 pub const MAX_DOC_BYTES: usize = 256 * 1024;
@@ -43,8 +44,8 @@ pub struct Content {
     pub ssh_ca: PublicKey,
     /// The pinned pledge.
     pub release: Release,
-    /// A mobileconfig. Nothing reads it yet.
-    pub vpn: Option<Vec<u8>>,
+    /// The site's VPN, if it has one for persons.
+    pub vpn: Option<Vpn>,
 }
 
 /// A bundle whose tag verified.
@@ -116,7 +117,7 @@ fn read(doc: &[u8]) -> Result<Content, FormatError> {
     let tag = r.name("tag", "a release's tag", is_release_tag)?;
     let sha256 = r.parsed("sha256", "a digest, sha256:<64 hex digits>", |s| s.parse().ok())?;
     r.finish()?;
-    let vpn = m.has("vpn").then(|| m.base64("vpn")).transpose()?;
+    let vpn = m.has("vpn").then(|| m.object("vpn")).transpose()?;
     m.finish()?;
 
     if tls_root.matches("-----BEGIN CERTIFICATE-----").count() != 1 {
@@ -127,5 +128,6 @@ fn read(doc: &[u8]) -> Result<Content, FormatError> {
     if approvals_ca == ssh_ca || p_act::broker_tls::anchors_distinct(&broker.tls_root, &ssh_ca.to_string()).is_err() {
         return Err(wrong("ssh_ca", "another key than the approvals CA's and the TLS root's"));
     }
+    let vpn = vpn.map(|m| Vpn::read(m, &broker.tls_root, &approvals_ca, &ssh_ca)).transpose()?;
     Ok(Content { site, person, invite, expires, broker, ssh_ca, release: Release { tag, sha256 }, vpn })
 }

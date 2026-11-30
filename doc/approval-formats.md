@@ -442,19 +442,27 @@ checks the tag first and reads the document only then. The document:
 | `expires` | string | from this time on the bundle is void |
 | `broker.address` | string | `host:port`: a DNS name or an IPv4 address, and a decimal port |
 | `broker.server_name` | string | the DNS name the broker's TLS certificate is checked for. Always written |
-| `tls_root` | string | the site's TLS root: exactly one PEM certificate. The one string in which a line feed (U+000A) is allowed |
+| `tls_root` | string | the site's TLS root: exactly one PEM certificate. It and `vpn.client_ca` are the strings in which a line feed (U+000A) is allowed |
 | `approvals_ca` | string | the public key of the site CA of approvals (section 3.2), a key line |
 | `ssh_ca` | string | the public key of the site's own SSH CA, which certifies its hosts' keys (section 13), one key line. Exactly one, and never an origin's |
 | `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `release.sha256` | string | the digest of that release's package, in a hash's form (section 2) |
-| `vpn` | string, optional | a mobileconfig, the base64 of its bytes. The PKCS#12 inside is encrypted with the one-time code in the form the person sees and types: upper case, four groups of four joined by hyphens, 19 characters. (The tag's key is the 10 decoded bytes, not this text: section 11.) Nothing reads the member yet |
+| `vpn` | object, optional | the site's VPN for persons. It holds no key and no password |
+| `vpn.server` | string | the DNS name the client connects to |
+| `vpn.remote_id` | string | the DNS name the server authenticates as, with a certificate under `tls_root`. It need not be `server` |
+| `vpn.client_ca` | string | the root of the VPN's own CA, under which persons' VPN certificates are issued: exactly one PEM certificate, with basic constraints that say it is a CA's. Not `tls_root` |
 
 - **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
   space, no comment, nothing after it; Ed25519 or ECDSA P-256.
-- **The three anchors are three different keys.** A bundle in which two of
-  `tls_root`, `approvals_ca` and `ssh_ca` hold the same key is refused: each
-  says something else (how the broker is reached, who may approve, which key
-  is a host's), and one must never stand in for another.
+- **The anchors are different keys.** A bundle in which two of `tls_root`,
+  `approvals_ca`, `ssh_ca` and, where there is one, `vpn.client_ca` hold the
+  same key is refused: each says something else (how the broker is reached,
+  who may approve, which key is a host's, whose VPN certificate is good), and
+  one must never stand in for another.
+- **The VPN has a CA of its own** (the operator's decision of 2026-11-30):
+  what issues persons' VPN certificates lies on a host that is always on, and
+  under `tls_root` it could issue a certificate for the broker's name or a
+  service's.
 - **One SSH CA, the site's own.** A bundle carries nothing of another site,
   an origin's included, and pledge accepts no second SSH CA that has no scope
   of names. A second one is not simply added, because a host is known by its
@@ -467,8 +475,9 @@ checks the tag first and reads the document only then. The document:
   entries (section 13), so that a new host needs no new bundle.
 - An absent `vpn` is left out, never `null`.
 
-Example: `crates/p-ledge/contrib/jan-home.pledge`. Read by pledge
-(`crates/p-ledge/src/site_bundle.rs`); the setup that uses it is not built.
+Examples: `crates/p-ledge/contrib/jan-home.pledge`, and `eva-lab.pledge`
+beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
+`vpn.rs`); the setup that uses it is not built.
 
 ## 11. The one-time code and its tag
 
@@ -509,7 +518,7 @@ of one SSHSIG namespace per document type (section 1), for tags. The zero
 byte ends the label: no label holds one, so no label and document run
 together into another pair. A verifier compares in constant time.
 
-**Worked examples**, from the two files in `crates/p-ledge/contrib`. The code
+**Worked examples**, from the four files in `crates/p-ledge/contrib`. The code
 is a test value and is of no use anywhere else.
 
 | | |
@@ -536,6 +545,26 @@ The enrolment request, `crates/p-ledge/contrib/jan-home.enrolment`:
 | document's SHA-256 | `a04ce122fa2ce0c0983d2a90d774430b6b88722d1e0606b9996ce5f7b76ca29a` |
 | tag in hex | `4f4aa98bf1e696e99e17032b6491e62a6f88f120a537b0ad518f0d717ad14a3e` |
 | tag in base64, the form in the file's `mac` | `T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4=` |
+
+The site bundle with a `vpn`, `crates/p-ledge/contrib/eva-lab.pledge`:
+
+| | |
+|---|---|
+| label | `pledge-setup-v1@procession` |
+| document's length | 1731 bytes |
+| document's SHA-256 | `16fb5d0f944247eac4a30eb8243f0ddf42d139127d2cd96d46179e02d863b8e7` |
+| tag in hex | `cce74d2c5da907ee8f08b057cd9608fc91df51bc1dc1969bb2d41179526b729c` |
+| tag in base64, the form in the file's `mac` | `zOdNLF2pB+6PCLBXzZYI/JHfUbwdwZabstQReVJrcpw=` |
+
+The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enrolment`:
+
+| | |
+|---|---|
+| label | `enrolment-v1@procession` |
+| document's length | 973 bytes |
+| document's SHA-256 | `96ff9d2a7b7ba1b01bd7556b70304704b8cdf56ed6018175cad62f5f70e96848` |
+| tag in hex | `6875c04b57c156688438192ad0a7f5bae3210b4f545d720d81055ca9651e1250` |
+| tag in base64, the form in the file's `mac` | `aHXAS1fBVmiEOBkq0Kf1uuMhC09UXXINgQVcqWUeElA=` |
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 
@@ -570,9 +599,19 @@ in `enrolment-v1@procession`. The document:
 | `keys.automatic` | string | the key of approvals given without asking, a key line |
 | `keys.delegation` | string | the key that certifies agents' keys, a key line |
 | `keys.connection` | string | the key pledge signs in to the broker with, a key line |
+| `vpn_request` | string, optional | a certificate signing request for the key pledge makes for the VPN: PKCS#10 in DER, at most 1024 bytes, as base64. There exactly when the bundle it answers has `vpn` |
 
 The four keys are four different keys; a request that names one twice is
 refused.
+
+**The signing request** has one form, and a reader refuses every other: the
+key is ECDSA P-256, uncompressed, and none of the four keys (compared as
+points); the subject is one common name, a UTF8String that equals `person`;
+no attribute, so no requested extension; signed by its own key,
+ecdsa-with-SHA256. Whoever has the certificate made takes the public key from
+it and nothing else: subject, mail and admission come from the site project.
+The tag and the signature cover it, since it lies in the document. An absent
+`vpn_request` is left out, never `null`.
 
 A reader checks the tag first, then reads the document, then verifies the
 signature with a plain line, under the person's name. A signature that
@@ -589,11 +628,17 @@ The signature shows that the sender holds the connection key. That the keys
 are this person's is said by the tag alone. The site project takes the keys
 only if the tag verifies under the code it stored, the signature verifies,
 `site`, `person`, `invite` and `bundle` are those of the bundle that code was
-made for, and its own clock is before the bundle's `expires`. It deletes the
-code after taking them: a second request finds none.
+made for, `vpn_request` is there exactly when that bundle has `vpn`, and its
+own clock is before the bundle's `expires`. It deletes the code after taking
+them: a second request finds none.
 
-Example: `crates/p-ledge/contrib/jan-home.enrolment`, which answers the
-bundle beside it. Written and read by `crates/p-ledge/src/enrolment.rs`.
+How the certificate that is issued comes back to pledge is not specified yet.
+pledge makes no signing request yet and writes no request for a bundle with
+`vpn`.
+
+Examples: `crates/p-ledge/contrib/jan-home.enrolment` and, with a
+`vpn_request`, `eva-lab.enrolment`, each answering the bundle beside it.
+Written and read by `crates/p-ledge/src/enrolment.rs`.
 
 ## 13. The service entry
 

@@ -51,6 +51,7 @@ pub mod setup_code;
 pub mod shared;
 pub mod site_bundle;
 pub mod strict;
+pub mod vpn;
 
 #[cfg(test)]
 mod approvals_tests;
