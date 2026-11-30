@@ -78,7 +78,16 @@ pub struct Persisted {
     /// pledge's own withdrawals.
     #[serde(default)]
     pub withdrawals: BTreeMap<String, Withdrawal>,
+    /// The tag of the release the site pins, as the last verified standing named it. Shown, never decided on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_release: Option<String>,
+    /// The tags the person was told about: each once, the latest [`MAX_RELEASES_TOLD`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases_told: Vec<String>,
 }
+
+/// Tags of releases that are remembered as told.
+const MAX_RELEASES_TOLD: usize = 32;
 
 /// A certificate that verified, and for which role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +276,27 @@ impl BrokerState {
         };
         self.save()?;
         Ok(changes)
+    }
+
+    /// Keeps the release a verified standing pins. Whether the person is to be told: it is not this pledge's (`own`), and
+    /// they were not told of it before. In memory that stands also when it cannot be saved.
+    pub fn note_release(&self, pinned: Option<&str>, own: Option<&str>) -> bool {
+        let (tell, changed) = {
+            let Ok(mut p) = self.inner.lock() else { return false };
+            let new = pinned.filter(|tag| Some(*tag) != own && !p.releases_told.iter().any(|told| told == tag));
+            let changed = new.is_some() || p.client_release.as_deref() != pinned;
+            if let Some(tag) = new {
+                p.releases_told.push(tag.to_owned());
+                let over = p.releases_told.len().saturating_sub(MAX_RELEASES_TOLD);
+                p.releases_told.drain(..over);
+            }
+            p.client_release = pinned.map(str::to_owned);
+            (new.is_some(), changed)
+        };
+        if changed && let Err(e) = self.save() {
+            eprintln!("pledge: the release the site pins could not be kept: {e}");
+        }
+        tell
     }
 
     /// When the broker made the standing whose restrictions and groups are kept ("as of"), if one was kept. Only shown.

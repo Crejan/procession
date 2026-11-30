@@ -249,7 +249,7 @@ pub(crate) fn with_code(
 }
 
 /// What to say when the site has pinned another release than this one.
-fn pin_notice(pinned: &str, own: Option<&str>) -> Option<String> {
+pub(crate) fn pin_notice(pinned: &str, own: Option<&str>) -> Option<String> {
     (own != Some(pinned)).then(|| {
         format!(
             "The site has pinned the release {pinned}; this is pledge {}. Ask the administrator which to install.",

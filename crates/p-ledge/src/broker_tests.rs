@@ -73,25 +73,28 @@ fn a_connection_that_cannot_be_made_is_told_apart_by_closed_codes() {
     }
 }
 
-const BINDING: Secret32 = [7; 32];
-const NONCE: Secret32 = [9; 32];
+pub(crate) const BINDING: Secret32 = [7; 32];
+pub(crate) const NONCE: Secret32 = [9; 32];
 
 fn keygen(args: &[&str]) {
     crate::approvals_tests::keygen(args);
 }
 
 /// The broker's side, and pledge's session on a live rig.
-struct W {
-    lab: Lab,
-    link: Arc<BrokerLink>,
+pub(crate) struct W {
+    pub(crate) lab: Lab,
+    pub(crate) link: Arc<BrokerLink>,
     out: Receiver<Vec<u8>>,
-    session: Session,
+    pub(crate) session: Session,
     n: u64,
 }
 
 impl W {
     fn new() -> Self {
-        let lab = Lab::stage2();
+        Self::of(Lab::stage2())
+    }
+
+    pub(crate) fn of(lab: Lab) -> Self {
         let (tx, out) = mpsc::channel();
         let link = BrokerLink::new(tx);
         let _ = lab.rig.shared.link.set(Arc::clone(&link));
@@ -103,7 +106,15 @@ impl W {
         Self { lab, link, out, session, n: 0 }
     }
 
-    fn disconnect(&mut self) {
+    /// Pledge stopped and started again on the same files, with a connection that is not signed in.
+    pub(crate) fn restart(self) -> Self {
+        let Self { mut lab, session, .. } = self;
+        drop(session);
+        lab.rig.restart();
+        Self::of(lab)
+    }
+
+    pub(crate) fn disconnect(&mut self) {
         let cfg = Arc::new(SessionConfig {
             person: "jan".into(),
             site_ca: PublicKey::parse(&self.lab.material.ca_line()).expect("ca"),
@@ -112,7 +123,7 @@ impl W {
         assert!(!self.link.is_ready());
     }
 
-    fn feed(&mut self, message: &ToPledge) -> Result<Vec<Vec<u8>>, End> {
+    pub(crate) fn feed(&mut self, message: &ToPledge) -> Result<Vec<Vec<u8>>, End> {
         let line = message.encode().expect("encodes");
         self.session.handle(line.strip_suffix(b"\n").unwrap_or(&line))
     }
@@ -124,7 +135,7 @@ impl W {
         lines.remove(0)
     }
 
-    fn sign_in(&mut self) {
+    pub(crate) fn sign_in(&mut self) {
         if !self.link.is_ready() {
             self.challenge();
             self.feed(&ToPledge::Ready).expect("ready");
@@ -153,7 +164,7 @@ impl W {
         std::fs::read_to_string(dir.path().join(format!("{role}-stage2-cert.pub"))).expect("cert").trim().to_owned()
     }
 
-    fn content(&mut self) -> StandingContent {
+    pub(crate) fn content(&mut self) -> StandingContent {
         let n = self.n;
         self.n += 1;
         StandingContent {
@@ -176,30 +187,41 @@ impl W {
         ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig })
     }
 
-    fn send_standing(&mut self, content: &StandingContent) {
+    pub(crate) fn send_standing(&mut self, content: &StandingContent) {
         let notice = self.notice(content);
         self.feed(&notice).expect("standing");
     }
 
     /// Signed in, with the two approval keys' certificates in the first standing.
-    fn ready(&mut self) {
+    pub(crate) fn ready(&mut self) {
         self.sign_in();
         let mut content = self.content();
         content.certificates = vec![self.certificate("confirmed"), self.certificate("automatic")];
         self.send_standing(&content);
     }
 
-    fn events(&self, name: &str) -> Vec<Value> {
+    pub(crate) fn events(&self, name: &str) -> Vec<Value> {
         self.lab.rig.record().into_iter().filter(|e| e["event"] == name).collect()
     }
 
-    fn written(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn written(&self) -> Vec<Vec<u8>> {
         std::iter::from_fn(|| self.out.try_recv().ok()).collect()
     }
 
     /// An agent under a delegation issued through the broker: signed in, a standing (without
     /// certificates), the registration answered, the bundle delivered.
-    fn agent(&mut self) -> crate::approvals_tests::Agent {
+    pub(crate) fn agent(&mut self) -> crate::approvals_tests::Agent {
+        let args = Lab::start_args(
+            &["admins"],
+            Some(crate::approvals_tests::words("open", "none", "none")),
+            Some(crate::approvals_tests::words("secret", "lasting", "outage")),
+            Some(3600),
+        );
+        self.start(args).1
+    }
+
+    /// The reply of `agents.start` with `args`, and the agent.
+    pub(crate) fn start(&mut self, args: crate::agents::StartArgs) -> (Value, crate::approvals_tests::Agent) {
         if !self.link.can_issue() {
             self.sign_in();
             let content = self.content();
@@ -207,12 +229,6 @@ impl W {
         }
         let shared = Arc::clone(&self.lab.rig.shared);
         self.lab.rig.dialogs.push(yes());
-        let args = Lab::start_args(
-            &["admins"],
-            Some(crate::approvals_tests::words("open", "none", "none")),
-            Some(crate::approvals_tests::words("secret", "lasting", "outage")),
-            Some(3600),
-        );
         let started = thread::spawn(move || crate::agents::start(&shared, args));
         let line = wait_for_line(self);
         let FromPledge::Delegation(sent) =
@@ -225,10 +241,10 @@ impl W {
         let signer = self.lab.write_bundle(&data, "agent-stage2");
         let id = delegation.id.clone();
         crate::agents::delivered(&self.lab.rig.shared, delegation).expect("delivered");
-        crate::approvals_tests::Agent { id, signer }
+        (data, crate::approvals_tests::Agent { id, signer })
     }
 
-    fn verifies_with_ca(&self, request: &Request, approval: &str) -> ApprovalKind {
+    pub(crate) fn verifies_with_ca(&self, request: &Request, approval: &str) -> ApprovalKind {
         let ca = PublicKey::parse(&self.lab.material.ca_line()).expect("ca");
         verify_approval(request, approval, ApprovalTrust::SiteCa(&ca))
             .expect("verifies against the site CA's single line")
@@ -478,7 +494,7 @@ fn sig_for(w: &W, request: &Request) -> String {
     p_act::sign::sign_request(&w.lab.material.signer("svc"), request).expect("service signature")
 }
 
-fn wait_for_line(w: &W) -> Vec<u8> {
+pub(crate) fn wait_for_line(w: &W) -> Vec<u8> {
     w.out.recv_timeout(Duration::from_secs(10)).expect("a line on the link")
 }
 
@@ -1117,4 +1133,45 @@ fn a_pong_is_the_keep_alive_and_nothing_else() {
     let mut early = W::new();
     early.challenge();
     assert!(matches!(early.feed(&ToPledge::Pong), Err(End::Protocol(_))));
+}
+
+#[test]
+fn the_release_the_site_pins_is_told_and_recorded_once_for_each_tag_and_stays_in_the_status() {
+    let mut w = W::new();
+    w.sign_in();
+    let sha = format!("sha256:{}", "ab".repeat(32));
+    let pin = |w: &mut W, tag: Option<&str>| {
+        let mut content = w.content();
+        content.client_release = tag.map(|tag| p_act::broker::ClientRelease::new(tag, &sha).expect("release"));
+        w.send_standing(&content);
+    };
+    let told = |w: &W| w.lab.rig.shown().into_iter().filter(|s| s.contains("The site has pinned")).collect::<Vec<_>>();
+    let status = |w: &W| crate::status::of(&w.lab.rig.shared);
+    pin(&mut w, None);
+    assert!(told(&w).is_empty() && status(&w)["pinned_release"].is_null() && status(&w)["pin_notice"].is_null());
+    pin(&mut w, Some("release-1"));
+    pin(&mut w, Some("release-1"));
+    let words = crate::setup_client::pin_notice("release-1", crate::version::release()).expect("another release");
+    assert_eq!(told(&w), [format!("tell {words}")], "the words of the setup, once");
+    assert!(words.contains("no release") && !words.contains("http"), "{words}");
+    let mut w = w.restart();
+    assert_eq!(status(&w)["pinned_release"], "release-1", "also before a sign-in");
+    assert!(crate::status::text(&status(&w)).contains(&format!("{words}\n")));
+    w.sign_in();
+    pin(&mut w, Some("release-1"));
+    assert_eq!(told(&w).len(), 1, "nor again after a restart");
+    for (tag, times) in [("release-2", 2), ("release-1", 2)] {
+        pin(&mut w, Some(tag));
+        assert_eq!((told(&w).len(), w.events("release-pinned").len()), (times, times), "{tag}");
+        assert_eq!(status(&w)["pinned_release"], tag);
+    }
+    let event = &w.events("release-pinned")[0];
+    assert_eq!((&event["tag"], &event["release"]), (&json!("release-1"), &Value::Null));
+    pin(&mut w, None);
+    assert!(status(&w)["pin_notice"].is_null());
+    // The pin decides nothing, and this pledge's own release is no news.
+    assert!(w.link.can_issue());
+    assert_eq!(crate::setup_client::pin_notice("release-1", Some("release-1")), None);
+    let state = &w.lab.rig.shared.broker_state;
+    assert!(!state.note_release(Some("release-3"), Some("release-3")) && state.note_release(Some("release-3"), None));
 }

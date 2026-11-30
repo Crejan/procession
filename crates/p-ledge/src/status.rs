@@ -5,6 +5,7 @@ use p_act::sign::PublicKey;
 use serde_json::{Value, json};
 
 use crate::setup::PURPOSES;
+use crate::setup_client::pin_notice;
 use crate::shared::Shared;
 use crate::version;
 
@@ -15,6 +16,9 @@ pub fn of(shared: &Shared) -> Value {
     let now = shared.now().unix();
     let delegations = shared.approvals.delegations.all();
     let active = delegations.iter().filter(|d| d.withdrawn.is_none() && now < d.valid_until).count();
+    // As of the last standing, also after a restart.
+    let pinned = config.broker.as_ref().and_then(|_| shared.broker_state.get().client_release);
+    let notice = pinned.as_deref().and_then(|tag| pin_notice(tag, version::release()));
     json!({
         "version": version::VERSION,
         "release": version::release(),
@@ -25,6 +29,8 @@ pub fn of(shared: &Shared) -> Value {
         "site": config.broker.as_ref().and_then(|broker| broker.site.clone()),
         "broker": broker(shared),
         "broker_as_of": shared.broker_state.as_of(),
+        "pinned_release": pinned,
+        "pin_notice": notice,
         "purposes": PURPOSES.map(|name| purpose(shared, name)),
         "delegations": {"active": active, "all": delegations.len()},
         "keys": shared.keys.read().map_or(0, |keys| keys.len()),
@@ -84,6 +90,9 @@ pub fn text(data: &Value) -> String {
         version::words(&or(&data["version"], "?"), show(&data["release"]).as_deref(), &or(&data["commit"], "unknown"));
     let mut out = format!("pledge {version}\nperson: {}\n", or(&data["person"], "not set"));
     out.push_str(&format!("site: {}\n", or(&data["site"], "not known")));
+    if let Some(notice) = show(&data["pin_notice"]) {
+        out.push_str(&format!("{notice}\n"));
+    }
     let broker = &data["broker"];
     if broker.is_null() {
         out.push_str("broker: not configured\n");

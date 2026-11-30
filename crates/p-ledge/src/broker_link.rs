@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use p_act::Document;
 use p_act::broker::{
-    ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, ToPledge,
+    ClientRelease, ConnectionDocument, FromPledge, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing,
+    ToPledge,
 };
 use p_act::exchange::{Answer, ClearancePolicy, ExchangeError, Message, PledgeReason};
 use p_act::limits::{PING_INTERVAL_SECONDS, SIGNIN_SECONDS};
@@ -31,7 +32,9 @@ use serde_json::json;
 
 use crate::approvals::Responder;
 use crate::broker_state::{Applied, Withdrawal};
+use crate::setup_client::pin_notice;
 use crate::shared::Shared;
+use crate::version;
 
 /// How often the link thread looks at its outgoing channel and its timers.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -597,6 +600,7 @@ impl Session {
         self.link.standing.store(true, Ordering::SeqCst);
         self.not_ready = None;
         self.shared.event("standing-accepted", json!({"n": content.n}));
+        self.pinned(content.client_release.as_ref().map(ClientRelease::tag));
         // What is waiting is refused now, with the reason that fits.
         if changes.newly_blocked {
             self.shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
@@ -611,6 +615,17 @@ impl Session {
                 .any(|k| &k.fingerprint == fp)
         }) {
             self.shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
+        }
+    }
+
+    /// The release the site pins decides nothing: told and recorded, once for each tag that is not this pledge's.
+    fn pinned(&self, tag: Option<&str>) {
+        let own = version::release();
+        if self.shared.broker_state.note_release(tag, own)
+            && let Some(notice) = tag.and_then(|tag| pin_notice(tag, own))
+        {
+            self.shared.event("release-pinned", json!({"tag": tag, "release": own, "commit": version::COMMIT}));
+            self.shared.dialogs.tell(&notice);
         }
     }
 
