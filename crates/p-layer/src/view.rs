@@ -247,12 +247,13 @@ impl ThreadFilter {
     }
 }
 
-/// The views that are sampled. The kernel view has no rates and is read each time.
+/// The views that are sampled. The kernel view has no rates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sampled {
     Host,
     Threads,
     Irqs,
+    Kernel,
 }
 
 struct Slot<R, V> {
@@ -276,10 +277,11 @@ pub struct Sampler {
     max_age: Duration,
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
     ticks_per_second: u64,
-    taken: [AtomicU64; 3],
+    taken: [AtomicU64; 4],
     host: Mutex<Slot<Vec<CpuTimes>, HostView>>,
     threads: Mutex<Slot<ThreadCounters, ThreadsView>>,
     irqs: Mutex<Slot<Interrupts, IrqsView>>,
+    kernel: Mutex<Slot<(), KernelView>>,
 }
 
 fn per_second(delta: u64, elapsed: Duration) -> f64 {
@@ -305,6 +307,7 @@ impl Sampler {
             host: Mutex::default(),
             threads: Mutex::default(),
             irqs: Mutex::default(),
+            kernel: Mutex::default(),
         }
     }
 
@@ -519,7 +522,11 @@ impl Sampler {
     ///
     /// # Errors
     /// When `/proc/cmdline` cannot be read.
-    pub fn kernel(&self) -> Result<KernelView, Error> {
+    pub fn kernel(&self) -> Result<Arc<KernelView>, Error> {
+        self.read(Sampled::Kernel, &self.kernel, |_| Ok(((), self.read_kernel()?)))
+    }
+
+    fn read_kernel(&self) -> Result<KernelView, Error> {
         let cmdline = Cmdline::read(&self.root)?;
         let parameters = cmdline
             .tokens()

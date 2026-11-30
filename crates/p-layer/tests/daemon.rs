@@ -576,6 +576,7 @@ async fn a_subscription_gets_snapshots_and_only_its_view_is_sampled() {
         assert_eq!(threads["data"]["threads"].as_array().unwrap().len(), 1);
     }
     assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Kernel), 0);
 
     // After the pong that follows an unsubscribe, the socket stays quiet until the next request.
     say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": topics } })).await;
@@ -583,6 +584,20 @@ async fn a_subscription_gets_snapshots_and_only_its_view_is_sampled() {
     while hear(&mut ws).await.1["type"] != "pong" {}
     say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p3" })).await;
     assert_eq!(hear(&mut ws).await.1["id"], "p3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_kernel_topic_sends_the_record_of_its_route_and_connections_share_a_reading() {
+    let Some(w) = World::start().await else { return };
+    let subscribe = json!({ "v": 1, "type": "subscribe", "data": { "topics": ["kernel"], "format": "json" } });
+    for _connection in 0..2 {
+        let mut ws = w.upgrade(None).await.unwrap();
+        say(&mut ws, subscribe.clone()).await;
+        let (_, snapshot) = hear(&mut ws).await;
+        assert_eq!((&snapshot["type"], &snapshot["topic"]), (&json!("snapshot"), &json!("kernel")));
+        assert_eq!(snapshot["data"], w.get("/api/kernel").await);
+    }
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Kernel), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

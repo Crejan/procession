@@ -146,7 +146,7 @@ pub fn render(state: &AppState, view: &View, shape: Shape) -> Result<String, p_r
             written(&filter.apply(&*state.sampler.threads()?), shape, |v, part| ui::threads(v, filter, part))
         }
         View::Irqs => written(&*state.sampler.irqs()?, shape, ui::irqs),
-        View::Kernel => written(&state.sampler.kernel()?, shape, ui::kernel),
+        View::Kernel => written(&*state.sampler.kernel()?, shape, ui::kernel),
     }
 }
 

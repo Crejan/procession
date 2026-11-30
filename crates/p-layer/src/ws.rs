@@ -82,6 +82,7 @@ fn parse_topic(topic: &str) -> Result<View, Refusal> {
     match topic {
         "host" => Ok(View::Host),
         "irqs" => Ok(View::Irqs),
+        "kernel" => Ok(View::Kernel),
         "threads" => Ok(View::Threads(ThreadFilter::default())),
         "events" => Err(("topic", "this topic is not built".into())),
         t if ["units/", "unit/", "logs/"].iter().any(|p| t.starts_with(p)) => {

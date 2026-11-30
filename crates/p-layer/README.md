@@ -71,8 +71,8 @@ The read-only daemon of phase 1, and changes to a person's own thread
 - `GET /assets/...`: the stylesheet and htmx, embedded into the binary.
 - `GET /ws`: the WebSocket of the SPEC, with `subscribe`, `unsubscribe` and
   `ping` in, `snapshot`, `error` and `pong` out, the topics `host`,
-  `threads`, `threads?<filter>` and `irqs`, and both formats, `"json"` and
-  `"html"`.
+  `threads`, `threads?<filter>`, `irqs` and `kernel`, and both formats,
+  `"json"` and `"html"`.
 - A request is refused unless it carries exactly one `Host` header and that
   header names `localhost`, `127.0.0.1` or `[::1]`, with or without a port,
   on every route and both listeners. A page whose own name was rebound to
@@ -378,8 +378,8 @@ One JSON object per text message:
   `format: "json"` its `data` is the record of the HTTP route. With
   `format: "html"` its `data` is `{ "html": "..." }`: the changing part of
   the topic's page, its outer element marked `hx-swap-oob="true"`
-  (`#host-live`, `#threads-live`, `#irqs-live`). A view nobody subscribes
-  to is not sampled.
+  (`#host-live`, `#threads-live`, `#irqs-live`, `#kernel-live`). A view
+  nobody subscribes to is not sampled.
 - `error` carries `data.check`: `envelope`, `type`, `format`, `topic`,
   `filter`, `read`.
 - At most 32 topics per connection and 64 KiB per message; an `id` of at

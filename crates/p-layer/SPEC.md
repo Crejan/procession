@@ -295,7 +295,7 @@ envelope:
   `event` (lifecycle changes, applied changes, journal lines), `error`,
   `pong`.
 - Topics: `host`, `units/<workspace>`, `unit/<name>`, `threads?<filter>`,
-  `irqs`, `logs/<unit>`, `events`.
+  `irqs`, `kernel`, `logs/<unit>`, `events`.
 - `format: "html"` sends fragments with `hx-swap-oob` for htmx; `json` the
   same data as typed records for the TUI and the CLI.
 - Commands go over HTTP (`POST /api/...`, JSON in, JSON or an HTML fragment
