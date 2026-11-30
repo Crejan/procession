@@ -28,7 +28,8 @@ const KEY_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\n";
 const KEY_END: &str = "\n-----END OPENSSH PRIVATE KEY-----\n";
 const KEY_MAGIC: &[u8] = b"openssh-key-v1\0";
 const CERT_TYPE: &str = "ssh-ed25519-cert-v01@openssh.com";
-const MAX_SERVICES: usize = 16;
+/// Three services on 85 hosts. [`MAX_BYTES`] holds them with every host's name at its longest and each URL on that name.
+const MAX_SERVICES: usize = 256;
 
 /// Why a bundle was refused.
 #[derive(Debug, Error)]
@@ -630,14 +631,6 @@ mod tests {
                 assert!(matches!(r, Err(BundleError::BadUrl { .. })), "{url}");
             }
         }
-        let many = format!(
-            r#"{{"v":1,"services":[{}]}}"#,
-            (0..17)
-                .map(|i| format!(r#"{{"host":"a","name":"p{}","url":"http://127.0.0.1/"}}"#, "x".repeat(i + 1)))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        assert!(matches!(parse(&f.bundle(&many)), Err(BundleError::TooManyServices)));
     }
 
     #[test]
@@ -886,6 +879,32 @@ mod tests {
         // Nothing prints the key.
         let shown = format!("{key:?} {bytes:?}");
         assert!(!shown.contains("OPENSSH") && !shown.contains(&f.key_file_text()[40..60]), "{shown}");
+    }
+
+    #[test]
+    fn a_bundle_holds_256_services_on_hosts_with_the_longest_name_and_no_more() {
+        let f = Fixture::new("alice", &["extension:groups@procession=admins"]);
+        let key = KeyBlock::new(f.key_file_text().into_bytes()).unwrap();
+        let entry = |i: usize| {
+            let host = format!("ws-{i:03}.{}.example", "n".repeat(49));
+            assert_eq!(host.len(), 64);
+            Service { url: format!("https://{host}:8444/mcp"), host, name: "player".into() }
+        };
+        // As long as a certificate with an RSA key of 4096 bits.
+        let pem = format!("{}\n", "A".repeat(64)).repeat(30);
+        let mut config = Config {
+            services: (0..256).map(entry).collect(),
+            tls_root: Some(format!("-----BEGIN CERTIFICATE-----\n{pem}-----END CERTIFICATE-----\n")),
+            ..written_config()
+        };
+        let bytes = Bundle::write(&config, &key, &f.cert_line(), now()).unwrap();
+        assert_eq!(Bundle::parse(bytes.as_bytes(), now()).unwrap().config, config);
+        config.services.push(entry(256));
+        let error = Bundle::write(&config, &key, &f.cert_line(), now()).err();
+        assert!(
+            matches!(&error, Some(BundleError::Write(inner)) if matches!(**inner, BundleError::TooManyServices)),
+            "{error:?}"
+        );
     }
 
     #[test]
