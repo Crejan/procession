@@ -38,7 +38,7 @@ it.
 A release is made by the workflow `.github/workflows/release.yml` on a
 pushed tag `release-*`: the x86_64 Linux archive in the image of
 `ci/linux/Containerfile` with docker, through `build-in-container.sh`
-(below), and the arm64 macOS archive on GitHub's hosted `xcode-27` runner.
+(below), and the arm64 macOS archive on GitHub's hosted `macos-26` runner.
 Each job runs the workspace tests (`cargo test --workspace --locked
 --offline`) before it packages, and a red test means no release. The
 release, its assets and how a site takes them: `doc/mvp-install.md`,

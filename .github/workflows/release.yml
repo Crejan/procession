@@ -1,7 +1,7 @@
 # The release archives. A pushed tag release-* builds the tag's commit on two systems, tests it on each, and publishes
 # both archives with one SHA256SUMS and an attestation as the assets of a GitHub release named like the tag:
 #   x86_64 Linux  in the image of ci/linux/Containerfile (docker): player page preserve
-#   arm64 macOS   on the hosted xcode-27 runner: pledge pact preserve, unsigned (doc/mvp-install.md, section 2)
+#   arm64 macOS   on the hosted macos-26 runner: pledge pact preserve, unsigned (doc/mvp-install.md, section 2)
 # Run by hand (workflow_dispatch) it builds and tests both and keeps them as artifacts for 7 days; it never publishes.
 # A red test in either build job means no release. preserve is built without its engine; there are no engine tests.
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
@@ -102,8 +102,8 @@ jobs:
           retention-days: 7
 
   build-arm64-darwin:
-    # arm64, macOS 27 with Xcode 27; the label is the only pin of the image.
-    runs-on: xcode-27
+    # arm64, macOS 26 with the Xcode that image selects (26.6 on 2026-11-30); the label is the only pin of the image.
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: read

@@ -1843,11 +1843,13 @@ built from (section 4).
   2026-11-30 at 8a674dd, built and tested on x86_64 Linux in docker, with
   one test target red for a fault of its fixture; its macOS job got no
   runner. Not seen: the workspace tests on a hosted Mac,
-  whether the hosted `xcode-27` runner is a standard one, the time and the
+  a run of the macOS job on the hosted `macos-26` runner (none has
+  started yet; its time and outcome are unknown), the time and the
   disk a run takes, the darwin `BUILD-INFO` of a hosted image, the join of
   the digests, the attestation, the draft and its publishing, a fetch by
   url without a credential. The four actions it uses were pinned from
-  their release tags without a run.
+  their release tags without a run. The `xcode-27` runner, the macOS 27
+  image, was tried first and got no runner while that image is a preview.
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.
