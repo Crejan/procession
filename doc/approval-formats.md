@@ -51,7 +51,7 @@ Two more namespaces belong to the connections
 the broker with the person's connection key, and `broker-v1@procession`,
 what the broker says to a pledge in its own name. A service's
 allowed-signers lines never list either, nor `enrolment-v1@procession` or
-`service-v1@procession`. `hosts-v1@procession` is section 6.1.
+`service-v1@procession`. `hosts-v1@procession` is dropped (section 6.1).
 
 **The freeze.** A form is a draft until the stage that first runs it across
 real parts is declared done (`approvals.md`, section 8; a stage is declared
@@ -69,9 +69,9 @@ reader refuses a `v` it does not know.
   messages on both of the broker's connections, the broker's register, the
   broker's own and the persons' certificates as far as stage 2 uses them.
 - With stage 3: the broker's site file in its target form (what `page load`
-  reads), the list of hosts' keys, the certificates the site CA issues, the
-  site bundle, the code's tag, the enrolment request, the service entry and
-  the messages that bring it to the broker and carry it.
+  reads), the certificates the site CA issues, the site bundle, the code's
+  tag, the enrolment request, the service entry and the messages that bring it
+  to the broker and carry it.
 
 ## 2. Common rules
 
@@ -293,35 +293,15 @@ of silence, which is longer than a clearance is good for: without this, an
 approval that arrived just after a cut would be fetched with a clearance
 already too old, and the person would be asked a second time.
 
-### 6.1 The list of hosts' keys
+### 6.1 The list of hosts' keys, dropped
 
-Not part of an exchange, but signed the same way: what tells a pledge which
-key is a host's, from stage 3. Made by the issuer and signed with the site
-CA's key itself, not with a certified key, in the namespace
-`hosts-v1@procession`; carried to a pledge by the broker, which cannot alter
-it; verified by pledge with a plain line, not a `cert-authority` one:
-
-```
-hosts namespaces="hosts-v1@procession" <the site CA's public key>
-```
-
-A pledge accepts a list only if its `at` is later than that of the list it
-holds, and keeps the newest. A list does not expire. A host that left the
-site stays in a pledge's list until the next one, which is harmless: the
-broker passes on nothing from a host it does not know. A draft: the member
-names are not settled, and the whole list stands under an open decision
-(approvals.md, section 10: certifying a service's key by the site CA would
-remove it). Proposed, not decided: the draft
-[host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)
-replaces this list by the hosts' SSH host certificates in the service entries
-(section 13).
-
-```json
-{"v":1,"type":"hosts","at":"2026-11-11T15:00:00Z","hosts":[{"name":"a.example","key":"ssh-ed25519 AAAAC3..."}]}
-```
-
-Before there is a site CA (stages 1 and 2) pledge reads hosts and their keys
-from its own configuration.
+There is none. A document `hosts`, signed by the issuer with the site CA's key
+itself, was to tell a pledge which key is a host's. It was never built. The
+hosts' SSH host certificates in the service entries (section 13) take its place
+([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
+Its namespace `hosts-v1@procession` is used for nothing else. pledge has a
+host's key from a verified entry, and from its own configuration, as that ADR
+leaves it for stages 1 and 2.
 
 ## 7. Verifying
 
@@ -678,8 +658,8 @@ host certificate, as `<type> <base64>` without a comment. The document:
 **When an entry is good.** All of these, and an entry that fails one is not
 used. They are one function (`ServiceEntry::verify`), with one of two kinds of
 trust in the host's key: the site's SSH CA, for pledge, and the host's key
-itself, for the broker, which has it from its site file. Built: the function,
-and the broker's use of it. Not built: pledge's.
+itself, for the broker, which has it from its site file. The function, the
+broker's use of it and pledge's are built.
 
 1. `host_cert` is a host certificate for an Ed25519 or P-256 key. It is
    issued by the bundle's `ssh_ca` and no other key, is valid now, and has no
@@ -702,8 +682,13 @@ and the broker's use of it. Not built: pledge's.
    lock out its own later entries.
 
 The key `host_cert` certifies is then, for pledge, the host's key that
-requests are checked against. The broker can withhold an entry or repeat an
-older one; it cannot make one.
+requests of this service are checked against, as long as point 1's "valid now"
+and point 4 hold when the request comes. Where the person's own configuration
+has another key for the host, the request is refused
+(`crates/p-ledge/SPEC.md`, section 4; its bounds and its store are there too).
+The broker can withhold an entry or repeat an older one; it cannot make one,
+and a repeated one ends at point 3: pledge keeps the `at` of what it took
+across restarts.
 
 **The broker's trust is another one.** It has no SSH CA. Point 1 is for it:
 the certificate certifies exactly the key its site file has for the host, its

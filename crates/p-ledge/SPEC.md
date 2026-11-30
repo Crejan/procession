@@ -18,10 +18,12 @@ the order of the four rules of section 3 in `src/policy.rs`. Approvals on
 `service.sock` (section 4) and the delegations of `pledge agents start`,
 `list` and `withdraw` are built, and so is the connection to the broker over
 TLS (stage 2). `pledge setup` from a site bundle, `pledge status` and
-`pledge --version` with release and commit are built (section 7). Not built:
-Secure Enclave keys and the presence check in hardware; the service entries
-(`doc/approval-formats.md`, section 13), the notice when the site pins another
-release later, and a site bundle's VPN. The name is a working name.
+`pledge --version` with release and commit are built (section 7), and so are
+the service entries (`doc/approval-formats.md`, section 13): verified, kept,
+and used for the services of an agent and for hosts' keys, and the notice when
+the site pins another release (section 4). Not built: Secure Enclave keys and
+the presence check in hardware, and a site bundle's VPN. The name is a working
+name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -40,6 +42,7 @@ socket is a "signing request".
 | F5 | Issue a delegation for an agent; withdraw one |
 | F6 | Keep the record |
 | F7 | Be set up from a site bundle; say how it stands (section 7) |
+| F8 | Know the site's services from their own signed entries (section 4) |
 
 ## 2. Keys
 
@@ -186,8 +189,8 @@ What pledge does with a request, which arrives from the broker or, in stage
    same request again gets the same answer again, from a store on disk; a
    different request under a used identifier is refused).
 2. It checks the request: signed by a service key that a host it knows
-   certified; that host and the service's name are the ones the call names.
-   The request holds the call as the bytes the agent signed, so action,
+   certified ("Which key is a host's", below); that host and the service's
+   name are the ones the call names. The request holds the call as the bytes the agent signed, so action,
    parameters and deadline cannot differ (`doc/approval-formats.md`).
 3. It checks that it can show every field as it is: none too long, none with
    control characters or bidirectional marks.
@@ -265,7 +268,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `deadline-past` | the call's deadline has passed |
 | `deadline-too-far` | the deadline is more than 10 minutes ahead |
 | `call-used` | pledge already decided on this call's identifier, for other bytes |
-| `service-mismatch` | the request is not signed by a service key a host pledge knows certified, or host and service are not the ones the call names |
+| `service-mismatch` | the request is not signed by a service key a host pledge knows certified, or host and service are not the ones the call names; also where `config.json` and the site's entry have different keys for the host |
 | `not-showable` | a field is too long or holds a control character or a bidirectional mark |
 | `limit` | too many requests of this agent are waiting |
 | `muted` | the person declined this agent three times within ten minutes |
@@ -293,7 +296,7 @@ that closes first ends it, leaving a record entry. A bundle is never
 written to a terminal. A bundle file is created exclusively and set to exactly 0600 whatever the umask; an
 inherited ACL on macOS is not removed by chmod and is not checked. The key's bytes are held in a type that cannot be
 printed or logged. Which services the bundle names is the person's own file
-or options; never the broker's word.
+or options, or the entries pledge verified; never the broker's word.
 
 **The services a delegation is for** (ADR
 `doc/adr/a-delegation-is-for-the-services-it-was-issued-with.md`) are those
@@ -316,7 +319,8 @@ it.
 
 Issuing: the person picks groups, the two ceilings and the services; a
 presence check, whose question lists all three, the services grouped by name
-(`probe on 3 hosts: a, b, c`); pledge creates the agent's key pair, issues its certificate
+(`probe on 3 hosts: a, b, c`), and for services from entries also the host and
+port of each URL (`reached: player@h at h.example:8444`); pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
 the extension `groups@procession`; `doc/approval-formats.md`, section 3.1),
 registers it with the broker, and writes key and
@@ -358,8 +362,8 @@ A request passed on needs no such signature: it carries the service's.
 **Stage 2 as built (step 6).** `config.json` has a `broker` member (`address`
 host:port, `server_name`, `tls_root` a PEM, `site_ca` a public key line that is not
 the key material of the TLS root; and, both optional and written by `pledge setup`,
-`ssh_ca`, the site's SSH CA, a third key that is neither of the two, which nothing reads
-yet but this check, and `site`, the site's name). With it `pledge serve` needs a `person` and a
+`ssh_ca`, the site's SSH CA, a third key that is neither of the two, without which no
+service entry is used, and `site`, the site's name). With it `pledge serve` needs a `person` and a
 `connection` key and keeps one TLS 1.3 connection to the broker on a thread of its
 own, signing in with that key over what both ends export from the connection; it
 reconnects after 1 s, doubling to 60 s with jitter. What it does with the broker's
@@ -373,7 +377,15 @@ word:
   approval keys are each checked by pledge against `site_ca` and are re-checked
   when the file is loaded; an approval then carries the certificate instead of the
   bare key. Groups are shown, decide nothing and are not trusted from disk.
-- `carried` is ignored in this step (stage 2 reads hosts from `config.json`).
+- A `carried` of `service-v1@procession` is a service's entry ("The services pledge
+  knows", below), if `ssh_ca` is there. Without it, and in any other namespace, it is
+  ignored, and that is said once on a connection.
+- **The release the site pins** (`client_release` of the standing) decides nothing.
+  Where its tag is not the one this pledge was built as, the person is told on
+  pledge's terminal in the words of `pledge setup` (with no URL; a build that is no
+  release says so), the record has `release-pinned`, and `pledge status` shows it as of
+  the last standing. Each tag is told and recorded once, also across restarts: the
+  latest 32 are remembered in `broker-state.json`.
 - A request from the broker is answered on the connection and recorded with
   `via: broker`. A lost connection cancels nothing: the broker sends it again and
   it is answered from what pledge kept.
@@ -401,6 +413,63 @@ word:
 - A withdrawal is local at once, then told to the broker and followed:
   `not told`, `not stored yet`, `stored` in `pledge agents list`; sent again at every
   sign-in and at most once a minute until the broker says it stored it.
+
+**The services pledge knows.** A service signs an entry: its host, its name,
+its URL (`doc/approval-formats.md`, section 13). The broker carries it; pledge
+verifies the whole of section 13 against `broker.ssh_ca` and keeps the latest
+of each host and name.
+
+- **Only a verified and stored entry is used**, and nothing else the broker
+  carries says where a service is or which key is a host's. What is verified
+  is written to `services.json` first and used only then; an entry that cannot
+  be written is not used.
+- **It is judged again at every use**, by pledge's own clock: the host's
+  certificate is valid, and `at` is not more than the tolerance ahead. One that
+  lapsed is not used and not offered. It stays, because its `at` keeps an older
+  entry out; nothing takes an entry out of the store.
+- **The store**, `services.json` in the state directory: atomic, synced, 0600,
+  refused whole if it cannot be read or breaks its form (pledge then does not
+  start, as with its other state files: it could let an older entry in). It
+  holds what was verified, not the entry's bytes, and what it was verified for:
+  the SSH CA's key, the person, the site. Under any other of the three nothing
+  of it is used, its `at`s included, and the first entry taken replaces it. A
+  restart does not verify it again: whoever can write it can write
+  `config.json`.
+- **Bounds of pledge's own**: 512 services, 8 of one host, a name of at most 64
+  characters, 1024 entries that wait to be verified. A further one is refused;
+  it comes again with the next sign-in. A full store still takes a later entry
+  of a service it has.
+- **Nothing waits for the verifying but a request.** The thread of the
+  connection reads an entry, drops one that is not later than the one held, and
+  queues the rest. One thread verifies them in the order they came, 32 between
+  two writes of the store. A request from the broker is held, and judged once
+  the entries that came before it are through. While it is held it can be
+  cancelled, closed or refused like one that is shown, and at its deadline it
+  is expired. Requests on `service.sock`, dialogs and the connection wait for
+  none of this. `agents start` from entries waits for them up to 10 seconds and
+  is then refused, rather than offering the part that is verified.
+
+**Which key is a host's.** A request is verified with the key in the entry of
+exactly its host and service, if that entry is good now; else with the key
+`hosts` in `config.json` has for the host. The entry of another service of the
+host is never used in its place: two services of one host can hold entries with
+different keys while the key is being replaced. Where the person's file and the
+site have different keys, neither is guessed right: the request is refused
+`service-mismatch`, the record says why, and the person is told once for each
+host until pledge exits. That is compared with the entry of the request's own
+service, and, where it has none that is good, with the good entries of every
+other service of the host.
+
+**The services of an agent.** The options of `agents start`, else `services` of
+`config.json`, else the entries. `--service host/name=url` is the person's own,
+as the file's are; `--service name@host` names an entry that is good now. Not
+both in one start, because a bundle has one TLS root: for entries it is the
+broker's, and `--tls-root` is refused; the `tls_root` of `config.json` is not
+used for them. With none named they are all that are good now. More than a
+bundle takes, 16 or too many bytes, is refused (`too-many-services`), and so are
+a name that is none of them (`unknown-service`) and none at all (`no-services`).
+It is never a part of what was asked for. `pledge serve` chooses them: the
+command line sends names.
 
 ## 5. Dialogs
 
@@ -459,6 +528,18 @@ that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
 `setup-again`, with the members of `setup`. No entry holds the one-time code or
 a tag made with it.
+
+A service entry that is taken has one event `service-entry-taken`: host, name,
+url, the fingerprints of the host's and the service's key, `at`, and the hash of
+the entry's document. One that is refused has one event `service-entry-refused`:
+the hash, a `code` of a closed list, and the host and name it claims, which
+nothing verified. The codes are those of `p_act::EntryFault` and, pledge's own,
+`malformed`, `name-too-long`, `list-full-host`, `list-full`, `queue-full` and
+`not-stored`. The same entry is recorded once for a code until pledge exits, not
+at every sign-in; after 128 refusals one entry with the code `more` ends them
+until then. An entry that is not later than the one held has none. No event
+holds an entry's bytes. `release-pinned` has the tag, and this pledge's own
+release and commit.
 
 The time of an entry is the machine's clock at the moment the entry is written, under the lock that orders entries; the order
 is `seq` and `prev`, and a time earlier than the entry before is reported by `pledge history --verify` as a notice ("the clock
@@ -636,8 +717,12 @@ in, since when, and the last failure as one of `unreachable`, `tls`,
 `signin-refused`, `signin-blocked`, `superseded`, `silent`, `protocol`, `lost`
 (since the start of `pledge serve`); the four purposes with fingerprint and,
 for `confirmed` and `automatic`, whether a certificate the broker sent verifies
-now for the key there is; the number of delegations; version, release and
-commit of the running pledge.
+now for the key there is; the services pledge knows from their entries, each
+with host, name, URL, `at`, until when the host's certificate is good or that it
+lapsed, and whether `hosts` has another key for the host; the notice about the
+release the site pins; the number of delegations; version, release and commit
+of the running pledge. The services come page by page (`services.list`), since
+all of them may not fit one line of the socket.
 
 **`pledge --version`** names the version, the release's tag if it was built as
 one (`PLEDGE_RELEASE`, which `ci/package/package.sh` sets), else that it is no
@@ -715,5 +800,5 @@ when read and refused whole if a name breaks the rule. ssh-keygen's stderr goes 
 **Repeated keys.** JSON that is decided on, or that is pledge's own state read back, is read by `p_ermit::json`, which
 refuses an object with a repeated key at any depth (never its first or its last value): a command on `control.sock`
 (`malformed-line`, the connection closed), a message on `service.sock` (p-act's exchange reader, as for any malformed
-line), `programs.json`, `answers.jsonl`, `delegations.json`, the record (a break, reported by `pledge history`; as for any
+line), `programs.json`, `answers.jsonl`, `delegations.json`, `services.json`, the record (a break, reported by `pledge history`; as for any
 unreadable line), the keys' metadata (read as none). A damaged state file stops the start, as before.

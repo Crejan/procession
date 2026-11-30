@@ -17,9 +17,9 @@ machines. Five of them are programs of this workspace's crates:
 Status: built in part. Stages 1 and 2 of section 8 are built, with the
 persons' keys in files. Not built: of stage 2, keys in the Secure Enclave, the
 presence check in hardware and the sandbox of R2; of stage 3, R10 at the
-broker, the job that reads group memberships, renewals of the certificates the
-site CA issues, and the list of hosts' keys; stage 4. What each program does
-today is in its own specification.
+broker, the job that reads group memberships, and renewals of the certificates
+the site CA issues; stage 4. What each program does today is in its own
+specification.
 
 This document fixes who does what and why. The formats are in
 [`approval-formats.md`](approval-formats.md), the messages and connections in
@@ -484,9 +484,10 @@ work).
 2. pledge holds a connection to the broker whenever the machine is awake.
    Requests arrive on it; approvals, new delegations and withdrawals leave on
    it; blocks, renewed certificates, the names of the person's groups and
-   the list of hosts' keys, signed with the site CA's key
-   (`approval-formats.md`), arrive on it. The broker carries that list and
-   cannot alter it: which key is a host's never rests on the broker's word.
+   the services' entries, each signed by its service and with its host's SSH
+   certificate (`approval-formats.md`, section 13), arrive on it. The broker
+   carries the entries and cannot alter them: which key is a host's never rests
+   on the broker's word.
 3. The service sends its request to the broker and receives approval and
    clearance, or a refusal.
 4. The service carries the action out by its own means.

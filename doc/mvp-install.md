@@ -298,7 +298,7 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   | `broker` | none: required | `address` (`host:port`), `server_name`, `tls_root` (a PEM file of one certificate), `site_ca` (a file of one public key line); both files read once at start |
   | `daemon_socket` | `/run/p-layer/p-layer.sock` | the daemon's socket whose `GET` routes the views are |
   | `host_key` | `/etc/ssh/ssh_host_ed25519_key` | the host key `setup` certifies the service key with |
-  | `url` | none | where agents reach the service, `https` with a DNS name, with the path `/mcp`: what pledge's `services` has as `url`. Both or neither with `host_cert`; with both the service enters itself in the broker's list of services, with neither it sends nothing |
+  | `url` | none | where agents reach the service, `https` with a DNS name, with the path `/mcp`: pledge gives it to an agent as the URL, once it verified the entry; where `services` is written by hand, what that has as `url`. Both or neither with `host_cert`; with both the service enters itself in the broker's list of services, with neither it sends nothing |
   | `host_cert` | none | the host's SSH host certificate, an absolute path: one line, for the key of `host_key`, with `host` among its principals, issued by the site's SSH CA. root's, readable by `player-svc`, no write bit for group or others (0644) |
 
 - **Where the host's certificate is.** The converge of a site with an SSH CA
@@ -311,7 +311,8 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   (an older one answers `error` `malformed-line`, which is a line in the
   service's log and nothing else). **Every person's pledge is upgraded before
   the first service enters itself**: a pledge built before ends its connection
-  at a `carried` with `host_cert`, again at every sign-in.
+  at a `carried` with `host_cert`, again at every sign-in. One with no
+  `broker.ssh_ca` in its `config.json` ignores the entries.
 
 The names below were reserved by this document; the service confirms them.
 
@@ -412,7 +413,20 @@ notarization. None of these commands has run: no release exists yet.
   line) and `site` (the site's name). Here the anchors are values
   in the file, not paths. `pledge setup` writes `person` and `broker` from a
   site bundle ([`a-persons-approval-keys.md`](a-persons-approval-keys.md)). The file is the person's, with no write bit for
-  group or others.
+  group or others. With `broker.ssh_ca`, `hosts`, `services` and the top-level
+  `tls_root` are the fallback: pledge takes hosts' keys and services from the
+  entries the services sign (`player.json`, `url` and `host_cert`), and the TLS
+  root for those is `broker.tls_root`. A host that `hosts` names with another
+  key than its entry's has its requests refused.
+- **At the upgrade to a pledge that uses entries** a person whose `config.json`
+  was written by hand does nothing for what they had to go on working: with no
+  `broker.ssh_ca` no entry is used. To use entries they add `ssh_ca` (and
+  `site`) to `broker`, with the key line their administrator gives them, and
+  take out `services`. Before that: the key `hosts` has for each host is the one
+  the host has now, or its requests are refused. The state directory then has
+  `services.json`. Once the site has pinned a release, an older pledge does not
+  start with the `broker-state.json` of this one: to go back, stop it and take
+  `client_release` and `releases_told` out of that file.
 - So three public values are handed to the Mac: the broker's address, the
   TLS root, the site CA's public half. A service's `url` is `https` with a
   DNS name; the entry for p-layer is `{host: <the guest's name in the site
@@ -421,7 +435,8 @@ notarization. None of these commands has run: no release exists yet.
   service answers only the path `/mcp`.
 - pact has no settings file. `pact serve` reads one bundle from standard
   input, which `pledge agents start` writes; the bundle carries the
-  services, the deadline and the TLS root from pledge's settings.
+  services, the deadline and the TLS root from pledge's settings, or the
+  services from the entries and the broker's TLS root.
 - The person makes the four keys with `pledge keys create delegation`,
   `confirmed`, `automatic` and `connection`, each answered in the terminal
   of `pledge serve`; `pledge keys list` prints the public halves that go
@@ -909,7 +924,7 @@ The DNS names of the MVP:
 | Guest | DNS name | Port | In the certificate | Where a client names it |
 |---|---|---|---|---|
 | broker (`page`) | `broker.home.c-it-work.de` | 8443 | `DNS:broker.home.c-it-work.de` | `broker.server_name` in pledge's `config.json` and in `/etc/player.json`; the host part of `broker.address` (`broker.home.c-it-work.de:8443`) |
-| p-layer (`player service`) | `player.home.c-it-work.de` | 8444 | `DNS:player.home.c-it-work.de` | the host of the `url` of the `player` entry in pledge's `services` (`https://player.home.c-it-work.de:8444/mcp`), which pact dials |
+| p-layer (`player service`) | `player.home.c-it-work.de` | 8444 | `DNS:player.home.c-it-work.de` | the host of the `url` in `player.json`, which the service's entry names, or of the `player` entry in pledge's `services` (`https://player.home.c-it-work.de:8444/mcp`), which pact dials |
 
 So `<broker name>` is `broker.home.c-it-work.de`, and the p-layer guest's
 pair of the last item of "Who reads what" is made for
@@ -1005,8 +1020,8 @@ Expect `host.key` as `-rw------- page-svc page-svc`, the two others
   `host.key`. Nothing reads `ca.pem` there but a person checking.
 - On the Mac: the text of `root.pem` goes into pledge's `config.json`, as
   `broker.tls_root` (for the broker) and as the top-level `tls_root` (for
-  `https` services, from where pact gets it in the bundle). pact has no
-  file of its own.
+  `https` services named by hand, from where pact gets it in the bundle; for
+  services from entries it is the first). pact has no file of its own.
 - On the p-layer guest, for `player service`: its pair is made the same
   way under `/etc/player/tls` with its own name (the guest's DNS name that
   pact dials, the host of the service's `url`), the key owned by

@@ -76,6 +76,36 @@ pledge status
 
 shows the person, the site, the four keys, and whether pledge is connected.
 
+**Hosts and services come by themselves.** Once pledge is signed in, the broker
+carries to it what each service of the site says and signs of itself: its host,
+its name, its URL. pledge verifies that against the site's SSH CA from the
+bundle and keeps it. `pledge status` lists it:
+
+```
+services of the site:
+  player@player.example  https://player.example:8444/mcp  entered 2026-11-30T12:00:00Z  the host's certificate is good until 2027-11-30T12:00:00Z
+```
+
+An agent is started for all of them, or for those named:
+
+```
+pledge agents start --output <bundle file>
+pledge agents start --service player@player.example --output <bundle file>
+```
+
+At most 16 services go into one start; with more known ones, name those the
+task needs. `config.json` needs neither `hosts` nor `services` nor the top-level
+`tls_root` for this. What is there by hand stays in force: with `services` in
+the file an agent gets those and no entry unless it is named, and a host that
+`hosts` names with another key than the site's entry has its requests refused,
+which `pledge status` and the terminal of `pledge serve` say. Then ask the
+administrator which key is right; if the site's, stop `pledge serve`, take the
+host out of `hosts`, start it again.
+
+**When the site pins another release**, the terminal of `pledge serve` says it
+once for each release, in the words of the third line above, and `pledge status`
+goes on showing it. It stops nothing.
+
 **What `pledge setup` does not do.** It replaces no key and overwrites no
 setting of another person, site, broker or anchor; the person's own members of
 `config.json` (`hosts`, `services`, `tls_root`, `deadline_seconds`,
@@ -139,8 +169,9 @@ says:
 | the keys changed while the question was open | look at them with `pledge status`, and run the command again |
 | config.json is another person's, of another site, names another broker, an anchor is another one | as in a first setup: the words say what to do. Keys are not named to a site they were not made for |
 
-**Until the service entries are built**, the hosts and services an agent may
-reach are still written into `config.json` by hand (section 5).
+**The fallback.** Hosts and services by hand, as in section 5, are for a site
+without an SSH CA, for a service that does not enter itself at the broker, and
+for a service on the person's own machine.
 
 ## 2. By hand: make the four keys
 
@@ -343,9 +374,9 @@ each means and what is checked (`crates/p-ledge/src/config.rs`):
 | Member | Meaning | Checked |
 |---|---|---|
 | `person` | who this pledge is for; without it no delegation can be issued, and with a `broker` member pledge does not start | a login: 1 to 32 characters `[a-z_][a-z0-9_-]` |
-| `hosts` | the hosts pledge knows, a list of `{host, key}` | `host` a name of `[A-Za-z0-9._-]`, at most 64; `key` an OpenSSH public key line, text, of Ed25519 or ECDSA P-256 |
-| `services` | the only services an agent started here may reach, a list of `{host, name, url}` | `host` as above; `name` not empty; `url` is `https` to a DNS name, or `http` to a loopback address literal, no credentials. The path is part of the URL: pact posts to it as given and a service answers only `/mcp` |
-| `tls_root` | the TLS root for the `https` services, as PEM text, not a path; pact's bundle needs it if a service is `https` | none in the reader |
+| `hosts` | the hosts the person tells pledge of by hand, a list of `{host, key}`: the fallback where the site's entries name none (section 1). Another key than an entry's for the same host refuses its requests | `host` a name of `[A-Za-z0-9._-]`, at most 64; `key` an OpenSSH public key line, text, of Ed25519 or ECDSA P-256 |
+| `services` | the services an agent started here may reach, a list of `{host, name, url}`; with none, those the site's entries name | `host` as above; `name` not empty; `url` is `https` to a DNS name, or `http` to a loopback address literal, no credentials. The path is part of the URL: pact posts to it as given and a service answers only `/mcp` |
+| `tls_root` | the TLS root for the `https` services named by hand, as PEM text, not a path; pact's bundle needs it if one is `https`. For services from entries it is `broker.tls_root` | none in the reader |
 | `deadline_seconds` | the deadline an agent is told to give its calls; 120 if absent | 1 to 600 |
 | `max_waiting` | requests of one agent that may wait at once; 5 if absent | at least 1 |
 | `service_group` | an operating system group that may use `service.sock`; with it the socket directory is 0710 and the socket 0660, of that group | the group must exist, or `pledge serve` refuses to start |
@@ -354,7 +385,7 @@ each means and what is checked (`crates/p-ledge/src/config.rs`):
 | `broker.server_name` | the name the broker's certificate must have; the host part of `address` if absent | a name without white space |
 | `broker.tls_root` | the site's TLS root, PEM text, not a path: the only anchor for reaching the broker | one or more PEM certificates and nothing else; the key of `site_ca` must not be in any of them |
 | `broker.site_ca` | the approvals CA's public key line, text, not a path: the anchor for who signed what | an Ed25519 or ECDSA P-256 key line; not the TLS root's key |
-| `broker.ssh_ca` | the site's SSH CA's public key line, text; optional, but `pledge setup` after an expiry needs it and `site`. Nothing reads it yet but the check | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
+| `broker.ssh_ca` | the site's SSH CA's public key line, text; optional, but `pledge setup` after an expiry needs it and `site`. Without it pledge uses no service's entry | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
 | `broker.site` | the site's name; optional. Shown by `pledge status`, and compared by `pledge setup` | the site's name as a site bundle has it (`approval-formats.md`, section 10) |
 
 The file is read by the shared settings reader: a regular file, owned by root
@@ -376,7 +407,8 @@ nobody, also for what would have passed unasked
 ([the ADR](adr/a-delegation-is-for-the-services-it-was-issued-with.md)). So
 start the agent for a task with a delegation fitted to it: its services the
 task's hosts (each `--service` replaces the `services` of `config.json` for
-this delegation), the automatic ceiling `internal,none,none`, so that reads
+this delegation; `--service <name>@<host>` names one the site's entries have),
+the automatic ceiling `internal,none,none`, so that reads
 pass unasked and anything that changes something is asked, and a validity of
 hours:
 

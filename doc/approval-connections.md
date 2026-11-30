@@ -702,7 +702,9 @@ it before its first request.
 
 **Signed documents the broker did not sign.** The connection carries documents
 that someone else signed and the broker cannot alter. `carried` has one, with
-the namespace it was signed in. Two kinds exist.
+the namespace it was signed in. One kind exists; pledge ignores a `carried` in
+any other namespace. (A second one, the list of hosts' keys, is dropped:
+`approval-formats.md`, section 6.1.)
 
 **A service's entry** (`approval-formats.md`, section 13), signed by the
 service. Its `carried` has a third part, `host_cert`, which is there exactly
@@ -715,32 +717,17 @@ when the namespace is `service-v1@procession`:
 The broker sends every entry of its list to every pledge that has its standing:
 all of them after the standing, at every sign-in and whenever it can vouch
 again, one message each; and one at once when it has kept a new one. No message
-says that an entry has left the list. pledge's side is not built: it ignores
-every `carried`. That it takes the hosts' keys from entries is proposed, not
-decided (the draft
-[host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
+says that an entry has left the list. pledge verifies each on a thread of its
+own, so that neither the connection nor a dialog waits, and judges a request
+after the entries that came before it on the connection; what it keeps of them,
+and for what it uses them, is `crates/p-ledge/SPEC.md`, section 4. A pledge
+without the site's SSH CA in its configuration ignores every `carried`. That
+pledge has the hosts' keys from entries is decided in
+[host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md).
 **Tempting:** a pledge that uses an entry, its URL or the key its certificate
 certifies because the broker kept it. The broker verified it against its site
 file; for pledge an entry is good only once pledge has verified it against the
 site's SSH CA, which the broker does not have.
-
-**The list of hosts' keys** (`approval-formats.md` section 6.1, a draft, stage
-3), signed by the issuer with the site CA's key itself (not a certified key).
-
-```json
-{"schema_version":1,"type":"carried","namespace":"hosts-v1@procession","doc":"eyJ2IjoxLCJ0eXBlIjoiaG9zdHMi...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K..."}
-```
-
-The broker holds the latest one it was given, byte for byte, and sends it after
-the standing at every sign-in and whenever it gets a new one. It parses nothing
-of it beyond what it needs to store it, and the broker's signature is not on it.
-pledge verifies it with a plain line, `hosts namespaces="hosts-v1@procession"
-<the site CA's public key>`, under the name `hosts`, and ignores one that does
-not verify, one with a `namespace` its own code does not know, and one whose
-`at` is not later than that of the list it holds. The newest wins; a list does
-not expire (`approval-formats.md` section 6.1). In stage 2 pledge reads hosts from its own
-configuration and the broker carries no list of hosts' keys. **Tempting:** a pledge that treats a host key as
-good because the broker sent it. It is good only if the CA's signature verifies.
 
 ### What goes from pledge to the broker
 
@@ -884,9 +871,8 @@ In the manner of `approval-formats.md` section 7. `<person>`, `<service>`,
 | `signin` (`doc`, `doc_sig`: the connection document) | the person's connection key | `connection-v1@procession` | the broker | `<person>` | the person's connection key, site project |
 | `answer`'s `approval` | the person's confirmed or automatic approval key, certified by the site CA | `approval-v1@procession` | **the service** (the broker only reads it) | `<person>:confirmed` or `<person>:automatic` | the site CA's key |
 | `answer`'s `clearance`, `clearance_sig` | the broker's key, certified by the site CA | `clearance-v1@procession` | the service | `broker` | the site CA's key |
-| `service`, and the `carried` that has it on (`doc`, `doc_sig`: the entry) | the service's key, certified by its host's key | `service-v1@procession` | the broker **and** pledge (pledge: not built) | `<name>@<host>`, from the entry | the key `host_cert` certifies |
+| `service`, and the `carried` that has it on (`doc`, `doc_sig`: the entry) | the service's key, certified by its host's key | `service-v1@procession` | the broker **and** pledge | `<name>@<host>`, from the entry | the key `host_cert` certifies |
 | an entry's `host_cert` | the site's SSH CA | (a certificate) | the broker and pledge | `<host>`, one of its principals | the broker: the host's key in the site file, which it must certify; pledge: the site's SSH CA, from the site bundle |
-| `carried` (the list of hosts' keys, stage 3) | the issuer, with the site CA's key itself | `hosts-v1@procession` | pledge | `hosts` (a plain line, not `cert-authority`) | the site CA's key |
 | `notice` (`doc`, `doc_sig`: the standing) | the broker's key, certified by the site CA | `broker-v1@procession` | pledge | `broker` | the site CA's key |
 | a certificate in the standing | the site CA | (a certificate) | pledge | its own key and `<person>:confirmed` / `:automatic` | the site CA's key |
 | `delegation`'s `cert` (a certificate, not a signature) | the person's delegation key | (a certificate) | the broker, with `p-act` | the person, as its only principal | the person's delegation key, site project |
@@ -907,14 +893,12 @@ broker cert-authority,namespaces="broker-v1@procession" <the site CA's public ke
 <person> cert-authority,namespaces="call-v1@procession" <the person's delegation public key>
 # the broker and pledge, for a service's entry
 <name>@<host> cert-authority,namespaces="service-v1@procession" <the key host_cert certifies>
-# pledge, for the list of hosts' keys (stage 3): plain, the CA's key itself
-hosts namespaces="hosts-v1@procession" <the site CA's public key>
 ```
 ```
 # each signature is base64-decoded to its armoured bytes first
 ssh-keygen -Y verify -f allowed -I <person> -n connection-v1@procession -s signin.sig < connection
 ssh-keygen -Y verify -f allowed -I broker -n broker-v1@procession -s notice.sig < standing
-ssh-keygen -Y verify -f allowed -I hosts -n hosts-v1@procession -s hosts.sig < hosts
+ssh-keygen -Y verify -f allowed -I <name>@<host> -n service-v1@procession -s doc.sig < doc
 ```
 
 The services' lines for the site CA (formats section 7) list
@@ -1018,8 +1002,8 @@ sign-in is the system's own mechanism, and a person's key in key hardware
 would otherwise need an X.509 form of it too.
 
 **Two anchors, each for one purpose** (`approvals.md` section 5). The site CA's
-key says **who signed what**: persons, the broker, the list of hosts' keys. The
-TLS root is only for **reaching** the broker and the services: it keeps a
+key says **who signed what**: persons and the broker (which key is a host's is
+said by a third anchor, the site's SSH CA). The TLS root is only for **reaching** the broker and the services: it keeps a
 stranger from standing in their place on the network, and decides nothing that
 is signed. Every site has a certificate authority for its hosts, and there is
 one TLS root per site (`approvals.md` section 10); a pinned certificate is not
@@ -1029,7 +1013,8 @@ small files that the provisioning writes.
 ## 8a. What the broker never says
 
 Where a service is reached. The addresses an agent sends its calls to come
-from the person's own file or options in stages 1 and 2. The broker is not
+from the person's own file or options, or from what a service signed of itself
+and pledge verified. The broker is not
 trusted for where anything is, so it says nothing of its own about it, and no
 message in its name that does is to be added. What it carries is what each
 service said and signed of itself, its entry (section 5), of which a pledge
