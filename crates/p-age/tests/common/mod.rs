@@ -490,6 +490,15 @@ impl p_age::crypto::Crypto for SlowCrypto {
     ) -> Result<p_act::sign::Agent, p_age::crypto::CryptoError> {
         self.inner.verify_call(c, sig, k)
     }
+    fn verify_service_entry(
+        &self,
+        e: &p_act::ServiceEntry,
+        trust: p_act::HostTrust<'_>,
+        now: Timestamp,
+    ) -> Result<(), p_act::EntryFault> {
+        std::thread::sleep(self.delay);
+        self.inner.verify_service_entry(e, trust, now)
+    }
     fn verify_connection(
         &self,
         d: &p_act::broker::ConnectionDocument,

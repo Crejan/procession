@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use p_act::broker::{ConnectionDocument, First, FromPledge, FromService, Secret32, ToPledge, ToService, first_kind};
+use p_act::broker::{
+    ConnectionDocument, EntryAnswer, EntryMessage, First, FromPledge, FromService, NotKeptReason, Secret32, ToPledge,
+    ToService, first_kind,
+};
 use p_act::exchange::{ClearancePolicy, ErrorCode, ErrorMessage, ExchangeError, LineBuffer, Message};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -20,9 +23,10 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 
-use crate::core::{ConnId, Core, Effect, PledgeOut, ServiceOut, StoreError, Stored, vet};
+use crate::core::{ConnId, Core, Effect, PledgeOut, ServiceOut, StoreError, Stored, stamp, vet};
 use crate::crypto::Crypto;
 use crate::register::Actor;
+use crate::services;
 use crate::site::Site;
 use crate::tls;
 
@@ -502,8 +506,37 @@ async fn submit_from_service(broker: &Arc<Broker>, conn: ConnId, submit: p_act::
     }
 }
 
+/// One service's entry (section 4): one message, one answer, and the end. Nothing more is read.
+async fn entry_connection<W: AsyncWrite + Unpin>(mut wr: W, first: &[u8], broker: &Arc<Broker>) {
+    let answer = match EntryMessage::parse(first) {
+        Ok(message) => take_entry(broker, message).await,
+        Err(_) => EntryAnswer::Error(ErrorCode::MalformedLine),
+    };
+    if let Ok(line) = answer.encode() {
+        // A peer that does not read does not hold the connection.
+        let _ = tokio::time::timeout(broker.timeouts.line, write_line(&mut wr, &line)).await;
+    }
+    let _ = tokio::time::timeout(broker.timeouts.line, wr.shutdown()).await;
+}
+
+async fn take_entry(broker: &Arc<Broker>, message: EntryMessage) -> EntryAnswer {
+    let entry = message.hash();
+    let (crypto, site, now) = (Arc::clone(&broker.crypto), Arc::clone(&broker.site), stamp(broker.clock.now()));
+    let Some(vetted) = broker.offload(move || services::vet(&*crypto, &site, &message, now)).await else {
+        // As for a request: not looked at, so not logged against a host.
+        return EntryAnswer::NotKept { entry, reason: NotKeptReason::Busy };
+    };
+    broker
+        .with_core(move |core, now| match vetted {
+            Ok(entry) => core.keep_entry(entry, now),
+            Err(refused) => (core.refuse_entry(&refused, now), Vec::new()),
+        })
+        .await
+        .unwrap_or(EntryAnswer::NotKept { entry, reason: NotKeptReason::Unavailable })
+}
+
 /// One connection, of either kind. Its first message says which exchange it carries (section 4): `submit` is a
-/// service's, `hello` a pledge's; anything else is `error` `malformed-line`. Where it arrived means nothing.
+/// service's, `service` a service's entry, `hello` a pledge's; anything else is `error` `malformed-line`. Where it arrived means nothing.
 /// `binding` is what both ends exported from the TLS connection, for a pledge's sign-in.
 pub async fn serve_connection<S>(stream: S, binding: [u8; 32], broker: Arc<Broker>)
 where
@@ -524,10 +557,7 @@ where
     };
     match first_kind(&first) {
         First::Service => service_loop(lines, wr, first, broker).await,
-        First::Entry => {
-            send_pledge_error(&mut wr, ErrorCode::MalformedLine).await;
-            let _ = wr.shutdown().await;
-        }
+        First::Entry => entry_connection(wr, &first, &broker).await,
         First::Pledge => pledge_loop(lines, wr, binding, broker).await,
         First::Refuse(code) => {
             send_pledge_error(&mut wr, code).await;

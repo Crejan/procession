@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use p_act::broker::ClientRelease;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -14,6 +15,7 @@ use crate::core::{Core, Settings, Trust};
 use crate::crypto::SshCrypto;
 use crate::log::{FileLog, LogSink, MemoryLog, StderrLog};
 use crate::net::{Broker, SystemClock, Timeouts};
+use crate::services::Services;
 use crate::site::Site;
 
 /// Why the configuration could not be used.
@@ -31,6 +33,8 @@ pub enum ConfigError {
     Administrators(#[from] crate::admin::GroupError),
     #[error("`listen` names no address")]
     NoAddress,
+    #[error("`client_release`: {0}")]
+    ClientRelease(p_act::ParseError),
     #[error("the site CA key {path}: {}", crate::util::shown(why))]
     SiteCa { path: String, why: String },
     #[error("cannot open the log {path}: {source}")]
@@ -52,6 +56,15 @@ fn per_address() -> usize {
 
 fn max_connections() -> usize {
     512
+}
+
+/// The release of pledge the site has pinned.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientReleaseRow {
+    pub tag: String,
+    /// The digest of that release's package: `sha256:` and 64 hex digits.
+    pub sha256: String,
 }
 
 /// The configuration file: one JSON object, an unknown member refused, the file refused if anyone but its owner
@@ -87,6 +100,9 @@ pub struct Config {
     /// group are refused. Linux only. In stage 3 the name comes from the site file.
     #[serde(default)]
     pub administrators_group: Option<String>,
+    /// The release of pledge the standing names to every pledge. Absent: it names none. It decides nothing.
+    #[serde(default)]
+    pub client_release: Option<ClientReleaseRow>,
     /// How many requests of one agent may wait (five by default).
     #[serde(default = "five")]
     pub waiting_per_agent: usize,
@@ -105,7 +121,13 @@ impl Config {
         if config.listen.is_empty() {
             return Err(ConfigError::NoAddress);
         }
+        config.release()?;
         Ok(config)
+    }
+
+    fn release(&self) -> Result<Option<ClientRelease>, ConfigError> {
+        let row = self.client_release.as_ref();
+        row.map(|r| ClientRelease::new(&r.tag, &r.sha256)).transpose().map_err(ConfigError::ClientRelease)
     }
 
     /// The broker this configuration describes, not yet listening.
@@ -131,6 +153,8 @@ impl Config {
         } else {
             Core::look_at_state_for(&register_path, gid)?
         };
+        let services_path = self.state_dir.join(crate::services::FILE_NAME);
+        let services = Services::read(&services_path, &site)?;
         let log_error = |source| ConfigError::Log { path: self.log.display().to_string(), source };
         let log: Box<dyn LogSink> = match (self.log.as_os_str() == LOG_TO_STDERR, effects) {
             (true, true) => Box::new(StderrLog),
@@ -156,7 +180,10 @@ impl Config {
             log,
             Trust { site_ca: site_ca.clone(), now },
         );
-        let core = core.with_administrators(group);
+        let core = core
+            .with_administrators(group)
+            .with_services(services, effects.then_some(services_path), now)
+            .with_client_release(self.release()?);
         let core = match &self.certificates {
             Some(directory) => {
                 core.with_certificates(crate::certs::CertificateInput { site_ca, directory: directory.clone() }, now)

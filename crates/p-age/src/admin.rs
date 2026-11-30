@@ -25,12 +25,15 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::core::{BrokerCertificateStatus, CertificateStatus, Status, Stored};
 use crate::net::{Broker, Lines};
+use crate::services::Listed;
 use crate::site::valid_name;
 
 /// The socket's name in the state directory.
 pub const SOCKET_NAME: &str = "admin.sock";
 /// A command is at most this long.
 const MAX_COMMAND_BYTES: usize = 4096;
+/// An answer is at most this long: the list of services ([`crate::services::MAX_ENTRIES`]) is the longest part of one.
+const MAX_REPLY_BYTES: u64 = 512 * 1024;
 /// A command must arrive, and an answer must be read, within this long.
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -206,6 +209,8 @@ struct ReplyWire {
     blocked_persons: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    services: Option<Vec<Listed>>,
     /// The certificate input, present only if one is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     certificates_carried: Option<usize>,
@@ -270,6 +275,7 @@ impl Reply {
                 (w.pledges, w.held, w.delegations, w.withdrawn) =
                     (Some(s.pledges), Some(s.held), Some(s.delegations), Some(s.withdrawn));
                 (w.blocked_persons, w.blocked_keys) = (Some(s.blocked_persons.clone()), Some(s.blocked_keys.clone()));
+                w.services = Some(s.services.clone());
                 w.keygen_unusable = s.keygen_unusable.clone();
                 w.administrators_group = s.administrators.as_ref().map(|g| g.name.clone());
                 w.administrators_gid = s.administrators.as_ref().map(|g| g.gid);
@@ -333,7 +339,10 @@ impl Reply {
                 let sets_clean = [&w.directory_names, &w.directory_groups, &w.directory_empty]
                     .iter()
                     .all(|l| l.iter().all(|x| crate::util::is_clean(x)));
-                if !(names && keys && clean(&w.uncovered) && texts && sets_clean) {
+                let services = w.services.iter().flatten().all(|s| {
+                    valid_name(&s.host) && crate::util::is_clean(&s.name) && s.at.parse::<p_act::Timestamp>().is_ok()
+                });
+                if !(names && keys && services && clean(&w.uncovered) && texts && sets_clean) {
                     return None;
                 }
                 Some(Reply::Status(Box::new(Status {
@@ -344,6 +353,7 @@ impl Reply {
                     withdrawn: w.withdrawn?,
                     blocked_persons: w.blocked_persons?,
                     blocked_keys: w.blocked_keys?,
+                    services: w.services.unwrap_or_default(),
                     keygen_unusable: w.keygen_unusable,
                     broker_uid: w.broker_uid?,
                     directory_problem: w.directory_problem,
@@ -742,7 +752,7 @@ pub fn ask(socket: &Path, command: &Command) -> Result<Reply, ClientError> {
     stream.set_read_timeout(Some(WAIT)).map_err(|_| ClientError::NoBroker(shown.clone()))?;
     stream.write_all(&command.encode()).map_err(|_| ClientError::NoBroker(shown))?;
     let mut line = Vec::new();
-    BufReader::new(stream.take(64 * 1024)).read_until(b'\n', &mut line).map_err(|_| ClientError::BadAnswer)?;
+    BufReader::new(stream.take(MAX_REPLY_BYTES)).read_until(b'\n', &mut line).map_err(|_| ClientError::BadAnswer)?;
     if line.pop() != Some(b'\n') {
         return Err(ClientError::BadAnswer);
     }
@@ -816,6 +826,10 @@ pub fn render(command: &Command, reply: &Reply) -> (String, u8) {
             ));
             out.push_str(&format!("blocked persons: {}\n", list(&s.blocked_persons)));
             out.push_str(&format!("blocked keys: {}\n", list(&s.blocked_keys)));
+            out.push_str(&format!("services listed: {}\n", s.services.len()));
+            for l in &s.services {
+                out.push_str(&format!("  {} {} {}\n", l.host, l.name, l.at));
+            }
             out.push_str(&match &s.directory {
                 Some(d) => {
                     format!(

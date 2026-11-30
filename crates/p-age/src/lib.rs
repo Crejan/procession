@@ -19,6 +19,7 @@ pub mod log;
 pub mod net;
 pub mod perm;
 pub mod register;
+pub mod services;
 pub mod site;
 #[cfg(feature = "test-support")]
 pub mod testing;

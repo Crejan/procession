@@ -9,7 +9,7 @@ use p_act::broker::{ConnectionDocument, Standing};
 
 use crate::certs::{BrokerCertificate, BrokerCertificateFailure};
 use p_act::sign::{self, Agent, PublicKey, SignError, Signer};
-use p_act::{Call, Clearance, Request};
+use p_act::{Call, Clearance, EntryFault, HostTrust, Request, ServiceEntry, Timestamp};
 use thiserror::Error;
 
 /// Why a signature operation failed. The broker never looks inside: a check that
@@ -34,6 +34,13 @@ pub trait Crypto: Send + Sync {
     fn verify_request(&self, request: &Request, sig: &str, host_key: &PublicKey) -> Result<(), CryptoError>;
     /// The agent's signature over a call, against the person's delegation key; the agent's certificate read.
     fn verify_call(&self, call: &Call, sig: &str, delegation_key: &PublicKey) -> Result<Agent, CryptoError>;
+    /// A service's entry, all of section 13 but the comparison with the one that is held.
+    fn verify_service_entry(
+        &self,
+        entry: &ServiceEntry,
+        trust: HostTrust<'_>,
+        now: Timestamp,
+    ) -> Result<(), EntryFault>;
     /// pledge's sign-in: the connection document, against the person's connection key.
     fn verify_connection(&self, doc: &ConnectionDocument, sig: &str, key: &PublicKey) -> Result<(), CryptoError>;
     /// An agent's certificate, read under formats section 3.1 and checked to be issued by `delegation_key`.
@@ -92,6 +99,15 @@ impl Crypto for SshCrypto {
 
     fn verify_call(&self, call: &Call, sig: &str, delegation_key: &PublicKey) -> Result<Agent, CryptoError> {
         Ok(sign::verify_call_agent(call, sig, delegation_key)?)
+    }
+
+    fn verify_service_entry(
+        &self,
+        entry: &ServiceEntry,
+        trust: HostTrust<'_>,
+        now: Timestamp,
+    ) -> Result<(), EntryFault> {
+        entry.verify(trust, None, now)
     }
 
     fn verify_connection(&self, doc: &ConnectionDocument, sig: &str, key: &PublicKey) -> Result<(), CryptoError> {

@@ -539,6 +539,7 @@ fn status_of(view: &p_age::site::Site) -> p_age::core::Status {
         withdrawn: 0,
         blocked_persons: vec![],
         blocked_keys: vec![],
+        services: vec![],
         broker_certificate: p_age::core::BrokerCertificateStatus {
             path: "/x".into(),
             valid: true,

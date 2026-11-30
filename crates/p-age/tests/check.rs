@@ -148,3 +148,52 @@ fn the_log_goes_to_standard_error_when_the_settings_say_so_and_no_file_is_made()
     assert!(!root.path().join("stderr").exists(), "a file named stderr was made");
     assert_eq!(std::fs::read_dir(root.path().join("log")).unwrap().count(), 0, "a log file was made");
 }
+
+/// `page check` exits 1 with `serve`'s message, and changes nothing.
+fn refused_alike(root: &Path, config: &Path, why: &str) {
+    let before = listing(root);
+    let (code, _, err) = page("check", config);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains(why), "{err}");
+    assert_eq!(listing(root), before);
+    let (serve_code, _, serve_err) = page("serve", config);
+    assert_eq!((serve_code, serve_err.replacen("page serve: ", "page check: ", 1)), (code, err));
+}
+
+#[test]
+fn page_check_knows_client_release() {
+    let sha = format!("sha256:{}", "ab".repeat(32));
+    let root = root();
+    let config =
+        files(root.path(), "state", &format!(r#","client_release":{{"tag":"release-1.2.0","sha256":"{sha}"}}"#));
+    let (code, out, err) = page("check", &config);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for bad in [
+        r#"{"tag":"release-1.2.0"}"#.to_owned(),
+        r#"{"tag":"release-1.2.0","sha256":"ab"}"#.to_owned(),
+        format!(r#"{{"tag":"-x","sha256":"{sha}"}}"#),
+        format!(r#"{{"tag":"release-1.2.0","sha256":"{sha}","url":"x"}}"#),
+    ] {
+        let root = self::root();
+        let config = files(root.path(), "state", &format!(r#","client_release":{bad}"#));
+        refused_alike(root.path(), &config, "");
+        // The verbs that read the settings and build no broker refuse it too.
+        assert!(p_age::config::Config::read(&config).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn page_check_reads_the_list_of_services_and_writes_nothing_of_it() {
+    let root = root();
+    let config = files(root.path(), "state", "");
+    let list = root.path().join("state").join(p_age::services::FILE_NAME);
+    // An entry of a host the site file does not have: `serve` drops it and writes the file again.
+    let entry = include_str!("../../p-ledge/contrib/service-entry.json").trim();
+    write(&list, &format!(r#"{{"v":1,"entries":[{entry}]}}"#), 0o600);
+    let before = listing(root.path());
+    let (code, out, err) = page("check", &config);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(listing(root.path()), before);
+    write(&list, r#"{"v":1}"#, 0o600);
+    refused_alike(root.path(), &config, "is not the broker's list of services");
+}

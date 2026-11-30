@@ -1,4 +1,4 @@
-//! The log: one line for every request, when it ended and what became of it.
+//! The log: one line for every request, when it ended and what became of it, and one for every service's entry.
 //! Never the parameters of the action, never a claim, never a `detail`: only
 //! the names of host and service, the person, the request's hash and a code.
 
@@ -21,8 +21,11 @@ pub struct LogEntry {
     pub request: Option<DocumentHash>,
     /// The delegation an entry is about (a withdrawal an honest pledge would not send), if it is about one.
     pub delegation: Option<String>,
-    /// `approval-returned`, `declined`, `expired`, `cancelled`, or `refused:<code>`. The broker never
-    /// writes "approved": that word is the service's to say.
+    /// The hash of the document of the service's entry this is about, if it is about one.
+    pub entry: Option<DocumentHash>,
+    /// `approval-returned`, `declined`, `expired`, `cancelled`, or `refused:<code>`; of a service's entry `entry-kept`,
+    /// `entry-refused:<code>` or `entry-dropped:<code>`. The broker never writes "approved": that word is the service's
+    /// to say.
     pub result: String,
 }
 
@@ -56,10 +59,13 @@ impl FileLog {
 
 /// The entry as it is written: one JSON object and a newline.
 fn line(e: &LogEntry) -> String {
-    let object = serde_json::json!({
+    let mut object = serde_json::json!({
         "at": e.at.to_string(), "host": e.host, "service": e.service, "person": e.person,
         "request": e.request.map(|h| h.to_string()), "delegation": e.delegation, "result": e.result,
     });
+    if let Some(entry) = e.entry {
+        object["entry"] = entry.to_string().into();
+    }
     format!("{object}\n")
 }
 

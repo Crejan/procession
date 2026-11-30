@@ -264,6 +264,7 @@ pub struct BrokerSetup {
     crypto: Option<Arc<dyn Crypto>>,
     certificates: Option<crate::certs::CertificateInput>,
     site_ca: Option<p_act::sign::PublicKey>,
+    client_release: Option<p_act::broker::ClientRelease>,
 }
 
 /// A broker that was started.
@@ -325,7 +326,15 @@ impl BrokerSetup {
             crypto: None,
             certificates: None,
             site_ca: None,
+            client_release: None,
         }
+    }
+
+    /// The release of pledge the standing names.
+    #[must_use]
+    pub fn client_release(mut self, release: p_act::broker::ClientRelease) -> BrokerSetup {
+        self.client_release = Some(release);
+        self
     }
 
     #[must_use]
@@ -390,6 +399,8 @@ impl BrokerSetup {
             Core::init_state(&register).expect("the first register");
         }
         let site = Arc::new(self.site);
+        let services_path = self.state_dir.join(crate::services::FILE_NAME);
+        let services = crate::services::Services::read(&services_path, &site).expect("the list of services");
         let crypto = self.crypto.unwrap_or_else(|| Arc::new(SshCrypto::new(&self.broker_key)));
         let log = MemoryLog::default();
         let site_ca = match self.site_ca {
@@ -405,6 +416,9 @@ impl BrokerSetup {
             Box::new(log.clone()),
             Trust { site_ca: site_ca.clone(), now: self.clock.now() },
         );
+        let core = core
+            .with_services(services, Some(services_path), self.clock.now())
+            .with_client_release(self.client_release);
         let core = match self.certificates {
             Some(input) => core.with_certificates(input, self.clock.now()),
             None => core,

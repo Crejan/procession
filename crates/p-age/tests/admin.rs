@@ -426,6 +426,11 @@ fn commands_and_answers_are_read_as_strictly_as_everything_else() {
         withdrawn: 1,
         blocked_persons: vec!["eva".into()],
         blocked_keys: vec![fp.to_string()],
+        services: vec![p_age::services::Listed {
+            host: "a.example".into(),
+            name: "player".into(),
+            at: "2026-11-30T12:00:00Z".into(),
+        }],
         broker_certificate: p_age::core::BrokerCertificateStatus {
             path: "/etc/page/broker-cert.pub".into(),
             valid: false,

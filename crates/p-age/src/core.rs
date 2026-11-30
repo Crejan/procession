@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use p_act::broker::{
-    DelegationMessage, NotReadyReason, NotRegisteredReason, Secret32, Signed, Standing, StandingContent, ToPledge,
+    ClientRelease, DelegationMessage, EntryAnswer, NotKeptReason, NotReadyReason, NotRegisteredReason, Secret32,
+    Signed, Standing, StandingContent, ToPledge,
 };
 use p_act::exchange::{
     Answer, Approved, BrokerReason, By, Cancel, ClearanceAnswer, ErrorCode, ErrorMessage, Message, Outcome,
@@ -21,7 +22,7 @@ use p_act::exchange::{
 };
 use p_act::limits::{CLOCK_TOLERANCE_SECONDS, MAX_DEADLINE_AHEAD_SECONDS, MAX_DELEGATION_SECONDS};
 use p_act::sign::{Agent, Fingerprint, PublicKey, signature_person};
-use p_act::{Clearance, Document, DocumentHash, Timestamp};
+use p_act::{Clearance, Document, DocumentHash, ServiceEntry, Timestamp};
 
 use crate::admin::AdminGroup;
 use crate::certs::{self, BrokerCertificate, BrokerCertificateFailure, CertificateInput, Loaded};
@@ -30,6 +31,7 @@ use crate::log::{LogEntry, LogSink};
 use crate::perm::{self, PermError};
 use crate::register::{Actor, Mark, Registration};
 use crate::register::{Register, Snapshot, Stopped};
+use crate::services::{self, Listed, Services};
 use crate::site::Site;
 use crate::util::{shown, shown_error};
 
@@ -51,6 +53,8 @@ pub enum PledgeOut {
         doc: Vec<u8>,
         sig: String,
     },
+    /// A service's entry, carried as the service signed it.
+    Entry(Arc<ServiceEntry>),
     Submit(Box<Submit>),
     Cancel(DocumentHash),
     Registered(Fingerprint),
@@ -72,6 +76,7 @@ impl PledgeOut {
         Some(match self {
             PledgeOut::Ready => ToPledge::Ready,
             PledgeOut::Notice { doc, sig } => ToPledge::Notice(Signed { doc: doc.clone(), sig: sig.clone() }),
+            PledgeOut::Entry(entry) => ToPledge::carrying(entry),
             PledgeOut::Submit(s) => ToPledge::Exchange(Box::new(Message::Submit((**s).clone()))),
             PledgeOut::Cancel(h) => ToPledge::Exchange(Box::new(Message::Cancel(Cancel { request: *h }))),
             PledgeOut::Registered(fp) => ToPledge::Registered(fp.clone()),
@@ -103,6 +108,8 @@ pub enum StateError {
     Missing { path: String },
     #[error("there is a register at {path} already; `page init` does not replace one")]
     Exists { path: String },
+    #[error("{path} is not the broker's list of services: {}", shown(why))]
+    Services { path: String, why: String },
 }
 
 /// Why the register could not be written: a code from a closed list (it goes into an administrator's answer) and
@@ -187,6 +194,8 @@ pub struct Status {
     pub withdrawn: usize,
     pub blocked_persons: Vec<String>,
     pub blocked_keys: Vec<String>,
+    /// The list of services, by host and name.
+    pub services: Vec<Listed>,
     /// The certificate input, if one is configured.
     pub certificates: Option<CertificateStatus>,
     /// The broker's own certificate, which is always checked.
@@ -391,6 +400,11 @@ pub struct Core {
     log: Box<dyn LogSink>,
     seq: u64,
     degraded: Option<Degraded>,
+    /// The entries of the services, and where they are kept.
+    services: Services,
+    services_path: Option<PathBuf>,
+    /// The release of pledge the standing names, if the site has pinned one.
+    client_release: Option<ClientRelease>,
     /// The certificates the broker carries to pledge, if that input is configured.
     certs: Option<CertState>,
     /// The group whose members may use `admin.sock` besides root (`administrators_group`), if one is configured.
@@ -448,6 +462,9 @@ impl Core {
             log,
             seq: 0,
             degraded: None,
+            services: Services::default(),
+            services_path: None,
+            client_release: None,
             certs: None,
             administrators: None,
             broker_cert,
@@ -478,6 +495,7 @@ impl Core {
                 person: None,
                 request: None,
                 delegation: None,
+                entry: None,
                 result,
             });
         }
@@ -511,6 +529,33 @@ impl Core {
         report_broker_certificate(Some(&state.result), &result);
         self.broker_cert.last_check = now;
         self.broker_cert.result = result;
+    }
+
+    /// The list of services as [`Services::read`] gave it, and where it is kept (`None`: nothing is written). What was
+    /// dropped at the reading is logged, and the file is written again without it.
+    #[must_use]
+    pub fn with_services(
+        mut self,
+        (services, dropped): (Services, Vec<services::Refused>),
+        path: Option<PathBuf>,
+        now: SystemTime,
+    ) -> Core {
+        self.services = services;
+        self.services_path = path;
+        for d in &dropped {
+            self.log_entry(now, &d.host, &d.name, d.hash, format!("entry-dropped:{}", d.code));
+        }
+        if !dropped.is_empty() {
+            let _ = self.store_services();
+        }
+        self
+    }
+
+    /// The release of pledge the standing names.
+    #[must_use]
+    pub fn with_client_release(mut self, release: Option<ClientRelease>) -> Core {
+        self.client_release = release;
+        self
     }
 
     /// The group whose members may use `admin.sock` (resolved once, at start).
@@ -689,6 +734,7 @@ impl Core {
             person: h.person.clone(),
             request: Some(h.hash),
             delegation: None,
+            entry: None,
             result: result.to_owned(),
         });
     }
@@ -702,7 +748,23 @@ impl Core {
             person: Some(person.to_owned()),
             request: None,
             delegation: Some(delegation.to_string()),
+            entry: None,
             result: result.to_owned(),
+        });
+    }
+
+    /// An entry about a service's entry: the host, the name, the hash and the code, nothing else of it.
+    fn log_entry(&mut self, now: SystemTime, host: &str, name: &str, entry: DocumentHash, result: String) {
+        self.log.write(&LogEntry {
+            at: stamp(now),
+            host: host.to_owned(),
+            // A service's name has no bound of its own in the formats, and this one may be a stranger's.
+            service: shown(name),
+            person: None,
+            request: None,
+            delegation: None,
+            entry: Some(entry),
+            result,
         });
     }
 
@@ -739,6 +801,40 @@ impl Core {
     /// The bound on signature work was reached: the request was not looked at, so it is refused `busy`.
     pub fn refuse_busy(&mut self, conn: ConnId, hash: DocumentHash) -> Vec<Effect> {
         refused_to_service(conn, hash, BrokerReason::Busy)
+    }
+
+    /// Write the list of services, whole. A failure is a line on standard error.
+    fn store_services(&self) -> std::io::Result<()> {
+        let Some(path) = &self.services_path else { return Ok(()) };
+        self.services.store(path).inspect_err(|e| {
+            eprintln!("page: the list of services cannot be stored in {}: {e}", path.display());
+        })
+    }
+
+    /// A service's entry that is not taken into the list: the answer, and one line in the log.
+    pub fn refuse_entry(&mut self, refused: &services::Refused, now: SystemTime) -> EntryAnswer {
+        let services::Refused { host, name, hash, code, reason } = refused;
+        self.log_entry(now, host, name, *hash, format!("entry-refused:{code}"));
+        EntryAnswer::NotKept { entry: *hash, reason: *reason }
+    }
+
+    /// A service's entry that passed [`services::vet`]: compared with the list, stored, and carried to every pledge that
+    /// has its standing. What cannot be stored is not kept: what a pledge is told must survive a restart.
+    pub fn keep_entry(&mut self, entry: ServiceEntry, now: SystemTime) -> (EntryAnswer, Vec<Effect>) {
+        let before = self.services.clone();
+        let entry = match self.services.put(entry, now) {
+            Ok(entry) => entry,
+            Err(refused) => return (self.refuse_entry(&refused, now), Vec::new()),
+        };
+        let (service, hash) = (&entry.service, entry.hash());
+        if self.store_services().is_err() {
+            self.services = before;
+            self.log_entry(now, &service.host, &service.name, hash, "entry-refused:not-stored".to_owned());
+            return (EntryAnswer::NotKept { entry: hash, reason: NotKeptReason::Unavailable }, Vec::new());
+        }
+        self.log_entry(now, &service.host, &service.name, hash, "entry-kept".to_owned());
+        let carried = |l: &Link| Effect::Pledge(l.conn, PledgeOut::Entry(Arc::clone(&entry)));
+        (EntryAnswer::Kept(hash), self.links.values().filter(|l| l.vouched).map(carried).collect())
     }
 
     /// Whether the person is blocked.
@@ -882,7 +978,7 @@ impl Core {
             withdrawn: self.register.withdrawn_of(person, now).iter().filter_map(|fp| fp.parse().ok()).collect(),
             certificates: self.certs.as_ref().map(|s| s.loaded.lines_for(person, now)).unwrap_or_default(),
             groups: known.map(|p| p.groups.clone()).unwrap_or_default(),
-            client_release: None,
+            client_release: self.client_release.clone(),
         };
         // `compose` writes every member, the lists sorted and without duplicates, and checks the result.
         let standing = Standing::compose(&content)
@@ -896,7 +992,8 @@ impl Core {
         }
     }
 
-    /// A pledge signed in: it is told it is ready, then the standing, then every request that waited.
+    /// A pledge signed in: it is told it is ready, then the standing, then every service's entry, then every request that
+    /// waited.
     pub fn pledge_signed_in(&mut self, person: &str, conn: ConnId, nonce: &Secret32, now: SystemTime) -> Vec<Effect> {
         let mut fx = Vec::new();
         let not_ready = self.not_ready(now);
@@ -917,7 +1014,7 @@ impl Core {
         fx
     }
 
-    /// What a pledge is sent once the broker can vouch: the standing, then every request that waited.
+    /// What a pledge is sent once the broker can vouch: the standing, every service's entry, every request that waited.
     fn greet(&mut self, person: &str, conn: ConnId, now: SystemTime) -> Vec<Effect> {
         let mut fx = Vec::new();
         match self.standing(person, now) {
@@ -931,6 +1028,7 @@ impl Core {
                 return fx;
             }
         }
+        fx.extend(self.services.entries().map(|e| Effect::Pledge(conn, PledgeOut::Entry(Arc::clone(e)))));
         let mut waiting: Vec<&Held> =
             self.held.values().filter(|h| h.person == person && h.awaits_pledge() && now < h.deadline).collect();
         waiting.sort_by_key(|h| h.seq);
@@ -1402,6 +1500,7 @@ impl Core {
             withdrawn,
             blocked_persons: self.register.blocked_persons(),
             blocked_keys: self.register.blocked_keys(),
+            services: self.services.listed(),
             keygen_unusable: self.crypto.keygen_usable().err(),
             administrators: self.administrators.clone(),
             broker_uid: p_ermit::peer::own_uid(),
@@ -1529,6 +1628,14 @@ mod tests {
         }
         fn verify_call(&self, _: &Call, _: &str, _: &PublicKey) -> Result<Agent, CryptoError> {
             Err(CryptoError::Sign(SignError::MalformedSignature))
+        }
+        fn verify_service_entry(
+            &self,
+            _: &ServiceEntry,
+            _: p_act::HostTrust<'_>,
+            _: Timestamp,
+        ) -> Result<(), p_act::EntryFault> {
+            Err(p_act::EntryFault::Signature(SignError::MalformedSignature))
         }
         fn verify_connection(&self, _: &ConnectionDocument, _: &str, _: &PublicKey) -> Result<(), CryptoError> {
             Ok(())
