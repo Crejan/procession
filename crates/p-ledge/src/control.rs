@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::text::is_showable;
 use crate::agents;
-use crate::delegations::Delegation;
+use crate::delegations::{DelegatedService, Delegation};
 use crate::dialog::{Outcome, Wait};
 use crate::holder::{Ask, Ending, KeyType, Protection};
 use crate::policy::{Admission, Policy, Standing, login_use};
@@ -170,6 +170,12 @@ pub enum Code {
     BrokerUnavailable,
     /// The broker refused to register the delegation.
     BrokerRefused,
+    /// `agents.start`: pledge knows no service of the site that is good now.
+    NoServices,
+    /// `agents.start`: a service that was named is none pledge knows from the site, or its entry is not good now.
+    UnknownService,
+    /// `agents.start`: more services than a bundle takes.
+    TooManyServices,
     /// `setup`: what was typed is not a one-time code.
     BadCode,
     /// `setup`: the tag does not verify: another code, or another bundle than the one that was sent.
@@ -214,6 +220,9 @@ impl Code {
             Self::Unavailable => "unavailable",
             Self::BrokerUnavailable => "broker-unavailable",
             Self::BrokerRefused => "broker-refused",
+            Self::NoServices => "no-services",
+            Self::UnknownService => "unknown-service",
+            Self::TooManyServices => "too-many-services",
             Self::BadCode => "bad-code",
             Self::TagMismatch => "tag-mismatch",
             Self::BadBundle => "bad-bundle",
@@ -344,6 +353,10 @@ fn dispatch(
 ) -> Result<Value, Code> {
     match name {
         "status" => arguments::<NoArgs>(args).map(|_| crate::status::of(shared)),
+        "services.list" => {
+            let after = arguments::<AfterArgs>(args)?.after.map(|s| (s.host, s.name));
+            Ok(shared.services.page(&shared.approvals.config(), after, shared.now()))
+        }
         "setup" => crate::setup::run(shared, arguments(args)?, gone),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, arguments(args)?),
@@ -378,6 +391,13 @@ fn dispatch(
         "agents.withdraw" => agents::withdraw(shared, &arguments::<DelegationArgs>(args)?.delegation),
         _ => Err(Code::UnknownCommand),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AfterArgs {
+    #[serde(default)]
+    after: Option<DelegatedService>,
 }
 
 #[derive(Deserialize)]

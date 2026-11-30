@@ -81,7 +81,8 @@ fn certified(shared: &Shared, purpose: &str) -> bool {
         .is_some_and(|good| good.role == purpose)
 }
 
-/// `data` as `pledge status` prints it: what came from outside escaped, one thing a line.
+/// `data`, with the pages of `services.list` as its `services`, as `pledge status` prints it: what came from outside
+/// escaped, one thing a line.
 #[must_use]
 pub fn text(data: &Value) -> String {
     let show = |value: &Value| value.as_str().map(crate::outside::text);
@@ -125,6 +126,26 @@ pub fn text(data: &Value) -> String {
         }
         out.push_str(&line);
         out.push('\n');
+    }
+    let services = data["services"].as_array().map_or(&[][..], Vec::as_slice);
+    out.push_str(if services.is_empty() { "services of the site: none known\n" } else { "services of the site:\n" });
+    for service in services {
+        let until = or(&service["until"], "any time");
+        let host_certificate = match (service["lapsed"] == true, service["usable"] == true) {
+            (true, _) => format!("the host's certificate lapsed at {until}: not used"),
+            (false, true) => format!("the host's certificate is good until {until}"),
+            (false, false) => "not good by this machine's clock: not used".to_owned(),
+        };
+        out.push_str(&format!(
+            "  {}@{}  {}  entered {}  {host_certificate}\n",
+            or(&service["name"], "?"),
+            or(&service["host"], "?"),
+            or(&service["url"], "?"),
+            or(&service["at"], "?"),
+        ));
+        if service["own_key_differs"] == true {
+            out.push_str("    `hosts` in config.json has another key for this host: its requests are refused\n");
+        }
     }
     out.push_str(&format!("delegations: {} active of {}\n", data["delegations"]["active"], data["delegations"]["all"]));
     out

@@ -21,6 +21,7 @@ use crate::delegations::Delegations;
 use crate::dialog::Dialogs;
 use crate::error::{Error, Result};
 use crate::holder::{Ask, Ending, KeyHolder, KeyPurpose, KeyType, Protection};
+use crate::known_services::{self, KnownServices};
 use crate::mute::Muter;
 use crate::policy::{Policy, Purpose, Standing};
 use crate::record::Record;
@@ -140,6 +141,8 @@ pub struct Shared {
     state_dir: PathBuf,
     /// What pledge keeps of the broker: restrictions, certificates, its own withdrawals.
     pub broker_state: crate::broker_state::BrokerState,
+    /// The services it knows from the site: their verified entries.
+    pub services: KnownServices,
     /// The connection to the broker, if one is configured and started.
     pub link: std::sync::OnceLock<Arc<crate::broker_link::BrokerLink>>,
     /// Held from the check which keys the purposes have to what follows from it: a key made, retired or named.
@@ -200,6 +203,7 @@ impl Shared {
         );
         let broker_state =
             crate::broker_state::BrokerState::open_unverified(parts.state_dir.join("broker-state.json"))?;
+        let services = KnownServices::open(parts.state_dir.join(known_services::FILE_NAME))?;
         let shared = Self {
             holder: Mutex::new(parts.holder),
             keys: RwLock::new(Vec::new()),
@@ -215,6 +219,7 @@ impl Shared {
             work_dir: parts.work_dir,
             state_dir: parts.state_dir.clone(),
             broker_state,
+            services,
             link: std::sync::OnceLock::new(),
             making: Mutex::new(()),
         };

@@ -9,8 +9,8 @@
 //!
 //! What this program never does with what the broker says: act on a standing that does not verify as
 //! `broker` against the site CA, is not for this person, is not for this connection (its nonce) or is not newer
-//! (`n`); accept a certificate the CA did not sign for its own key; or treat a request as anything but a request
-//! to check. `carried` is ignored in this step (stage 2 reads hosts from its own configuration).
+//! (`n`); accept a certificate the CA did not sign for its own key; use a service's entry it has not verified itself
+//! (`known_services.rs`); or treat a request as anything but a request to check.
 
 use std::collections::HashMap;
 use std::io;
@@ -345,6 +345,8 @@ pub struct Session {
     generation: u64,
     responder_id: u64,
     carried_noted: bool,
+    /// How long nothing may be sent before a ping goes out.
+    ping: Duration,
     /// Why the broker cannot clear right now, while it cannot (told and recorded once per entering).
     not_ready: Option<NotReadyReason>,
     /// How long nothing may be received before the connection is closed.
@@ -365,6 +367,12 @@ impl Session {
         self.silence = silence;
     }
 
+    /// For tests: how long nothing may be sent before a ping goes out.
+    #[cfg(test)]
+    pub(crate) fn set_ping(&mut self, ping: Duration) {
+        self.ping = ping;
+    }
+
     /// A session for a connection whose binding is `binding`.
     #[must_use]
     pub fn new(shared: Arc<Shared>, link: Arc<BrokerLink>, cfg: Arc<SessionConfig>, binding: Secret32) -> Self {
@@ -381,6 +389,7 @@ impl Session {
             generation,
             responder_id,
             carried_noted: false,
+            ping: Duration::from_secs(PING_INTERVAL_SECONDS),
             not_ready: None,
             silence: SILENCE,
             signed_in: false,
@@ -485,14 +494,8 @@ impl Session {
             (ToPledge::Withdrawn { delegation, stored }, Phase::Ready) => self.withdrawn(delegation.as_str(), stored),
             // The keep-alive: nothing to do; that anything was received is what resets the silence limit.
             (ToPledge::Pong, Phase::Ready) => {}
-            // `carried` is ignored in this step (hosts come from config.json); noted once.
-            (ToPledge::Carried { .. }, Phase::Ready) => {
-                if !self.carried_noted {
-                    self.carried_noted = true;
-                    eprintln!(
-                        "pledge: the broker sent a `carried` document; ignored in this version (hosts come from config.json)"
-                    );
-                }
+            (ToPledge::Carried { namespace, signed, host_cert }, Phase::Ready) => {
+                self.carried(&namespace, signed, host_cert);
             }
             (ToPledge::Exchange(message), Phase::Ready) => self.exchange(*message)?,
             (other, phase) => {
@@ -507,6 +510,22 @@ impl Session {
         Err(End::Protocol(format!("a line that cannot be read: {error}")))
     }
 
+    /// A service's entry is verified where the site's SSH CA is configured. Everything else is ignored; noted once.
+    fn carried(&mut self, namespace: &str, signed: Signed, host_cert: Option<String>) {
+        let config = self.shared.approvals.config();
+        let has_ca = config.broker.as_ref().is_some_and(|broker| broker.ssh_ca.is_some());
+        match host_cert {
+            Some(host_cert) if has_ca && namespace == Namespace::Service.as_str() => {
+                crate::known_services::receive(&self.shared, signed.doc, signed.sig, host_cert);
+            }
+            _ if !self.carried_noted => {
+                self.carried_noted = true;
+                eprintln!("pledge: the broker sent a `carried` document that this pledge does not use: ignored");
+            }
+            _ => {}
+        }
+    }
+
     fn exchange(&mut self, message: Message) -> Result<(), End> {
         match message {
             Message::Submit(submit) => {
@@ -515,6 +534,7 @@ impl Session {
                     send: self.link.responder_send(self.generation),
                     peer: None,
                     via_broker: true,
+                    entries: self.shared.services.came(),
                 };
                 let shared = Arc::clone(&self.shared);
                 thread::spawn(move || crate::approvals::submit(&shared, &submit, responder));
@@ -665,7 +685,7 @@ impl Session {
                 return Err(End::Protocol("the sign-in did not finish in time".into()));
             }
             if self.phase == Phase::Ready {
-                if last_sent.elapsed() >= Duration::from_secs(PING_INTERVAL_SECONDS) {
+                if last_sent.elapsed() >= self.ping {
                     transport
                         .write_line(&FromPledge::Ping.encode().map_err(|e| End::Protocol(e.to_string()))?)
                         .map_err(End::Io)?;

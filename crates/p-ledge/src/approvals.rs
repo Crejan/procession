@@ -10,6 +10,8 @@
 //! it is refused `call-used`. A request that was cancelled is over: the same
 //! bytes submitted again, even before its dialog has closed, are a new request.
 //!
+//! A request from the broker is judged after the services' entries that came before it on its connection are verified.
+//!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
 //! ended), that the call's service is one the delegation was issued with, the
 //! deadline by pledge's own clock, the identifier, the service's
@@ -41,6 +43,7 @@ use crate::config::{BrokerEntry, Config};
 use crate::delegations::{Delegations, RatingWords};
 use crate::dialog::{Description, Outcome as Dialog, Wait};
 use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
+use crate::known_services::HostKey;
 use crate::mute::Muter;
 use crate::shared::{KeyInfo, Shared};
 
@@ -71,6 +74,8 @@ pub struct Responder {
     pub peer: Option<crate::peer::Seen>,
     /// The request came over the broker's connection, not `service.sock`.
     pub via_broker: bool,
+    /// How many services' entries came before it: it is judged after them (`KnownServices::came`).
+    pub entries: u64,
 }
 
 struct Inflight {
@@ -88,6 +93,8 @@ struct Inflight {
     /// Set with `cancelled` when the broker cannot clear right now: the dialog closes, nothing is answered or stored, the
     /// broker sends the request again with its next standing. The words say why.
     released: Arc<Mutex<Option<&'static str>>>,
+    /// How many services' entries came before it, on the connection it was last submitted on.
+    entries: Arc<AtomicU64>,
     agent: Option<String>,
 }
 
@@ -312,10 +319,66 @@ pub fn submit(shared: &Shared, submit: &Submit, responder: Responder) {
         let mut facts = taken.facts();
         let ending = if store_unwritable(shared, &mut facts) {
             refuse(PledgeReason::Unavailable)
+        } else if let Err(ending) = after_the_entries(shared, submit, &taken, &mut facts) {
+            ending
         } else {
             process(shared, submit, &hash.to_string(), &taken.cancelled, &taken.refused, &taken.released, &mut facts)
         };
         next = finish(shared, hash, ending, facts);
+    }
+}
+
+/// Waits until the services' entries that came before the request are verified: whose key the host's is may stand in
+/// one of them. `Err`: it ended meanwhile.
+fn after_the_entries(shared: &Shared, submit: &Submit, taken: &Taken, facts: &mut Facts) -> Result<(), Ending> {
+    let deadline = submit.request().call().deadline();
+    let cancelled = || taken.cancelled.load(Ordering::SeqCst) != 0;
+    let entries = || taken.entries.load(Ordering::SeqCst);
+    // The rule: nothing to wait for.
+    if shared.services.wait(entries(), &|| true) {
+        return Ok(());
+    }
+    loop {
+        let came = entries();
+        let verified = shared.services.wait(came, &|| cancelled() || shared.now() >= deadline);
+        if cancelled() {
+            return Err(closed(&taken.cancelled, &taken.refused, &taken.released, deadline, facts));
+        }
+        if !verified {
+            facts.deadline = Some(deadline);
+            facts.why = Some("the services' entries that came before it were not verified in time");
+            return Err(Ending::Expired);
+        }
+        // Submitted again meanwhile, it is judged after what came before that too.
+        if came == entries() {
+            return Ok(());
+        }
+    }
+}
+
+/// How a request ends that was closed while it waited.
+fn closed(
+    cancelled: &AtomicI64,
+    refused: &Mutex<Option<PledgeReason>>,
+    released: &Mutex<Option<&'static str>>,
+    deadline: Timestamp,
+    facts: &mut Facts,
+) -> Ending {
+    // The broker cannot clear right now: not answered, not stored; it comes again with the standing.
+    if let Some(why) = released.lock().ok().and_then(|r| *r) {
+        facts.why = Some(why);
+        return Ending::Released;
+    }
+    // A block or a withdrawal arrived while it waited.
+    if let Some(reason) = refused.lock().ok().and_then(|r| *r) {
+        return refuse(reason);
+    }
+    // A submitter that goes away at or within 2 seconds before the deadline is a request that expired; earlier, one
+    // that was cancelled.
+    if cancelled.load(Ordering::SeqCst) >= deadline.unix() - CANCEL_AS_EXPIRED_SECONDS {
+        Ending::Expired
+    } else {
+        Ending::Cancelled
     }
 }
 
@@ -340,6 +403,7 @@ struct Taken {
     released: Arc<Mutex<Option<&'static str>>>,
     peer: Option<crate::peer::Seen>,
     via_broker: bool,
+    entries: Arc<AtomicU64>,
 }
 
 impl Taken {
@@ -357,6 +421,7 @@ fn hold(open: &mut HashMap<String, Inflight>, key: String, responders: Vec<Respo
         released: Arc::new(Mutex::new(None)),
         peer: first.and_then(|r| r.peer.clone()),
         via_broker: first.is_some_and(|r| r.via_broker),
+        entries: Arc::new(AtomicU64::new(responders.iter().map(|r| r.entries).max().unwrap_or(0))),
     };
     open.insert(
         key,
@@ -367,6 +432,7 @@ fn hold(open: &mut HashMap<String, Inflight>, key: String, responders: Vec<Respo
             cancelled: Arc::clone(&taken.cancelled),
             refused: Arc::clone(&taken.refused),
             released: Arc::clone(&taken.released),
+            entries: Arc::clone(&taken.entries),
             agent: None,
         },
     );
@@ -389,6 +455,7 @@ fn take(shared: &Shared, hash: DocumentHash, responder: Responder) -> Option<Tak
     if let Some(entry) = open.get_mut(&key) {
         // Already open: nothing is done, and this sender gets the answer too. Once it is closing, this sender waits
         // for it to be let go. A sender already waiting is not added twice: one answer, one dialog.
+        entry.entries.fetch_max(responder.entries, Ordering::SeqCst);
         let waiting = if entry.closing { &mut entry.late } else { &mut entry.responders };
         if !waiting.iter().any(|r| r.id == responder.id) {
             waiting.push(responder);
@@ -551,6 +618,19 @@ fn tell_other_service(shared: &Shared, delegation: &crate::delegations::Delegati
     }
 }
 
+/// The person's own file and the site disagree on a host's key: told once for a host, until pledge exits.
+fn tell_keys_differ(shared: &Shared, host: &str, own: &PublicKey, site: &PublicKey) {
+    if !shared.services.tell_differs(host) {
+        return;
+    }
+    shared.dialogs.tell(&format!(
+        "requests of the host {} are refused: the key of `hosts` in config.json is {}, the one the site's entry names is {}. Neither is guessed right: ask the administrator. If the site's is, stop pledge serve, take the host out of `hosts`, start it again",
+        crate::outside::text(host),
+        own.fingerprint(),
+        site.fingerprint(),
+    ));
+}
+
 fn description(facts: &Facts, request: &Request) -> Description {
     let mut fields: Vec<(&'static str, String)> = Vec::new();
     let (action, params, claim) = facts.shown.clone().unwrap_or_default();
@@ -666,8 +746,14 @@ fn process(
 
     // 2. The request: signed by a service key that a known host certified,
     // and host and service are the ones the call names.
-    let Some(host_key) = approvals.config().host_key(&call.service().host) else {
-        return refuse(PledgeReason::ServiceMismatch);
+    let host_key = match shared.services.host_key(&approvals.config(), call.service(), now) {
+        HostKey::Is(key) => key,
+        HostKey::Unknown => return refuse(PledgeReason::ServiceMismatch),
+        HostKey::Differs { own, site } => {
+            facts.why = Some("config.json and the site's entry name different keys for this host: neither is used");
+            tell_keys_differ(shared, &call.service().host, &own, &site);
+            return refuse(PledgeReason::ServiceMismatch);
+        }
     };
     if verify_request(request, submit.request_sig(), &host_key).is_err() {
         return refuse(PledgeReason::ServiceMismatch);
@@ -808,25 +894,7 @@ fn process(
                     Ending::Declined
                 }
                 Dialog::Timeout => Ending::Expired,
-                Dialog::Cancelled if released.lock().is_ok_and(|r| r.is_some()) => {
-                    // The broker cannot clear right now: closed, not answered, not stored; it comes again with the standing.
-                    facts.why = released.lock().ok().and_then(|r| *r);
-                    Ending::Released
-                }
-                Dialog::Cancelled if refused.lock().is_ok_and(|r| r.is_some()) => {
-                    // A block or a withdrawal arrived while it waited.
-                    refuse(refused.lock().ok().and_then(|r| *r).unwrap_or(PledgeReason::Blocked))
-                }
-                Dialog::Cancelled => {
-                    // A submitter that goes away at or within 2 seconds before the deadline is a request
-                    // that expired; earlier, one that was cancelled.
-                    let gone = cancelled.load(Ordering::SeqCst);
-                    if gone >= deadline.unix() - CANCEL_AS_EXPIRED_SECONDS {
-                        Ending::Expired
-                    } else {
-                        Ending::Cancelled
-                    }
-                }
+                Dialog::Cancelled => closed(cancelled, refused, released, deadline, facts),
                 Dialog::Unavailable => refuse(PledgeReason::Unavailable),
             }
         }

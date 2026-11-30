@@ -137,18 +137,27 @@ impl Site2 {
 
     /// A service's connection (in memory: the service side is not what is tested here): submits, hears the answer.
     fn ask(&self, submit: &Submit) -> Message {
+        let line = self.send(&Message::Submit(submit.clone()).encode(ClearancePolicy::Refused).expect("encodes"));
+        // A service in stage 2 reads `approved` with the broker's clearance.
+        Message::parse(&line, ClearancePolicy::Required).expect("a message")
+    }
+
+    /// The first line the broker answers to `line` on a connection of its own.
+    fn send(&self, line: &[u8]) -> Vec<u8> {
         let (client, server) = tokio::io::duplex(1 << 20);
         self.rt.block_on(async {
             tokio::spawn(p_age::net::serve_connection(server, [3; 32], Arc::clone(&self.broker)));
             let (rd, mut wr) = tokio::io::split(client);
-            wr.write_all(&Message::Submit(submit.clone()).encode(ClearancePolicy::Refused).expect("encodes"))
-                .await
-                .expect("write");
+            wr.write_all(line).await.expect("write");
             let mut lines = Lines::new(rd, Duration::from_secs(20));
-            let line = lines.read(None).await.expect("read").expect("an answer");
-            // A service in stage 2 reads `approved` with the broker's clearance.
-            Message::parse(&line, ClearancePolicy::Required).expect("a message")
+            lines.read(None).await.expect("read").expect("an answer")
         })
+    }
+
+    /// A service enters itself; whether the broker kept it.
+    fn enter(&self, entry: &p_act::ServiceEntry) -> bool {
+        let line = self.send(&p_act::broker::EntryMessage::of(entry).encode().expect("encodes"));
+        String::from_utf8(line).expect("text").contains("\"type\":\"kept\"")
     }
 }
 
@@ -208,6 +217,30 @@ fn a_delegation_is_registered_a_request_goes_through_the_broker_and_the_approval
     // The same request again: answered from what pledge kept, no second dialog.
     let Message::Answer(again) = site.ask(&submit) else { panic!("an answer") };
     assert!(matches!(again.outcome, Outcome::Approved(_)));
+}
+
+#[test]
+fn a_service_that_entered_itself_at_the_broker_is_known_to_pledge_at_sign_in_and_on_change_and_its_requests_verify() {
+    use crate::known_services_tests::{GOOD, Made, from_entries, lab, made};
+    let mut lab = lab(&[]);
+    let site = Site2::new(&lab, &delegation_key(&lab));
+    assert!(site.enter(&made(&lab, &GOOD)), "before pledge is there");
+    let link = site.link(&lab, "jan", Arc::default());
+    eventually("signed in, with a standing", || link.can_issue());
+    let taken = |n: usize| {
+        eventually("taken", || lab.rig.record().iter().filter(|e| e["event"] == "service-entry-taken").count() == n);
+    };
+    taken(1);
+    assert!(site.enter(&made(&lab, &Made { name: "other", signer: "other", ..GOOD })), "while it is connected");
+    taken(2);
+    // Started for what the site has, registered at the broker, and used for a request the broker passes on.
+    lab.rig.dialogs.push(yes());
+    let (data, delegation) = crate::agents::start(&lab.rig.shared, from_entries(&["probe@a.example"])).expect("issued");
+    let agent = crate::approvals_tests::Agent { id: delegation.id.clone(), signer: lab.write_bundle(&data, "agent") };
+    crate::agents::delivered(&lab.rig.shared, delegation).expect("delivered");
+    let (request, sig) = lab.make(&agent, &["a"], Rating::HARMLESS);
+    let Message::Answer(answer) = site.ask(&Submit::new(request, &sig).expect("submit")) else { panic!("an answer") };
+    assert!(matches!(answer.outcome, Outcome::Approved(_)), "{:?}", answer.outcome);
 }
 
 #[test]

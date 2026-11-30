@@ -204,6 +204,7 @@ impl Lab {
                 name: "probe".into(),
                 url: "http://127.0.0.1:8443/mcp".into(),
             }],
+            entries: None,
             tls_root: None,
             deadline_seconds: None,
         }

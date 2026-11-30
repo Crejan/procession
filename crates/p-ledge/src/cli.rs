@@ -62,7 +62,7 @@ pub fn usage() -> String {
          status   [--format json]\n\
          keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT\n\
          programs list | admit PROGRAM | block PROGRAM | forget PROGRAM\n\
-         agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
+         agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
          history  [--type T] [--result R] [--format json] [--verify]\n\
          \nhistory: `approved` means this machine signed, not that the action was done; what ran is in the service's own log, joined by the call's identifier\n\
          \nall but serve take [--state-dir D] [--socket-dir D]; types: ed25519 (default), ecdsa-p256\n",
@@ -203,13 +203,31 @@ fn status_verb(mut args: Vec<String>) -> Done {
     let paths = paths(&mut args)?;
     let json_out = take_value(&mut args, "--format").as_deref() == Some("json");
     no_more(&args)?;
-    let data = client(&paths)?.call("status", json!({}))?;
+    let mut control = client(&paths)?;
+    let mut data = control.call("status", json!({}))?;
+    data["services"] = known_services(&mut control)?.into();
     if json_out {
         println!("{}", outside::json(&data));
     } else {
         print!("{}", status::text(&data));
     }
     Ok(0)
+}
+
+/// The services pledge knows, page by page: all of them may not fit one line of the socket.
+pub(crate) fn known_services(control: &mut Client) -> std::result::Result<Vec<Value>, ClientError> {
+    let mut services = Vec::new();
+    let mut after = Value::Null;
+    loop {
+        let page = control.call("services.list", json!({"after": after}))?;
+        let found = page["services"].as_array().cloned().unwrap_or_default();
+        let Some(last) = found.last() else { return Ok(services) };
+        after = json!({"host": last["host"], "name": last["name"]});
+        services.extend(found);
+        if page["more"] != true {
+            return Ok(services);
+        }
+    }
 }
 
 pub(crate) fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
@@ -353,6 +371,11 @@ pub(crate) fn history_line(entry: &Value) -> String {
                 "delegation",
                 "by",
                 "broker",
+                "host",
+                "name",
+                "url",
+                "code",
+                "tag",
                 "why",
             ] {
                 add(&format!("{name}="), text(name));
@@ -387,11 +410,32 @@ fn seconds(text: &str) -> std::result::Result<u64, Failure> {
         .ok_or_else(|| Failure::Usage(format!("'{text}' is not a duration (8h, 30m, 90s or seconds)")))
 }
 
-/// The services of the bundle: `--service host/name=url` (repeatable) if given,
-/// else the person's own `config.json`.
-fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<Vec<Value>, Failure> {
+/// Where the bundle's services come from.
+#[derive(Debug, PartialEq)]
+enum Services {
+    /// The person's own.
+    Own(Vec<Value>),
+    /// The site's, which pledge knows from their entries: those named, or with none named all that are good now.
+    Site(Vec<String>),
+}
+
+/// The services of the bundle: `--service` (repeatable) if given, else those of the person's own `config.json`, else
+/// the site's. `--service host/name=url` is the person's own, `--service name@host` one of the site's; not both, since
+/// a bundle has one TLS root.
+fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<Services, Failure> {
+    if options.is_empty() && config.services.is_empty() {
+        return Ok(Services::Site(Vec::new()));
+    }
     if options.is_empty() {
-        return Ok(config.services.iter().map(|s| json!({"host": s.host, "name": s.name, "url": s.url})).collect());
+        let own = config.services.iter().map(|s| json!({"host": s.host, "name": s.name, "url": s.url}));
+        return Ok(Services::Own(own.collect()));
+    }
+    let of_site = options.iter().filter(|text| !text.contains('=') && text.contains('@')).count();
+    if of_site == options.len() {
+        return Ok(Services::Site(options.to_vec()));
+    }
+    if of_site > 0 {
+        return Err(Failure::Usage("--service: either host/name=url or name@host, not both in one bundle".into()));
     }
     options
         .iter()
@@ -410,7 +454,19 @@ fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<V
             }
             Ok(json!({"host": host, "name": name, "url": url}))
         })
-        .collect()
+        .collect::<std::result::Result<_, _>>()
+        .map(Services::Own)
+}
+
+/// What a refusal of `agents.start` that is about the services means for the person.
+fn start_refused(error: ClientError) -> Failure {
+    let ClientError::Refused(code) = error else { return error.into() };
+    Failure::Refused(match code.as_str() {
+        "no-services" => "no services: pledge knows none of the site that is good now (`pledge status`), and neither config.json nor --service host/name=url names one; an agent would have nowhere to send its calls".into(),
+        "unknown-service" => "a service named with --service name@host is none that pledge knows from the site, or its entry is not good now: `pledge status` lists them. Nothing was issued".into(),
+        "too-many-services" => format!("more services than a bundle takes ({}, and its size): name those the agent is for with --service name@host. Nothing was issued", crate::known_services::MAX_OFFERED),
+        _ => code,
+    })
 }
 
 fn agents_verb(mut args: Vec<String>) -> Done {
@@ -427,9 +483,6 @@ fn agents_verb(mut args: Vec<String>) -> Done {
         (Some("start"), None, None) => {
             let config = Config::load(&paths.state.join("config.json"))?;
             let services = bundle_services(&config, &service_options)?;
-            if services.is_empty() {
-                return Err(Failure::Refused("no services: name them in config.json or with --service host/name=url; an agent would have nowhere to send its calls".into()));
-            }
             // A bundle holds a private key: it is never written to a terminal.
             // SAFETY: isatty only reads the descriptor's type.
             if output.is_none() && unsafe { libc::isatty(1) } == 1 {
@@ -440,13 +493,25 @@ fn agents_verb(mut args: Vec<String>) -> Done {
             }
             let mut start = json!({
                 "groups": groups.map_or_else(Vec::new, |g| g.split(',').filter(|g| !g.is_empty()).map(str::to_owned).collect()),
-                "services": services,
             });
-            if let Some(file) = tls_root {
-                start["tls_root"] =
-                    json!(std::fs::read_to_string(&file).map_err(|e| Failure::Failed(format!("{file}: {e}")))?);
-            } else if let Some(root) = &config.tls_root {
-                start["tls_root"] = json!(root);
+            match services {
+                Services::Own(own) => {
+                    start["services"] = own.into();
+                    if let Some(file) = tls_root {
+                        start["tls_root"] =
+                            json!(std::fs::read_to_string(&file).map_err(|e| Failure::Failed(format!("{file}: {e}")))?);
+                    } else if let Some(root) = &config.tls_root {
+                        start["tls_root"] = json!(root);
+                    }
+                }
+                Services::Site(named) => {
+                    if tls_root.is_some() {
+                        return Err(Failure::Usage(
+                            "--tls-root: the services are the site's, and their TLS root is the broker's".into(),
+                        ));
+                    }
+                    start["entries"] = json!(named);
+                }
             }
             if let Some(text) = deadline.or_else(|| config.deadline_seconds.map(|d| d.to_string())) {
                 start["deadline_seconds"] =
@@ -465,7 +530,7 @@ fn agents_verb(mut args: Vec<String>) -> Done {
                 start["label"] = json!(label);
             }
             let mut control = client(&paths)?;
-            let data = control.call("agents.start", start)?;
+            let data = control.call("agents.start", start).map_err(start_refused)?;
             let id = data["delegation"].as_str().unwrap_or_default().to_owned();
             match deliver(&data, output.as_deref()) {
                 Ok(()) => {
@@ -680,6 +745,42 @@ mod tests {
             &json!({"time":"2026-11-11T15:04:05Z","seq":9,"type":"request","result":"lost","last_entry_before_start":"2026-11-11T15:00:00Z"}),
         );
         assert!(lost.contains("lost") && lost.contains("last-entry-before-start=2026-11-11T15:00:00Z"), "{lost}");
+    }
+
+    #[test]
+    fn the_services_are_the_options_else_the_persons_file_else_the_sites() {
+        let own = |host: &str| json!({"host": host, "name": "probe", "url": "http://127.0.0.1/mcp"});
+        let empty = Config::default();
+        let filled = Config { services: serde_json::from_value(json!([own("a")])).expect("service"), ..empty.clone() };
+        let of = |config: &Config, options: &[&str]| {
+            bundle_services(config, &options.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>())
+        };
+        let site = |names: &[&str]| Services::Site(names.iter().map(|n| (*n).to_owned()).collect());
+        for (config, options, expected) in [
+            (&empty, &[][..], site(&[])),
+            (&filled, &[][..], Services::Own(vec![own("a")])),
+            (&filled, &["b/probe=http://127.0.0.1/mcp"][..], Services::Own(vec![own("b")])),
+            (&filled, &["probe@b"][..], site(&["probe@b"])),
+            (&empty, &["probe@b", "other@b"][..], site(&["probe@b", "other@b"])),
+        ] {
+            assert_eq!(of(config, options).ok(), Some(expected), "{options:?}");
+        }
+        for wrong in [&["probe@b", "b/probe=http://127.0.0.1/mcp"][..], &["b/probe"], &["probe"], &["b=x@y"]] {
+            assert!(matches!(of(&empty, wrong), Err(Failure::Usage(_))), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_about_services_says_what_to_do() {
+        for (code, words) in [
+            ("no-services", "`pledge status`"),
+            ("unknown-service", "`pledge status` lists them"),
+            ("too-many-services", "--service name@host"),
+            ("presence-denied", "presence-denied"),
+        ] {
+            let Failure::Refused(text) = start_refused(ClientError::Refused(code.into())) else { panic!("{code}") };
+            assert!(text.contains(words) && text.len() < 300, "{text}");
+        }
     }
 
     #[test]

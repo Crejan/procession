@@ -9,6 +9,8 @@
 //! first leaves only a record entry. pledge keeps the certificate, the
 //! ceilings and the services, never the key.
 
+use std::time::{Duration, Instant};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::Timestamp;
@@ -25,6 +27,7 @@ use crate::control::Code;
 use crate::delegations::{DelegatedService, Delegation, RatingWords, services_words};
 use crate::dialog::{Outcome, Wait};
 use crate::issue::{Issuing, issue};
+use crate::known_services::NotOffered;
 use crate::shared::Shared;
 
 /// The shortest a delegation may last: a minute.
@@ -45,12 +48,52 @@ pub struct StartArgs {
     pub valid_seconds: Option<u64>,
     /// A free label, for dialogs and the record.
     pub label: Option<String>,
-    /// The services the bundle names: the person's own, from a file or options; never the broker's word.
+    /// The services the bundle names: the person's own, from a file or options; never the broker's word. Empty with
+    /// `entries`.
+    #[serde(default)]
     pub services: Vec<ServiceEntry>,
-    /// The TLS root for `https` services (PEM).
+    /// The services are the site's, from their verified entries: these (`<name>@<host>`), or with none named all that
+    /// are good now.
+    #[serde(default)]
+    pub entries: Option<Vec<String>>,
+    /// The TLS root for `https` services (PEM). With `entries` it is the broker's, and none is given.
     pub tls_root: Option<String>,
     /// The deadline the agent is told to give its calls.
     pub deadline_seconds: Option<u32>,
+}
+
+/// How long `agents.start` waits for entries that are still being verified.
+const ENTRIES_WAIT: Duration = Duration::from_secs(10);
+
+/// The services of the bundle and its TLS root: the person's own as given, or the site's.
+fn chosen(
+    shared: &Shared,
+    entries: Option<&[String]>,
+    services: Vec<ServiceEntry>,
+    tls_root: Option<String>,
+) -> Result<(Vec<ServiceEntry>, Option<String>), Code> {
+    let Some(named) = entries else { return Ok((services, tls_root)) };
+    if !services.is_empty() || tls_root.is_some() {
+        return Err(Code::BadArguments);
+    }
+    let until = Instant::now() + ENTRIES_WAIT;
+    // Never the part of them that happens to be verified by now.
+    if !shared.services.wait(shared.services.came(), &|| Instant::now() >= until) {
+        eprintln!("pledge: the services' entries are still being verified: nothing issued; try again");
+        return Err(Code::Unavailable);
+    }
+    let config = shared.approvals.config();
+    let services = shared.services.offered(&config, named, shared.now()).map_err(|why| match why {
+        NotOffered::None => Code::NoServices,
+        NotOffered::NotKnown => Code::UnknownService,
+        NotOffered::TooMany => Code::TooManyServices,
+    })?;
+    Ok((services, config.broker.as_ref().map(|broker| broker.tls_root.clone())))
+}
+
+/// The host of a service's URL, with its port, as the question shows it.
+fn url_host(url: &str) -> &str {
+    url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
 }
 
 /// Starts a delegation. Returns the reply's data and the delegation, which the
@@ -101,9 +144,10 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     if label.is_empty() || !is_showable(&label) {
         return Err(Code::BadArguments);
     }
+    let (chosen_services, tls_root) = chosen(shared, args.entries.as_deref(), args.services, args.tls_root)?;
     // The URL rules of the hand-over, before anything is issued or asked: `pact` would refuse the bundle otherwise, and
     // a certificate would have been made for nothing. Said on the log with the entry and the rule, never the URL.
-    for (index, service) in args.services.iter().enumerate() {
+    for (index, service) in chosen_services.iter().enumerate() {
         if let Err(rule) = p_act::pact::bundle::check_url(&service.url) {
             eprintln!("pledge: services[{index}] of the agent: the url {rule}: nothing issued");
             return Err(Code::BadArguments);
@@ -111,7 +155,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     }
     // The services it is for, shown in the question: at least one, each named as a call names it, none twice.
     let mut services: Vec<DelegatedService> =
-        args.services.iter().map(|s| DelegatedService { host: s.host.clone(), name: s.name.clone() }).collect();
+        chosen_services.iter().map(|s| DelegatedService { host: s.host.clone(), name: s.name.clone() }).collect();
     services.sort();
     let named = services.len();
     services.dedup();
@@ -122,16 +166,21 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         return Err(Code::BadArguments);
     }
     let bundle_config = BundleConfig {
-        services: args
-            .services
+        services: chosen_services
             .iter()
             .map(|s| Service { host: s.host.clone(), name: s.name.clone(), url: s.url.clone() })
             .collect(),
         deadline_seconds: args.deadline_seconds.unwrap_or(DEFAULT_DEADLINE_SECONDS),
-        tls_root: args.tls_root,
+        tls_root,
     };
+    // Where a service of the site is reached is the service's word, not the person's: shown.
+    let reached: Vec<String> = match &args.entries {
+        Some(_) => chosen_services.iter().map(|s| format!("{}@{} at {}", s.name, s.host, url_host(&s.url))).collect(),
+        None => Vec::new(),
+    };
+    let reached = if reached.is_empty() { String::new() } else { format!("; reached: {}", reached.join(", ")) };
     let question = format!(
-        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}",
+        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}{reached}",
         if groups.is_empty() { "(none)".to_owned() } else { groups.join(",") },
         RatingWords::of(automatic).exposure,
         RatingWords::of(automatic).damage,

@@ -54,7 +54,7 @@ pub struct BrokerEntry {
     /// The site CA's public key line: the anchor for *who signed what* (the broker's signature on the
     /// standing, the certificates of the person's keys).
     pub site_ca: String,
-    /// The site's own SSH CA's public key line, the anchor for its hosts' keys. Nothing reads it yet but the check.
+    /// The site's own SSH CA's public key line, the anchor for its hosts' keys: without it no service's entry is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_ca: Option<String>,
     /// The site's name, if the configuration came from a site bundle. Shown, and compared by `pledge setup`.

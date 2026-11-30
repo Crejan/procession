@@ -16,10 +16,11 @@
 //!
 //! - [`site_bundle`], [`setup_code`], [`enrolment`]: the formats of a person's
 //!   onboarding (`doc/approval-formats.md`, sections 10 to 12), and
-//!   [`setup`], which uses them. The service entry (section 13) is `p-act`'s.
+//!   [`setup`], which uses them. The service entry (section 13) is `p-act`'s;
+//!   [`known_services`] verifies and keeps it.
 //!
 //! Ratings and ceilings are in `p_act::rating`; the shared exchange's codec in
-//! `p_act::exchange`. The connection to the broker is not built.
+//! `p_act::exchange`.
 
 pub mod agent;
 pub mod agent_conn;
@@ -38,6 +39,7 @@ pub mod enrolment;
 pub mod error;
 pub mod holder;
 pub mod issue;
+pub mod known_services;
 pub mod mute;
 pub mod outside;
 pub mod paths;
@@ -66,6 +68,8 @@ mod broker_tests;
 mod broker_tls_tests;
 #[cfg(test)]
 mod holder_double;
+#[cfg(test)]
+mod known_services_tests;
 #[cfg(test)]
 mod outside_tests;
 #[cfg(test)]
