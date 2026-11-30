@@ -1,0 +1,240 @@
+//! `pledge setup`, `pledge status` and `pledge --version` of the real program, with a home, sockets and a `PATH` of the
+//! test's own: never the person's `claude`, `~/.pact` or `~/.claude`.
+
+mod common;
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::{PATIENCE, PLEDGE, Server, pty_usable, text};
+use p_ermit::pty::{Options, Session};
+use p_ledge::control::{Client, ClientError};
+use p_ledge::enrolment::Enrolment;
+use p_ledge::setup_code::{SetupCode, Tagged};
+use serde_json::{Value, json};
+
+const CODE: &str = "TEST-CODE-ONLY-2345";
+const PROMPT: &str = "One-time code (it is not shown): ";
+
+/// The example bundle, sealed again so that it is good until 2099 and names a broker where nothing listens.
+fn bundle() -> Vec<u8> {
+    let envelope: Value = serde_json::from_slice(include_bytes!("../contrib/jan-home.pledge")).expect("json");
+    let doc = STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64");
+    let mut doc: Value = serde_json::from_slice(&doc).expect("json");
+    doc["expires"] = "2099-01-01T00:00:00Z".into();
+    doc["broker"]["address"] = "127.0.0.1:1".into();
+    let doc = doc.to_string();
+    let code = SetupCode::parse(CODE).expect("code");
+    let mac = code.tag(Tagged::PledgeSetup, doc.as_bytes());
+    json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)}).to_string().into_bytes()
+}
+
+/// A `pledge serve`, a home, and stand-ins for `claude` and `pact`.
+struct Desk {
+    server: Server,
+    bundle: PathBuf,
+}
+
+impl Desk {
+    fn new(name: &str) -> Self {
+        let server = Server::start(name, None);
+        let bundle_file = server._dir.join("jan-home.pledge");
+        fs::write(&bundle_file, bundle()).expect("bundle");
+        for dir in ["home", "bin"] {
+            fs::create_dir(server._dir.join(dir)).expect("dir");
+        }
+        let args = server._dir.join("args");
+        for program in ["claude", "pact"] {
+            let path = server._dir.join("bin").join(program);
+            fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' {program} \"$@\" > '{}'\n", args.display()))
+                .expect("write");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        Self { server, bundle: bundle_file }
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        vec![
+            "setup".into(),
+            self.bundle.clone().into(),
+            "--state-dir".into(),
+            self.server.state.clone().into(),
+            "--socket-dir".into(),
+            self.server.sockets.clone().into(),
+        ]
+    }
+
+    /// `pledge setup` on a terminal that echoes what is typed, unless pledge turns that off.
+    fn on_terminal(&self) -> Session {
+        let options = Options::new(PLEDGE)
+            .args(self.args())
+            .clear_env()
+            .env("PATH", self.server._dir.join("bin"))
+            .env("HOME", self.server._dir.join("home"))
+            .echo(true);
+        Session::spawn(options).expect("pty")
+    }
+
+    fn enrolment(&self) -> PathBuf {
+        self.server._dir.join("jan-home.enrolment")
+    }
+
+    /// Nothing was made, and nobody was asked.
+    fn untouched(&self) {
+        assert!(!self.enrolment().exists() && !self.server._dir.join("args").exists());
+        assert!(!self.server.state.join("config.json").exists());
+        assert_eq!(self.server.ok(&["keys", "list"]), "");
+        while let Ok(line) = self.server.lines.try_recv() {
+            assert!(!line.contains("set up pledge"), "{line}");
+        }
+    }
+}
+
+#[test]
+fn without_a_terminal_setup_is_refused_whatever_stands_in_a_pipe_an_argument_or_a_variable() {
+    let desk = Desk::new("setup-no-tty");
+    let mut child = Command::new(PLEDGE)
+        .args(desk.args())
+        .env("PLEDGE_CODE", CODE)
+        .env("HOME", desk.server._dir.join("home"))
+        .env("PATH", desk.server._dir.join("bin"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("pledge");
+    let _ = child.stdin.take().expect("stdin").write_all(format!("{CODE}\n").as_bytes());
+    let out = common::finish(child);
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out));
+    assert!(text(&out).contains("no terminal") && !text(&out).contains("2345"), "{}", text(&out));
+    // The code where it does not belong is refused, and not repeated.
+    let out = desk.server.pledge(&["setup", "jan-home.pledge", CODE]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(!text(&out).contains(CODE), "{}", text(&out));
+    desk.untouched();
+}
+
+/// Every file below `dir`, as text.
+fn all_text(dir: &Path) -> String {
+    let mut found = String::new();
+    for entry in fs::read_dir(dir).expect("dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            found += &all_text(&path);
+        } else if path.is_file() {
+            found += &String::from_utf8_lossy(&fs::read(&path).expect("read"));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_code_is_in_no_file_and_in_nothing_pledge_serve_writes_and_the_link_starts_without_a_restart() {
+    let mut desk = Desk::new("setup-log");
+    let bundle = STANDARD.encode(fs::read(&desk.bundle).expect("bundle"));
+    let control = desk.server.sockets.join("control.sock");
+    let call = |code: &str| {
+        Client::connect(&control).expect("connects").call("setup", json!({"bundle": bundle, "code": code}))
+    };
+    for (code, expected) in [("TEST-CODE-ONLY-2346", "tag-mismatch"), ("TEST-C0DE-ONLY-2345", "bad-code")] {
+        let refused = call(code);
+        assert!(matches!(&refused, Err(ClientError::Refused(why)) if why == expected), "{refused:?}");
+    }
+    desk.server.answer("n\ny\n");
+    let declined = call(CODE);
+    assert!(matches!(&declined, Err(ClientError::Refused(why)) if why == "presence-denied"), "{declined:?}");
+    let reply = call(CODE).expect("set up");
+    assert!(reply["enrolment"].is_string());
+    let why = desk.server.wait_for("pledge: cannot reach the broker");
+    let written: Vec<String> = desk.server.lines.try_iter().collect();
+    let everything = format!("{reply}{why}{}{}", written.join("\n"), all_text(&desk.server.state)).to_uppercase();
+    for form in ["TEST-CODE", "TESTCODE", "TEST CODE", "ONLY-2345", "TEST-C0DE"] {
+        assert!(!everything.contains(form), "{form}");
+    }
+    let status: Value = serde_json::from_str(&desk.server.ok(&["status", "--format", "json"])).expect("json");
+    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
+    assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
+    assert!(desk.server.ok(&["history", "--verify"]).contains("setup site=home person=jan"));
+}
+
+#[test]
+fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
+    if !pty_usable() {
+        return;
+    }
+    let mut desk = Desk::new("setup-tty");
+    let mut terminal = desk.on_terminal();
+    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    // A slip, taken back with the keys a person has.
+    terminal.type_text("WRONG\u{15}TEST-CODE-ONLY-234X\u{7f}5").expect("type");
+    terminal.type_line("").expect("type");
+    terminal.read_until("within 60 seconds", PATIENCE).expect("asks in pledge serve");
+    let question = desk.server.wait_for("set up pledge for jan at the site home");
+    assert!(question.contains("confirmed, automatic, delegation and connection"), "{question}");
+    desk.server.answer("y\n");
+    let shown = terminal.read_until("work.sock", PATIENCE).expect("done");
+    assert!(shown.contains("pledge is set up for jan at the site home."), "{shown}");
+    assert!(shown.contains("Registering pact with Claude Code, running: "), "{shown}");
+    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(0));
+    let raw = String::from_utf8_lossy(terminal.raw()).into_owned();
+    for typed in ["TEST", "CODE-ONLY", "WRONG"] {
+        assert!(!raw.contains(typed), "the code is not shown: {raw:?}");
+    }
+    let file = fs::read(desk.enrolment()).expect("written");
+    let request = Enrolment::open(&file, &SetupCode::parse(CODE).expect("code")).expect("opens");
+    assert_eq!((request.site.as_str(), request.person.as_str()), ("home", "jan"));
+    let socket = desk.server._dir.join("home").join(".pact/work.sock");
+    assert_eq!(
+        fs::read_to_string(desk.server._dir.join("args")).expect("claude ran"),
+        format!("claude\nmcp\nadd\n--scope\nuser\napprovals\n--\npact\nstdio\n--socket\n{}\n", socket.display())
+    );
+    // What the running pledge says now, and nothing of it anywhere in the record or in what pledge serve wrote.
+    let status: Value = serde_json::from_str(&desk.server.ok(&["status", "--format", "json"])).expect("json");
+    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
+    assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
+    let record = fs::read_to_string(desk.server.state.join("record.jsonl")).expect("record");
+    let written: Vec<String> = desk.server.lines.try_iter().collect();
+    assert!(record.contains("\"event\":\"setup\""), "{record}");
+    for form in ["TEST-CODE", "TESTCODE", "ONLY-2345"] {
+        assert!(!record.contains(form) && !written.join("\n").contains(form), "{form}");
+    }
+}
+
+#[test]
+fn a_wrong_code_and_ctrl_c_at_the_prompt_make_nothing() {
+    if !pty_usable() {
+        return;
+    }
+    let desk = Desk::new("setup-wrong");
+    let mut terminal = desk.on_terminal();
+    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    terminal.type_line("TEST-CODE-ONLY-2346").expect("type");
+    terminal.read_until("do not belong together", PATIENCE).expect("refused");
+    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    let mut terminal = desk.on_terminal();
+    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    terminal.type_text("TEST\u{3}").expect("type");
+    terminal.read_until("stopped", PATIENCE).expect("stopped");
+    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    desk.untouched();
+}
+
+#[test]
+fn the_version_names_the_commit_and_whether_it_is_a_release() {
+    for flag in ["--version", "-V"] {
+        let out = Command::new(PLEDGE).arg(flag).output().expect("pledge");
+        let text = String::from_utf8(out.stdout).expect("UTF-8");
+        let release = match env!("RELEASE_TAG") {
+            "" => "no release".to_owned(),
+            tag => format!("release {tag}"),
+        };
+        let expected = format!("pledge {} ({release}, built from {})\n", env!("CARGO_PKG_VERSION"), env!("BUILT_FROM"));
+        assert_eq!(text, expected);
+    }
+}

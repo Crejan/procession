@@ -1,0 +1,264 @@
+//! `pledge setup`, the command line's side: reads the bundle's file and the code, writes the enrolment request beside
+//! the bundle, registers the MCP server. It decides nothing (`adr/control-sock-client-holds-no-decision.md`): it opens
+//! the bundle only for the names of the file it writes and for the release it compares.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::json;
+
+use crate::cli::{Done, Failure, client};
+use crate::control::{Client, ClientError, Code, MAX_LINE};
+use crate::outside;
+use crate::paths::Paths;
+use crate::setup_code::SetupCode;
+use crate::site_bundle::{MAX_FILE_BYTES, SiteBundle};
+use crate::terminal::{NoAnswer, Typed, ask_hidden};
+use crate::version;
+
+/// What a refusal means for the person, and what to do. `None` for a code `setup` is not answered with.
+pub(crate) fn words(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "bad-code" => {
+            "that is not a one-time code: it has 16 characters, A to Z and 2 to 7. Nothing was made; run the command again"
+        }
+        "tag-mismatch" => {
+            "the code and the bundle do not belong together: the code was mistyped or is of another invitation, or the bundle was changed. Nothing was made. If it stays so, ask the administrator for a new invitation"
+        }
+        "bad-bundle" => {
+            "this is no site bundle that pledge can use. Nothing was made. Ask the administrator for a new one"
+        }
+        "expired" => "the bundle has expired. Nothing was made. Ask the administrator for a new invitation",
+        "other-person" => {
+            "config.json is another person's. Nothing was made, nothing was overwritten. Is that person still to be served? If not: stop pledge serve, move config.json away, start pledge serve, run the command again"
+        }
+        "other-site" => {
+            "config.json is of another site. Nothing was made, nothing was overwritten. Is that site still in use? If not: stop pledge serve, move config.json away, start pledge serve, run the command again"
+        }
+        "other-broker" => {
+            "config.json names another broker. Nothing was made, nothing was overwritten. Ask the administrator which is right; if the bundle's: stop pledge serve, take `broker` out of config.json, start again"
+        }
+        "other-anchor" => {
+            "an anchor in config.json (TLS root, approvals CA or SSH CA) is another one than the bundle's. Nothing was made, nothing was overwritten. The anchors say whom pledge believes: ask the administrator"
+        }
+        "not-built" => {
+            "the bundle has a VPN profile, which this pledge cannot set up yet. Nothing was made. Ask the administrator for a bundle without one"
+        }
+        "bad-config" => {
+            "config.json cannot be used; the terminal of pledge serve says why. Nothing was made, nothing was overwritten"
+        }
+        "presence-denied" => "the person did not say yes in the terminal of pledge serve. Nothing was made",
+        "unavailable" => {
+            "pledge serve could not ask or could not write; its terminal says why, if it has one. Nothing was made"
+        }
+        "unfinished" => {
+            "pledge serve began to make the keys and could not finish; its terminal says why. `pledge status` shows the keys there are: retire each (`pledge keys retire FINGERPRINT`), then run the command again"
+        }
+        _ => return None,
+    })
+}
+
+fn refused(code: &str) -> Failure {
+    Failure::Refused(words(code).map_or_else(|| code.to_owned(), str::to_owned))
+}
+
+/// Setup replaces no key: which there are, and what to do, from pledge's own status.
+fn already_exists(control: &mut Client) -> Failure {
+    let there: Vec<String> = control
+        .call("status", json!({}))
+        .ok()
+        .and_then(|data| data["purposes"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some(format!("{} {}", p["purpose"].as_str()?, p["fingerprint"].as_str()?)))
+        .collect();
+    for key in &there {
+        eprintln!("pledge: there is a key already: {}", outside::bounded(key, 100));
+    }
+    Failure::Refused(
+        "setup replaces no key. Nothing was made. If this pledge is set up, there is nothing to do; to begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped".into(),
+    )
+}
+
+fn failed(path: &Path, why: impl std::fmt::Display) -> Failure {
+    Failure::Failed(format!("{}: {why}", path.display()))
+}
+
+fn read_bundle(path: &Path) -> Result<Vec<u8>, Failure> {
+    let file = fs::File::open(path).map_err(|e| failed(path, e))?;
+    if !file.metadata().map_err(|e| failed(path, e))?.is_file() {
+        return Err(failed(path, "not a file"));
+    }
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(MAX_FILE_BYTES).unwrap_or(u64::MAX);
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| failed(path, e))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(failed(path, "too large for a site bundle"));
+    }
+    Ok(bytes)
+}
+
+/// The file the enrolment request goes to: made before anything else is, so that a setup whose request has no place is
+/// not begun; removed again unless it was written.
+struct Reserved {
+    path: PathBuf,
+    file: fs::File,
+    written: bool,
+}
+
+impl Reserved {
+    fn new(path: PathBuf) -> Result<Self, Failure> {
+        let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                failed(&path, "is there already and is not replaced: move it away")
+            } else {
+                failed(&path, e)
+            }
+        })?;
+        let reserved = Self { path, file, written: false };
+        // Exactly 0600, whatever the umask.
+        reserved.file.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| failed(&reserved.path, e))?;
+        Ok(reserved)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.file.sync_all()?;
+        self.written = true;
+        Ok(())
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        if !self.written {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// `pledge setup BUNDLE`.
+pub(crate) fn run(paths: &Paths, bundle_file: &Path) -> Done {
+    let file = read_bundle(bundle_file)?;
+    let mut control = client(paths)?;
+    let typed = ask_hidden("One-time code (it is not shown): ").map_err(|why| match why {
+        NoAnswer::NoTerminal => Failure::Refused(
+            "no terminal: the one-time code is typed on a terminal, never piped in, an argument or a variable".into(),
+        ),
+        NoAnswer::Stopped => Failure::Refused("stopped. Nothing was made".into()),
+        NoAnswer::NotText => refused(Code::BadCode.as_str()),
+    })?;
+    let around = Surroundings { home: std::env::var_os("HOME"), path: std::env::var_os("PATH") };
+    with_code(&mut control, bundle_file, &file, typed, &around, &mut std::io::stdout())
+}
+
+/// What of its environment the command looks at.
+pub(crate) struct Surroundings {
+    pub(crate) home: Option<OsString>,
+    pub(crate) path: Option<OsString>,
+}
+
+/// The setup, once the code was typed.
+pub(crate) fn with_code(
+    control: &mut Client,
+    bundle_file: &Path,
+    file: &[u8],
+    typed: Typed,
+    around: &Surroundings,
+    out: &mut dyn std::io::Write,
+) -> Done {
+    let text = typed.text().map_err(|_| refused(Code::BadCode.as_str()))?;
+    let bundle = SetupCode::parse(text)
+        .and_then(|code| SiteBundle::open(file, &code))
+        .map_err(|e| refused(crate::setup::code_of(&e).as_str()))?;
+    let content = bundle.content();
+    if content.vpn.is_some() {
+        return Err(refused(Code::NotBuilt.as_str()));
+    }
+    let encoded = STANDARD.encode(file);
+    // What is around it in the line is far below a kilobyte.
+    if encoded.len() + 1024 > MAX_LINE {
+        return Err(failed(bundle_file, "too large to be sent to pledge serve"));
+    }
+    let mut enrolment =
+        Reserved::new(bundle_file.with_file_name(format!("{}-{}.enrolment", content.person, content.site)))?;
+    eprintln!("pledge: a question is asked in the terminal of pledge serve: answer it there, within 60 seconds");
+    let args = json!({"bundle": encoded, "code": text});
+    drop(typed);
+    let data = match control.call("setup", args) {
+        Ok(data) => data,
+        Err(ClientError::Refused(code)) if code == Code::AlreadyExists.as_str() => {
+            return Err(already_exists(control));
+        }
+        Err(ClientError::Refused(code)) => return Err(refused(&code)),
+        Err(other) => return Err(other.into()),
+    };
+    let request = data["enrolment"]
+        .as_str()
+        .and_then(|b64| STANDARD.decode(b64).ok())
+        .ok_or_else(|| Failure::Failed("the reply of pledge serve has no enrolment request".into()))?;
+    if let Err(e) = enrolment.write(&request) {
+        // Public keys and a tag, no secret: shown, because pledge does not make it a second time.
+        let _ = writeln!(out, "{}", outside::text(String::from_utf8_lossy(&request).trim_end()));
+        return Err(failed(
+            &enrolment.path,
+            format!("{e}. pledge is set up; the line above is what belongs into that file"),
+        ));
+    }
+    // A closed standard output does not undo a setup.
+    let mut say = |line: &str| drop(writeln!(out, "{line}").and_then(|()| out.flush()));
+    say(&format!("pledge is set up for {} at the site {}.", content.person, content.site));
+    say(&format!("Send this file to the administrator: {}", outside::text(&enrolment.path.display().to_string())));
+    if let Some(notice) = pin_notice(&content.release.tag, version::release()) {
+        say(&notice);
+    }
+    register_mcp(around, &mut say);
+    Ok(0)
+}
+
+/// What to say when the site has pinned another release than this one.
+fn pin_notice(pinned: &str, own: Option<&str>) -> Option<String> {
+    (own != Some(pinned)).then(|| {
+        format!(
+            "The site has pinned the release {pinned}; this is pledge {}. Ask the administrator which to install.",
+            version::words(version::VERSION, own, version::COMMIT)
+        )
+    })
+}
+
+const MCP_ADD: [&str; 9] = ["mcp", "add", "--scope", "user", "approvals", "--", "pact", "stdio", "--socket"];
+const MCP_LINE: &str = "claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock";
+
+/// Registers pact with Claude Code, or says how. Nothing here fails a setup.
+fn register_mcp(around: &Surroundings, say: &mut dyn FnMut(&str)) {
+    let home = around.home.as_ref().map(PathBuf::from).filter(|home| home.is_absolute());
+    let claude = around.path.as_ref().and_then(|path| find_program("claude", path));
+    let (Some(home), Some(claude)) = (home, claude) else {
+        return say(&format!("To register pact with Claude Code, run: {MCP_LINE}"));
+    };
+    // No shell runs it, so nothing would expand a `~`.
+    let args: Vec<OsString> =
+        MCP_ADD.iter().map(OsString::from).chain([home.join(".pact/work.sock").into_os_string()]).collect();
+    let line: Vec<String> = std::iter::once(claude.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(|word| outside::text(&word.to_string_lossy()))
+        .collect();
+    say(&format!("Registering pact with Claude Code, running: {}", line.join(" ")));
+    let status = Command::new(&claude).args(&args).stdin(Stdio::null()).status();
+    if !status.is_ok_and(|status| status.success()) {
+        say(&format!("That did not succeed. pledge is set up all the same; to register pact later, run: {MCP_LINE}"));
+    }
+}
+
+/// The program `name` on `path`. A relative entry is the directory pledge happens to run in: not looked at.
+fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).find(|program| {
+        fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+}

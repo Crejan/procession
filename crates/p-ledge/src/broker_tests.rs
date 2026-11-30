@@ -22,6 +22,57 @@ use crate::broker_link::{BrokerLink, End, RegisterError, Session, SessionConfig,
 use crate::broker_state::Withdrawal;
 use crate::control::Code;
 
+/// Where the connection stands, and whether the broker sent a certificate, as `pledge status` says it.
+#[test]
+fn status_follows_the_connection_and_counts_only_a_certificate_for_the_key_there_is() {
+    let mut w = W::new();
+    let status = |w: &W| crate::status::of(&w.lab.rig.shared);
+    let certified = |w: &W| status(w)["purposes"][0]["certificate"].clone();
+    assert_eq!((&status(&w)["broker"]["connected"], certified(&w)), (&json!(false), json!(false)));
+    w.sign_in();
+    let broker = status(&w)["broker"].clone();
+    assert_eq!((&broker["connected"], &broker["standing"]), (&json!(true), &json!(false)));
+    assert!(broker["since"].is_string());
+    let mut content = w.content();
+    content.certificates = vec![w.certificate("confirmed")];
+    w.send_standing(&content);
+    assert_eq!((&status(&w)["broker"]["standing"], certified(&w)), (&json!(true), json!(true)));
+    assert_eq!(status(&w)["purposes"][1]["certificate"], false, "none for the automatic key");
+    let text = crate::status::text(&status(&w));
+    assert!(text.contains("connected since ") && text.contains("  certified\n"), "{text}");
+    w.disconnect();
+    assert_eq!(status(&w)["broker"]["connected"], false);
+    // A certificate of a key that is gone is not the new key's.
+    let shared = &w.lab.rig.shared;
+    let old = shared.key_with_purpose("confirmed").expect("key").fingerprint;
+    let wait = crate::dialog::Wait::up_to(Duration::from_secs(60));
+    shared.retire_key(&old, &crate::holder::Ask { words: "retire", wait: &wait }).expect("retired");
+    w.lab.rig.key(crate::shared::KeyMeta::of_purpose("confirmed"));
+    let all = status(&w);
+    let confirmed = all["purposes"].as_array().expect("purposes").iter().find(|p| p["purpose"] == "confirmed");
+    assert_eq!(confirmed.expect("confirmed")["certificate"], false);
+}
+
+#[test]
+fn a_connection_that_cannot_be_made_is_told_apart_by_closed_codes() {
+    for (kind, code) in
+        [(std::io::ErrorKind::ConnectionRefused, "unreachable"), (std::io::ErrorKind::InvalidData, "tls")]
+    {
+        let lab = Lab::stage2();
+        let cfg =
+            SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
+        let link = crate::broker_link::start(&lab.rig.shared, cfg, Box::new(move || Err(kind.into())));
+        let end = std::time::Instant::now() + Duration::from_secs(15);
+        while link.status().last_failure.is_none() && std::time::Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        link.stop();
+        let status = link.status();
+        assert_eq!(status.last_failure.map(|(failure, _)| failure.as_str()), Some(code));
+        assert!(!status.connected && status.since.is_some());
+    }
+}
+
 const BINDING: Secret32 = [7; 32];
 const NONCE: Secret32 = [9; 32];
 

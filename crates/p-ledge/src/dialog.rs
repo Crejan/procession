@@ -277,6 +277,8 @@ pub struct Scripted {
     pub shown: Mutex<Vec<String>>,
     /// Where a held dialog that was cancelled stops before it closes.
     closing: Mutex<Option<crate::testing::Gate>>,
+    /// What happens once, while the next dialog is open.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// One scripted answer.
@@ -298,7 +300,13 @@ impl Scripted {
             answers: Mutex::new(answers.into_iter().collect()),
             shown: Mutex::new(Vec::new()),
             closing: Mutex::default(),
+            meanwhile: Mutex::default(),
         }
+    }
+
+    /// Runs `what` while the next dialog is open, before it is answered.
+    pub(crate) fn meanwhile(&self, what: impl FnOnce() + Send + 'static) {
+        *self.meanwhile.lock().expect("lock") = Some(Box::new(what));
     }
 
     /// From now on a held dialog that was cancelled closes only when `gate` lets it pass.
@@ -313,6 +321,10 @@ impl Scripted {
 
     fn next(&self, text: String) -> Outcome<Answer> {
         self.shown.lock().expect("lock").push(text);
+        let meanwhile = self.meanwhile.lock().expect("lock").take();
+        if let Some(what) = meanwhile {
+            what();
+        }
         self.answers.lock().expect("lock").pop_front().unwrap_or(Outcome::Unavailable)
     }
 

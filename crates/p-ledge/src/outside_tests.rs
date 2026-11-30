@@ -41,6 +41,13 @@ fn the_text_forms_print_nothing_raw() {
     for probe in PROBES {
         assert_clean(&crate::cli::history_line(&with_probe(probe)), "history");
         assert_clean(&crate::outside::text(probe), "text");
+        let status = json!({
+            "version": probe, "release": probe, "commit": probe, "person": probe, "site": probe,
+            "broker": {"address": probe, "server_name": probe, "connected": false, "since": probe,
+                "last_failure": probe, "last_failure_at": probe},
+            "purposes": [{"purpose": probe, "fingerprint": probe}],
+        });
+        assert_clean(&crate::status::text(&status), "status");
     }
     for kind in ["signing-request", "request", "received", "lost", "event"] {
         let mut entry = with_probe("a\u{85}b\u{202e}");

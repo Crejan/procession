@@ -4,6 +4,7 @@
 use std::fmt;
 
 use ring::hmac;
+use serde_json::Value;
 
 use crate::strict::FormatError;
 
@@ -28,8 +29,36 @@ impl Tagged {
     }
 }
 
-/// A one-time code: 80 bits. Cannot be printed.
+/// Overwrites what held a secret, before it is freed.
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    // Keeps the compiler from dropping a write nothing reads.
+    std::hint::black_box(bytes);
+}
+
+/// [`wipe`], of a string that is no longer needed.
+pub(crate) fn wipe_string(text: String) {
+    wipe(&mut text.into_bytes());
+}
+
+/// [`wipe`], of every string in a message that is no longer needed.
+pub(crate) fn wipe_value(value: Value) {
+    match value {
+        Value::String(text) => wipe_string(text),
+        Value::Array(items) => items.into_iter().for_each(wipe_value),
+        Value::Object(members) => members.into_iter().for_each(|(_, member)| wipe_value(member)),
+        _ => {}
+    }
+}
+
+/// A one-time code: 80 bits. Cannot be printed; overwritten when it is dropped.
 pub struct SetupCode([u8; BYTES]);
+
+impl Drop for SetupCode {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
 
 impl fmt::Debug for SetupCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

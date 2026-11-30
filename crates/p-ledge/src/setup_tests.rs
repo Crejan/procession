@@ -1,0 +1,710 @@
+//! `pledge setup` and `pledge status` over `control.sock`, and what the command line does with them: in temporary
+//! directories, with bundles made here, against stand-ins.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
+
+use crate::cli::Failure;
+use crate::config::Config;
+use crate::control::{Client, Code};
+use crate::dialog::{Answer, Outcome};
+use crate::enrolment::Enrolment;
+use crate::holder::KeyType;
+use crate::holder_double::{ScriptedHolder, Step};
+use crate::record::Record;
+use crate::setup::PURPOSES;
+use crate::setup_client::{Surroundings, with_code};
+use crate::setup_code::{SetupCode, Tagged};
+use crate::shared::KeyMeta;
+use crate::site_bundle::SiteBundle;
+use crate::terminal::Typed;
+use crate::testing::{Rig, TestDir, write_settings};
+
+const CODE: &str = "TEST-CODE-ONLY-2345";
+const EXAMPLE: &[u8] = include_bytes!("../contrib/jan-home.pledge");
+const TLS_ROOT: &str = include_str!("../testdata/tls_root.pem");
+const OTHER_KEY: &str = include_str!("../testdata/other_key.pub");
+// The example bundle's anchors, as `openssl x509 -fingerprint -sha256` and `ssh-keygen -l` print them.
+const FINGERPRINTS: [&str; 3] = [
+    "TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F",
+    "approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM",
+    "SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI",
+];
+
+const YES: Outcome<Answer> = Outcome::Answer(Answer::Yes(true));
+const NO: Outcome<Answer> = Outcome::Answer(Answer::Yes(false));
+
+fn code() -> SetupCode {
+    SetupCode::parse(CODE).expect("code")
+}
+
+/// The example's document, on a broker's address where nothing listens, good for a day by the rig's clock.
+fn doc() -> Value {
+    let envelope: Value = serde_json::from_slice(EXAMPLE).expect("json");
+    let doc = STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64");
+    let mut doc: Value = serde_json::from_slice(&doc).expect("json");
+    doc["broker"]["address"] = "127.0.0.1:1".into();
+    doc["expires"] = at(86_400);
+    doc
+}
+
+/// The time `seconds` after the rig's clock.
+fn at(seconds: i64) -> Value {
+    p_act::Timestamp::from_unix(1_800_000_000 + seconds).expect("time").to_string().into()
+}
+
+fn seal(doc: &Value) -> Vec<u8> {
+    let doc = doc.to_string();
+    let mac = code().tag(Tagged::PledgeSetup, doc.as_bytes());
+    json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)}).to_string().into_bytes()
+}
+
+fn bundle() -> Vec<u8> {
+    seal(&doc())
+}
+
+fn connect(rig: &Rig) -> UnixStream {
+    let (client, server) = UnixStream::pair().expect("pair");
+    let shared = Arc::clone(&rig.shared);
+    thread::spawn(move || crate::control::serve(&shared, server));
+    client
+}
+
+fn call(rig: &Rig, name: &str, args: &Value) -> Value {
+    let mut stream = connect(rig);
+    let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": name, "args": args});
+    stream.write_all(format!("{line}\n").as_bytes()).expect("write");
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).expect("read");
+    serde_json::from_str(&reply).expect("json")
+}
+
+fn setup_with(rig: &Rig, bundle: &[u8], code: &str) -> Value {
+    call(rig, "setup", &json!({"bundle": STANDARD.encode(bundle), "code": code}))
+}
+
+fn setup(rig: &Rig, bundle: &[u8]) -> Value {
+    setup_with(rig, bundle, CODE)
+}
+
+fn error(reply: &Value) -> &str {
+    reply["error"].as_str().unwrap_or("none")
+}
+
+/// A rig with `config` as its `config.json`.
+fn rig_with(answers: impl IntoIterator<Item = Outcome<Answer>>, config: &Value) -> Rig {
+    Rig::configured(answers, |dir| write_settings(&dir.join("config.json"), &config.to_string()))
+}
+
+/// Files, each with its mode and content.
+type Files = BTreeMap<PathBuf, (u32, Vec<u8>)>;
+
+/// Every file below `dir`.
+fn files(dir: &Path) -> Files {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("dir") {
+        let path = entry.expect("entry").path();
+        let meta = fs::symlink_metadata(&path).expect("meta");
+        if meta.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let content = fs::read(&path).unwrap_or_default();
+            found.insert(path, (meta.permissions().mode(), content));
+        }
+    }
+    found
+}
+
+/// What a test compares: the files, the record among them, and what pledge has in memory.
+fn state(rig: &Rig) -> (Files, usize, bool, Option<String>) {
+    let config = rig.shared.approvals.config();
+    (
+        files(rig.dir.path()),
+        rig.shared.keys.read().expect("keys").len(),
+        rig.shared.link().is_some(),
+        config.person.clone(),
+    )
+}
+
+fn stop(rig: &Rig) {
+    if let Some(link) = rig.shared.link() {
+        link.stop();
+    }
+}
+
+fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < end {
+        if f() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("not within 15 s: {what}");
+}
+
+/// Whether `text` holds the code, in any form a person or a program writes it.
+fn has_code(text: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    upper.contains(CODE) || upper.contains(&CODE.replace('-', "")) || upper.contains(&CODE.replace('-', " "))
+}
+
+#[test]
+fn a_setup_makes_four_keys_the_configuration_and_a_request_that_answers_the_bundle() {
+    let own = json!({
+        "hosts": [{"host": "a.example", "key": OTHER_KEY.trim()}],
+        "services": [{"host": "a.example", "name": "probe", "url": "http://127.0.0.1:8443/mcp"}],
+        "tls_root": TLS_ROOT, "deadline_seconds": 90, "max_waiting": 3,
+    });
+    let mut rig = rig_with([YES], &own);
+    let bundle = bundle();
+    let reply = setup(&rig, &bundle);
+    assert_eq!(reply["result"], "ok", "{reply}");
+
+    // The request opens under the same code and answers the bundle with the keys there are.
+    let file = STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64");
+    let request = Enrolment::open(&file, &code()).expect("opens under the same code");
+    let opened = SiteBundle::open(&bundle, &code()).expect("bundle");
+    let content = opened.content();
+    assert_eq!(
+        (&request.site, &request.person, &request.invite, request.bundle),
+        (&content.site, &content.person, &content.invite, opened.hash())
+    );
+    assert_eq!(request.at.unix(), 1_800_000_000, "by pledge's own clock");
+    let line = |purpose: &str| {
+        let line = rig.shared.key_with_purpose(purpose).expect("key").public_line();
+        line.rsplit_once(" pledge ").expect("comment").0.to_owned()
+    };
+    assert_eq!(
+        [&request.keys.confirmed, &request.keys.automatic, &request.keys.delegation, &request.keys.connection]
+            .map(ToString::to_string),
+        PURPOSES.map(line)
+    );
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 4);
+
+    // config.json: the person's own members as they were, the person and the broker from the bundle.
+    let path = rig.dir.path().join("config.json");
+    assert_eq!(fs::metadata(&path).expect("meta").permissions().mode() & 0o7777, 0o600);
+    let mut written: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+    let expected = json!({
+        "address": "127.0.0.1:1", "server_name": "page.example", "tls_root": TLS_ROOT,
+        "site_ca": doc()["approvals_ca"], "ssh_ca": doc()["ssh_ca"], "site": "home",
+    });
+    assert_eq!(written["broker"], expected);
+    assert_eq!(written["person"], "jan");
+    for member in ["person", "broker"] {
+        written.as_object_mut().expect("object").remove(member);
+    }
+    assert_eq!(written, own);
+    assert!(!rig.dir.path().join("config.json.new").exists());
+    Config::load(&path).expect("pledge starts on it");
+
+    // One question, which names everything; one entry, without the code and without the tag.
+    let shown = rig.shown();
+    let questions: Vec<&String> = shown.iter().filter(|text| text.starts_with("confirm ")).collect();
+    assert_eq!(questions.len(), 1, "{shown:?}");
+    for words in ["site: home", "person: jan", "broker: 127.0.0.1:1 (TLS name page.example)"]
+        .into_iter()
+        .chain(PURPOSES)
+        .chain(FINGERPRINTS)
+    {
+        assert!(questions[0].contains(words), "{words} is not in {}", questions[0]);
+    }
+    let record = rig.record();
+    let events: Vec<&str> = record.iter().filter_map(|e| e["event"].as_str()).collect();
+    assert_eq!(events[..5], ["key-created", "key-created", "key-created", "key-created", "setup"]);
+    let entry = record.iter().find(|e| e["event"] == "setup").expect("setup");
+    assert_eq!(entry["keys"]["connection"], rig.shared.key_with_purpose("connection").expect("key").fingerprint);
+    assert_eq!(entry["bundle"], opened.hash().to_string());
+    let kept = format!("{record:?}{shown:?}{}", String::from_utf8_lossy(&file));
+    assert!(!has_code(&kept), "{kept}");
+    let mac: Value = serde_json::from_slice(&bundle).expect("json");
+    assert!(!format!("{record:?}{shown:?}").contains(mac["mac"].as_str().expect("mac")));
+
+    // The broker link runs, without a restart.
+    let link = rig.shared.link().expect("started");
+    eventually("it tries the broker", || link.status().last_failure.is_some());
+    assert_eq!(link.status().last_failure.expect("failure").0.as_str(), "unreachable");
+    assert_eq!(rig.shared.approvals.config().max_waiting(), 3, "what was read at the start stays");
+    stop(&rig);
+
+    // A second setup says what there is, and a start finds it.
+    let before = files(&rig.dir.path().join("keys"));
+    rig.restart();
+    assert_eq!(error(&setup(&rig, &bundle)), "already-exists");
+    assert_eq!(files(&rig.dir.path().join("keys")), before);
+}
+
+#[test]
+fn a_bundle_or_a_code_that_is_not_good_makes_nothing_and_asks_nobody() {
+    let expired = seal(&{
+        let mut doc = doc();
+        doc["expires"] = at(0);
+        doc
+    });
+    let with = |member: &str, value: Value| {
+        let mut doc = doc();
+        doc[member] = value;
+        seal(&doc)
+    };
+    let changed = {
+        let mut envelope: Value = serde_json::from_slice(&bundle()).expect("json");
+        let mut doc = doc();
+        doc["person"] = "eve".into();
+        envelope["doc"] = STANDARD.encode(doc.to_string()).into();
+        envelope.to_string().into_bytes()
+    };
+    for (what, file, typed, expected) in [
+        ("another code", bundle(), "TEST-CODE-ONLY-2346", "tag-mismatch"),
+        ("a document changed on its way", changed, CODE, "tag-mismatch"),
+        ("a code with a 0", bundle(), "TEST-C0DE-ONLY-2345", "bad-code"),
+        ("a code that is too short", bundle(), "TEST-CODE-ONLY", "bad-code"),
+        ("no code", bundle(), "", "bad-code"),
+        ("no envelope", b"{}".to_vec(), CODE, "bad-bundle"),
+        ("no JSON", b"PK\x03\x04".to_vec(), CODE, "bad-bundle"),
+        ("an unknown member under a good tag", with("extra", json!(1)), CODE, "bad-bundle"),
+        ("the SSH CA is the approvals CA", with("ssh_ca", doc()["approvals_ca"].clone()), CODE, "bad-bundle"),
+        ("expired this second", expired, CODE, "expired"),
+        ("a VPN profile", with("vpn", STANDARD.encode("x").into()), CODE, "not-built"),
+    ] {
+        let rig = Rig::new([YES]);
+        let before = state(&rig);
+        let reply = setup_with(&rig, &file, typed);
+        assert_eq!(error(&reply), expected, "{what}");
+        assert_eq!(state(&rig), before, "{what}");
+        assert_eq!(rig.shown(), Vec::<String>::new(), "{what}");
+        assert!(!has_code(&reply.to_string()), "{what}: {reply}");
+    }
+    let rig = Rig::new([YES]);
+    for args in [json!({}), json!({"bundle": "?", "code": CODE}), json!({"bundle": "", "code": CODE, "path": "/x"})] {
+        assert_eq!(error(&call(&rig, "setup", &args)), "bad-arguments", "{args}");
+    }
+}
+
+#[test]
+fn another_person_site_broker_or_anchor_makes_nothing_and_changes_no_file() {
+    let same = || {
+        let doc = doc();
+        json!({"person": "jan", "broker": {
+            "address": "127.0.0.1:1", "server_name": "page.example", "tls_root": TLS_ROOT,
+            "site_ca": doc["approvals_ca"], "ssh_ca": doc["ssh_ca"], "site": "home",
+        }})
+    };
+    let other_root = TLS_ROOT.replacen("MIIB", "MIIC", 1);
+    let cases = [
+        ("person", "/person", json!("eve"), "other-person"),
+        ("site", "/broker/site", json!("lab"), "other-site"),
+        ("address", "/broker/address", json!("127.0.0.1:2"), "other-broker"),
+        ("TLS name", "/broker/server_name", json!("other.example"), "other-broker"),
+        ("TLS root", "/broker/tls_root", json!(other_root), "other-anchor"),
+        ("approvals CA", "/broker/site_ca", json!(OTHER_KEY.trim()), "other-anchor"),
+        ("SSH CA", "/broker/ssh_ca", json!(OTHER_KEY.trim()), "other-anchor"),
+    ];
+    for (what, member, value, expected) in cases {
+        let mut config = same();
+        *config.pointer_mut(member).expect("member") = value;
+        // As it was read at the start, though it lies there no more, and as it lies there when the setup comes.
+        let running = rig_with([YES], &config);
+        fs::remove_file(running.dir.path().join("config.json")).expect("removed");
+        let on_disk = rig_with([YES], &json!({}));
+        write_settings(&on_disk.dir.path().join("config.json"), &config.to_string());
+        for (when, rig) in [("running", running), ("on disk", on_disk)] {
+            let before = state(&rig);
+            assert_eq!(error(&setup(&rig, &bundle())), expected, "{what}, {when}");
+            assert_eq!(state(&rig), before, "{what}, {when}");
+            assert_eq!(rig.shown(), Vec::<String>::new(), "{what}, {when}");
+        }
+    }
+    // The same person and site, and no key: what a failure in the middle and the retiring of its keys leave.
+    let rig = rig_with([YES], &same());
+    assert_eq!(setup(&rig, &bundle())["result"], "ok");
+    stop(&rig);
+    // A configuration nobody can vouch for is not written over.
+    for spoil in ["link", "garbage"] {
+        let rig = rig_with([YES], &json!({}));
+        let path = rig.dir.path().join("config.json");
+        if spoil == "link" {
+            fs::rename(&path, rig.dir.path().join("elsewhere.json")).expect("rename");
+            std::os::unix::fs::symlink("elsewhere.json", &path).expect("symlink");
+        } else {
+            write_settings(&path, "garbage");
+        }
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &bundle())), "bad-config", "{spoil}");
+        assert_eq!(state(&rig), before, "{spoil}");
+    }
+}
+
+#[test]
+fn a_purpose_that_has_a_key_makes_nothing() {
+    for purpose in PURPOSES {
+        let rig = Rig::new([YES]);
+        rig.key(KeyMeta::of_purpose(purpose));
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &bundle())), "already-exists", "{purpose}");
+        assert_eq!(state(&rig), before, "{purpose}");
+        assert_eq!(rig.shown(), Vec::<String>::new(), "{purpose}");
+    }
+    // A shared key is none of the four.
+    let rig = Rig::new([YES]);
+    rig.shared_key();
+    assert_eq!(setup(&rig, &bundle())["result"], "ok");
+    stop(&rig);
+}
+
+#[test]
+fn without_the_persons_yes_nothing_is_made() {
+    for (answer, expected) in
+        [(NO, "presence-denied"), (Outcome::Timeout, "presence-denied"), (Outcome::Unavailable, "unavailable")]
+    {
+        let rig = Rig::new([answer]);
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &bundle())), expected);
+        assert_eq!(state(&rig), before, "{answer:?}");
+    }
+    // Where the holder asks: no in the question, or no, no finger and a locked screen at the presence check.
+    for (answer, step, expected) in [
+        (NO, Step::Yes, "presence-denied"),
+        (YES, Step::Cancel, "presence-denied"),
+        (YES, Step::NotRecognised, "unavailable"),
+        (YES, Step::Locked, "unavailable"),
+        (YES, Step::Die, "unavailable"),
+    ] {
+        let (holder, script) = ScriptedHolder::new();
+        let rig = Rig::with_holder([answer], Box::new(holder));
+        script.push(step);
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &bundle())), expected, "{step:?}");
+        assert_eq!(state(&rig), before, "{step:?}");
+        assert_eq!(rig.shared.keys.read().expect("keys").len(), 0);
+    }
+}
+
+#[test]
+fn a_holder_that_asks_is_asked_once_with_words_that_always_fit() {
+    let (holder, script) = ScriptedHolder::new();
+    let rig = Rig::with_holder([YES], Box::new(holder));
+    script.push(Step::Yes);
+    let reply = setup(&rig, &bundle());
+    assert_eq!(reply["result"], "ok", "{reply}");
+    stop(&rig);
+    let words = "set up pledge for jan at the site home: make the keys confirmed, automatic, delegation and connection";
+    assert_eq!(script.prompts(), [words], "one presence check for the four keys and the request's signature");
+    assert_eq!(rig.shown().iter().filter(|text| text.starts_with("confirm ")).count(), 1);
+    let longest = crate::setup::words(&"j".repeat(32), &"s".repeat(32));
+    assert!(crate::holder::words_fit(&longest), "{} characters", longest.chars().count());
+}
+
+#[test]
+fn a_question_whose_asker_has_gone_closes_and_makes_nothing() {
+    let rig = Rig::new([Outcome::Answer(Answer::Hold)]);
+    let before = state(&rig);
+    let done = Arc::new(AtomicBool::new(false));
+    let (client, server) = UnixStream::pair().expect("pair");
+    let (shared, over) = (Arc::clone(&rig.shared), Arc::clone(&done));
+    thread::spawn(move || {
+        crate::control::serve(&shared, server);
+        over.store(true, Ordering::SeqCst);
+    });
+    let args = json!({"bundle": STANDARD.encode(bundle()), "code": CODE});
+    let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": "setup", "args": args});
+    (&client).write_all(format!("{line}\n").as_bytes()).expect("write");
+    eventually("the question is open", || !rig.shown().is_empty());
+    assert!(!done.load(Ordering::SeqCst), "it waits while the asker is there");
+    drop(client);
+    eventually("the question closes", || done.load(Ordering::SeqCst));
+    assert_eq!(state(&rig), before);
+}
+
+#[test]
+fn what_changes_while_the_question_is_open_is_looked_at_again() {
+    // A key of one of the purposes.
+    let rig = Rig::new([YES]);
+    let shared = Arc::clone(&rig.shared);
+    rig.dialogs.meanwhile(move || {
+        shared.create_key(KeyType::Ed25519, KeyMeta::of_purpose("automatic")).expect("key");
+    });
+    assert_eq!(error(&setup(&rig, &bundle())), "already-exists");
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 1);
+    assert!(!rig.dir.path().join("config.json").exists());
+    // The configuration.
+    let rig = Rig::new([YES]);
+    let path = rig.dir.path().join("config.json");
+    rig.dialogs.meanwhile(move || write_settings(&path, r#"{"person":"eve"}"#));
+    assert_eq!(error(&setup(&rig, &bundle())), "other-person");
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 0);
+    // And `keys create` itself makes no second key of a purpose.
+    let rig = Rig::new([YES]);
+    let shared = Arc::clone(&rig.shared);
+    rig.dialogs.meanwhile(move || {
+        shared.create_key(KeyType::Ed25519, KeyMeta::of_purpose("automatic")).expect("key");
+    });
+    assert_eq!(error(&call(&rig, "keys.create", &json!({"purpose": "automatic"}))), "already-exists");
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 1);
+}
+
+#[test]
+fn a_failure_after_the_keys_configures_nothing_and_a_second_setup_says_what_there_is() {
+    // Nothing can be prepared: not one key.
+    let rig = Rig::new([YES]);
+    let mode = |m: u32| fs::set_permissions(rig.dir.path(), fs::Permissions::from_mode(m)).expect("chmod");
+    mode(0o500);
+    let reply = setup(&rig, &bundle());
+    mode(0o700);
+    assert_eq!(error(&reply), "unavailable");
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 0);
+    // The record cannot be written: the keys are there, and nothing names the broker.
+    let rig = Rig::new([YES, YES]);
+    *rig.shared.record.lock().expect("lock") = Record::failing();
+    assert_eq!(error(&setup(&rig, &bundle())), "unfinished");
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 4);
+    assert!(!rig.dir.path().join("config.json").exists() && !rig.dir.path().join("config.json.new").exists());
+    assert!(rig.shared.link().is_none() && rig.shared.approvals.config().broker.is_none());
+    assert_eq!(error(&setup(&rig, &bundle())), "already-exists");
+    let status = call(&rig, "status", &json!({}));
+    assert!(
+        status["data"]["purposes"].as_array().expect("purposes").iter().all(|p| p["fingerprint"].is_string()),
+        "{status}"
+    );
+}
+
+/// The command line against `rig`, with `CODE` typed, the bundle in a directory of its own and a `PATH` of stand-ins.
+struct Desk {
+    rig: Rig,
+    dir: TestDir,
+}
+
+impl Desk {
+    fn new(answers: impl IntoIterator<Item = Outcome<Answer>>) -> Self {
+        let dir = TestDir::new("setup-desk");
+        fs::create_dir(dir.path().join("bin")).expect("bin");
+        fs::create_dir(dir.path().join("home")).expect("home");
+        Self { rig: Rig::new(answers), dir }
+    }
+
+    /// A stand-in for `claude` that writes its arguments, one a line, and ends with `exit`.
+    fn claude(&self, exit: u8) {
+        let path = self.dir.path().join("bin/claude");
+        let args = self.dir.path().join("args");
+        fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {exit}\n", args.display()))
+            .expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+
+    fn claude_args(&self) -> Option<Vec<String>> {
+        let text = fs::read_to_string(self.dir.path().join("args")).ok()?;
+        Some(text.lines().map(str::to_owned).collect())
+    }
+
+    fn run_on(&self, path: OsString, bundle: &[u8], typed: &str) -> (Result<u8, Failure>, String) {
+        let file = self.dir.path().join("a bundle.pledge");
+        fs::write(&file, bundle).expect("bundle");
+        let around = Surroundings { home: Some(self.dir.path().join("home").into()), path: Some(path) };
+        let mut client = Client::from_stream(connect(&self.rig));
+        let mut out = Vec::new();
+        let done = with_code(&mut client, &file, bundle, Typed::of(typed), &around, &mut out);
+        stop(&self.rig);
+        (done, String::from_utf8(out).expect("UTF-8"))
+    }
+
+    fn run(&self, bundle: &[u8], typed: &str) -> (Result<u8, Failure>, String) {
+        self.run_on(self.dir.path().join("bin").into(), bundle, typed)
+    }
+
+    fn enrolment(&self) -> PathBuf {
+        self.dir.path().join("jan-home.enrolment")
+    }
+}
+
+fn message(done: &Result<u8, Failure>) -> (&'static str, &str) {
+    match done {
+        Ok(0) => ("done", ""),
+        Ok(_) => ("ended with another code", ""),
+        Err(Failure::Usage(m)) => ("usage", m),
+        Err(Failure::Refused(m)) => ("refused", m),
+        Err(Failure::Failed(m)) => ("failed", m),
+    }
+}
+
+#[test]
+fn the_command_writes_the_request_beside_the_bundle_and_says_what_it_runs() {
+    let desk = Desk::new([YES]);
+    desk.claude(0);
+    let (done, out) = desk.run(&bundle(), "test code only 2345");
+    assert_eq!(message(&done), ("done", ""), "{out}");
+    let path = desk.enrolment();
+    assert_eq!(fs::metadata(&path).expect("written").permissions().mode() & 0o7777, 0o600);
+    Enrolment::open(&fs::read(&path).expect("read"), &code()).expect("opens under the same code");
+    let socket = desk.dir.path().join("home/.pact/work.sock").display().to_string();
+    let expected = ["mcp", "add", "--scope", "user", "approvals", "--", "pact", "stdio", "--socket", &socket];
+    assert_eq!(desk.claude_args().expect("claude ran"), expected);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "pledge is set up for jan at the site home.");
+    assert_eq!(lines[1], format!("Send this file to the administrator: {}", path.display()));
+    assert!(lines[2].contains("pinned the release v0.2.0-mac") && lines[2].contains("no release"), "{out}");
+    let program = desk.dir.path().join("bin/claude");
+    assert_eq!(
+        lines[3],
+        format!("Registering pact with Claude Code, running: {} {}", program.display(), expected.join(" "))
+    );
+    assert!(!has_code(&out), "{out}");
+}
+
+#[test]
+fn without_claude_or_with_one_that_fails_the_setup_is_done_and_the_line_is_printed() {
+    let line = "claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock";
+    let failing = Desk::new([YES]);
+    failing.claude(1);
+    let absent = Desk::new([YES]);
+    // Not looked at: an entry that is relative to the directory pledge runs in, though a `claude` is there.
+    let relative = Desk::new([YES]);
+    relative.claude(0);
+    let up = format!("{}{}", "../".repeat(40), relative.dir.path().join("bin").display());
+    assert!(Path::new(&up).join("claude").exists());
+    for (desk, path) in [
+        (&failing, failing.dir.path().join("bin").into_os_string()),
+        (&absent, absent.dir.path().join("bin").into_os_string()),
+        (&relative, OsString::from(format!(":.:{up}"))),
+    ] {
+        let (done, out) = desk.run_on(path, &bundle(), CODE);
+        assert_eq!(message(&done), ("done", ""), "{out}");
+        assert!(desk.enrolment().exists());
+        assert!(out.lines().last().is_some_and(|last| last.ends_with(line)), "{out}");
+    }
+    assert!(failing.claude_args().is_some() && absent.claude_args().is_none() && relative.claude_args().is_none());
+}
+
+#[test]
+fn a_request_file_that_is_there_is_never_replaced_and_then_nothing_is_made() {
+    let desk = Desk::new([YES]);
+    desk.claude(0);
+    fs::write(desk.enrolment(), "somebody's").expect("write");
+    let before = state(&desk.rig);
+    let (done, out) = desk.run(&bundle(), CODE);
+    let (kind, text) = message(&done);
+    assert!(kind == "failed" && text.contains("is not replaced"), "{kind} {text}");
+    assert_eq!(fs::read_to_string(desk.enrolment()).expect("read"), "somebody's");
+    assert_eq!(state(&desk.rig), before);
+    assert!(desk.rig.shown().is_empty() && desk.claude_args().is_none() && out.is_empty(), "{out}");
+}
+
+#[test]
+fn a_refusal_leaves_no_file_runs_nothing_and_says_what_to_do_without_the_code() {
+    let mut expired = doc();
+    expired["expires"] = at(-1);
+    let mut vpn = doc();
+    vpn["vpn"] = STANDARD.encode(vec![0_u8; 100 * 1024]).into();
+    for (what, file, typed, answers, told) in [
+        ("a wrong code", bundle(), "TEST-CODE-ONLY-2346", vec![YES], "do not belong together"),
+        ("no code", bundle(), "TEST-CODE-0NLY-2345", vec![YES], "not a one-time code"),
+        ("expired", seal(&expired), CODE, vec![YES], "has expired"),
+        ("a VPN profile, too large for a line", seal(&vpn), CODE, vec![YES], "VPN profile"),
+        ("declined", bundle(), CODE, vec![NO], "did not say yes"),
+    ] {
+        let desk = Desk::new(answers);
+        desk.claude(0);
+        let before = state(&desk.rig);
+        let (done, out) = desk.run(&file, typed);
+        let (kind, text) = message(&done);
+        assert!(kind == "refused" && text.contains(told), "{what}: {kind} {text}");
+        assert!(text.contains("Nothing was made"), "{what}: {text}");
+        assert!(!has_code(text) && out.is_empty(), "{what}: {text}{out}");
+        assert!(!desk.enrolment().exists() && desk.claude_args().is_none(), "{what}");
+        assert_eq!(state(&desk.rig), before, "{what}");
+    }
+    let desk = Desk::new([YES]);
+    desk.rig.key(KeyMeta::of_purpose("confirmed"));
+    let (done, _) = desk.run(&bundle(), CODE);
+    let (kind, text) = message(&done);
+    assert!(kind == "refused" && text.contains("setup replaces no key"), "{kind} {text}");
+    assert!(!desk.enrolment().exists());
+}
+
+#[test]
+fn every_code_a_setup_is_refused_with_has_words_that_are_shown_whole() {
+    for code in [
+        Code::BadCode,
+        Code::TagMismatch,
+        Code::BadBundle,
+        Code::Expired,
+        Code::OtherPerson,
+        Code::OtherSite,
+        Code::OtherBroker,
+        Code::OtherAnchor,
+        Code::NotBuilt,
+        Code::BadConfig,
+        Code::PresenceDenied,
+        Code::Unavailable,
+        Code::Unfinished,
+    ] {
+        let words = crate::setup_client::words(code.as_str()).unwrap_or_else(|| panic!("{code:?} has no words"));
+        assert_eq!(crate::outside::bounded(words, 300), words, "{code:?}");
+    }
+}
+
+#[test]
+fn status_shows_what_there_is_and_asks_nobody() {
+    let rig = Rig::new([]);
+    let status = call(&rig, "status", &json!({}))["data"].clone();
+    for member in ["person", "site", "broker", "release"] {
+        assert!(status[member].is_null(), "{member}: {status}");
+    }
+    assert_eq!(
+        status["purposes"],
+        json!([
+            {"purpose": "confirmed", "fingerprint": null, "certificate": false, "ended": false, "blocked": false},
+            {"purpose": "automatic", "fingerprint": null, "certificate": false, "ended": false, "blocked": false},
+            {"purpose": "delegation", "fingerprint": null, "certificate": null, "ended": false, "blocked": false},
+            {"purpose": "connection", "fingerprint": null, "certificate": null, "ended": false, "blocked": false},
+        ])
+    );
+    assert_eq!(status["delegations"], json!({"active": 0, "all": 0}));
+    assert_eq!(status["commit"], env!("BUILT_FROM"));
+    assert!(rig.shown().is_empty());
+
+    let rig = Rig::new([YES]);
+    assert_eq!(setup(&rig, &bundle())["result"], "ok");
+    stop(&rig);
+    let asked = rig.shown().len();
+    let status = call(&rig, "status", &json!({}))["data"].clone();
+    assert_eq!((&status["person"], &status["site"]), (&json!("jan"), &json!("home")));
+    let broker = &status["broker"];
+    assert_eq!(
+        (&broker["address"], &broker["server_name"], &broker["connected"]),
+        (&json!("127.0.0.1:1"), &json!("page.example"), &json!(false))
+    );
+    assert_eq!(broker["since"], at(0));
+    let text = crate::status::text(&status);
+    let fingerprint = rig.shared.key_with_purpose("confirmed").expect("key").fingerprint;
+    for line in [
+        "person: jan",
+        "site: home",
+        "broker: 127.0.0.1:1 (page.example), not connected since ",
+        &format!("  confirmed  {fingerprint}  no certificate from the broker"),
+        "delegations: 0 active of 0",
+    ] {
+        assert!(text.lines().any(|l| l.starts_with(line)), "{line:?} is not in\n{text}");
+    }
+    assert!(!has_code(&status.to_string()));
+    assert_eq!(rig.shown().len(), asked, "nobody is asked");
+}
+
+#[test]
+fn the_version_names_the_release_only_if_it_is_one() {
+    use crate::version::words;
+    assert_eq!(words("0.0.0", Some("release-1"), "0123456789ab"), "0.0.0 (release release-1, built from 0123456789ab)");
+    assert_eq!(words("0.0.0", None, "0123456789ab"), "0.0.0 (no release, built from 0123456789ab)");
+}

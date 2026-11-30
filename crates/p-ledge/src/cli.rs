@@ -1,9 +1,9 @@
-//! The command line: `pledge serve`, `keys`, `programs`, `history`, and the
+//! The command line: `pledge serve`, `setup`, `status`, `keys`, `programs`, `agents`, `history`, and the
 //! hidden `key-holder`. Exit codes: 0 done, 2 usage, 3 failed, 4 refused (a
 //! rule or the person said no).
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use crate::outside;
 use crate::paths::Paths;
 use crate::record::read_and_verify;
 use crate::serve::{self, Config as ServeConfig};
-use crate::version;
+use crate::{setup_client, status, version};
 
 /// One verb of the command line.
 pub struct Verb {
@@ -32,6 +32,11 @@ pub struct Verb {
 /// starts it.
 pub const VERBS: &[Verb] = &[
     Verb { name: "serve", summary: "run pledge: the SSH agent socket, the dialogs, the record (keys in files)" },
+    Verb {
+        name: "setup",
+        summary: "set pledge up from a site bundle and its one-time code: four keys, config.json, the enrolment request",
+    },
+    Verb { name: "status", summary: "who and what this pledge is set up for, and how it stands with the broker" },
     Verb { name: "keys", summary: "list the keys, make one (shared, bound), retire one" },
     Verb { name: "programs", summary: "list the local programs and admit, block or forget one" },
     Verb {
@@ -53,6 +58,8 @@ pub fn usage() -> String {
     }
     text.push_str(
         "\nserve    [--state-dir D] [--socket-dir D] [--known-hosts FILE]...\n\
+         setup    BUNDLE\n\
+         status   [--format json]\n\
          keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT\n\
          programs list | admit PROGRAM | block PROGRAM | forget PROGRAM\n\
          agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
@@ -96,6 +103,8 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     let result = match verb.as_str() {
         "serve" => serve_verb(args),
         "key-holder" => holder_verb(args),
+        "setup" => setup_verb(args),
+        "status" => status_verb(args),
         "keys" => keys_verb(args),
         "programs" => programs_verb(args),
         "history" => history_verb(args),
@@ -181,7 +190,29 @@ fn holder_verb(mut args: Vec<String>) -> Done {
     Ok(0)
 }
 
-fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
+fn setup_verb(mut args: Vec<String>) -> Done {
+    let paths = paths(&mut args)?;
+    match args.as_slice() {
+        [bundle] if !bundle.starts_with('-') => setup_client::run(&paths, Path::new(bundle)),
+        // Never echoed: what stands here may be the code, typed where it does not belong.
+        _ => Err(Failure::Usage("setup BUNDLE; the one-time code is asked for, it is no argument".into())),
+    }
+}
+
+fn status_verb(mut args: Vec<String>) -> Done {
+    let paths = paths(&mut args)?;
+    let json_out = take_value(&mut args, "--format").as_deref() == Some("json");
+    no_more(&args)?;
+    let data = client(&paths)?.call("status", json!({}))?;
+    if json_out {
+        println!("{}", outside::json(&data));
+    } else {
+        print!("{}", status::text(&data));
+    }
+    Ok(0)
+}
+
+pub(crate) fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
     Ok(Client::connect(&paths.control_socket())?)
 }
 
@@ -312,7 +343,18 @@ pub(crate) fn history_line(entry: &Value) -> String {
         }
         Some("event") => {
             add("", text("event"));
-            for name in ["program", "purpose", "key_fingerprint", "count", "delegation", "by", "broker", "why"] {
+            for name in [
+                "site",
+                "person",
+                "program",
+                "purpose",
+                "key_fingerprint",
+                "count",
+                "delegation",
+                "by",
+                "broker",
+                "why",
+            ] {
                 add(&format!("{name}="), text(name));
             }
         }

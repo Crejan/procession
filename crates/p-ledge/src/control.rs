@@ -14,8 +14,10 @@
 //! alone.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::io::AsRawFd as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -27,6 +29,8 @@ use crate::delegations::Delegation;
 use crate::dialog::{Outcome, Wait};
 use crate::holder::{Ask, Ending, KeyType, Protection};
 use crate::policy::{Admission, Policy, Standing, login_use};
+use crate::setup::PURPOSES;
+use crate::setup_code::{wipe, wipe_value};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
 
 /// The longest line, on every transport.
@@ -120,8 +124,9 @@ impl LineReader {
 fn write_line(stream: &mut UnixStream, message: &Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(message).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    stream.write_all(&bytes)?;
-    stream.flush()
+    let written = stream.write_all(&bytes).and_then(|()| stream.flush());
+    wipe(&mut bytes);
+    written
 }
 
 /// A command, as the client sends it.
@@ -165,6 +170,28 @@ pub enum Code {
     BrokerUnavailable,
     /// The broker refused to register the delegation.
     BrokerRefused,
+    /// `setup`: what was typed is not a one-time code.
+    BadCode,
+    /// `setup`: the tag does not verify: another code, or another bundle than the one that was sent.
+    TagMismatch,
+    /// `setup`: what was sent is not a site bundle, or one pledge cannot use.
+    BadBundle,
+    /// `setup`: the bundle has expired.
+    Expired,
+    /// `setup`: `config.json` is another person's.
+    OtherPerson,
+    /// `setup`: `config.json` is another site's.
+    OtherSite,
+    /// `setup`: `config.json` names another broker.
+    OtherBroker,
+    /// `setup`: an anchor in `config.json` is another one.
+    OtherAnchor,
+    /// `setup`: the bundle holds something this pledge does not do yet.
+    NotBuilt,
+    /// `setup`: `config.json` cannot be read, or would not be.
+    BadConfig,
+    /// `setup`: it ended after it began to make keys.
+    Unfinished,
 }
 
 impl Code {
@@ -181,13 +208,24 @@ impl Code {
             Self::Unavailable => "unavailable",
             Self::BrokerUnavailable => "broker-unavailable",
             Self::BrokerRefused => "broker-refused",
+            Self::BadCode => "bad-code",
+            Self::TagMismatch => "tag-mismatch",
+            Self::BadBundle => "bad-bundle",
+            Self::Expired => "expired",
+            Self::OtherPerson => "other-person",
+            Self::OtherSite => "other-site",
+            Self::OtherBroker => "other-broker",
+            Self::OtherAnchor => "other-anchor",
+            Self::NotBuilt => "not-built",
+            Self::BadConfig => "bad-config",
+            Self::Unfinished => "unfinished",
         }
     }
 }
 
 /// Serves one connection until it ends. The caller has checked that the peer
 /// is the person's own user.
-pub fn serve(shared: &Shared, stream: UnixStream) {
+pub fn serve(shared: &Arc<Shared>, stream: UnixStream) {
     // Delegations started on this connection whose bundle was not reported
     // written: if the connection ends first, they are withdrawn.
     let mut pending: Vec<Delegation> = Vec::new();
@@ -198,18 +236,21 @@ pub fn serve(shared: &Shared, stream: UnixStream) {
     }
 }
 
-fn serve_commands(shared: &Shared, mut stream: UnixStream, pending: &mut Vec<Delegation>) {
+fn serve_commands(shared: &Arc<Shared>, mut stream: UnixStream, pending: &mut Vec<Delegation>) {
     let Ok(mut lines) = LineReader::new(&stream) else { return };
     let protocol_error = |stream: &mut UnixStream, error: &str| {
         let _ = write_line(stream, &json!({"schema_version": SCHEMA_VERSION, "type": "error", "error": error}));
     };
     loop {
-        let line = match lines.next_line() {
+        let mut line = match lines.next_line() {
             Ok(Some(line)) => line,
             Ok(None) | Err(LineError::Io(_) | LineError::Timeout) => return,
             Err(LineError::TooLong) => return protocol_error(&mut stream, "line-too-long"),
         };
-        let command: Command = match p_ermit::json::from_slice(&line) {
+        let command = p_ermit::json::from_slice(&line);
+        // `setup` carries a one-time code.
+        wipe(&mut line);
+        let command: Command = match command {
             Ok(command) => command,
             Err(_) => return protocol_error(&mut stream, "malformed-line"),
         };
@@ -219,7 +260,8 @@ fn serve_commands(shared: &Shared, mut stream: UnixStream, pending: &mut Vec<Del
         if command.message_type != "command" || !valid_reference(&command.reference) {
             return protocol_error(&mut stream, "unknown-type");
         }
-        let reply = match dispatch(shared, &command.name, command.args, pending) {
+        let gone = || peer_gone(&stream);
+        let reply = match dispatch(shared, &command.name, command.args, pending, &gone) {
             Ok(data) => {
                 json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": command.reference, "result": "ok", "data": data})
             }
@@ -229,6 +271,23 @@ fn serve_commands(shared: &Shared, mut stream: UnixStream, pending: &mut Vec<Del
         };
         if write_line(&mut stream, &reply).is_err() {
             return;
+        }
+    }
+}
+
+/// Whether the other end has closed the connection. Anything it sent and nobody read yet says that it has not.
+fn peer_gone(stream: &UnixStream) -> bool {
+    let mut byte = [0_u8; 1];
+    // SAFETY: `byte` is valid for the length given; the call only peeks and never waits.
+    let n = unsafe {
+        libc::recv(stream.as_raw_fd(), byte.as_mut_ptr().cast(), byte.len(), libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    match n {
+        0 => true,
+        1.. => false,
+        _ => {
+            let kind = io::Error::last_os_error().kind();
+            !matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
         }
     }
 }
@@ -267,9 +326,16 @@ struct ProgramArgs {
     scope: Option<String>,
 }
 
-fn dispatch(shared: &Shared, name: &str, args: Value, pending: &mut Vec<Delegation>) -> Result<Value, Code> {
+fn dispatch(
+    shared: &Arc<Shared>,
+    name: &str,
+    args: Value,
+    pending: &mut Vec<Delegation>,
+    gone: &(dyn Fn() -> bool + Sync),
+) -> Result<Value, Code> {
     match name {
-        "status" => arguments::<NoArgs>(args).map(|_| status(shared)),
+        "status" => arguments::<NoArgs>(args).map(|_| crate::status::of(shared)),
+        "setup" => crate::setup::run(shared, arguments(args)?, gone),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),
@@ -311,17 +377,6 @@ struct DelegationArgs {
     delegation: String,
 }
 
-fn status(shared: &Shared) -> Value {
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "form": "files",
-        "protects_nothing": "keys are in files and the person is identified by the program's path",
-        "keys": shared.keys.read().map_or(0, |keys| keys.len()),
-        "programs": shared.policy.lock().map_or(0, |policy| policy.programs().count()),
-        "broker_as_of": shared.broker_state.as_of(),
-    })
-}
-
 fn key_json(key: &KeyInfo) -> Value {
     let meta = key.meta.as_ref();
     json!({
@@ -342,17 +397,21 @@ fn keys_list(shared: &Shared) -> Result<Value, Code> {
 /// The presence check for an act that ends in no signature: by the holder where it can ask
 /// (`adr/presence-for-acts-without-a-signature.md`), else on the terminal.
 fn presence(shared: &Shared, question: &str) -> Result<(), Code> {
-    let wait = Wait::up_to(PRESENCE_TIMEOUT);
+    presence_within(shared, question, &Wait::up_to(PRESENCE_TIMEOUT))
+}
+
+/// [`presence`], within `wait`.
+pub(crate) fn presence_within(shared: &Shared, question: &str, wait: &Wait<'_>) -> Result<(), Code> {
     let mut holder = shared.holder.lock().map_err(|_| Code::Unavailable)?;
     if holder.asks() {
-        return match holder.check(&Ask { words: question, wait: &wait }) {
+        return match holder.check(&Ask { words: question, wait }) {
             Ending::Done(()) => Ok(()),
             Ending::Declined | Ending::Closed(_) => Err(Code::PresenceDenied),
             Ending::CannotAskNow | Ending::Failed(_) | Ending::KeyEnded => Err(Code::Unavailable),
         };
     }
     drop(holder);
-    match shared.dialogs.confirm(question, &wait) {
+    match shared.dialogs.confirm(question, wait) {
         Outcome::Answer(true) => Ok(()),
         Outcome::Answer(false) | Outcome::Timeout => Err(Code::PresenceDenied),
         Outcome::Unavailable | Outcome::Cancelled => Err(Code::Unavailable),
@@ -383,17 +442,7 @@ fn keys_create(shared: &Shared, args: CreateArgs) -> Result<Value, Code> {
             if args.program.is_some() || args.user.is_some() || args.host_key.is_some() {
                 return Err(Code::BadArguments);
             }
-            (
-                KeyMeta {
-                    purpose: "shared".into(),
-                    program: None,
-                    use_: None,
-                    comment: "pledge shared".into(),
-                    key_type: String::new(),
-                    created: String::new(),
-                },
-                format!("make a shared {} key", key_type.name()),
-            )
+            (KeyMeta::of_purpose("shared"), format!("make a shared {} key", key_type.name()))
         }
         "bound" => {
             let program =
@@ -430,20 +479,18 @@ fn keys_create(shared: &Shared, args: CreateArgs) -> Result<Value, Code> {
                 _ => "an agent's certificate",
             };
             (
-                KeyMeta {
-                    purpose: purpose.into(),
-                    program: None,
-                    use_: None,
-                    comment: format!("pledge {purpose}"),
-                    key_type: String::new(),
-                    created: String::new(),
-                },
+                KeyMeta::of_purpose(purpose),
                 format!("make the {purpose} key, for {what} (never offered on the SSH agent socket)"),
             )
         }
         _ => return Err(Code::BadArguments),
     };
     presence(shared, &question)?;
+    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    // One key per purpose, also if another was made while this question was open.
+    if PURPOSES.contains(&args.purpose.as_str()) && shared.key_with_purpose(&args.purpose).is_some() {
+        return Err(Code::AlreadyExists);
+    }
     let key = shared.create_key(key_type, meta).map_err(|_| Code::Unavailable)?;
     shared.event("key-created", json!({"purpose": args.purpose, "key_fingerprint": key.fingerprint}));
     Ok(key_json(&key))
@@ -599,10 +646,13 @@ impl Client {
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value, ClientError> {
         let reference = self.next.to_string();
         self.next += 1;
-        write_line(
-            &mut self.stream,
-            &json!({"schema_version": SCHEMA_VERSION, "type": "command", "ref": reference, "name": name, "args": args}),
-        )?;
+        let mut message =
+            json!({"schema_version": SCHEMA_VERSION, "type": "command", "ref": reference, "name": name, "args": null});
+        message["args"] = args;
+        let written = write_line(&mut self.stream, &message);
+        // `setup` carries a one-time code.
+        wipe_value(message);
+        written?;
         let line = self
             .lines
             .next_line()
@@ -716,19 +766,25 @@ mod tests {
         assert_eq!(events, ["program-admitted", "program-blocked", "program-forgotten"]);
         assert_eq!(
             rig.shown(),
-            ["confirm admit generally the program /usr/bin/git", "confirm forget the block on the program /usr/bin/curl"],
+            [
+                "confirm admit generally the program /usr/bin/git",
+                "confirm forget the block on the program /usr/bin/curl"
+            ],
             "the block asked nothing"
         );
     }
 
     #[test]
     fn without_the_persons_yes_a_socket_writer_admits_nothing_and_lifts_no_block() {
-        let rig = Rig::new([Outcome::Answer(Answer::Yes(false)), Outcome::Timeout, Outcome::Answer(Answer::Yes(false))]);
+        let rig =
+            Rig::new([Outcome::Answer(Answer::Yes(false)), Outcome::Timeout, Outcome::Answer(Answer::Yes(false))]);
         let mut conn = connect(&rig);
         assert_eq!(call(&mut conn, "programs.block", json!({"program": "/usr/bin/curl"}))["result"], "ok");
-        for (name, program) in
-            [("programs.admit", "/usr/bin/git"), ("programs.admit", "/usr/bin/git"), ("programs.forget", "/usr/bin/curl")]
-        {
+        for (name, program) in [
+            ("programs.admit", "/usr/bin/git"),
+            ("programs.admit", "/usr/bin/git"),
+            ("programs.forget", "/usr/bin/curl"),
+        ] {
             let reply = call(&mut conn, name, json!({"program": program}));
             assert_eq!(reply["error"], "presence-denied", "{name} {program}");
         }

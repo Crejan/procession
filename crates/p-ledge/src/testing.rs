@@ -219,6 +219,19 @@ mod rig {
             Self::build(answers, false, |_| {}, None)
         }
 
+        /// [`new`](Self::new), after `setup` has put files into the state directory.
+        pub fn configured(
+            answers: impl IntoIterator<Item = Outcome<Answer>>,
+            setup: impl FnOnce(&std::path::Path),
+        ) -> Self {
+            Self::build(answers, false, setup, None)
+        }
+
+        /// [`new`](Self::new) with `holder` instead of the holder in files.
+        pub fn with_holder(answers: impl IntoIterator<Item = Outcome<Answer>>, holder: Box<dyn KeyHolder>) -> Self {
+            Self::build(answers, false, |_| {}, Some(holder))
+        }
+
         /// A rig whose clock gives `first`, then one second more at each reading: every reading is later than the one before,
         /// so what an entry's time says is when it was read, in order.
         pub fn stepping(first: i64) -> Self {

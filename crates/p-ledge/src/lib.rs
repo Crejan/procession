@@ -15,8 +15,8 @@
 //!   delegations `pledge agents start` issues, the store of answers.
 //!
 //! - [`site_bundle`], [`setup_code`], [`enrolment`]: the formats of a person's
-//!   onboarding (`doc/approval-formats.md`, sections 10 to 12). The setup that
-//!   uses them is not built. The service entry (section 13) is `p-act`'s.
+//!   onboarding (`doc/approval-formats.md`, sections 10 to 12), and
+//!   [`setup`], which uses them. The service entry (section 13) is `p-act`'s.
 //!
 //! Ratings and ceilings are in `p_act::rating`; the shared exchange's codec in
 //! `p_act::exchange`. The connection to the broker is not built.
@@ -47,10 +47,14 @@ pub mod record;
 pub mod seam;
 pub mod serve;
 pub mod service_conn;
+pub mod setup;
+pub(crate) mod setup_client;
 pub mod setup_code;
 pub mod shared;
 pub mod site_bundle;
+pub(crate) mod status;
 pub mod strict;
+pub(crate) mod terminal;
 pub mod version;
 pub mod vpn;
 
@@ -64,5 +68,7 @@ mod broker_tls_tests;
 mod holder_double;
 #[cfg(test)]
 mod outside_tests;
+#[cfg(test)]
+mod setup_tests;
 #[cfg(test)]
 mod testing;
