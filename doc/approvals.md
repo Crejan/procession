@@ -4,22 +4,31 @@
 
 How a service learns that a person agrees to an action their agent asked for.
 This document is about the whole system: several programs on several
-machines. Three of them are crates of this workspace:
+machines. Five of them are programs of this workspace's crates:
 
 | Program | Crate | Part |
 |---|---|---|
 | `pledge` | [`p-ledge`](../crates/p-ledge/SPEC.md) | the person's end |
 | `page` | [`p-age`](../crates/p-age/SPEC.md) | the broker |
+| `pact` | [`p-act`](../crates/p-act/doc/pact.md) | the agent's end: signs each call |
 | `probe` | [`p-robe`](../crates/p-robe/SPEC.md) | the first service |
+| `player` | [`p-layer`](../crates/p-layer/SPEC.md) | the second service |
 
-Status: a design. Nothing of it is built. It fixes who does what and why. It
-does not fix interfaces: message formats, field names and protocols are the
-next step. Numbers are proposals (section 7). Section 10 lists what is open,
-each with a proposal.
+Status: built in part. Stages 1 and 2 of section 8 are built, with the
+persons' keys in files. Not built: of stage 2, keys in the Secure Enclave, the
+presence check in hardware and the sandbox of R2; of stage 3, R10 at the
+broker, the job that reads group memberships, renewals of the certificates the
+site CA issues, and the list of hosts' keys; stage 4. What each program does
+today is in its own specification.
+
+This document fixes who does what and why. The formats are in
+[`approval-formats.md`](approval-formats.md), the messages and connections in
+[`approval-connections.md`](approval-connections.md). Section 7 proposes the
+numbers; section 10 lists what is decided and what is open.
 
 ## 1. Terms
 
-Each word below means one thing in this document and in the three crates'
+Each word below means one thing in this document and in the crates'
 specifications. Where everyday use has a second meaning, the table says which
 word stands for that instead.
 
