@@ -46,6 +46,11 @@ else.
   because a host is known by its name alone, and of two CAs without a scope
   either vouches for every name: a site's own hosts share names with hosts of
   another site, and each site signs with its own CA.
+- **No host that is always on holds the site's SSH CA key**, and never the
+  broker's host: as for the approvals CA (`doc/approvals.md` section 10), the
+  key is the issuer's, used at a converge and nowhere else. On the broker's
+  host it would make which key is a host's rest on the broker again, which
+  `doc/approvals.md` section 6 rules out.
 - **The list of hosts' keys is dropped**: the document `hosts`, its namespace
   `hosts-v1@procession` and its place in the freeze. The namespace is not used
   for anything else.
@@ -58,9 +63,13 @@ else.
   A repeated entry with an old URL fails at the TLS name or at the service's
   own check.
 - The site's SSH CA decides which key is a host's for approvals, as it does
-  for logins. Whoever holds it can pass off a key as a host's, as whoever held
-  the site CA's key could with the list. It cannot approve anything: the
-  approvals CA is another key.
+  for logins. Whoever holds it and the broker can pass off a key as a host's,
+  as whoever held the site CA's key and the broker could with the list; a
+  broker that is not taken over refuses a key that is not the one its site
+  file has for the host. It cannot approve anything: the approvals CA is
+  another key.
+- `doc/approvals.md` names only the site CA (of approvals) where it says who
+  holds a CA's key; with this decision it says the same of the SSH CA.
 - A host whose certificate lapsed drops out of pledge's services, and its
   requests are refused, until the host's next converge.
 - A host that left the site has a certificate that still verifies until it
