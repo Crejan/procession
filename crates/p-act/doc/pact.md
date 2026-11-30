@@ -149,7 +149,8 @@ tool is a line on standard error. `listChanged` is `false`.
 
 ### Waiting and progress
 
-At most `MAX_WAITING` calls wait at once. One more is held until a place is
+At most `MAX_WAITING` calls are in flight at once: as many as pledge and the
+broker let one agent have by default. One more is held until a place is
 free, before it is composed and signed, so no deadline runs while it is held;
 the held calls get their places in the order they came. At most `MAX_HELD` are
 held, each with its thread and its message; one more is told

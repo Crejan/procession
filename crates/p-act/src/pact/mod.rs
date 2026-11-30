@@ -67,8 +67,10 @@ impl Settings {
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 /// The one text of every progress notification. Nothing a service sent is ever relayed.
 pub const PROGRESS_TEXT: &str = "waiting for an answer";
-/// At most this many calls wait in `pact` at once, as in the service.
-pub const MAX_WAITING: usize = 16;
+/// At most this many calls are in flight at once; more are held ([`MAX_HELD`]). By default pledge (`max_waiting`) and the
+/// broker (`waiting_per_agent`) each refuse an agent's sixth request in flight, and the broker checks at most eight
+/// requests' signatures at once, for all agents together.
+pub const MAX_WAITING: usize = 5;
 /// At most this many calls are held, unsigned, for a place among the waiting ones, first come first served; one more is
 /// told to try later. Each holds a thread and its message of at most `mcp::MAX_MESSAGE`.
 pub const MAX_HELD: usize = 64;

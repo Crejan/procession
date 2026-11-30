@@ -417,6 +417,7 @@ mod tests {
         f: Fixture,
         transport: Arc<Memory>,
         ctx: Arc<Context>,
+        log: Arc<Mutex<Vec<String>>>,
     }
 
     fn env_with(
@@ -438,6 +439,8 @@ mod tests {
             ));
         let settings = Settings::new(120, Some(1));
         let (catalogue, _) = Catalogue::build(&services, &settings, &*transport);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let lines = Arc::clone(&log);
         let mut ctx = Context::new(
             services,
             catalogue,
@@ -446,10 +449,10 @@ mod tests {
             Box::new(Arc::clone(&transport)),
             Box::new(SystemClock),
             Box::new(SystemRandomSource::default()),
-            Box::new(|_| ()),
+            Box::new(move |l| lines.lock().unwrap().push(l.to_owned())),
         );
         ctx.progress_interval = interval;
-        Env { f, transport, ctx: Arc::new(ctx) }
+        Env { f, transport, ctx: Arc::new(ctx), log }
     }
 
     fn env(
@@ -791,26 +794,29 @@ mod tests {
     }
 
     #[test]
-    fn a_call_over_the_waiting_limit_is_held_unsigned_until_a_place_is_free_and_then_runs() {
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let g = Arc::clone(&gate);
+    fn five_calls_are_in_flight_and_the_sixth_is_held_unsigned_until_one_of_the_five_ends() {
+        // Each call in flight ends when the test releases one.
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let (in_flight, most) = (AtomicU64::new(0), Arc::new(AtomicU64::new(0)));
+        let seen = Arc::clone(&most);
         let e = env(move |_, r, _| {
-            let (lock, cv) = &*g;
-            let mut open = lock.lock().unwrap();
-            while !*open {
-                open = cv.wait(open).unwrap();
-            }
+            seen.fetch_max(in_flight.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let _ = released.lock().unwrap().recv();
+            in_flight.fetch_sub(1, Ordering::SeqCst);
             Ok(done(r, 0, "x"))
         });
-        let posted = || e.transport.sent().iter().filter(|(_, r)| r["method"] == "tools/call").count();
+        let calls = || -> Vec<Value> {
+            e.transport.sent().into_iter().map(|(_, r)| r).filter(|r| r["method"] == "tools/call").collect()
+        };
+        // The log has one such line for each call that was signed.
+        let signed = || e.log.lock().unwrap().iter().filter(|l| l.contains(" to probe@")).count();
         let mut c = connect(&e.ctx);
-        let waiting = MAX_WAITING as u64;
-        for i in 0..waiting {
+        for i in 0..5 {
             c.call(100 + i, "rt_procs", &on_a(), None);
         }
-        eventually("all places taken", || posted() == MAX_WAITING);
-        // Over the limit: held, and nothing of it composed, signed or sent.
-        c.call(200, "rt_procs", &on_a(), None);
+        eventually("five in flight", || calls().len() == 5);
+        c.call(200, "rt_procs", &json!({"host": A, "claim": "the sixth"}), None);
         c.call(201, "rt_procs", &on_a(), None);
         eventually("two held", || e.ctx.places.held() == 2);
         // A held call that is cancelled leaves its turn and is never signed.
@@ -827,25 +833,31 @@ mod tests {
         assert_eq!(r["id"], 999);
         let line = first_text(&r);
         assert_eq!((line["outcome"].clone(), line["reason"].clone()), (json!("refused"), json!("try-later")));
-        assert_eq!(posted(), MAX_WAITING, "nothing was sent for a held call");
-        {
-            let (lock, cv) = &*gate;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
+        assert_eq!((calls().len(), signed()), (5, 5), "sent, signed: nothing of a held call");
+        // One of the five ends: the sixth, and only it, takes its place.
+        let mut ids = Vec::new();
+        let mut ended = |c: &mut Client| {
+            let r = c.recv();
+            assert_eq!(first_text(&r)["outcome"], "done", "{r}");
+            ids.push(r["id"].as_u64().unwrap());
+        };
+        release.send(()).unwrap();
+        ended(&mut c);
+        eventually("the sixth in flight", || calls().len() == 6);
+        assert_eq!((signed(), e.ctx.places.held()), (6, MAX_HELD - 1));
+        assert_eq!(calls()[5]["params"]["arguments"]["claim"], "the sixth");
+        // Every call held runs in the end, never more than five at once; the cancelled one never does.
+        for _ in 0..4 + held {
+            release.send(()).unwrap();
         }
-        // Every call held then runs, as a place is free; the cancelled one never does.
-        let mut ids: Vec<u64> = (0..waiting + held)
-            .map(|_| {
-                let r = c.recv();
-                assert_eq!(first_text(&r)["outcome"], "done", "{r}");
-                r["id"].as_u64().unwrap()
-            })
-            .collect();
+        for _ in 0..4 + held {
+            ended(&mut c);
+        }
         ids.sort_unstable();
-        let expected: Vec<u64> = (100..100 + waiting).chain([200]).chain(301..300 + held).collect();
+        let expected: Vec<u64> = (100..105).chain([200]).chain(301..300 + held).collect();
         assert_eq!(ids, expected);
-        assert_eq!(posted(), MAX_WAITING + MAX_HELD);
-        assert_eq!(e.ctx.places.held(), 0);
+        assert_eq!((calls().len(), signed(), e.ctx.places.held()), (5 + MAX_HELD, 5 + MAX_HELD, 0));
+        assert_eq!(most.load(Ordering::SeqCst), 5, "in flight at once");
         c.finish();
     }
 
