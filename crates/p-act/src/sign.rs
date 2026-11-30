@@ -57,7 +57,7 @@ pub enum Namespace {
     Connection,
     /// What the broker says to a pledge in its own name.
     Broker,
-    /// The list of hosts' keys (formats section 6.1).
+    /// Reserved: the list of hosts' keys it was for is dropped, and it is used for nothing else (formats section 6.1).
     Hosts,
     /// A person's enrolment request, with their new connection key (formats section 12).
     Enrolment,

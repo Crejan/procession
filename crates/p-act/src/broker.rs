@@ -524,10 +524,11 @@ pub enum ToPledge {
         delegation: Fingerprint,
         stored: bool,
     },
-    /// A signed document the broker only carries (a service's entry; stage 3: the list of hosts' keys), byte for byte,
-    /// with the namespace it was signed in. The broker's own signature is not on it; whoever reads it verifies it
-    /// themselves (an entry: [`ServiceEntry::from_parts`], then [`ServiceEntry::verify`]), and ignores one whose namespace
-    /// they do not know. Parsed so that it is not a protocol error.
+    /// A signed document the broker only carries (a service's entry), byte for byte, with the namespace it was signed in.
+    /// The broker's own signature is not on it; whoever reads it verifies it themselves (an entry:
+    /// [`ServiceEntry::from_parts`], then [`ServiceEntry::verify`]), and ignores one whose namespace they do not know
+    /// ([`Namespace::Hosts`] too: the list it was for is dropped, and it is used for nothing else). Parsed so that it is
+    /// not a protocol error.
     Carried {
         namespace: String,
         signed: Signed,
