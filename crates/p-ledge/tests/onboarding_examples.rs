@@ -9,7 +9,7 @@ use std::process::Command;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::sign::{PublicKey, Signer, sign_enrolment, signature_to_base64};
-use p_act::{DocumentHash, ServiceEntry, Timestamp};
+use p_act::{DocumentHash, HostTrust, ServiceEntry, Timestamp};
 use p_ledge::enrolment::{Enrolment, Keys};
 use p_ledge::setup_code::{SetupCode, Tagged};
 use p_ledge::site_bundle::SiteBundle;
@@ -113,6 +113,7 @@ fn the_examples_are_read_and_answer_each_other() {
     assert_eq!(entry.service_cert.principals, ["player@player.example"]);
     assert_eq!(entry.service_cert.issuer, entry.host_key.fingerprint());
     assert!(entry.host_cert.principals.contains(&entry.service.host));
+    entry.verify(HostTrust::SshCa(&content.ssh_ca), None, entry.at).expect("good, under the bundle's SSH CA");
 }
 
 #[test]
