@@ -91,9 +91,8 @@ is not repeated before a query finds out.
 ### The tools
 
 The catalogue (`p_act::pact::catalogue`) is the services' listings, checked by
-the rules of [pact-passes-the-service-catalogue-through](../../../doc/adr/pact-passes-the-service-catalogue-through.md),
-one tool per service type by the draft
-[pact-takes-the-host-as-a-parameter](../../../doc/adr/pact-takes-the-host-as-a-parameter.md).
+the rules of [pact-takes-the-host-as-a-parameter](../../../doc/adr/pact-takes-the-host-as-a-parameter.md),
+one tool per service type.
 `pact` asks every service of the bundle for `tools/list` at start and again
 every `REFRESH` (`p_act::pact::cli`); a service that cannot be reached keeps
 its last list, one never reached offers no tools, and every dropped or left-out

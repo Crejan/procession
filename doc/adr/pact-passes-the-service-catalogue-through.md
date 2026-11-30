@@ -2,7 +2,8 @@
 id: pact-passes-the-service-catalogue-through
 title: pact passes a service's tool text and schema through, bounded, and adds only its own few parts
 date: 2026-11-18
-status: accepted
+status: superseded
+superseded-by: pact-takes-the-host-as-a-parameter
 ---
 
 # pact passes a service's tool text and schema through, bounded, and adds only its own few parts

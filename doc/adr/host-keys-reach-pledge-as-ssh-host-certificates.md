@@ -2,7 +2,7 @@
 id: host-keys-reach-pledge-as-ssh-host-certificates
 title: Host keys reach pledge as SSH host certificates in the services' entries, not as a signed list of hosts' keys
 date: 2026-11-30
-status: proposed
+status: accepted
 ---
 
 # Host keys reach pledge as SSH host certificates in the services' entries, not as a signed list of hosts' keys

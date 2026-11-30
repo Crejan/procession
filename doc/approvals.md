@@ -643,10 +643,9 @@ specifications:
   is `page block` (for a leaver: block, then a limited converge of the
   broker's host, then the rest). Stages 1 and 2 need no issuer.
 - A service's key is certified by its host's key (section 5), not by the
-  site CA; the signed list of hosts' keys stays. Proposed, not decided: the
-  draft [host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)
-  replaces that list by the hosts' SSH host certificates in the services'
-  entries.
+  site CA. pledge knows a host's key from the host's SSH host certificate in
+  a service's entry, not from a signed list
+  ([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
 - On a site with a directory, who is in which group comes from the
   directory, through the job beside the broker (section 6).
 - Settings files are JSON for all three programs (`pledge`, `probe`,

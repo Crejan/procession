@@ -380,7 +380,7 @@ Core tools:
 
 Every tool carries the outside-text mark, the boolean `_meta` member
 `procession/host_text`
-([`pact-passes-the-service-catalogue-through`](../../doc/adr/pact-passes-the-service-catalogue-through.md)),
+([`pact-takes-the-host-as-a-parameter`](../../doc/adr/pact-takes-the-host-as-a-parameter.md)),
 signed in the request; it marks an answer that can carry text the service
 did not write (`ToolSpec::host_text` in
 `crates/p-act/src/service/catalogue.rs`). Every tool that returns text
