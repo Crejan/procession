@@ -59,6 +59,10 @@ pub enum Namespace {
     Broker,
     /// The list of hosts' keys (formats section 6.1).
     Hosts,
+    /// A person's enrolment request, with their new connection key (formats section 12).
+    Enrolment,
+    /// A service's entry in the broker's list of services (formats section 13).
+    Service,
 }
 
 /// The ending that reserves an SSHSIG namespace for this system.
@@ -77,7 +81,7 @@ pub fn is_reserved_namespace(namespace: &str) -> bool {
 
 impl Namespace {
     /// Every namespace of the system.
-    pub const ALL: [Namespace; 7] = [
+    pub const ALL: [Namespace; 9] = [
         Namespace::Call,
         Namespace::Request,
         Namespace::Approval,
@@ -85,6 +89,8 @@ impl Namespace {
         Namespace::Connection,
         Namespace::Broker,
         Namespace::Hosts,
+        Namespace::Enrolment,
+        Namespace::Service,
     ];
 
     #[must_use]
@@ -97,6 +103,8 @@ impl Namespace {
             Namespace::Connection => "connection-v1@procession",
             Namespace::Broker => "broker-v1@procession",
             Namespace::Hosts => "hosts-v1@procession",
+            Namespace::Enrolment => "enrolment-v1@procession",
+            Namespace::Service => "service-v1@procession",
         }
     }
 }
@@ -907,6 +915,18 @@ pub fn verify_connection(
     sig: &str,
     document: &[u8],
 ) -> Result<(), SignError> {
+    verify_plain(Namespace::Connection, person, connection_key, sig, document)
+}
+
+/// Verify a signature by a person's plain key: one line that lists it for `person` in `namespace`, and no certificate
+/// in the signature.
+fn verify_plain(
+    namespace: Namespace,
+    person: &str,
+    key: &PublicKey,
+    sig: &str,
+    document: &[u8],
+) -> Result<(), SignError> {
     if !p_ermit::text::is_login(person) {
         return Err(SignError::BadPrincipal(person.to_owned()));
     }
@@ -914,8 +934,21 @@ pub fn verify_connection(
     if key_type(&signature_key_blob(sig)?).is_some_and(|t| t.contains("-cert-v01@")) {
         return Err(SignError::UnexpectedCertificate);
     }
-    let allowed = key_line(person, Namespace::Connection, connection_key);
-    verify(Namespace::Connection, &allowed, person, sig, document)
+    verify(namespace, &key_line(person, namespace, key), person, sig, document)
+}
+
+// ---------------------------------------------------------------------------
+// The enrolment request
+// ---------------------------------------------------------------------------
+
+/// Sign an enrolment request's document with the person's new connection key, a plain key: `enrolment-v1@procession`.
+pub fn sign_enrolment(signer: &(impl SshsigSigner + ?Sized), document: &[u8]) -> Result<String, SignError> {
+    signer.sign(Namespace::Enrolment, document)
+}
+
+/// Verify an enrolment request's signature as [`verify_connection`] does a sign-in's, in `enrolment-v1@procession`.
+pub fn verify_enrolment(person: &str, connection_key: &PublicKey, sig: &str, document: &[u8]) -> Result<(), SignError> {
+    verify_plain(Namespace::Enrolment, person, connection_key, sig, document)
 }
 
 /// Sign what the broker says in its own name (the standing) with the broker's key, certified by the

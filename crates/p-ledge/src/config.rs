@@ -65,7 +65,7 @@ impl BrokerEntry {
             .unwrap_or_else(|| self.address.rsplit_once(':').map_or(&self.address, |(host, _)| host))
     }
 
-    fn check(&self) -> std::result::Result<(), String> {
+    pub(crate) fn check(&self) -> std::result::Result<(), String> {
         let host_port =
             self.address.rsplit_once(':').filter(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok());
         if host_port.is_none() {

@@ -1199,6 +1199,8 @@ fn every_namespace_of_the_system_is_reserved_and_nothing_else_is() {
             "connection-v1@procession",
             "broker-v1@procession",
             "hosts-v1@procession",
+            "enrolment-v1@procession",
+            "service-v1@procession",
         ]
     );
     for name in names {

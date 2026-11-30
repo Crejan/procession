@@ -4,8 +4,11 @@
 
 The four things that are signed in the approval system
 ([`approvals.md`](approvals.md), whose terms this document uses): the call,
-the request, the approval, the clearance. Who sends what to whom over which
-connection is not here; that is the next document.
+the request, the approval, the clearance. Beside them, the forms a person's
+onboarding and the broker's list of services are made of: the site bundle,
+the one-time code and its tag, the enrolment request, the service entry
+(sections 10 to 13). Who sends what to whom over which connection is not
+here; that is the next document.
 
 ## 1. Principles
 
@@ -36,13 +39,19 @@ connection is not here; that is the next document.
 | request | the service's key, certified by its host's key | `request-v1@procession` |
 | approval | the person's confirmed or automatic approval key, certified by the site CA | `approval-v1@procession` |
 | clearance | the broker's key, certified by the site CA | `clearance-v1@procession` |
+| enrolment request (section 12) | the person's new connection key, a plain key | `enrolment-v1@procession` |
+| service entry (section 13) | the service's key, certified by its host's key | `service-v1@procession` |
+
+The site bundle (section 10) is signed by nobody: it carries a tag under a
+one-time code (section 11), and the enrolment request carries one beside its
+signature.
 
 Two more namespaces belong to the connections
 (`approval-connections.md`): `connection-v1@procession`, pledge's sign-in to
 the broker with the person's connection key, and `broker-v1@procession`,
 what the broker says to a pledge in its own name. A service's
-allowed-signers lines never list either. `hosts-v1@procession` is section
-6.1.
+allowed-signers lines never list either, nor `enrolment-v1@procession` or
+`service-v1@procession`. `hosts-v1@procession` is section 6.1.
 
 **The freeze.** A form is a draft until the stage that first runs it across
 real parts is declared done (`approvals.md`, section 8; a stage is declared
@@ -60,7 +69,8 @@ reader refuses a `v` it does not know.
   messages on both of the broker's connections, the broker's register, the
   broker's own and the persons' certificates as far as stage 2 uses them.
 - With stage 3: the broker's site file in its target form (what `page load`
-  reads), the list of hosts' keys, the certificates the site CA issues.
+  reads), the list of hosts' keys, the certificates the site CA issues, the
+  site bundle, the code's tag, the enrolment request, the service entry.
 
 ## 2. Common rules
 
@@ -91,7 +101,10 @@ reader refuses a `v` it does not know.
   rule (section 3).
 - **Size**: a call is at most 16 KiB; a request at most 32 KiB; a clearance
   at most 1 KiB; a connection document at most 1 KiB; a standing at most
-  64 KiB (both in `approval-connections.md`, section 5).
+  64 KiB (both in `approval-connections.md`, section 5). A site bundle's
+  document is at most 256 KiB and its file at most 512 KiB; an enrolment
+  request's document at most 4 KiB and its file at most 16 KiB; a service
+  entry's document at most 4 KiB and the entry at most 16 KiB.
 
 ## 3. The call
 
@@ -297,7 +310,10 @@ site stays in a pledge's list until the next one, which is harmless: the
 broker passes on nothing from a host it does not know. A draft: the member
 names are not settled, and the whole list stands under an open decision
 (approvals.md, section 10: certifying a service's key by the site CA would
-remove it).
+remove it). Proposed, not decided: the draft
+[host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)
+replaces this list by the hosts' SSH host certificates in the service entries
+(section 13).
 
 ```json
 {"v":1,"type":"hosts","at":"2026-11-11T15:00:00Z","hosts":[{"name":"a.example","key":"ssh-ed25519 AAAAC3..."}]}
@@ -401,3 +417,233 @@ same; only the allowed-signers lines differ:
   dialog can show without knowing the action.
 Done since the first draft: the crate for these formats, `p-act`, used by
 p-ledge, p-age and p-robe; it holds `rating` as well.
+
+## 10. The site bundle
+
+What an administrator sends a person so that their pledge can be set up: a
+file `<site>-<login>.pledge`, written by the site project. It holds no secret
+in the clear; what makes it good is its tag.
+
+```json
+{"doc":"eyJ2IjoxLCJ0eXBlIjoicGxlZGdlLXNldHVwIi...","mac":"HOhOqxH6/NUtlIIC74JHnwOdwy41DtU3qua/YAFEXfM="}
+```
+
+`doc` is the base64 of the document's bytes, `mac` the base64 of its 32-byte
+tag (section 11). The file is one line; one line feed may end it. A reader
+checks the tag first and reads the document only then. The document:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `v` | number | `1` |
+| `type` | string | `"pledge-setup"` |
+| `site` | string | the site's name: `[a-z][a-z0-9-]{0,31}` |
+| `person` | string | the person it was made for, a person's name (section 2) |
+| `invite` | string | a random id, a version 4 UUID, made for this invitation and never used again |
+| `expires` | string | from this time on the bundle is void |
+| `broker.address` | string | `host:port`: a DNS name or an IPv4 address, and a decimal port |
+| `broker.server_name` | string | the DNS name the broker's TLS certificate is checked for. Always written |
+| `tls_root` | string | the site's TLS root: exactly one PEM certificate. The one string in which a line feed (U+000A) is allowed |
+| `approvals_ca` | string | the public key of the site CA of approvals (section 3.2), a key line |
+| `ssh_ca` | string | the public key of the site's SSH CA, which certifies its hosts' keys (section 13), a key line |
+| `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
+| `release.sha256` | string | the digest of that release's package, in a hash's form (section 2) |
+| `vpn` | string, optional | a mobileconfig, the base64 of its bytes, whose PKCS#12 is encrypted with the one-time code. Nothing reads it yet |
+
+- **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
+  space, no comment, nothing after it; Ed25519 or ECDSA P-256.
+- **The three anchors are three different keys.** A bundle in which two of
+  `tls_root`, `approvals_ca` and `ssh_ca` hold the same key is refused: each
+  says something else (how the broker is reached, who may approve, which key
+  is a host's), and one must never stand in for another.
+- A bundle holds no hosts and no services: those come from the service
+  entries (section 13), so that a new host needs no new bundle.
+- An absent `vpn` is left out, never `null`.
+
+Example: `crates/p-ledge/contrib/home-jan.pledge`. Read by pledge
+(`crates/p-ledge/src/site_bundle.rs`); the setup that uses it is not built.
+
+## 11. The one-time code and its tag
+
+**The code** is 80 random bits, made by the site project from the system's
+random source for one invitation and handed to the person by another channel
+than the bundle. It proves to pledge that the anchors are the site's, and to
+the site that the keys in the enrolment request come from whoever holds it.
+80 bits cannot be guessed offline from a captured bundle or request, so no
+slow key derivation is added.
+
+- **Written** as 16 characters of the RFC 4648 base32 alphabet (`A` to `Z`,
+  `2` to `7`), without padding, shown in four groups of four:
+  `TEST-CODE-ONLY-2345`.
+- **Typed** in either case. A reader drops every space (U+0020) and hyphen
+  (U+002D), takes the ASCII letters as upper case, and then has exactly 16
+  characters of that alphabet, or refuses the code. **What is not done:**
+  `0`, `1` and `8` are not mapped to `O`, `I` and `B`; they are refused, as
+  is every other character. Only ASCII letters change case: a letter whose
+  Unicode upper case happens to be in the alphabet is refused.
+- **The key** is the 10 bytes the 16 characters decode to.
+
+**The tag** is HMAC-SHA256. Its key is the 10 decoded bytes. Its message is
+three parts, one after the other:
+
+1. the label's ASCII bytes;
+2. one byte `0x00`;
+3. the document's bytes, exactly as they stand base64-decoded in the
+   envelope's `doc`, never a re-serialised form.
+
+| Document | Label, as a byte string | Length |
+|---|---|---|
+| site bundle | `pledge-setup-v1@procession` | 26 bytes |
+| enrolment request | `enrolment-v1@procession` | 23 bytes |
+
+Chosen: a label per kind of document, so that a tag of one kind never
+verifies as the other, although both are made with one code. It is the rule
+of one SSHSIG namespace per document type (section 1), for tags. The zero
+byte ends the label: no label holds one, so no label and document run
+together into another pair. A verifier compares in constant time.
+
+**Worked examples**, from the two files in `crates/p-ledge/contrib`. The code
+is a test value and is of no use anywhere else.
+
+| | |
+|---|---|
+| code | `TEST-CODE-ONLY-2345` |
+| key, the 10 decoded bytes in hex | `992531386473578d6f9d` |
+
+The site bundle, `crates/p-ledge/contrib/home-jan.pledge`:
+
+| | |
+|---|---|
+| label | `pledge-setup-v1@procession` |
+| document's length | 1075 bytes |
+| document's SHA-256 | `58a6c263d5ae6045153e8757e4227cd0d488db7392566ed82ce02010b9a5cfb9` |
+| tag in hex | `1ce84eab11fafcd52d948202ef82479f039dc32e350ed537aae6bf6001445df3` |
+| tag in base64, the form in the file's `mac` | `HOhOqxH6/NUtlIIC74JHnwOdwy41DtU3qua/YAFEXfM=` |
+
+The enrolment request, `crates/p-ledge/contrib/home-jan.enrolment`:
+
+| | |
+|---|---|
+| label | `enrolment-v1@procession` |
+| document's length | 685 bytes |
+| document's SHA-256 | `a04ce122fa2ce0c0983d2a90d774430b6b88722d1e0606b9996ce5f7b76ca29a` |
+| tag in hex | `4f4aa98bf1e696e99e17032b6491e62a6f88f120a537b0ad518f0d717ad14a3e` |
+| tag in base64, the form in the file's `mac` | `T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4=` |
+
+The document's bytes are the envelope's `doc`, base64-decoded:
+
+```
+python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["doc"]))' crates/p-ledge/contrib/home-jan.pledge
+```
+
+pledge's test asserts every value of these tables
+(`crates/p-ledge/tests/onboarding_examples.rs`).
+
+## 12. The enrolment request
+
+What a person's pledge sends back once it has made their keys: a file
+`<site>-<login>.enrolment`, which answers one site bundle.
+
+```json
+{"doc":"eyJ2IjoxLCJ0eXBlIjoiZW5yb2xtZW50Ii...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","mac":"T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4="}
+```
+
+`doc` and `mac` are as in section 10. `doc_sig` is the base64 of the armoured
+SSHSIG over the document's bytes, by the connection key the document names,
+in `enrolment-v1@procession`. The document:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `v` | number | `1` |
+| `type` | string | `"enrolment"` |
+| `site`, `person`, `invite` | string | the bundle's |
+| `bundle` | string | the hash of the bundle's document |
+| `at` | string | when pledge made the request, by its own clock. Nothing is decided on it: the sender chose it |
+| `keys.confirmed` | string | the key of approvals the person was asked for, a key line |
+| `keys.automatic` | string | the key of approvals given without asking, a key line |
+| `keys.delegation` | string | the key that certifies agents' keys, a key line |
+| `keys.connection` | string | the key pledge signs in to the broker with, a key line |
+
+The four keys are four different keys; a request that names one twice is
+refused.
+
+A reader checks the tag first, then reads the document, then verifies the
+signature with a plain line, under the person's name. A signature that
+carries a certificate is refused: the connection key is plain.
+
+```
+<person> namespaces="enrolment-v1@procession" <keys.connection>
+```
+```
+ssh-keygen -Y verify -f allowed -I <person> -n enrolment-v1@procession -s doc.sig < doc
+```
+
+The signature shows that the sender holds the connection key. That the keys
+are this person's is said by the tag alone. The site project takes the keys
+only if the tag verifies under the code it stored, the signature verifies,
+`site`, `person`, `invite` and `bundle` are those of the bundle that code was
+made for, and its own clock is before the bundle's `expires`. It deletes the
+code after taking them: a second request finds none.
+
+Example: `crates/p-ledge/contrib/home-jan.enrolment`, which answers the
+bundle beside it. Written and read by `crates/p-ledge/src/enrolment.rs`.
+
+## 13. The service entry
+
+What a service says of itself to the persons of its site: that it is there,
+and where. A service sends its entry to the broker; the broker keeps the
+latest of each service in **the broker's list of services** and carries it to
+every signed-in pledge as it is. The message that brings an entry to the
+broker has the type `service`; how it is sent and carried belongs to the
+connections and is not built. (The onboarding design calls the list "the
+register". The broker's register is the delegations, so neither the list nor
+the message has that name.)
+
+```json
+{"doc":"eyJ2IjoxLCJ0eXBlIjoic2VydmljZSIs...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","host_cert":"ssh-ed25519-cert-v01@openssh.com AAAA..."}
+```
+
+`doc_sig` is the base64 of the armoured SSHSIG over the document's bytes, by
+the service's key, in `service-v1@procession`. `host_cert` is the host's SSH
+host certificate, as `<type> <base64>` without a comment. The document:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `v` | number | `1` |
+| `type` | string | `"service"` |
+| `host` | string | the host's name (section 3) |
+| `name` | string | the service's name (section 3) |
+| `url` | string | where an agent reaches it: `https`, with a DNS name; never loopback, never an IP address. No credentials, no fragment |
+| `at` | string | when the service made the entry |
+
+- **The service's certificate is not a member.** It is inside the signature,
+  as in every signature by a certified key (section 1).
+- `service-v1@procession` is not `request-v1@procession`, although one key
+  signs in both: an entry never verifies as a request.
+
+**When an entry is good** (not built; pledge reads an entry and verifies
+nothing of it). All of these, and an entry that fails one is not used:
+
+1. `host_cert` is a host certificate for an Ed25519 or P-256 key. It is
+   issued by the bundle's `ssh_ca` and no other key, is valid now, and has no
+   critical option. The entry's `host` is one of its principals, letter for
+   letter and never by a pattern; a certificate without principals is
+   refused.
+2. `doc_sig` verifies against the key that `host_cert` certifies, as a
+   request's signature does (section 7):
+   ```
+   <name>@<host> cert-authority,namespaces="service-v1@procession" <the key host_cert certifies>
+   ```
+   ```
+   ssh-keygen -Y verify -f allowed -I <name>@<host> -n service-v1@procession -s doc.sig < doc
+   ```
+3. Its `at` is later than that of the entry pledge holds for the same host
+   and name.
+
+The key `host_cert` certifies is then the host's key that requests are
+checked against. The broker can withhold an entry or repeat an older one; it
+cannot make one.
+
+Example: `crates/p-ledge/contrib/service-entry.json`. Read by
+`crates/p-ledge/src/service_entry.rs`. Run with OpenSSH 10.5 on 2026-11-30:
+the example's signature verifies as written in point 2, its certificate is
+inside the signature, and it does not verify under `request-v1@procession`.

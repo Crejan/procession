@@ -10,6 +10,7 @@ roots = ["doc", "crates/*", "ci/*"]
 exclude = [
   # Data notes beside fixtures and vendored files, for good.
   "crates/p-lace/assets/vendor/README.md",
+  "crates/p-ledge/contrib/README.md",
   "crates/p-ledge/testdata/README.md",
   "crates/p-reserve/trial/README.md",
   "crates/p-robe/tests/golden/README.md",
