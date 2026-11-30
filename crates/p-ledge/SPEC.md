@@ -17,8 +17,11 @@ process, the control socket, the dialogs on a terminal and the record, with
 the order of the four rules of section 3 in `src/policy.rs`. Approvals on
 `service.sock` (section 4) and the delegations of `pledge agents start`,
 `list` and `withdraw` are built, and so is the connection to the broker over
-TLS (stage 2). Not built: Secure Enclave keys and the presence check in
-hardware. The name is a working name.
+TLS (stage 2). `pledge setup` from a site bundle, `pledge status` and
+`pledge --version` with release and commit are built (section 7). Not built:
+Secure Enclave keys and the presence check in hardware; the service entries
+(`doc/approval-formats.md`, section 13), the notice when the site pins another
+release later, and a site bundle's VPN profile. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -36,6 +39,7 @@ socket is a "signing request".
 | F4 | Answer requests for approval: refuse, sign at once, or ask the person |
 | F5 | Issue a delegation for an agent; withdraw one |
 | F6 | Keep the record |
+| F7 | Be set up from a site bundle; say how it stands (section 7) |
 
 ## 2. Keys
 
@@ -58,9 +62,12 @@ in the namespace `connection-v1@procession`.
 - Keys are made in the machine's key hardware and never leave it. On a Mac:
   [`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), where the keys are and what
   protects them.
-- **How a key becomes known elsewhere.** `pledge keys` prints public parts.
-  The four lower keys go, as one block, to an administrator, who enters them
-  in the site project; nothing else makes them valid. A bound or shared
+- **How a key becomes known elsewhere.** `pledge setup` makes the four lower
+  keys at once and puts their public parts into the enrolment request, which
+  goes to an administrator (section 7). Made one by one with `pledge keys
+  create`, they go as one block, as `pledge keys list` prints them. Either way
+  the administrator enters them in the site project; nothing else makes them
+  valid. There is one key per purpose, whichever way it is made. A bound or shared
   key's public part goes wherever the person wants to log in with it, as
   with any SSH key.
 - **A bound key** is created for one program and one login (user and host
@@ -348,7 +355,9 @@ A request passed on needs no such signature: it carries the service's.
 
 **Stage 2 as built (step 6).** `config.json` has a `broker` member (`address`
 host:port, `server_name`, `tls_root` a PEM, `site_ca` a public key line that is not
-the key material of the TLS root). With it `pledge serve` needs a `person` and a
+the key material of the TLS root; and, both optional and written by `pledge setup`,
+`ssh_ca`, the site's SSH CA, a third key that is neither of the two, which nothing reads
+yet but this check, and `site`, the site's name). With it `pledge serve` needs a `person` and a
 `connection` key and keeps one TLS 1.3 connection to the broker on a thread of its
 own, signing in with that key over what both ends export from the connection; it
 reconnects after 1 s, doubling to 60 s with jitter. What it does with the broker's
@@ -406,6 +415,10 @@ word:
   a delegation the person, the number of groups and the validity. Never a
   parameter or the claim. What does not fit is refused, never cut (ADR
   `presence-prompt-words-never-cut`).
+- The question of a setup shows the site, the person, the broker's address
+  and TLS name, and the fingerprints of the three anchors as `openssl x509
+  -fingerprint -sha256` and `ssh-keygen -l` print them. It closes after 60
+  seconds, and when the command that asked for it is gone.
 - A dialog for a request closes at the request's deadline, and the request
   is recorded as expired. A dialog for a login closes after 60 seconds, and
   the signing request is refused.
@@ -433,6 +446,12 @@ time pledge was down if it can tell. So a request ends as one of six:
 approved, declined, refused, expired, cancelled, lost. A request whose
 submitter goes away at or after its deadline, or within 2 seconds before it,
 is `expired`; earlier it is `cancelled`.
+
+A setup has one event `key-created` for each key, as `pledge keys create` has,
+and one event `setup`: site, person, the invitation's id, the bundle's hash,
+the broker, the fingerprints of the three anchors and of the four keys. A setup
+that ended after it began to make keys has the event `setup-unfinished` with
+the reason. No entry holds the one-time code or a tag made with it.
 
 The time of an entry is the machine's clock at the moment the entry is written, under the lock that orders entries; the order
 is `seq` and `prev`, and a time earlier than the entry before is reported by `pledge history --verify` as a notice ("the clock
@@ -490,6 +509,87 @@ socket taking a connection says nothing about the others.
   also drop a peer that is another user; `service.sock` takes any user the
   file mode lets in (a service runs under an account of its own).
 - pledge is started as a job of launchd in the person's session.
+
+**Setting pledge up.** `pledge setup BUNDLE` is a command of `control.sock`,
+answered by the running `pledge serve` (ADR
+`control-sock-client-holds-no-decision`). The formats are
+`doc/approval-formats.md`, sections 10 to 12.
+
+The command line reads the bundle's file, at most 512 KiB. It asks for the
+one-time code on the terminal without showing it, and from nowhere else: with
+a standard input that is no terminal it is refused, and no argument and no
+variable carries it. It opens the bundle itself, for the names of the file it
+will write and for the pinned release; what it finds there decides nothing
+that `pledge serve` does not decide again. It makes the file
+`<person>-<site>.enrolment` beside the bundle (exactly 0600, never in the
+place of a file that is there) before it sends anything, and removes it again
+if nothing comes of the setup. It sends the bundle's bytes and the code; no
+path goes over the socket and none comes back. The code is overwritten after
+its use wherever the crates in use allow it: not in the socket reader's buffer
+and not inside the JSON reader and the HMAC key.
+
+`pledge serve` then, in this order:
+
+1. the code's form, the tag, and only then the document. A wrong code and a
+   changed bundle are one refusal (`tag-mismatch`): the tag tells no more;
+2. `expires` by its own clock; `config.json`, both as it was read at the start
+   and as it lies there now; whether one of the four purposes has a key; a
+   `vpn` member (`not-built`); whether the broker's TLS root and name can be
+   used. `config.json` must not name another person, site, broker or anchor,
+   must not be a symlink and must be readable. An anchor is compared as the
+   key or the certificates it is, not as text;
+3. one presence check, which names the site, the person and the four purposes
+   (ADR `presence-for-acts-without-a-signature`). With keys in files it is the
+   question on the terminal. With a holder that asks, the question comes first
+   and the holder's check after it, with the words handed in; neither alone is
+   enough. Making the keys and signing the request ask nothing more, since the
+   connection key is one that does not ask. If the command that asked is gone,
+   nothing is made;
+4. everything of point 2 once more, under the lock that every key of the four
+   purposes is made under;
+5. the new configuration, written beside the old one and synced: what lies
+   there with `person` and `broker` replaced, so that every other member stays.
+   A configuration pledge would not start on is not written;
+6. the four keys, Ed25519, each with its event;
+7. the enrolment request, signed by the connection key, read back;
+8. the record entry `setup`. Without it there is no setup;
+9. the new configuration in the old one's place by a rename, synced, 0600;
+10. the running pledge takes `person` and `broker` from it (its other members
+    stay as they were read at the start), drops certificates kept for keys of
+    before, and starts the connection to the broker, unless one runs;
+11. the reply: the request's bytes.
+
+**What a failure leaves.** Up to and including point 5: nothing (a crash there
+can leave `config.json.new`, which the next setup removes). In points 6 to 9:
+some or all of the four keys, and a `config.json` that does not name the broker
+(`unfinished`). After 9: a pledge that is set up, also if the reply is lost.
+From point 6 on pledge undoes nothing: it deletes no key by itself. A second
+`pledge setup` then makes nothing and says which purposes have a key
+(`already-exists`); they are retired with `pledge keys retire`, while
+`pledge serve` runs, and the setup run again. (Where `config.json` names the
+broker already, `pledge serve` does not start without a connection key.) If the
+request cannot be written into its file after all, the command prints it: it
+holds public keys and a tag.
+
+Afterwards the command says which file to send to the administrator, and says
+it when the site has pinned another release than this one. It registers pact
+with Claude Code: where a program `claude` is on the `PATH` (absolute entries
+only) it prints and then runs, without a shell, `claude mcp add --scope user
+approvals -- pact stdio --socket <home>/.pact/work.sock`; else it prints the
+line. A failure there does not fail the setup.
+
+**`pledge status`** (`--format json`) asks nobody and shows no secret: person,
+site (known only from a site bundle), the broker and whether pledge is signed
+in, since when, and the last failure as one of `unreachable`, `tls`,
+`signin-refused`, `signin-blocked`, `superseded`, `silent`, `protocol`, `lost`
+(since the start of `pledge serve`); the four purposes with fingerprint and,
+for `confirmed` and `automatic`, whether a certificate the broker sent verifies
+now for the key there is; the number of delegations; version, release and
+commit of the running pledge.
+
+**`pledge --version`** names the version, the release's tag if it was built as
+one (`PLEDGE_RELEASE`, which `ci/package/package.sh` sets), else that it is no
+release, and the commit.
 
 ## 8. Platforms
 

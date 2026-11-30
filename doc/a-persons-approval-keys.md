@@ -2,19 +2,102 @@
 
 *Runbook.*
 
-How a person makes the four keys of the approval system with `pledge`, what
-each of the four is for, what a hosting site has to be given, and the whole
+How a person sets `pledge` up for a site: with `pledge setup` from what an
+administrator sends (section 1), or by hand (sections 2 to 5), what
+each of the four keys is for, what a hosting site has to be given, and the whole
 `config.json` of `pledge` for a site with a broker. The terms are those of
 [`approvals.md`](approvals.md); the formats are in
 [`approval-formats.md`](approval-formats.md); the paths and modes of the
 guests are in [`mvp-install.md`](mvp-install.md). It is written from the code
-and from those documents; section 7 says what that means.
+and from those documents; section 8 says what that means.
 
-## 1. Make the four keys
+## 1. With `pledge setup`
 
-On the person's own machine. `pledge` is not in the release archive: the
-archive holds the Linux binaries of the guests. It is built there from a
-checkout of the repository, as `mvp-install.md` gives it:
+The administrator sends two things: a file `<person>-<site>.pledge` (the site
+bundle) and, by another channel, a one-time code of four groups of four
+characters. Section 2 says where `pledge` comes from and what it needs.
+
+In one terminal, left open:
+
+```
+pledge serve
+```
+
+In a second one, with the bundle where it was saved:
+
+```
+pledge setup ~/Downloads/jan-home.pledge
+```
+
+It asks for the code:
+
+```
+One-time code (it is not shown):
+pledge: a question is asked in the terminal of pledge serve: answer it there, within 60 seconds
+```
+
+Nothing appears while the code is typed. Upper or lower case, with hyphens,
+with spaces or without: all the same. The terminal of `pledge serve` then
+shows (the values of the example bundle):
+
+```
+pledge: presence check
+  set up pledge for jan at the site home: make the keys confirmed, automatic, delegation and connection
+    site: home
+    person: jan
+    broker: page.example:8443 (TLS name page.example)
+    TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F
+    approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
+    SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI
+Allow? [y/N]
+```
+
+Read the site, the person and the broker, and answer `y`. If any of it is not
+what was expected, answer nothing and ask the administrator. The second
+terminal then says:
+
+```
+pledge is set up for jan at the site home.
+Send this file to the administrator: /Users/jan/Downloads/jan-home.enrolment
+The site has pinned the release v0.2.0-mac; this is pledge 0.0.0 (no release, built from 0123456789ab). Ask the administrator which to install.
+Registering pact with Claude Code, running: /opt/homebrew/bin/claude mcp add --scope user approvals -- pact stdio --socket /Users/jan/.pact/work.sock
+```
+
+The third line comes only if the pinned release is another one than this
+pledge. Where no program `claude` is on the `PATH`, the last line gives the
+command instead. Send the enrolment file back to the administrator; it holds
+public keys and no secret. `pledge serve` goes on running: it connects to the
+broker by itself, about once a minute, and is refused there until the
+administrator has entered the keys.
+
+```
+pledge status
+```
+
+shows the person, the site, the four keys, and whether pledge is connected.
+
+**What `pledge setup` does not do.** It replaces no key and overwrites no
+setting of another person, site, broker or anchor; the person's own members of
+`config.json` (`hosts`, `services`, `tls_root`, `deadline_seconds`,
+`max_waiting`, `service_group`) stay. Each refusal says what to do. If the
+enrolment file is lost after the setup was made, the four keys are retired
+with `pledge keys retire`, with `pledge serve` running, and the setup is run
+again with the same bundle and code, as long as the bundle has not expired and
+the administrator has not taken an enrolment for it. A bundle with a VPN
+profile is refused: that is not built. The order of what it does, and what a
+failure leaves, is `crates/p-ledge/SPEC.md`, section 7.
+
+**Until the service entries are built**, the hosts and services an agent may
+reach are still written into `config.json` by hand (section 5).
+
+## 2. By hand: make the four keys
+
+The way without a bundle, and the fallback. Sections 2 to 5 are one path: the
+keys, the lines, the site, `config.json`.
+
+On the person's own machine. A Mac takes `pledge` from the darwin archive of a
+release (`mvp-install.md`, section 2, "The person's Mac"); elsewhere it is
+built from a checkout of the repository:
 
 ```
 cargo build --release -p p-ledge
@@ -40,7 +123,7 @@ a broker is configured but there is no connection key: run `pledge keys create c
 (`start_broker_link` in `crates/p-ledge/src/serve.rs`.) With a `broker` member
 and no `person` it refuses too: ``a broker is configured but no person is: set `person` in config.json``.
 So the keys are made with a `config.json` that has no `broker` member yet, or
-none at all; section 4 is written after the keys.
+none at all; section 5 is written after the keys.
 
 Start pledge in one terminal and leave it open:
 
@@ -111,7 +194,7 @@ part of it. For each line:
 
 Public lines are not secret.
 
-## 2. What the four are
+## 3. What the four are
 
 One key for each purpose (`crates/p-ledge/SPEC.md`, section 2; the formats in
 `approval-formats.md`):
@@ -133,7 +216,7 @@ pledge's SSH login keys, the `shared` and the `bound` ones, are not among the
 four. They are offered on pledge's SSH agent socket and go wherever the person
 logs in. The four are not offered on that socket.
 
-## 3. What the hosting site needs
+## 4. What the hosting site needs
 
 This section states what a site built on the deployment project fundament
 does, as it was confirmed by the hosting site c-it-work; it is not procession's
@@ -169,7 +252,7 @@ What procession itself fixes of this:
   signature of the approvals CA verifies, the certified key is its own key of
   that purpose, and the name is `<person>:confirmed` or `<person>:automatic`.
 
-## 4. The whole `config.json`
+## 5. The whole `config.json`
 
 After the four public lines are with the site, and the site has the broker
 running, the person writes `config.json` in the state directory, with the
@@ -195,7 +278,9 @@ names are placeholders and `<...>` stands for what the site gives.
     "address": "broker.example:8443",
     "server_name": "broker.example",
     "tls_root": "-----BEGIN CERTIFICATE-----\n ... \n-----END CERTIFICATE-----\n",
-    "site_ca": "ssh-ed25519 <base64> <comment>"
+    "site_ca": "ssh-ed25519 <base64> <comment>",
+    "ssh_ca": "ssh-ed25519 <base64> <comment>",
+    "site": "home"
   }
 }
 ```
@@ -217,6 +302,8 @@ each means and what is checked (`crates/p-ledge/src/config.rs`):
 | `broker.server_name` | the name the broker's certificate must have; the host part of `address` if absent | a name without white space |
 | `broker.tls_root` | the site's TLS root, PEM text, not a path: the only anchor for reaching the broker | one or more PEM certificates and nothing else; the key of `site_ca` must not be in any of them |
 | `broker.site_ca` | the approvals CA's public key line, text, not a path: the anchor for who signed what | an Ed25519 or ECDSA P-256 key line; not the TLS root's key |
+| `broker.ssh_ca` | the site's SSH CA's public key line, text; optional. Nothing reads it yet but the check | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
+| `broker.site` | the site's name; optional. Shown by `pledge status`, and compared by `pledge setup` | the site's name as a site bundle has it (`approval-formats.md`, section 10) |
 
 The file is read by the shared settings reader: a regular file, owned by root
 or the running user, with no write bit for group or others, one JSON object, no
@@ -252,9 +339,10 @@ them for each delegation. A delegation started before pledge kept its
 services is for none; `pledge agents list` says so, and the agent is started
 again.
 
-## 5. What the person sees when it works
+## 6. What the person sees when it works
 
-Not stated for the success of the sign-in: the code of `pledge serve` prints
+`pledge status` says whether pledge is connected and since when. Otherwise
+nothing is stated for the success of the sign-in: the code of `pledge serve` prints
 nothing when the connection to the broker is made. It prints what goes wrong,
 for example `pledge: cannot reach the broker: <error>` and `pledge: <reason>;
 trying again in about N seconds`, and, for a sign-in the broker does not accept,
@@ -264,7 +352,7 @@ looks at to see the standing is not stated here; `mvp-install.md` (section 11)
 says that pledge says it is connected and shows the standing, without the
 words.
 
-## 6. Where the sources differ
+## 7. Where the sources differ
 
 `approval-formats.md` and the SPEC of p-ledge speak of keys in the machine's
 key hardware, which will make P-256 keys. The pledge that is built makes keys
@@ -272,7 +360,9 @@ in files, Ed25519 by default. How the Secure Enclave keys are to be kept, and
 what protects them, is in
 [`crates/p-ledge/doc/keys-on-a-mac.md`](../crates/p-ledge/doc/keys-on-a-mac.md).
 
-## 7. Never run
+## 8. Never run
 
 This page is written from the code and the documents. No step of it has been
-run on a real site.
+run on a real site. Section 1 was run by the tests of p-ledge alone, with a
+bundle made for them, a broker that is not there and stand-ins for `claude`
+and `pact`.

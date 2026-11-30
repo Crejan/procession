@@ -408,8 +408,10 @@ notarization. None of these commands has run: no release exists yet.
   of `{host, name, url}`), `tls_root` (the PEM text of one certificate, for
   `https` services), `deadline_seconds`, `max_waiting`, `service_group`,
   and `broker` with `address` (`host:port`), `server_name`, `tls_root` (PEM
-  text) and `site_ca` (a public key line). Here the two anchors are values
-  in the file, not paths. The file is the person's, with no write bit for
+  text), `site_ca` (a public key line) and, optional, `ssh_ca` (a public key
+  line) and `site` (the site's name). Here the anchors are values
+  in the file, not paths. `pledge setup` writes `person` and `broker` from a
+  site bundle ([`a-persons-approval-keys.md`](a-persons-approval-keys.md)). The file is the person's, with no write bit for
   group or others.
 - So three public values are handed to the Mac: the broker's address, the
   TLS root, the site CA's public half. A service's `url` is `https` with a
@@ -426,6 +428,7 @@ notarization. None of these commands has run: no release exists yet.
   into the site file.
   [`a-persons-approval-keys.md`](a-persons-approval-keys.md) gives the
   steps, what each key is for and the whole `config.json`.
+- `pledge --version` names the release it was built as and its commit.
 
 ## 3. The example files
 

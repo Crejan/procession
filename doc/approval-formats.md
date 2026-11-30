@@ -478,7 +478,8 @@ checks the tag first and reads the document only then. The document:
 
 Examples: `crates/p-ledge/contrib/jan-home.pledge`, and `eva-lab.pledge`
 beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
-`vpn.rs`); the setup that uses it is not built.
+`vpn.rs`); `pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7). It
+refuses a bundle with a `vpn` member.
 
 ## 11. The one-time code and its tag
 
