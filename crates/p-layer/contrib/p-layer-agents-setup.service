@@ -5,11 +5,13 @@ Description=player: renew the certificate of the service's key when it is due (t
 Type=oneshot
 User=root
 # The certificate is valid 30 days. Does nothing while more than 10 days remain; renews otherwise, or at
-# once when there is no key, no certificate, or one for another key. It reads /etc/player.json (required:
-# host, service_key, host_key). A renewal keeps the key and gives the new certificate (0644) to the key's
-# owner, so the one chown of /etc/player/service-key to player-svc after the first setup holds. The
-# running service needs no restart: it reads the certificate at every signature. A failed renewal ends
-# non-zero: this unit shows as failed, and the timer tries again the next day.
+# once when there is no key, no certificate, one for another key, or one by another key than the host key.
+# It reads /etc/player.json (required: host, service_key, host_key) and the host key's public half beside it
+# (host_key and .pub: without it the run fails and only renews what is due anyway). A renewal keeps the
+# key and gives the new certificate (0644) to the key's owner, so the one chown of
+# /etc/player/service-key to player-svc after the first setup holds. The running service needs no
+# restart: it reads the certificate at every signature. A failed renewal ends non-zero: this unit shows
+# as failed, and the timer tries again the next day.
 ExecStart=/usr/local/bin/player service setup --if-due --config /etc/player.json
 # No sandboxing lines on purpose (they need mount namespaces: an unprivileged LXC container needs
 # nesting for them); p-layer-agents-setup-hardening.conf is the optional drop-in.

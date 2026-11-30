@@ -64,7 +64,10 @@ as root, makes it, and is the same command for the first time and for
 every renewal: it keeps the service's key and replaces the certificate. A
 root timer on the host runs it daily in a form that renews only when due:
 it does nothing while more than 10 of the 30 days remain, and renews
-otherwise, or at once when there is no certificate or the key changed. A
+otherwise, or at once when there is no certificate, the key changed, or
+another key than the host key issued the certificate. It knows the host key
+by its public half beside it (`<host key>.pub`); a run without that ends
+non-zero, and renews only what is due for another reason. A
 renewal that fails ends non-zero, so the timer's unit shows as failed and
 the next day tries again. Run by hand, `probe setup` renews always. Nothing
 from outside the host is an argument to it, and no converge is needed. `sys kit` reports the days

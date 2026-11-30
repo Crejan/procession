@@ -5,8 +5,10 @@ Description=probe: renew the certificate of the service's key when it is due (th
 Type=oneshot
 User=root
 # Does nothing while more than 10 of the 30 days remain; renews otherwise, or at once when there is no
-# certificate or the key changed. It reads /etc/probe.json (or takes the defaults). A failed renewal ends
-# non-zero: this unit shows as failed, and the timer tries again the next day.
+# certificate, the key changed, or another key than the host key issued the certificate. It reads
+# /etc/probe.json (or takes the defaults) and the host key's public half beside it (its name and .pub:
+# without it the run fails and only renews what is due anyway). A failed renewal ends non-zero: this unit
+# shows as failed, and the timer tries again the next day.
 ExecStart=/usr/local/bin/probe setup --if-due
 # No sandboxing lines on purpose (they need mount namespaces: an unprivileged LXC container needs
 # nesting for them); probe-setup-hardening.conf is the optional drop-in.

@@ -6,8 +6,11 @@
 //! root; the service itself never reads the host key.
 //!
 //! `--if-due` is the form the daily timer runs: it does nothing while more than 10 of the 30 days
-//! remain, and renews otherwise, or at once when there is no certificate or the key changed. A
-//! failed renewal is an error, so the timer's unit shows as failed and the next day tries again.
+//! remain, and renews otherwise, or at once when there is no certificate, the key changed or another
+//! key than the host key issued the certificate. A failed renewal is an error, so the timer's unit shows
+//! as failed and the next day tries again. Which key the host key is, it reads from the public half
+//! beside it, `<host key>.pub`. A run without that is an error: nothing is then called not due, and what
+//! is due for another reason is renewed all the same.
 //!
 //! The certificate is replaced by a rename, so the service, which reads it on every
 //! signature (`ssh-keygen -Y sign` is given the certificate file), sees the old one or
@@ -17,6 +20,8 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
+
+use crate::sign::{Fingerprint, PublicKey};
 
 /// How long a certificate is valid, as `ssh-keygen -V`.
 /// How long a service certificate is valid, as `ssh-keygen -V` writes it.
@@ -44,6 +49,8 @@ pub enum Reason {
     Unreadable(String),
     /// The certificate certifies another key than the service's.
     KeyChanged,
+    /// Another key than the host key issued the certificate.
+    HostKeyChanged,
     /// The certificate has no end: not one this makes.
     NoEnd,
     /// Seconds left (negative once it has ended): not more than ten days.
@@ -56,11 +63,15 @@ pub enum Due {
     /// More than ten days remain: seconds left.
     No(i64),
     Yes(Reason),
+    /// It would be no, but whether the host key issued the certificate cannot be told: why.
+    Unknown(String),
 }
 
-/// What is found in the directory of the key and the certificate.
+/// What is found in the directory of the key and the certificate, and beside the host key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
+    /// The host key, by its public half: why not, if that is missing or not a public key this reads.
+    pub host_key: Result<Fingerprint, String>,
     /// The service's public key bytes: `None` if there is no key (or no public half).
     pub key: Option<Result<Vec<u8>, Reason>>,
     /// The certificate: `None` if absent.
@@ -68,7 +79,8 @@ pub struct Found {
 }
 
 /// The rule: nothing while **more than** ten days remain; a renewal otherwise, and at once when there
-/// is no key, no certificate, one that cannot be read or has no end, or one for another key.
+/// is no key, no certificate, one that cannot be read or has no end, one for another key, or one by another key than
+/// the host key. Where the host key is not known it is never no.
 #[must_use]
 pub fn decide(found: &Found, now: i64) -> Due {
     match (&found.key, &found.certificate) {
@@ -80,19 +92,28 @@ pub fn decide(found: &Found, now: i64) -> Due {
             if &cert.subject != key {
                 return Due::Yes(Reason::KeyChanged);
             }
+            if found.host_key.as_ref().is_ok_and(|host_key| *host_key != cert.issuer) {
+                return Due::Yes(Reason::HostKeyChanged);
+            }
             let Ok(end) = i64::try_from(cert.valid_before) else { return Due::Yes(Reason::NoEnd) };
             if cert.valid_before == u64::MAX {
                 return Due::Yes(Reason::NoEnd);
             }
             let left = end - now;
-            if left > RENEW_WHEN_DAYS_LEFT * 86_400 { Due::No(left) } else { Due::Yes(Reason::Remaining(left)) }
+            if left <= RENEW_WHEN_DAYS_LEFT * 86_400 {
+                return Due::Yes(Reason::Remaining(left));
+            }
+            match &found.host_key {
+                Ok(_) => Due::No(left),
+                Err(why) => Due::Unknown(why.clone()),
+            }
         }
     }
 }
 
-/// Looks at the key and the certificate in `out`.
+/// Looks at the key and the certificate in `out`, and at the public half of `host_key`. The host key itself is not read.
 #[must_use]
-pub fn inspect(out: &Path) -> Found {
+pub fn inspect(host_key: &Path, out: &Path) -> Found {
     let (key, public, cert) = (out.join("service-key"), out.join("service-key.pub"), out.join("service-key-cert.pub"));
     let key_found = if !key.exists() {
         None
@@ -107,7 +128,21 @@ pub fn inspect(out: &Path) -> Found {
             .map_err(|e| e.to_string())
             .and_then(|text| crate::service::certificate::facts(text.trim()))
     });
-    Found { key: key_found, certificate }
+    Found { host_key: public_half(host_key), key: key_found, certificate }
+}
+
+/// The host key as the file beside it has it, `<host key>.pub`.
+fn public_half(host_key: &Path) -> Result<Fingerprint, String> {
+    let mut name = host_key.as_os_str().to_owned();
+    name.push(".pub");
+    let file = Path::new(&name);
+    std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|line| PublicKey::parse(&line).map_err(|e| e.to_string()))
+        .map(|key| key.fingerprint())
+        .map_err(|why| {
+            format!("cannot tell whether the host key issued the certificate, its public half {}: {why}", path(file))
+        })
 }
 
 /// What `run_if_due` did.
@@ -121,11 +156,20 @@ pub enum IfDue {
 /// The renewing form: `run` only when [`decide`] says it is due.
 ///
 /// # Errors
-/// What `run` says; a failed renewal is an error and the old certificate stays.
+/// What `run` says; a failed renewal is an error and the old certificate stays. A public half of the host key that is
+/// missing or cannot be read, also after a renewal that was due for another reason.
 pub fn run_if_due(host_key: &Path, host: &str, out: &Path, now: i64, service: &str) -> Result<IfDue, String> {
-    match decide(&inspect(out), now) {
+    let found = inspect(host_key, out);
+    match decide(&found, now) {
         Due::No(left) => Ok(IfDue::NotDue(left.div_euclid(86_400))),
-        Due::Yes(reason) => run(host_key, host, out, service).map(|done| IfDue::Did(done, reason)),
+        Due::Unknown(why) => Err(why),
+        Due::Yes(reason) => {
+            let done = run(host_key, host, out, service)?;
+            match found.host_key {
+                Ok(_) => Ok(IfDue::Did(done, reason)),
+                Err(why) => Err(format!("the certificate was made ({reason:?}), but the next run {why}")),
+            }
+        }
     }
 }
 
@@ -394,11 +438,14 @@ mod tests {
     // ---- the due rule, branch by branch ----------------------------------------------------
 
     fn cert_facts(subject: &[u8], ends_in: i64, now: i64) -> Found {
+        let host_key = Fingerprint::of_blob(b"host key");
         Found {
+            host_key: Ok(host_key.clone()),
             key: Some(Ok(b"key".to_vec())),
             certificate: Some(Ok(crate::service::certificate::Facts {
                 valid_before: u64::try_from(now + ends_in).unwrap(),
                 subject: subject.to_vec(),
+                issuer: host_key,
             })),
         }
     }
@@ -422,14 +469,14 @@ mod tests {
     fn the_due_rule_renews_at_once_without_a_key_a_certificate_a_readable_one_or_for_the_key() {
         let now = 1_800_000_000;
         let good = cert_facts(b"key", 30 * 86_400, now);
-        assert_eq!(decide(&Found { key: None, certificate: good.certificate.clone() }, now), Due::Yes(Reason::NoKey));
+        assert_eq!(decide(&Found { key: None, ..good.clone() }, now), Due::Yes(Reason::NoKey));
         assert_eq!(
-            decide(&Found { key: Some(Err(Reason::PublicKeyMissing)), certificate: good.certificate.clone() }, now),
+            decide(&Found { key: Some(Err(Reason::PublicKeyMissing)), ..good.clone() }, now),
             Due::Yes(Reason::PublicKeyMissing)
         );
-        assert_eq!(decide(&Found { key: good.key.clone(), certificate: None }, now), Due::Yes(Reason::NoCertificate));
+        assert_eq!(decide(&Found { certificate: None, ..good.clone() }, now), Due::Yes(Reason::NoCertificate));
         assert_eq!(
-            decide(&Found { key: good.key.clone(), certificate: Some(Err("junk".into())) }, now),
+            decide(&Found { certificate: Some(Err("junk".into())), ..good }, now),
             Due::Yes(Reason::Unreadable("junk".into()))
         );
         assert_eq!(
@@ -440,6 +487,18 @@ mod tests {
         let mut endless = cert_facts(b"key", 0, now);
         endless.certificate.as_mut().unwrap().as_mut().unwrap().valid_before = u64::MAX;
         assert_eq!(decide(&endless, now), Due::Yes(Reason::NoEnd));
+    }
+
+    #[test]
+    fn the_due_rule_renews_at_once_what_another_key_issued_and_is_never_no_where_the_host_key_is_not_known() {
+        const DAY: i64 = 86_400;
+        let now = 1_800_000_000;
+        let facts = |host_key, ends_in| Found { host_key, ..cert_facts(b"key", ends_in, now) };
+        let another = || Ok(Fingerprint::of_blob(b"another"));
+        assert_eq!(decide(&facts(another(), 30 * DAY), now), Due::Yes(Reason::HostKeyChanged));
+        let unknown = || Err("gone".to_owned());
+        assert_eq!(decide(&facts(unknown(), 30 * DAY), now), Due::Unknown("gone".into()));
+        assert_eq!(decide(&facts(unknown(), DAY), now), Due::Yes(Reason::Remaining(DAY)), "due for another reason");
     }
 
     // ---- on files, with a real ssh-keygen ----------------------------------------------------
@@ -545,12 +604,62 @@ mod tests {
             run_if_due(&host, "a.example", &out, now(), "probe"),
             Ok(IfDue::Did(Done::Renewed, Reason::KeyChanged))
         ));
-        assert!(matches!(decide(&inspect(&out), now()), Due::No(_)), "the new certificate is for the new key");
+        assert!(matches!(decide(&inspect(&host, &out), now()), Due::No(_)), "the new certificate is for the new key");
         // Due, and the host key cannot be read: an error, the old certificate stays.
         certify(&dir, &host, &out, "+3d");
         let old = std::fs::read(out.join("service-key-cert.pub")).unwrap();
         let error = run_if_due(&dir.join("no-such-host-key"), "a.example", &out, now(), "probe").unwrap_err();
         assert!(error.contains("ssh-keygen"), "{error}");
         assert_eq!(std::fs::read(out.join("service-key-cert.pub")).unwrap(), old);
+    }
+
+    #[test]
+    fn if_due_renews_at_once_after_the_host_key_was_replaced_and_not_again() {
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
+        let host = host_key(&dir);
+        let out = dir.join("probe");
+        let if_due = || run_if_due(&host, "a.example", &out, now(), "probe");
+        let key = || ["service-key", "service-key.pub"].map(|name| std::fs::read(out.join(name)).unwrap());
+        run(&host, "a.example", &out, "probe").unwrap();
+        assert!(matches!(if_due(), Ok(IfDue::NotDue(29 | 30))), "by this host key");
+        for file in ["host", "host.pub"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        assert_eq!(host_key(&dir), host, "another key under the same name");
+        let before = key();
+        assert_eq!(if_due(), Ok(IfDue::Did(Done::Renewed, Reason::HostKeyChanged)));
+        assert_eq!(key(), before, "the service's key is kept");
+        let line = std::fs::read_to_string(out.join("service-key-cert.pub")).unwrap();
+        let issuer = crate::sign::certificate_issuer(line.trim()).unwrap();
+        assert_eq!(issuer, PublicKey::read(&dir.join("host.pub")).unwrap().fingerprint());
+        assert!(matches!(if_due(), Ok(IfDue::NotDue(29 | 30))), "by the new host key");
+    }
+
+    #[test]
+    fn if_due_without_the_host_keys_public_half_is_an_error_and_renews_what_is_due_all_the_same() {
+        let guard = tempfile::tempdir().unwrap();
+        let dir = guard.path().to_path_buf();
+        // The public half is the whole name with `.pub` behind it.
+        let (host, public) = (dir.join("host.key"), dir.join("host.key.pub"));
+        std::fs::rename(host_key(&dir), &host).unwrap();
+        let out = dir.join("probe");
+        let error = || run_if_due(&host, "a.example", &out, now(), "probe").unwrap_err();
+        let certificate = || std::fs::read(out.join("service-key-cert.pub")).unwrap();
+        run(&host, "a.example", &out, "probe").unwrap();
+        let fresh = certificate();
+        let cannot_tell =
+            format!("cannot tell whether the host key issued the certificate, its public half {}: ", path(&public));
+        assert!(error().starts_with(&cannot_tell), "missing: {}", error());
+        std::fs::write(&public, "ssh-ed25519 AAAA").unwrap();
+        assert!(error().starts_with(&cannot_tell), "not a public key: {}", error());
+        assert_eq!(certificate(), fresh, "nothing was touched");
+        certify(&dir, &host, &out, "+3d");
+        let old = certificate();
+        let said = error();
+        assert!(said.starts_with("the certificate was made (Remaining(") && said.contains(&cannot_tell), "{said}");
+        assert_ne!(certificate(), old, "renewed");
+        std::fs::rename(dir.join("host.pub"), &public).unwrap();
+        assert!(matches!(run_if_due(&host, "a.example", &out, now(), "probe"), Ok(IfDue::NotDue(29 | 30))));
     }
 }

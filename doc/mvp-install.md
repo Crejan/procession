@@ -246,11 +246,14 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   key `/etc/player/service-key` (0600, root's when made) and its
   certificate as `player@<host>` from the host key `host_key`, valid 30
   days; with `--if-due` only when 10 or fewer days remain or there is no
-  valid certificate for the key. A renewal keeps the key and gives the new
-  certificate (0644) to the key's owner, so after the first setup one
-  `chown player-svc: /etc/player/service-key` holds for good. The running
-  service needs no restart after a renewal: it reads the certificate from
-  disk at every signature, and the TLS pair again every 60 seconds.
+  valid certificate for the key by the host key. It knows the host key by
+  its public half beside it, `<host_key>.pub`: without that file it fails
+  (exit 3), and renews only what is due for another reason. A renewal keeps
+  the key and gives the new certificate (0644) to the key's owner, so after
+  the first setup one `chown player-svc: /etc/player/service-key` holds for
+  good. The running service needs no restart after a renewal: it reads the
+  certificate from disk at every signature, and the TLS pair again every 60
+  seconds.
 - **The tools.** `player_host`, `player_irqs`, `player_kernel`, rated
   exposure open, damage none, disruption none: under the default ceilings
   pledge approves them with the automatic key, without a dialog.
@@ -297,7 +300,7 @@ it does not own; `setup` reads the host key, which is root's at 0600.
   | `max_waiting` | 16 | calls rated, waiting or performed at once |
   | `broker` | none: required | `address` (`host:port`), `server_name`, `tls_root` (a PEM file of one certificate), `site_ca` (a file of one public key line); both files read once at start |
   | `daemon_socket` | `/run/p-layer/p-layer.sock` | the daemon's socket whose `GET` routes the views are |
-  | `host_key` | `/etc/ssh/ssh_host_ed25519_key` | the host key `setup` certifies the service key with |
+  | `host_key` | `/etc/ssh/ssh_host_ed25519_key` | the host key `setup` certifies the service key with; `setup --if-due` reads its public half beside it, with `.pub` behind the name |
   | `url` | none | where agents reach the service, `https` with a DNS name, with the path `/mcp`: pledge gives it to an agent as the URL, once it verified the entry; where `services` is written by hand, what that has as `url`. Both or neither with `host_cert`; with both the service enters itself in the broker's list of services, with neither it sends nothing |
   | `host_cert` | none | the host's SSH host certificate, an absolute path: one line, for the key of `host_key`, with `host` among its principals, issued by the site's SSH CA. root's, readable by `player-svc`, no write bit for group or others (0644) |
 

@@ -12,6 +12,8 @@ pub struct Facts {
     pub valid_before: u64,
     /// The wire form of the key it certifies (what [`ed25519_public`] gives for the same key).
     pub subject: Vec<u8>,
+    /// The key the certificate says issued it: a claim, its signature is not verified here.
+    pub issuer: crate::sign::Fingerprint,
 }
 
 /// Reads a certificate line **with p-act's own certificate reader** (`sign::certificate_from_blob`: the one parser of an
@@ -23,7 +25,7 @@ pub struct Facts {
 pub fn facts(line: &str) -> Result<Facts, String> {
     let blob = crate::sign::certificate_line_blob(line).map_err(|e| e.to_string())?;
     let cert = crate::sign::certificate_from_blob(&blob).map_err(|e| e.to_string())?;
-    Ok(Facts { valid_before: cert.valid_before, subject: cert.key_blob })
+    Ok(Facts { valid_before: cert.valid_before, subject: cert.key_blob, issuer: cert.issuer })
 }
 
 /// When the certificate in `line` ends, in seconds since the epoch.
