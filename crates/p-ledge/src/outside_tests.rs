@@ -45,7 +45,7 @@ fn the_text_forms_print_nothing_raw() {
             "version": probe, "release": probe, "commit": probe, "person": probe, "site": probe,
             "broker": {"address": probe, "server_name": probe, "connected": false, "since": probe,
                 "last_failure": probe, "last_failure_at": probe},
-            "purposes": [{"purpose": probe, "fingerprint": probe}], "pin_notice": probe,
+            "purposes": [{"purpose": probe, "fingerprint": probe}], "pin_notice": probe, "agent_socket": probe,
             "services": [
                 {"host": probe, "name": probe, "url": probe, "at": probe, "until": probe, "lapsed": true},
                 {"host": probe, "name": probe, "url": probe, "at": probe, "until": probe, "usable": true},

@@ -240,6 +240,11 @@ pub(crate) fn with_code(
     if let Some(notice) = pin_notice(&content.release.tag, version::release()) {
         say(&notice);
     }
+    // Of the running pledge: what this command's own environment names may be another one.
+    let status = control.call("status", json!({})).unwrap_or_default();
+    if let Some(socket) = status["agent_socket"].as_str() {
+        say(&identity_agent(socket));
+    }
     if again {
         say(&format!("pact was not registered with Claude Code again. If it has to be, run: {MCP_LINE}"));
     } else {
@@ -256,6 +261,15 @@ pub(crate) fn pin_notice(pinned: &str, own: Option<&str>) -> Option<String> {
             version::words(version::VERSION, own, version::COMMIT)
         )
     })
+}
+
+/// How the SSH client is pointed at the socket at `path`: the line, and where the person puts it.
+pub(crate) fn identity_agent(path: &str) -> String {
+    // As ssh_config reads it inside quotes: `\` before `"` and before `\` (the escape form has done that), `%%` for `%`.
+    let quoted = outside::text(path).replace('"', "\\\"").replace('%', "%%");
+    format!(
+        "To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent \"{quoted}\""
+    )
 }
 
 const MCP_ADD: [&str; 9] = ["mcp", "add", "--scope", "user", "approvals", "--", "pact", "stdio", "--socket"];

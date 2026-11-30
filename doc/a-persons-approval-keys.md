@@ -60,6 +60,7 @@ terminal then says:
 pledge is set up for jan at the site home.
 Send this file to the administrator: /Users/jan/Downloads/jan-home.enrolment
 The site has pinned the release v0.2.0-mac; this is pledge 0.0.0 (no release, built from 0123456789ab). Ask the administrator which to install.
+To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent "/var/folders/ab/cdef0123456789/T/pledge/agent.sock"
 Registering pact with Claude Code, running: /opt/homebrew/bin/claude mcp add --scope user approvals -- pact stdio --socket /Users/jan/.pact/work.sock
 ```
 
@@ -70,11 +71,16 @@ public keys and no secret. `pledge serve` goes on running: it connects to the
 broker by itself, about once a minute, and is refused there until the
 administrator has entered the keys.
 
+The line about SSH is for a person who has login keys in pledge, the `shared`
+and `bound` ones of section 3: no others are on that socket, and nothing else on
+this page uses it. The path is that of the socket `pledge serve` has.
+
 ```
 pledge status
 ```
 
-shows the person, the site, the four keys, and whether pledge is connected.
+shows the person, the site, the four keys, whether pledge is connected, and the
+path of the SSH agent socket.
 
 **Hosts and services come by themselves.** Once pledge is signed in, the broker
 carries to it what each service of the site says and signs of itself: its host,
@@ -151,6 +157,7 @@ the second terminal says:
 ```
 Nothing was made: pledge is set up for jan at the site home already, and the request names the four keys there are.
 Send this file to the administrator, who enrols you again: /Users/jan/Downloads/jan-home.enrolment
+To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent "/var/folders/ab/cdef0123456789/T/pledge/agent.sock"
 pact was not registered with Claude Code again. If it has to be, run: claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock
 ```
 

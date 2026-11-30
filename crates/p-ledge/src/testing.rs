@@ -303,6 +303,7 @@ mod rig {
                 known_hosts: vec![dir.path().join("known_hosts")],
                 state_dir: dir.path().to_owned(),
                 work_dir: dir.path().join("work"),
+                agent_socket: dir.path().join("a run/agent.sock"),
             })
             .expect("shared");
             if !live {

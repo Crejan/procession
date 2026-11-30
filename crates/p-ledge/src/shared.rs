@@ -138,6 +138,8 @@ pub struct Shared {
     pub approvals: Approvals,
     /// Where private temporary directories are made (for issuing): a directory only the person can enter.
     pub work_dir: PathBuf,
+    /// The SSH agent socket, as an absolute path.
+    pub agent_socket: PathBuf,
     state_dir: PathBuf,
     /// What pledge keeps of the broker: restrictions, certificates, its own withdrawals.
     pub broker_state: crate::broker_state::BrokerState,
@@ -165,6 +167,8 @@ pub struct Parts {
     pub state_dir: PathBuf,
     /// Where private temporary directories are made.
     pub work_dir: PathBuf,
+    /// The SSH agent socket, as an absolute path.
+    pub agent_socket: PathBuf,
 }
 
 /// The entry of the event `name`.
@@ -217,6 +221,7 @@ impl Shared {
             clock: Box::new(system_clock),
             approvals,
             work_dir: parts.work_dir,
+            agent_socket: parts.agent_socket,
             state_dir: parts.state_dir.clone(),
             broker_state,
             services,

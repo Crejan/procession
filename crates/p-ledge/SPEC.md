@@ -618,7 +618,7 @@ that `pledge serve` does not decide again. It makes the file
 `<person>-<site>.enrolment` beside the bundle (exactly 0600, never in the
 place of a file that is there) before it sends anything, and removes it again
 if nothing comes of the setup. It sends the bundle's bytes and the code; no
-path goes over the socket and none comes back. The code is overwritten after
+path goes with them and none comes in the reply. The code is overwritten after
 its use wherever the crates in use allow it: not in the socket reader's buffer
 and not inside the JSON reader and the HMAC key.
 
@@ -671,7 +671,13 @@ with the keys that were made. If the request cannot be written into its file
 after all, the command prints it: it holds public keys and a tag.
 
 Afterwards the command says which file to send to the administrator, and says
-it when the site has pinned another release than this one. It registers pact
+it when the site has pinned another release than this one. It prints the line
+that points an SSH client at pledge, `IdentityAgent` with the absolute path of
+the SSH agent socket, quoted as `ssh_config` reads it, and where the person puts
+it: in `~/.ssh/config`, under the hosts pledge is for. It writes nothing there.
+The path is the one `pledge serve` has (from `status`, since this command's
+environment can name another); if `pledge serve` names none, the line is left
+out. It registers pact
 with Claude Code: where a program `claude` is on the `PATH` (absolute entries
 only) it prints and then runs, without a shell, `claude mcp add --scope user
 approvals -- pact stdio --socket <home>/.pact/work.sock`; else it prints the
@@ -714,8 +720,8 @@ again while it has not expired, so a lost request file costs no key. Whether
 the site takes it is the site's (it deletes the code once it took one). The
 command line is as above, the rule for the file included (a request's file that
 is still there is not replaced), and says that nothing was made and that the
-administrator enrols the person again. It runs no `claude`, and prints the line
-that registers pact.
+administrator enrols the person again. It prints the line for `~/.ssh/config`
+here too. It runs no `claude`, and prints the line that registers pact.
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed
@@ -726,8 +732,8 @@ for `confirmed` and `automatic`, whether a certificate the broker sent verifies
 now for the key there is; the services pledge knows from their entries, each
 with host, name, URL, `at`, until when the host's certificate is good or that it
 lapsed, and whether `hosts` has another key for the host; the notice about the
-release the site pins; the number of delegations; version, release and commit
-of the running pledge. The services come page by page (`services.list`), since
+release the site pins; the path of the SSH agent socket (`agent_socket`); the
+number of delegations; version, release and commit of the running pledge. The services come page by page (`services.list`), since
 all of them may not fit one line of the socket.
 
 **`pledge --version`** names the version, the release's tag if it was built as

@@ -84,6 +84,8 @@ pub fn run(config: Config) -> Result<()> {
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
     ensure_socket_dir(&config.paths.sockets, settings.service_group.is_some())?;
     let (record, _) = Record::open(&config.paths.record(), system_clock())?;
+    let agent_socket =
+        std::path::absolute(config.paths.agent_socket()).map_err(Error::io("finding the SSH agent socket"))?;
     let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys())?;
     let shared = Arc::new(Shared::new(Parts {
         holder: Box::new(holder),
@@ -93,6 +95,7 @@ pub fn run(config: Config) -> Result<()> {
         known_hosts: config.known_hosts,
         state_dir: config.paths.state.clone(),
         work_dir: config.paths.sockets.clone(),
+        agent_socket,
     })?);
     if let Some(broker) = settings.broker.as_ref() {
         start_broker_link(&shared, broker)?;

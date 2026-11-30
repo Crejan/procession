@@ -256,6 +256,26 @@ fn a_wrong_code_and_ctrl_c_at_the_prompt_make_nothing() {
 }
 
 #[test]
+fn status_names_the_socket_pledge_serve_has_whatever_the_command_finds_in_its_environment() {
+    let server = Server::start_in("socket", "a run");
+    let status = |extra: &[&str]| {
+        let out = server
+            .command(&[&["status"], extra].concat())
+            .env("XDG_RUNTIME_DIR", "/nonexistent/xdg")
+            .env("TMPDIR", "/nonexistent/tmp")
+            .output()
+            .expect("pledge");
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).expect("UTF-8")
+    };
+    let data: Value = serde_json::from_str(&status(&["--format", "json"])).expect("json");
+    let named = PathBuf::from(data["agent_socket"].as_str().expect("the path"));
+    assert!(named.is_absolute() && named.ends_with("a run/agent.sock"), "{named:?}");
+    assert_eq!(named.canonicalize().expect("it is there"), server.agent().canonicalize().expect("the socket"));
+    assert!(status(&[]).contains(&format!("\nSSH agent socket: {}\n", named.display())));
+}
+
+#[test]
 fn the_version_names_the_commit_and_whether_it_is_a_release() {
     for flag in ["--version", "-V"] {
         let out = Command::new(PLEDGE).arg(flag).output().expect("pledge");

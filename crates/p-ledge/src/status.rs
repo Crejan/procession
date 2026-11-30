@@ -31,6 +31,7 @@ pub fn of(shared: &Shared) -> Value {
         "broker_as_of": shared.broker_state.as_of(),
         "pinned_release": pinned,
         "pin_notice": notice,
+        "agent_socket": shared.agent_socket.to_str(),
         "purposes": PURPOSES.map(|name| purpose(shared, name)),
         "delegations": {"active": active, "all": delegations.len()},
         "keys": shared.keys.read().map_or(0, |keys| keys.len()),
@@ -111,6 +112,7 @@ pub fn text(data: &Value) -> String {
             out.push_str(&format!("  last failure: {code} at {}\n", or(&broker["last_failure_at"], "?")));
         }
     }
+    out.push_str(&format!("SSH agent socket: {}\n", or(&data["agent_socket"], "?")));
     out.push_str("keys:\n");
     for key in data["purposes"].as_array().into_iter().flatten() {
         let mut line = format!("  {:<10} {}", or(&key["purpose"], "?"), or(&key["fingerprint"], "none"));

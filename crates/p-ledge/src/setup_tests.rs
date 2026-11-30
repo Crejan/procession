@@ -882,6 +882,14 @@ impl Desk {
     fn enrolment(&self) -> PathBuf {
         self.dir.path().join("jan-home.enrolment")
     }
+
+    /// The line about SSH, for the socket of this pledge: its path has a space.
+    fn ssh_line(&self) -> String {
+        format!(
+            "To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent \"{}/a run/agent.sock\"",
+            self.rig.dir.path().display()
+        )
+    }
 }
 
 fn message(done: &Result<u8, Failure>) -> (&'static str, &str) {
@@ -911,11 +919,54 @@ fn the_command_writes_the_request_beside_the_bundle_and_says_what_it_runs() {
     assert_eq!(lines[1], format!("Send this file to the administrator: {}", path.display()));
     assert!(lines[2].contains("pinned the release v0.2.0-mac") && lines[2].contains("no release"), "{out}");
     let program = desk.dir.path().join("bin/claude");
+    assert_eq!(lines[3], desk.ssh_line());
     assert_eq!(
-        lines[3],
+        lines[4],
         format!("Registering pact with Claude Code, running: {} {}", program.display(), expected.join(" "))
     );
     assert!(!has_code(&out), "{out}");
+    assert_eq!(files(&desk.dir.path().join("home")), Files::new(), "nothing is written into a file of the person's");
+}
+
+#[test]
+fn the_line_about_ssh_holds_the_path_as_ssh_config_reads_it() {
+    let shown = |path: &str| {
+        let line = crate::setup_client::identity_agent(path);
+        line.split_once("IdentityAgent ").expect("the line").1.to_owned()
+    };
+    assert_eq!(shown("/a run/it's/agent.sock"), r#""/a run/it's/agent.sock""#);
+    // `ssh -G` gives these back as they were.
+    assert_eq!(shown(r#"/a "b"/c\d/100%/agent.sock"#), r#""/a \"b\"/c\\d/100%%/agent.sock""#);
+    for probe in crate::outside::PROBES {
+        crate::outside::assert_clean(&crate::setup_client::identity_agent(probe), "the line about SSH");
+    }
+}
+
+#[test]
+fn a_pledge_serve_that_does_not_name_its_socket_fails_no_setup() {
+    let dir = TestDir::new("setup-no-socket");
+    let (client, server) = UnixStream::pair().expect("pair");
+    // Answers `setup`, and whatever comes next with the end of the connection.
+    let serve = thread::spawn(move || {
+        let mut lines = BufReader::new(&server).lines();
+        let asked = lines.next().expect("a command").expect("read");
+        let data = json!({"enrolment": STANDARD.encode("a request\n"), "again": true});
+        let reply = json!({"schema_version": 1, "type": "reply", "ref": "1", "result": "ok", "data": data});
+        (&server).write_all(format!("{reply}\n").as_bytes()).expect("write");
+        (asked, lines.next().expect("another command").expect("read"))
+    });
+    let around = Surroundings { home: None, path: None };
+    let mut out = Vec::new();
+    let path = dir.path().join("b.pledge");
+    let done = with_code(&mut Client::from_stream(client), &path, &bundle(), Typed::of(CODE), &around, &mut out);
+    let (first, second) = serve.join().expect("the other end");
+    assert!(first.contains(r#""name":"setup""#) && second.contains(r#""name":"status""#), "{second}");
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(message(&done), ("done", ""), "{out}");
+    assert!(
+        out.contains("Send this file") && !out.contains("IdentityAgent") && out.contains("claude mcp add"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -971,8 +1022,10 @@ fn the_command_says_that_nothing_was_made_and_registers_nothing_again() {
     );
     assert_eq!(lines[1], format!("Send this file to the administrator, who enrols you again: {}", path.display()));
     assert!(lines[2].contains("pinned the release"), "{out}");
+    assert_eq!(lines[3], desk.ssh_line());
+    assert_eq!(files(&desk.dir.path().join("home")), Files::new());
     assert_eq!(
-        lines[3],
+        lines[4],
         "pact was not registered with Claude Code again. If it has to be, run: claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock"
     );
     assert!(desk.claude_args().is_none() && !has_code(&out), "{out}");
@@ -1107,6 +1160,7 @@ fn status_shows_what_there_is_and_asks_nobody() {
         "person: jan",
         "site: home",
         "broker: 127.0.0.1:1 (page.example), not connected since ",
+        &format!("SSH agent socket: {}/a run/agent.sock", rig.dir.path().display()),
         &format!("  confirmed  {fingerprint}  no certificate from the broker"),
         "delegations: 0 active of 0",
     ] {

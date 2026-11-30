@@ -65,8 +65,23 @@ impl Server {
     /// As `start`, after `setup` has put files into the state directory.
     pub fn start_with(name: &str, known_hosts: Option<&Path>, setup: impl FnOnce(&Path, &Dir)) -> Self {
         let (dir, state, sockets, serve) = prepare(name, known_hosts, setup);
-        let mut child = Command::new(PLEDGE)
-            .args(&serve)
+        let mut command = Command::new(PLEDGE);
+        command.args(&serve);
+        Self::run(command, dir, state, sockets)
+    }
+
+    /// As `start`, run in a directory in which `sockets` is the relative path of the sockets' directory.
+    pub fn start_in(name: &str, sockets: &str) -> Self {
+        let (dir, state, _, _) = prepare(name, None, |_, _| {});
+        let mut command = Command::new(PLEDGE);
+        command.current_dir(&dir.0).args(["serve", "--socket-dir", sockets, "--state-dir"]).arg(&state);
+        command.arg("--known-hosts").arg(dir.join("known_hosts"));
+        let sockets = dir.join(sockets);
+        Self::run(command, dir, state, sockets)
+    }
+
+    fn run(mut command: Command, dir: Dir, state: PathBuf, sockets: PathBuf) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
