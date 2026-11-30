@@ -148,7 +148,7 @@ pub struct Parts {
 }
 
 /// The entry of the event `name`.
-fn event_entry(name: &str, members: Value) -> Value {
+pub(crate) fn event_entry(name: &str, members: Value) -> Value {
     let mut entry = json!({"type": "event", "event": name});
     if let (Value::Object(entry), Value::Object(members)) = (&mut entry, members) {
         entry.extend(members);
@@ -253,7 +253,10 @@ impl Shared {
             .filter(|e| e["type"] == "request")
             .filter_map(|e| e["request_hash"].as_str())
             .collect();
-        let last_seen = report.entries.last().and_then(|e| e["time"].as_str()).map(str::to_owned);
+        // A start writes `repaired` and `trimmed` before it comes here, and may have failed since: they do not say that
+        // pledge was up.
+        let last = report.entries.iter().rfind(|e| !matches!(e["event"].as_str(), Some("repaired" | "trimmed")));
+        let last_seen = last.and_then(|e| e["time"].as_str()).map(str::to_owned);
         for received in report.entries.iter().filter(|e| e["type"] == "received") {
             let Some(hash) = received["request_hash"].as_str().filter(|h| !answered.contains(h)) else { continue };
             let entry = json!({

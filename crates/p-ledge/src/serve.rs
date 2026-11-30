@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::holder::ChildHolder;
 use crate::paths::{Paths, ensure_private_dir, ensure_socket_dir};
 use crate::record::Record;
-use crate::shared::{Parts, Shared, system_clock};
+use crate::shared::{Parts, Shared, event_entry, system_clock};
 use crate::{agent_conn, control};
 use p_act::peer::{Peer, Policy, Throttle};
 
@@ -83,7 +83,14 @@ pub fn run(config: Config) -> Result<()> {
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
     ensure_socket_dir(&config.paths.sockets, settings.service_group.is_some())?;
-    let (record, opened) = Record::open(&config.paths.record(), system_clock())?;
+    let (mut record, opened) = Record::open(&config.paths.record(), system_clock())?;
+    // Before anything else can fail: the record says what opening it removed, also when this start ends early.
+    if let Some(bytes) = opened.repaired_bytes {
+        record.append(system_clock(), event_entry("repaired", json!({"dropped_bytes": bytes})))?;
+    }
+    if let Some(trimmed) = opened.trimmed {
+        record.append(system_clock(), event_entry("trimmed", trimmed.members()))?;
+    }
     let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys())?;
     let shared = Arc::new(Shared::new(Parts {
         holder: Box::new(holder),
@@ -99,12 +106,6 @@ pub fn run(config: Config) -> Result<()> {
     }
     shared.settle_lost();
     shared.event("started", json!({"form": "files", "version": env!("CARGO_PKG_VERSION")}));
-    if let Some(bytes) = opened.repaired_bytes {
-        shared.event("repaired", json!({"dropped_bytes": bytes}));
-    }
-    if let Some(trimmed) = opened.trimmed {
-        shared.event("trimmed", trimmed.members());
-    }
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
         let mut last = for_trim.now().unix();
