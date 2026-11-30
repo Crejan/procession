@@ -419,6 +419,26 @@ async fn no_preflight_is_answered_and_no_cors_header_is_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_answer_forbids_guessing_its_type_refusals_included() {
+    let Some(w) = World::start().await else { return };
+    let cases = [
+        ("GET", "/api/host", Some("http://evil.example"), 403),
+        ("GET", "/api/kernel", None, 200),
+        ("GET", "/api/threads?kind=daemon", None, 400),
+        ("GET", "/ws", None, 400),
+        ("GET", "/absent", None, 404),
+        ("POST", "/api/host", None, 405),
+        ("GET", "/", None, 200),
+        ("GET", "/assets/style.css", None, 200),
+    ];
+    for (method, path, origin, expected) in cases {
+        let (status, headers, _) = w.answer(method, path, origin).await;
+        let nosniff = headers.get("x-content-type-options").map(|v| v.to_str().unwrap());
+        assert_eq!((status.as_u16(), nosniff), (expected, Some("nosniff")), "{method} {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_that_is_not_a_get_of_a_built_path_is_refused() {
     let Some(w) = World::start().await else { return };
     assert_eq!(w.refused("POST", "/api/host", None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")));

@@ -165,6 +165,7 @@ fn answer(status: StatusCode, content_type: &'static str, cache: &'static str, b
     *r.status_mut() = status;
     r.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(content_type));
     r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static(cache));
+    r.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
     r
 }
 
@@ -172,12 +173,11 @@ fn json(status: StatusCode, body: String) -> Response {
     answer(status, "application/json", "no-store", body.into())
 }
 
-/// What a browser renders or runs: a page or an asset, with the headers that bind it to this origin and its type.
+/// What a browser renders or runs: a page or an asset, with the headers that bind it to this origin.
 fn for_browser(content_type: &'static str, cache: &'static str, body: Body) -> Response {
     let mut r = answer(StatusCode::OK, content_type, cache, body);
     let h = r.headers_mut();
     h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(ui::CSP));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
     h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("same-origin"));
     r

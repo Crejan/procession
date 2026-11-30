@@ -209,10 +209,10 @@ host in its URL: `curl --unix-socket /run/p-layer/p-layer.sock http://localhost/
 - Text from the host (a thread name, a command line, an IRQ name, a kernel
   parameter) is escaped by the rule of p-ermit in the record and for HTML
   by the template. No template marks a value safe.
-- A page and an asset carry `X-Content-Type-Options: nosniff`, a
-  `Content-Security-Policy` that allows this origin only and no inline
-  script or style, `X-Frame-Options: DENY` and `Referrer-Policy:
-  same-origin`. An asset's URL in a page carries the hash of the file
+- A page and an asset carry a `Content-Security-Policy` that allows this
+  origin only and no inline script or style, `X-Frame-Options: DENY` and
+  `Referrer-Policy: same-origin`, beside the `X-Content-Type-Options:
+  nosniff` of every answer. An asset's URL in a page carries the hash of the file
   (`?v=`); under that URL it may be cached for good.
 - `assets/style.css` is ours. `assets/vendor/` holds what is not:
   `htmx.min.js`, with its version and SHA-256 in `assets/vendor/MANIFEST`,
@@ -271,7 +271,8 @@ one, so many clients cost one sample per interval.
 ## HTTP
 
 A page is HTML, an asset a stylesheet or a script, every other answer
-JSON. An error is JSON on every route:
+JSON; each carries `X-Content-Type-Options: nosniff`, refusals and the
+answers on the change socket included. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
 with the check that refused the request: `host` (403), `origin` (403),
 `fetch_site` (403), `path` (404), `method` (405), `filter` (400),
