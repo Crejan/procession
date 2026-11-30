@@ -14,9 +14,15 @@ The read-only daemon of phase 1, and changes to a person's own thread
   kernel (`SO_PEERCRED`). Nothing uses the identity yet: everyone may view
   everything, and there is nothing else to do. The socket's directory must
   be a real directory (not a symlink), owned by the user the daemon runs as
-  and not writable by group or others; otherwise `player serve` refuses to
-  start and names the path and the check. A missing directory is made 0755,
-  so use a directory of its own, such as `/run/p-layer`, not `/tmp` itself.
+  and not writable by group or others (sticky or not). Every directory above
+  it up to `/` must be owned by root or that user and not be writable by
+  group or others, unless it is sticky, as `/tmp` is; a symlink on the way
+  must have one of these two owners, and the directories it leads through
+  are checked alike. Otherwise `player serve` refuses to start and names the
+  path and the check. Only owner and mode bits are looked at: an access
+  control list that the mode does not show (macOS, NFSv4) is not seen. A
+  missing directory is made 0755, so use a directory of its own, such as
+  `/run/p-layer`, not `/tmp` itself.
   At most 256 connections at once, and at most 8 of one uid (root's too),
   a WebSocket session counted until it ends; a connection over a cap is
   dropped unanswered. The 8 is not measured yet.
@@ -34,9 +40,9 @@ The read-only daemon of phase 1, and changes to a person's own thread
   other path is answered 404 with the check `not_built`. The engine of the
   acts exists only when the change socket is configured.
 - `player check [--config PATH]`: reads and checks the settings as `serve`
-  does, the change socket's account and group, and the socket's directory
-  with `serve`'s check if it is there;
-  binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
+  does, the change socket's account and group, the directories above the
+  socket's directory, and that directory if it is there, with `serve`'s
+  checks; binds and makes nothing. It exits 0, or 3 with `serve`'s message. It says
   what it did not check: what only binding shows.
 - `player keys`: one line per settings file this build reads
   (`/etc/p-layer.toml`, and `/etc/player.json` with the feature `service`):

@@ -225,15 +225,15 @@ fn user_group_line(cfg: &Config) -> String {
     }
 }
 
-/// What `serve` refuses before it binds, with nothing made or bound: the settings, and the socket's directory with
-/// the check `bind_unix` applies. The lines to print on success.
+/// What `serve` refuses before it binds, with nothing made or bound: the settings, and the socket's directory and its
+/// ancestors with the checks `bind_unix` applies. The lines to print on success.
 fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
     let shown =
         path.as_ref().map_or_else(|| format!("{} or the defaults", config::DEFAULT_PATH), |p| p.display().to_string());
     let cfg = load(path)?;
     let change = cfg.change_access()?;
     let bind_error = |e: std::io::Error| format!("{}: cannot bind the socket: {e}", cfg.socket.display());
-    let dir = server::socket_dir(&cfg.socket);
+    let (dir, uid) = (server::socket_dir(&cfg.socket), p_ermit::peer::own_uid());
     let mut lines = vec![format!("player check: `player serve` would start with {shown}")];
     lines.push(match change {
         Some(c) => format!(
@@ -246,11 +246,10 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
     });
     lines.push(user_group_line(&cfg));
     if dir.exists() {
-        server::check_socket_dir(dir, p_ermit::peer::own_uid()).map_err(bind_error)?;
+        server::check_socket_dir(dir, uid).map_err(bind_error)?;
     } else {
-        // `bind_unix` makes one level only.
-        let parent = server::socket_dir(dir);
-        std::fs::metadata(parent).map_err(bind_error)?;
+        // Also a missing parent: `bind_unix` makes one level only.
+        server::check_socket_ancestors(dir, uid).map_err(bind_error)?;
         lines.push(format!(
             "player check: {} is not there: `player serve` makes it (0755); under systemd, RuntimeDirectory= makes it",
             dir.display()

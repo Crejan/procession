@@ -16,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use p_ermit::probe::{PROBE_ALL, assert_clean_in};
 use p_layer::config::Config;
 use p_layer::server::{
-    AppState, Caller, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_UID, accept_local, bind_unix, serve_unix,
+    AppState, Caller, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_UID, accept_local, bind_unix, check_socket_dir, serve_unix,
 };
 use p_layer::ui::Assets;
 use p_layer::view::{Sampled, Sampler, ThreadFilter};
@@ -958,6 +958,64 @@ async fn the_socket_directory_is_writable_only_by_the_daemon() {
     let Some(_listener) = bind(&made.join("s")) else { return };
     assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o755);
     assert_eq!(fs::metadata(made.join("s")).unwrap().permissions().mode() & 0o777, 0o666);
+}
+
+#[tokio::test]
+async fn no_other_account_can_replace_a_directory_on_the_way_to_the_socket() {
+    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let own = p_ermit::peer::own_uid();
+    let make = |name: &str, mode: u32| {
+        let dir = base.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let link = |name: &str, target: &Path| std::os::unix::fs::symlink(target, base.path().join(name)).unwrap();
+    let refusal = |name: &str| check_socket_dir(&base.path().join(name), own).err().map(|e| e.to_string());
+    for (name, mode) in [("g", 0o775), ("o", 0o757), ("w", 0o777), ("t", 0o1777), ("good", 0o755)] {
+        make(name, 0o755);
+        make(&format!("{name}/a"), 0o755);
+        make(&format!("{name}/a/run"), 0o755);
+        fs::set_permissions(base.path().join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    link("to_good", Path::new("good"));
+    link("to_w", &base.path().join("w"));
+    link("to_to_w", Path::new("./to_w"));
+    link("w/to_good", Path::new("../good"));
+    link("t/to_good", &base.path().join("good"));
+    link("through_w", Path::new("w/../good"));
+    link("round", Path::new("round"));
+    fs::write(base.path().join("file"), "").unwrap();
+
+    for good in ["good/a/run", "to_good/a/run", "t/a/run", "t/to_good/a/run", "t/../good/./a/run"] {
+        assert_eq!(refusal(good), None, "{good}");
+    }
+    let real = fs::canonicalize(base.path()).unwrap();
+    for (bad, named) in [
+        ("g/a/run", "g"),
+        ("o/a/run", "o"),
+        ("w/a/run", "w"),
+        ("to_w/a/run", "w"),
+        ("to_to_w/a/run", "w"),
+        ("w/to_good/a/run", "w"),
+        ("through_w/a/run", "w"),
+        ("w/../good/a/run", "w"),
+    ] {
+        let said = refusal(bad).unwrap_or_else(|| panic!("{bad} is admitted"));
+        let wanted = format!("{}: an ancestor of the socket's directory is writable", real.join(named).display());
+        assert!(said.starts_with(&wanted), "{bad}: {said}");
+        assert!(bind_unix(&base.path().join(bad).join("s")).is_err_and(|e| e.to_string() == said), "{bad}");
+    }
+    assert!(refusal("round/run").unwrap().contains("too many symlinks"));
+    assert!(refusal("file/run").unwrap().contains("file: an ancestor of the socket's directory is not a directory"));
+    assert!(refusal("t").unwrap().contains("t: the socket's directory is writable by group or others"));
+    assert!(bind_unix(&base.path().join("w/new/s")).is_err() && !base.path().join("w/new").exists());
+
+    // Seen by a daemon of another uid, what this account owns is another account's.
+    if own != 0 {
+        let said = check_socket_dir(&base.path().join("good/a/run"), own + 1).unwrap_err().to_string();
+        let wanted = format!("is owned by uid {own}, neither root nor the daemon's uid {}", own + 1);
+        assert!(said.contains("an ancestor of the socket's directory") && said.contains(&wanted), "{said}");
+    }
 }
 
 #[test]

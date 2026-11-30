@@ -170,7 +170,7 @@ and the name in a TLS certificate are separate and may differ.
 | unit | `p-layer.service` | root, root, 0644 | `crates/p-layer/contrib/p-layer.service` |
 | drop-in, optional | `/etc/systemd/system/p-layer.service.d/hardening.conf` | root, root, 0644 | `crates/p-layer/contrib/p-layer-hardening.conf` |
 | settings, optional | `/etc/p-layer.toml`, TOML; a missing file means the defaults | root, root, 0644 | `crates/p-layer/contrib/p-layer.toml`; the default path of `player serve`, `--config PATH` names another |
-| runtime directory | `/run/p-layer` | root, root, 0755 | `RuntimeDirectory` of the unit; the daemon refuses a directory that is not its own uid's or has a write bit for group or others |
+| runtime directory | `/run/p-layer` | root, root, 0755 | `RuntimeDirectory` of the unit; the daemon refuses a directory that is not its own uid's or has a write bit for group or others, and one with an ancestor that is neither root's nor its own uid's, or that group or others may write and that is not sticky |
 | view socket | `/run/p-layer/p-layer.sock` | root, root, 0666 | made by the daemon; the mode is the daemon's and is not to be changed |
 | listener | none by default; `listen` in the settings opens a read-only TCP listener on a loopback address only | | |
 | state | none | | |

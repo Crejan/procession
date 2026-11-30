@@ -4,9 +4,10 @@
 //! request per connection; every other path on it is refused `not_built`.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -345,7 +346,7 @@ pub fn socket_dir(path: &Path) -> &Path {
 
 /// The change socket beside the view socket at `socket`: [`CHANGE_SOCKET_NAME`] in its directory.
 #[must_use]
-pub fn change_socket_path(socket: &Path) -> std::path::PathBuf {
+pub fn change_socket_path(socket: &Path) -> PathBuf {
     socket_dir(socket).join(CHANGE_SOCKET_NAME)
 }
 
@@ -362,20 +363,21 @@ fn remove_stale(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Binds the socket: its directory is made (0755) if missing and must then be a real directory (not a
-/// symlink), owned by the uid the daemon runs as and not writable by group or others. A stale socket file
-/// is removed (anything else at that path is an error), and the socket is mode 0666: every local account
-/// may connect, the identity is the kernel's.
+/// Binds the socket: its directory is made (0755) if missing, under ancestors that pass
+/// [`check_socket_ancestors`], and must then pass [`check_socket_dir`]. A stale socket file is removed (anything
+/// else at that path is an error), and the socket is mode 0666: every local account may connect, the identity is
+/// the kernel's.
 ///
 /// # Errors
 /// I/O, a directory that fails one of its checks, or something that is not a socket at `path`.
 pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
-    let dir = socket_dir(path);
+    let (dir, uid) = (socket_dir(path), p_ermit::peer::own_uid());
     if !dir.exists() {
+        check_socket_ancestors(dir, uid)?;
         std::fs::DirBuilder::new().mode(0o755).create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
     }
-    check_socket_dir(dir, p_ermit::peer::own_uid())?;
+    check_socket_dir(dir, uid)?;
     remove_stale(path)?;
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
@@ -421,12 +423,86 @@ fn give_to_group(path: &Path, gid: u32) -> std::io::Result<()> {
     }
 }
 
-/// The socket's directory: a real directory, owned by `uid`, not writable by group or others. Nobody else
-/// can write to such a directory, so it cannot change between this check and the bind. Changes nothing.
+/// The most symlinks followed on the way to the socket's directory.
+const MAX_LINKS: usize = 40;
+
+/// The names of `path` that a walk takes, without its root and its `.`.
+fn steps(path: &Path) -> impl DoubleEndedIterator<Item = OsString> {
+    path.components().filter_map(|c| match c {
+        Component::Normal(name) => Some(name.to_owned()),
+        Component::ParentDir => Some("..".into()),
+        _ => None,
+    })
+}
+
+/// Every directory on the way to `dir`, from `/` down and without `dir` itself: owned by root or `uid`, and not
+/// writable by group or others unless sticky. A symlink on the way is owned by one of the two as well, and the way it
+/// points is walked alike. So at each step only root and `uid` can replace what is looked at next. Changes nothing.
 ///
 /// # Errors
-/// The directory cannot be looked at, or fails one of the checks (the path and the check).
+/// Something on the way cannot be looked at, or fails one of the checks (its path and the check).
+pub fn check_socket_ancestors(dir: &Path, uid: u32) -> std::io::Result<()> {
+    let refuse = |at: &Path, what: &str| {
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{}: {what}", at.display())))
+    };
+    let foreign = |meta: &std::fs::Metadata| {
+        let owner = meta.uid();
+        (owner != 0 && owner != uid)
+            .then(|| format!("is owned by uid {owner}, neither root nor the daemon's uid {uid}"))
+    };
+    let ancestor = |at: &Path, meta: &std::fs::Metadata| {
+        let mode = meta.permissions().mode() & 0o7777;
+        let what = if !meta.is_dir() {
+            "is not a directory".to_owned()
+        } else if let Some(what) = foreign(meta) {
+            what
+        } else if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            format!("is writable by group or others and not sticky (mode {mode:04o})")
+        } else {
+            return Ok(());
+        };
+        refuse(at, &format!("an ancestor of the socket's directory {what}"))
+    };
+    let mut at = PathBuf::from("/");
+    ancestor(&at, &std::fs::symlink_metadata(&at)?)?;
+    let mut ahead: Vec<OsString> = steps(&std::path::absolute(dir)?).rev().skip(1).collect();
+    let mut links = 0;
+    while let Some(step) = ahead.pop() {
+        if step == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(step);
+        let meta = std::fs::symlink_metadata(&next)?;
+        if !meta.is_symlink() {
+            ancestor(&next, &meta)?;
+            at = next;
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return refuse(&next, "too many symlinks on the way to the socket's directory");
+        }
+        if let Some(what) = foreign(&meta) {
+            return refuse(&next, &format!("a symlink on the way to the socket's directory {what}"));
+        }
+        let target = std::fs::read_link(&next)?;
+        if target.is_absolute() {
+            at = PathBuf::from("/");
+        }
+        ahead.extend(steps(&target).rev());
+    }
+    Ok(())
+}
+
+/// The socket's directory: its ancestors pass [`check_socket_ancestors`], and it is a real directory (not a symlink),
+/// owned by `uid`, not writable by group or others. Nobody but root and `uid` can then change what its path names
+/// between this check and the bind. Changes nothing.
+///
+/// # Errors
+/// A directory cannot be looked at, or fails one of the checks (the path and the check).
 pub fn check_socket_dir(dir: &Path, uid: u32) -> std::io::Result<()> {
+    check_socket_ancestors(dir, uid)?;
     let meta = std::fs::symlink_metadata(dir)?;
     let refuse = |what: &str| {
         let what = format!("{}: the socket's directory {what}", dir.display());

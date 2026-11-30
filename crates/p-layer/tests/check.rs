@@ -91,6 +91,19 @@ fn player_check_refuses_what_serve_refuses_with_its_message_and_code() {
     dir(&run, 0o775);
     fs::write(&config, format!("socket = {:?}\n", run.join("p-layer.sock").display().to_string())).unwrap();
     assert!(refused_as_serve_refuses(base.path(), &config).contains("writable by group or others"));
+
+    for made in [true, false] {
+        let (base, config) = settings("");
+        let (above, run) = (base.path().join("above"), base.path().join("above/run"));
+        dir(&above, 0o777);
+        if made {
+            dir(&run, 0o755);
+        }
+        fs::write(&config, format!("socket = {:?}\n", run.join("p-layer.sock").display().to_string())).unwrap();
+        let err = refused_as_serve_refuses(base.path(), &config);
+        assert!(err.contains("above: an ancestor of the socket's directory is writable by group or others"), "{err}");
+        assert_eq!(run.exists(), made, "player serve made the directory it refuses");
+    }
 }
 
 #[test]

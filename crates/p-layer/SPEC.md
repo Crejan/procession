@@ -55,9 +55,12 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   views only; the README says so. A change from a browser comes through a
   session the person's pledge opened (see Agents and browser sessions).
 - **Socket mode.** The socket has mode 0666 in a directory owned by the
-  daemon's user and writable only by it; the daemon checks the directory
-  when it binds and refuses to start otherwise. Every local account may
-  connect; identity is the kernel's. The daemon shows every process's
+  daemon's user and writable only by it. Every directory above it, up to
+  the root, is owned by root or the daemon's user and is not writable by
+  its group or by others unless it is sticky; a symlink on the way has one
+  of these two owners, and the directories it leads through are checked
+  alike. The daemon checks this when it binds and refuses to start
+  otherwise. Every local account may connect; identity is the kernel's. The daemon shows every process's
   command line to every local account, also where `hidepid` or
   `ProtectProc` would hide it from the caller.
 - An optional TCP listener (`listen`, default off, loopback only) serves
@@ -351,9 +354,10 @@ Both run on the host, as the user, and can do everything the pages can.
 - `player <command> [--format text|json]`. Exit codes as in p-rover (0 ok,
   3 failed, 4 refused); `player serve` exits 3 when it cannot start.
   - `player check [--config PATH]` loads and validates the configuration
-    as `player serve` does and, if the socket's directory exists, applies
-    the same directory check as `serve`; if it does not exist, it says that
-    `serve` makes it (under systemd, `RuntimeDirectory=` does). It binds,
+    as `player serve` does and applies `serve`'s check to the directories
+    above the socket's directory and, if it exists, to that directory; if
+    it does not exist, it says that `serve` makes it (under systemd,
+    `RuntimeDirectory=` does). It binds,
     makes and writes nothing, exits 0 or 3 with `serve`'s message, and says
     in one line what only binding shows.
   - `player --version` prints the crate's version and the commit the binary
