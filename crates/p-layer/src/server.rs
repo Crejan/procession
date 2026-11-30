@@ -114,6 +114,18 @@ pub enum View {
     Kernel,
 }
 
+impl View {
+    /// The id of the element that is the view's live part.
+    pub(crate) fn live_id(&self) -> &'static str {
+        match self {
+            View::Host => "host-live",
+            View::Threads(_) => "threads-live",
+            View::Irqs => "irqs-live",
+            View::Kernel => "kernel-live",
+        }
+    }
+}
+
 /// How a view is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {

@@ -69,10 +69,11 @@ The read-only daemon of phase 1, and changes to a person's own thread
   and Kernel, each the record of its JSON route written as HTML by the
   server, in a light and a dark scheme. See [Pages](#pages).
 - `GET /assets/...`: the stylesheet and htmx, embedded into the binary.
-- `GET /ws`: the WebSocket of the SPEC, with `subscribe`, `unsubscribe` and
-  `ping` in, `snapshot`, `error` and `pong` out, the topics `host`,
-  `threads`, `threads?<filter>`, `irqs` and `kernel`, and both formats,
-  `"json"` and `"html"`.
+- `GET /ws`: the WebSocket of the SPEC, with the topics `host`, `threads`,
+  `threads?<filter>`, `irqs` and `kernel`: in JSON envelopes, with
+  `subscribe`, `unsubscribe` and `ping` in, `snapshot`, `error` and `pong`
+  out; and for a page that names its topics in the URL as bare HTML parts.
+  See [WebSocket](#websocket).
 - A request is refused unless it carries exactly one `Host` header and that
   header names `localhost`, `127.0.0.1` or `[::1]`, with or without a port,
   on every route and both listeners. A page whose own name was rebound to
@@ -125,10 +126,10 @@ The read-only daemon of phase 1, and changes to a person's own thread
 
 ## What is not built
 
-- Live updates in the browser. The server side is there (`format: "html"`
-  on the WebSocket), the browser side waits for htmx's WebSocket extension,
-  which is not vendored yet. Until then a page shows the reading of the
-  moment it was asked for; reload it for a new one.
+- Live updates in the browser. The server side is there
+  (`/ws?format=html&topic=...`), the browser side waits for htmx's
+  WebSocket extension, which is not vendored yet. Until then a page shows
+  the reading of the moment it was asked for; reload it for a new one.
 - The Units and Logs pages, and p-usher's state and p-rover's findings on
   the Host page.
 - Tuning, workspaces and units, logs, debug wrappers, the change journal
@@ -225,9 +226,10 @@ Each page keeps its changing part in one element (`#host-live`,
 template; the WebSocket sends the same template with `hx-swap-oob="true"`.
 Once htmx's WebSocket extension is in `assets/vendor/` as `ws.js`, with
 its MANIFEST line, every page loads it and its `<main>` carries
-`hx-ext="ws" ws-connect="/ws"`. What
-then still has to send the `subscribe` message and hand the `html` of a
-snapshot to htmx is not built and not decided.
+`hx-ext="ws"` and a `ws-connect` with the page's topic, such as
+`/ws?format=html&topic=host`. The threads page's topic holds its filter; a
+filter whose topic is over the limit leaves the page unconnected. No
+browser has run any of this.
 
 ## Configuration
 
@@ -276,8 +278,9 @@ answers on the change socket included. An error is JSON on every route:
 `{ "schema_version": 1, "error": { "check": "...", "message": "..." } }`
 with the check that refused the request: `host` (403), `origin` (403),
 `fetch_site` (403), `path` (404), `method` (405), `filter` (400),
-`websocket` (400), `read` (500); on the change socket `host` and `origin`
-(403), `not_built` (404), `method` (405), `length` (411), `too_large`
+`websocket` (400), `read` (500); on the upgrade of a page's WebSocket
+`format`, `topic`, `filter` and `query` (a field that is neither `format`
+nor `topic`), each 400; on the change socket `host` and `origin` (403), `not_built` (404), `method` (405), `length` (411), `too_large`
 (413), `content_type` (415), and the replies of `POST /act` below.
 The form of `/threads` sends its empty fields; the page takes an empty
 field as absent, and refuses a `text` with a control character or a
@@ -362,7 +365,7 @@ lock, so two acts never interleave.
 
 ## WebSocket
 
-One JSON object per text message:
+`/ws` without a query: one JSON object per text message.
 
 ```json
 { "v": 1, "type": "subscribe", "id": "a1", "data": { "topics": ["host", "threads?kind=irq"], "format": "json" } }
@@ -374,17 +377,23 @@ One JSON object per text message:
   `data.format`. Neither is acknowledged. A topic that is refused gets one
   `error` with `topic`; the other topics of the message are subscribed.
 - `ping` is answered with `pong` and the same `id`.
-- Every sample interval, each subscribed topic gets a `snapshot`. With
-  `format: "json"` its `data` is the record of the HTTP route. With
-  `format: "html"` its `data` is `{ "html": "..." }`: the changing part of
-  the topic's page, its outer element marked `hx-swap-oob="true"`
-  (`#host-live`, `#threads-live`, `#irqs-live`, `#kernel-live`). A view
-  nobody subscribes to is not sampled.
+- `format` is `"json"`, the only one. Every sample interval, each
+  subscribed topic gets a `snapshot` whose `data` is the record of the
+  HTTP route. A view nobody subscribes to is not sampled.
 - `error` carries `data.check`: `envelope`, `type`, `format`, `topic`,
   `filter`, `read`.
 - At most 32 topics per connection and 64 KiB per message; an `id` of at
   most 128 characters and a topic of at most 256, neither with a control
   character or a bidirectional mark.
+
+`/ws?format=html&topic=<topic>`, `topic` (percent-encoded) once per topic:
+the connection of a page. Every sample interval each topic's changing part
+(`#host-live`, `#threads-live`, `#irqs-live`, `#kernel-live`) is sent as a
+text message of its own, as the page holds it, its outer element marked
+`hx-swap-oob="true"`, in no envelope. A view that cannot be read sends that
+element with the reason in it. Whatever the client sends is dropped unread;
+a ping is answered and a close ends the connection. The topics and the
+limits are those above, and a query that is refused refuses the upgrade.
 
 ## Tests
 

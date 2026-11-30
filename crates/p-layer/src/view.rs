@@ -172,7 +172,7 @@ pub struct KernelView {
 }
 
 /// The filter of the threads view: `kind=irq&cpu=3&policy=fifo&text=lan`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadFilter {
     pub(crate) kind: Option<String>,
@@ -220,6 +220,15 @@ impl ThreadFilter {
             return Err("text has a character that is not allowed".into());
         }
         Ok(f)
+    }
+
+    /// The topic whose snapshots hold the threads that pass.
+    #[must_use]
+    pub fn topic(&self) -> String {
+        match serde_urlencoded::to_string(self) {
+            Ok(query) if !query.is_empty() => format!("threads?{query}"),
+            _ => "threads".into(),
+        }
     }
 
     /// Whether `row` passes: its kind, a CPU in its allowed set, its policy, the text in its name or command line

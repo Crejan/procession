@@ -63,15 +63,19 @@ struct Site {
     htmx: Option<String>,
     /// htmx's WebSocket extension: loaded, and the page connected, once the file is vendored.
     ws: Option<String>,
+    /// Where the page connects; `None` without the extension, and for a topic the server would refuse.
+    connect: Option<String>,
 }
 
 impl Site {
-    fn new(here: &'static str) -> Self {
+    fn new(here: &'static str, topic: &str) -> Self {
+        let ws = asset_url("vendor/ws.js");
         Self {
             here,
             css: asset_url("style.css").unwrap_or_default(),
             htmx: asset_url("vendor/htmx.min.js"),
-            ws: asset_url("vendor/ws.js"),
+            connect: ws.as_ref().and_then(|_| crate::ws::page_url(topic)),
+            ws,
         }
     }
 }
@@ -287,6 +291,21 @@ struct KernelLive<'a> {
     oob: bool,
 }
 
+#[derive(Template)]
+#[template(path = "unreadable_live.html")]
+struct UnreadableLive<'a> {
+    id: &'a str,
+    why: &'a str,
+}
+
+/// What stands in the place of the live part `id` when its view cannot be read.
+///
+/// # Errors
+/// As [`host`].
+pub(crate) fn unreadable(id: &str, why: &str) -> askama::Result<String> {
+    UnreadableLive { id, why }.render()
+}
+
 /// The host view as HTML.
 ///
 /// # Errors
@@ -294,7 +313,7 @@ struct KernelLive<'a> {
 pub fn host(v: &HostView, part: Part) -> askama::Result<String> {
     let map = Map::of(&v.cpus);
     match part {
-        Part::Page => HostPage { site: Site::new("Host"), v, map, oob: false }.render(),
+        Part::Page => HostPage { site: Site::new("Host", "host"), v, map, oob: false }.render(),
         Part::Fragment => HostLive { v, map, oob: true }.render(),
     }
 }
@@ -306,7 +325,7 @@ pub fn host(v: &HostView, part: Part) -> askama::Result<String> {
 pub fn threads(v: &ThreadsView, filter: &ThreadFilter, part: Part) -> askama::Result<String> {
     match part {
         Part::Page => ThreadsPage {
-            site: Site::new("Threads"),
+            site: Site::new("Threads", &filter.topic()),
             v,
             oob: false,
             text: filter.text.as_deref().unwrap_or_default(),
@@ -325,7 +344,7 @@ pub fn threads(v: &ThreadsView, filter: &ThreadFilter, part: Part) -> askama::Re
 /// As [`host`].
 pub fn irqs(v: &IrqsView, part: Part) -> askama::Result<String> {
     match part {
-        Part::Page => IrqsPage { site: Site::new("IRQs"), v, oob: false }.render(),
+        Part::Page => IrqsPage { site: Site::new("IRQs", "irqs"), v, oob: false }.render(),
         Part::Fragment => IrqsLive { v, oob: true }.render(),
     }
 }
@@ -336,7 +355,7 @@ pub fn irqs(v: &IrqsView, part: Part) -> askama::Result<String> {
 /// As [`host`].
 pub fn kernel(v: &KernelView, part: Part) -> askama::Result<String> {
     match part {
-        Part::Page => KernelPage { site: Site::new("Kernel"), v, oob: false }.render(),
+        Part::Page => KernelPage { site: Site::new("Kernel", "kernel"), v, oob: false }.render(),
         Part::Fragment => KernelLive { v, oob: true }.render(),
     }
 }

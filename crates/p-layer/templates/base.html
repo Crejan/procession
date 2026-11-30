@@ -14,7 +14,7 @@
 <strong>player</strong>
 {% for (href, name) in PAGES %}<a href="{{ href }}"{% if name == site.here %} aria-current="page"{% endif %}>{{ name }}</a>
 {% endfor %}</nav>
-<main{% if site.ws.is_some() %} hx-ext="ws" ws-connect="/ws"{% endif %}>
+<main{% if let Some(u) = site.connect %} hx-ext="ws" ws-connect="{{ u }}"{% endif %}>
 {% block content %}{% endblock %}
 </main>
 </body>

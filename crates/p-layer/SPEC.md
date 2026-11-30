@@ -282,22 +282,23 @@ topic `threads?<filter>`.
 
 ## WebSocket protocol
 
-One WebSocket per client at `/ws`. Every message is one JSON object in an
-envelope:
+One WebSocket per client at `/ws`. A page names what it shows in the URL
+and gets bare fragments (see Pages below). For every other client every
+message is one JSON object in an envelope:
 
 ```json
 { "v": 1, "type": "...", "id": "optional request id", "topic": "...", "data": {} }
 ```
 
-- Client → server: `subscribe { topics, format: "html" | "json" }`,
+- Client → server: `subscribe { topics, format: "json" }`,
   `unsubscribe { topics }`, `ping`.
 - Server → client: `snapshot` (the full state of a topic, each tick),
   `event` (lifecycle changes, applied changes, journal lines), `error`,
   `pong`.
 - Topics: `host`, `units/<workspace>`, `unit/<name>`, `threads?<filter>`,
   `irqs`, `kernel`, `logs/<unit>`, `events`.
-- `format: "html"` sends fragments with `hx-swap-oob` for htmx; `json` the
-  same data as typed records for the TUI and the CLI.
+- `format: "json"` sends the typed records of the HTTP routes, for the TUI
+  and the CLI. Another value is refused.
 - Commands go over HTTP (`POST /api/...`, JSON in, JSON or an HTML fragment
   out) in v1. The envelope reserves `type: "command"` with `id`, and a
   matching `result`, so commands can move onto the socket later without a
@@ -308,6 +309,15 @@ subscribe is not acknowledged. The first subscribe on a connection gets a
 snapshot at once, a later one at the next tick. Unknown members are
 refused. Limits: 32 topics per connection, 64 KiB per message, 128
 characters for `id` and 256 for a topic.
+
+**Pages.** A page connects to `/ws?format=html&topic=<topic>`, with
+`topic` once for each topic it shows (the `ws-connect` attribute of htmx's
+extension). A `format` or a topic that is refused refuses the upgrade,
+with the error body of the HTTP API. On such a connection every message of
+the server is the live part of a page as the page itself holds it, its
+outer element marked `hx-swap-oob`, sent each tick; a part that cannot be
+read says so in its place. The server reads no message from the client.
+The topics and the limits are those above.
 
 ## HTTP API
 

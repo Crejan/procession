@@ -1,6 +1,8 @@
-//! The WebSocket at `/ws`: one JSON envelope per message, `subscribe`, `unsubscribe` and `ping` in,
-//! `snapshot`, `error` and `pong` out. A subscribed topic gets a snapshot every sample interval: its record
-//! (`format: "json"`), or `{ "html": ... }` with the live part of its page marked `hx-swap-oob` (`"html"`).
+//! The WebSocket at `/ws`. Without a query: one JSON envelope per message, `subscribe`, `unsubscribe` and `ping` in,
+//! `snapshot`, `error` and `pong` out; a subscribed topic gets its record every sample interval (`format: "json"`,
+//! the only one). A page connects to `/ws?format=html&topic=<topic>` ([`page_url`]), `topic` once per topic it shows:
+//! every sample interval each topic's live part comes as a message of its own, bare, marked `hx-swap-oob`, and no
+//! message of the client is read.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,14 +14,14 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Interval, MissedTickBehavior};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::server::{AppState, Shape, Slot, View, refusal, render_blocking};
-use crate::ui::Part;
+use crate::ui::{self, Part};
 use crate::view::ThreadFilter;
 
 /// The envelope version.
@@ -95,8 +97,53 @@ fn parse_topic(topic: &str) -> Result<View, Refusal> {
     }
 }
 
-/// The topics of a connection, each with its view and the format it was subscribed in.
-type Subscriptions = BTreeMap<String, (View, Shape)>;
+/// The topics of a connection, each with its view.
+type Subscriptions = BTreeMap<String, View>;
+
+/// Adds `topic`, up to [`MAX_SUBSCRIPTIONS`].
+fn subscribe(subs: &mut Subscriptions, topic: &str) -> Result<(), Refusal> {
+    let view = parse_topic(topic)?;
+    if subs.len() >= MAX_SUBSCRIPTIONS && !subs.contains_key(topic) {
+        return Err(("topic", "too many subscriptions on this connection".into()));
+    }
+    subs.insert(topic.to_owned(), view);
+    Ok(())
+}
+
+const BAD_TOPIC_TEXT: &str = "a topic is too long, or has a character that is not allowed";
+
+/// The topics a page names in the query of its upgrade; `None` without a query: that client speaks the envelope.
+fn page_topics(query: &str) -> Result<Option<Subscriptions>, Refusal> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let fields: Vec<(String, String)> =
+        serde_urlencoded::from_str(query).map_err(|_| ("query", "not a query string".to_owned()))?;
+    let (mut format, mut topics) = (None, Subscriptions::new());
+    for (key, value) in fields {
+        match key.as_str() {
+            "format" if format.is_none() => format = Some(value),
+            "format" => return Err(("format", "more than one format".into())),
+            "topic" if echoable(&value, MAX_TOPIC_CHARS) => subscribe(&mut topics, &value)?,
+            "topic" => return Err(("topic", BAD_TOPIC_TEXT.into())),
+            _ => return Err(("query", "the query takes format and topic".into())),
+        }
+    }
+    if format.as_deref() != Some("html") {
+        return Err(("format", "format in the query is html".into()));
+    }
+    if topics.is_empty() {
+        return Err(("topic", "no topic in the query".into()));
+    }
+    Ok(Some(topics))
+}
+
+/// Where a page that shows `topic` connects; `None` for a topic the upgrade would refuse.
+#[must_use]
+pub fn page_url(topic: &str) -> Option<String> {
+    let query = serde_urlencoded::to_string([("format", "html"), ("topic", topic)]).ok()?;
+    page_topics(&query).ok()?.map(|_| format!("/ws?{query}"))
+}
 
 /// Handles one message of the client; returns what to send back.
 fn handle(text: &str, subs: &mut Subscriptions) -> Vec<String> {
@@ -117,33 +164,27 @@ fn handle(text: &str, subs: &mut Subscriptions) -> Vec<String> {
         "subscribe" | "unsubscribe" => {
             let Some(topics) = msg.data.topics else { return fail("envelope", "data.topics is missing") };
             if topics.iter().any(|t| !echoable(t, MAX_TOPIC_CHARS)) {
-                return fail("topic", "a topic is too long, or has a character that is not allowed");
+                return fail("topic", BAD_TOPIC_TEXT);
             }
             if msg.kind == "unsubscribe" {
                 topics.iter().for_each(|t| drop(subs.remove(t)));
                 return Vec::new();
             }
-            let shape = match msg.data.format.as_deref() {
-                Some("json") => Shape::Json,
-                Some("html") => Shape::Html(Part::Fragment),
-                _ => return fail("format", "data.format is \"json\" or \"html\""),
-            };
-            let mut out = Vec::new();
-            for topic in topics {
-                let parsed = parse_topic(&topic).and_then(|view| {
-                    let full = subs.len() >= MAX_SUBSCRIPTIONS && !subs.contains_key(&topic);
-                    if full { Err(("topic", "too many subscriptions on this connection".into())) } else { Ok(view) }
-                });
-                match parsed {
-                    Ok(view) => drop(subs.insert(topic, (view, shape))),
-                    Err(why) => out.push(error(id, Some(&topic), &why)),
-                }
+            if msg.data.format.as_deref() != Some("json") {
+                return fail("format", "data.format is \"json\"");
             }
-            out
+            let refused = |topic: &String| Some(error(id, Some(topic), &subscribe(subs, topic).err()?));
+            topics.iter().filter_map(refused).collect()
         }
         "command" => fail("type", "commands over the socket are not built"),
         _ => fail("type", "type is subscribe, unsubscribe or ping"),
     }
+}
+
+fn ticks(state: &AppState) -> Interval {
+    let mut tick = tokio::time::interval(state.sample_interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    tick
 }
 
 async fn session<S>(state: Arc<AppState>, mut ws: WebSocketStream<S>)
@@ -151,8 +192,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let mut subs = Subscriptions::new();
-    let mut tick = tokio::time::interval(state.sample_interval);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut tick = ticks(&state);
     loop {
         let out = tokio::select! {
             msg = ws.next() => match msg {
@@ -163,13 +203,10 @@ where
             },
             _ = tick.tick(), if !subs.is_empty() => {
                 let mut out = Vec::with_capacity(subs.len());
-                for (topic, (view, shape)) in &subs {
-                    out.push(match (render_blocking(&state, view.clone(), *shape).await, shape) {
-                        (Ok(record), Shape::Json) => envelope("snapshot", None, Some(topic), &record),
-                        (Ok(part), Shape::Html(_)) => {
-                            envelope("snapshot", None, Some(topic), &format!("{{\"html\":{}}}", quoted(&part)))
-                        }
-                        (Err(why), _) => error(None, Some(topic), &("read", why)),
+                for (topic, view) in &subs {
+                    out.push(match render_blocking(&state, view.clone(), Shape::Json).await {
+                        Ok(record) => envelope("snapshot", None, Some(topic), &record),
+                        Err(why) => error(None, Some(topic), &("read", why)),
                     });
                 }
                 out
@@ -183,10 +220,45 @@ where
     }
 }
 
+/// Sends a page the live part of each of its topics at every tick. The stream is polled for the protocol's own sake (a
+/// close, a ping); a message of the client is dropped unread.
+async fn page_session<S>(state: Arc<AppState>, mut ws: WebSocketStream<S>, topics: Subscriptions)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut tick = ticks(&state);
+    loop {
+        tokio::select! {
+            msg = ws.next() => match msg {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            },
+            _ = tick.tick() => {
+                for view in topics.values() {
+                    let part = match render_blocking(&state, view.clone(), Shape::Html(Part::Fragment)).await {
+                        Ok(part) => part,
+                        Err(why) => match ui::unreadable(view.live_id(), &why) {
+                            Ok(part) => part,
+                            Err(_) => return,
+                        },
+                    };
+                    if ws.send(Message::Text(part)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Answers the upgrade request and runs the session on the upgraded connection.
 pub(crate) fn upgrade(state: Arc<AppState>, mut req: Request) -> Response {
     let Ok(response) = create_response_with_body(&req, Body::empty) else {
         return refusal(StatusCode::BAD_REQUEST, "websocket", "not a WebSocket upgrade of version 13");
+    };
+    let page = match page_topics(req.uri().query().unwrap_or_default()) {
+        Ok(page) => page,
+        Err((check, why)) => return refusal(StatusCode::BAD_REQUEST, check, &why),
     };
     let upgraded = hyper::upgrade::on(&mut req);
     let slot = req.extensions().get::<Slot>().cloned();
@@ -195,7 +267,11 @@ pub(crate) fn upgrade(state: Arc<AppState>, mut req: Request) -> Response {
         let Ok(io) = upgraded.await else { return };
         let limit = Some(MAX_MESSAGE_BYTES);
         let config = WebSocketConfig { max_message_size: limit, max_frame_size: limit, ..Default::default() };
-        session(state, WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await).await;
+        let ws = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
+        match page {
+            Some(topics) => page_session(state, ws, topics).await,
+            None => session(state, ws).await,
+        }
     });
     response
 }

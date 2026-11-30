@@ -19,7 +19,8 @@ use p_layer::server::{
     AppState, Caller, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_UID, accept_local, bind_unix, serve_unix,
 };
 use p_layer::ui::Assets;
-use p_layer::view::{Sampled, Sampler};
+use p_layer::view::{Sampled, Sampler, ThreadFilter};
+use p_layer::ws::page_url;
 use p_roc::Root;
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
@@ -248,7 +249,9 @@ impl World {
             return (status, headers, Value::Null);
         }
         let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_clean_in(path, std::str::from_utf8(&body).unwrap());
         let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["schema_version"], 1, "{path}: {v}");
         (status, headers, v["error"]["check"].clone())
     }
 
@@ -274,7 +277,17 @@ impl World {
     }
 
     async fn upgrade(&self, origin: Option<&str>) -> Result<Ws, StatusCode> {
-        let mut req = "ws://localhost:8080/ws".into_client_request().unwrap();
+        self.upgrade_at("/ws", origin).await
+    }
+
+    /// The connection of a page that shows `topic`, at the URL the page itself would name.
+    async fn page(&self, topic: &str) -> Ws {
+        let url = page_url(topic).unwrap_or_else(|| panic!("a page does not connect for {topic}"));
+        self.upgrade_at(&url, None).await.unwrap()
+    }
+
+    async fn upgrade_at(&self, path: &str, origin: Option<&str>) -> Result<Ws, StatusCode> {
+        let mut req = format!("ws://localhost:8080{path}").into_client_request().unwrap();
         if let Some(origin) = origin {
             req.headers_mut().insert("origin", origin.parse().unwrap());
         }
@@ -306,14 +319,20 @@ async fn say(ws: &mut Ws, msg: Value) {
     ws.send(Message::Text(msg.to_string())).await.unwrap();
 }
 
-/// The next text message, raw and parsed.
-async fn hear(ws: &mut Ws) -> (String, Value) {
+/// The next text message.
+async fn hear_text(ws: &mut Ws) -> String {
     loop {
         if let Message::Text(text) = ws.next().await.expect("the server closed").unwrap() {
-            let v = serde_json::from_str(&text).unwrap();
-            return (text, v);
+            return text;
         }
     }
+}
+
+/// The next text message, raw and parsed.
+async fn hear(ws: &mut Ws) -> (String, Value) {
+    let text = hear_text(ws).await;
+    let v = serde_json::from_str(&text).unwrap();
+    (text, v)
 }
 
 /// `s` as askama writes text into HTML.
@@ -607,6 +626,7 @@ async fn a_message_that_cannot_be_served_gets_the_error_envelope() {
     let subscribe = |topics: Value, format: &str| json!({ "v": 1, "type": "subscribe", "id": "s", "data": { "topics": topics, "format": format } });
     let cases = [
         (subscribe(json!(["host"]), "xml"), "format", Some("s"), None),
+        (subscribe(json!(["host"]), "html"), "format", Some("s"), None),
         (subscribe(json!(["weather"]), "json"), "topic", Some("s"), Some("weather")),
         (subscribe(json!(["units/lab"]), "json"), "topic", Some("s"), Some("units/lab")),
         (subscribe(json!(["threads?colour=red"]), "json"), "filter", Some("s"), Some("threads?colour=red")),
@@ -653,14 +673,9 @@ async fn no_output_carries_a_control_character_or_a_bidirectional_mark() {
 
     let mut ws = w.upgrade(None).await.unwrap();
     let dirty = format!("threads?text={PROBE_ALL}");
-    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["threads", "irqs"], "format": "html" } }))
-        .await;
-    for _topic in 0..2 {
-        assert_clean_in("a snapshot as html", &hear(&mut ws).await.0);
+    for topic in ["threads", "irqs", "kernel"] {
+        assert_clean_in(topic, &hear_text(&mut w.page(topic).await).await.replace('\n', ""));
     }
-    say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": ["threads", "irqs"] } })).await;
-    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "quiet" })).await;
-    while hear(&mut ws).await.1["type"] != "pong" {}
     for msg in [
         json!({ "v": 1, "type": "subscribe", "id": PROBE_ALL, "data": { "topics": ["host"], "format": "json" } }),
         json!({ "v": 1, "type": "subscribe", "data": { "topics": [dirty], "format": "json" } }),
@@ -731,9 +746,7 @@ async fn text_from_the_host_is_shown_as_text() {
     assert!(threads.contains(&format!(">{comm}<")), "{threads}");
     assert!(threads.contains("value=\"&#60;b&#62;\""), "the filter in the form: {threads}");
 
-    let mut ws = w.upgrade(None).await.unwrap();
-    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["threads"], "format": "html" } })).await;
-    let live = hear(&mut ws).await.1["data"]["html"].as_str().unwrap().to_owned();
+    let live = hear_text(&mut w.page("threads").await).await;
     let (irqs, kernel) = (w.fetch("/irqs").await.1, w.fetch("/kernel").await.1);
     for (what, html) in [("/threads", &threads), ("the live part", &live), ("/irqs", &irqs), ("/kernel", &kernel)] {
         assert!(!html.contains("<img") && !html.contains("<b>"), "{what}: {html}");
@@ -741,28 +754,101 @@ async fn text_from_the_host_is_shown_as_text() {
     }
 }
 
+/// What the live part `id` starts with on a page's connection.
+fn marked(id: &str) -> String {
+    format!("<div id=\"{id}\" hx-swap-oob=\"true\">")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_html_subscription_gets_the_live_part_of_its_page() {
+async fn a_page_connection_sends_bare_live_parts_and_reads_no_message() {
     let Some(w) = World::start().await else { return };
-    let mut ws = w.upgrade(None).await.unwrap();
-    let topics = ["host", "irqs", "threads?kind=irq"];
-    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": topics, "format": "html" } })).await;
-    for (topic, page, id) in [
+    let pages = [
         ("host", "/", "host-live"),
         ("irqs", "/irqs", "irqs-live"),
+        ("kernel", "/kernel", "kernel-live"),
         ("threads?kind=irq", "/threads?kind=irq", "threads-live"),
-    ] {
-        let (_, snapshot) = hear(&mut ws).await;
-        assert_eq!(
-            (&snapshot["v"], &snapshot["type"], &snapshot["topic"]),
-            (&json!(1), &json!("snapshot"), &json!(topic))
-        );
-        let part = snapshot["data"]["html"].as_str().unwrap();
-        let marked = format!("<div id=\"{id}\" hx-swap-oob=\"true\">");
-        assert!(part.starts_with(&marked), "{part}");
+    ];
+    let query = pages.map(|(topic, _, _)| format!("&topic={}", topic.replace('=', "%3D"))).concat();
+    let mut ws = w.upgrade_at(&format!("/ws?format=html{query}"), None).await.unwrap();
+    for (_, page, id) in pages {
+        let part = hear_text(&mut ws).await;
+        assert!(part.starts_with(&marked(id)), "{part}");
         // The same reading, so the page holds this part to the letter.
         let unmarked = part.replacen(" hx-swap-oob=\"true\"", "", 1);
         assert!(w.fetch(page).await.1.contains(&unmarked), "{page} and its live part differ");
+    }
+    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p" })).await;
+    say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": ["host", "irqs", "kernel"] } })).await;
+    ws.send(Message::Text("<div id=\"host-live\">".into())).await.unwrap();
+    ws.send(Message::Binary(vec![0xff])).await.unwrap();
+    // The ping of the protocol comes back once the server is past all four; the rest are parts, in their order.
+    ws.send(Message::Ping(b"past".to_vec())).await.unwrap();
+    let (mut heard, mut past, mut after) = (0, false, 0);
+    while after < pages.len() {
+        match ws.next().await.expect("the server closed").unwrap() {
+            Message::Text(part) => {
+                assert!(part.starts_with(&marked(pages[heard % pages.len()].2)), "{part}");
+                heard += 1;
+                after += usize::from(past);
+            }
+            Message::Pong(_) => past = true,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_connection_with_a_refused_format_or_topic_is_not_upgraded() {
+    let Some(w) = World::start().await else { return };
+    let threads = |n: usize| (0..n).map(|cpu| format!("&topic=threads%3Fcpu%3D{cpu}")).collect::<String>();
+    let long = format!("format=html&topic=threads%3Ftext%3D{}", "a".repeat(256));
+    let (most, over) = (format!("format=html{}", threads(32)), format!("format=html{}", threads(33)));
+    for (query, check) in [
+        ("topic=host", "format"),
+        ("format=json&topic=host", "format"),
+        ("format=xml&topic=host", "format"),
+        ("format=html&format=html&topic=host", "format"),
+        ("format=html", "topic"),
+        ("format=html&topic=weather", "topic"),
+        ("format=html&topic=units/lab", "topic"),
+        ("format=html&topic=host&topic=weather", "topic"),
+        ("format=html&topic=%C2%9B", "topic"),
+        ("format=html&topic=threads%3Fcolour%3Dred", "filter"),
+        ("format=html&topic=host&id=1", "query"),
+        (long.as_str(), "topic"),
+        (over.as_str(), "topic"),
+    ] {
+        let (status, _, refused) = w.send("GET", &format!("/ws?{query}"), &[("host", b"localhost")]).await;
+        assert_eq!((status, refused), (StatusCode::BAD_REQUEST, json!(check)), "{query}");
+    }
+    let (status, ..) = w.send("GET", &format!("/ws?{most}"), &[("host", b"localhost")]).await;
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS, "as many topics as a connection may have");
+    assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_connects_for_the_threads_its_filter_admits() {
+    let Some(w) = World::start().await else { return };
+    let topic = |query: &str| ThreadFilter::parse_form(query).unwrap().topic();
+    assert_eq!(topic("text=&kind="), "threads");
+    let form = "text=LAN0+%26+%3D%25%C3%A4&kind=irq&policy=fifo&cpu=1";
+    assert_eq!(ThreadFilter::parse(topic(form).strip_prefix("threads?").unwrap()), ThreadFilter::parse_form(form));
+    let part = hear_text(&mut w.page(&topic("text=lan0&kind=irq")).await).await;
+    assert!(part.contains(">irq/125-lan0<") && !part.contains(">rt-loop<"), "{part}");
+    assert_eq!(page_url(&topic(&format!("text={}", "a".repeat(256)))), None, "the upgrade refuses such a topic");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_that_cannot_be_read_says_so_in_its_place_until_it_can() {
+    let Some(w) = World::start().await else { return };
+    fs::remove_file(w.proc().join("interrupts")).unwrap();
+    let mut ws = w.page("irqs").await;
+    let part = hear_text(&mut ws).await;
+    assert!(part.starts_with(&marked("irqs-live")) && part.contains("Not readable: "), "{part}");
+    put(&w.proc().join("interrupts"), &interrupts(5000));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !hear_text(&mut ws).await.contains("IR-PCI-MSIX") {
+        assert!(Instant::now() < deadline, "the part does not come back");
     }
 }
 
@@ -782,7 +868,8 @@ async fn a_page_loads_only_embedded_files_and_each_under_its_type() {
     }
     // The WebSocket extension is named by a page only once its file is embedded.
     let vendored = Assets::get("vendor/ws.js").is_some();
-    assert_eq!(page.contains("ws-connect=\"/ws\""), vendored);
+    assert_eq!(page.contains("ws-connect=\"/ws?format=html&#38;topic=host\""), vendored);
+    assert_eq!(page.contains("ws-connect"), vendored);
     assert_eq!(page.contains("/assets/vendor/ws.js"), vendored);
     for path in ["/assets/vendor/MANIFEST", "/assets/absent.css", "/assets/", "/assets/../Cargo.toml"] {
         assert_eq!(w.refused("GET", path, None).await, (StatusCode::NOT_FOUND, json!("path")), "{path}");
