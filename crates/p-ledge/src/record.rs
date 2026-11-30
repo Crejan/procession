@@ -8,9 +8,10 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use p_act::Timestamp;
 use ring::digest;
@@ -86,7 +87,7 @@ impl Sink for File {
 /// with `fork` (every `ssh-keygen` pledge runs) holds it too until it execs, and
 /// so does one started just before a stop. Waiting a moment lets those go; a real
 /// second `pledge serve` holds it for as long as it runs and is refused after the wait.
-pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// What a failed `flock` means.
 #[derive(Debug, PartialEq, Eq)]
@@ -107,8 +108,7 @@ fn classify(errno: Option<i32>) -> LockFailure {
     }
 }
 
-fn lock(file: &File, path: &Path, wait: std::time::Duration) -> Result<()> {
-    let until = std::time::Instant::now() + wait;
+fn lock(file: &File, path: &Path, until: Instant) -> Result<()> {
     loop {
         // SAFETY: the descriptor is open for the lifetime of `file`.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -118,10 +118,10 @@ fn lock(file: &File, path: &Path, wait: std::time::Duration) -> Result<()> {
         match classify(error.raw_os_error()) {
             LockFailure::Interrupted => {}
             LockFailure::Held => {
-                if std::time::Instant::now() >= until {
+                if Instant::now() >= until {
                     return Err(Error::Locked(path.to_owned()));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10));
             }
             LockFailure::Unsupported => {
                 return Err(Error::Io {
@@ -136,16 +136,35 @@ fn lock(file: &File, path: &Path, wait: std::time::Duration) -> Result<()> {
     }
 }
 
-fn open_locked(path: &Path, wait: std::time::Duration) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(Error::io(format!("opening {}", path.display())))?;
-    lock(&file, path, wait)?;
-    Ok(file)
+/// Whether `path` now names the file open as `file`.
+fn is_at(file: &File, path: &Path) -> Result<bool> {
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(open), Ok(named)) => Ok((open.dev(), open.ino()) == (named.dev(), named.ino())),
+        (Ok(_), Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        (Err(e), _) | (_, Err(e)) => Err(Error::io(format!("looking at {}", path.display()))(e)),
+    }
+}
+
+/// Opens (creating it) and locks the file at `path`. A trim puts a new file there; the lock counts only on the file
+/// that is there, so another one is let go and `path` opened again, all within `wait`.
+fn open_locked(path: &Path, wait: Duration) -> Result<File> {
+    let until = Instant::now() + wait;
+    loop {
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(Error::io(format!("opening {}", path.display())))?;
+        lock(&file, path, until)?;
+        if is_at(&file, path)? {
+            return Ok(file);
+        }
+        if Instant::now() >= until {
+            return Err(Error::Locked(path.to_owned()));
+        }
+    }
 }
 
 fn field(line: &[u8], name: &str) -> Option<Value> {
@@ -154,13 +173,8 @@ fn field(line: &[u8], name: &str) -> Option<Value> {
 
 /// Removes from the start of the record at `path`, whose content is `bytes`, the entries older than a year before
 /// `now`. What is kept goes byte for byte to a new file, locked before it takes the record's place. Returns what
-/// went, the new file and the offset in `bytes` where what is kept starts.
-fn remove_old(
-    path: &Path,
-    bytes: &[u8],
-    now: Timestamp,
-    wait: std::time::Duration,
-) -> Result<Option<(Trimmed, File, usize)>> {
+/// went and the new file.
+fn remove_old(path: &Path, bytes: &[u8], now: Timestamp, wait: Duration) -> Result<Option<(Trimmed, File)>> {
     let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
     lines.pop(); // after the final newline, or an unfinished line
     let cutoff = now.unix() - KEEP_SECONDS;
@@ -178,7 +192,7 @@ fn remove_old(
         through_seq: field(last_removed, "seq").and_then(|v| v.as_u64()).unwrap_or(0),
         through_time: field(last_removed, "time").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
     };
-    let kept = lines[..old].iter().map(|line| line.len() + 1).sum();
+    let kept: usize = lines[..old].iter().map(|line| line.len() + 1).sum();
     let temp = path.with_extension("jsonl.new");
     // Locked before the rename, so that no second pledge serve can take the new file first.
     let mut out = open_locked(&temp, wait)?;
@@ -191,14 +205,15 @@ fn remove_old(
     if let Some(dir) = path.parent() {
         let _ = File::open(dir).and_then(|dir| dir.sync_all());
     }
-    Ok(Some((trimmed, out, kept)))
+    Ok(Some((trimmed, out)))
 }
 
 impl Record {
     /// Opens (creating it, mode 0600) and locks the record at `path`; cuts
     /// off an unfinished last line; removes entries older than a year before
-    /// `now` from the start. Appends nothing: the caller records `repaired`
-    /// and `trimmed` events from what is returned.
+    /// `now` from the start; the next entry follows the last one, kept or
+    /// removed. Appends nothing: the caller records `repaired` and `trimmed`
+    /// events from what is returned.
     ///
     /// # Errors
     ///
@@ -212,7 +227,7 @@ impl Record {
     /// # Errors
     ///
     /// As [`open`](Self::open).
-    pub fn open_waiting(path: &Path, now: Timestamp, wait: std::time::Duration) -> Result<(Self, Opened)> {
+    pub fn open_waiting(path: &Path, now: Timestamp, wait: Duration) -> Result<(Self, Opened)> {
         let mut file = open_locked(path, wait)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(Error::io(format!("reading {}", path.display())))?;
@@ -223,13 +238,12 @@ impl Record {
             file.set_len(keep as u64).map_err(Error::io(format!("repairing {}", path.display())))?;
             bytes.truncate(keep);
         }
-        let mut kept = 0;
-        if let Some((trimmed, new, offset)) = remove_old(path, &bytes, now, wait)? {
+        if let Some((trimmed, new)) = remove_old(path, &bytes, now, wait)? {
             opened.trimmed = Some(trimmed);
             file = new;
-            kept = offset;
         }
-        let mut lines: Vec<&[u8]> = bytes[kept..].split(|b| *b == b'\n').collect();
+        // The content before the trim: the last line counts also when it was removed.
+        let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
         lines.pop(); // after the final newline
         let (seq, last_hash) = match lines.last() {
             Some(last) => {
@@ -249,7 +263,7 @@ impl Record {
     /// [`Error::Io`]; the record is then as it was.
     pub fn trim(&mut self, now: Timestamp) -> Result<Option<Trimmed>> {
         let bytes = fs::read(&self.path).map_err(Error::io(format!("reading {}", self.path.display())))?;
-        let Some((trimmed, file, _)) = remove_old(&self.path, &bytes, now, LOCK_WAIT)? else { return Ok(None) };
+        let Some((trimmed, file)) = remove_old(&self.path, &bytes, now, LOCK_WAIT)? else { return Ok(None) };
         self.file = Box::new(file);
         Ok(Some(trimmed))
     }
@@ -561,6 +575,65 @@ mod tests {
         let events: Vec<&Value> = report.entries.iter().map(|e| &e["event"]).collect();
         assert_eq!(events, [&Value::Null, &json!("trimmed"), &json!("after")]);
         assert_eq!((&report.entries[1]["count"], &report.entries[1]["through_seq"]), (&json!(2), &json!(2)));
+    }
+
+    /// How many descriptors of this process are open on the file `ino`. The device is not compared: macOS gives
+    /// that of `/dev/fd`.
+    fn descriptors_on(ino: u64) -> usize {
+        fs::read_dir("/dev/fd")
+            .expect("descriptors")
+            .filter_map(|fd| fs::metadata(fd.ok()?.path()).ok())
+            .filter(|meta| meta.is_file() && meta.ino() == ino)
+            .count()
+    }
+
+    #[test]
+    fn a_second_serve_never_writes_to_an_unlinked_record() {
+        const WAIT: Duration = Duration::from_secs(60);
+        let dir = TestDir::new("record-unlinked");
+        let path = dir.path().join("record.jsonl");
+        let (mut first, _) = Record::open(&path, at(NOW)).expect("open");
+        first.append(at(NOW), json!({"type":"event","event":"old"})).expect("append");
+        let at_path = || fs::metadata(&path).expect("the record").ino();
+        let old = at_path();
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| Record::open_waiting(&path, at(NOW), WAIT).expect("open after the first").0);
+            let until = Instant::now() + WAIT;
+            while descriptors_on(old) < 2 {
+                assert!(Instant::now() < until, "the second opens the record as it is before the trim");
+                std::thread::yield_now();
+            }
+            let later = at(NOW + KEEP_SECONDS + 1);
+            first.trim(later).expect("trim").expect("the old entry is removed");
+            first.append(later, json!({"type":"event","event":"first"})).expect("append");
+            drop(first);
+            let mut second = second.join().expect("the second");
+            assert_eq!((descriptors_on(old), descriptors_on(at_path())), (0, 1), "the file open is at the path");
+            second.append(later, json!({"type":"event","event":"second"})).expect("append");
+        });
+        let report = entries(&path);
+        assert!(report.breaks.is_empty(), "{:?}", report.breaks);
+        let events: Vec<&Value> = report.entries.iter().map(|e| &e["event"]).collect();
+        assert_eq!(events, ["first", "second"]);
+    }
+
+    #[test]
+    fn a_start_that_removes_every_entry_still_says_that_entries_were_removed() {
+        let dir = TestDir::new("record-all-old");
+        let path = dir.path().join("record.jsonl");
+        let (mut record, _) = Record::open(&path, at(NOW - 2 * KEEP_SECONDS)).expect("open");
+        for _ in 0..2 {
+            record.append(at(NOW - 2 * KEEP_SECONDS), json!({"type":"event"})).expect("append");
+        }
+        drop(record);
+        let last = fs::read_to_string(&path).expect("read").lines().last().map(|line| hash_line(line.as_bytes()));
+        let (mut record, opened) = Record::open(&path, at(NOW)).expect("open");
+        assert_eq!(opened.trimmed.map(|t| (t.count, t.through_seq)), Some((2, 2)));
+        record.append(at(NOW), json!({"type":"event","event":"started"})).expect("append");
+        let report = entries(&path);
+        assert!(report.breaks.is_empty(), "{:?}", report.breaks);
+        assert_eq!((report.starts_at, report.entries.len()), (Some(3), 1));
+        assert_eq!(report.entries[0]["prev"].as_str(), last.as_deref());
     }
 
     #[test]
