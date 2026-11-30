@@ -94,8 +94,19 @@ The `preserve` of an archive answers `snapshots`, `ls` and `restore` with
 "no repository engine" and exit code 3, and its `catalog --format json`
 marks them as not implemented. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
-`PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version` and
-`player --version` report as the commit they were built from.
+`PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version`,
+`player --version` and `pledge --version` report as the commit they were built
+from, and with `PLEDGE_RELEASE` set to the release's tag, which
+`pledge --version` reports.
+
+**The release's tag** is the one given with `--release TAG`, which must be a
+tag of the packaged commit, else the commit's one tag `release-*`. Without one
+the archive is of no release and pledge says so. A tag that does not exist or
+is of another commit, several tags `release-*` without `--release`, and a tag
+that is not `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (the form a site bundle can
+name) stop the script with exit code 2. The release workflow's macOS job gives
+`--release`; a run of it by hand is of no release. A clone made from a bundle
+of the commit alone has no tags (`build-in-container.sh`).
 
 ## What it makes
 
@@ -112,7 +123,8 @@ archive's digest; a line for another archive (another system, another
 commit) in the same directory stays. In the archive, under one directory
 named like it:
 
-- `BUILD-INFO`: the commit, each binary with package and features
+- `BUILD-INFO`: the commit, the release's tag if it is one
+  (`release: <tag>`), each binary with package and features
   (`binary: player (package p-layer, features: service)`), the settings
   keys a binary accepts where it can say so, the toolchain, and on Linux the
   distribution and the libc.
@@ -236,6 +248,9 @@ owner 0/0; both digest files checked; `BUILD-INFO` had the darwin lines and
 no `keys:` line; the binaries were arm64 Mach-O with the linker's ad-hoc
 signature; the archive's `preserve catalog --format json` marked
 `snapshots`, `ls` and `restore` as not implemented.
+
+Run since: the choice of the release's tag, its own function on a repository
+made for it (`ci/linux/tests/run-tests.sh`).
 
 Not run: `build-in-container.sh` (only `sh -n`, shellcheck and its
 refusals on a Mac), the workflow, and this script on Linux.

@@ -144,7 +144,13 @@ jobs:
           { echo "## arm64 macOS"; awk "$SKIPPED_TABLE" "$RUNNER_TEMP/test.log"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: package.sh (on darwin pledge pact preserve)
-        run: sh ci/package/package.sh --offline --out "$RUNNER_TEMP/out"
+        run: |
+          # pledge says which release it is; a run by hand is none.
+          if [[ $GITHUB_REF == refs/tags/release-* ]]; then
+            sh ci/package/package.sh --offline --out "$RUNNER_TEMP/out" --release "$GITHUB_REF_NAME"
+          else
+            sh ci/package/package.sh --offline --out "$RUNNER_TEMP/out"
+          fi
 
       - name: The archive is whole and of this commit
         run: |

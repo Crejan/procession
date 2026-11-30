@@ -11,7 +11,8 @@
 #    changed.
 # The three durable checks are sections of their own: cache_is_never_shared_between_keys,
 # cache_is_mounted_by_one_container_at_a_time, release_binaries_never_come_from_the_cache.
-# Also ci/package/package.sh's guard against test features, its own function on hand-written cargo message lines.
+# Also ci/package/package.sh's guard against test features, its own function on hand-written cargo message lines, and its
+# choice of the release's tag, its own function on a repository made here.
 # WHAT THIS DOES NOT TEST: anything of the real tool, the image, or any step inside Linux. See README.md, "NEVER RUN".
 # It writes only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
 set -u
@@ -742,6 +743,37 @@ same "player with the feature service passes" "$(guard "$T/msg-service")" ""
 { artifact p-layer '"service","service-tests"'; artifact p-act '"broker-test-support","service"'; } > "$T/msg-tests"
 same "player with service-tests is refused, by its own name and through p-act's broker-test-support" \
   "$(guard "$T/msg-tests" | sed 's/.*#0.0.0 //' | sort | tr '\n' ' ')" "broker-test-support service-tests "
+
+# -- the package script's release tag, its own function on a repository with tags ---------------------------------------
+echo "== package.sh: the release a binary says it is"
+R=$T/tagged
+mkdir "$R"
+tagged() { git -C "$R" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+tagged -c init.defaultBranch=agent/test init -q .
+tagged commit -q --allow-empty -m one
+ONE=$(git -C "$R" rev-parse HEAD)
+release_of() (
+  cd "$R" || exit 9
+  eval "$(sed -n '/^stop() {/p' "$PKG_SCRIPT")"
+  eval "$(sed -n '/^release_of() {/,/^}/p' "$PKG_SCRIPT")"
+  release_of "$@" 2>"$T/release.err"
+)
+same "a commit without a tag is no release" "$(release_of "$ONE" ""; echo $?)" "0"
+refuse "a tag that does not exist is refused" release_of "$ONE" release-9
+check "tags in the test's own repository" tagged tag v1
+check "and one release-*" tagged tag release-1
+same "the commit's one tag release-* is the release" "$(release_of "$ONE" "")" "release-1"
+same "a tag named with --release is the release, whatever its form" "$(release_of "$ONE" v1)" "v1"
+tagged tag release-2
+refuse "several tags release-* are refused without --release" release_of "$ONE" ""
+same "and --release says which" "$(release_of "$ONE" release-2)" "release-2"
+tagged tag release+3
+refuse "a tag a site bundle could not name is refused" release_of "$ONE" release+3
+tagged commit -q --allow-empty -m two
+TWO=$(git -C "$R" rev-parse HEAD)
+refuse "a tag of another commit is refused" release_of "$TWO" release-1
+has "and the STOP line names both" "$T/release.err" "is of the commit $ONE, not of $TWO"
+same "a tag of an earlier commit does not make a later one a release" "$(release_of "$TWO" ""; echo $?)" "0"
 
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi

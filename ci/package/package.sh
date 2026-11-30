@@ -10,7 +10,7 @@
 #   procession-<commit, 12 characters>-<architecture>-<system>.tar.gz     (system: linux or darwin)
 #   SHA256SUMS                      the digest of that archive (a line of another archive in it is kept)
 # and in the archive, under one directory of the same name:
-#   BUILD-INFO                      the commit, each binary with its package and features and the settings keys it
+#   BUILD-INFO                      the commit, the release if it is one, each binary with its package and features and the settings keys it
 #                                   accepts, the toolchain, the machine; on darwin also macOS, Xcode, the SDK, the
 #                                   deployment target, and that the binaries carry only the linker's ad-hoc signature
 #   SHA256SUMS                      the digests of the files below
@@ -42,6 +42,8 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
                   linux   default: $LINUX_DEFAULT; one or more of: $ALL_BINS
                   darwin  default: $DARWIN_BINS; these only
   --out DIR     where the archive and SHA256SUMS go (default: target/package in the checkout)
+  --release TAG the release this is: a tag of the packaged commit (default: the tag release-* of that commit if it has
+                exactly one; none: the binaries say that they are no release)
   --offline     pass --offline to cargo (the crates are fetched already)
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
                 archive's name says the system
@@ -104,6 +106,26 @@ executable_in() {
   printf '%s\n' "$found"
 }
 
+# release_of COMMIT TAG: prints the release's tag. TAG if given, which must be a tag of that commit; else the commit's one
+# tag release-*; nothing if it has none. A STOP for a tag of another commit, for several, and for one that is not
+# [A-Za-z0-9][A-Za-z0-9._-]{0,63} (doc/approval-formats.md, section 10).
+release_of() {
+  tag=$2
+  if [ -n "$tag" ]; then
+    at=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || stop "there is no tag $tag"
+    [ "$at" = "$1" ] || stop "the tag $tag is of the commit $at, not of $1"
+  else
+    tag=$(git tag --points-at "$1" --list 'release-*') || stop "git tag failed"
+    [ "$(printf '%s\n' "$tag" | grep -c .)" -le 1 ] || stop "the commit $1 has several tags release-*: say which with --release"
+  fi
+  case "$tag" in
+    '') return 0 ;;
+    *[!A-Za-z0-9._-]*|[!A-Za-z0-9]*) stop "$tag is not a release's tag: letters, digits and . _ - only, a letter or a digit first" ;;
+  esac
+  [ "${#tag}" -le 64 ] || stop "$tag is not a release's tag: more than 64 characters"
+  printf '%s\n' "$tag"
+}
+
 # fact NAME COMMAND...: sets NAME to what COMMAND prints; a STOP if it fails or prints nothing.
 fact() {
   name=$1; shift
@@ -120,12 +142,14 @@ sum256() {
 # -- arguments ----------------------------------------------------------------------------------------------------------
 OUT=
 OFFLINE=
+RELEASE=
 ANY_OS=0
 BINS=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --out) [ "$#" -ge 2 ] || stop "--out needs a directory"; OUT=$2; shift 2 ;;
     --offline) OFFLINE=--offline; shift ;;
+    --release) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--release needs a tag"; RELEASE=$2; shift 2 ;;
     --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "unknown option: $1 (sh ci/package/package.sh --help)" ;;
@@ -185,6 +209,7 @@ for bin in $BINS; do
   spec "$bin"
   for f in $CONTRIB; do [ -f "$f" ] || stop "the commit $SHORT has no $f, which ships with $bin"; done
 done
+RELEASE=$(release_of "$COMMIT" "$RELEASE") || exit 2
 [ -n "$OUT" ] || OUT=$TOP/target/package
 mkdir -p "$OUT" || stop "cannot make $OUT"
 OUT=$(cd "$OUT" && pwd -P)
@@ -196,12 +221,13 @@ trap 'rm -rf "$WORK"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-echo "packaging the commit $COMMIT for $ARCH $SYSTEM: $BINS"
+echo "packaging the commit $COMMIT (${RELEASE:-no release}) for $ARCH $SYSTEM: $BINS"
 
 # -- the builds: one cargo call per binary, so that no package's features reach another's build ------------------------
 INFO=$WORK/$NAME/BUILD-INFO
 {
   echo "commit: $COMMIT"
+  if [ -n "$RELEASE" ]; then echo "release: $RELEASE"; fi
   echo "system: $SYSTEM $ARCH"
   if [ "$SYSTEM" = darwin ]; then
     echo "macos: $MACOS_VERSION ($MACOS_BUILD)"
@@ -222,8 +248,9 @@ for bin in $BINS; do
   set -- build --release --locked $OFFLINE -p "$PKG" --bin "$bin" --message-format=json
   [ -z "$FEATURES" ] || set -- "$@" --features "$FEATURES"
   echo "== cargo $*"
-  # PROBE_BUILT_FROM: probe, page and player say which commit they were built from; given here so that it does not depend on git at build time.
-  PROBE_BUILT_FROM=$SHORT cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
+  # PROBE_BUILT_FROM: probe, page, player and pledge say which commit they were built from; given here so that it does not depend on git at build time.
+  # PLEDGE_RELEASE: the release pledge says it is; empty for none.
+  PROBE_BUILT_FROM=$SHORT PLEDGE_RELEASE=$RELEASE cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
   BAD=$(forbidden_in "$MESSAGES")
   [ -z "$BAD" ] || fail "the build of $bin has a feature that must not be packaged: $BAD"
   EXE=$(executable_in "$MESSAGES" "$bin") || fail "cannot tell where cargo put the binary $bin"

@@ -1,4 +1,4 @@
-// Included by the build scripts of p-age and p-layer: the commit a binary was built from, found as p-robe's
+// Included by the build scripts of p-age, p-layer and p-ledge: the commit a binary was built from, found as p-robe's
 // build.rs finds it. `PROBE_BUILT_FROM` if the packager set it; else `git rev-parse --short=12 HEAD`, with `-dirty`
 // when tracked files differ from it; else `unknown`.
 

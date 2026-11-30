@@ -18,6 +18,7 @@ use crate::outside;
 use crate::paths::Paths;
 use crate::record::read_and_verify;
 use crate::serve::{self, Config as ServeConfig};
+use crate::version;
 
 /// One verb of the command line.
 pub struct Verb {
@@ -88,7 +89,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if matches!(args[0].as_str(), "--version" | "-V") {
-        println!("pledge {}", env!("CARGO_PKG_VERSION"));
+        println!("pledge {}", version::words(version::VERSION, version::release(), version::COMMIT));
         return ExitCode::SUCCESS;
     }
     let verb = args.remove(0);
