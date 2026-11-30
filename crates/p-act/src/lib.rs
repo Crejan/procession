@@ -30,6 +30,8 @@ mod object;
 #[cfg(feature = "formats")]
 mod request;
 #[cfg(feature = "formats")]
+mod service_entry;
+#[cfg(feature = "formats")]
 mod text;
 #[cfg(feature = "formats")]
 mod time;
@@ -78,6 +80,8 @@ pub use error::ParseError;
 pub use hash::{Document, DocumentHash};
 #[cfg(feature = "formats")]
 pub use request::Request;
+#[cfg(feature = "formats")]
+pub use service_entry::ServiceEntry;
 /// A host's name (formats section 3); a person's name is `p_ermit::text::is_login`.
 #[cfg(feature = "formats")]
 pub use text::is_host_name;

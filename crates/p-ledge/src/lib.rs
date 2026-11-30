@@ -14,10 +14,9 @@
 //!   files (step 3): `service.sock`, the checks of `SPEC.md` section 4, the
 //!   delegations `pledge agents start` issues, the store of answers.
 //!
-//! - [`site_bundle`], [`setup_code`], [`enrolment`], [`service_entry`]: the
-//!   formats of a person's onboarding and of the broker's list of services
-//!   (`doc/approval-formats.md`, sections 10 to 13). The setup that uses them
-//!   is not built.
+//! - [`site_bundle`], [`setup_code`], [`enrolment`]: the formats of a person's
+//!   onboarding (`doc/approval-formats.md`, sections 10 to 12). The setup that
+//!   uses them is not built. The service entry (section 13) is `p-act`'s.
 //!
 //! Ratings and ceilings are in `p_act::rating`; the shared exchange's codec in
 //! `p_act::exchange`. The connection to the broker is not built.
@@ -48,7 +47,6 @@ pub mod record;
 pub mod seam;
 pub mod serve;
 pub mod service_conn;
-pub mod service_entry;
 pub mod setup_code;
 pub mod shared;
 pub mod site_bundle;

@@ -6,9 +6,9 @@ examples are throwaways whose private halves were deleted; their `tls_root` is
 `testdata/tls_root.pem`.
 
 - `config.json`: a configuration of pledge.
-- `home-jan.pledge`: a site bundle for the person `jan` of the site `home`
+- `jan-home.pledge`: a site bundle for the person `jan` of the site `home`
   (`doc/approval-formats.md`, section 10). Its `expires` is 2026-12-07.
-- `home-jan.enrolment`: the enrolment request that answers it (section 12).
+- `jan-home.enrolment`: the enrolment request that answers it (section 12).
 - `service-entry.json`: the entry of the service `player` on `player.example`
   (section 13). Its host certificate is issued by the bundle's `ssh_ca`; the
   service's certificate is inside the signature. Both end in 2099.

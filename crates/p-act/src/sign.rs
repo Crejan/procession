@@ -128,6 +128,8 @@ pub enum SignError {
     AgentKeyNotEd25519(String),
     #[error("an agent's certificate must be a user certificate")]
     NotUserCertificate,
+    #[error("a host's certificate must be a host certificate")]
+    NotHostCertificate,
     #[error("the agent's certificate has the critical option `{}`", shown(.0, 128))]
     CriticalOption(String),
     #[error(

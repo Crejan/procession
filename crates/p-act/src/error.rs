@@ -44,6 +44,8 @@ pub enum ParseError {
     MalformedHost(String),
     #[error("a service name is not a valid one ([a-z][a-z0-9-]*)")]
     MalformedServiceName(String),
+    #[error("a service's url is not https with a DNS name")]
+    MalformedUrl,
     #[error("an action is not lower-case words separated by single spaces")]
     MalformedAction(String),
     #[error("more than {limit} parameters")]

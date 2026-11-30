@@ -9,16 +9,15 @@ use std::process::Command;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::sign::{PublicKey, Signer};
-use p_act::{DocumentHash, Timestamp};
+use p_act::{DocumentHash, ServiceEntry, Timestamp};
 use p_ledge::enrolment::{Enrolment, Keys};
-use p_ledge::service_entry::ServiceEntry;
 use p_ledge::setup_code::{SetupCode, Tagged};
 use p_ledge::site_bundle::SiteBundle;
 use p_ledge::strict::FormatError;
 use ring::hmac;
 
-const BUNDLE: &[u8] = include_bytes!("../contrib/home-jan.pledge");
-const REQUEST: &[u8] = include_bytes!("../contrib/home-jan.enrolment");
+const BUNDLE: &[u8] = include_bytes!("../contrib/jan-home.pledge");
+const REQUEST: &[u8] = include_bytes!("../contrib/jan-home.enrolment");
 const ENTRY: &[u8] = include_bytes!("../contrib/service-entry.json");
 
 // The worked examples' values, as the document writes them.
@@ -92,8 +91,7 @@ fn the_examples_are_read_and_answer_each_other() {
     // The signature carries the service's certificate, issued by the host key that the host's certificate certifies.
     assert_eq!(entry.service_cert.principals, ["player@player.example"]);
     assert_eq!(entry.service_cert.issuer, entry.host_key.fingerprint());
-    let host_cert = entry.host_cert.certificate.expect("a certificate");
-    assert!(host_cert.principals.contains(&entry.service.host));
+    assert!(entry.host_cert.principals.contains(&entry.service.host));
 }
 
 #[test]

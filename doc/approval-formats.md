@@ -421,7 +421,7 @@ p-ledge, p-age and p-robe; it holds `rating` as well.
 ## 10. The site bundle
 
 What an administrator sends a person so that their pledge can be set up: a
-file `<site>-<login>.pledge`, written by the site project. It holds no secret
+file `<person>-<site>.pledge`, written by the site project. It holds no secret
 in the clear; what makes it good is its tag.
 
 ```json
@@ -459,7 +459,7 @@ checks the tag first and reads the document only then. The document:
   entries (section 13), so that a new host needs no new bundle.
 - An absent `vpn` is left out, never `null`.
 
-Example: `crates/p-ledge/contrib/home-jan.pledge`. Read by pledge
+Example: `crates/p-ledge/contrib/jan-home.pledge`. Read by pledge
 (`crates/p-ledge/src/site_bundle.rs`); the setup that uses it is not built.
 
 ## 11. The one-time code and its tag
@@ -509,7 +509,7 @@ is a test value and is of no use anywhere else.
 | code | `TEST-CODE-ONLY-2345` |
 | key, the 10 decoded bytes in hex | `992531386473578d6f9d` |
 
-The site bundle, `crates/p-ledge/contrib/home-jan.pledge`:
+The site bundle, `crates/p-ledge/contrib/jan-home.pledge`:
 
 | | |
 |---|---|
@@ -519,7 +519,7 @@ The site bundle, `crates/p-ledge/contrib/home-jan.pledge`:
 | tag in hex | `1ce84eab11fafcd52d948202ef82479f039dc32e350ed537aae6bf6001445df3` |
 | tag in base64, the form in the file's `mac` | `HOhOqxH6/NUtlIIC74JHnwOdwy41DtU3qua/YAFEXfM=` |
 
-The enrolment request, `crates/p-ledge/contrib/home-jan.enrolment`:
+The enrolment request, `crates/p-ledge/contrib/jan-home.enrolment`:
 
 | | |
 |---|---|
@@ -532,7 +532,7 @@ The enrolment request, `crates/p-ledge/contrib/home-jan.enrolment`:
 The document's bytes are the envelope's `doc`, base64-decoded:
 
 ```
-python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["doc"]))' crates/p-ledge/contrib/home-jan.pledge
+python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["doc"]))' crates/p-ledge/contrib/jan-home.pledge
 ```
 
 pledge's test asserts every value of these tables
@@ -541,7 +541,7 @@ pledge's test asserts every value of these tables
 ## 12. The enrolment request
 
 What a person's pledge sends back once it has made their keys: a file
-`<site>-<login>.enrolment`, which answers one site bundle.
+`<person>-<site>.enrolment`, which answers one site bundle.
 
 ```json
 {"doc":"eyJ2IjoxLCJ0eXBlIjoiZW5yb2xtZW50Ii...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","mac":"T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4="}
@@ -584,7 +584,7 @@ only if the tag verifies under the code it stored, the signature verifies,
 made for, and its own clock is before the bundle's `expires`. It deletes the
 code after taking them: a second request finds none.
 
-Example: `crates/p-ledge/contrib/home-jan.enrolment`, which answers the
+Example: `crates/p-ledge/contrib/jan-home.enrolment`, which answers the
 bundle beside it. Written and read by `crates/p-ledge/src/enrolment.rs`.
 
 ## 13. The service entry
@@ -620,8 +620,8 @@ host certificate, as `<type> <base64>` without a comment. The document:
 - `service-v1@procession` is not `request-v1@procession`, although one key
   signs in both: an entry never verifies as a request.
 
-**When an entry is good** (not built; pledge reads an entry and verifies
-nothing of it). All of these, and an entry that fails one is not used:
+**When an entry is good** (not built; what is built reads an entry and
+verifies nothing of it). All of these, and an entry that fails one is not used:
 
 1. `host_cert` is a host certificate for an Ed25519 or P-256 key. It is
    issued by the bundle's `ssh_ca` and no other key, is valid now, and has no
@@ -638,12 +638,18 @@ nothing of it). All of these, and an entry that fails one is not used:
    ```
 3. Its `at` is later than that of the entry pledge holds for the same host
    and name.
+4. Its `at` is at most 60 seconds ahead of the reader's clock, the tolerated
+   clock difference (`p_act::limits::CLOCK_TOLERANCE_SECONDS`). One further
+   ahead is refused: by point 3 a service with a wrong clock would otherwise
+   lock out its own later entries.
 
 The key `host_cert` certifies is then the host's key that requests are
 checked against. The broker can withhold an entry or repeat an older one; it
 cannot make one.
 
-Example: `crates/p-ledge/contrib/service-entry.json`. Read by
-`crates/p-ledge/src/service_entry.rs`. Run with OpenSSH 10.5 on 2026-11-30:
-the example's signature verifies as written in point 2, its certificate is
-inside the signature, and it does not verify under `request-v1@procession`.
+Example: `crates/p-ledge/contrib/service-entry.json`. The entry lives in
+`p-act`, which the broker, the services and pledge share
+(`crates/p-act/src/service_entry.rs`, `p_act::ServiceEntry`). Run with
+OpenSSH 10.5 on 2026-11-30: the example's signature verifies as written in
+point 2, its certificate is inside the signature, and it does not verify
+under `request-v1@procession`.
