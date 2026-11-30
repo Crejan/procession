@@ -3,6 +3,7 @@
 
 use std::net::Ipv4Addr;
 
+use p_act::broker::is_release_tag;
 use p_act::sign::PublicKey;
 use p_act::url_rule::is_dns_name;
 use p_act::{CallId, DocumentHash, Timestamp};
@@ -53,12 +54,6 @@ pub struct Content {
 pub struct SiteBundle {
     doc: Vec<u8>,
     content: Content,
-}
-
-fn is_release_tag(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn is_address(s: &str) -> bool {

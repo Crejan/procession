@@ -167,14 +167,19 @@ pub struct ClientRelease {
     sha256: DocumentHash,
 }
 
+/// Whether `tag` is a release's tag, `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (formats section 10): the one rule, for the site
+/// bundle and the standing.
+#[must_use]
+pub fn is_release_tag(tag: &str) -> bool {
+    tag.len() <= 64
+        && tag.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 impl ClientRelease {
-    /// `tag` is `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, `sha256` a hash (`sha256:...`): the site bundle's forms (formats
-    /// section 10).
+    /// `tag` is a release's ([`is_release_tag`]), `sha256` a hash (`sha256:...`): the site bundle's forms.
     pub fn new(tag: &str, sha256: &str) -> Result<ClientRelease, ParseError> {
-        let ok = tag.len() <= 64
-            && tag.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-        if !ok {
+        if !is_release_tag(tag) {
             return Err(ParseError::MalformedName("client_release.tag"));
         }
         Ok(ClientRelease { tag: tag.to_owned(), sha256: sha256.parse()? })
