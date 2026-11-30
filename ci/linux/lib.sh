@@ -83,7 +83,7 @@ stage_bundle() {
 }
 
 # The steps that run inside the container, in the order of a run with --full. `--only STEP` takes one of these.
-INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect"
+INSIDE_STEPS="prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt admin-root package collect"
 # The steps only --full runs (package also with --package). Every other step is in every run.
 FULL_ONLY="test-umask-002 test-umask-077 clippy-sets probe-test-verbs reserve-engine package"
 # part_of_run STEP FULL PACKAGE: whether a run with --full (1 or 0) and --package (1 or 0) has the step.
@@ -100,7 +100,7 @@ step_script() {
     prepare) echo "prepare.sh ${COMMIT:-} ${RUST:-} ${CACHE_MODE:-fresh}" ;;
     fetch|clippy|clippy-sets|pact-guard|probe-test-verbs|player-service|reserve-engine) echo "user-step.sh $1" ;;
     test-umask-022|test-umask-002|test-umask-077) echo "user-step.sh test ${1#test-umask-}" ;;
-    admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|package|collect) echo "root-step.sh $1" ;;
+    admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|admin-root|package|collect) echo "root-step.sh $1" ;;
     *) return 1 ;;
   esac
 }
@@ -150,7 +150,7 @@ step_timeout() {
     start|copy-in|copy-out|cleanup|prepare|admin-undo|stage-a2|stage-a-undo) echo 600 ;;
     fetch|test-umask-002|test-umask-077|clippy|pact-guard|player-service|admin-check|stage-a1|stage-a3|usher-linux-rt) echo 1800 ;;
     probe-test-verbs) echo 2400 ;;
-    image|test-umask-022|clippy-sets|package) echo 3600 ;;
+    image|test-umask-022|clippy-sets|admin-root|package) echo 3600 ;;
     reserve-engine) echo 7200 ;;
     *) return 1 ;;
   esac

@@ -34,6 +34,7 @@
 #                  root: crates/p-robe/proposals/stage1/a1-prepare.sh, a2-check-rule.sh, a3-run-cross.sh
 #   stage-a-undo   root: its undo.sh, and a look for leftovers
 #   usher-linux-rt root: cargo test -p p-usher --offline --test linux_rt (SCHED_FIFO, CAP_SYS_NICE); a test that skipped itself is SKIP
+#   admin-root     root: cargo test -p p-age --offline --test administrators (the branch for uid 0); FAIL if not uid 0 or if no test ran
 #   package*       also with --package: builder: ci/package/package.sh in a new, empty target, never the cache (release
 #                  binaries as an archive with digests, into the result)
 #   collect        root: what the container holds for the result, packed
@@ -661,6 +662,7 @@ if [ "$A1_STARTED" = 1 ]; then step stage-a-undo; else not_run stage-a-undo "sta
 
 # As root, and after every step that builds as the builder: it shares CARGO_HOME with them.
 tested usher-linux-rt
+gated admin-root
 
 # The release archive of the commit (--full, --package), after everything that tests; it lands in what collect packs.
 want package && gated package

@@ -41,6 +41,11 @@ say_skip() { echo "CI-LINUX-SKIP $*"; }
 # how its skip is seen.
 usher_rt_skips() { sed -n -e 's/^SKIPPED: //p' -e 's/^skipped: //p' "$1" 2>/dev/null; }
 
+# tests_passed LOG: the number of tests cargo says passed, summed over the "test result: ok. N passed" lines; 0 if there are none.
+tests_passed() { cat "$1" 2>/dev/null | awk '/^test result: ok\./ { n += $4 } END { print n + 0 }'; }
+# test_ok LOG NAME: true if the log says the test NAME ran and passed.
+test_ok() { grep -qx "test $2 \.\.\. ok" "$1" 2>/dev/null; }
+
 # as_builder COMMAND: as the builder in a login shell, so that cargo is on the PATH as /etc/profile.d puts it.
 as_builder() { su - "$BUILDER" -c "$1"; }
 

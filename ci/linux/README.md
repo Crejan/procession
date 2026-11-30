@@ -47,6 +47,7 @@ steps all passed is `RESULT: PASSED`. `--full` adds them; it is required before 
 | `stage-a1`, `-a2`, `-a3` | root | `crates/p-robe/proposals/stage1/a1-prepare.sh CHECKOUT`, `a2-check-rule.sh`, `a3-run-cross.sh CHECKOUT`, unchanged |
 | `stage-a-undo` | root | its `undo.sh`, then a look for leftovers |
 | `usher-linux-rt` | root | `cargo test -p p-usher --offline --test linux_rt -- --show-output` as root (SCHED_FIFO threads, CAP_SYS_NICE), strict switches set (not `PUSHER_TESTS_STRICT`), its own target directory `/work/target-root`; SKIP if a test skipped itself |
+| `admin-root` | root | `cargo test -p p-age --offline --test administrators -- --show-output` as root, strict switches set, the target directory `/work/target-root`: the branch for uid 0 of `with_a_group_configured_the_brokers_own_user_is_dropped_unread_and_nothing_changes`, which the test runs as `builder` never reach. FAIL unless the shell is uid 0, that test is in the log as `ok`, and at least one test passed. No test of the file prints `SKIPPED`, so there is no SKIP. Afterwards `/work/cargo-home` and the checkout are given back to `builder` |
 | `package`, with `--full` or `--package` | builder, root | `/work/target-package` and `/work/package` made new and empty, then `sh ci/package/package.sh --offline --out /work/package` with `CARGO_TARGET_DIR=/work/target-package`: the release build never comes from the cache. The archive and its `SHA256SUMS` are copied to where `collect` packs them (`out/package/`) |
 | `collect`, `copy-out` | root, Mac | what the container holds for the result (facts, a2's own logs, probe's audit lines, the syslog files), printed and packed, the packed file copied out |
 | `cleanup` | Mac | the container deleted, and a `--fresh` run's volume; the build cache stays (`--keep` leaves the container and prints how to enter and delete) |
@@ -54,8 +55,9 @@ steps all passed is `RESULT: PASSED`. `--full` adds them; it is required before 
 What depends on what: nothing inside runs unless `image` to `fetch` passed. After that each of the test runs, clippy, the guard
 and the administrators' check runs whatever the others said. `a1` runs only after `syslog` passed, `a2` only after `a1`, `a3`
 only after `a2` (the runbook's rule: no script after one that did not end well). An undo runs whenever its check was started.
-A step that was not run is `NOT-RUN` and counts as not passed. `usher-linux-rt` runs after every step that builds as `builder`,
-because as root it shares their `CARGO_HOME`. A step past its limit is `FAIL` with the cause `timeout`, and the run goes on
+A step that was not run is `NOT-RUN` and counts as not passed. `usher-linux-rt` and `admin-root` run after every step that
+builds as `builder`, because as root they share their `CARGO_HOME`; `admin-root` runs right after `usher-linux-rt` and before
+`package`. A step past its limit is `FAIL` with the cause `timeout`, and the run goes on
 ("Step limits"). When the Mac has less than 10 GiB free before a step, that step and every later one but `collect` and
 `copy-out` are `NOT-RUN` with the reason "the Mac has N GiB free: a step now could fail from EIO, not from the commit".
 
@@ -119,7 +121,7 @@ builds only what changed since the last one. Measured before it was built (seven
 | `KEY` | yes | the key the volume was made for |
 | `cargo-home` | yes | `CARGO_HOME` (the image's `/etc/profile.d/ci-rust.sh`): the crates of `Cargo.lock` |
 | `target` | yes | the builder's build output: `CARGO_TARGET_DIR` for every login shell, written by `prepare` to `/etc/profile.d/ci-target.sh` in the container's fresh root file system |
-| `target-root` | yes | root's build of `usher-linux-rt` |
+| `target-root` | yes | root's build of `usher-linux-rt` and `admin-root`; root's alone, so `prepare` does not give it to `builder` |
 | `procession` | yes | the checkout, moved to the next commit by git (below) |
 | everything else (`package`, `target-package`, anything a script left) | no | removed by `prepare` before anything runs |
 
@@ -216,6 +218,7 @@ Mac that is busy (the same cold build took 8.5 times as long on a busy day):
 | `probe-test-verbs` | 3 to 4 min | 40 min |
 | `reserve-engine` | 91m 40s of build once (2026-11-26, the day the disk ran full); stalled over an hour once (2026-11-27) | 120 min |
 | `admin-check`, `stage-a1`, `stage-a3`, `usher-linux-rt` (they build) | all steps after `reserve-engine` together about 1 min | 30 min |
+| `admin-root` (a build of p-age in root's target, then 4 tests) | not measured | 60 min |
 | `admin-undo`, `stage-a2`, `stage-a-undo`, `prepare` | seconds | 10 min |
 | `syslog`, `unpack`, `collect` | seconds | 5 min |
 | `fetch` | (not measured apart) | 30 min |
@@ -261,7 +264,7 @@ tool's documented examples pull and serve over it).
 
 ## The strict switches
 
-Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `probe-test-verbs`, `player-service`, `reserve-engine` and `usher-linux-rt`. With a switch set, a test that would print
+Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `probe-test-verbs`, `player-service`, `reserve-engine`, `usher-linux-rt` and `admin-root`. With a switch set, a test that would print
 `SKIPPED` and pass fails instead.
 
 | Switch | What it guards |
@@ -511,7 +514,7 @@ as the person. What must be decided with the scripts' author: how the driver kno
   step's fresh target), `inside/prepare.sh`, `inside/cache.sh` (the cache made ready), `inside/facts.sh`,
   `inside/clone-bundle.sh` (a fresh clone), `inside/move-checkout.sh` (the kept checkout moved to the commit),
   `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh` (the two root checks, their undos, syslog,
-  `usher-linux-rt`, package, collect).
+  `usher-linux-rt`, `admin-root`, package, collect).
 - `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).

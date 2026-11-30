@@ -106,6 +106,21 @@ printf -- '---- fifo_thread_on_housekeeping_cpu_is_moved stdout ----\nSKIPPED: n
 same "usher_rt_skips reads linux_rt's skip reason (inside/common.sh)" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog")" "needs CAP_SYS_NICE"
 printf 'skipped: needs two online CPUs\n' > "$T/rtlog-old"
 same "usher_rt_skips reads the old lowercase form too" "$( . "$CI/inside/common.sh"; usher_rt_skips "$T/rtlog-old")" "needs two online CPUs"
+printf 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n' > "$T/arlog0"
+same "tests_passed: a run of 0 tests counts 0 (the step admin-root fails on it)" "$( . "$CI/inside/common.sh"; tests_passed "$T/arlog0")" 0
+printf 'test t1 ... ok\ntest result: ok. 3 passed; 0 failed\ntest result: ok. 2 passed; 0 failed\n' > "$T/arlog5"
+same "tests_passed sums the result lines" "$( . "$CI/inside/common.sh"; tests_passed "$T/arlog5")" 5
+same "tests_passed of a missing log is 0" "$( . "$CI/inside/common.sh"; tests_passed "$T/no-such-log")" 0
+check "test_ok finds a passed test by its whole name" sh -c ". '$CI/inside/common.sh'; test_ok '$T/arlog5' t1"
+refuse "test_ok does not take a name that is only part of one" sh -c ". '$CI/inside/common.sh'; test_ok '$T/arlog5' t"
+refuse "test_ok does not take a test that failed" sh -c ". '$CI/inside/common.sh'; printf 'test t1 ... FAILED\n' > '$T/arlogf'; test_ok '$T/arlogf' t1"
+has "admin-root stops unless the shell cargo runs in is uid 0" "$CI/inside/root-step.sh" "[ \"\$AR_UID\" = 0 ] || stop"
+has "admin-root fails when no test ran" "$CI/inside/root-step.sh" "[ \"\$N\" -gt 0 ]"
+has "admin-root fails unless the root branch's test passed" "$CI/inside/root-step.sh" 'test_ok "$AR_LOG" "$AR_TEST"'
+has "admin-root gives CARGO_HOME and the checkout back to the builder" "$CI/inside/root-step.sh" 'chown -R "$BUILDER:$BUILDER" "$CARGO_HOME_DIR" "$CHECKOUT"'
+has "admin-root builds in root's own target" "$CI/inside/root-step.sh" "CARGO_TARGET_DIR=\$ROOT_TARGET \$STRICT_ENV cargo test -p p-age"
+check "admin-root: the test it insists on is in the administrators' tests" grep -q "fn with_a_group_configured_the_brokers_own_user_is_dropped_unread_and_nothing_changes" "$CI/../../crates/p-age/tests/administrators.rs"
+holds "admin-root has a longer limit than usher-linux-rt" test "$(step_timeout admin-root)" -gt "$(step_timeout usher-linux-rt)"
 print_steps "$TABLE" > "$T/printed"
 has "print_steps says why a step was not run" "$T/printed" "(two did not pass)"
 
@@ -374,8 +389,8 @@ IMAGE_TAG=$(image_tag 1.97.0 "$CI/Containerfile")
 key_name() { cache_key "$IMAGE_TAG" "${2:-$D0}" "$(lock_sum "$1" "$(git -C "$1" rev-parse HEAD)")" | cache_name; }
 CACHE1=$(key_name "$REPO")
 
-DEFAULT_STEPS="image start copy-in unpack prepare fetch test-umask-022 clippy pact-guard player-service admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt collect copy-out cleanup"
-FULL_STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt package collect copy-out cleanup"
+DEFAULT_STEPS="image start copy-in unpack prepare fetch test-umask-022 clippy pact-guard player-service admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt admin-root collect copy-out cleanup"
+FULL_STEPS="image start copy-in unpack prepare fetch test-umask-022 test-umask-002 test-umask-077 clippy clippy-sets pact-guard probe-test-verbs player-service reserve-engine admin-check admin-undo syslog stage-a1 stage-a2 stage-a3 stage-a-undo usher-linux-rt admin-root package collect copy-out cleanup"
 
 before > "$T/before"
 drive "a default run, every step passes" -- "$REPO"
@@ -495,6 +510,12 @@ same "collect still ran" "$(state_of collect)" PASS
 drive "linux_rt skips and fails" FAKE_SKIP_STEP=usher-linux-rt FAKE_FAIL_STEP=usher-linux-rt -- "$REPO"
 same "a skip line with a failed command is FAIL" "$(state_of usher-linux-rt)" FAIL
 has "RESULT.txt says FAILED" "$OUTDIR/RESULT.txt" "RESULT: FAILED"
+
+drive "the administrators' tests as root fail" FAKE_FAIL_STEP=admin-root -- "$REPO"
+same "the step is FAIL" "$(state_of admin-root)" FAIL
+same "exit code 1" "$RC" 1
+same "collect still ran" "$(state_of collect)" PASS
+has "the step ran as root, through root-step.sh" "$STATE/calls" "admin-root sh /ci/inside/root-step.sh admin-root"
 
 drive "--package: the archive step is asked for" -- --package "$REPO"
 same "exit code 0" "$RC" 0

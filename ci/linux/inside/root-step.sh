@@ -8,7 +8,8 @@
 #   sh /ci/inside/root-step.sh stage-a3       a3-run-cross.sh CHECKOUT; then the audit lines of probe, as syslog has them
 #   sh /ci/inside/root-step.sh stage-a-undo   undo.sh, then: is anything of Stage A left?
 #   sh /ci/inside/root-step.sh usher-linux-rt cargo test -p p-usher --test linux_rt as root; a test that skipped itself is a SKIP
-#   sh /ci/inside/root-step.sh package        ci/package/package.sh as the builder, in a new, empty target; the archive and
+#   sh /ci/inside/root-step.sh admin-root    cargo test -p p-age --test administrators as root; fails if not uid 0 or no test ran
+#   sh /ci/inside/root-step.sh package       ci/package/package.sh as the builder, in a new, empty target; the archive and
 #                                             its digests go to /ci/out/package
 #   sh /ci/inside/root-step.sh collect        what goes back to the Mac, as one tar file, and printed
 # The names of accounts, groups and directories are never repeated here: where this script needs them (to see what an undo
@@ -17,7 +18,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/common.sh"
-WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|package|collect}
+WHICH=${1:?usage: sh root-step.sh admin-check|admin-undo|syslog|stage-a1|stage-a2|stage-a3|stage-a-undo|usher-linux-rt|admin-root|package|collect}
 AGC=$CHECKOUT/crates/p-age/proposals/admin-group-check
 ST1=$CHECKOUT/crates/p-robe/proposals/stage1
 
@@ -202,12 +203,39 @@ case "$WHICH" in
     exit 0
     ;;
 
+  admin-root)
+    # As root: the branch for uid 0 of the administrators' tests. Root's target directory and the builder's CARGO_HOME, as
+    # usher-linux-rt has them; what root wrote into CARGO_HOME and the checkout is given back to the builder at the end.
+    need_checkout
+    AR_TEST=with_a_group_configured_the_brokers_own_user_is_dropped_unread_and_nothing_changes
+    COMMAND="cd $CHECKOUT && env CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$ROOT_TARGET $STRICT_ENV cargo test -p p-age --offline --test administrators -- --show-output"
+    say_command "su - root -c '$COMMAND'"
+    AR_UID=$(su - root -c 'id -u')
+    echo "uid of the shell cargo runs in: $AR_UID"
+    [ "$AR_UID" = 0 ] || stop "the tests were to run as uid 0 and the shell is uid ${AR_UID:-unknown}"
+    install -d -o root -g root -m 0755 "$OUT/admin-root"
+    AR_LOG=$OUT/admin-root/cargo-test.log
+    su - root -c "$COMMAND" > "$AR_LOG" 2>&1
+    RC=$?
+    chmod 0644 "$AR_LOG"
+    cat "$AR_LOG"
+    echo "exit code of cargo test: $RC"
+    chown -R "$BUILDER:$BUILDER" "$CARGO_HOME_DIR" "$CHECKOUT" || stop "cannot give $CARGO_HOME_DIR and $CHECKOUT back to $BUILDER"
+    [ "$RC" = 0 ] || exit "$RC"
+    N=$(tests_passed "$AR_LOG")
+    echo "tests passed: $N"
+    [ "$N" -gt 0 ] || { echo "FAIL: cargo test passed and ran no test"; exit 1; }
+    test_ok "$AR_LOG" "$AR_TEST" || { echo "FAIL: $AR_TEST did not run and pass"; exit 1; }
+    echo "PASS: $N tests passed as uid 0, $AR_TEST among them"
+    exit 0
+    ;;
+
   package)
     # Built by the builder in a target of its own, made empty first: what ships never comes from the build cache. Root
     # copies the result to where collect packs it.
     need_checkout; need_script "$CHECKOUT/ci/package/package.sh"
     fresh_package_dirs "$BUILDER" || stop "cannot make $PACKAGE_TARGET and $PACKAGE_DIR empty for $BUILDER"
-    # usher-linux-rt ran cargo as root just before, on the builder's CARGO_HOME.
+    # usher-linux-rt and admin-root ran cargo as root just before, on the builder's CARGO_HOME.
     chown -R "$BUILDER:$BUILDER" "$CARGO_HOME_DIR" || stop "cannot give $CARGO_HOME_DIR back to $BUILDER"
     COMMAND=$(package_command)
     say_command "su - $BUILDER -c '$COMMAND'"
@@ -232,7 +260,7 @@ case "$WHICH" in
       [ -r "$f" ] && install -o root -g root -m 0644 "$f" "$OUT/syslog/"
     done
     # Printed as well as packed: what is printed reaches the Mac with this step's log even if the copy of the tar file fails.
-    for f in "$OUT"/facts.txt "$OUT"/stage-a2/* "$OUT"/stage-a/* "$OUT"/usher-linux-rt/* "$OUT"/syslog/*; do
+    for f in "$OUT"/facts.txt "$OUT"/stage-a2/* "$OUT"/stage-a/* "$OUT"/usher-linux-rt/* "$OUT"/admin-root/* "$OUT"/syslog/*; do
       [ -f "$f" ] || continue
       echo "===== $f"
       cat "$f"
