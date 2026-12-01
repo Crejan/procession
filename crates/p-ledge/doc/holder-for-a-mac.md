@@ -60,10 +60,11 @@ names this program and nobody else:
 | `pledge-key-holder.ended` | only for a key that can no longer sign: a mark |
 
 The account of each is the SHA-256 of the public blob. Listing the keys reads
-descriptions, never a handle; a key whose handle is not there is listed as
-ended. An access list keeps another program from reading an item (K2); that
-it also keeps it from deleting an item or putting another in its place is not
-shown, and nothing here counts on it. So a description counts for a signature
+each description and each handle, and uses nothing of a handle it read: a key
+whose handle is not there, is refused or is not the one stored with the key is
+listed as ended, since it signs nothing. An access list keeps another program
+from reading an item (K2). It does not keep it from deleting an item or from
+putting another in its place (seen 2026-12-01). So a description counts for a signature
 only if the handle's item vouches for it: without the handle nobody can make
 one that does, and a key can sign under no other purpose, words or meta than
 it was made with. A whole key put in by another program, with a handle of its

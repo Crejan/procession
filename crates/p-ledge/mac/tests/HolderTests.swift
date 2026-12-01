@@ -310,16 +310,19 @@ func holderTests() {
         expectEqual(fixture.keys?.map(\.ended), [true], "kept, and listed as ended")
     }
 
-    Harness.test("a_handle_that_is_gone_ends_the_key_and_one_that_is_refused_does_not") {
+    Harness.test("a_key_whose_handle_cannot_be_read_is_listed_as_ended_and_signs_nothing") {
         for purpose in [Purpose.confirmed, .automatic] {
             let fixture = Fixture()
             let blob = fixture.make(purpose)
+            // Another program's item in the handle's place: there, and refused.
             fixture.keychain.denying = [KeyStore.Service.handle]
+            expectEqual(fixture.keys?.map(\.ended), [true], "refused, \(purpose)")
             expectEqual(
                 fixture.sign(blob),
-                .failed(.system, domain: NSOSStatusErrorDomain, code: -128, text: "keychain status -128"))
-            expectEqual(fixture.keys?.map(\.ended), [false], "refused, \(purpose)")
+                .failed(.system, domain: NSOSStatusErrorDomain, code: -25293, text: "keychain status -25293"))
+            expectEqual(fixture.prompts, [], "a prompt for a handle that is refused, \(purpose)")
             fixture.keychain.denying = []
+            expectEqual(fixture.keys?.map(\.ended), [false], "nothing was marked, \(purpose)")
             expect(isDone(fixture.sign(blob)), "once it is given again, \(purpose)")
             fixture.keychain.items[fixture.item(KeyStore.Service.handle, blob)] = nil
             expectEqual(fixture.keys?.map(\.ended), [true], "gone, before any signature, \(purpose)")
@@ -431,7 +434,7 @@ func holderTests() {
         expect(fixture.holder.list().message.range(of: handle) == nil, "in the list")
         let before = fixture.keychain.reads.count
         _ = fixture.holder.list()
-        expect(!fixture.keychain.reads.dropFirst(before).contains(KeyStore.Service.handle), "read for a list")
+        expect(fixture.keychain.reads.dropFirst(before).contains(KeyStore.Service.handle), "a list that reads no handle")
         let printed = Handle(handle)
         for text in ["\(printed)", String(describing: printed), String(reflecting: printed), "\([printed])"] {
             expect(text.contains("(a key handle)") && !text.contains("bytes"), "printed as \(text)")

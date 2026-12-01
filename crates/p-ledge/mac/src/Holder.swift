@@ -14,7 +14,7 @@ final class Holder<S: Signer>: Answering {
     let asks = true
 
     func list() -> Reply {
-        switch store.keys() {
+        switch store.listing() {
         case .success(let keys): return .list(keys.map(Self.listed))
         case .failure(let error): return .error("the keys cannot be read: \(Self.told(error))")
         }

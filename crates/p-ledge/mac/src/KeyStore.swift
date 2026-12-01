@@ -86,6 +86,18 @@ final class KeyStore {
         }
     }
 
+    /// Every key as list shows it. Each handle is read and let go unused: a key whose handle cannot be had (gone,
+    /// refused, or not the one stored with the key) signs nothing, and is shown as ended while that lasts.
+    func listing() -> Result<[StoredKey], SystemError> {
+        keys().map { keys in
+            keys.map { key in
+                var key = key
+                if !key.ended, case .failure = handle(key) { key.ended = true }
+                return key
+            }
+        }
+    }
+
     /// The key of `blob`; nil if there is none.
     func key(_ blob: Data) -> Result<StoredKey?, SystemError> { read(Self.account(blob)) }
 

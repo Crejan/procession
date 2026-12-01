@@ -125,7 +125,8 @@ ok reply with an ending (section 5).
   | `0` | not kept (only in list, only from a holder that asks nothing) | |
 
 - **State** (in list): `0` usable; `1` ended: the holder lists the key but
-  can no longer sign with it and never will again (section 5, `key-ended`).
+  can no longer sign with it and never will again (section 5, `key-ended`),
+  or cannot have its handle now (section 5.1).
 - **Asks** (in version): `1` if the holder can ask the person, `0` if it
   cannot. A holder that asks nothing makes every key with protection `0`,
   answers create with protection `1` with an error, answers check with an
@@ -167,7 +168,7 @@ ok reply with an ending (section 5).
   ([`../adr/presence-for-acts-without-a-signature.md`](../adr/presence-for-acts-without-a-signature.md):
   retiring an asking key needs its own signature; that the holder makes it,
   and the fixed data, are chosen here). Any other ending leaves the key, and
-  is the reply. A key with protection `0`, or one in state ended, is deleted
+  is the reply. A key with protection `0`, or one that has ended, is deleted
   at once and the reply is `done`. A blob the holder does not have is an
   error reply.
 - **stop** ends the pending sign, check or retire (section 7).
@@ -222,6 +223,15 @@ sensor, no finger enrolled, no interaction possible (`port-mg0`, "Not yet
 observed"). They are failed, reason `3`, until a hand check shows them.
 
 A key that ended is listed with state `1` from then on.
+
+For list the holder reads every key's handle and uses nothing of what it
+read. A key whose handle it cannot have (gone, refused, or not the one stored
+with the key) is listed with state `1` for as long as that lasts: it signs
+nothing, so pledge is not offered it as a good key (seen 2026-12-01: an item
+another program put in a handle's place is refused with `NSOSStatusErrorDomain`
+-25293). Only a handle that is gone ends the key: a sign with a refused one
+ends as the table says, and a retire of such a key that asks still needs its
+signature.
 
 ### 5.2 What pledge makes of an ending
 
