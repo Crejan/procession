@@ -26,6 +26,11 @@ covers only the person's machine.
   in the person's login keychain, with an access list that names pledge's
   code signature and nothing else. It is never in a file, a log or a
   program's output.
+- The access list keeps another program from reading an item, not from
+  deleting it or putting its own in its place. So pledge's key holder keeps
+  one secret of its own beside the handles, and every item it makes for a
+  key carries a tag made with that secret. An item without a good tag is no
+  key: it is not listed and never used.
 - Three keys ask for the person at every signature (Touch ID or the login
   password). Three sign without asking; for those, the access list is the
   only thing between another program and a signature.
@@ -46,6 +51,7 @@ flowchart TB
     end
     subgraph keychain["Login keychain, encrypted under the login password"]
       handles["one handle per key, one item each, access list: pledge's signature"]
+      secret["the key holder's own secret, one item, the same access list"]
     end
     subgraph files["pledge's directory, mode 0700"]
       pub["public keys"]
@@ -77,6 +83,7 @@ flowchart TB
 | a private key | only inside the enclave, while it signs | the enclave | yes; never leaves |
 | the wrapping secret | in the enclave's hardware | the enclave | yes; cannot be read out |
 | a handle (one per key; a bound key exists per program and login, so their number is not fixed) | an item in the login keychain | a program whose code signature the access list names (K1, K2) | yes, on this Mac; worthless on another |
+| the key holder's own secret (32 random bytes, made with the first key, gone with the last) | an item in the login keychain, beside the handles | the key holder, to tag the items it makes for a key and to check a tag at every list and every use; in memory only for that | yes; whoever has it can make items the key holder takes for its own |
 | the login password | the person's head | the person | yes; it opens the keychain and stands in for a finger |
 | fingerprint templates | the enclave | the enclave | yes |
 | the developer identity | for now the login keychain of the owner's own Mac, on which the owner also runs pledge (the ADR `mac-key-handles-and-the-identity-on-the-same-mac`) | the owner, and a program running as the owner that the key's own prompt lets use it | yes; it decides what counts as pledge |
@@ -242,7 +249,7 @@ the person's password.
 | 12 | A program asks pledge itself to sign, through its sockets | not the key mechanism: `agent.sock` offers a key only for its purpose and refuses every `@procession` namespace; `control.sock` and `service.sock` have their own peer rules (`../SPEC.md` section 3 for the keys on `agent.sock`, section 7 for the sockets' peers) | what those rules allow |
 | 13 | The `ssh-keygen` child that issues a delegation leaks the delegation key | it never has the handle: pledge signs for it over a private socket, one signature, after the presence check | none |
 | 14 | An agent is misled and asks for something harmful | not the key mechanism: the dialog shows the call in the service's words, the rating decides whether it is asked, the record keeps it | what the person approves |
-| 15 | Another program deletes a key's item, or puts its own in its place | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, without a prompt (seen 2026-12-01). An item planted in a handle's place that the key holder cannot read signs nothing: the signature fails with the keychain's refusal, without a dialog (seen 2026-12-01), and the key is listed as ended | the key is ended: new keys and a new enrolment. The access list keeps another program from using a key, not from destroying one. A whole key another program plants, with a handle the key holder can read, is an open question and is not answered here |
+| 15 | Another program deletes a key's item, or puts its own in its place: a handle, a description, or a whole key of its own making that the key holder can read | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, and add one, without a prompt (seen 2026-12-01). Against what is put there: every item the key holder makes for a key carries a tag (HMAC-SHA-256) made with the key holder's own secret, over the key's description and, for the handle's item, the handle. The secret is in an item only the key holder can read, so no other program can make a good tag. The tag is checked at every list and again at every use. An item without a good tag is no key: a whole planted key is not listed and never used. A key of the key holder's own whose handle or description was replaced is listed as ended and signs nothing (decided by the operator on 2026-12-01; not yet seen on a Mac) | a delete still ends keys: new keys and a new enrolment. Deleting the secret ends every key at once. A program that puts a secret of its own making where the key holder has none yet, before the first key, or in the place of the key holder's (which ends every key the key holder had), knows that secret and can make items the key holder takes for its own: nothing in the keychain tells such a secret from the key holder's. What stands against that is not here: an enrolment must take only the public keys the key holder returned when it made them in that enrolment, never a key it merely lists |
 
 Three things this design does not claim:
 
@@ -269,8 +276,9 @@ Three things this design does not claim:
    whether that dialog offers "Always Allow" is written into the person's
    instructions (K3).
 4. After pledge deletes an item, nothing on the machine finds it (K6).
-5. pledge holds a handle in memory only while it signs or stores it, and
-   never writes it anywhere else.
+5. pledge holds a handle in memory only while it signs with it, stores it or
+   checks its tag for a list, and never writes it anywhere else. The same
+   holds for the key holder's own secret.
 6. A permanent enclave key in the data-protection keychain (the other way to
    do this) is expected to be refused for a command-line program without an
    entitlement (K8); if it works, it is looked at again, because the system

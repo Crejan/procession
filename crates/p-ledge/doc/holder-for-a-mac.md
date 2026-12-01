@@ -51,28 +51,54 @@ for the deadline and for stop and invalidates it then; a yes that comes after
 that is not taken.
 
 **A key** is two items of the login keychain, each with an access list that
-names this program and nobody else:
+names this program and nobody else. Beside them the holder keeps one item
+with a secret of its own:
 
 | Service | Secret |
 |---|---|
-| `pledge-key-holder.key` | the description: public blob, meta, protection, purpose |
-| `pledge-key-holder.handle` | the SHA-256 of the description, and the handle |
+| `pledge-key-holder.secret` | the holder's own secret: 32 random bytes from the system. One item, of the account `own` |
+| `pledge-key-holder.key` | the description (public blob, meta, protection, purpose) and a tag over it |
+| `pledge-key-holder.handle` | the description once more, the handle, and a tag over both |
 | `pledge-key-holder.ended` | only for a key that can no longer sign: a mark |
 
-The account of each is the SHA-256 of the public blob. Listing the keys reads
-each description and each handle, and uses nothing of a handle it read: a key
-whose handle is not there, is refused or is not the one stored with the key is
-listed as ended, since it signs nothing. An access list keeps another program
-from reading an item (K2). It does not keep it from deleting an item or from
-putting another in its place (seen 2026-12-01). So a description counts for a signature
-only if the handle's item vouches for it: without the handle nobody can make
-one that does, and a key can sign under no other purpose, words or meta than
-it was made with. A whole key put in by another program, with a handle of its
-own, is not told apart: its public key is one the site does not know.
+The account of a key's items is the SHA-256 of its public blob. An access
+list keeps another program from reading an item (K2). It does not keep it
+from deleting an item or from putting another in its place (seen 2026-12-01).
+So the holder tells its own items by a tag
+([`../adr/mac-holder-tags-its-own-keys.md`](../adr/mac-holder-tags-its-own-keys.md)):
+
+- **The secret** is made with the first key, in the same call, and deleted
+  with the last. It is read at the start of a call and let go at its end, as
+  a handle is; it is never printed and never written anywhere else.
+- **A tag** is HMAC-SHA-256 with the secret, over a word for the kind of item
+  and what the item holds. No other program can read the secret, so none can
+  make a good tag.
+- **An item without a good tag is no key.** What is not there, cannot be
+  read, does not read or has another tag counts for nothing. A key the
+  holder made is known by either of its two items; it signs only if both are
+  its own, of one description, and no mark says it ended. So a whole key of
+  another program's making is not listed and never used; a key of the
+  holder's own whose handle or description was deleted or replaced is listed
+  as ended, with the description the holder stored, and signs nothing; and a
+  key can sign under no other purpose, words or meta than it was made with.
+- **The tags are checked at every list and again at every use**, each time
+  from the keychain. Listing reads each handle for that and uses nothing of
+  it; words that do not fit are refused before a handle is read.
+- **The holder tags only what it makes**, in the call that makes it, and
+  never tags again. Without its secret it has no key: where the secret is
+  gone, nothing is listed and a new key gets a new secret; where another
+  item lies in its place that cannot be read or is no secret, list and every
+  use fail with the reason, no key is made, and the item is left as it is.
+  Retiring a key deletes what lies in its items' places, whoever put it
+  there.
+
+What the tag cannot show: a secret that another program put there itself,
+before the holder made its first key or in place of the holder's, reads like
+the holder's own (attack 15 of [where the keys are on a Mac](keys-on-a-mac.md)).
 
 The keychain never shows a dialog for this program
-(`SecKeychainSetUserInteractionAllowed`): what would need one is refused and
-ends as failed.
+(`SecKeychainSetUserInteractionAllowed`): what would need one is refused, and
+an item the holder is refused is not its own.
 
 ## The fake
 
@@ -82,11 +108,13 @@ brackets is what happens at it, for example `[cancel]`, `[hold]`, `[locked]`;
 `mac/src/fake/FakeSigner.swift` has all of them. It models what was observed on a
 Mac: the endings as pairs of domain and code, a prompt that has no end of its
 own, a context that signs again unasked once it was answered, a handle that is
-gone or refused.
+gone or refused. Its keychain takes what a test puts into it, so the tests
+model the items another program could plant: a good tag, none, a wrong one,
+the secret gone or replaced, and a whole planted key that the holder can read.
 
 **It is a check of** the protocol in both directions, the endings table, the
 deadline and stop, the prompt's words, one context per signature, the layout of
-the items, and that the signatures verify with `ssh-keygen`.
+the items and their tags, and that the signatures verify with `ssh-keygen`.
 
 **It is no check of** the Secure Enclave, the prompt and what it shows, the
 pairs the system really gives, the keychain and its access lists, the
@@ -169,11 +197,11 @@ LINE='ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB.
 
 A key's number is its place in the list. It stays while both keys are there,
 also for a key shown with `ENDED`; after a retire the keys left are numbered
-anew from `0` (step 35).
+anew from `0` (step 40).
 
 | | Command | What to see |
 |---|---|---|
-| 13 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | the item's attributes, among them `"labl"<blob>="pledge key, automatic, handle"`; no dialog, no secret |
+| 13 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT`, then `security find-generic-password -s pledge-key-holder.secret -a own` | the item's attributes, among them `"labl"<blob>="pledge key, automatic, handle"`; then those of the holder's own secret, made with the first key, with `"labl"<blob>="pledge key holder, its own secret"`. No dialog, no secret |
 | 14 | `$D $H sign $A --times 3` | three times `done, a signature of` about 100 `bytes`, at once; no prompt, no dialog |
 | 15 | `pgrep -fl pledge-key-holder` | nothing: no holder is left |
 
@@ -210,22 +238,44 @@ ssh-keygen -Y verify -f $T/allowed -I tester -n file -s $T/message.sig < $T/mess
 | | Command | What to see |
 |---|---|---|
 | 28 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT -w` | the keychain's dialog asks for its password, for `security`: **Deny**. An error and no secret. That the dialog comes also shows that the holder turned dialogs off for itself only |
-| 29 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | `password has been deleted.`, and no dialog (seen 2026-12-01): nothing stands against another program deleting an item. If nothing was deleted, go on at 35 |
+| 29 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | `password has been deleted.`, and no dialog (seen 2026-12-01): nothing stands against another program deleting an item. If nothing was deleted, go on at 40 |
 | 30 | `$D $H list` | the automatic key, now with `ENDED` |
 | 31 | `$D $H sign $A` | `key ended`, at once; never `done` |
 | 32 | `security add-generic-password -s pledge-key-holder.handle -a $ACCOUNT -l planted -w planted` | no output: another program's item lies in the handle's place |
-| 33 | `$D $H list`, then `$D $H sign $A` | the key with `ENDED`: the holder cannot read the planted item. The run of 2026-12-01 showed it without `ENDED`, which was the fault; with `ENDED` is not seen yet. Then `failed, system: NSOSStatusErrorDomain -25293` with the keychain's text (seen 2026-12-01), never `done`, and no dialog of the keychain (seen): one here would wait past every deadline |
+| 33 | `$D $H list`, then `$D $H sign $A` | the key with `ENDED`, as before the item was planted: what the holder cannot read is not its own. Then `key ended`, at once, never `done`, and no dialog of the keychain: one here would wait past every deadline. Not seen yet: the run of 2026-12-01, before the holder tagged its items, showed the key without `ENDED`, which was the fault, and `failed, system: NSOSStatusErrorDomain -25293` with the keychain's text, without a dialog |
 | 34 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | `password has been deleted.` |
+
+### A planted key
+
+A whole key of another program's making, readable by any program: a
+description and a handle that read as the holder's own do, with 32 zero bytes
+where the holder's tag would stand. The three values are fixed, and a test
+checks that only the tag stands between them and a key. None of this is seen
+on a Mac yet.
+
+```sh
+PLANTED=7ab64cb2bfcd77995e0aeb68ac90b34e8e594c1e923242a4ba75aa75747ad4e4
+PLANTED_KEY=020000008201000000680000001365636473612d736861322d6e69737470323536000000086e697374703235360000004104111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110000000f706c616e7465642062792068616e640004000000200000000000000000000000000000000000000000000000000000000000000000
+PLANTED_HANDLE=020000008201000000680000001365636473612d736861322d6e69737470323536000000086e697374703235360000004104111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110000000f706c616e7465642062792068616e640004000000202222222222222222222222222222222222222222222222222222222222222222000000200000000000000000000000000000000000000000000000000000000000000000
+```
+
+| | Command | What to see |
+|---|---|---|
+| 35 | `security add-generic-password -s pledge-key-holder.key -a $PLANTED -l planted -X $PLANTED_KEY -A` | no output: a description that any program can read |
+| 36 | `security add-generic-password -s pledge-key-holder.handle -a $PLANTED -l planted -X $PLANTED_HANDLE -A` | no output: with it a whole key lies in the keychain |
+| 37 | `$D $H list` | the two keys of step 30 and no third; no dialog, no error: what has no good tag is no key. **Stop** if a third key is listed, `automatic, protection none` with the description `planted by hand`: the tag does not hold |
+| 38 | `$D $H sign 2` | `no key of that number`: the tool takes a key by its number in the list, and the planted one has none. That a signature naming a planted key is refused is shown by the tests with the fake |
+| 39 | `security find-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.handle -a $PLANTED` | the item's attributes with `"labl"<blob>="planted"`: the holder left it as it was. Then twice `password has been deleted.` |
 
 ### Undo
 
 | | Command | What to see |
 |---|---|---|
-| 35 | `$D $H list`, then `$D $H retire 0`, and both once more | each time the key numbered `0` in the list just printed goes: after a retire the key that is left is numbered anew, so `$A` and `$C` no longer hold (seen 2026-12-01: `no key of that number` for the old number). The confirmed key asks once more (`pledge (approval): check the key holder by hand`), touch: `done`. A key without presence, or one with `ENDED`: `done` at once |
-| 36 | `$D $H list` | `version 1, asks: true` and nothing else |
-| 37 | `security find-generic-password -s pledge-key-holder.key`, and the same with `pledge-key-holder.handle` and `pledge-key-holder.ended` | three times `The specified item could not be found in the keychain.` |
-| 38 | only for what 37 still finds: set `LEFT_SERVICE` and `LEFT_ACCOUNT` to the `svce` and the `acct` it prints, then `security delete-generic-password -s $LEFT_SERVICE -a $LEFT_ACCOUNT` | `password has been deleted.`; then 37 again |
-| 39 | `make clean; rm -r $T` | `build/`, with the signed program, is gone |
+| 40 | `$D $H list`, then `$D $H retire 0`, and both once more | each time the key numbered `0` in the list just printed goes: after a retire the key that is left is numbered anew, so `$A` and `$C` no longer hold (seen 2026-12-01: `no key of that number` for the old number). The confirmed key asks once more (`pledge (approval): check the key holder by hand`), touch: `done`. A key without presence, or one with `ENDED`: `done` at once |
+| 41 | `$D $H list` | `version 1, asks: true` and nothing else |
+| 42 | `security find-generic-password -s pledge-key-holder.key`, and the same with `pledge-key-holder.handle`, `pledge-key-holder.ended` and `pledge-key-holder.secret` | four times `The specified item could not be found in the keychain.`: the holder's secret went with its last key |
+| 43 | only for what 42 still finds: set `LEFT_SERVICE` and `LEFT_ACCOUNT` to the `svce` and the `acct` it prints, then `security delete-generic-password -s $LEFT_SERVICE -a $LEFT_ACCOUNT` | `password has been deleted.`; then 42 again |
+| 44 | `make clean; rm -r $T` | `build/`, with the signed program, is gone |
 
 Not in this run: `pledge serve` starting the holder, a deadline that passes
 while the Mac sleeps, a lockout after more failures, a Mac without a sensor.
