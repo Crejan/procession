@@ -15,6 +15,7 @@ use crate::import::{ImportFile, Plan};
 use crate::links::{render_links, DroppedLink, ShownLink};
 use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef};
 use crate::ops::Core;
+use crate::status::State;
 use crate::store::Store;
 use crate::token::{Scope, TokenView};
 use crate::views::ResourceView;
@@ -300,6 +301,13 @@ pub struct ResourceRecord {
     pub mine: bool,
     /// Open reservations.
     pub reservations: Vec<ReservationRecord>,
+    /// What the status source says (`up`, `down`, `unknown`); absent for a resource without one, or with no
+    /// `prometheus_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<State>,
+    /// The status source's facts by name, `null` where unknown; present exactly when `status` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<BTreeMap<String, Option<String>>>,
 }
 
 /// One event of the history.
@@ -405,7 +413,7 @@ pub enum Reply {
     /// One resource with its history.
     Show {
         /// The resource.
-        resource: ResourceRecord,
+        resource: Box<ResourceRecord>,
         /// The last events, oldest first.
         history: Vec<EventRecord>,
     },
@@ -555,6 +563,8 @@ fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) ->
     } else {
         "held"
     };
+    let shown = core.status.shown(&res.def.id, res.def.status.as_ref(), std::time::Instant::now());
+    let (status, facts) = shown.map_or((None, None), |s| (Some(s.state), Some(s.facts)));
     ResourceRecord {
         id: res.def.id.clone(),
         kind: res.def.kind.clone(),
@@ -573,6 +583,8 @@ fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) ->
         state: state.to_owned(),
         mine: v.held.iter().any(|h| h.reservation.holder == actor.login),
         reservations: v.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect(),
+        status,
+        facts,
     }
 }
 
@@ -653,7 +665,7 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let mut events = core.history(&resource)?;
             let skip = events.len().saturating_sub(history);
             events.drain(..skip);
-            Ok(Reply::Show { resource: resource_record(core, actor, &v), history: events.iter().map(event_record).collect() })
+            Ok(Reply::Show { resource: Box::new(resource_record(core, actor, &v)), history: events.iter().map(event_record).collect() })
         }
         Request::Who { resource } => Ok(Reply::Who { holders: holders_record(core, &resource, now)?, resource }),
         Request::History { resource, limit, before } => {

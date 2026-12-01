@@ -122,15 +122,72 @@ fn render_one(env: &Environment<'_>, template: &str, context: &Value) -> Result<
     Ok(url)
 }
 
+fn context(def: &ResourceDef) -> Value {
+    let name = def.name.as_deref().unwrap_or(&def.id);
+    Value::from_serialize(serde_json::json!({
+        "id": def.id, "kind": def.kind, "name": name, "labels": def.labels, "attributes": def.attributes,
+    }))
+}
+
+/// The longest PromQL query a status template may render to, in bytes.
+pub const MAX_QUERY_BYTES: usize = 4096;
+
+/// A value inside a double-quoted PromQL string: `\`, `"` and line feed escaped, every other control character as `\xHH`.
+/// `'` and `` ` `` are refused: a template may have put the value into a single-quoted or a raw string, where no escape
+/// of a double-quoted one holds.
+fn promql_escape(out: &mut Output<'_>, s: &str) -> Result<(), Error> {
+    let write = |e: std::fmt::Error| Error::new(ErrorKind::WriteFailure, e.to_string());
+    for c in s.chars() {
+        match c {
+            '\'' | '`' => return Err(Error::new(ErrorKind::InvalidOperation, "a quote that no PromQL escape holds")),
+            '\\' => out.write_str("\\\\").map_err(write)?,
+            '"' => out.write_str("\\\"").map_err(write)?,
+            '\n' => out.write_str("\\n").map_err(write)?,
+            c if c.is_control() && c.is_ascii() => write!(out, "\\x{:02x}", u32::from(c)).map_err(write)?,
+            c => out.write_char(c).map_err(write)?,
+        }
+    }
+    Ok(())
+}
+
+fn format_promql(out: &mut Output<'_>, _state: &State<'_, '_>, value: &Value) -> Result<(), Error> {
+    promql_escape(out, &value.to_string())
+}
+
+fn promql_environment() -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.set_auto_escape_callback(|_| AutoEscape::Custom("promql"));
+    env.set_formatter(format_promql);
+    env.set_fuel(Some(FUEL));
+    env
+}
+
+/// A status query of `def` (SPEC 3.4, 9): `template` over the same names as a link, every inserted value escaped for a
+/// PromQL double-quoted string, whatever filter the template uses.
+///
+/// # Errors
+/// A fixed phrase: the template does not render, a value holds `'` or `` ` ``, or the query is longer than
+/// [`MAX_QUERY_BYTES`].
+pub fn render_query(template: &str, def: &ResourceDef) -> Result<String, &'static str> {
+    let query = promql_environment().render_str(template, context(def)).map_err(|e| match e.kind() {
+        ErrorKind::UndefinedError => "the query names something the resource does not have",
+        ErrorKind::OutOfFuel => "the query is too complex",
+        ErrorKind::InvalidOperation => "a value holds a quote that no PromQL escape holds",
+        _ => "the query could not be rendered",
+    })?;
+    if query.is_empty() || query.len() > MAX_QUERY_BYTES {
+        return Err("the query is empty or too long");
+    }
+    Ok(query)
+}
+
 /// The links of `def`: its own, then those of `kind_links` for its kind, each rendered over `id`, `kind`, `name`,
 /// `labels` and `attributes`; a link that cannot be shown is in `dropped`. Nothing is refused here.
 #[must_use]
 pub fn render_links(def: &ResourceDef, kind_links: &KindLinks) -> LinkSet {
     let env = environment();
-    let name = def.name.as_deref().unwrap_or(&def.id);
-    let context = Value::from_serialize(serde_json::json!({
-        "id": def.id, "kind": def.kind, "name": name, "labels": def.labels, "attributes": def.attributes,
-    }));
+    let context = context(def);
     let own = def.links.iter().map(|l| (l.title.as_str(), l.url.as_str()));
     let of_kind = kind_links.get(&def.kind).into_iter().flatten().map(|(t, u)| (t.as_str(), u.as_str()));
     let mut set = LinkSet::default();

@@ -29,10 +29,19 @@ pub const MAX_LABEL_KEY: usize = 63;
 pub const MAX_LABEL_VALUE: usize = 200;
 /// Longest link template, in characters.
 pub const MAX_URL: usize = 2000;
+/// Most facts of one status source.
+pub const MAX_FACTS: usize = 16;
 /// Most places of one resource.
 pub const MAX_CAPACITY: u32 = 1000;
 /// Deepest nesting in `attributes` and capability settings.
 pub const MAX_DEPTH: usize = 8;
+
+/// `[a-zA-Z_][a-zA-Z0-9_]*`, at most 63 characters.
+fn is_prometheus_label(s: &str) -> bool {
+    s.len() <= MAX_LABEL_KEY
+        && s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 /// Text with no control character and no bidirectional mark, at most `max` characters.
 pub(crate) fn plain(s: &str, member: &'static str, max: usize) -> Result<(), Refusal> {
@@ -144,10 +153,18 @@ pub fn resource_def(def: &ResourceDef, adapters: &dyn Fn(&str) -> bool) -> Resul
     if let Some(s) = &def.status {
         plain_nonempty(&s.query, "status", MAX_URL)?;
         crate::links::check_syntax(&s.query).map_err(|why| Refusal::invalid("status", why))?;
-        for (k, v) in &s.facts {
+        if s.facts.len() > MAX_FACTS {
+            return Err(Refusal::invalid("status", "has too many facts"));
+        }
+        for (k, f) in &s.facts {
             plain_nonempty(k, "status", MAX_LABEL_KEY)?;
-            plain_nonempty(v, "status", MAX_URL)?;
-            crate::links::check_syntax(v).map_err(|why| Refusal::invalid("status", why))?;
+            plain_nonempty(f.query(), "status", MAX_URL)?;
+            crate::links::check_syntax(f.query()).map_err(|why| Refusal::invalid("status", why))?;
+            if let crate::model::Fact::Label(l) = f
+                && !is_prometheus_label(&l.label)
+            {
+                return Err(Refusal::invalid("status", "a fact's label is not a Prometheus label name"));
+            }
         }
     }
     accounts(&def.reserve_groups, "reserve_groups")?;

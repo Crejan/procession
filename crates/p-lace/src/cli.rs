@@ -512,11 +512,22 @@ fn list_text(resources: &[ResourceRecord]) -> String {
     if resources.is_empty() {
         return String::new();
     }
-    let mut rows = vec![vec!["ID".to_owned(), "KIND".into(), "STATE".into(), "HELD BY".into()]];
+    let with_status = resources.iter().any(|r| r.status.is_some());
+    let mut head = vec!["ID".to_owned(), "KIND".into(), "STATE".into()];
+    if with_status {
+        head.push("STATUS".into());
+    }
+    head.push("HELD BY".into());
+    let mut rows = vec![head];
     for r in resources {
         let held = r.reservations.iter().map(|x| holder_line(&holder_of(x)).replacen("reserved by ", "", 1)).collect::<Vec<_>>().join("; ");
         let mine = if r.mine { " (yours)" } else { "" };
-        rows.push(vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}", r.state), held]);
+        let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}", r.state)];
+        if with_status {
+            row.push(r.status.map_or("-", crate::status::State::as_str).to_owned());
+        }
+        row.push(held);
+        rows.push(row);
     }
     table(&rows)
 }
@@ -532,6 +543,13 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
     line("name", shown(&r.name, 100));
     line("kind", shown(&r.kind, 64));
     line("state", r.state.to_owned());
+    if let Some(s) = r.status {
+        line("status", s.as_str().to_owned());
+    }
+    for (name, value) in r.facts.iter().flatten() {
+        let value = value.as_deref().map_or_else(|| "unknown".to_owned(), |v| shown(v, crate::status::MAX_FACT_CHARS));
+        line("fact", format!("{}: {value}", shown(name, 63)));
+    }
     line("source", shown(&r.source, 64));
     line("capacity", r.capacity.to_string());
     line("labels", r.labels.iter().map(|(k, v)| format!("{}={}", shown(k, 63), shown(v, 200))).collect::<Vec<_>>().join(", "));
@@ -887,7 +905,8 @@ where
         Ok(s) => s,
         Err(e) => return fail(1, &e.to_string()),
     };
-    let core = Core::new(store, config.policy());
+    // Nothing asks here: a resource with a source shows `unknown` when the server has a Prometheus.
+    let core = Core::new(store, config.policy()).with_status(status_board(&config));
     let actor = match actor_of(env) {
         Ok(a) => a,
         Err(why) => return fail(1, &why),
@@ -913,6 +932,25 @@ where
     }
 }
 
+/// The status board of `config`: off without `prometheus_url`.
+fn status_board(config: &Config) -> std::sync::Arc<crate::status::StatusBoard> {
+    std::sync::Arc::new(if config.server.prometheus_url.is_empty() {
+        crate::status::StatusBoard::off()
+    } else {
+        crate::status::StatusBoard::new(config.server.status_cache.0.unsigned_abs())
+    })
+}
+
+/// The Prometheus client of `config`, `None` without `prometheus_url`.
+fn prometheus_of(config: &Config) -> Result<Option<crate::status::Prometheus>, String> {
+    let s = &config.server;
+    if s.prometheus_url.is_empty() {
+        return Ok(None);
+    }
+    let root = if s.prometheus_tls_root.is_empty() { None } else { Some(crate::hostcmd::read_tls_root(std::path::Path::new(&s.prometheus_tls_root))?) };
+    crate::status::Prometheus::new(&s.prometheus_url, root.as_deref()).map(Some)
+}
+
 /// `place serve`: open the database (mode 0600 for this account), run the listeners until SIGTERM or Ctrl-C.
 fn serve(cli: &Cli) -> Outcome {
     use std::sync::Arc;
@@ -935,12 +973,20 @@ fn serve(cli: &Cli) -> Outcome {
         Err(e) => return fail(1, &e.to_string()),
     };
     let tcp = if config.server.listen.is_empty() { None } else { config.server.listen.parse().ok() };
-    let core = Core::new(store, config.policy());
+    let prometheus = match prometheus_of(&config) {
+        Ok(p) => p,
+        Err(why) => return fail(1, &why),
+    };
+    let core = Core::new(store, config.policy()).with_status(status_board(&config));
     match core.unfit_logins() {
         Ok(unfit) => unfit.lines().iter().for_each(|line| tracing::warn!("{line}")),
         Err(e) => tracing::warn!("stored logins could not be checked against the login rule: {e}"),
     }
-    let state = Arc::new(AppState::new(core, proxy, Box::new(SystemAccounts), Box::new(Timestamp::now)));
+    let mut state = AppState::new(core, proxy, Box::new(SystemAccounts), Box::new(Timestamp::now));
+    if let Some(p) = prometheus {
+        state = state.with_prometheus(Arc::new(p));
+    }
+    let state = Arc::new(state);
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,
         Err(_) => return fail(1, "cannot start the runtime"),
@@ -1117,5 +1163,42 @@ fn sync_after(api: &dyn hostcmd::HostApi, state_dir: &std::path::Path, resource:
     let mut st = hostcmd::SyncState::default();
     if let Err(e) = hostcmd::sync_once(api, state_dir, resource, now, &mut st) {
         eprintln!("place: done, but the local copy was not refreshed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::status::{Shown, State, StatusBoard};
+    use crate::MemStore;
+
+    #[test]
+    fn show_and_list_print_status_and_facts_escaped_and_json_carries_them() {
+        let board = Arc::new(StatusBoard::new(Duration::from_secs(15)));
+        let core = Core::new(MemStore::new(), crate::Policy::default()).with_status(Arc::clone(&board));
+        let root = Actor { is_root: true, ..Actor::new("root", &[], Surface::Cli) };
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let def: ResourceDef = serde_json::from_value(serde_json::json!({"id": "ws01", "kind": "k", "status": {"query": "up", "facts": {"kernel": {"query": "q", "label": "release"}, "cpus": "c"}}})).unwrap();
+        let source = def.status.clone().unwrap();
+        core.create_resource(&root, def, now).unwrap();
+        let facts = BTreeMap::from([("kernel".to_owned(), Some("6.8\u{1b}[31m\nX".to_owned())), ("cpus".to_owned(), None)]);
+        board.keep("ws01", &source, Instant::now(), Shown { state: State::Up, facts });
+
+        let show = execute(&core, &root, now, Request::Show { resource: "ws01".into(), history: 0 }).unwrap();
+        let text = render(&show, false).1;
+        assert!(text.contains("status          up\n"), "{text}");
+        assert!(text.contains("fact            cpus: unknown\n"), "{text}");
+        let kernel = text.lines().find(|l| l.contains("kernel")).unwrap();
+        assert!(!kernel.contains('\u{1b}') && !text.contains("\nX"), "{text:?}");
+        let json = show.to_json();
+        assert_eq!((json["resource"]["status"].clone(), json["resource"]["facts"]["cpus"].clone()), (serde_json::json!("up"), Value::Null));
+
+        let list = execute(&core, &root, now, Request::List(ListFilter::default())).unwrap();
+        let text = render(&list, false).1;
+        assert!(text.starts_with("ID    KIND  STATE  STATUS  HELD BY\n") && text.contains("ws01  k     free   up"), "{text}");
     }
 }

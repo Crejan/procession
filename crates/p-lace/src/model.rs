@@ -25,7 +25,38 @@ pub struct StatusSource {
     pub query: String,
     /// Name to query.
     #[serde(default)]
-    pub facts: BTreeMap<String, String>,
+    pub facts: BTreeMap<String, Fact>,
+}
+
+/// A fact of a status source: a query whose first sample's value is shown, or `{query, label}`, whose first sample's
+/// label of that name is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Fact {
+    /// The first sample's value.
+    Value(String),
+    /// The first sample's label.
+    Label(LabelFact),
+}
+
+/// A fact shown from a label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelFact {
+    /// PromQL instant query template.
+    pub query: String,
+    /// The label's name.
+    pub label: String,
+}
+
+impl Fact {
+    /// The query template.
+    #[must_use]
+    pub fn query(&self) -> &str {
+        match self {
+            Fact::Value(q) | Fact::Label(LabelFact { query: q, .. }) => q,
+        }
+    }
 }
 
 fn one() -> u32 {

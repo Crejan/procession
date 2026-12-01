@@ -64,6 +64,12 @@ p-act = { path = "../p-act", version = "0.0.0", default-features = false, featur
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 nix = { version = "0.30", default-features = false, features = ["user", "hostname"] }
 
+# --- Status sources (SPEC 9): instant queries to Prometheus. HTTP/1 only, no proxy from the environment, no provider of its own:
+# --- the TLS configuration is always place's (`rustls` with `ring`, TLS 1.3 only, one root from a PEM).
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = { version = "1.15", features = ["std"] }
+
 [dev-dependencies]
 # A throw-away root certificate for the tests of `host.tls_root`.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

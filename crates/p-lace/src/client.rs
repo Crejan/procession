@@ -139,7 +139,7 @@ impl Client {
                         _ => return Err(self.unreachable("an answer this program does not understand")),
                     }
                 };
-                Ok(Reply::Show { resource: *r, history: events })
+                Ok(Reply::Show { resource: r, history: events })
             }
             Request::Who { resource } => match self.reply("GET", &res(resource), None).await? {
                 Reply::Resource(r) => Ok(Reply::Who { resource: r.id, holders: r.reservations }),

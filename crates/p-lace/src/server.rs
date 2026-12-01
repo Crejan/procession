@@ -78,6 +78,8 @@ pub struct AppState<S: Store> {
     pub clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
     /// Told after every change, for the event stream.
     pub changes: broadcast::Sender<()>,
+    /// The Prometheus that [`status_refresh`] asks; `None`: nothing asks.
+    pub prometheus: Option<Arc<crate::status::Prometheus>>,
 }
 
 impl<S: Store> AppState<S> {
@@ -88,7 +90,14 @@ impl<S: Store> AppState<S> {
         accounts: Box<dyn LocalAccounts + Send + Sync>,
         clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
     ) -> Self {
-        Self { core, proxy, accounts, clock, changes: broadcast::channel(64).0 }
+        Self { core, proxy, accounts, clock, changes: broadcast::channel(64).0, prometheus: None }
+    }
+
+    /// This state, with `prometheus` asked for the status sources (the core's board must be on).
+    #[must_use]
+    pub fn with_prometheus(mut self, prometheus: Arc<crate::status::Prometheus>) -> Self {
+        self.prometheus = Some(prometheus);
+        self
     }
 
     fn now(&self) -> Timestamp {
@@ -802,8 +811,33 @@ pub async fn sweep<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: wa
     }
 }
 
-/// Everything `place serve` runs: the TCP listener (if `tcp` is given), the local socket (if `socket` is given) and the
-/// sweep, until `stop` completes.
+/// Ask Prometheus for every resource with a status source, one round after another, a round at most every half of the
+/// board's time (at least a second apart; a round that takes longer is followed by the next at once), until `shutdown`
+/// turns true. Reads never wait for it: they show what the board has.
+pub async fn status_refresh<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: watch::Receiver<bool>) {
+    let (Some(prom), Some(ttl)) = (state.prometheus.clone(), state.core.status_board().ttl()) else { return };
+    let board = Arc::clone(state.core.status_board());
+    let mut tick = tokio::time::interval((ttl / 2).max(Duration::from_secs(1)));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {}
+        }
+        let st = Arc::clone(&state);
+        let defs = match tokio::task::spawn_blocking(move || st.core.overview(st.now())).await {
+            Ok(Ok(views)) => views.into_iter().filter(|v| v.resource.retired.is_none()).map(|v| v.resource.def).collect(),
+            _ => Vec::new(),
+        };
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            () = crate::status::round(&prom, &board, defs) => {}
+        }
+    }
+}
+
+/// Everything `place serve` runs: the TCP listener (if `tcp` is given), the local socket (if `socket` is given), the
+/// sweep and the status refresher, until `stop` completes.
 ///
 /// # Errors
 /// A listener that cannot be bound.
@@ -823,6 +857,7 @@ pub async fn run<S: Store + 'static>(
         let listener = bind_unix(path).map_err(|e| format!("{}: cannot bind the socket: {e}", path.display()))?;
         tasks.push(tokio::spawn(serve_unix(Arc::clone(&state), listener, rx.clone())));
     }
+    tasks.push(tokio::spawn(status_refresh(Arc::clone(&state), rx.clone())));
     tasks.push(tokio::spawn(sweep(Arc::clone(&state), rx)));
     stop.await;
     let _ = tx.send(true);

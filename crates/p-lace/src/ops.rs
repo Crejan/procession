@@ -35,11 +35,12 @@ impl Default for Policy {
     }
 }
 
-/// The core: a store and a policy.
+/// The core: a store and a policy, and the status answers that reads show beside it (never read by an operation).
 #[derive(Debug)]
 pub struct Core<S> {
     pub(crate) store: S,
     pub(crate) policy: Policy,
+    pub(crate) status: std::sync::Arc<crate::status::StatusBoard>,
 }
 
 /// An event under construction.
@@ -111,7 +112,19 @@ struct Claim<'a> {
 impl<S: Store> Core<S> {
     /// A core over `store`.
     pub fn new(store: S, policy: Policy) -> Self {
-        Self { store, policy }
+        Self { store, policy, status: std::sync::Arc::new(crate::status::StatusBoard::off()) }
+    }
+
+    /// This core, its reads showing the answers of `board`.
+    #[must_use]
+    pub fn with_status(mut self, board: std::sync::Arc<crate::status::StatusBoard>) -> Self {
+        self.status = board;
+        self
+    }
+
+    /// The board the reads show.
+    pub fn status_board(&self) -> &std::sync::Arc<crate::status::StatusBoard> {
+        &self.status
     }
 
     /// The store (for the other layers of the server).

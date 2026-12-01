@@ -141,8 +141,10 @@ pub struct ServerConfig {
     pub token_groups_max_age: Dur,
     /// TCP listener of the MCP service; empty: off.
     pub mcp_listen: String,
-    /// Prometheus base URL; empty: no status.
+    /// Prometheus base URL; empty: no status. The workspace URL rule: plain http to a loopback literal only, no credentials.
     pub prometheus_url: String,
+    /// The one TLS root for an https `prometheus_url`: a PEM file (a settings file's rules). Required for https.
+    pub prometheus_tls_root: String,
     /// Tries of an adapter event before "needs attention".
     #[serde(default = "d_retries")]
     pub adapter_retries: u32,
@@ -170,6 +172,7 @@ impl Default for ServerConfig {
             token_groups_max_age: d_groups_age(),
             mcp_listen: String::new(),
             prometheus_url: String::new(),
+            prometheus_tls_root: String::new(),
             adapter_retries: d_retries(),
             status_cache: d_status_cache(),
             adapter_parallel: d_parallel(),
@@ -322,8 +325,19 @@ impl Config {
         if s.admin_groups.iter().any(|g| validate::account(g, "admin_groups").is_err()) {
             return bad("server.admin_groups", "has an entry that is not a group name");
         }
-        if !s.prometheus_url.is_empty() && !(s.prometheus_url.starts_with("http://") || s.prometheus_url.starts_with("https://")) {
-            return bad("server.prometheus_url", "is neither empty nor an http(s) URL");
+        if !s.prometheus_url.is_empty() {
+            if let Err(why) = p_act::url_rule::check_url(&s.prometheus_url) {
+                return bad("server.prometheus_url", why);
+            }
+            if s.prometheus_url.contains('?') {
+                return bad("server.prometheus_url", "has a query string");
+            }
+            if s.prometheus_url.starts_with("https://") && s.prometheus_tls_root.is_empty() {
+                return bad("server.prometheus_tls_root", "is required when server.prometheus_url is https (one TLS root, a PEM file)");
+            }
+        }
+        if !s.prometheus_tls_root.is_empty() && (!s.prometheus_tls_root.starts_with('/') || s.prometheus_tls_root.contains('\0')) {
+            return bad("server.prometheus_tls_root", "is not an absolute path");
         }
         if s.adapter_parallel == 0 || s.adapter_retries == 0 {
             return bad("server.adapter_parallel", "adapter_parallel and adapter_retries are at least 1");

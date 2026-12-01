@@ -131,6 +131,25 @@ fn the_host_servers_url_and_root_follow_the_workspace_rule() {
 }
 
 #[test]
+fn prometheus_url_follows_the_workspace_rule_and_carries_no_credentials() {
+    for ok in [
+        "[server]\nprometheus_url = \"http://127.0.0.1:9090\"\n",
+        "[server]\nprometheus_url = \"https://prom.example.org/prometheus\"\nprometheus_tls_root = \"/etc/p-lace/prom.pem\"\n",
+    ] {
+        assert!(parse(ok).is_ok(), "{ok}");
+    }
+    for (doc, member) in [
+        ("[server]\nprometheus_url = \"https://user:SECRET@prom.example.org\"\nprometheus_tls_root = \"/r.pem\"\n", "server.prometheus_url"),
+        ("[server]\nprometheus_url = \"http://SECRET.example.org:9090\"\n", "server.prometheus_url"),
+        ("[server]\nprometheus_url = \"http://127.0.0.1:9090/?SECRET=1\"\n", "server.prometheus_url"),
+        ("[server]\nprometheus_url = \"https://prom.example.org\"\n", "server.prometheus_tls_root"),
+    ] {
+        let e = parse(doc).unwrap_err().to_string();
+        assert!(e.contains(member) && !e.contains("SECRET"), "{doc}: {e}");
+    }
+}
+
+#[test]
 fn durations() {
     for (v, secs) in [("1s", 1), ("90s", 90), ("15m", 900), ("8h", 28_800), ("90d", 7_776_000)] {
         assert_eq!(parse(&format!("[server]\nmax_until = \"{v}\"")).unwrap().server.max_until.0.as_secs(), secs, "{v}");
