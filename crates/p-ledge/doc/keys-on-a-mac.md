@@ -8,8 +8,8 @@ hand check that must show it, as (K1) to (K8)
 (`../proposals/stage2-mac-checks/`), or says that no check exists yet. What
 the first hand checks already showed is marked (shown, with the check's
 number). The key holder that keeps the keys this way is built
-([`holder-for-a-mac.md`](holder-for-a-mac.md)); no signed build of it has run
-yet, so nothing here is shown for the holder itself.
+([`holder-for-a-mac.md`](holder-for-a-mac.md)); what its first signed run
+showed is marked (seen 2026-12-01).
 
 It complements `../SPEC.md` section 2 (which keys there are) and
 `../../../doc/approvals.md` section 4 (the threat model of the whole system). It
@@ -242,6 +242,7 @@ the person's password.
 | 12 | A program asks pledge itself to sign, through its sockets | not the key mechanism: `agent.sock` offers a key only for its purpose and refuses every `@procession` namespace; `control.sock` and `service.sock` have their own peer rules (`../SPEC.md` section 3 for the keys on `agent.sock`, section 7 for the sockets' peers) | what those rules allow |
 | 13 | The `ssh-keygen` child that issues a delegation leaks the delegation key | it never has the handle: pledge signs for it over a private socket, one signature, after the presence check | none |
 | 14 | An agent is misled and asks for something harmful | not the key mechanism: the dialog shows the call in the service's words, the rating decides whether it is asked, the record keeps it | what the person approves |
+| 15 | Another program deletes a key's item, or puts its own in its place | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, without a prompt (seen 2026-12-01). An item planted in a handle's place that the key holder cannot read signs nothing: the signature fails with the keychain's refusal, without a dialog (seen 2026-12-01), and the key is listed as ended | the key is ended: new keys and a new enrolment. The access list keeps another program from using a key, not from destroying one. A whole key another program plants, with a handle the key holder can read, is an open question and is not answered here |
 
 Three things this design does not claim:
 

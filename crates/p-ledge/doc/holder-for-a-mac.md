@@ -106,7 +106,8 @@ timestamp). It is the first time the real program starts, makes a key and
 shows a prompt. It is valid for the commit it ran on: record the date,
 `git rev-parse HEAD`, `sw_vers` and what each step showed. Where a step shows
 something else than it says, write down the whole line and go on, unless the
-step says stop. A step marked **to see** has no known answer.
+step says stop. A step marked **to see** has no known answer. What the run of
+2026-12-01 (macOS 27.2) showed is written at its step as seen.
 
 The tool starts one holder at each call, which ends with it. The keys it makes
 carry the description `made by hand with pledge-key-holder-drive`, and it
@@ -117,13 +118,15 @@ From the root of the checkout, in zsh:
 
 ```sh
 cd crates/p-ledge/mac
+make clean && make drive
 TEAM=...       # the ten characters in parentheses at the end of the identity's name
 IDENTITY=...   # the 40 hex digits before that name in: security find-identity -v -p codesigning
-HOLDER_ID=...  # the identifier to sign under, in reverse-DNS form
+HOLDER_ID=...  # the identifier to sign under, in reverse-DNS form, for example de.example.pledge-key-holder-try
 H=$PWD/build/pledge-key-holder
 D=$PWD/build/pledge-key-holder-drive
 ```
 
+The second line builds the tool that speaks to a holder: one `swiftc` line.
 The release's identifier for the holder is not fixed yet. An item is given
 only to a build of the same team under the same identifier, so the keys of
 this run are of use to this run only, and its last steps remove them.
@@ -132,7 +135,7 @@ this run are of use to this run only, and its last steps remove them.
 
 | | Command | What to see |
 |---|---|---|
-| 1 | `make clean && make program drive TEAM_ID=$TEAM` | two `swiftc` lines; three warnings, each for a keychain call deprecated in macOS 10.10; no error |
+| 1 | `make program TEAM_ID=$TEAM` | one `swiftc` line; three warnings, each for a keychain call deprecated in macOS 10.10; no error |
 | 2 | `$D $H list` | `pledge-key-holder: this build makes and uses no key: it is not signed with the developer identity it was built for`, then `the holder ended (status 2)`; no dialog |
 | 3 | `codesign --force --timestamp --identifier $HOLDER_ID --sign $IDENTITY $H` | the keychain asks for its password before the identity's key is used: **Allow**, never Always Allow; then `replacing existing signature` |
 | 4 | `$D $H list` | `this build makes and uses no key: it is signed without the hardened runtime`, status 2; no dialog |
@@ -148,9 +151,30 @@ this run are of use to this run only, and its last steps remove them.
 | 9 | `$D $H list` | `version 1, asks: true` and nothing else; no dialog. **Stop** at `makes and uses no key` (a good build is refused, and the reason is the finding) and at `cannot start` |
 | 10 | `$D $H create automatic` | `made`, the key's line `ecdsa-sha2-nistp256 AAAA...`, and `keychain account` with 64 hex digits; no prompt, no dialog |
 | 11 | `$D $H create confirmed` | the same: making a key with presence asks nobody |
-| 12 | `$D $H list` | both keys, numbered `0` and `1`: one `automatic, protection none`, one `confirmed, protection presence`, each with its line and its account. Below, `A` and `C` are their numbers and `ACCOUNT` is the automatic key's account |
-| 13 | `security find-generic-password -s pledge-key-holder.handle -a ACCOUNT` | the item's attributes, among them `"labl"<blob>="pledge key, automatic, handle"`; no dialog, no secret |
-| 14 | `$D $H sign A --times 3` | three times `done, a signature of` about 100 `bytes`, at once; no prompt, no dialog |
+| 12 | `$D $H list` | both keys, numbered `0` and `1`: one `automatic, protection none`, one `confirmed, protection presence`, each with its line and its account. The four values below come from these lines |
+
+Set four shell values once, from the list of step 12, and type them from here
+on as `$A`, `$C`, `$ACCOUNT` and `$LINE`. What stands after each `=` below
+only shows the form: `A` is the number in front of the automatic key, `C` the
+number in front of the confirmed key, `ACCOUNT` the 64 hex digits after
+`keychain account` of the automatic key, `LINE` the confirmed key's line from
+`ecdsa-sha2-nistp256` to the end of the long word after it.
+
+```sh
+A=0
+C=1
+ACCOUNT=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+LINE='ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB...'
+```
+
+A key's number is its place in the list. It stays while both keys are there,
+also for a key shown with `ENDED`; after a retire the keys left are numbered
+anew from `0` (step 35).
+
+| | Command | What to see |
+|---|---|---|
+| 13 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | the item's attributes, among them `"labl"<blob>="pledge key, automatic, handle"`; no dialog, no secret |
+| 14 | `$D $H sign $A --times 3` | three times `done, a signature of` about 100 `bytes`, at once; no prompt, no dialog |
 | 15 | `pgrep -fl pledge-key-holder` | nothing: no holder is left |
 
 ### The prompt
@@ -159,23 +183,23 @@ Touch nothing unless the step says so.
 
 | | Command | What to see |
 |---|---|---|
-| 16 | `$D $H sign C`, touch | the system's prompt for Touch ID. After the system's own first words (the earlier hand checks expected the program's name and `is trying to`) it says `pledge (approval): check the key holder by hand`: write down the whole text. Then `done, a signature of` about 100 `bytes`. **Stop** if no prompt comes and it says `failed, system:`: turning the keychain's dialogs off would then reach the prompt; write down domain and code |
-| 17 | `$D $H sign C --times 2`, touch twice | two prompts, one after the other. One prompt for both signatures is a finding |
-| 18 | `$D $H sign C`, **Use Password**, the login password | `done` |
-| 19 | `$D $H sign C`, **Cancel** | `declined` |
-| 20 | `$D $H sign C --timeout 5000` | the prompt goes away by itself; `after 5.0 s: closed at the deadline` |
-| 21 | `$D $H sign C --stop-after 3000` | `stop`, the prompt goes away, `after 3.0 s: closed by stop` |
-| 22 | `$D $H sign C --stop-after 0`, five times | `closed by stop`, with a prompt for a moment or with none. **To see:** `failed, system: com.apple.LocalAuthentication -10` is a stop that came between making the context and showing the prompt; write down how often |
-| 23 | `sleep 8; $D $H sign C`, lock the screen at once (Control-Command-Q), unlock after 20 seconds | `after 0.0 s: cannot ask now`, and no prompt waits behind the lock |
-| 24 | `$D $H sign C`, three times a finger that is not enrolled | **to see**, not observed for a key with user presence: either the prompt asks for the password (then **Cancel**: `declined`), or it ends as `failed, notRecognised: com.apple.LocalAuthentication -1` |
+| 16 | `$D $H sign $C`, touch | the system's prompt for Touch ID. After the system's own first words (the earlier hand checks expected the program's name and `is trying to`) it says `pledge (approval): check the key holder by hand`: write down the whole text. Then `done, a signature of` about 100 `bytes`. **Stop** if no prompt comes and it says `failed, system:`: turning the keychain's dialogs off would then reach the prompt; write down domain and code |
+| 17 | `$D $H sign $C --times 2`, touch twice | two prompts, one after the other. One prompt for both signatures is a finding |
+| 18 | `$D $H sign $C`, **Use Password**, the login password | `done` |
+| 19 | `$D $H sign $C`, **Cancel** | `declined` |
+| 20 | `$D $H sign $C --timeout 5000` | the prompt goes away by itself; `after 5.0 s: closed at the deadline` |
+| 21 | `$D $H sign $C --stop-after 3000` | `stop`, the prompt goes away, `after 3.0 s: closed by stop` |
+| 22 | `$D $H sign $C --stop-after 0`, five times | `closed by stop`, with a prompt for a moment or with none. Seen 2026-12-01, fourteen times in a row: no prompt, and never `failed, system: com.apple.LocalAuthentication -10` (a stop that came between making the context and showing the prompt would give it). After that many stops in a row the next call can answer `cannot ask now` once (seen 3 seconds later), and the call after it prompts again: the system is still busy with the stopped rounds. It is no refusal |
+| 23 | `sleep 8; $D $H sign $C`, lock the screen at once (Control-Command-Q), unlock after 20 seconds | `after 0.0 s: cannot ask now`, and no prompt waits behind the lock |
+| 24 | `$D $H sign $C`, three times a finger that is not enrolled | after the third try the prompt asks for the password (seen 2026-12-01); **Cancel**: `declined`. The password would sign: user presence is Touch ID or the login password. `failed, notRecognised: com.apple.LocalAuthentication -1` was not seen for a key with user presence |
 | 25 | `$D $H check`, touch | the prompt says `pledge (confirm): check the key holder by hand`; `done` |
 | 26 | the four lines below, a touch at the second | `wrote` and the file's name, then `Good "file" signature for tester with ECDSA key SHA256:` and the key's fingerprint |
-| 27 | optional: add a finger in System Settings, Touch ID & Password; then `$D $H sign C`, touch | `done`: a key with user presence is not bound to the set of fingers. **To see:** `key ended` here, or at any step for a key whose handle nobody deleted, is `CryptoTokenKit` -3; the key is then listed with `ENDED` and has a third item, of the service `pledge-key-holder.ended` |
+| 27 | optional: add a finger in System Settings, Touch ID & Password; then `$D $H sign $C`, touch | `done`: a key with user presence is not bound to the set of fingers. **To see:** `key ended` here, or at any step for a key whose handle nobody deleted, is `CryptoTokenKit` -3; the key is then listed with `ENDED` and has a third item, of the service `pledge-key-holder.ended` |
 
 ```sh
 T=`mktemp -d`; echo 'first signed run' > $T/message
-$D $H sshsig C file $T/message
-echo 'tester LINE' > $T/allowed   # LINE: the confirmed key's line of list, from ecdsa-sha2-nistp256 on
+$D $H sshsig $C file $T/message
+echo "tester $LINE" > $T/allowed
 ssh-keygen -Y verify -f $T/allowed -I tester -n file -s $T/message.sig < $T/message
 ```
 
@@ -185,22 +209,22 @@ ssh-keygen -Y verify -f $T/allowed -I tester -n file -s $T/message.sig < $T/mess
 
 | | Command | What to see |
 |---|---|---|
-| 28 | `security find-generic-password -s pledge-key-holder.handle -a ACCOUNT -w` | the keychain's dialog asks for its password, for `security`: **Deny**. An error and no secret. That the dialog comes also shows that the holder turned dialogs off for itself only |
-| 29 | `security delete-generic-password -s pledge-key-holder.handle -a ACCOUNT` | **to see:** whether a dialog comes, and whether it says `password has been deleted.` If nothing was deleted, go on at 35 |
+| 28 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT -w` | the keychain's dialog asks for its password, for `security`: **Deny**. An error and no secret. That the dialog comes also shows that the holder turned dialogs off for itself only |
+| 29 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | `password has been deleted.`, and no dialog (seen 2026-12-01): nothing stands against another program deleting an item. If nothing was deleted, go on at 35 |
 | 30 | `$D $H list` | the automatic key, now with `ENDED` |
-| 31 | `$D $H sign A` | `key ended`, at once; never `done` |
-| 32 | `security add-generic-password -s pledge-key-holder.handle -a ACCOUNT -l planted -w planted` | no output: another program's item lies in the handle's place |
-| 33 | `$D $H list`, then `$D $H sign A` | the key without `ENDED`; then `failed, system:` with the keychain's refusal (**to see:** domain and code), never `done`. A dialog of the keychain here is a finding: it would wait past every deadline |
-| 34 | `security delete-generic-password -s pledge-key-holder.handle -a ACCOUNT` | `password has been deleted.` |
+| 31 | `$D $H sign $A` | `key ended`, at once; never `done` |
+| 32 | `security add-generic-password -s pledge-key-holder.handle -a $ACCOUNT -l planted -w planted` | no output: another program's item lies in the handle's place |
+| 33 | `$D $H list`, then `$D $H sign $A` | the key with `ENDED`: the holder cannot read the planted item. The run of 2026-12-01 showed it without `ENDED`, which was the fault; with `ENDED` is not seen yet. Then `failed, system: NSOSStatusErrorDomain -25293` with the keychain's text (seen 2026-12-01), never `done`, and no dialog of the keychain (seen): one here would wait past every deadline |
+| 34 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | `password has been deleted.` |
 
 ### Undo
 
 | | Command | What to see |
 |---|---|---|
-| 35 | `$D $H list`, then `$D $H retire N`, once for each key, with a new `list` before each | the confirmed key asks once more (`pledge (approval): check the key holder by hand`), touch: `done`. A key without presence, or one with `ENDED`: `done` at once |
+| 35 | `$D $H list`, then `$D $H retire 0`, and both once more | each time the key numbered `0` in the list just printed goes: after a retire the key that is left is numbered anew, so `$A` and `$C` no longer hold (seen 2026-12-01: `no key of that number` for the old number). The confirmed key asks once more (`pledge (approval): check the key holder by hand`), touch: `done`. A key without presence, or one with `ENDED`: `done` at once |
 | 36 | `$D $H list` | `version 1, asks: true` and nothing else |
 | 37 | `security find-generic-password -s pledge-key-holder.key`, and the same with `pledge-key-holder.handle` and `pledge-key-holder.ended` | three times `The specified item could not be found in the keychain.` |
-| 38 | only for what 37 still finds, with the `svce` and `acct` it prints: `security delete-generic-password -s SERVICE -a ACCOUNT` | `password has been deleted.`; then 37 again |
+| 38 | only for what 37 still finds: set `LEFT_SERVICE` and `LEFT_ACCOUNT` to the `svce` and the `acct` it prints, then `security delete-generic-password -s $LEFT_SERVICE -a $LEFT_ACCOUNT` | `password has been deleted.`; then 37 again |
 | 39 | `make clean; rm -r $T` | `build/`, with the signed program, is gone |
 
 Not in this run: `pledge serve` starting the holder, a deadline that passes
