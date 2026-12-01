@@ -7,7 +7,8 @@
 //!   nothing. [`agent_conn`], [`control`], [`serve`]: the reader process, which
 //!   reads, checks, decides, asks and records (step 2, keys in files).
 //! - [`record`], [`dialog`], [`mute`], [`paths`], [`peer`], [`cli`]: the rest
-//!   of `pledge serve` and its command line.
+//!   of `pledge serve` and its command line. [`dialog_process`]: the dialogs
+//!   shown by a program of their own, which nothing chooses yet.
 //!
 //! - [`approvals`], [`service_conn`], [`agents`], [`issue`], [`delegations`],
 //!   [`answers`], [`config`], [`seam`]: approvals with keys in
@@ -35,6 +36,7 @@ pub mod config;
 pub mod control;
 pub mod delegations;
 pub mod dialog;
+pub mod dialog_process;
 pub mod enrolment;
 pub mod error;
 pub mod holder;

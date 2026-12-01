@@ -1,10 +1,13 @@
-# pledge's key holder for a Mac (../doc/holder-for-a-mac.md).
+# pledge's key holder for a Mac (../doc/holder-for-a-mac.md) and its dialog program (../doc/dialog-protocol.md).
 #
 #   make program TEAM_ID=...   build/pledge-key-holder, for a build signed by that team; with no team it makes and
 #                              uses no key
 #   make fake                  build/pledge-key-holder-fake, with software keys, for the tests
 #   make drive                 build/pledge-key-holder-drive, which speaks to a holder by hand
-#   make test                  the tests; they start neither the program nor anything of the keychain
+#   make dialog                build/pledge-dialog, the window that shows a request
+#   make dialog-scripted       build/pledge-dialog-scripted, without a window, answered by a script, for the tests
+#   make dialog-drive          build/pledge-dialog-drive, which speaks to a dialog program by hand
+#   make test                  the tests; they start neither program, no window and nothing of the keychain
 #   make clean                 removes build/
 #
 # SWIFTFLAGS is for extras. Everything built, the module cache too, is in build/. Nothing here signs.
@@ -30,13 +33,27 @@ DRIVE = $(CURDIR)/tools/drive/main.swift
 
 PROGRAM = $(B)/pledge-key-holder
 
-.PHONY: all program fake drive test clean FORCE
+# The dialog program: window/ or scripted/, never both.
+DIALOG_SRC = $(CURDIR)/dialog
+DIALOG_SHARED = $(SRC)/Wire.swift $(filter-out $(DIALOG_SRC)/main.swift,$(wildcard $(DIALOG_SRC)/*.swift))
+DIALOG_WINDOW = $(wildcard $(DIALOG_SRC)/window/*.swift)
+DIALOG_SCRIPTED = $(wildcard $(DIALOG_SRC)/scripted/*.swift)
+DIALOG_CODEC = $(SRC)/Wire.swift $(DIALOG_SRC)/DialogMessages.swift
+DIALOG_DRIVE = $(CURDIR)/tools/dialog-drive/main.swift
+DIALOG_TESTS = $(CURDIR)/tests/Harness.swift $(wildcard $(CURDIR)/tests/dialog/*.swift)
 
-all: program fake drive
+DIALOG = $(B)/pledge-dialog
+
+.PHONY: all program fake drive dialog dialog-scripted dialog-drive test clean FORCE
+
+all: program fake drive dialog dialog-scripted dialog-drive
 
 program: $(PROGRAM)
 fake: $(PROGRAM)-fake
 drive: $(PROGRAM)-drive
+dialog: $(DIALOG)
+dialog-scripted: $(DIALOG)-scripted
+dialog-drive: $(DIALOG)-drive
 
 # Written again only when the team is another one.
 $(B)/SigningTeam.swift: FORCE
@@ -60,9 +77,27 @@ $(B)/holder-tests: $(SHARED) $(filter-out %/Parts.swift,$(FAKE)) $(TESTS) Makefi
 	@mkdir -p $(B)
 	$(SWIFTC) -Onone $(FLAGS) $(SHARED) $(filter-out %/Parts.swift,$(FAKE)) $(TESTS) -o $@
 
-test: $(B)/holder-tests program fake
+$(DIALOG): $(DIALOG_SHARED) $(DIALOG_WINDOW) $(DIALOG_SRC)/main.swift Makefile
+	@mkdir -p $(B)
+	$(SWIFTC) -O $(FLAGS) $(DIALOG_SHARED) $(DIALOG_WINDOW) $(DIALOG_SRC)/main.swift -o $@
+
+$(DIALOG)-scripted: $(DIALOG_SHARED) $(DIALOG_SCRIPTED) $(DIALOG_SRC)/main.swift Makefile
+	@mkdir -p $(B)
+	$(SWIFTC) -O $(FLAGS) $(DIALOG_SHARED) $(DIALOG_SCRIPTED) $(DIALOG_SRC)/main.swift -o $@
+
+$(DIALOG)-drive: $(DIALOG_CODEC) $(DIALOG_DRIVE) Makefile
+	@mkdir -p $(B)
+	$(SWIFTC) -O $(FLAGS) $(DIALOG_CODEC) $(DIALOG_DRIVE) -o $@
+
+$(B)/dialog-tests: $(DIALOG_CODEC) $(DIALOG_TESTS) Makefile
+	@mkdir -p $(B)
+	$(SWIFTC) -Onone $(FLAGS) $(DIALOG_CODEC) $(DIALOG_TESTS) -o $@
+
+test: $(B)/holder-tests program fake $(B)/dialog-tests dialog dialog-scripted
 	$(B)/holder-tests
 	sh tests/separate.sh $(PROGRAM) $(PROGRAM)-fake
+	$(B)/dialog-tests
+	sh tests/dialog-separate.sh $(DIALOG) $(DIALOG)-scripted
 
 clean:
 	rm -rf $(B)

@@ -4,8 +4,11 @@
 
 This page fixes, byte for byte, what `pledge serve` (the reader) and the
 dialog process for a request exchange. A dialog program written against this
-page alone, in any language, works with pledge. The examples in section 9 are
-checked against the code of both sides.
+page alone, in any language, works with pledge. pledge's side is
+[`../src/dialog_process.rs`](../src/dialog_process.rs); the dialog program for
+a Mac is in [`../mac/dialog/`](../mac/dialog/). The examples in section 9 are
+checked against both by a test named
+`the_bytes_on_the_dialog_pipe_are_those_of_the_page` on each side.
 
 Where a rule comes from is given in brackets: an ADR by its file, or "chosen
 here" for what section 10 lists as chosen on this page. The page is made in
