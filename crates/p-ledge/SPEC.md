@@ -23,10 +23,16 @@ the service entries (`doc/approval-formats.md`, section 13): verified, kept,
 and used for the services of an agent and for hosts' keys, and the notice when
 the site pins another release (section 4). The key holder for a Mac, with
 Secure Enclave keys and the presence check in hardware, is built
-([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)) and checked only with
-its fake: no signed build of it has run, and `pledge serve` does not start it.
-Not built: starting it and choosing it, the native dialogs, and a site
-bundle's VPN. The name is a working name.
+([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)), and so is the dialog
+program that shows a request ([`doc/dialog-for-a-mac.md`](doc/dialog-for-a-mac.md)).
+`pledge serve` starts them where `config.json` names them (section 8, "What
+`config.json` chooses"); without that it runs as before, with keys in files.
+Together they are checked only against the holder's fake and the dialog
+without a window: no approval has gone through pledge with a signed holder
+and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
+is the hand check for it). Not built: who a program is from its code
+signature, a native dialog for the questions that have a yes among their
+answers, and a site bundle's VPN. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -78,6 +84,31 @@ in the namespace `connection-v1@procession`.
   keys it has (section 7, "Setting pledge up again"). A bound or shared
   key's public part goes wherever the person wants to log in with it, as
   with any SSH key.
+- **Which keys are pledge's.** pledge writes down every key it makes when it
+  makes it: the public half its key holder's `create` returned, with the
+  purpose and the protection, in `own-keys.json` in the state directory
+  (atomic, synced, 0600; refused whole if it does not read, and pledge then
+  does not start). Only such a key is offered, used, or named to a site, and
+  only with that purpose and protection. A key a holder lists that pledge did
+  not write down is not pledge's: `pledge keys list` shows it as `not-own`,
+  `pledge keys retire` deletes it, and nothing else touches it. An enrolment
+  request names exactly the keys `create` returned in that setup; a later one
+  takes them from the file, never from what a holder lists. This is what
+  stands against a key another program put where the holder keeps its own
+  ([`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), attack 15). The file is the
+  person's, as `config.json` is: it does not stand against a program that
+  writes pledge's own state.
+- **A state from before `own-keys.json`.** At the first start without the
+  file, a key the holder lists is written down only if the record shows that
+  pledge made it: an event `key-created` with its fingerprint and purpose and
+  no `key-retired` after it, in a record whose chain verifies. Any other key
+  is named on pledge's terminal and stays `not-own`. The file is written at
+  that start, also when it is empty, and nothing is taken from the record
+  again. A key whose event was trimmed with the entries older than a year
+  cannot be shown and is made anew.
+- **A key that ended** (the key holder no longer signs with it) is listed as
+  `ended`, offered to nobody and never handed to a holder again: a request
+  that needs it is refused `unavailable` before anyone is asked.
 - **A bound key** is created for one program and one login (user and host
   key). The host is fixed by its host key's fingerprint, always; a name is
   for showing only, taken from `known_hosts` where pledge finds one. The
@@ -209,7 +240,14 @@ What pledge does with a request, which arrives from the broker or, in stage
      the presence check is raised together with it; the person's answer to
      the presence check is the yes, and there is no approve button before
      it. Then it signs with the confirmed approval key. A decline in the
-     dialog, or a cancel at the presence check, is the person's no. In the
+     dialog, or a cancel at the presence check, is the person's no. **No
+     touch approves what pledge's dialog did not show**: the presence check
+     is raised only once the dialog says that the request is on the screen,
+     and it is stopped when the dialog ends, whatever it ends with. A dialog
+     that cannot be shown, dies, keeps silent or says what its protocol does
+     not know is a question that could not be asked: the request is refused
+     `unavailable`, not stored, and not counted as a decline; a signature
+     that arrives after the dialog ended is not used. In the
      development form (section 8: keys in files, questions on a terminal)
      no key enforces a presence check, so the dialog asks whether to
      approve and a second question stands in for the presence check.
@@ -477,6 +515,14 @@ command line sends names.
 ## 5. Dialogs
 
 - One at a time.
+- Where `config.json` names a dialog program (section 8), a request is shown
+  by it, in a window that can only decline
+  ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)). Every other question
+  has a yes among its answers and is not asked through that program: the
+  question of a setup, of `agents start` and about an unknown program stay
+  on the terminal of `pledge serve`, each followed by a presence check of
+  the key holder, and without a terminal they cannot be asked
+  (`unavailable`). One at a time holds across the window and the terminal.
 - Text comes only from what was checked: for a login, the parsed bytes and
   the verified host; for a request, its fields and the host that signed it.
   Nothing is shortened or altered; what cannot be shown as it is, is refused
@@ -587,6 +633,14 @@ socket taking a connection says nothing about the others.
   keys; the key holder receives what to sign and with which key. This keeps
   a parser bug away from the keys. It does not protect against a reader that
   is taken over: the key holder signs what it is given.
+- **With a key holder that asks there are two of them** (ADR
+  `mac-process-split`): `pledge serve` starts the program twice, one process
+  for the keys with a presence check and for the checks that end in no
+  signature, one for the keys without. Each answers one call at a time, so a
+  prompt that waits for the person holds up no automatic approval, no sign-in
+  to the broker and no bound key. A key is with the holder of its protection,
+  as that holder lists it: pledge takes from each holder only the keys of its
+  kind, and makes, uses and retires a key there and nowhere else.
 - Three sockets. `agent.sock` speaks the standard SSH agent protocol, so
   every SSH client works unchanged. `control.sock` is for pledge's own
   command line and desktop app, checked by code signature; it has a rule per
@@ -627,7 +681,8 @@ and not inside the JSON reader and the HMAC key.
 1. the code's form, the tag, and only then the document. A wrong code and a
    changed bundle are one refusal (`tag-mismatch`): the tag tells no more;
 2. `expires` by its own clock; `config.json`, both as it was read at the start
-   and as it lies there now; which of the four purposes has a key (none: it goes
+   and as it lies there now; which of the four purposes has a key that pledge
+   made (section 2, "Which keys are pledge's"; none: it goes
    on here; each exactly one: "Setting pledge up again" below; else refused,
    `already-exists`); a `vpn` member (`not-built`); whether the broker's TLS root
    and name can be used. `config.json` must not name another person, site,
@@ -645,8 +700,11 @@ and not inside the JSON reader and the HMAC key.
 5. the new configuration, written beside the old one and synced: what lies
    there with `person` and `broker` replaced, so that every other member stays.
    A configuration pledge would not start on is not written;
-6. the four keys, Ed25519, each with its event;
-7. the enrolment request, signed by the connection key, read back;
+6. the four keys, each through the holder of its protection, written down as
+   pledge's own and with its event: Ed25519 with keys in files, P-256 from a
+   key holder that asks, which makes nothing else;
+7. the enrolment request, which names exactly the four keys that point 6's
+   `create` returned, signed by the connection key, read back;
 8. the record entry `setup`. Without it there is no setup;
 9. the new configuration in the old one's place by a rename, synced, 0600;
 10. the running pledge takes `person` and `broker` from it (its other members
@@ -689,7 +747,9 @@ replaces and retires none, and writes nothing but a record entry: `config.json`
 and the keys are byte for byte what they were. It is this case, and no other
 refusal of point 2 applies, when
 
-- each of the four purposes has exactly one key. Where only some have one, as
+- each of the four purposes has exactly one key that pledge made; a key a
+  holder lists and pledge did not write down does not count and is never
+  named. Where only some have one, as
   an unfinished setup can leave them, or one has two, it is refused
   (`already-exists`);
 - `config.json`, as it was read at the start and as it lies there now, names the
@@ -758,6 +818,37 @@ For development and for stage 1 of the approval system, pledge runs on Linux
 and macOS with keys in files, dialogs on a terminal, and programs identified
 by path. That form protects nothing and says so when it starts.
 
+**What `config.json` chooses.** Which key holder and which dialogs
+`pledge serve` uses is what `config.json` says, as it was read at the start:
+never a request, an argument of a client or a variable of the environment.
+
+| Member | Without it | With it |
+|---|---|---|
+| `key_holder` | the holder in files, `pledge key-holder`, and a presence check is a question on the terminal | that program, started twice (section 7), speaking [`doc/holder-protocol.md`](doc/holder-protocol.md) and saying that it asks |
+| `dialog` | a request is asked on the terminal | a request is shown by that program ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)); it needs `key_holder`, since the window can only decline |
+
+- Each is an absolute path, never looked up on a search path or beside
+  pledge. After its links are resolved the program is a regular file that can
+  be run, owned by root and not writable by group or others, and so is every
+  directory above it: the rule for `ssh-keygen` (section 3). So a program of
+  the person's account can neither change what is started nor name one of its
+  own making.
+- **What is named and cannot be used stops the start**: a program that is
+  missing or not trusted, a holder that does not start, speaks another
+  version or says that it asks nothing. pledge then serves nothing and never
+  falls back to keys in files. A dialog program is looked at when pledge
+  starts and started at the first request; if it cannot be started then, the
+  request is refused (section 4, step 6).
+- Both programs are started without arguments and with an empty
+  environment.
+- With `key_holder` alone the dialogs stay on the terminal, for the owner
+  (ADR `mac-process-split`).
+- `config.json` is the person's file. A program that can write it can take
+  the two members out, and pledge then starts with keys in files, has none
+  of the keys in the key holder, and says so at its start; it cannot make
+  pledge start a program of its own. Fixing the form in the build is not
+  built.
+
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.
 
@@ -796,7 +887,11 @@ involved.
   after the keychain hand checks, for the first (ADR
   `mac-key-handles-and-the-identity-on-the-same-mac`). Of step 4 the key
   holder is built ([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)), after
-  the owner's Mac hand checks.
+  the owner's Mac hand checks, the dialog program for a request, and that
+  `pledge serve` starts both where `config.json` names them (section 8).
+  Open of step 4: who a program is, from its code signature; a native dialog
+  for the questions with a yes among their answers; the release's
+  identifiers and package for the two programs.
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).

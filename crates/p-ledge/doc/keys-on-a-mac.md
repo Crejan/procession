@@ -9,7 +9,11 @@ hand check that must show it, as (K1) to (K8)
 the first hand checks already showed is marked (shown, with the check's
 number). The key holder that keeps the keys this way is built
 ([`holder-for-a-mac.md`](holder-for-a-mac.md)); what its first signed run
-showed is marked (seen 2026-12-01).
+showed is marked (seen 2026-12-01). `pledge serve` starts it where
+`config.json` names it, as two processes, one for the keys that ask and one
+for the others (`../SPEC.md` section 8). Wherever the keychain or the enclave
+is touched below, "pledge" is that key holder: no other part of pledge
+touches either.
 
 It complements `../SPEC.md` section 2 (which keys there are) and
 `../../../doc/approvals.md` section 4 (the threat model of the whole system). It
@@ -87,7 +91,7 @@ flowchart TB
 | the login password | the person's head | the person | yes; it opens the keychain and stands in for a finger |
 | fingerprint templates | the enclave | the enclave | yes |
 | the developer identity | for now the login keychain of the owner's own Mac, on which the owner also runs pledge (the ADR `mac-key-handles-and-the-identity-on-the-same-mac`) | the owner, and a program running as the owner that the key's own prompt lets use it | yes; it decides what counts as pledge |
-| public keys | pledge's directory; the site project | anyone | no |
+| public keys | the site project; pledge's directory, where `own-keys.json` lists the keys pledge made, each with its purpose and protection | anyone can read them; what the file says decides which keys pledge uses, so only the person's account may write it | no |
 | the record | pledge's directory | the person's account | no; it protects against forgetting, not against the account |
 | an agent's key and certificate | the agent's sandbox, for at most 24 h | the signer there (`pact`) | yes, but narrow: every use still needs an approval from this Mac |
 
@@ -163,6 +167,10 @@ sequenceDiagram
 - **One step.** The dialog and the system's prompt come together, and the
   touch is the yes: there is no approve button before it. (`../SPEC.md`
   section 4, step 6.)
+- **No prompt without the dialog.** The prompt is raised once the dialog
+  says that the request is on the screen, and stopped when the dialog ends,
+  also when it dies or breaks: a touch never approves what pledge's dialog
+  did not show.
 - The prompt showed no time limit of its own within 13.5 minutes (shown: 2b). pledge ends it at the
   call's deadline by invalidating the context (shown: 2c).
 - Screen locked: the prompt fails at once (shown: 10c). The request waits;
@@ -249,7 +257,7 @@ the person's password.
 | 12 | A program asks pledge itself to sign, through its sockets | not the key mechanism: `agent.sock` offers a key only for its purpose and refuses every `@procession` namespace; `control.sock` and `service.sock` have their own peer rules (`../SPEC.md` section 3 for the keys on `agent.sock`, section 7 for the sockets' peers) | what those rules allow |
 | 13 | The `ssh-keygen` child that issues a delegation leaks the delegation key | it never has the handle: pledge signs for it over a private socket, one signature, after the presence check | none |
 | 14 | An agent is misled and asks for something harmful | not the key mechanism: the dialog shows the call in the service's words, the rating decides whether it is asked, the record keeps it | what the person approves |
-| 15 | Another program deletes a key's item, or puts its own in its place: a handle, a description, or a whole key of its own making that the key holder can read | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, and add one, without a prompt (seen 2026-12-01). Against what is put there: every item the key holder makes for a key carries a tag (HMAC-SHA-256) made with the key holder's own secret, over the key's description and, for the handle's item, the handle. The secret is in an item only the key holder can read, so no other program can make a good tag. The tag is checked at every list and again at every use. An item without a good tag is no key: a whole planted key is not listed and never used. A key of the key holder's own whose handle or description was replaced is listed as ended and signs nothing (decided by the operator on 2026-12-01; not yet seen on a Mac) | a delete still ends keys: new keys and a new enrolment. Deleting the secret ends every key at once. A program that puts a secret of its own making where the key holder has none yet, before the first key, or in the place of the key holder's (which ends every key the key holder had), knows that secret and can make items the key holder takes for its own: nothing in the keychain tells such a secret from the key holder's. What stands against that is not here: an enrolment must take only the public keys the key holder returned when it made them in that enrolment, never a key it merely lists |
+| 15 | Another program deletes a key's item, or puts its own in its place: a handle, a description, or a whole key of its own making that the key holder can read | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, and add one, without a prompt (seen 2026-12-01). Against what is put there: every item the key holder makes for a key carries a tag (HMAC-SHA-256) made with the key holder's own secret, over the key's description and, for the handle's item, the handle. The secret is in an item only the key holder can read, so no other program can make a good tag. The tag is checked at every list and again at every use. An item without a good tag is no key: a whole planted key is not listed and never used. A key of the key holder's own whose handle or description was replaced is listed as ended and signs nothing (decided by the operator on 2026-12-01; not yet seen on a Mac) | a delete still ends keys: new keys and a new enrolment. Deleting the secret ends every key at once. A program that puts a secret of its own making where the key holder has none yet, before the first key, or in the place of the key holder's (which ends every key the key holder had), knows that secret and can make items the key holder takes for its own: nothing in the keychain tells such a secret from the key holder's. What stands against that is in pledge, not in the keychain: pledge writes down the public half of every key when the key holder's `create` returns it (`own-keys.json` in pledge's directory; `../SPEC.md` section 2, "Which keys are pledge's"). An enrolment names exactly the keys made in that setup, a later one takes them from that file, and a key the key holder merely lists is shown as `not-own`, never used and never named to a site. The file is the person's own: against a program that also writes pledge's directory it does nothing |
 
 Three things this design does not claim:
 

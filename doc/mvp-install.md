@@ -670,7 +670,8 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
   with one outside the grammar), `hosts` (a list of `{host, key}`), `services` (a list
   of `{host, name, url}`), `tls_root` (the PEM text of one certificate, for
   `https` services), `deadline_seconds`, `max_waiting`, `service_group`,
-  and `broker` with `address` (`host:port`), `server_name`, `tls_root` (PEM
+  `key_holder` and `dialog` (below), and `broker` with `address`
+  (`host:port`), `server_name`, `tls_root` (PEM
   text), `site_ca` (a public key line) and, optional, `ssh_ca` (a public key
   line) and `site` (the site's name). Here the anchors are values
   in the file, not paths. `pledge setup` writes `person` and `broker` from a
@@ -699,10 +700,27 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
   input, which `pledge agents start` writes; the bundle carries the
   services, the deadline and the TLS root from pledge's settings, or the
   services from the entries and the broker's TLS root.
+- **Where the keys are.** Without `key_holder` in `config.json` the keys are
+  in files under the state directory and every question is asked in the
+  terminal of `pledge serve`: the development form, which protects nothing.
+  `key_holder` and `dialog` name, by absolute paths, the key holder for a Mac
+  and the program that shows a request in a window
+  ([`crates/p-ledge/doc/holder-for-a-mac.md`](../crates/p-ledge/doc/holder-for-a-mac.md),
+  [`crates/p-ledge/doc/dialog-for-a-mac.md`](../crates/p-ledge/doc/dialog-for-a-mac.md)).
+  `pledge serve` starts them only if root owns them and every directory
+  above them, and neither group nor others can write there; a program that is
+  named and cannot be started stops it, and it never falls back to keys in
+  files. The keys are then P-256 keys of the Secure Enclave, the three that
+  ask need Touch ID or the login password at every signature, and a request
+  is approved by that touch, beside the window. The archive and the package
+  of a release do not hold the two programs yet, and the identifiers they
+  will be signed under are not fixed; until then they are built and signed by
+  hand ([`crates/p-ledge/doc/first-approval-on-a-mac.md`](../crates/p-ledge/doc/first-approval-on-a-mac.md)).
 - The person makes the four keys with `pledge keys create delegation`,
   `confirmed`, `automatic` and `connection`, each answered in the terminal
-  of `pledge serve`; `pledge keys list` prints the public halves that go
-  into the site file.
+  of `pledge serve`, or at the system's prompt where `key_holder` is set;
+  `pledge keys list` prints the public halves that go into the site file,
+  and under each its protection and how it stands.
   [`a-persons-approval-keys.md`](a-persons-approval-keys.md) gives the
   steps, what each key is for and the whole `config.json`.
 - `pledge --version` names the release it was built as and its commit.

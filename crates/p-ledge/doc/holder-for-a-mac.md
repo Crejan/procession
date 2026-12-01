@@ -5,8 +5,11 @@
 `pledge-key-holder` is a program in Swift ([`../mac/`](../mac/)) that holds pledge's keys in the Secure Enclave and speaks
 [the key holder protocol](holder-protocol.md) on its standard input and
 output. It takes no argument and reads no setting and no environment variable.
-`pledge serve` does not start it yet. What the keys are protected by is
-[where the keys are on a Mac](keys-on-a-mac.md).
+`pledge serve` starts it where `config.json` names it, as two processes, one
+for the keys that ask and one for the others (`../SPEC.md`, section 8); the
+hand check of an approval through pledge itself is
+[the first approval on a Mac](first-approval-on-a-mac.md). What the keys are
+protected by is [where the keys are on a Mac](keys-on-a-mac.md).
 
 ## Building
 
@@ -277,5 +280,7 @@ PLANTED_HANDLE=020000008201000000680000001365636473612d736861322d6e6973747032353
 | 43 | only for what 42 still finds: set `LEFT_SERVICE` and `LEFT_ACCOUNT` to the `svce` and the `acct` it prints, then `security delete-generic-password -s $LEFT_SERVICE -a $LEFT_ACCOUNT` | `password has been deleted.`; then 42 again |
 | 44 | `make clean; rm -r $T` | `build/`, with the signed program, is gone |
 
-Not in this run: `pledge serve` starting the holder, a deadline that passes
-while the Mac sleeps, a lockout after more failures, a Mac without a sensor.
+Not in this run: `pledge serve` starting the holder (that is
+[the first approval on a Mac](first-approval-on-a-mac.md)), a deadline that
+passes while the Mac sleeps, a lockout after more failures, a Mac without a
+sensor.

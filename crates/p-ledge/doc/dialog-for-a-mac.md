@@ -10,7 +10,8 @@ nothing else: it has no button that approves
 ([`../adr/mac-process-split.md`](../adr/mac-process-split.md)). It takes no
 argument and reads no setting, no environment variable and no file. pledge's
 side is [`../src/dialog_process.rs`](../src/dialog_process.rs). `pledge serve`
-does not start it yet.
+starts it for each request where `config.json` names it (`../SPEC.md`,
+section 8), without arguments and with an empty environment.
 
 ## Building
 
@@ -106,5 +107,6 @@ the time since the start.
 | 9 | **to see:** `$V $W short --timeout 20000` while another program is in full screen, and once more with a second display attached, if there is one | whether the window comes up where the person is looking, and above the full screen. Write down where it came up |
 | 10 | `make clean` | `build/` is gone |
 
-Not in this look: `pledge serve` starting the dialog program, the window
-together with the key holder's prompt, a signed build, VoiceOver.
+Not in this look: `pledge serve` starting the dialog program and the window
+together with the key holder's prompt (both are
+[the first approval on a Mac](first-approval-on-a-mac.md)), VoiceOver.

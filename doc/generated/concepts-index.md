@@ -19,6 +19,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-ledge - specification](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |
 | [The dialog program for a Mac: how it is built and what only a look shows](../../crates/p-ledge/doc/dialog-for-a-mac.md) | Explanation | `crates/p-ledge/doc/dialog-for-a-mac.md` |
 | [The dialog protocol: what pledge and its dialog process say to each other](../../crates/p-ledge/doc/dialog-protocol.md) | Explanation | `crates/p-ledge/doc/dialog-protocol.md` |
+| [The first approval on a Mac: pledge, its key holders and its dialog, by hand](../../crates/p-ledge/doc/first-approval-on-a-mac.md) | Runbook | `crates/p-ledge/doc/first-approval-on-a-mac.md` |
 | [The key holder for a Mac: how it is built and what its tests show](../../crates/p-ledge/doc/holder-for-a-mac.md) | Explanation | `crates/p-ledge/doc/holder-for-a-mac.md` |
 | [The key holder protocol: what pledge and its key holder say to each other](../../crates/p-ledge/doc/holder-protocol.md) | Explanation | `crates/p-ledge/doc/holder-protocol.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |

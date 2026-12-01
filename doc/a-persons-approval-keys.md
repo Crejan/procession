@@ -53,8 +53,11 @@ Allow? [y/N]
 ```
 
 Read the site, the person and the broker, and answer `y`. If any of it is not
-what was expected, answer nothing and ask the administrator. The second
-terminal then says:
+what was expected, answer nothing and ask the administrator. Where
+`config.json` names a key holder (section 5, "On a Mac"), the system's prompt
+follows the `y`, with the first line of the question as its words, and the
+touch or the login password is needed too; the four keys are then made by the
+key holder, as P-256 keys. The second terminal then says:
 
 ```
 pledge is set up for jan at the site home.
@@ -254,7 +257,15 @@ ends with `already-exists`: there is one key per purpose.
 Each key is two files in `keys/`, `<id>.pk8` (the private key) and `<id>.meta`,
 both mode 0600 in a directory of mode 0700; `<id>` is the fingerprint without
 `SHA256:`, with `/` and `+` replaced by `_` (`crates/p-ledge/src/holder.rs`).
-Nothing is copied, printed or moved of the `.pk8` files.
+Nothing is copied, printed or moved of the `.pk8` files. pledge writes down
+each key it makes in `own-keys.json` in the state directory, and uses and
+names no other (`crates/p-ledge/SPEC.md`, section 2).
+
+Where `config.json` names a key holder (section 5, "On a Mac"), there is no
+`keys/` directory: the keys are made and kept by the key holder, the presence
+check of each `create` is the system's prompt with the question as its words,
+and the type is P-256, the only one such a holder makes (`--type ed25519` is
+refused with `bad-arguments`).
 
 With the keys in files the keys protect nothing against the user who runs
 pledge: any program that runs as that user can read them and sign with them,
@@ -266,10 +277,16 @@ as `crates/p-ledge/SPEC.md` says of the development form.
 pledge keys list
 ```
 
-prints one line per key: the purpose, the fingerprint, the public line. Exactly
-one line of each of `confirmed`, `automatic`, `delegation` and `connection`
-belongs to the block; a `shared` or `bound` key may be listed too and is not
-part of it. For each line:
+prints one line per key: the purpose, the fingerprint, the public line. Under
+each stands a second, indented line: whether the key asks the person at every
+signature (`presence`, or `none`, which every key in files is), and how it
+stands. A key stands as `usable`; as `ended` when the key holder no longer
+signs with it; or as `not-own` when the key holder lists it and pledge did
+not make it. Only a `usable` key is offered, used or named to a site; a
+`not-own` one is deleted with `pledge keys retire`. Exactly one line of each
+of `confirmed`, `automatic`, `delegation` and `connection` belongs to the
+block; a `shared` or `bound` key may be listed too and is not part of it. For
+each line:
 
 - Put the public line (type, base64, comment) into a file and run
   `ssh-keygen -l -f <file>`; the fingerprint must be the one `pledge keys list`
@@ -347,9 +364,10 @@ What procession itself fixes of this:
 After the four public lines are with the site, and the site has the broker
 running, the person writes `config.json` in the state directory, with the
 `broker` member, and starts `pledge serve` again: the file is read once, at
-start. The example below has every member; the shipped file
-`crates/p-ledge/contrib/config.json` is the same shape with test values. The
-names are placeholders and `<...>` stands for what the site gives.
+start. The example below has every member but the two of "On a Mac" below;
+the shipped file `crates/p-ledge/contrib/config.json` is the same shape with
+test values. The names are placeholders and `<...>` stands for what the site
+gives.
 
 ```json
 {
@@ -394,11 +412,43 @@ each means and what is checked (`crates/p-ledge/src/config.rs`):
 | `broker.site_ca` | the approvals CA's public key line, text, not a path: the anchor for who signed what | an Ed25519 or ECDSA P-256 key line; not the TLS root's key |
 | `broker.ssh_ca` | the site's SSH CA's public key line, text; optional, but `pledge setup` after an expiry needs it and `site`. Without it pledge uses no service's entry | an Ed25519 or ECDSA P-256 key line; neither the TLS root's key nor `site_ca` |
 | `broker.site` | the site's name; optional. Shown by `pledge status`, and compared by `pledge setup` | the site's name as a site bundle has it (`approval-formats.md`, section 10) |
+| `key_holder` | the program that holds the keys ("On a Mac", below); without it the keys are in files | an absolute path; when `pledge serve` starts: a program owned by root that group and others cannot write, in directories of which the same holds, that starts and speaks the key holder protocol. Else pledge does not start |
+| `dialog` | the program that shows a request in a window; without it a request is asked on the terminal | as `key_holder`, and only together with it |
 
 The file is read by the shared settings reader: a regular file, owned by root
 or the running user, with no write bit for group or others, one JSON object, no
 member twice, no byte order mark, at most 1 MiB. Without a file the
 configuration is empty.
+
+### On a Mac
+
+Two more members choose where the keys are and how a request is shown
+(`crates/p-ledge/SPEC.md`, section 8, "What `config.json` chooses"):
+
+```json
+{
+  "key_holder": "/usr/local/libexec/pledge/pledge-key-holder",
+  "dialog": "/usr/local/libexec/pledge/pledge-dialog"
+}
+```
+
+The paths are examples: where a release installs the two programs is not
+fixed yet. `key_holder` names the key holder for a Mac
+([`holder-for-a-mac.md`](../crates/p-ledge/doc/holder-for-a-mac.md)):
+`pledge serve` starts it twice, the keys are made in the Secure Enclave and
+kept in the keychain, and a presence check is the system's prompt for Touch
+ID or the login password. `dialog` names the program whose window shows a
+request beside that prompt
+([`dialog-for-a-mac.md`](../crates/p-ledge/doc/dialog-for-a-mac.md)); the
+window can only decline, and the touch is the yes. Every other question
+(a setup, `pledge agents start`, an unknown program on the SSH agent socket)
+is still asked in the terminal of `pledge serve`, and the prompt follows it.
+
+Nothing else chooses this: no option, no variable of the environment, no
+request. A program that is named and cannot be started stops `pledge serve`
+with the reason; pledge never starts with keys in files instead. The keys of
+the two forms are different keys: a pledge that had keys in files has none in
+the key holder, and is set up anew, with a new enrolment.
 
 So the TLS root (twice) and the CA are values in the file, as text; the state
 directory holds no path to a certificate. The `site_ca` is a key line and the
@@ -446,9 +496,10 @@ words.
 ## 7. Where the sources differ
 
 `approval-formats.md` and the SPEC of p-ledge speak of keys in the machine's
-key hardware, which will make P-256 keys. The pledge that is built makes keys
-in files, Ed25519 by default. How the Secure Enclave keys are to be kept, and
-what protects them, is in
+key hardware, which makes P-256 keys. The pledge that is built makes keys in
+files, Ed25519 by default, unless `config.json` names a key holder (section 5,
+"On a Mac"); that form has run against stand-ins only. How the Secure Enclave
+keys are kept, and what protects them, is in
 [`crates/p-ledge/doc/keys-on-a-mac.md`](../crates/p-ledge/doc/keys-on-a-mac.md).
 
 ## 8. Never run
