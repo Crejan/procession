@@ -2,7 +2,7 @@
 id: pages-refresh-at-every-change-and-keep-what-is-typed
 title: The pages use htmx with place's own JSON extension, refresh at every change, and keep what the person has typed
 date: 2026-11-30
-status: proposed
+status: accepted
 supersedes: pages-on-htmx-with-an-own-json-extension
 ---
 # The pages use htmx with place's own JSON extension, refresh at every change, and keep what the person has typed
@@ -41,7 +41,7 @@ Decided by the owner on 2026-11-20:
 - A small extension of place's own (`place-json` in `assets/app.js`)
   sends a change as JSON with typed members; `json-enc` is not used.
 
-The owner's direction of 2026-11-30, in the exact form proposed here:
+Decided by the owner on 2026-12-01, after their direction of 2026-11-30:
 
 - **A page refreshes its content at every change**, the person's own and
   another's, whatever stands in a field. Nothing is held back.

@@ -871,9 +871,13 @@ extension (vendored, embedded); no build step for a frontend. htmx is
 configured without eval and without inline styles. A change is sent as
 JSON with typed members (a time, a list, a number) by a small htmx
 extension of place's own (`place-json` in `assets/app.js`); `json-enc` is
-not used. A page refreshes its content on the server's events and after
-a change it made itself, and holds back while someone is typing
-([`pages-on-htmx-with-an-own-json-extension`](adr/pages-on-htmx-with-an-own-json-extension.md)).
+not used. A page refreshes its content at every change, its own and
+another's, whatever stands in a field, and carries over what the person has
+on the page and the server does not: the unsent content of every field, the
+focus and the cursor, a secret that is shown once and the line of the last
+refusal
+([`pages-refresh-at-every-change-and-keep-what-is-typed`](adr/pages-refresh-at-every-change-and-keep-what-is-typed.md)).
+Not built yet: the pages still hold a refresh back while a field has text.
 If p-layer settles its template question (its SPEC, open decisions) the
 other way, place follows p-layer.
 
