@@ -40,8 +40,8 @@ and never become a way to reach the person's terminal with text from outside.
 - **Trimming re-hashes nothing.** Entries older than a year are removed from
   the start; the first entry kept keeps its `prev` to an entry that is gone and
   a `seq` above 1. The reader says from `seq` that earlier entries were
-  removed, and a `trimmed` event appended after the removal says how many and
-  up to where. The first entry kept cannot say so itself: changing it would
+  removed, and a `trimmed` event after what is kept says how many and up to
+  where. The first entry kept cannot say so itself: changing it would
   break the chain after it.
 
 ## Consequences
@@ -55,3 +55,12 @@ and never become a way to reach the person's terminal with text from outside.
   section 3.7) is not recorded a second time.
 - A hardware form could later anchor the newest hash in a signature by a key
   that needs no presence check; nothing does now.
+
+## Corrections
+
+- 2026-12-01: under Decision, "a `trimmed` event appended after the removal"
+  became "a `trimmed` event after what is kept". The event is written into
+  the new file, behind the entries kept, before that file takes the record's
+  place, so that a crash between the two can no longer lose it. The decision
+  is unchanged: trimming re-hashes nothing, and the event says what went. The
+  owner agreed to the correction on 2026-12-01.
