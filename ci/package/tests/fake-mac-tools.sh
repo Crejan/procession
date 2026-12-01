@@ -1,25 +1,30 @@
 #!/bin/sh
-# STAND-INS for gh, security, codesign, pkgbuild, pkgutil, xcrun (notarytool, stapler) and spctl, for tests/run-tests.sh only;
-# the name it is called by says which one it is. They sign nothing, reach no keychain and no network. THEY PROVE NOTHING ABOUT
-# APPLE'S TOOLS OR GITHUB: not their flags, not their output, not their exit codes. They let sign-mac.sh's own flow run: its
-# order, its arguments, what it refuses. productsign and curl are here only to be noticed: sign-mac.sh calls neither.
+# STAND-INS for gh, security, codesign, pkgbuild, pkgutil, xcrun (notarytool, stapler), spctl, xcodebuild, cargo, rustc and
+# ci/package/package.sh, for tests/run-tests.sh only; the name it is called by says which one it is. They sign nothing, build
+# nothing, reach no keychain and no network. THEY PROVE NOTHING ABOUT APPLE'S TOOLS, GITHUB, CARGO OR THE REAL package.sh: not
+# their flags, not their output, not their exit codes. They let sign-mac.sh's and build-mac.sh's own flow run: its order, its
+# arguments, what it refuses. productsign, curl and xcode-select are here only to be noticed: neither script calls them.
 #
-# Every call goes to $FAKE_STATE/calls, one line, each argument in brackets. State: identities-codesigning and identities
-# (what security lists), sig.NAME (how codesign signed NAME), pkg (how pkgbuild signed), payload (what it packed), attested,
-# repo/releases/TAG (assets, draft: true or false, target), repo/tags (lines: name type sha), repo/objects (lines: object sha
-# type sha).
+# Every call goes to $FAKE_STATE/calls, one line, each argument in brackets; xcodebuild, cargo and package.sh also say in
+# $FAKE_STATE/env where they ran and what they were given. State: identities-codesigning and identities (what security lists),
+# sig.NAME (how codesign signed NAME), pkg (how pkgbuild signed), payload (what it packed), repo/releases/TAG (assets, draft:
+# true or false, target), repo/tags (lines: name type sha), repo/objects (lines: object sha type sha).
 # What the test can ask for, through the environment:
 #   FAKE_FAIL=call           that call fails: codesign-sign, codesign-verify, codesign-display, pkgbuild, check-signature,
 #                            submit (with the status Accepted), staple, validate, spctl, gh-create, gh-edit, gh-tags,
-#                            gh-releases
+#                            gh-releases, xcodebuild, cargo-fetch, cargo-test (a red test), package
 #   FAKE_SIG=NAME=VALUE      codesign --display says VALUE there instead (Identifier, TeamIdentifier, Authority, flags)
 #   FAKE_NO_STAMP=sig|pkg    the signature shown has no trusted timestamp
 #   FAKE_PKG_SIGNER=name     pkgutil names another signer
 #   FAKE_NOTARY=status       the notary's status, with exit code 0 (default Accepted)
 #   FAKE_SPCTL=source        Gatekeeper's source (default Notarized Developer ID)
-#   FAKE_ATTESTED=o/n/workflow|ref|commit   what the attestation names (default: the state's)
-#   FAKE_UPLOAD=changed      the package fetched back from mac-TAG is not the one uploaded
+#   FAKE_UPLOAD=changed      the package or the archive fetched back from mac-... is not the one uploaded
 #   FAKE_LATE_RELEASE=tag    a release of that tag appears while the notary works
+#   FAKE_RUSTC=x.y.z         the version rustc says (default 1.97.0)
+#   FAKE_BUILT_COMMIT=sha    the commit package.sh's archive is of (default: the HEAD of the directory it runs in)
+#   FAKE_BUILT_RELEASE=tag   the release its BUILD-INFO names (default: what --release names; none: no such line)
+#   FAKE_PLEDGE=words        what its pledge says for --version (default: that release and commit)
+#   FAKE_BUILT=tampered      its pledge was changed after the archive's own digests were taken
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
 TOOL=${0##*/}
@@ -30,6 +35,8 @@ after() { n=$1; shift; while [ "$#" -gt 1 ]; do if [ "$1" = "$n" ]; then printf 
 has() { n=$1; shift; for a in "$@"; do [ "$a" = "$n" ] && return 0; done; return 1; }
 last() { for a in "$@"; do :; done; printf '%s\n' "$a"; }
 unknown() { echo "stand-in: unknown call: $TOOL $*" >&2; exit 64; }
+# given WORDS: a line of $FAKE_STATE/env.
+given() { echo "$* pwd=$PWD target=${CARGO_TARGET_DIR:-} developer=${DEVELOPER_DIR:-} locale=${LC_ALL-unset}" >> "$FAKE_STATE/env"; }
 
 case "$TOOL" in
   security)
@@ -113,6 +120,57 @@ case "$TOOL" in
     echo "$(last "$@"): accepted" >&2
     if has --verbose "$@"; then echo "source=${FAKE_SPCTL:-Notarized Developer ID}" >&2; fi ;;
 
+  xcodebuild)
+    [ "$*" = -version ] || unknown "$@"
+    echo "xcodebuild developer=${DEVELOPER_DIR:-}" >> "$FAKE_STATE/env"
+    fails xcodebuild && { echo "stand-in: xcodebuild cannot answer" >&2; exit 1; }
+    echo "Xcode 0.0 (stand-in)"
+    echo "Build version STANDIN" ;;
+
+  rustc)
+    [ "$*" = --version ] || unknown "$@"
+    echo "rustc ${FAKE_RUSTC:-1.97.0} (stand-in)" ;;
+
+  cargo)
+    given "cargo ${1:-}"
+    case "${1:-}" in
+      fetch)
+        fails cargo-fetch && { echo "stand-in: nothing can be fetched"; exit 101; }
+        echo "stand-in: fetched" ;;
+      test)
+        fails cargo-test && { echo "test result: FAILED. stand-in"; exit 101; }
+        echo "test result: ok. stand-in" ;;
+      *) unknown "$@" ;;
+    esac ;;
+
+  package.sh)
+    given package.sh
+    fails package && { echo "STOP: stand-in: package.sh stops" >&2; exit 2; }
+    out=$(after --out "$@"); release=$(after --release "$@")
+    # The clone's HEAD is detached: the file holds the commit.
+    commit=${FAKE_BUILT_COMMIT:-$(cat .git/HEAD)}
+    case "${FAKE_BUILT_RELEASE:-}" in '') ;; none) release='' ;; *) release=$FAKE_BUILT_RELEASE ;; esac
+    short=$(printf '%s\n' "$commit" | cut -c 1-12)
+    name=procession-$short-arm64-darwin
+    if [ -n "${FAKE_PLEDGE:-}" ]; then says=$FAKE_PLEDGE
+    elif [ -n "$release" ]; then says="pledge 0.0.0 (release $release, built from $short)"
+    else says="pledge 0.0.0 (no release, built from $short)"
+    fi
+    work=$out/.work
+    mkdir -p "$work/$name/bin" || exit 1
+    for p in pledge pact preserve; do
+      # shellcheck disable=SC2016
+      printf '#!/bin/sh\necho "%s $*" >> "$FAKE_STATE/calls"\necho "%s"\n' "$p" "$says" > "$work/$name/bin/$p"
+      chmod 0755 "$work/$name/bin/$p"
+    done
+    { echo "commit: $commit"; if [ -n "$release" ]; then echo "release: $release"; fi; } > "$work/$name/BUILD-INFO"
+    ( cd "$work/$name" && shasum -a 256 BUILD-INFO bin/pact bin/pledge bin/preserve > SHA256SUMS ) || exit 1
+    if [ "${FAKE_BUILT:-}" = tampered ]; then echo other >> "$work/$name/bin/pledge"; fi
+    ( cd "$work" && tar -czf "$out/$name.tar.gz" "$name" ) || exit 1
+    rm -rf "$work"
+    ( cd "$out" && shasum -a 256 "$name.tar.gz" > SHA256SUMS ) || exit 1
+    echo "stand-in: packaged $name.tar.gz" ;;
+
   gh)
     R=$FAKE_STATE/repo/releases
     case "${1:-} ${2:-}" in
@@ -129,20 +187,13 @@ case "$TOOL" in
           *) unknown "$@" ;;
         esac ;;
       "api repos/"*/git/tags/*) sed -n "s|^object ${2##*/} ||p" "$FAKE_STATE/repo/objects" ;;
-      "attestation verify")
-        a=${FAKE_ATTESTED:-$(cat "$FAKE_STATE/attested")}
-        workflow=${a%%|*}; a=${a#*|}; ref=${a%%|*}; commit=${a#*|}
-        # Only what a flag names is enforced.
-        for pair in "--signer-workflow $workflow" "--source-ref $ref" "--source-digest $commit" "--signer-digest $commit"; do
-          flag=${pair%% *}; names=${pair#* }
-          if has "$flag" "$@" && [ "$(after "$flag" "$@")" != "$names" ]; then echo "stand-in: $flag: the attestation names $names"; exit 1; fi
-        done
-        [ -f "$3" ] ;;
       "release download")
         tag=$3; dir=$(after --dir "$@"); pattern=$(after --pattern "$@")
         [ -d "$R/$tag/assets" ] || { echo "stand-in: release not found"; exit 1; }
         if [ -n "$pattern" ]; then cp "$R/$tag/assets/$pattern" "$dir/" || exit 1; else cp "$R/$tag/assets/"* "$dir/" || exit 1; fi
-        case "${FAKE_UPLOAD:-} $tag" in "changed mac-"*) for f in "$dir"/*.pkg; do echo changed >> "$f"; done ;; esac ;;
+        case "${FAKE_UPLOAD:-} $tag" in
+          "changed mac-"*) for f in "$dir"/*.pkg "$dir"/*.tar.gz; do if [ -f "$f" ]; then echo changed >> "$f"; fi; done ;;
+        esac ;;
       "release create")
         fails gh-create && { echo "stand-in: the upload fails"; exit 1; }
         tag=$3
@@ -156,7 +207,13 @@ case "$TOOL" in
         has --draft=false "$@" || unknown "$@"
         echo false > "$R/$3/draft" ;;
       "release view")
-        echo "$(cat "$R/$3/draft") https://github.example/releases/tag/$3" ;;
+        [ -f "$R/$3/draft" ] || { echo "stand-in: release not found" >&2; exit 1; }
+        case "$(after --json "$@")" in
+          isDraft,url) echo "$(cat "$R/$3/draft") https://github.example/releases/tag/$3" ;;
+          # The assets' names, sorted (the caller's LC_ALL is C).
+          isDraft,assets) echo "$(cat "$R/$3/draft") $(cd "$R/$3/assets" && echo *)" ;;
+          *) unknown "$@" ;;
+        esac ;;
       *) unknown "$@" ;;
     esac ;;
 

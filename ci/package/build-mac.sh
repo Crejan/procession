@@ -1,0 +1,335 @@
+#!/bin/sh
+# Builds the Mac archive of a release (pledge, pact, preserve, unsigned) from the release's tag. Run on the operator's Mac,
+# in their own account, by hand, once per release: GitHub builds the Linux archive only. What the operator does around it:
+# doc/mvp-install.md, section 2.
+#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+# In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
+#   1. the work directory ~/procession-archives/TAG/mac-build, new or empty; nothing outside it is written by this script
+#   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
+#      Linux archive of that commit
+#   3. Xcode answers xcodebuild -version
+#   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
+#   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
+#   6. in the clone: ci/package/package.sh --offline --release TAG, into out
+#   7. what came out: the one archive, both digests, BUILD-INFO's commit and release, what the built pledge says it is
+#   8. the digest, and the line for a site that pins the unsigned archive
+#   9. only with --publish: the release mac-unsigned-TAG with the archive and its SHA256SUMS
+# ci/package/sign-mac.sh takes the archive from out. The archive has no attestation: it is the operator's own build.
+# The release is not TAG-mac-unsigned: a tag release-* would start .github/workflows/release.yml.
+# Xcode: DEVELOPER_DIR of the environment if it is set; else /Applications/Xcode.app/Contents/Developer if it is there, given
+# to the build only. xcode-select -s is never run. cargo keeps its own caches; the build's target directory is in the clone.
+#
+# Exit code: 0 done; 1 a step failed; 2 it could not start. 1 and 2 with a STOP line and a NOT DONE line.
+set -u
+umask 022
+# The build keeps the locale this was started with; what this script itself reads of a tool's output is in C.
+unset BUILD_LC_ALL
+if [ "${LC_ALL+set}" = set ]; then BUILD_LC_ALL=$LC_ALL; fi
+LC_ALL=C
+export LC_ALL
+
+PROGRAMS="pledge pact preserve"
+WORKFLOW=.github/workflows/release.yml
+XCODE_APP=/Applications/Xcode.app/Contents/Developer
+
+RC=2
+LEFT="nothing was built or published"
+stop() {
+  trap - HUP INT TERM
+  echo "STOP: $*" >&2
+  echo "NOT DONE: $LEFT" >&2
+  exit "$RC"
+}
+# stop_with FILE WORDS: a STOP after what a tool printed.
+stop_with() {
+  file=$1; shift
+  if [ -s "$file" ]; then sed 's/^/    | /' "$file" >&2; else echo "    | (it printed nothing)" >&2; fi
+  stop "$@"
+}
+trap 'stop "interrupted"' HUP INT TERM
+
+usage() {
+  cat <<USAGE
+usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+  TAG                the release to build for: a tag release-* of this checkout, pushed, whose release has the Linux archive
+  --repo OWNER/NAME  the repository on GitHub that has the release
+  --publish          publish the archive as the release mac-unsigned-TAG; without it nothing is published
+  -h, --help         this text
+The environment: DEVELOPER_DIR names Xcode's Developer directory, if it is not /Applications/Xcode.app/Contents/Developer.
+USAGE
+}
+
+# step N WORDS
+step() { echo "== $1. $2"; }
+
+# ref_of TAG: sets REF_TYPE and REF_SHA to what that tag of the repository points to; both empty if there is no such tag.
+ref_of() {
+  REF_TYPE='' REF_SHA=''
+  "$GH" api --paginate "repos/$REPO/git/matching-refs/tags/$1" --jq '.[] | .ref + " " + .object.type + " " + .object.sha' \
+    > "$LOG/ref" 2> "$LOG/ref.err" < /dev/null || stop_with "$LOG/ref.err" "cannot read the tags of $REPO"
+  found=$(awk -v ref="refs/tags/$1" '$1 == ref { print $2 " " $3 }' "$LOG/ref")
+  REF_TYPE=${found%% *} REF_SHA=${found#* }
+}
+
+# name_is_free: a STOP if the repository has a release (a draft too) or a tag of the name mac-unsigned-TAG.
+name_is_free() {
+  "$GH" api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > "$LOG/releases" 2> "$LOG/releases.err" < /dev/null \
+    || stop_with "$LOG/releases.err" "cannot read the releases of $REPO"
+  if grep -qxF "$UNSIGNED" "$LOG/releases"; then
+    stop "$REPO has a release $UNSIGNED already (a draft counts): nothing is replaced; gh release view $UNSIGNED --repo $REPO"
+  fi
+  ref_of "$UNSIGNED"
+  [ -z "$REF_SHA" ] || stop "$REPO has a tag $UNSIGNED already: nothing is replaced"
+}
+
+# tools COMMAND...: COMMAND with the build's tools: cargo's directory after the system's, Xcode's if one was found, and the
+# locale this script was started with.
+tools() {
+  [ -z "$XCODE" ] || set -- DEVELOPER_DIR="$XCODE" "$@"
+  if [ "${BUILD_LC_ALL+set}" = set ]; then env PATH="$BUILD_PATH" LC_ALL="$BUILD_LC_ALL" "$@"; else env -u LC_ALL PATH="$BUILD_PATH" "$@"; fi
+}
+
+# build NAME COMMAND...: COMMAND in the clone, with the build's tools. What it prints goes to the screen and to $LOG/NAME.
+# Returns 1 unless its exit code was 0.
+build() {
+  name=$1; shift
+  {
+    ( cd "$SRC" && tools "$@" ) 2>&1 < /dev/null
+    echo "$?" > "$LOG/$name.rc"
+  } | tee "$LOG/$name"
+  [ "$(cat "$LOG/$name.rc" 2> /dev/null)" = 0 ]
+}
+
+# -- arguments ----------------------------------------------------------------------------------------------------------
+TAG='' REPO='' PUBLISH=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
+    --publish) PUBLISH=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
+    *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
+  esac
+done
+case "$TAG" in
+  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]" ;;
+  *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
+  release-?*) ;;
+  *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
+esac
+[ "${#TAG}" -le 64 ] || stop "TAG has more than 64 characters: no site could pin it"
+case "$REPO" in
+  '') stop "--repo OWNER/NAME is required" ;;
+  */*/*|/*|*/|-*|*/-*|*[!A-Za-z0-9._/-]*) stop "--repo takes OWNER/NAME" ;;
+  */*) ;;
+  *) stop "--repo takes OWNER/NAME" ;;
+esac
+UNSIGNED=mac-unsigned-$TAG
+
+# -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
+[ "$(uname -s)" = Darwin ] || stop "this is no Mac"
+[ "$(uname -m)" = arm64 ] || stop "this Mac is not arm64, and the archive is for arm64"
+[ "$(id -u)" != 0 ] || stop "run this in your own account, not as root"
+GH=$(command -v gh) || stop "gh (the GitHub CLI) is not on the PATH"
+CARGO=$(command -v cargo) || stop "cargo is not on the PATH"
+RUSTC=$(command -v rustc) || stop "rustc is not on the PATH"
+for tool in "$GH" "$CARGO" "$RUSTC"; do
+  case "$tool" in /*:*) stop "$tool lies in a directory with a colon in its name" ;; /*) ;; *) stop "$tool is not a program on the PATH" ;; esac
+done
+# The system's tools only, never one of the same name from a directory of the account. gh, cargo and rustc were looked up
+# before.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+unset GH_HOST GH_REPO GH_DEBUG DEBUG
+# Nothing of the account's environment says how or where the build is made.
+unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod mkdir ls; do
+  command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
+done
+BUILD_PATH=$PATH:${CARGO%/*}
+[ "${RUSTC%/*}" = "${CARGO%/*}" ] || BUILD_PATH=$BUILD_PATH:${RUSTC%/*}
+case "${HOME:-}" in /*) ;; *) stop "HOME is not set" ;; esac
+[ -d "$HOME" ] || stop "HOME is not a directory"
+TOP=$(cd "$(dirname "$0")/../.." && pwd -P) || stop "cannot find the checkout of this script"
+[ "$(git -C "$TOP" rev-parse --show-toplevel 2> /dev/null)" = "$TOP" ] || stop "$TOP is not the top of a git checkout"
+XCODE=${DEVELOPER_DIR:-}
+if [ -z "$XCODE" ] && [ -d "$XCODE_APP" ]; then XCODE=$XCODE_APP; fi
+
+# -- 1. the work directory ---------------------------------------------------------------------------------------------------
+WORK=$HOME/procession-archives/$TAG/mac-build
+step 1 "the work directory"
+if [ -L "$WORK" ] || [ -e "$WORK" ]; then
+  if [ -L "$WORK" ] || [ ! -d "$WORK" ]; then stop "$WORK is not a directory"; fi
+  [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again"
+else
+  mkdir -p "$HOME/procession-archives/$TAG" || stop "cannot make $HOME/procession-archives/$TAG"
+  mkdir "$WORK" || stop "cannot make $WORK"
+fi
+RC=1
+LOG=$WORK/log
+SRC=$WORK/src
+OUT=$WORK/out
+chmod 0700 "$WORK" || stop "cannot set the mode of $WORK"
+mkdir "$LOG" "$WORK/fetched" "$OUT" "$WORK/unpacked" || stop "cannot write in $WORK"
+CARGO_TARGET_DIR=$SRC/target
+export CARGO_TARGET_DIR
+echo "   $WORK"
+
+# -- 2. the tag --------------------------------------------------------------------------------------------------------------
+LEFT="the tag and its release are not checked; nothing was built or published"
+step 2 "the tag $TAG: here, on GitHub, and its release with the Linux archive"
+[ "$PUBLISH" = 0 ] || name_is_free
+COMMIT=$(git -C "$TOP" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2> /dev/null) || stop "the checkout $TOP has no tag $TAG"
+case "$COMMIT" in *[!0-9a-f]*) COMMIT='' ;; esac
+[ "${#COMMIT}" = 40 ] || stop "cannot read the commit of the tag $TAG in $TOP"
+ref_of "$TAG"
+# An annotated tag points to a tag object, and that one to the commit.
+if [ "$REF_TYPE" = tag ]; then
+  "$GH" api "repos/$REPO/git/tags/$REF_SHA" --jq '.object.type + " " + .object.sha' > "$LOG/tag" 2> "$LOG/tag.err" < /dev/null \
+    || stop_with "$LOG/tag.err" "cannot read the tag $TAG of $REPO"
+  found=$(cat "$LOG/tag")
+  REF_TYPE=${found%% *} REF_SHA=${found#* }
+fi
+[ -n "$REF_SHA" ] || stop "$REPO has no tag $TAG: it is pushed first, and its release has the Linux archive (doc/mvp-install.md, section 4)"
+if [ "$REF_TYPE" != commit ] || [ "$REF_SHA" != "$COMMIT" ]; then
+  stop "the tag $TAG is the commit $COMMIT in $TOP and $REF_TYPE $REF_SHA on GitHub: they are not the same"
+fi
+SHORT=$(printf '%s\n' "$COMMIT" | cut -c 1-12)
+NAME=procession-$SHORT-arm64-darwin
+LINUX=procession-$SHORT-x86_64-linux.tar.gz
+"$GH" release view "$TAG" --repo "$REPO" --json isDraft,assets --jq '(.isDraft | tostring) + " " + ([.assets[].name] | sort | join(" "))' \
+  > "$LOG/release" 2> "$LOG/release.err" < /dev/null \
+  || stop_with "$LOG/release.err" "$REPO has no release $TAG: $WORKFLOW has not published the Linux archive"
+[ "$(cat "$LOG/release")" = "false SHA256SUMS $LINUX" ] \
+  || stop_with "$LOG/release" "the release $TAG of $REPO is not published with exactly SHA256SUMS and $LINUX"
+"$GH" release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir "$WORK/fetched" > "$LOG/download-sums" 2>&1 < /dev/null \
+  || stop_with "$LOG/download-sums" "cannot fetch SHA256SUMS of the release $TAG"
+awk -v want="$LINUX" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { good++ } END { exit !(NR == 1 && good == 1) }' \
+  "$WORK/fetched/SHA256SUMS" || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG is not the one line of $LINUX"
+echo "   commit: $COMMIT"
+echo "   release $TAG of $REPO: published, with $LINUX"
+
+# -- 3. Xcode ----------------------------------------------------------------------------------------------------------------
+LEFT="nothing was built or published"
+step 3 "Xcode"
+if ! tools xcodebuild -version > "$LOG/xcode" 2>&1 < /dev/null; then
+  sed 's/^/    | /' "$LOG/xcode" >&2
+  {
+    echo "    package.sh names Xcode in BUILD-INFO and stops without it. Then start again:"
+    echo "    - the licence is not agreed to: run it yourself:  sudo ${XCODE:+env DEVELOPER_DIR=$XCODE }xcodebuild -license accept"
+    echo "    - Xcode is not at $XCODE_APP: install it, or give its Developer directory as DEVELOPER_DIR"
+  } >&2
+  stop "Xcode does not answer xcodebuild -version (DEVELOPER_DIR: ${XCODE:-not set, so what xcode-select -p names})"
+fi
+echo "   $(sed -n 1p "$LOG/xcode"), DEVELOPER_DIR: ${XCODE:-not set}"
+
+# -- 4. the clone ------------------------------------------------------------------------------------------------------------
+LEFT="there is no clone of the tag; nothing was built or published"
+step 4 "a clone of the tag, from $TOP"
+git -c advice.detachedHead=false clone --quiet --no-local --single-branch --branch "$TAG" "$TOP" "$SRC" > "$LOG/clone" 2>&1 < /dev/null \
+  || stop_with "$LOG/clone" "git cannot clone the tag $TAG from $TOP"
+AT=$(git -C "$SRC" rev-parse --verify --quiet HEAD 2> /dev/null) || stop "the clone has no commit"
+[ "$AT" = "$COMMIT" ] || stop "the clone is at $AT, not at the commit of $TAG ($COMMIT)"
+AT=$(git -C "$SRC" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2> /dev/null) || stop "the clone has no tag $TAG"
+[ "$AT" = "$COMMIT" ] || stop "the tag $TAG of the clone is the commit $AT, not $COMMIT"
+git -C "$SRC" status --porcelain > "$LOG/status" 2>&1 || stop_with "$LOG/status" "git status failed in the clone"
+[ ! -s "$LOG/status" ] || stop_with "$LOG/status" "the clone has files that differ from the commit $COMMIT"
+[ -f "$SRC/ci/package/package.sh" ] || stop "the commit of $TAG has no ci/package/package.sh"
+echo "   $SRC: at $COMMIT, no file changed"
+
+# -- 5. the tests ------------------------------------------------------------------------------------------------------------
+LEFT="the workspace tests have not passed; there is no archive, and nothing was published"
+step 5 "in the clone: cargo fetch --locked, then the workspace tests (they take a while)"
+RUST=$(sed -n 's/^RUST=//p' "$SRC/ci/linux/run.sh" 2> /dev/null)
+case "$RUST" in ''|*[!0-9.]*) stop "ci/linux/run.sh of $TAG names no Rust version as RUST=x.y.z" ;; esac
+( cd "$SRC" && tools rustc --version ) > "$LOG/rustc" 2>&1 < /dev/null || stop_with "$LOG/rustc" "rustc does not say its version"
+# The Linux archive of the release is built with that Rust.
+case "$(cat "$LOG/rustc")" in
+  "rustc $RUST "*) ;;
+  *) stop_with "$LOG/rustc" "this is not Rust $RUST, which ci/linux/run.sh of $TAG names: rustup toolchain install $RUST --profile minimal, then start again with RUSTUP_TOOLCHAIN=$RUST in the environment" ;;
+esac
+echo "   $(cat "$LOG/rustc")"
+build fetch cargo fetch --locked || stop "cargo fetch --locked failed; what it printed: $LOG/fetch"
+build test cargo test --workspace --locked --offline --no-fail-fast \
+  || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
+
+# -- 6. the archive ----------------------------------------------------------------------------------------------------------
+LEFT="there is no archive, and nothing was published"
+step 6 "in the clone: package.sh"
+build package sh ci/package/package.sh --offline --release "$TAG" --out "$OUT" \
+  || stop "package.sh did not make the archive; what it printed: $LOG/package"
+
+# -- 7. what came out --------------------------------------------------------------------------------------------------------
+LEFT="the archive in $OUT is not checked: it is not to be used; nothing was published"
+step 7 "what came out"
+ls -A "$OUT" > "$LOG/out" || stop "cannot list $OUT"
+[ "$(cat "$LOG/out")" = "SHA256SUMS
+$NAME.tar.gz" ] || stop_with "$LOG/out" "$OUT does not hold exactly SHA256SUMS and $NAME.tar.gz, the archive of $COMMIT"
+awk -v want="$NAME.tar.gz" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { good++ } END { exit !(NR == 1 && good == 1) }' \
+  "$OUT/SHA256SUMS" || stop_with "$OUT/SHA256SUMS" "SHA256SUMS is not the one line of $NAME.tar.gz"
+( cd "$OUT" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digest" 2>&1 || stop_with "$LOG/digest" "$NAME.tar.gz is not the file SHA256SUMS names"
+tar -xzf "$OUT/$NAME.tar.gz" -C "$WORK/unpacked" > "$LOG/unpack" 2>&1 || stop_with "$LOG/unpack" "cannot unpack $NAME.tar.gz"
+UNPACKED=$WORK/unpacked/$NAME
+( cd "$UNPACKED" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digests" 2>&1 \
+  || stop_with "$LOG/digests" "the files of $NAME.tar.gz are not the ones its SHA256SUMS names"
+for p in $PROGRAMS; do
+  if [ -L "$UNPACKED/bin/$p" ] || [ ! -f "$UNPACKED/bin/$p" ]; then stop "$NAME.tar.gz has no program $p"; fi
+  grep -q -e "^[0-9a-f]\{64\}  bin/$p\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name bin/$p"
+done
+grep -qxF "commit: $COMMIT" "$UNPACKED/BUILD-INFO" || stop "BUILD-INFO of $NAME.tar.gz does not name the commit of $TAG ($COMMIT)"
+grep -qxF "release: $TAG" "$UNPACKED/BUILD-INFO" || stop "BUILD-INFO of $NAME.tar.gz does not say \"release: $TAG\""
+SAYS=$("$UNPACKED/bin/pledge" --version 2> "$LOG/version" < /dev/null) || stop_with "$LOG/version" "the built pledge does not say its version"
+VERSION=${SAYS#pledge }; VERSION=${VERSION%% *}
+# The site's pin compares this tag with the one the pin names (doc/approval-formats.md, section 10).
+[ "$SAYS" = "pledge $VERSION (release $TAG, built from $SHORT)" ] \
+  || stop "the built pledge says \"$SAYS\", which is not the release $TAG built from $SHORT"
+DIGEST=$(shasum -a 256 < "$OUT/$NAME.tar.gz" | cut -d ' ' -f 1)
+case "$DIGEST" in *[!0-9a-f]*) DIGEST='' ;; esac
+[ "${#DIGEST}" = 64 ] || stop "cannot take the digest of $OUT/$NAME.tar.gz"
+grep -q -e "^$DIGEST  " "$OUT/SHA256SUMS" || stop "the digest of $NAME.tar.gz changed while it was checked"
+echo "   $NAME.tar.gz, both digests checked"
+echo "   BUILD-INFO: commit $COMMIT, release $TAG"
+echo "   $SAYS"
+
+# -- 8. the digest -----------------------------------------------------------------------------------------------------------
+step 8 "the unsigned archive of $TAG"
+echo "   $OUT/$NAME.tar.gz"
+echo "   tag: $TAG"
+echo "   sha256:$DIGEST"
+echo "   \"client_release\": {\"tag\": \"$TAG\", \"sha256\": \"sha256:$DIGEST\"}"
+echo "   That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints"
+echo "   the line of the signed package."
+if [ "$PUBLISH" = 0 ]; then
+  echo "not published: --publish was not given. A run with --publish builds again, and its archive has another digest: pin that one."
+  exit 0
+fi
+
+# -- 9. the release ----------------------------------------------------------------------------------------------------------
+LEFT="nothing was published; the archive of this run is $OUT/$NAME.tar.gz"
+step 9 "the release $UNSIGNED"
+name_is_free
+{
+  echo "The unsigned archive of the release $TAG for macOS on arm64: pledge, pact and preserve, of the commit"
+  echo "$COMMIT, built from the tag on the operator's Mac (ci/package/build-mac.sh). The programs carry the linker's"
+  echo "ad-hoc signature only, and the archive has no attestation. pledge --version names $TAG."
+  echo
+  echo "    sha256:$DIGEST"
+} > "$WORK/notes.md" || stop "cannot write the release's notes"
+LEFT="nothing was published; a draft may be left: gh release view $UNSIGNED --repo $REPO, then gh release delete $UNSIGNED --repo $REPO"
+( cd "$OUT" && "$GH" release create "$UNSIGNED" "$NAME.tar.gz" SHA256SUMS --repo "$REPO" --draft --target "$COMMIT" --title "$UNSIGNED" \
+  --notes-file "$WORK/notes.md" ) > "$LOG/create" 2>&1 < /dev/null || stop_with "$LOG/create" "the draft of $UNSIGNED was not made whole"
+mkdir "$WORK/uploaded" || stop "cannot make $WORK/uploaded"
+"$GH" release download "$UNSIGNED" --repo "$REPO" --dir "$WORK/uploaded" > "$LOG/download-back" 2>&1 < /dev/null \
+  || stop_with "$LOG/download-back" "cannot fetch back what was uploaded"
+ls -A "$WORK/uploaded" > "$LOG/uploaded" || stop "cannot list $WORK/uploaded"
+[ "$(cat "$LOG/uploaded")" = "SHA256SUMS
+$NAME.tar.gz" ] || stop_with "$LOG/uploaded" "the draft does not have the two assets of this run"
+BACK=$(shasum -a 256 < "$WORK/uploaded/$NAME.tar.gz" | cut -d ' ' -f 1)
+[ "$BACK" = "$DIGEST" ] || stop "the archive in the draft has the digest sha256:$BACK, not the one above"
+cmp -s "$OUT/SHA256SUMS" "$WORK/uploaded/SHA256SUMS" || stop "SHA256SUMS in the draft is not the one of this run"
+LEFT="whether $UNSIGNED is published is not known: gh release view $UNSIGNED --repo $REPO"
+"$GH" release edit "$UNSIGNED" --repo "$REPO" --draft=false > "$LOG/edit" 2>&1 < /dev/null || stop_with "$LOG/edit" "the draft was not published"
+"$GH" release view "$UNSIGNED" --repo "$REPO" --json isDraft,url --jq '(.isDraft | tostring) + " " + .url' > "$LOG/view" 2> "$LOG/view.err" < /dev/null \
+  || stop_with "$LOG/view.err" "cannot read the release back"
+VIEW=$(cat "$LOG/view")
+case "$VIEW" in "false https://"*) ;; *) stop_with "$LOG/view" "GitHub does not say that $UNSIGNED is published" ;; esac
+echo "   ${VIEW#false }"

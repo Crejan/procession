@@ -1,11 +1,13 @@
 #!/bin/sh
 # Signs the Mac programs of a release (pledge, pact, preserve) and makes their signed, notarized package. Run on the
-# operator's Mac, in their own account, by hand, once per release: the keychain asks during it, and is answered with Allow,
-# never with Always Allow. Nothing is built here. What the operator does around it: doc/mvp-install.md, section 2.
+# operator's Mac, in their own account, by hand, once per release, after ci/package/build-mac.sh built the archive there: the
+# keychain asks during it, and is answered with Allow, never with Always Allow. Nothing is built here. What the operator
+# does around it: doc/mvp-install.md, section 2.
 #   sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
 #   1. the work directory ~/procession-archives/TAG/mac, new or empty; nothing outside it is written by this script
-#   2. the release's macOS archive: the digest, the attestation (release.yml at TAG), its own digests, its commit
+#   2. the archive build-mac.sh left in ~/procession-archives/TAG/mac-build/out, a copy of it: the digest, its own digests,
+#      its commit against the one GitHub's tag TAG points to, its release. It has no attestation: none is asked for
 #   3. the one Developer ID Application and the one Developer ID Installer identity of the team
 #   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back
 #   5. pledge --version of the signed copy names TAG
@@ -28,7 +30,7 @@ IDENTIFIERS=de.c-it-work.procession
 WORKFLOW=.github/workflows/release.yml
 
 RC=2
-LEFT="nothing was fetched, signed or published"
+LEFT="nothing was signed or published"
 stop() {
   trap - HUP INT TERM
   echo "STOP: $*" >&2
@@ -46,7 +48,7 @@ trap 'stop "interrupted"' HUP INT TERM
 usage() {
   cat <<USAGE
 usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
-  TAG                the release to sign: a tag release-* that has a release with a macOS archive
+  TAG                the release to sign: a tag release-* whose Mac archive ci/package/build-mac.sh built on this Mac
   --repo OWNER/NAME  the repository on GitHub that has the release
   --team TEAMID      the team of the two Developer ID identities in the keychain
   --profile NAME     the notary profile in the keychain (made once: xcrun notarytool store-credentials NAME)
@@ -164,12 +166,14 @@ fi
 RC=1
 LOG=$WORK/log
 chmod 0700 "$WORK" || stop "cannot set the mode of $WORK"
-mkdir "$LOG" "$WORK/fetched" "$WORK/unpacked" "$WORK/signed" "$WORK/release" || stop "cannot write in $WORK"
+mkdir "$LOG" "$WORK/copied" "$WORK/unpacked" "$WORK/signed" "$WORK/release" || stop "cannot write in $WORK"
 echo "   $WORK"
 
-# -- 2. the release ----------------------------------------------------------------------------------------------------------
-LEFT="the release is not fetched and checked; nothing was signed or published"
-step 2 "the release $TAG of $REPO: fetched and checked"
+# -- 2. the archive ----------------------------------------------------------------------------------------------------------
+LEFT="the archive is not checked; nothing was signed or published"
+BUILT=$HOME/procession-archives/$TAG/mac-build/out
+BUILD="sh ci/package/build-mac.sh $TAG --repo $REPO"
+step 2 "the archive of $TAG that build-mac.sh made: checked"
 [ "$PUBLISH" = 0 ] || mac_tag_is_free
 ref_of "$TAG"
 # An annotated tag points to a tag object, and that one to the commit.
@@ -184,19 +188,22 @@ COMMIT=$REF_SHA
 case "$REF_TYPE $COMMIT" in "commit "*[!0-9a-f]*) COMMIT='' ;; "commit "*) ;; *) COMMIT='' ;; esac
 [ "${#COMMIT}" = 40 ] || stop "the tag $TAG of $REPO does not point to a commit: $REF_TYPE $REF_SHA"
 
-"$GH" release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir "$WORK/fetched" > "$LOG/download-sums" 2>&1 < /dev/null \
-  || stop_with "$LOG/download-sums" "cannot fetch SHA256SUMS of the release $TAG"
-NAME=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-[0-9a-f]\{12\}-arm64-darwin\)\.tar\.gz$/\1/p' "$WORK/fetched/SHA256SUMS")
-[ "$(printf '%s\n' "$NAME" | grep -c .)" = 1 ] || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of $TAG does not name exactly one macOS archive"
-"$GH" release download "$TAG" --repo "$REPO" --pattern "$NAME.tar.gz" --dir "$WORK/fetched" > "$LOG/download" 2>&1 < /dev/null \
-  || stop_with "$LOG/download" "cannot fetch $NAME.tar.gz of the release $TAG"
-( cd "$WORK/fetched" && grep -e "  $NAME\.tar\.gz\$" SHA256SUMS | shasum -a 256 -c ) > "$LOG/digest" 2>&1 \
-  || stop_with "$LOG/digest" "$NAME.tar.gz is not the file SHA256SUMS of $TAG names"
-"$GH" attestation verify "$WORK/fetched/$NAME.tar.gz" --repo "$REPO" --signer-workflow "$REPO/$WORKFLOW" \
-  --source-ref "refs/tags/$TAG" --source-digest "$COMMIT" --signer-digest "$COMMIT" --deny-self-hosted-runners \
-  > "$LOG/attestation" 2>&1 < /dev/null \
-  || stop_with "$LOG/attestation" "no attestation that $WORKFLOW at $TAG ($COMMIT) built $NAME.tar.gz"
-tar -xzf "$WORK/fetched/$NAME.tar.gz" -C "$WORK/unpacked" > "$LOG/unpack" 2>&1 || stop_with "$LOG/unpack" "cannot unpack $NAME.tar.gz"
+SHORT=$(printf '%s\n' "$COMMIT" | cut -c 1-12)
+NAME=procession-$SHORT-arm64-darwin
+if [ -L "$BUILT" ] || [ ! -d "$BUILT" ]; then stop "there is no $BUILT: build the archive of $TAG first: $BUILD"; fi
+for f in SHA256SUMS "$NAME.tar.gz"; do
+  if [ -L "$BUILT/$f" ] || [ ! -f "$BUILT/$f" ]; then
+    ls -A "$BUILT" > "$LOG/built" 2>&1
+    stop_with "$LOG/built" "$BUILT has no $f: it does not hold the archive of the commit GitHub's tag $TAG points to ($COMMIT); build it: $BUILD"
+  fi
+  # The copy is what is checked and signed.
+  cp -X "$BUILT/$f" "$WORK/copied/$f" || stop "cannot copy $f"
+done
+awk -v want="$NAME.tar.gz" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { good++ } END { exit !(NR == 1 && good == 1) }' \
+  "$WORK/copied/SHA256SUMS" || stop_with "$WORK/copied/SHA256SUMS" "SHA256SUMS in $BUILT is not the one line of $NAME.tar.gz; build it again: $BUILD"
+( cd "$WORK/copied" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digest" 2>&1 \
+  || stop_with "$LOG/digest" "$NAME.tar.gz is not the file the SHA256SUMS beside it names; build it again: $BUILD"
+tar -xzf "$WORK/copied/$NAME.tar.gz" -C "$WORK/unpacked" > "$LOG/unpack" 2>&1 || stop_with "$LOG/unpack" "cannot unpack $NAME.tar.gz"
 UNPACKED=$WORK/unpacked/$NAME
 ( cd "$UNPACKED" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digests" 2>&1 \
   || stop_with "$LOG/digests" "the files of $NAME.tar.gz are not the ones its SHA256SUMS names"
@@ -205,11 +212,12 @@ for p in $PROGRAMS; do
   grep -q -e "^[0-9a-f]\{64\}  bin/$p\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name bin/$p"
 done
 grep -qxF "commit: $COMMIT" "$UNPACKED/BUILD-INFO" \
-  || stop "BUILD-INFO of $NAME.tar.gz does not name the commit $TAG points to ($COMMIT)"
-SHORT=${NAME#procession-}; SHORT=${SHORT%-arm64-darwin}
+  || stop "BUILD-INFO of $NAME.tar.gz does not name the commit GitHub's tag $TAG points to ($COMMIT); build it: $BUILD"
+grep -qxF "release: $TAG" "$UNPACKED/BUILD-INFO" \
+  || stop "BUILD-INFO of $NAME.tar.gz does not say \"release: $TAG\": build-mac.sh did not make it; build it: $BUILD"
 echo "   commit: $COMMIT"
-echo "   archive: $NAME.tar.gz, both digests checked"
-echo "   attestation: $WORKFLOW at refs/tags/$TAG, that commit"
+echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
+echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
 
 # -- 3. the identities -------------------------------------------------------------------------------------------------------
 LEFT="nothing was signed or published"
