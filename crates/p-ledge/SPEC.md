@@ -21,9 +21,12 @@ TLS (stage 2). `pledge setup` from a site bundle, `pledge status` and
 `pledge --version` with release and commit are built (section 7), and so are
 the service entries (`doc/approval-formats.md`, section 13): verified, kept,
 and used for the services of an agent and for hosts' keys, and the notice when
-the site pins another release (section 4). Not built: Secure Enclave keys and
-the presence check in hardware, and a site bundle's VPN. The name is a working
-name.
+the site pins another release (section 4). The key holder for a Mac, with
+Secure Enclave keys and the presence check in hardware, is built
+([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)) and checked only with
+its fake: no signed build of it has run, and `pledge serve` does not start it.
+Not built: starting it and choosing it, the native dialogs, and a site
+bundle's VPN. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -782,8 +785,9 @@ involved.
   login-keychain item whose access list names pledge's signature or a
   permanent key under an access group, the owner decided on 2026-11-24,
   after the keychain hand checks, for the first (ADR
-  `mac-key-handles-and-the-identity-on-the-same-mac`). Nothing of step 4 is built before the
-  owner has run the Mac hand checks 1 to 5.
+  `mac-key-handles-and-the-identity-on-the-same-mac`). Of step 4 the key
+  holder is built ([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)), after
+  the owner's Mac hand checks.
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).

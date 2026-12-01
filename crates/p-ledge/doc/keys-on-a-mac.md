@@ -7,7 +7,9 @@ documentation and is not yet shown on a Mac: every such statement carries the
 hand check that must show it, as (K1) to (K8)
 (`../proposals/stage2-mac-checks/`), or says that no check exists yet. What
 the first hand checks already showed is marked (shown, with the check's
-number).
+number). The key holder that keeps the keys this way is built
+([`holder-for-a-mac.md`](holder-for-a-mac.md)); no signed build of it has run
+yet, so nothing here is shown for the holder itself.
 
 It complements `../SPEC.md` section 2 (which keys there are) and
 `../../../doc/approvals.md` section 4 (the threat model of the whole system). It
