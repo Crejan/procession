@@ -18,6 +18,13 @@
 {% for l in r.links %}<dt>link</dt><dd><a href="{{ l.url }}" rel="noopener noreferrer" target="_blank">{{ l.title }}</a></dd>{% endfor %}
 {% for d in r.dropped %}<dt>link not shown</dt><dd>{{ d }}</dd>{% endfor %}
 </dl>
+{% if let Some(s) = r.status %}
+<h2>Status</h2>
+<dl data-status>
+<dt>status</dt><dd><span class="badge {{ s }}">{{ s }}</span></dd>
+{% for f in r.facts %}<dt>{{ f.0 }}</dt><dd>{{ f.1 }}</dd>{% endfor %}
+</dl>
+{% endif %}
 
 <h2>Note</h2>
 <p>{% if r.note.is_empty() %}<span class="muted">none</span>{% else %}{{ r.note }}{% endif %}</p>

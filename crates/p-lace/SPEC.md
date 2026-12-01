@@ -22,9 +22,9 @@ License: MIT OR Apache-2.0.
 Status: the crate exists. Phase 1 is built (the core, the import, the web UI
 with SSE, the local command line, tokens, `place busy`) and so is phase 2
 (host tokens, `place host sync`, `notice`, `claim` and `unclaim`, status
-sources in the API and on the command line; the status panel of the pages
-is not built); the adapter contract and `dcv` (phase 3) and the MCP service
-(phase 4) are not built. The name is a working name.
+sources in the API, on the command line and on the pages); the adapter
+contract and `dcv` (phase 3) and the MCP service (phase 4) are not built.
+The name is a working name.
 
 ## Scope
 
@@ -754,6 +754,10 @@ As built:
   `facts` (name to value, `null` where unknown) only for a resource with
   a source; `place show` and `place list` print them, escaped like all
   outside text. `place --direct` asks nothing: it shows `unknown`.
+- The pages show the status on a resource's card and, with the facts, on
+  its page, for a resource with a source only and escaped like all outside
+  text. A page shows what the server had when it rendered it: a status that
+  changes raises no event, so the page shows it at its next refresh.
 - A limit: a value is escaped for a PromQL string, not for a regular
   expression, so a template that puts a value into a `=~` or `!~` matcher
   can match more series than meant; such a status can be wrong, and

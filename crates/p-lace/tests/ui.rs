@@ -3,8 +3,10 @@
 //! forms of the pages send what the API takes. A real browser was not available: the script `app.js` is syntax-checked
 //! with `node --check` where node exists, and not run.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::Extension;
@@ -15,6 +17,7 @@ use p_lace::config::ServerConfig;
 use p_lace::identity::{LocalAccounts, ProxyTrust};
 use p_lace::model::Reservation;
 use p_lace::server::{router, AppState, Entrance};
+use p_lace::status::{Shown, State, StatusBoard};
 use p_lace::ui::{Assets, CSP};
 use p_lace::{Core, MemStore, Policy, Store};
 use serde_json::{json, Value};
@@ -48,9 +51,13 @@ fn skipped(why: &str) {
 
 impl Ui {
     fn new() -> Ui {
+        Ui::with_status(Arc::new(StatusBoard::off()))
+    }
+
+    fn with_status(board: Arc<StatusBoard>) -> Ui {
         let policy = Policy { admin_groups: vec!["site-admins".into()], ..Policy::default() };
         let state = AppState::new(
-            Core::new(MemStore::new(), policy),
+            Core::new(MemStore::new(), policy).with_status(board),
             ProxyTrust::new(&ServerConfig::default()).unwrap(),
             Box::new(Fake),
             Box::new(|| Timestamp::from_second(1_800_000_000).unwrap()),
@@ -334,6 +341,25 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     assert!(!ui.get("carol", "users", "/resources/ws01").await.body.contains(">Reserve</button>"));
     assert_eq!(ui.get("alice", "users", "/resources/nope").await.status, StatusCode::NOT_FOUND);
     assert_eq!(ui.get("alice", "users", "/resources/a/b").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_status_panel_is_there_for_a_resource_with_a_source_and_absent_without() {
+    let source = json!({"query": "up", "facts": {"cpus": "node_cpus", "kernel": {"query": "node_uname_info", "label": "release"}}});
+    let board = Arc::new(StatusBoard::new(Duration::from_secs(60)));
+    let facts = BTreeMap::from([("cpus".to_owned(), Some("<b>16</b>".to_owned())), ("kernel".to_owned(), None)]);
+    board.keep("ws01", &serde_json::from_value(source.clone()).unwrap(), Instant::now(), Shown { state: State::Down, facts });
+    let ui = Ui::with_status(board);
+    ui.boss("POST", "/api/v1/resources", json!({"id": "ws01", "kind": "workstation", "status": source})).await;
+    ui.boss("POST", "/api/v1/resources", json!({"id": "ws02", "kind": "workstation"})).await;
+    let with = ui.get("alice", "users", "/resources/ws01").await.body;
+    for want in ["<h2>Status</h2>", "<span class=\"badge down\">down</span>", "<dt>cpus</dt><dd>&#60;b&#62;16&#60;/b&#62;</dd>", "<dt>kernel</dt><dd>unknown</dd>"] {
+        assert!(with.contains(want), "{want}\n{with}");
+    }
+    let without = ui.get("alice", "users", "/resources/ws02").await.body;
+    assert!(!without.contains("<h2>Status</h2>") && !without.contains("data-status"), "{without}");
+    let list = ui.get("alice", "users", "/").await.body;
+    assert_eq!(list.matches("<span class=\"badge down\">status down</span>").count(), 1, "on the card of the resource with a source, and on no other\n{list}");
 }
 
 #[tokio::test]

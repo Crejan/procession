@@ -24,7 +24,7 @@
 {% for c in cards %}
 <article class="card{% if c.mine %} mine{% endif %}">
 <h2><a href="{{ c.href }}">{{ c.name }}</a></h2>
-<p><span class="badge {{ c.state }}">{{ c.state }}</span> <span class="muted">{{ c.kind }}{% if c.capacity > 1 %}, {{ c.capacity }} places{% endif %}</span></p>
+<p><span class="badge {{ c.state }}">{{ c.state }}</span>{% if let Some(s) = c.status %} <span class="badge {{ s }}">status {{ s }}</span>{% endif %} <span class="muted">{{ c.kind }}{% if c.capacity > 1 %}, {{ c.capacity }} places{% endif %}</span></p>
 {% for h in c.holders %}
 <p class="holder"><strong>{{ h.name }}</strong> ({{ h.login }}) since <time datetime="{{ h.since.iso }}">{{ h.since.text }}</time>, {% if let Some(u) = h.until %}until <time datetime="{{ u.iso }}">{{ u.text }}</time>{% else %}open-ended{% endif %}{% if !h.purpose.is_empty() %}<br>{{ h.purpose }}{% endif %}</p>
 {% endfor %}

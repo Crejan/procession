@@ -3,10 +3,10 @@
 //! looking, so the page can show nothing they could not ask for. Pages only read; every change is an API call the page's
 //! own script sends as JSON (`assets/app.js`), which is what lets the API insist on `Content-Type: application/json`.
 //!
-//! **Text from outside.** Every string that came from a person or a file goes through `p_ermit::text` (control and
-//! bidirectional characters made visible and the text cut) when the view is built, and then through askama's HTML
-//! escaping when the page is written: the two rules of the CLI and of HTML, one after the other. Link URLs are
-//! `http(s)` (checked by `links`) and carry `rel="noopener noreferrer"`.
+//! **Text from outside.** Every string that came from a person, a file or Prometheus goes through `p_ermit::text`
+//! (control and bidirectional characters made visible and the text cut) when the view is built, and then through
+//! askama's HTML escaping when the page is written: the two rules of the CLI and of HTML, one after the other. Link
+//! URLs are `http(s)` (checked by `links`) and carry `rel="noopener noreferrer"`.
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::api::{execute, shown, ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter};
 use crate::client::enc;
 use crate::server::{authenticate, AppState, Auth, Entrance, Failure};
+use crate::status::{State, MAX_FACT_CHARS};
 use crate::store::Store;
 
 /// The assets the pages use, compiled into the binary (`assets/`).
@@ -103,6 +104,7 @@ struct Card {
     name: String,
     kind: String,
     state: String,
+    status: Option<&'static str>,
     capacity: u32,
     mine: bool,
     note: String,
@@ -135,6 +137,9 @@ struct ResV {
     name: String,
     kind: String,
     state: String,
+    status: Option<&'static str>,
+    /// Name and value, `unknown` where the source gave none.
+    facts: Vec<(String, String)>,
     retired: bool,
     capacity: u32,
     source: String,
@@ -248,6 +253,7 @@ fn card(r: &ResourceRecord) -> Card {
         name: shown(&r.name, 100),
         kind: shown(&r.kind, 64),
         state: r.state.clone(),
+        status: r.status.map(State::as_str),
         capacity: r.capacity,
         mine: r.mine,
         note: shown(&r.note, 200),
@@ -312,6 +318,8 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
             name: shown(&r.name, 100),
             kind: shown(&r.kind, 64),
             state: r.state.clone(),
+            status: r.status.map(State::as_str),
+            facts: r.facts.iter().flatten().map(|(k, v)| (shown(k, 63), v.as_deref().map_or_else(|| "unknown".to_owned(), |s| shown(s, MAX_FACT_CHARS)))).collect(),
             retired: r.retired.is_some(),
             capacity: r.capacity,
             source: shown(&r.source, 64),

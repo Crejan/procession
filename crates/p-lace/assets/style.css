@@ -19,6 +19,9 @@ h2 { font-size: 1.1rem; margin: 1.4rem 0 .5rem; }
 .badge.free { color: var(--ok); border-color: var(--ok); }
 .badge.held { color: var(--warn); border-color: var(--warn); }
 .badge.retired { color: var(--muted); }
+.badge.up { color: var(--ok); border-color: var(--ok); }
+.badge.down { color: var(--bad); border-color: var(--bad); }
+.badge.unknown { color: var(--muted); }
 .mine { border-left: .3rem solid var(--accent); }
 .holder { margin: .3rem 0; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: 0; }
