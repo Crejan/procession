@@ -20,10 +20,11 @@ replaced it.
 License: MIT OR Apache-2.0.
 
 Status: the crate exists. Phase 1 is built (the core, the import, the web UI
-with SSE, the local command line, tokens, `place busy`) and so is the host
-part of phase 2 (host tokens, `place host sync`, `notice`, `claim` and
-`unclaim`); status sources, the adapter contract and `dcv` (phase 3) and the
-MCP service (phase 4) are not built. The name is a working name.
+with SSE, the local command line, tokens, `place busy`) and so is phase 2
+(host tokens, `place host sync`, `notice`, `claim` and `unclaim`, status
+sources in the API and on the command line; the status panel of the pages
+is not built); the adapter contract and `dcv` (phase 3) and the MCP service
+(phase 4) are not built. The name is a working name.
 
 ## Scope
 
@@ -166,7 +167,10 @@ apply to every resource of that kind.
 
 A `status.query` and a `status.facts` query (section 9) are templates of
 another kind: values are inserted escaped for a PromQL string (backslash,
-double quote, newline), never percent-encoded.
+double quote, newline), never percent-encoded. The escape is the one of a
+double-quoted string; every other control character becomes `\xHH`, and a
+value with `'` or `` ` `` is not inserted at all (no escape of one string
+kind holds in another): the query is not sent and the status is `unknown`.
 
 ## 4. Import from provisioning
 
@@ -725,6 +729,36 @@ whose first sample's value or a named label is shown on the resource page
 import where the provisioning model has them). Cached `status_cache`
 seconds, a 5-second timeout; Prometheus down shows `unknown` everywhere.
 
+As built:
+
+- A fact is a query (its first sample's value is shown) or
+  `{"query": ..., "label": ...}` (its first sample's label of that name).
+  At most 16 facts; a value or label is kept to 200 characters.
+- An answer counts only as Prometheus gives it: HTTP 200, `status`
+  `success`, result type `vector`, each sample `{metric, value}`.
+  Anything else, a redirect (never followed), an answer over 64 KiB, or
+  no answer within 5 seconds is `unknown`. `NaN` and more than one
+  sample of the status query are `unknown`.
+- One refresher beside the server asks for every resource with a source
+  that is not retired, a round at most every half of `status_cache` (at
+  least a second apart), at most 4 queries open at once. A read never
+  asks and never waits: it shows what the last answers were, and an answer
+  older than `status_cache`, or of a source that has changed since, is
+  `unknown`.
+- `prometheus_url` follows the workspace URL rule (plain `http` to a
+  loopback literal only, `https` to a DNS name, no credentials) and has no
+  query string; an `https` one needs `prometheus_tls_root`, the one root
+  trusted (TLS 1.3 only, no system roots). No proxy is taken from the
+  environment. Empty: no resource has a status and nothing asks.
+- The API's resource record has `status` (`up`, `down`, `unknown`) and
+  `facts` (name to value, `null` where unknown) only for a resource with
+  a source; `place show` and `place list` print them, escaped like all
+  outside text. `place --direct` asks nothing: it shows `unknown`.
+- A limit: a value is escaped for a PromQL string, not for a regular
+  expression, so a template that puts a value into a `=~` or `!~` matcher
+  can match more series than meant; such a status can be wrong, and
+  nothing is written by it.
+
 Status is shown, never decided on: a `down` resource can be reserved (the
 holder may be about to repair it).
 
@@ -903,6 +937,7 @@ max_until = "90d"
 token_groups_max_age = "7d"
 mcp_listen = ""                     # off
 prometheus_url = ""                 # no status
+prometheus_tls_root = ""            # required for an https prometheus_url
 adapter_retries = 5
 adapter_parallel = 8
 status_cache = "15s"
