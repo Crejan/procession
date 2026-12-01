@@ -7,13 +7,17 @@ What is here:
 - `package.sh` makes, for the commit of its checkout, one archive of release
   binaries with their units and example settings for the system and the
   architecture it runs on, and a file of digests. Nothing is uploaded and
-  nothing is signed. All sections but "Signing the Mac programs" are about it.
+  nothing is signed. All sections but "Building the Mac archive" and "Signing
+  the Mac programs" are about it.
 - `build-in-container.sh` makes the Linux archive in a fresh container
   ("In the container of `ci/linux`").
-- `sign-mac.sh` signs the Mac programs of a release and makes their notarized
-  package; the operator runs it on their Mac ("Signing the Mac programs").
+- `build-mac.sh` makes the Mac archive of a release from its tag; the
+  operator runs it on their Mac ("Building the Mac archive").
+- `sign-mac.sh` signs the Mac programs of that archive and makes their
+  notarized package; the operator runs it on their Mac ("Signing the Mac
+  programs").
 - `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
-  tests of `sign-mac.sh`, against stand-ins.
+  tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
 
 ```
 sh ci/package/package.sh                  # the default set of this system
@@ -35,14 +39,17 @@ Xcode selected as well (`xcodebuild -version` must answer; with only the
 Command Line Tools selected the script stops), because `BUILD-INFO` names
 it.
 
-A release is made by the workflow `.github/workflows/release.yml` on a
-pushed tag `release-*`: the x86_64 Linux archive in the image of
+A release has two builds. The workflow `.github/workflows/release.yml`, on
+a pushed tag `release-*`, makes the x86_64 Linux archive in the image of
 `ci/linux/Containerfile` with docker, through `build-in-container.sh`
-(below), and the arm64 macOS archive on GitHub's hosted `macos-26` runner.
-Each job runs the workspace tests (`cargo test --workspace --locked
---offline`) before it packages, and a red test means no release. The
-release, its assets and how a site takes them: `doc/mvp-install.md`,
-section 4.
+(below), attests it and publishes it as the release named like the tag. The
+arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
+the job no runner: the operator builds it from the same tag on their own Mac
+with `build-mac.sh` (below), and it has no attestation. Each of the two runs
+the workspace tests (`cargo test --workspace --locked --offline`) before it
+packages, and a red test means no archive. The release, its assets and how
+a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
+package: section 2 there.
 
 **No check of this repository has ever built for x86-64 Linux.** Every
 Linux build so far ran in the container of `ci/linux` on aarch64. The
@@ -112,9 +119,9 @@ tag of the packaged commit, else the commit's one tag `release-*`. Without one
 the archive is of no release and pledge says so. A tag that does not exist or
 is of another commit, several tags `release-*` without `--release`, and a tag
 that is not `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (the form a site bundle can
-name) stop the script with exit code 2. The release workflow's macOS job gives
-`--release`; a run of it by hand is of no release. A clone made from a bundle
-of the commit alone has no tags (`build-in-container.sh`).
+name) stop the script with exit code 2. `build-mac.sh` gives `--release` and
+builds in a clone that has the tag. A clone made from a bundle of the commit
+alone has no tags (`build-in-container.sh`).
 
 ## What it makes
 
@@ -236,6 +243,64 @@ log keeps cargo's lines and the tests' own in order. The release workflow
 runs it with docker on x86_64; the hand recipe on the node runs it too
 (`doc/mvp-install.md`, section 4).
 
+## Building the Mac archive
+
+```
+sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+```
+
+The operator's steps and what it prints: `doc/mvp-install.md`, section 2.
+`TAG` is a tag `release-*` of the checkout the script lies in; `--repo` is
+required and has no default. It runs on the operator's Mac (arm64), in their
+own account, once the release `TAG` is published with its Linux archive. It
+builds nothing in the checkout: it clones the tag into
+`~/procession-archives/TAG/mac-build/src` and runs there
+`cargo fetch --locked`,
+`cargo test --workspace --locked --offline --no-fail-fast` and
+`sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
+with the build's target directory in the clone. It writes only in
+`~/procession-archives/TAG/mac-build` (`gh` and cargo keep caches of their
+own) and publishes only with `--publish`, as the release `mac-unsigned-TAG`.
+The archive and its `SHA256SUMS` stay in `out`, where `sign-mac.sh` takes
+them. `git`, `xcodebuild` and the other tools come from the system's
+directories, whatever the `PATH` says; `gh`, `cargo` and `rustc` are looked
+up on it, and the directories of the last two come after the system's for
+the build. `CARGO_BUILD_TARGET`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+`RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` of the environment are not
+passed on; `RUSTUP_TOOLCHAIN` and the locale are.
+
+**Xcode.** `package.sh` on a Mac needs `xcodebuild -version` to answer, which
+it does not while only the Command Line Tools are selected. The script
+selects nothing (it never runs `xcode-select -s`): it gives the build the
+directory `DEVELOPER_DIR` of the environment names, or, if that is not set
+and the directory is there, `/Applications/Xcode.app/Contents/Developer`. If
+Xcode still does not answer it stops and prints what the operator runs for
+the licence: `sudo env DEVELOPER_DIR=<that directory> xcodebuild -license accept`.
+
+It stops, with a STOP line and a NOT DONE line, at:
+
+- a `TAG` that is not `release-...` of letters, digits and `. _ -`, at most 64
+  characters; a missing or misshapen `--repo`; an option it does not have; a
+  system that is no arm64 Mac; the account root; a tool that is missing; a
+  script that does not lie in a git checkout (all exit code 2);
+- a work directory that is not empty or a link (exit code 2);
+- with `--publish`, a release (a draft too) or a tag `mac-unsigned-TAG`,
+  looked for before the build and again before the publishing;
+- a `TAG` the checkout does not have, or that is another commit on GitHub or
+  missing there; a release `TAG` that is missing, a draft, or has other assets
+  than `SHA256SUMS` and the Linux archive of that commit;
+- an Xcode that does not answer;
+- a clone that is not at the tag's commit or has a changed file; a `rustc`
+  that is not the version `ci/linux/run.sh` of the tag names as `RUST=`;
+- a `cargo fetch` that fails; a red test: no archive is made;
+- a `package.sh` that stops;
+- an `out` that does not hold exactly `SHA256SUMS` and the archive of the
+  tag's commit; a digest that does not check; a `BUILD-INFO` without that
+  commit or without `release: TAG`; a built `pledge` whose `--version` does
+  not say `(release TAG, built from <commit12>)`;
+- with `--publish`, an archive in the draft that is not the one whose digest
+  was printed. The release is a draft until then.
+
 ## Signing the Mac programs
 
 ```
@@ -245,10 +310,12 @@ sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--
 The operator's steps, what it prints and what the keychain asks:
 `doc/mvp-install.md`, section 2. `--repo`, `--team` and `--profile` are
 required and have no default. It takes no secret: the notary's credential lies
-in the keychain under the profile's name. It builds nothing; it takes the
-macOS archive of the release `TAG`, writes only in
+in the keychain under the profile's name. It builds nothing and fetches no
+archive; it takes a copy of the archive `build-mac.sh` left in
+`~/procession-archives/TAG/mac-build/out`, writes only in
 `~/procession-archives/TAG/mac` (`gh` and Apple's tools keep caches of their
-own), and publishes only with `--publish`, as the release `mac-TAG`. Apple's
+own), and publishes only with `--publish`, as the release `mac-TAG`. It asks
+for no attestation: the archive has none. Apple's
 tools come from the system's directories, whatever the `PATH` says; only `gh`
 is looked up on it.
 
@@ -259,10 +326,12 @@ It stops, with a STOP line and a NOT DONE line, at:
   option it does not have; a system that is no Mac; the account root; a tool
   that is missing (all exit code 2);
 - a work directory that is not empty or a link (exit code 2);
-- no such tag, an archive that `SHA256SUMS` does not name, an attestation that
-  is not of `.github/workflows/release.yml` at `refs/tags/TAG` and the tag's
-  commit on GitHub's own runners, a file that the archive's `SHA256SUMS` does
-  not name, a `BUILD-INFO` of another commit;
+- no such tag on GitHub; no archive in
+  `~/procession-archives/TAG/mac-build/out`, or not the one of the commit
+  GitHub's tag `TAG` points to (the STOP names the `build-mac.sh` command); a
+  `SHA256SUMS` beside it that is not the one line of that archive; a file
+  that the archive's own `SHA256SUMS` does not name; a `BUILD-INFO` of
+  another commit or without `release: TAG`;
 - not exactly one `Developer ID Application: ... (TEAMID)` or not exactly one
   `Developer ID Installer: ... (TEAMID)`, with the list;
 - a program whose signature does not verify, or whose identifier, team,
@@ -284,17 +353,24 @@ The tests, on a Mac:
 sh ci/package/tests/run-tests.sh
 ```
 
-They run the script against stand-ins for `gh`, `security`, `codesign`,
-`pkgbuild`, `pkgutil`, `xcrun` and `spctl`, and check what it refuses, in which
+They run both scripts against stand-ins for `gh`, `security`, `codesign`,
+`pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc` and
+`package.sh`, and check what each refuses, in which
 order it calls what, with which arguments, what it prints, and that nothing is
-published after a stop. Each run of the script is held to 1 MiB per file and
-10 s of CPU, so the kernel ends a run that loops, and that case fails. **The stand-ins do not model Apple or GitHub, so the
-tests are no check of either**: whether the tools take these arguments and
-answer like this is seen in the operator's first run.
+published after a stop. `build-mac.sh` runs there in a git repository the
+tests make, with the tag, which it really clones; `git` is the real one. Each
+run of a script is held to 1 MiB per file and
+10 s of CPU, so the kernel ends a run that loops, and that case fails. **The
+stand-ins do not model Apple, GitHub, cargo or the real `package.sh`, so the
+tests are no check of any of them**: whether the tools take these arguments and
+answer like this, and whether the workspace tests pass and the archive is
+made on the Mac, is seen in the operator's first run.
 
 ## What has run
 
-`sign-mac.sh`: its tests, on a Mac, and nothing else.
+`build-mac.sh` and `sign-mac.sh`: their tests, on a Mac, and nothing else.
+`package.sh` has not run on a Mac with a real Xcode, nor there with
+`--release`.
 
 On the Mac, with `--any-os`, before darwin was a system of its own: the
 refusals (a changed file, an untracked file, an unknown name, an unknown

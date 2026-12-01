@@ -341,19 +341,56 @@ roll-out's roles refuse `runuser` and `su`.
 ### The person's Mac
 
 Not a host of the roll-out. `pledge`, `pact` and `preserve` come from the
-darwin archive of a release, `procession-<commit12>-arm64-darwin.tar.gz`
-(section 4), which the release workflow builds and tests on GitHub's hosted
-macOS runner. They are published unsigned, with the linker's ad-hoc
-signature only: no certificate and no Apple credential goes into GitHub.
-The operator signs copies of the three on their own Mac, with their Developer
-ID and the hardened runtime, and makes one signed and notarized package of
-them with `ci/package/sign-mac.sh` (below). A person opens the package, and it
-installs the three into `/usr/local/bin`. `preserve` is built without its
+darwin archive of a release, `procession-<commit12>-arm64-darwin.tar.gz`.
+GitHub does not build it: the release workflow builds the Linux archive
+alone (section 4), since GitHub's hosted macOS runner gave its macOS job no
+runner (section 15), and no machine of the operator's is attached to GitHub
+as a runner. The operator builds the archive on their own Mac, from the
+release's tag, with `ci/package/build-mac.sh` (below), which runs the
+workspace tests there first. The archive is unsigned, with the linker's
+ad-hoc signature only: no certificate and no Apple credential goes into
+GitHub. What a person's Mac takes is one of two:
+
+- **The signed package.** The operator signs copies of the three, with their
+  Developer ID and the hardened runtime, and makes one signed and notarized
+  package of them with `ci/package/sign-mac.sh` (below), published as the
+  release `mac-<tag>`. A person opens the package, and it installs the three
+  into `/usr/local/bin`.
+- **The unsigned archive**, as `build-mac.sh` made it, published as the
+  release `mac-unsigned-<tag>`. What is said below of the identifiers and of
+  the keychain's trust holds for the signed programs only.
+
+For one tag both can exist. `preserve` is built without its
 engine: `snapshots`, `ls` and `restore` answer that the build has no
 repository engine, with exit code 3. Building from the checkout
 (`cargo build --release -p p-ledge` and
 `cargo build --release -p p-act --features pact,pact-tls`) stays as the
 developer's way; such a build is unsigned.
+
+**What a site states.** `client_release` (under "The broker guest" above)
+names the tag `<tag>` in both cases: it is the tag the source was built
+from, which `pledge --version` names
+([`approval-formats.md`](approval-formats.md), section 10). The digest, and
+the address a person fetches from, are those of what the person takes
+(`<owner>/<name>` is the repository on GitHub):
+
+| A person takes | The digest is of | Printed by | The address |
+|---|---|---|---|
+| the unsigned archive | `procession-<commit12>-arm64-darwin.tar.gz` of `mac-unsigned-<tag>` | `build-mac.sh`, step 8 | `https://github.com/<owner>/<name>/releases/download/mac-unsigned-<tag>/procession-<commit12>-arm64-darwin.tar.gz` |
+| the signed package | `procession-<tag>-arm64.pkg` of `mac-<tag>` | `sign-mac.sh`, step 8 | `https://github.com/<owner>/<name>/releases/download/mac-<tag>/procession-<tag>-arm64.pkg` |
+
+Each script prints the whole line, `"client_release": {"tag": "<tag>",
+"sha256": "sha256:<64 hex digits>"}`, in the run that published; each
+release also has a `SHA256SUMS` with that digest.
+
+**Where the build comes from.** The Mac archive has no attestation, and
+neither has the package: GitHub built neither. What vouches for the archive
+is that the operator built it themselves: `build-mac.sh` takes the tag of
+the operator's own checkout, refuses if GitHub's tag of that name is another
+commit, builds in a clean clone of it, and checks that `BUILD-INFO` names
+that commit and the release and that the built pledge says so. What vouches
+for the package is, besides, the Developer ID signature and the notarization.
+The attestation of section 4 covers the Linux archive only.
 
 **The identifiers.** Each binary is signed under a fixed identifier:
 `de.c-it-work.procession.pledge`, `de.c-it-work.procession.pact` and
@@ -368,14 +405,14 @@ Access. The package has one of its own, `de.c-it-work.procession.pkg`, by
 which macOS knows another package of the three as the same one.
 
 **The digests.** Signing writes the signature into the file, so a signed
-binary's sha256 is not the one in the archive's `SHA256SUMS`. The release's
-`SHA256SUMS`, the archive's own and the attestation cover the unsigned
-build as published: they are checked before signing, never after. The
+binary's sha256 is not the one in the archive's `SHA256SUMS`. The
+`SHA256SUMS` beside the archive and the archive's own cover the unsigned
+build: `sign-mac.sh` checks them before signing, never after. The
 signing works on copies, so the unpacked directory still checks. After
 signing, `codesign --verify` and the team identifier are the check. The
 package's own digest is taken after the notary's ticket is stapled to it,
-since stapling changes the file; a site pins this one (`client_release`, under
-"The broker guest" above).
+since stapling changes the file; a site whose persons take the package pins
+this one.
 
 #### Once, on the signing Mac
 
@@ -416,15 +453,103 @@ since stapling changes the file; a site pins this one (`client_release`, under
 3. The GitHub CLI: `gh auth login`, as an account that may make releases in the
    repository. Expect that `gh auth status` names it.
 4. On GitHub, in the repository's settings, immutable releases are on. A
-   published `mac-<tag>` can then not be replaced: a wrong one means a new
-   `<tag>`.
+   published `mac-<tag>` or `mac-unsigned-<tag>` can then not be replaced: a
+   wrong one means a new `<tag>`.
+5. For the build: Xcode, and the Rust the release is built with. In
+   Terminal, with `<main checkout>` the directory of the main checkout of
+   procession:
+
+   ```
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version
+   rustc --version
+   grep '^RUST=' <main checkout>/ci/linux/run.sh
+   ```
+
+   Expect `Xcode <version>` and `Build version <build>` from the first, and
+   from the second `rustc <x.y.z> (...)` with the `<x.y.z>` the third prints
+   after `RUST=`. If the first says that the licence is not agreed to, the
+   operator accepts it, once per Xcode:
+
+   ```
+   sudo env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -license accept
+   ```
+
+   Nothing is selected with `xcode-select -s`: `build-mac.sh` gives that
+   directory to its build, or the one `DEVELOPER_DIR` names when it is set.
+   If `rustc` is another version, install the one named
+   (`rustup toolchain install <x.y.z> --profile minimal`) and start
+   `build-mac.sh` with `RUSTUP_TOOLCHAIN=<x.y.z>` before `sh`.
 
 #### Per release
 
-When the release `<tag>` exists (section 4), in Terminal on that Mac, in the
-operator's own account. `<main checkout>` is the directory of the main checkout
-of procession, `<owner>/<name>` the repository on GitHub, `<team>` and
-`<profile>` as above:
+When the release `<tag>` is published with its Linux archive (section 4), in
+Terminal on that Mac, in the operator's own account. `<main checkout>` is the
+directory of the main checkout of procession, which has the tag `<tag>`;
+`<owner>/<name>` is the repository on GitHub, `<team>` and `<profile>` as
+above. First the archive is built, then it is signed.
+
+**Building the archive.**
+
+```
+sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name>
+```
+
+It publishes nothing, and builds nothing in `<main checkout>`: it clones the
+tag into `~/procession-archives/<tag>/mac-build/src` and builds there. The
+workspace tests and the three release builds take a while; how long is not
+measured. Expect, in this order:
+
+```
+== 1. the work directory
+   <home>/procession-archives/<tag>/mac-build
+== 2. the tag <tag>: here, on GitHub, and its release with the Linux archive
+   commit: <commit>
+   release <tag> of <owner>/<name>: published, with procession-<commit12>-x86_64-linux.tar.gz
+== 3. Xcode
+   Xcode <version>, DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+== 4. a clone of the tag, from <main checkout>
+   <home>/procession-archives/<tag>/mac-build/src: at <commit>, no file changed
+== 5. in the clone: cargo fetch --locked, then the workspace tests (they take a while)
+   rustc <x.y.z> (...)
+   <what cargo fetch prints, then the tests>
+== 6. in the clone: package.sh
+   <what package.sh prints: each build, then "packaged the commit <commit>" and the archive's entries>
+== 7. what came out
+   procession-<commit12>-arm64-darwin.tar.gz, both digests checked
+   BUILD-INFO: commit <commit>, release <tag>
+   pledge 0.0.0 (release <tag>, built from <commit12>)
+== 8. the unsigned archive of <tag>
+   <home>/procession-archives/<tag>/mac-build/out/procession-<commit12>-arm64-darwin.tar.gz
+   tag: <tag>
+   sha256:<64 hex digits>
+   "client_release": {"tag": "<tag>", "sha256": "sha256:<64 hex digits>"}
+   That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints
+   the line of the signed package.
+not published: --publish was not given. A run with --publish builds again, and its archive has another digest: pin that one.
+```
+
+Compare the commit of step 2 with the one that was tagged. A red test ends
+the run in step 5 with a STOP (below) and no archive: report it; it is not
+worked around. The archive and its `SHA256SUMS` lie in
+`~/procession-archives/<tag>/mac-build/out`, where `sign-mac.sh` takes them.
+
+**Publishing the unsigned archive.** The same command with `--publish` at its
+end; after an earlier run the directory is moved away first (below). It does
+everything again, so the archive and its digest are new: what a site pins is
+what **this** run prints in step 8, and `sign-mac.sh`, run after it, signs
+this build. It stops in step 2 if there is a release (a draft too) or a tag
+`mac-unsigned-<tag>` already. After step 8, in place of the last line, expect
+
+```
+== 9. the release mac-unsigned-<tag>
+   https://github.com/<owner>/<name>/releases/tag/mac-unsigned-<tag>
+```
+
+The release has the archive and a `SHA256SUMS` of it, at the commit of
+`<tag>`, and is a draft until the archive, fetched back from it, has the
+digest of step 8. To build once only, give `--publish` in the first run.
+
+**Signing.**
 
 ```
 sh <main checkout>/ci/package/sign-mac.sh <tag> --repo <owner>/<name> --team <team> --profile '<profile>'
@@ -435,10 +560,10 @@ It publishes nothing. Expect, in this order:
 ```
 == 1. the work directory
    <home>/procession-archives/<tag>/mac
-== 2. the release <tag> of <owner>/<name>: fetched and checked
+== 2. the archive of <tag> that build-mac.sh made: checked
    commit: <commit>
-   archive: procession-<commit12>-arm64-darwin.tar.gz, both digests checked
-   attestation: .github/workflows/release.yml at refs/tags/<tag>, that commit
+   archive: procession-<commit12>-arm64-darwin.tar.gz of <home>/procession-archives/<tag>/mac-build/out, both digests checked
+   BUILD-INFO: that commit, release <tag>; built on this Mac, no attestation
 == 3. the identities of the team <team>
    programs: Developer ID Application: <company> (<team>)
    package:  Developer ID Installer: <company> (<team>)
@@ -462,7 +587,10 @@ not published: --publish was not given. A run with --publish makes another packa
 ```
 
 Compare the commit of step 2 with the one that was tagged, before the first
-dialog is answered.
+dialog is answered. The commit is the one GitHub's tag `<tag>` points to; an
+archive of another commit, of no release, or none at all in
+`~/procession-archives/<tag>/mac-build/out` is a STOP that names the
+`build-mac.sh` command to run first.
 
 **What the keychain asks.** Each dialog names the program that asks. The answer
 is the keychain's password and **Allow, never Always Allow**: that dialog is
@@ -485,8 +613,8 @@ step 4 or 6: that key lets the program pass unasked. Look at it in Keychain
 Access (the private key, Get Info, Access Control): "Confirm before allowing
 access" is to be chosen, and no program listed.
 
-**A STOP.** Whatever fails ends the run, after what the tool printed, with the
-two lines
+**A STOP.** In either script, whatever fails ends the run, after what the
+tool printed, with the two lines
 
 ```
 STOP: <what failed>
@@ -495,18 +623,26 @@ NOT DONE: <what was not done, and that nothing was published>
 
 and the exit code 1, or 2 if it could not start. Nothing is tried again and
 nothing skipped. What the tools printed lies in
-`~/procession-archives/<tag>/mac/log`. A run wants `mac` there to be new or
-empty, so before the next one it is moved away:
+`~/procession-archives/<tag>/mac-build/log` (`build-mac.sh`) and
+`~/procession-archives/<tag>/mac/log` (`sign-mac.sh`). A run wants its
+directory there, `mac-build` or `mac`, to be new or empty, so before the next
+one it is moved away:
 
 ```
+mv ~/procession-archives/<tag>/mac-build ~/procession-archives/<tag>/mac-build-1
 mv ~/procession-archives/<tag>/mac ~/procession-archives/<tag>/mac-1
 ```
 
-**Publishing.** Move the directory away as above, then give the same command
-with `--publish` at its end. It does everything again, with the same dialogs,
+The first line before another `build-mac.sh`, the second before another
+`sign-mac.sh`. If `build-mac.sh` stops because Xcode does not answer, it
+prints the licence command of "Once, on the signing Mac", point 5.
+
+**Publishing the package.** Move `mac` away as above, then give the
+`sign-mac.sh` command with `--publish` at its end. It does everything again, with the same dialogs,
 so the package and its digest are new: what a site pins is what **this** run
 prints in step 8. It stops in step 2 if there is a release (a draft too) or a
-tag `mac-<tag>` already. After step 8, expect
+tag `mac-<tag>` already; `mac-unsigned-<tag>` does not stand in its way.
+After step 8, expect
 
 ```
 == 9. the release mac-<tag>
@@ -516,16 +652,15 @@ tag `mac-<tag>` already. After step 8, expect
 and nothing more. The release has the package and a `SHA256SUMS` of it, at the
 commit of `<tag>`. It is a draft until the package, fetched back from it, has
 the digest of step 8; a STOP before that says how to look at the draft and
-delete it. It is named `mac-<tag>`, since a tag `<tag>-mac` would begin with
-`release-` and start the release workflow again. The tag a site pins is
-`<tag>`, which `pledge --version` names
-([`approval-formats.md`](approval-formats.md), section 10), with the digest of
+delete it. The releases are named `mac-<tag>` and `mac-unsigned-<tag>`, since
+a tag that begins with `release-` would start the release workflow again. The
+tag a site pins is `<tag>` ("What a site states", above), with the digest of
 the package of `mac-<tag>`.
 
-None of this has run: no release exists yet, and the script's tests run it
-against stand-ins that model neither Apple nor GitHub
-(`ci/package/README.md`). The first run, without `--publish`, is the hand
-check.
+None of this has run: no release exists yet, and the tests of the two scripts
+run them against stand-ins that model neither Apple, GitHub, cargo nor
+`package.sh` (`ci/package/README.md`). The first run of each, without
+`--publish`, is the hand check.
 
 #### What pledge and pact need there
 
@@ -604,12 +739,17 @@ the tree.
 
 ## 4. The archive
 
-A release holds two archives of one commit and one `SHA256SUMS` over both,
-made by the release workflow (`.github/workflows/release.yml`) when the
-operator pushes a tag `release-*` ("From a release", below):
-`procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests and
-`procession-<commit12>-arm64-darwin.tar.gz` for the person's Mac (section
-2). Each is made by `ci/package/package.sh` (`ci/package/README.md`) on the
+A release on GitHub holds one archive of one commit,
+`procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests, a
+`SHA256SUMS` of that one line, and an attestation of the archive. The
+release workflow (`.github/workflows/release.yml`) makes them when the
+operator pushes a tag `release-*` ("From a release", below). The archive for
+the person's Mac, `procession-<commit12>-arm64-darwin.tar.gz`, is no part of
+that release and is not built on GitHub: the operator builds it from the same
+tag on their own Mac with `ci/package/build-mac.sh` (section 2). It has no
+attestation. Its provenance is the operator's own build and, for the signed
+package made of it, the Developer ID signature and the notarization. Each
+archive is made by `ci/package/package.sh` (`ci/package/README.md`) on the
 system it is for, after the workspace tests passed there: the Linux one in
 the image of `ci/linux/Containerfile` (Debian 13). No build happens on a
 guest. For a commit without a release, the Linux archive is built by hand
@@ -645,34 +785,73 @@ comparing the output of `/usr/local/bin/page --version` with
 
 ### From a release
 
-The operator tags the commit to release and pushes the tag, in Terminal on
-the Mac (`<main checkout>` is the directory of the main checkout of
-procession, `<commit>` the full commit, `<date>` the day, such as
-`2026-11-27`):
+The operator's steps, in Terminal on the Mac, any directory. `<main
+checkout>` is the directory of the main checkout of procession, `<owner>`
+the GitHub owner of procession, `<commit>` the full commit to release,
+`<date>` the day, such as `2026-11-27`; `<tag>` is `release-<date>`.
 
-```
-git -C <main checkout> tag release-<date> <commit>
-git -C <main checkout> push origin release-<date>
-```
+1. The commit is on `main` on GitHub, the default branch: the operator
+   brings `main` up to it and pushes it. `<branch>` is a branch of the main
+   checkout that is at `<commit>`, `agent/main` when the commit is its
+   newest:
 
-The push starts the workflow `release` (the Actions tab of the repository
-on GitHub), as it is at that commit: a commit without
-`.github/workflows/release.yml` starts nothing. It builds and tests the commit on x86_64 Linux and on arm64
-macOS; a red test in either means no release. When both pass, it attests
-both archives and publishes a release named like the tag, `<tag>` below,
-with three assets:
+   ```
+   git -C <main checkout> fetch . <branch>:main
+   git -C <main checkout> push origin main
+   ```
+
+   Expect `<old>..<new>  <branch> -> main` from the first, with `<new>` the
+   first characters of `<commit>`, and `<old>..<new>  main -> main` from the
+   second. The first moves `main` forward only and refuses anything else.
+2. The dry run, which publishes nothing:
+
+   ```
+   gh workflow run release.yml --ref main --repo <owner>/procession
+   gh run watch --repo <owner>/procession
+   ```
+
+   The second asks which run: the newest `release`. Expect the job
+   `build-x86_64-linux` green and `publish` skipped. A red or a waiting job:
+   stop, no tag.
+3. The tag, and its push:
+
+   ```
+   git -C <main checkout> tag release-<date> <commit>
+   git -C <main checkout> push origin release-<date>
+   gh run watch --repo <owner>/procession
+   ```
+
+   Expect both jobs green, then, from
+
+   ```
+   gh release view <tag> --repo <owner>/procession
+   ```
+
+   the release `<tag>` with the two assets below.
+4. The Mac archive, and the signed package of it: `build-mac.sh`, then
+   `sign-mac.sh` (section 2, "Per release"). `build-mac.sh` starts only once
+   step 3 has published the release.
+5. The digests a site pins: for the guests the one line of the release's
+   `SHA256SUMS` (below); for a person's Mac what step 8 of `build-mac.sh`
+   prints for the unsigned archive, or step 8 of `sign-mac.sh` for the
+   signed package (section 2, "What a site states").
+
+The push of the tag starts the workflow `release` (the Actions tab of the
+repository on GitHub), as it is at that commit: a commit without
+`.github/workflows/release.yml` starts nothing. It builds and tests the
+commit on x86_64 Linux; a red test means no release. When the tests pass, it
+attests the archive and publishes a release named like the tag, with two
+assets:
 
 ```
 https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
-https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-arm64-darwin.tar.gz
 https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
 ```
 
-`<owner>` is the GitHub owner of procession. The repository is public, so
-these addresses need no credential. The digest a binding pins is the
-archive's line of the release's `SHA256SUMS`. The site states the Linux
-archive in the binding with that sha256, in one of two forms (step 7
-below):
+The repository is public, so these addresses need no credential. The digest
+a binding pins is the one line of the release's `SHA256SUMS`. The site
+states the Linux archive in the binding with that sha256, in one of two
+forms (step 7 below):
 
 - by url: the release address above. The guest fetches it, and needs https
   to `github.com` and to `*.githubusercontent.com`, where GitHub redirects
@@ -684,14 +863,16 @@ below):
   mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
   curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
   curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
-  grep -e '-x86_64-linux.tar.gz$' SHA256SUMS | shasum -a 256 -c
+  shasum -a 256 -c SHA256SUMS
   ```
 
   One directory per tag, since every release has a `SHA256SUMS`. Expect
-  `procession-<commit12>-x86_64-linux.tar.gz: OK`.
+  `procession-<commit12>-x86_64-linux.tar.gz: OK`. The directories
+  `mac-build` and `mac` of the Mac scripts (section 2) lie beside the two
+  files.
 
-In either form, the attestation of an archive is checked where it lies,
-with the GitHub CLI:
+In either form, the attestation of the Linux archive, the only archive that
+has one, is checked where it lies, with the GitHub CLI:
 
 ```
 gh attestation verify procession-<commit12>-x86_64-linux.tar.gz --repo <owner>/procession
@@ -708,11 +889,10 @@ again and unpacks again.
 
 A run that fails after it made the draft release leaves the draft: delete
 it (`gh release delete <tag> --repo <owner>/procession`) before the run is
-started again. Started by hand ("Run workflow" in the Actions tab, or
-`gh workflow run release.yml --ref main` in the main checkout), the
-workflow builds and tests both archives and keeps them as artifacts of the
-run for 7 days; it publishes nothing. GitHub runs a workflow by hand only
-when it is on the default branch.
+started again. Started by hand ("Run workflow" in the Actions tab, or step 2
+above), the workflow builds and tests the Linux archive and keeps it as an
+artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
+by hand only when it is on the default branch.
 
 ### Which settings keys a release accepts
 
@@ -1844,24 +2024,34 @@ built from (section 4).
 
 - The release workflow (section 4): its first run, a dry run on
   2026-11-30 at 8a674dd, built and tested on x86_64 Linux in docker, with
-  one test target red for a fault of its fixture; its macOS job got no
-  runner. Not seen: the workspace tests on a hosted Mac,
-  a run of the macOS job on the hosted `macos-26` runner (none has
-  started yet; its time and outcome are unknown), the time and the
-  disk a run takes, the darwin `BUILD-INFO` of a hosted image, the join of
-  the digests, the attestation, the draft and its publishing, a fetch by
-  url without a credential. The four actions it uses were pinned from
-  their release tags without a run. The `xcode-27` runner, the macOS 27
-  image, was tried first and got no runner while that image is a preview.
+  one test target red for a fault of its fixture. It then had a macOS job,
+  which GitHub's hosted macOS runner gave no runner: on 2026-11-30 twice on
+  `xcode-27`, the macOS 27 image, a preview, and on 2026-12-01 once on
+  `macos-26` ("The job was not acquired by Runner of type hosted"). That job
+  is gone, and the workflow as it is now, the Linux job alone, has not run.
+  Not seen: the time and the disk a run takes, the artifact handed to the
+  publishing job, the attestation, the draft and its publishing, a fetch by
+  url without a credential. The four actions it uses were pinned from their
+  release tags without a run.
+- The Mac archive (section 2): `ci/package/build-mac.sh` has not run, only
+  its tests against stand-ins that model neither GitHub, Xcode, cargo nor
+  `package.sh`. `package.sh` has not run on a Mac with a real Xcode, nor
+  there for a release: the darwin archive was made once by it on a Mac, with
+  a stand-in for `xcodebuild` and of no release (`ci/package/README.md`).
+  Not seen either: the workspace tests in a fresh clone on the Mac and
+  whether they leave a file there that `package.sh` refuses, the time a run
+  takes, a build under a `DEVELOPER_DIR` that `xcode-select` does not name,
+  the licence command, `gh release view` with the fields the script asks
+  for, the release `mac-unsigned-<tag>`.
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.
-- The steps on the signing Mac (section 2): no release was fetched, nothing
-  signed under the four identifiers, no package built, notarized, published
-  or installed. `ci/package/sign-mac.sh` ran only against stand-ins. Not seen
-  either: what the keychain asks and how often, and the package on another
-  person's Mac. The darwin archive was made once by `package.sh` on a Mac, with
-  a stand-in for `xcodebuild` (`ci/package/README.md`).
+- The signing on the Mac (section 2): nothing signed under the four
+  identifiers, no package built, notarized, published or installed.
+  `ci/package/sign-mac.sh` ran only against stand-ins, and never on an
+  archive `build-mac.sh` really made. Not seen either: what the keychain asks
+  and how often, and the package or the unsigned archive on another person's
+  Mac.
 - `player service` never ran on a host or on Linux: its tests run on a Mac
   against a scripted broker and the daemon's own code on a fixture tree.
   No real broker, pledge, pact or agent; no TCP or TLS listener of it was
