@@ -20,9 +20,11 @@ use crate::config::Config;
 use crate::delegations::Delegations;
 use crate::dialog::Dialogs;
 use crate::error::{Error, Result};
-use crate::holder::{Ask, Ending, KeyHolder, KeyPurpose, KeyType, Protection};
+use crate::holder::{Ask, Ending, Failure, HeldKey, KeyPurpose, KeyType, Protection};
+use crate::holders::Holders;
 use crate::known_services::{self, KnownServices};
 use crate::mute::Muter;
+use crate::own_keys::OwnKeys;
 use crate::policy::{Policy, Purpose, Standing};
 use crate::record::Record;
 
@@ -80,9 +82,18 @@ pub struct KeyInfo {
     pub protection: Protection,
     /// The holder can no longer sign with it.
     pub ended: bool,
+    /// pledge made it, and wrote that down when it did (`own_keys.rs`). A key that a holder merely lists is not
+    /// pledge's: it is shown, never used and never named to a site.
+    pub own: bool,
 }
 
 impl KeyInfo {
+    /// Whether the key may be offered and used: pledge's own, and not ended.
+    #[must_use]
+    pub fn usable(&self) -> bool {
+        self.own && !self.ended
+    }
+
     /// The line `ssh-keygen` would print for the public key.
     #[must_use]
     pub fn public_line(&self) -> String {
@@ -114,10 +125,14 @@ struct ProgramsFile {
 
 /// Everything the connections share.
 pub struct Shared {
-    /// The key holder.
-    pub holder: Mutex<Box<dyn KeyHolder>>,
-    /// The keys, as last listed by the holder.
+    /// The key holders.
+    pub holders: Holders,
+    /// The keys, as last listed by the holders.
     pub keys: RwLock<Vec<KeyInfo>>,
+    /// The keys pledge made.
+    own: Mutex<OwnKeys>,
+    /// `files` or `holder`: where the keys are, as `config.json` chose at the start.
+    pub form: &'static str,
     /// The rules about programs.
     pub policy: Mutex<Policy>,
     /// The record.
@@ -153,8 +168,8 @@ pub struct Shared {
 
 /// What a caller gives [`Shared::new`].
 pub struct Parts {
-    /// The key holder.
-    pub holder: Box<dyn KeyHolder>,
+    /// The key holders.
+    pub holders: Holders,
     /// The open record.
     pub record: Record,
     /// The dialogs.
@@ -169,6 +184,8 @@ pub struct Parts {
     pub work_dir: PathBuf,
     /// The SSH agent socket, as an absolute path.
     pub agent_socket: PathBuf,
+    /// `files` or `holder`.
+    pub form: &'static str,
 }
 
 /// The entry of the event `name`.
@@ -208,9 +225,17 @@ impl Shared {
         let broker_state =
             crate::broker_state::BrokerState::open_unverified(parts.state_dir.join("broker-state.json"))?;
         let services = KnownServices::open(parts.state_dir.join(known_services::FILE_NAME))?;
+        let own_file = parts.state_dir.join(crate::own_keys::FILE_NAME);
+        let own = match OwnKeys::open(&own_file)? {
+            Some(own) => own,
+            // A state from before pledge wrote its keys down, or a new one: once, from the record.
+            None => OwnKeys::from_record(&own_file, &parts.holders.list()?, &parts.state_dir.join("record.jsonl"))?,
+        };
         let shared = Self {
-            holder: Mutex::new(parts.holder),
+            holders: parts.holders,
             keys: RwLock::new(Vec::new()),
+            own: Mutex::new(own),
+            form: parts.form,
             policy: Mutex::new(Policy::default()),
             record: Mutex::new(parts.record),
             dialogs: parts.dialogs,
@@ -262,16 +287,49 @@ impl Shared {
         self.link.get().cloned()
     }
 
-    /// The key made for `purpose` (`confirmed`, `automatic`, `delegation`, `connection`), if there is one.
+    /// The key pledge made for `purpose` (`confirmed`, `automatic`, `delegation`, `connection`), if there is one.
+    /// It may have ended.
     #[must_use]
     pub fn key_with_purpose(&self, purpose: &str) -> Option<KeyInfo> {
-        self.keys.read().ok()?.iter().find(|key| key.meta.as_ref().is_some_and(|m| m.purpose == purpose)).cloned()
+        let keys = self.keys.read().ok()?;
+        keys.iter().find(|key| key.own && key.meta.as_ref().is_some_and(|m| m.purpose == purpose)).cloned()
     }
 
-    /// The key with this fingerprint.
+    /// The key pledge made that has this fingerprint.
     #[must_use]
     pub fn key_by_fingerprint(&self, fingerprint: &str) -> Option<KeyInfo> {
-        self.keys.read().ok()?.iter().find(|key| key.fingerprint == fingerprint).cloned()
+        self.keys.read().ok()?.iter().find(|key| key.own && key.fingerprint == fingerprint).cloned()
+    }
+
+    /// The signature blob over `data` by the key `blob`, from the holder of the key's protection. Only a key
+    /// pledge made, as the holder lists it now, signs: any other is refused here, before a holder hears of it.
+    pub fn sign(&self, blob: &[u8], data: &[u8], ask: &Ask<'_>) -> Ending<Vec<u8>> {
+        let key = self.keys.read().ok().and_then(|keys| keys.iter().find(|key| key.blob == blob).cloned());
+        let Some(key) = key.filter(|key| key.own) else {
+            return Ending::Failed(Failure::holder("no key pledge made has this public half"));
+        };
+        if key.ended {
+            return Ending::KeyEnded;
+        }
+        let ending = match self.holders.of(key.protection).lock() {
+            Ok(mut holder) => holder.sign(blob, data, ask),
+            Err(_) => return Ending::Failed(Failure::holder("the key holder is not there")),
+        };
+        if ending == Ending::KeyEnded {
+            // Listed as ended from now on, and not asked for again.
+            if let Err(e) = self.reload_keys() {
+                eprintln!("pledge: the keys could not be listed again: {e}");
+            }
+        }
+        ending
+    }
+
+    /// A presence check that ends in no signature, by the holder that asks.
+    pub fn check(&self, ask: &Ask<'_>) -> Ending<()> {
+        match self.holders.of(Protection::Presence).lock() {
+            Ok(mut holder) => holder.check(ask),
+            Err(_) => Ending::Failed(Failure::holder("the key holder is not there")),
+        }
     }
 
     /// At start: every `received` entry without an answer is a request pledge was
@@ -315,75 +373,118 @@ impl Shared {
     ///
     /// [`Error::Holder`] if the holder cannot list.
     pub fn reload_keys(&self) -> Result<()> {
-        let held = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?.list()?;
-        let keys: Vec<KeyInfo> = held
-            .into_iter()
-            .map(|key| KeyInfo {
-                fingerprint: fingerprint(&key.blob),
-                meta: p_ermit::json::from_slice(&key.meta).ok(),
-                blob: key.blob,
-                protection: key.protection,
-                ended: key.ended,
-            })
-            .collect();
-        let mut policy = self.policy.lock().map_err(|_| Error::Holder("poisoned".into()))?;
+        self.take_listed(self.holders.list()?)
+    }
+
+    /// [`reload_keys`](Self::reload_keys) where no holder is in a call now; else the keys stay as last listed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Holder`] if a holder cannot list.
+    pub fn refresh_keys(&self) -> Result<()> {
+        self.holders.list_if_free().map_or(Ok(()), |held| self.take_listed(held?))
+    }
+
+    /// Takes what the holders list as the keys there are, each marked as pledge's own or not, and declares to the
+    /// policy the purposes of those that may be offered.
+    fn take_listed(&self, held: Vec<HeldKey>) -> Result<()> {
+        let poisoned = || Error::Holder("poisoned".into());
+        let keys: Vec<KeyInfo> = {
+            let made = self.own.lock().map_err(|_| poisoned())?;
+            held.into_iter()
+                .map(|key| {
+                    let meta: Option<KeyMeta> = p_ermit::json::from_slice(&key.meta).ok();
+                    // Its own with the purpose and the protection it was made with, and no other.
+                    let own = meta.as_ref().is_some_and(|meta| made.has(&key.blob, &meta.purpose, key.protection));
+                    KeyInfo {
+                        fingerprint: fingerprint(&key.blob),
+                        meta,
+                        blob: key.blob,
+                        protection: key.protection,
+                        ended: key.ended,
+                        own,
+                    }
+                })
+                .collect()
+        };
+        let mut policy = self.policy.lock().map_err(|_| poisoned())?;
         let previous: Vec<String> =
             self.keys.read().map(|k| k.iter().map(|k| k.fingerprint.clone()).collect()).unwrap_or_default();
         for old in previous {
             policy.remove_purpose(&old);
         }
-        for key in &keys {
+        // A key that ended, or that pledge did not make, is offered to nobody.
+        for key in keys.iter().filter(|key| key.usable()) {
             if let Some(purpose) = key.purpose() {
                 policy.set_purpose(key.fingerprint.clone(), purpose);
             }
         }
         drop(policy);
-        *self.keys.write().map_err(|_| Error::Holder("poisoned".into()))? = keys;
+        *self.keys.write().map_err(|_| poisoned())? = keys;
         Ok(())
     }
 
-    /// Makes a key with `meta`.
+    /// The type of a key made where none is named: P-256 from a holder that asks (a holder in hardware makes
+    /// nothing else), Ed25519 in files.
+    #[must_use]
+    pub fn default_key_type(&self) -> KeyType {
+        if self.holders.asks() { KeyType::EcdsaP256 } else { KeyType::Ed25519 }
+    }
+
+    /// Makes a key with `meta`, in the holder of its protection, and writes down that pledge made it: the key is
+    /// the one whose public half the holder's `create` returned, and no other.
     ///
     /// # Errors
     ///
-    /// [`Error::Holder`] if it cannot be made.
+    /// [`Error::Holder`] if it cannot be made, [`Error::Io`] if it cannot be written down: it is then listed and
+    /// not pledge's.
     pub fn create_key(&self, key_type: KeyType, mut meta: KeyMeta) -> Result<KeyInfo> {
+        let poisoned = || Error::Holder("poisoned".into());
         meta.key_type = key_type.name().to_owned();
         meta.created = self.now().to_string();
         let bytes = serde_json::to_vec(&meta).map_err(|e| Error::Holder(e.to_string()))?;
         let purpose = KeyPurpose::from_name(&meta.purpose).ok_or_else(|| Error::Holder("no such purpose".into()))?;
-        let mut holder = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?;
         // A holder that asks nothing makes every key without presence; the reader then asks on its terminal.
-        let protection = if holder.asks() { purpose.fitting() } else { Protection::None };
-        let blob = holder.create(key_type, &bytes, protection, purpose)?;
-        drop(holder);
+        let protection = if self.holders.asks() { purpose.fitting() } else { Protection::None };
+        let blob = self
+            .holders
+            .of(protection)
+            .lock()
+            .map_err(|_| poisoned())?
+            .create(key_type, &bytes, protection, purpose)?;
+        self.own.lock().map_err(|_| poisoned())?.add(&blob, &meta.purpose, protection, &meta.created)?;
         self.reload_keys()?;
-        let keys = self.keys.read().map_err(|_| Error::Holder("poisoned".into()))?;
+        let keys = self.keys.read().map_err(|_| poisoned())?;
         keys.iter()
-            .find(|key| key.blob == blob)
+            .find(|key| key.blob == blob && key.own)
             .cloned()
-            .ok_or_else(|| Error::Holder("the new key is not listed".into()))
+            .ok_or_else(|| Error::Holder("the new key is not listed as it was made".into()))
     }
 
-    /// Deletes the key with this fingerprint; for a key that asks, the holder asks first with `ask`.
+    /// Deletes the key with this fingerprint, pledge's own or not; for a key that asks, the holder asks first
+    /// with `ask`.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] if there is none or the person did not say yes, [`Error::Holder`] if the holder fails.
     pub fn retire_key(&self, fingerprint: &str, ask: &Ask<'_>) -> Result<KeyInfo> {
+        let poisoned = || Error::Holder("poisoned".into());
         let key = self
             .keys
             .read()
-            .map_err(|_| Error::Holder("poisoned".into()))?
+            .map_err(|_| poisoned())?
             .iter()
             .find(|key| key.fingerprint == fingerprint)
             .cloned()
             .ok_or_else(|| Error::Refused("no such key".into()))?;
-        let ending = self.holder.lock().map_err(|_| Error::Holder("poisoned".into()))?.retire(&key.blob, ask);
+        let ending = self.holders.of(key.protection).lock().map_err(|_| poisoned())?.retire(&key.blob, ask);
         match ending {
             Ending::Done(()) => {}
             Ending::Failed(failure) => return Err(Error::Holder(failure.text)),
             _ => return Err(Error::Refused("the key was not retired: the person did not say yes".into())),
+        }
+        if let Err(e) = self.own.lock().map_err(|_| poisoned())?.remove(&key.blob) {
+            eprintln!("pledge: the retired key could not be struck from the keys pledge made: {e}");
         }
         self.reload_keys()?;
         Ok(key)

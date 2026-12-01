@@ -25,7 +25,7 @@
 //! `received` before its dialog opens.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -511,7 +511,8 @@ fn holder_sign(shared: &Shared, key: &KeyInfo, carried: &[u8], request: &Request
 }
 
 /// How a request in one step ended.
-enum OneStep {
+#[derive(Debug)]
+pub(crate) enum OneStep {
     Signed(String),
     Declined,
     Expired(Option<&'static str>),
@@ -524,10 +525,30 @@ enum OneStep {
 /// How often a presence check that cannot be asked now is asked again (`adr/mac-presence-check-per-signature.md`).
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 
+/// Where the dialog of a request in one step stands.
+mod shown {
+    /// Not on the screen yet: it waits its turn, or its program is starting.
+    pub(super) const NOT_YET: u8 = 0;
+    /// On the screen, whole.
+    pub(super) const UP: u8 = 1;
+    /// The person said no in it.
+    pub(super) const NO: u8 = 2;
+    /// It could not be shown, or it broke.
+    pub(super) const FAILED: u8 = 3;
+    /// It closed at its deadline.
+    pub(super) const TIMED_OUT: u8 = 4;
+    /// It was closed because the request is no longer wanted.
+    pub(super) const CLOSED: u8 = 5;
+}
+
 /// Where the confirmed approval key asks, the request's dialog and the key's prompt come together and the
 /// prompt's answer is the yes; the dialog can only say no (`adr/confirmed-approval-in-one-step.md`). The
 /// identifier is reserved before this is called.
-fn one_step(
+///
+/// The prompt is up only while the dialog is: it is raised once the dialog says that the request is on the screen,
+/// and stopped when the dialog ends, whatever it ends with. A signature that comes after the dialog ended is not
+/// used. So no touch approves what pledge's dialog did not show.
+pub(crate) fn one_step(
     shared: &Shared,
     key: &KeyInfo,
     carried: &[u8],
@@ -536,21 +557,40 @@ fn one_step(
     left: &(dyn Fn() -> Duration + Sync),
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> OneStep {
-    let said_no = AtomicBool::new(false);
+    let dialog = AtomicU8::new(shown::NOT_YET);
     let over = AtomicBool::new(false);
     let mut could_not_ask = false;
     let words = request_words(request);
-    let ending = std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ending, dialog_then) = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
             let closed = || over.load(Ordering::SeqCst) || cancelled();
             let wait = Wait { timeout: left(), cancelled: &closed };
-            if shared.dialogs.ask_request(what, &wait) == Dialog::Answer(false) {
-                said_no.store(true, Ordering::SeqCst);
-            }
+            let up = || {
+                let _ = dialog.compare_exchange(shown::NOT_YET, shown::UP, Ordering::SeqCst, Ordering::SeqCst);
+            };
+            let ended = match shared.dialogs.show_request(what, &wait, &up) {
+                // Only a terminal has a yes to type, and there it is not the yes: the prompt's answer is.
+                Dialog::Answer(true) => return up(),
+                Dialog::Answer(false) => shown::NO,
+                Dialog::Unavailable => shown::FAILED,
+                Dialog::Timeout => shown::TIMED_OUT,
+                Dialog::Cancelled => shown::CLOSED,
+            };
+            dialog.store(ended, Ordering::SeqCst);
         });
-        let stop = || said_no.load(Ordering::SeqCst) || cancelled();
+        while dialog.load(Ordering::SeqCst) == shown::NOT_YET {
+            if asking.is_finished() {
+                let _ = dialog.compare_exchange(shown::NOT_YET, shown::FAILED, Ordering::SeqCst, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stop = || dialog.load(Ordering::SeqCst) != shown::UP || cancelled();
         let mut once_more = true;
         let ending = loop {
+            if dialog.load(Ordering::SeqCst) != shown::UP {
+                // Nothing is asked without the dialog.
+                break HolderEnding::Closed(Closed::Stopped);
+            }
             let wait = Wait { timeout: left(), cancelled: &stop };
             let ask = Ask { words: &words, wait: &wait };
             let namespace = p_act::sign::Namespace::Approval;
@@ -576,15 +616,27 @@ fn one_step(
                 other => break other,
             }
         };
+        // Where the dialog stood when the holder's answer came: closing it below is not its ending.
+        let dialog_then = dialog.load(Ordering::SeqCst);
         over.store(true, Ordering::SeqCst);
-        ending
+        (ending, dialog_then)
     });
     let why_not_asked = could_not_ask.then_some("the presence check could not be asked: the screen was locked");
+    // How the request ends when its dialog ended first.
+    let without_dialog = || match dialog_then {
+        shown::NO => OneStep::Declined,
+        shown::FAILED => {
+            OneStep::Failed("the request's dialog could not be shown or broke: nothing is approved without it")
+        }
+        shown::TIMED_OUT => OneStep::Expired(why_not_asked),
+        _ => OneStep::Cancelled,
+    };
     match ending {
-        HolderEnding::Done(armoured) => OneStep::Signed(armoured),
+        HolderEnding::Done(armoured) if dialog_then == shown::UP => OneStep::Signed(armoured),
+        // A touch that came when the dialog was gone approves nothing.
+        HolderEnding::Done(_) => without_dialog(),
         HolderEnding::Declined => OneStep::Declined,
-        HolderEnding::Closed(Closed::Stopped) if said_no.load(Ordering::SeqCst) => OneStep::Declined,
-        HolderEnding::Closed(Closed::Stopped) => OneStep::Cancelled,
+        HolderEnding::Closed(Closed::Stopped) => without_dialog(),
         HolderEnding::Closed(Closed::Deadline) | HolderEnding::CannotAskNow => OneStep::Expired(why_not_asked),
         HolderEnding::Failed(failure) if failure.reason == FailReason::Holder => {
             eprintln!("pledge: the key holder failed: {}", failure.text);
@@ -800,6 +852,10 @@ fn process(
         Mode::Refuse => refuse(PledgeReason::Ceiling),
         Mode::Automatic => {
             let Some(key) = shared.key_with_purpose("automatic") else { return refuse(PledgeReason::Unavailable) };
+            if key.ended {
+                facts.why = Some("the automatic approval key has ended: the key holder no longer signs with it");
+                return refuse(PledgeReason::Unavailable);
+            }
             if shared.broker_state.is_key_blocked(&key.fingerprint) {
                 facts.why = Some("the automatic approval key is blocked by the broker: nothing is signed with it");
                 return refuse(PledgeReason::Blocked);
@@ -816,6 +872,11 @@ fn process(
         }
         Mode::Ask => {
             let Some(key) = shared.key_with_purpose("confirmed") else { return refuse(PledgeReason::Unavailable) };
+            // Nobody is asked for a key that signs nothing.
+            if key.ended {
+                facts.why = Some("the confirmed approval key has ended: the key holder no longer signs with it");
+                return refuse(PledgeReason::Unavailable);
+            }
             if shared.broker_state.is_key_blocked(&key.fingerprint) {
                 facts.why = Some("the confirmed approval key is blocked by the broker: nothing is signed with it");
                 return refuse(PledgeReason::Blocked);

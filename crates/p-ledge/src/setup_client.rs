@@ -87,7 +87,7 @@ fn already_exists(control: &mut Client) -> Failure {
         .and_then(|data| data["keys"].as_array().cloned())
         .into_iter()
         .flatten()
-        .filter(|key| PURPOSES.iter().any(|purpose| key["purpose"] == *purpose))
+        .filter(|key| key["own"] != false && PURPOSES.iter().any(|purpose| key["purpose"] == *purpose))
         .filter_map(|key| Some(format!("{} {}", key["purpose"].as_str()?, key["fingerprint"].as_str()?)))
         .collect();
     for key in &there {

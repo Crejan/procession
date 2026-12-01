@@ -6,7 +6,7 @@
 //! Every member is optional; without `person` no delegation can be issued, and
 //! without the host a service's request is refused.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use p_act::sign::PublicKey;
 use serde::Deserialize;
@@ -127,6 +127,14 @@ pub struct Config {
     /// A group (of the operating system) that may use `service.sock`.
     #[serde(default)]
     pub service_group: Option<String>,
+    /// The program that holds the keys (`doc/holder-protocol.md`), by its absolute path: `pledge serve` starts it
+    /// twice, for the keys that ask and for those that do not. Without it the keys are in files.
+    #[serde(default)]
+    pub key_holder: Option<PathBuf>,
+    /// The program that shows a request (`doc/dialog-protocol.md`), by its absolute path. It can only decline, so it
+    /// needs a `key_holder`, whose prompt is the yes. Without it a request is asked on the terminal.
+    #[serde(default)]
+    pub dialog: Option<PathBuf>,
 }
 
 /// Whether `name` is a service's name as a call and a bundle have it: `[a-z][a-z0-9-]*`.
@@ -215,6 +223,17 @@ impl Config {
         }
         if self.max_waiting == Some(0) {
             return Err("max_waiting must be at least 1".into());
+        }
+        // Never looked up on a search path or beside where pledge was started.
+        for (member, program) in [("key_holder", &self.key_holder), ("dialog", &self.dialog)] {
+            if program.as_ref().is_some_and(|path| !path.is_absolute()) {
+                return Err(format!("{member} is not an absolute path"));
+            }
+        }
+        if self.dialog.is_some() && self.key_holder.is_none() {
+            return Err(
+                "dialog needs key_holder: the dialog program can only decline, the holder's prompt is the yes".into()
+            );
         }
         Ok(())
     }
@@ -423,6 +442,25 @@ mod tests {
             "not json".to_owned(),
         ] {
             assert!(matches!(load(&text), Err(Error::Corrupt { .. })), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_programs_of_the_mac_form_are_named_by_absolute_paths_and_the_dialog_needs_the_holder() {
+        let config = load(r#"{"key_holder":"/opt/p/holder","dialog":"/opt/p/dialog"}"#).expect("loads");
+        assert_eq!(config.key_holder.as_deref(), Some(Path::new("/opt/p/holder")));
+        assert_eq!(config.dialog.as_deref(), Some(Path::new("/opt/p/dialog")));
+        assert!(load(r#"{"key_holder":"/opt/p/holder"}"#).is_ok(), "the terminal's dialogs with the holder");
+        let empty = load("{}").expect("loads");
+        assert!(empty.key_holder.is_none() && empty.dialog.is_none(), "the default: keys in files, the terminal");
+        for (text, words) in [
+            (r#"{"key_holder":"holder"}"#, "key_holder is not an absolute path"),
+            (r#"{"key_holder":"./secret-place/holder"}"#, "key_holder is not an absolute path"),
+            (r#"{"key_holder":"/opt/p/holder","dialog":"secret-place/dialog"}"#, "dialog is not an absolute path"),
+            (r#"{"dialog":"/opt/p/dialog"}"#, "dialog needs key_holder"),
+        ] {
+            let Err(Error::Corrupt { problem, .. }) = load(text) else { panic!("{text} is refused") };
+            assert!(problem.contains(words) && !problem.contains("secret-place"), "{text}: {problem}");
         }
     }
 

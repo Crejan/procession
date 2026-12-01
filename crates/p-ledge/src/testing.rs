@@ -131,7 +131,7 @@ pub(crate) fn count_signatures(shared: &crate::shared::Shared) -> std::sync::Arc
         }
     }
     let count = std::sync::Arc::new(AtomicU32::new(0));
-    let mut holder = shared.holder.lock().expect("holder");
+    let mut holder = shared.holders.of(Protection::None).lock().expect("holder");
     let inner = std::mem::replace(&mut *holder, Box::new(Gone));
     *holder = Box::new(Counting(inner, std::sync::Arc::clone(&count)));
     count
@@ -215,6 +215,7 @@ mod rig {
     use crate::agent_conn::serve;
     use crate::dialog::{Answer, Outcome, Scripted};
     use crate::holder::{KeyHolder, KeyType};
+    use crate::holders::Holders;
     use crate::record::{Record, read_and_verify};
     use crate::shared::{KeyMeta, Parts, Shared};
 
@@ -243,7 +244,21 @@ mod rig {
 
         /// [`new`](Self::new) with `holder` instead of the holder in files.
         pub fn with_holder(answers: impl IntoIterator<Item = Outcome<Answer>>, holder: Box<dyn KeyHolder>) -> Self {
-            Self::build(answers, false, |_| {}, Some(holder))
+            Self::build(answers, false, |_| {}, Some(Holders::one(holder)))
+        }
+
+        /// A rig with `holders`, and with what `dialogs` makes of the scripted dialogs as the dialogs pledge asks
+        /// with; on the real clock if `live`.
+        pub fn with_holders(
+            holders: Holders,
+            dialogs: impl FnOnce(Arc<Scripted>) -> Arc<dyn crate::dialog::Dialogs>,
+            live: bool,
+            setup: impl FnOnce(&std::path::Path),
+        ) -> Self {
+            let mut rig = Self::build([], live, setup, Some(holders));
+            let asked_with = dialogs(Arc::clone(&rig.dialogs));
+            Arc::get_mut(&mut rig.shared).expect("not shared yet").dialogs = asked_with;
+            rig
         }
 
         /// A rig whose clock gives `first`, then one second more at each reading: every reading is later than the one before,
@@ -270,14 +285,14 @@ mod rig {
             setup: impl FnOnce(&std::path::Path),
             holder: Box<dyn KeyHolder>,
         ) -> Self {
-            Self::build(answers, true, setup, Some(holder))
+            Self::build(answers, true, setup, Some(Holders::one(holder)))
         }
 
         fn build(
             answers: impl IntoIterator<Item = Outcome<Answer>>,
             live: bool,
             setup: impl FnOnce(&std::path::Path),
-            holder: Option<Box<dyn KeyHolder>>,
+            holder: Option<Holders>,
         ) -> Self {
             let dir = TestDir::new("conn");
             setup(dir.path());
@@ -286,17 +301,13 @@ mod rig {
             Self { shared: Arc::new(shared), dialogs, dir, live }
         }
 
-        fn shared_for(
-            dir: &TestDir,
-            dialogs: &Arc<Scripted>,
-            live: bool,
-            holder: Option<Box<dyn KeyHolder>>,
-        ) -> Shared {
-            let holder = holder.unwrap_or_else(|| Box::new(super::holder_in_thread(&dir.path().join("keys")).0));
+        fn shared_for(dir: &TestDir, dialogs: &Arc<Scripted>, live: bool, holder: Option<Holders>) -> Shared {
+            let holders =
+                holder.unwrap_or_else(|| Holders::one(Box::new(super::holder_in_thread(&dir.path().join("keys")).0)));
             let (record, _) =
                 Record::open(&dir.path().join("record.jsonl"), crate::shared::system_clock()).expect("record");
             let mut shared = Shared::new(Parts {
-                holder,
+                holders,
                 record,
                 dialogs: Arc::clone(dialogs) as Arc<dyn crate::dialog::Dialogs>,
                 programs_file: dir.path().join("programs.json"),
@@ -304,6 +315,7 @@ mod rig {
                 state_dir: dir.path().to_owned(),
                 work_dir: dir.path().join("work"),
                 agent_socket: dir.path().join("a run/agent.sock"),
+                form: "files",
             })
             .expect("shared");
             if !live {

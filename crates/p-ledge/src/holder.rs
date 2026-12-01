@@ -699,19 +699,40 @@ impl ChildHolder {
     ///
     /// [`Error::Io`] if it cannot be started, [`Error::Holder`] if it does not speak this version or asks.
     pub fn spawn(program: &Path, keys_dir: &Path) -> Result<Self> {
-        let mut child = Command::new(program)
-            .arg("key-holder")
-            .arg("--keys-dir")
-            .arg(keys_dir)
+        let mut command = Command::new(program);
+        command.arg("key-holder").arg("--keys-dir").arg(keys_dir);
+        Self::child(command, program, false)
+    }
+
+    /// Starts `program` as a child, a key holder that asks (the one for a Mac, `doc/holder-for-a-mac.md`), and
+    /// agrees the version. It gets no argument and an empty environment: nothing of pledge's own start reaches it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if it cannot be started, [`Error::Holder`] if it does not speak this version or asks nothing.
+    pub fn start(program: &Path) -> Result<Self> {
+        let mut command = Command::new(program);
+        command.env_clear();
+        Self::child(command, program, true)
+    }
+
+    fn child(mut command: Command, program: &Path, asks: bool) -> Result<Self> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(Error::io(format!("starting {}", program.display())))?;
-        let output = child.stdin.take().ok_or_else(|| Error::Holder("no pipe".into()))?;
-        let input = child.stdout.take().ok_or_else(|| Error::Holder("no pipe".into()))?;
-        let mut client = Self::unagreed(input, output);
+        let pipes = (child.stdin.take(), child.stdout.take());
+        let mut client = match pipes {
+            (Some(output), Some(input)) => Self::unagreed(input, output),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Holder("no pipe".into()));
+            }
+        };
         client.child = Some(child);
-        client.agree(false)?;
+        client.agree(asks)?;
         Ok(client)
     }
 }
@@ -1019,7 +1040,7 @@ impl<W> Drop for HolderClient<W> {
 /// The key holder for a Mac (`mac/`), as a process.
 #[cfg(all(test, target_os = "macos"))]
 #[path = "holder_mac_tests.rs"]
-mod mac_tests;
+pub(crate) mod mac_tests;
 
 #[cfg(test)]
 mod tests {

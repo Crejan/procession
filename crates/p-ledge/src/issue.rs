@@ -172,8 +172,8 @@ fn serve_issuing_agent(shared: &Shared, mut stream: UnixStream, key: &KeyInfo, i
                 );
                 let wait = Wait::up_to(ISSUE_WAIT);
                 let ask = Ask { words: &words, wait: &wait };
-                match shared.holder.lock().map(|mut holder| holder.sign(&key.blob, data, &ask)) {
-                    Ok(Ending::Done(signature)) => message::sign_reply(&signature),
+                match shared.sign(&key.blob, data, &ask) {
+                    Ending::Done(signature) => message::sign_reply(&signature),
                     _ => message::failure_reply(),
                 }
             }

@@ -5,15 +5,16 @@
 //! The dialog program can say only that the person declined or that the window was closed. Nothing it writes is
 //! read as a yes, and every way it can fail is a question that could not be asked ([`Outcome::Unavailable`]). The
 //! questions that have a yes among their answers (admitting a program, a presence check, a confirmation) cannot be
-//! asked through it at all.
+//! asked through it at all: they go to the dialogs beside it ([`ProcessDialogs::beside`], pledge's terminal), or
+//! cannot be asked.
 //!
-//! Nothing chooses these dialogs yet.
+//! `pledge serve` uses these dialogs where `config.json` names the program (`serve::choose`).
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -162,11 +163,13 @@ pub struct ProcessDialogs {
     arguments: Vec<&'static str>,
     grace: Duration,
     one_at_a_time: Mutex<()>,
+    /// Where the questions go that the dialog program cannot ask.
+    rest: Option<Arc<dyn Dialogs>>,
 }
 
 impl ProcessDialogs {
-    /// Dialogs shown by `program`, which is started without arguments. Whether it can be started shows at the
-    /// first request.
+    /// Dialogs shown by `program`, which is started without arguments and with an empty environment. Whether it
+    /// can be started shows at the first request.
     #[must_use]
     pub fn new(program: PathBuf) -> Self {
         Self {
@@ -175,11 +178,31 @@ impl ProcessDialogs {
             arguments: Vec::new(),
             grace: GRACE,
             one_at_a_time: Mutex::new(()),
+            rest: None,
         }
     }
 
+    /// [`new`](Self::new), with `rest` for every question that is not a request's. One dialog at a time holds
+    /// across both.
+    #[must_use]
+    pub fn beside(program: PathBuf, rest: Arc<dyn Dialogs>) -> Self {
+        Self { rest: Some(rest), ..Self::new(program) }
+    }
+
+    /// A question the dialog program cannot ask, put to the dialogs beside it in its turn.
+    fn elsewhere<T>(&self, wait: &Wait<'_>, ask: impl FnOnce(&dyn Dialogs, &Wait<'_>) -> Outcome<T>) -> Outcome<T> {
+        let Some(rest) = &self.rest else { return Outcome::Unavailable };
+        let until = Instant::now() + wait.timeout;
+        let _turn = match self.turn(wait, until) {
+            Ok(turn) => turn,
+            Err(outcome) => return outcome,
+        };
+        let left = Wait { timeout: until.saturating_duration_since(Instant::now()), cancelled: wait.cancelled };
+        ask(rest.as_ref(), &left)
+    }
+
     /// Waits for the turn of one dialog; the wait counts against the question's time.
-    fn turn(&self, wait: &Wait<'_>, until: Instant) -> Result<MutexGuard<'_, ()>, Outcome<bool>> {
+    fn turn<T>(&self, wait: &Wait<'_>, until: Instant) -> Result<MutexGuard<'_, ()>, Outcome<T>> {
         const SLICE: Duration = Duration::from_millis(25);
         loop {
             match self.one_at_a_time.try_lock() {
@@ -199,11 +222,13 @@ impl ProcessDialogs {
     }
 
     /// Starts one dialog program, sends it `show` and follows it to its ending: stop when the question is cancelled
-    /// or at `until`, and the program taken as broken when it keeps silent past [`GRACE`]. The program is ended
-    /// before this returns, whatever it did.
-    fn ask(&self, show: Vec<u8>, wait: &Wait<'_>, until: Instant) -> Outcome<bool> {
+    /// or at `until`, and the program taken as broken when it keeps silent past [`GRACE`]. `shown` is called when
+    /// the program says that the window is up. The program is ended before this returns, whatever it did.
+    fn ask(&self, show: Vec<u8>, wait: &Wait<'_>, until: Instant, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
         const SLICE: Duration = Duration::from_millis(10);
         let mut command = Command::new(&self.program);
+        // Nothing of pledge's own start reaches it: no argument, no variable.
+        command.env_clear();
         #[cfg(test)]
         command.args(&self.arguments);
         let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
@@ -248,7 +273,10 @@ impl ProcessDialogs {
                         break Outcome::Unavailable;
                     }
                     Some(outcome) => break outcome,
-                    None => continue,
+                    None => {
+                        shown();
+                        continue;
+                    }
                 },
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                     eprintln!("pledge: the dialog program ended without an answer");
@@ -290,23 +318,23 @@ impl ProcessDialogs {
 }
 
 impl Dialogs for ProcessDialogs {
-    /// Cannot be asked here: admitting is among the answers.
-    fn ask_admission(&self, _: &str, _: &Description, _: &Wait<'_>) -> Outcome<Admission> {
-        Outcome::Unavailable
+    /// Cannot be asked by the dialog program: admitting is among the answers.
+    fn ask_admission(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<Admission> {
+        self.elsewhere(wait, |rest, wait| rest.ask_admission(program, what, wait))
     }
 
-    /// Cannot be asked here: the answer wanted is a yes.
-    fn presence(&self, _: &str, _: &Description, _: &Wait<'_>) -> Outcome<bool> {
-        Outcome::Unavailable
+    /// Cannot be asked by the dialog program: the answer wanted is a yes.
+    fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.elsewhere(wait, |rest, wait| rest.presence(program, what, wait))
     }
 
-    /// Cannot be asked here: the answer wanted is a yes.
-    fn confirm(&self, _: &str, _: &Wait<'_>) -> Outcome<bool> {
-        Outcome::Unavailable
+    /// Cannot be asked by the dialog program: the answer wanted is a yes.
+    fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
+        self.elsewhere(wait, |rest, wait| rest.confirm(question, wait))
     }
 
     /// Shows the request. `Answer(false)` is the person's no; there is no `Answer(true)`.
-    fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
         let until = Instant::now() + wait.timeout;
         let _turn = match self.turn(wait, until) {
             Ok(turn) => turn,
@@ -324,17 +352,32 @@ impl Dialogs for ProcessDialogs {
             eprintln!("pledge: a request cannot be shown: it breaks a bound or holds text the dialog cannot show");
             return Outcome::Unavailable;
         };
-        self.ask(show, wait, until)
+        self.ask(show, wait, until, shown)
     }
 
-    /// On pledge's standard error: the dialog program shows requests only.
+    /// The dialog program shows requests only: told beside it, or on pledge's standard error.
     fn tell(&self, text: &str) {
-        eprintln!("pledge: {text}");
+        match &self.rest {
+            Some(rest) => rest.tell(text),
+            None => eprintln!("pledge: {text}"),
+        }
     }
 }
 
+/// Dialogs shown by `program`, started with `arguments` (a shell that stands in for a dialog program), which take
+/// a program as broken after `grace`, not after [`GRACE`]; `rest` as in [`ProcessDialogs::beside`].
 #[cfg(test)]
-mod tests {
+pub(crate) fn impatient(
+    program: PathBuf,
+    arguments: &[&'static str],
+    grace: Duration,
+    rest: Arc<dyn Dialogs>,
+) -> ProcessDialogs {
+    ProcessDialogs { arguments: arguments.to_vec(), grace, ..ProcessDialogs::beside(program, rest) }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use std::path::Path;
 
     use super::*;
@@ -470,7 +513,7 @@ mod tests {
     /// A program that says the window is up and then neither answers nor closes: a shell stands in for it.
     #[test]
     fn a_dialog_program_that_does_not_close_is_ended_and_the_question_could_not_be_asked() {
-        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\001'; exec sleep 10"];
+        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\001'; exec /bin/sleep 10"];
         let dialogs = dialogs(Path::new("/bin/sh"), &deaf, Duration::from_millis(300));
         let begun = Instant::now();
         let outcome = dialogs.ask_request(&description("t"), &Wait::up_to(Duration::from_millis(200)));
@@ -480,7 +523,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    mod swift {
+    pub(crate) mod swift {
         use std::fs;
         use std::path::PathBuf;
         use std::time::SystemTime;
@@ -507,7 +550,7 @@ mod tests {
         /// The dialog program built without a window (`mac/`), if it is built and not older than its sources.
         /// Otherwise the test says SKIPPED, and fails instead under `PLEDGE_REQUIRE_SWIFT_HOLDER` (set, not empty,
         /// not `0`). Its step is the last word of the title, in brackets.
-        fn scripted() -> Option<PathBuf> {
+        pub(crate) fn scripted() -> Option<PathBuf> {
             let mac = Path::new(env!("CARGO_MANIFEST_DIR")).join("mac");
             let program = mac.join("build/pledge-dialog-scripted");
             let why = match fs::metadata(&program).and_then(|m| m.modified()) {
@@ -544,7 +587,7 @@ mod tests {
             // The dialog's own timeout, long before pledge's.
             let begun = Instant::now();
             let show = show_frame(&held, 200).expect("a show");
-            let outcome = dialogs.ask(show, &minute(), Instant::now() + Duration::from_secs(60));
+            let outcome = dialogs.ask(show, &minute(), Instant::now() + Duration::from_secs(60), &|| {});
             assert_eq!(outcome, Outcome::Timeout, "closed at its deadline");
             assert!(begun.elapsed() >= Duration::from_millis(200), "before its time");
             assert!(begun.elapsed() < GRACE, "long after its time");

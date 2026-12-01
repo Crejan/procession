@@ -120,7 +120,13 @@ pub trait Dialogs: Send + Sync {
     /// itself, or the presence check of an approval.
     fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool>;
     /// A request from an agent: show it as it is and ask whether to approve.
-    fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool>;
+    fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.show_request(what, wait, &|| {})
+    }
+    /// [`ask_request`](Self::ask_request), telling when the request is on the screen: `shown` is called once, when
+    /// every line of it is, and never for a dialog that could not be shown. Where a key's prompt is the yes, the
+    /// prompt is raised only from then on.
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool>;
     /// Tells the person something; nothing is asked.
     fn tell(&self, text: &str);
 }
@@ -259,9 +265,12 @@ impl Dialogs for Terminal {
         self.dialog(wait, &prompt, |read| read("").and_then(|answer| yes(&answer)))
     }
 
-    fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
         let prompt = format!("\npledge: a request\n{}Approve it? [y/N] ", what.render());
-        self.dialog(wait, &prompt, |read| read("").and_then(|answer| yes(&answer)))
+        self.dialog(wait, &prompt, |read| {
+            shown();
+            read("").and_then(|answer| yes(&answer))
+        })
     }
 
     fn tell(&self, text: &str) {
@@ -289,6 +298,8 @@ pub enum Answer {
     Admission(Admission),
     /// To a presence check or a confirmation.
     Yes(bool),
+    /// A no, once the dialog has been open for a moment.
+    LateNo,
     /// The dialog stays open until it is cancelled or its time is up.
     Hold,
 }
@@ -346,11 +357,24 @@ impl Scripted {
     }
 
     fn yes_or_hold(&self, text: String, wait: &Wait<'_>) -> Outcome<bool> {
-        match self.next(text) {
+        self.shown_yes_or_hold(text, wait, &|| {})
+    }
+
+    /// [`yes_or_hold`](Self::yes_or_hold); a dialog that is answered or held was shown, one that is unavailable not.
+    fn shown_yes_or_hold(&self, text: String, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+        let next = self.next(text);
+        if next != Outcome::Unavailable {
+            shown();
+        }
+        match next {
             Outcome::Answer(Answer::Hold) => self.hold(wait),
+            Outcome::Answer(Answer::LateNo) => {
+                thread::sleep(Duration::from_millis(300));
+                Outcome::Answer(false)
+            }
             other => other.and_then(|answer| match answer {
                 Answer::Yes(y) => Outcome::Answer(y),
-                Answer::Admission(_) | Answer::Hold => Outcome::Unavailable,
+                Answer::Admission(_) | Answer::Hold | Answer::LateNo => Outcome::Unavailable,
             }),
         }
     }
@@ -361,7 +385,7 @@ impl Dialogs for Scripted {
     fn ask_admission(&self, program: &str, what: &Description, _: &Wait<'_>) -> Outcome<Admission> {
         self.next(format!("admission {program}\n{}", what.render())).and_then(|a| match a {
             Answer::Admission(a) => Outcome::Answer(a),
-            Answer::Yes(_) | Answer::Hold => Outcome::Unavailable,
+            Answer::Yes(_) | Answer::Hold | Answer::LateNo => Outcome::Unavailable,
         })
     }
     fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
@@ -370,8 +394,8 @@ impl Dialogs for Scripted {
     fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
         self.yes_or_hold(format!("confirm {question}"), wait)
     }
-    fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
-        self.yes_or_hold(format!("request\n{}", what.render()), wait)
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+        self.shown_yes_or_hold(format!("request\n{}", what.render()), wait, shown)
     }
     fn tell(&self, text: &str) {
         self.shown.lock().expect("lock").push(format!("tell {text}"));

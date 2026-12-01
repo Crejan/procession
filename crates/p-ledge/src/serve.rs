@@ -1,11 +1,14 @@
 //! `pledge serve`: the reader process, with its sockets.
 //!
-//! Starts the key holder as a child, opens the record, binds `agent.sock` and
+//! Starts the key holders as children, opens the record, binds `agent.sock` and
 //! `control.sock` in a directory only the person can enter, and serves them.
 //! `service.sock` is step 3.
+//!
+//! Which key holder and which dialogs it uses is what `config.json` says ([`choose`]), as it was read at the start:
+//! never a request, an argument of a client or the environment.
 
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,24 +20,98 @@ use serde_json::json;
 use crate::agent::known_hosts::KnownHosts;
 use crate::config::Config as Settings;
 use crate::dialog::Dialogs;
+use crate::dialog_process::ProcessDialogs;
 use crate::error::{Error, Result};
 use crate::holder::ChildHolder;
+use crate::holders::Holders;
 use crate::paths::{Paths, ensure_private_dir, ensure_socket_dir};
 use crate::record::Record;
 use crate::shared::{Parts, Shared, system_clock};
 use crate::{agent_conn, control};
+pub use p_act::keygen::Owner;
 use p_act::peer::{Peer, Policy, Throttle};
 
 /// What `pledge serve` needs to start.
 pub struct Config {
     /// Where state and sockets are.
     pub paths: Paths,
-    /// The program that is started as the key holder (`pledge` itself).
+    /// The program that is started as the key holder in files (`pledge` itself).
     pub holder_program: PathBuf,
     /// The `known_hosts` files that name verified hosts.
     pub known_hosts: Vec<PathBuf>,
+    /// The questions on pledge's own terminal: all of them, or with a dialog program all but a request's.
+    pub dialogs: Arc<dyn Dialogs>,
+    /// Who may own a program `config.json` names, and the directories above it: root. A test names itself.
+    pub program_owner: Owner,
+}
+
+/// The key holders and the dialogs of one start.
+pub struct Chosen {
+    /// The key holders, started and agreed.
+    pub holders: Holders,
     /// How the person is asked.
     pub dialogs: Arc<dyn Dialogs>,
+    /// `files` (keys in files, which protect nothing) or `holder` (a key holder that asks).
+    pub form: &'static str,
+}
+
+/// `path` with its links resolved, if only `owner` can change what is started there: a regular file that can be
+/// run, it and every directory above it owned by `owner` and not writable by group or others. The rule is the one
+/// for `ssh-keygen` (`p_act::keygen`).
+///
+/// # Errors
+///
+/// [`Error::Refused`], naming `member` and what is wrong.
+pub fn trusted_program(member: &str, path: &Path, owner: Owner) -> Result<PathBuf> {
+    let refused =
+        |why: String| Error::Refused(format!("{member} in config.json: {}", crate::outside::bounded(&why, 200)));
+    let real = fs::canonicalize(path).map_err(|e| refused(format!("the program cannot be found: {}", e.kind())))?;
+    let look = |at: &Path| fs::metadata(at).map_err(|e| refused(format!("{}: {}", at.display(), e.kind())));
+    let meta = look(&real)?;
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return Err(refused(format!("{} is not a program", real.display())));
+    }
+    if let Some(why) = p_act::keygen::problem(false, meta.uid(), meta.permissions().mode(), owner) {
+        return Err(refused(format!("{}: {why}", real.display())));
+    }
+    for dir in real.ancestors().skip(1) {
+        let meta = look(dir)?;
+        if let Some(why) = p_act::keygen::problem(true, meta.uid(), meta.permissions().mode(), owner) {
+            return Err(refused(format!("{}: {why}", dir.display())));
+        }
+    }
+    Ok(real)
+}
+
+/// Starts what `settings` names: without `key_holder` the holder in files and every question on the terminal, as
+/// before. With it the program is started twice, once for the keys that ask and once for the others
+/// (`adr/mac-process-split.md`); with `dialog` a request is shown by that program. What is named and cannot be
+/// used is an error: pledge then does not start, and never falls back to keys in files.
+///
+/// # Errors
+///
+/// [`Error::Refused`] for a program that is not trusted, [`Error::Io`] or [`Error::Holder`] for a holder that
+/// cannot be started or does not agree.
+pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
+    let Some(named) = &settings.key_holder else {
+        let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys())?;
+        return Ok(Chosen {
+            holders: Holders::one(Box::new(holder)),
+            dialogs: Arc::clone(&config.dialogs),
+            form: "files",
+        });
+    };
+    let program = trusted_program("key_holder", named, config.program_owner)?;
+    // Looked at before anything is started: a dialog that could never be shown is found now, not at a request.
+    let dialog = settings.dialog.as_ref().map(|named| trusted_program("dialog", named, config.program_owner));
+    let dialog = dialog.transpose()?;
+    let asking = ChildHolder::start(&program)?;
+    let quiet = ChildHolder::start(&program)?;
+    let dialogs: Arc<dyn Dialogs> = match dialog {
+        Some(program) => Arc::new(ProcessDialogs::beside(program, Arc::clone(&config.dialogs))),
+        None => Arc::clone(&config.dialogs),
+    };
+    Ok(Chosen { holders: Holders::two(Box::new(asking), Box::new(quiet)), dialogs, form: "holder" })
 }
 
 /// Seconds of wall clock between two trims of the record while `pledge serve` runs; start counts as one.
@@ -47,6 +124,11 @@ const TRIM_CHECK: Duration = Duration::from_secs(3600);
 pub const WARNING: &str = "pledge: development form: the keys are in files under the state directory and a program is \
 identified by the path of its process. This protects nothing against anything that runs as your user, \
 and a presence check is a question on this terminal.";
+
+/// What is printed at start with a key holder that asks.
+pub const HOLDER_NOTICE: &str = "pledge: the keys are held by the key holder that config.json names, and a presence \
+check is its prompt. A program is still identified by the path of its process, and what is asked on this terminal \
+can be answered by whoever types here.";
 
 /// Binds `path` as a Unix socket, mode 0600, replacing a stale one. A socket
 /// that something still listens on is an error.
@@ -77,31 +159,32 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener> {
 /// Whatever stops it from starting: a directory that is not private, a
 /// record another pledge serve holds, a key that cannot be loaded.
 pub fn run(config: Config) -> Result<()> {
-    eprintln!("{WARNING}");
     // Every signature is checked, and every delegation issued, by one ssh-keygen: the system's, at its fixed path.
     p_act::keygen::Keygen::system().map_err(|e| Error::Refused(e.to_string()))?;
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
+    eprintln!("{}", if settings.key_holder.is_some() { HOLDER_NOTICE } else { WARNING });
     ensure_socket_dir(&config.paths.sockets, settings.service_group.is_some())?;
     let (record, _) = Record::open(&config.paths.record(), system_clock())?;
     let agent_socket =
         std::path::absolute(config.paths.agent_socket()).map_err(Error::io("finding the SSH agent socket"))?;
-    let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys())?;
+    let Chosen { holders, dialogs, form } = choose(&settings, &config)?;
     let shared = Arc::new(Shared::new(Parts {
-        holder: Box::new(holder),
+        holders,
         record,
-        dialogs: config.dialogs,
+        dialogs,
         programs_file: config.paths.programs(),
         known_hosts: config.known_hosts,
         state_dir: config.paths.state.clone(),
         work_dir: config.paths.sockets.clone(),
         agent_socket,
+        form,
     })?);
     if let Some(broker) = settings.broker.as_ref() {
         start_broker_link(&shared, broker)?;
     }
     shared.settle_lost();
-    shared.event("started", json!({"form": "files", "version": env!("CARGO_PKG_VERSION")}));
+    shared.event("started", json!({"form": form, "version": env!("CARGO_PKG_VERSION")}));
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
         let mut last = for_trim.now().unix();

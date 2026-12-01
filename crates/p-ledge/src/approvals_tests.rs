@@ -158,21 +158,30 @@ impl Lab {
         holder: Option<Box<dyn crate::holder::KeyHolder>>,
     ) -> Self {
         let material = Material::new();
-        let host = material.host_line();
-        let extra = extra(&material);
-        let setup = move |dir: &std::path::Path| {
-            let mut config = json!({"person": "jan", "hosts": [{"host": "a.example", "key": host}]});
-            config.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
-            crate::testing::write_settings(&dir.join("config.json"), &config.to_string());
-        };
+        let setup = Self::settings(&material, extra(&material));
         let rig = match holder {
             Some(holder) => Rig::live_with_holder([], setup, holder),
             None => Rig::live([], setup),
         };
+        Self::keyed(rig, material, |purpose| if purpose == "delegation" { delegation_type } else { KeyType::Ed25519 })
+    }
+
+    /// Writes a lab's `config.json`: the person, the host of `material`, and `extra`.
+    pub(crate) fn settings(material: &Material, extra: Value) -> impl FnOnce(&std::path::Path) + use<> {
+        let host = material.host_line();
+        move |dir: &std::path::Path| {
+            let mut config = json!({"person": "jan", "hosts": [{"host": "a.example", "key": host}]});
+            config.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            crate::testing::write_settings(&dir.join("config.json"), &config.to_string());
+        }
+    }
+
+    /// A lab on `rig`, whose `config.json` [`settings`](Self::settings) wrote, with the four keys made.
+    pub(crate) fn keyed(rig: Rig, material: Material, key_type: impl Fn(&str) -> KeyType) -> Self {
         for purpose in ["delegation", "confirmed", "automatic", "connection"] {
             rig.shared
                 .create_key(
-                    if purpose == "delegation" { delegation_type } else { KeyType::Ed25519 },
+                    key_type(purpose),
                     KeyMeta {
                         purpose: purpose.into(),
                         program: None,

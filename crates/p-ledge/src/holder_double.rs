@@ -51,6 +51,11 @@ impl Script {
     pub fn prompts(&self) -> Vec<String> {
         self.prompts.lock().expect("lock").clone()
     }
+
+    /// Takes away the answers no prompt came for; how many there were.
+    pub fn take_unasked(&self) -> usize {
+        self.steps.lock().expect("lock").drain(..).count()
+    }
 }
 
 struct Key {
@@ -225,6 +230,7 @@ mod tests {
 
     use super::{Script, ScriptedHolder, Step};
     use crate::approvals_tests::{Agent, INTERNAL, Lab, approval, dialogs, hold, no, refusal};
+    use crate::dialog::{Answer as Scripted, Outcome};
 
     /// A lab with the double, an agent issued with one touch of the delegation key, and `steps` to come.
     fn lab(steps: &[Step]) -> (Lab, Script, Agent) {
@@ -265,10 +271,34 @@ mod tests {
     #[test]
     fn a_no_in_the_dialog_stops_the_prompt_and_is_a_decline() {
         let (mut lab, script, agent) = lab(&[Step::Hold]);
-        lab.rig.dialogs.push(no());
+        lab.rig.dialogs.push(Outcome::Answer(Scripted::LateNo));
         let (request, sig) = lab.make(&agent, &[], INTERNAL);
         assert!(matches!(lab.connect().ask(&request, &sig).outcome, Result_::Declined));
         assert_eq!(script.prompts().len(), 2, "the prompt was raised with the dialog");
+        // A no before the prompt is up: no prompt at all.
+        let (mut lab, script, agent) = self::lab(&[Step::Hold]);
+        lab.rig.dialogs.push(no());
+        let (request, sig) = lab.make(&agent, &[], INTERNAL);
+        assert!(matches!(lab.connect().ask(&request, &sig).outcome, Result_::Declined));
+        assert_eq!(script.prompts().len(), 1, "only the delegation's");
+    }
+
+    /// The trap of one step: a touch must not approve what pledge's dialog did not show.
+    #[test]
+    fn a_dialog_that_cannot_be_shown_or_breaks_stops_the_prompt_and_nothing_is_approved() {
+        // Never shown: the prompt is not raised at all, although the holder would say yes.
+        let (mut lab, script, agent) = lab(&[Step::Yes]);
+        lab.rig.dialogs.push(Outcome::Unavailable);
+        let (request, sig) = lab.make(&agent, &[], INTERNAL);
+        assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::Unavailable);
+        assert_eq!(script.prompts().len(), 1, "only the delegation's: no prompt without the dialog");
+        let entry = &lab.entries()[0];
+        assert!(entry["why"].as_str().is_some_and(|why| why.contains("dialog")), "{entry}");
+        assert!(entry["key"].is_null(), "nothing was signed: {entry}");
+        // Not the person's no: not stored, and the same bytes are asked again.
+        lab.rig.dialogs.push(hold());
+        let answer = lab.connect().ask(&request, &sig);
+        assert_eq!(lab.verifies(&request, approval(&answer)), ApprovalKind::Confirmed);
     }
 
     #[test]

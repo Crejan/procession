@@ -34,12 +34,7 @@ impl KeyHolder for HolderKey<'_> {
 
     fn sign_raw(&self, data: &[u8]) -> Result<RawSignature, SignError> {
         let holder_error = |why: &str| SignError::Holder(why.to_owned());
-        let ending = self.shared.holder.lock().map_err(|_| holder_error("the key holder is not there"))?.sign(
-            self.signing,
-            data,
-            self.ask,
-        );
-        let blob = match ending {
+        let blob = match self.shared.sign(self.signing, data, self.ask) {
             Ending::Done(blob) => blob,
             other => {
                 if let Ok(mut kept) = self.ending.lock() {
@@ -159,7 +154,7 @@ mod tests {
         put_string(&mut data, ring::digest::digest(&ring::digest::SHA512, request).as_ref());
         let wait = crate::dialog::Wait::up_to(std::time::Duration::from_secs(60));
         let ask = crate::holder::Ask { words: "words", wait: &wait };
-        let blob = shared.holder.lock().expect("holder").sign(&key.blob, &data, &ask).done().expect("signs");
+        let blob = shared.sign(&key.blob, &data, &ask).done().expect("signs");
         let before = the_old_writer(&key.blob, "approval-v1@procession", request, &blob);
         let after = sign(shared, &key.blob, &key.blob, Namespace::Approval, request, "words").expect("signs");
         assert_eq!(after, before, "Ed25519 signatures are deterministic: the same bytes");

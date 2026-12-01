@@ -29,6 +29,51 @@ fn a_failed_start_shows_the_exit_status_and_what_pledge_wrote() {
     });
 }
 
+/// A key holder that `config.json` names and that cannot be started: pledge does not start, and never with keys in
+/// files instead.
+#[test]
+fn a_key_holder_that_is_named_and_cannot_be_started_stops_the_start_and_keys_in_files_never_take_its_place() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = Dir::new("form-refused");
+    let (state, sockets) = (dir.join("state"), dir.join("run"));
+    fs::create_dir_all(&state).expect("state dir");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("chmod");
+    // A program the person can change: only root's are started.
+    let own = dir.join("pledge-key-holder");
+    fs::copy("/usr/bin/true", &own).expect("copy");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut cases = vec![("/nonexistent/pledge-key-holder".to_owned(), "cannot be found")];
+    if fs::metadata(&own).expect("meta").uid() != 0 {
+        cases.push((own.display().to_string(), "not by root"));
+    }
+    for (holder, words) in cases {
+        let config = state.join("config.json");
+        fs::write(&config, serde_json::json!({"key_holder": holder}).to_string()).expect("write");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let mut serve = Command::new(PLEDGE);
+        serve.arg("serve").arg("--state-dir").arg(&state).arg("--socket-dir").arg(&sockets);
+        let mut child = serve.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("start");
+        let begun = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                break status;
+            }
+            if begun.elapsed() > PATIENCE {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{words}: pledge serve went on serving");
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut said).expect("read");
+        assert_eq!(status.code(), Some(3), "{said}");
+        assert!(said.contains("key_holder in config.json") && said.contains(words), "{said}");
+        assert!(!state.join("keys").exists(), "{words}: a directory for keys in files was made");
+        assert!(!sockets.join("agent.sock").exists(), "{words}: a socket was bound");
+    }
+}
+
 #[test]
 fn it_says_at_start_that_the_form_protects_nothing() {
     let server = Server::start("warning", None);

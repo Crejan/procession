@@ -27,7 +27,6 @@ use crate::config::{BrokerEntry, Config};
 use crate::control::{Code, presence_within};
 use crate::dialog::{Description, Outcome, Wait};
 use crate::enrolment::{Enrolment, Keys};
-use crate::holder::KeyType;
 use crate::serve::{LinkPlan, start_link};
 use crate::setup_code::{SetupCode, wipe_string};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
@@ -186,7 +185,8 @@ fn check(shared: &Shared, content: &Content) -> Result<(Case, Map<String, Value>
     let (members, on_disk) = read_config(&shared.config_file())?;
     differs(&on_disk, content).map_or(Ok(()), Err)?;
     let keys = shared.keys.read().map_err(|_| Code::Unavailable)?.clone();
-    let made_for = |key: &KeyInfo, purpose| key.meta.as_ref().is_some_and(|meta| meta.purpose == purpose);
+    // Only the keys pledge made count, and only they are named: what a holder merely lists is not there.
+    let made_for = |key: &KeyInfo, purpose| key.own && key.meta.as_ref().is_some_and(|meta| meta.purpose == purpose);
     let keys = PURPOSES.map(|purpose| keys.iter().filter(|key| made_for(key, purpose)).collect::<Vec<_>>());
     if keys.iter().all(Vec::is_empty) {
         return Ok((Case::First, members));
@@ -290,8 +290,7 @@ fn ask(shared: &Shared, content: &Content, case: &Case, gone: &(dyn Fn() -> bool
     let question = Description { title: words.clone(), fields }.render();
     let question = question.trim();
     let wait = Wait { timeout: crate::control::PRESENCE_TIMEOUT, cancelled: gone };
-    let asks = shared.holder.lock().map_err(|_| Code::Unavailable)?.asks();
-    if asks {
+    if shared.holders.asks() {
         match shared.dialogs.confirm(question, &wait) {
             Outcome::Answer(true) => {}
             Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
@@ -303,11 +302,12 @@ fn ask(shared: &Shared, content: &Content, case: &Case, gone: &(dyn Fn() -> bool
     }
 }
 
+/// The four keys, each the one its `create` returned: the enrolment names these and no other.
 fn make_keys(shared: &Shared) -> Result<[KeyInfo; 4], Code> {
     let mut made = Vec::new();
     for purpose in PURPOSES {
         let key = shared
-            .create_key(KeyType::Ed25519, KeyMeta::of_purpose(purpose))
+            .create_key(shared.default_key_type(), KeyMeta::of_purpose(purpose))
             .map_err(|e| unfinished(shared, &format!("the {purpose} key could not be made: {e}")))?;
         shared.event("key-created", json!({"purpose": purpose, "key_fingerprint": key.fingerprint}));
         made.push(key);

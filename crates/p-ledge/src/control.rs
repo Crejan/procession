@@ -415,10 +415,17 @@ fn key_json(key: &KeyInfo) -> Value {
         "created": meta.map_or("", |m| m.created.as_str()),
         "program": meta.and_then(|m| m.program.clone()),
         "use": meta.and_then(|m| m.use_.clone()),
+        "protection": if key.protection == Protection::Presence { "presence" } else { "none" },
+        "ended": key.ended,
+        "own": key.own,
     })
 }
 
+/// Every key a holder lists, pledge's own or not, as it stands now where the holders are free to say.
 fn keys_list(shared: &Shared) -> Result<Value, Code> {
+    if let Err(e) = shared.refresh_keys() {
+        eprintln!("pledge: the keys could not be listed again: {e}");
+    }
     let keys = shared.keys.read().map_err(|_| Code::Unavailable)?;
     Ok(json!({"keys": keys.iter().map(key_json).collect::<Vec<_>>()}))
 }
@@ -431,15 +438,13 @@ fn presence(shared: &Shared, question: &str) -> Result<(), Code> {
 
 /// [`presence`], within `wait`.
 pub(crate) fn presence_within(shared: &Shared, question: &str, wait: &Wait<'_>) -> Result<(), Code> {
-    let mut holder = shared.holder.lock().map_err(|_| Code::Unavailable)?;
-    if holder.asks() {
-        return match holder.check(&Ask { words: question, wait }) {
+    if shared.holders.asks() {
+        return match shared.check(&Ask { words: question, wait }) {
             Ending::Done(()) => Ok(()),
             Ending::Declined | Ending::Closed(_) => Err(Code::PresenceDenied),
             Ending::CannotAskNow | Ending::Failed(_) | Ending::KeyEnded => Err(Code::Unavailable),
         };
     }
-    drop(holder);
     match shared.dialogs.confirm(question, wait) {
         Outcome::Answer(true) => Ok(()),
         Outcome::Answer(false) | Outcome::Timeout => Err(Code::PresenceDenied),
@@ -463,9 +468,13 @@ fn is_fingerprint(text: &str) -> bool {
 
 fn keys_create(shared: &Shared, args: CreateArgs) -> Result<Value, Code> {
     let key_type = match args.key_type.as_deref() {
-        None => KeyType::Ed25519,
+        None => shared.default_key_type(),
         Some(name) => KeyType::from_name(name).ok_or(Code::BadArguments)?,
     };
+    // A holder that asks makes P-256 keys only (`doc/holder-protocol.md`, section 4.1): said before anyone is asked.
+    if shared.form == "holder" && key_type != KeyType::EcdsaP256 {
+        return Err(Code::BadArguments);
+    }
     let (meta, question) = match args.purpose.as_str() {
         "shared" => {
             if args.program.is_some() || args.user.is_some() || args.host_key.is_some() {

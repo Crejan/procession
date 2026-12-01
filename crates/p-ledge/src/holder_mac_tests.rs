@@ -38,7 +38,7 @@ fn newest_source(mac: &Path) -> SystemTime {
 
 /// The program with the fake, if it is built and not older than its sources. Otherwise the test says SKIPPED, and
 /// fails instead under `PLEDGE_REQUIRE_SWIFT_HOLDER` (set, not empty, not `0`).
-fn program() -> Option<PathBuf> {
+pub(crate) fn program() -> Option<PathBuf> {
     let mac = Path::new(env!("CARGO_MANIFEST_DIR")).join("mac");
     let program = mac.join("build/pledge-key-holder-fake");
     let why = match fs::metadata(&program).and_then(|m| m.modified()) {

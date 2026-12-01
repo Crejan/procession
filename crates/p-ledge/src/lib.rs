@@ -8,7 +8,8 @@
 //!   reads, checks, decides, asks and records (step 2, keys in files).
 //! - [`record`], [`dialog`], [`mute`], [`paths`], [`peer`], [`cli`]: the rest
 //!   of `pledge serve` and its command line. [`dialog_process`]: the dialogs
-//!   shown by a program of their own, which nothing chooses yet.
+//!   shown by a program of their own. [`holders`]: the one key holder, or the
+//!   two of a Mac. [`own_keys`]: the keys pledge made, written down.
 //!
 //! - [`approvals`], [`service_conn`], [`agents`], [`issue`], [`delegations`],
 //!   [`answers`], [`config`], [`seam`]: approvals with keys in
@@ -40,10 +41,12 @@ pub mod dialog_process;
 pub mod enrolment;
 pub mod error;
 pub mod holder;
+pub mod holders;
 pub mod issue;
 pub mod known_services;
 pub mod mute;
 pub mod outside;
+pub mod own_keys;
 pub mod paths;
 pub mod peer;
 pub mod policy;
@@ -72,6 +75,8 @@ mod broker_tls_tests;
 mod holder_double;
 #[cfg(test)]
 mod known_services_tests;
+#[cfg(test)]
+mod mac_form_tests;
 #[cfg(test)]
 mod outside_tests;
 #[cfg(test)]

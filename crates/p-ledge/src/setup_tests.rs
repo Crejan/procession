@@ -681,7 +681,8 @@ fn a_purpose_without_a_key_or_with_two_or_with_one_that_is_over_names_none() {
     }
     rig.dialogs.push(YES);
     let wait = Wait::up_to(Duration::from_secs(5));
-    rig.shared.holder.lock().expect("holder").sign(&key.blob, b"x", &Ask { words: "sign", wait: &wait });
+    let holder = rig.shared.holders.of(key.protection);
+    holder.lock().expect("holder").sign(&key.blob, b"x", &Ask { words: "sign", wait: &wait });
     assert_eq!(error(&setup(&rig, &new_bundle())), "key-ended");
     assert_eq!(requests(&rig), 0);
 }
@@ -747,7 +748,8 @@ fn what_changes_while_a_set_up_pledge_asks_is_looked_at_again() {
             |s| {
                 let key = s.key_with_purpose("automatic").expect("key");
                 let wait = Wait::up_to(Duration::from_secs(5));
-                s.holder.lock().expect("holder").retire(&key.blob, &Ask { words: "retire", wait: &wait });
+                let holder = s.holders.of(key.protection);
+                holder.lock().expect("holder").retire(&key.blob, &Ask { words: "retire", wait: &wait });
             },
             "already-exists",
             3,
@@ -1168,6 +1170,106 @@ fn status_shows_what_there_is_and_asks_nobody() {
     }
     assert!(!has_code(&status.to_string()));
     assert_eq!(rig.shown().len(), asked, "nobody is asked");
+}
+
+/// The four keys an enrolment request names, as public key lines, in the order of [`PURPOSES`].
+fn named(reply: &Value) -> [String; 4] {
+    let file = STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64");
+    let keys = Enrolment::open(&file, &code()).expect("the request reads and its signature verifies").keys;
+    [keys.confirmed, keys.automatic, keys.delegation, keys.connection].map(|key| key.to_string())
+}
+
+#[test]
+fn a_key_the_holder_lists_that_pledge_did_not_make_is_never_named_to_a_site_and_never_used() {
+    use crate::holder::{Ending, KeyHolder as _, KeyPurpose};
+    // Before pledge's first start another program put four keys where the holder keeps its own: they read as its own.
+    let (mut holder, script) = ScriptedHolder::new();
+    let mut planted = Vec::new();
+    for purpose in PURPOSES {
+        let kept = KeyPurpose::from_name(purpose).expect("purpose");
+        let meta = serde_json::to_vec(&KeyMeta::of_purpose(purpose)).expect("meta");
+        planted.push(holder.create(KeyType::EcdsaP256, &meta, kept.fitting(), kept).expect("planted"));
+    }
+    let rig = Rig::with_holder([YES], Box::new(holder));
+    let listed = rig.shared.keys.read().expect("keys").clone();
+    assert_eq!(listed.len(), 4, "shown");
+    assert!(listed.iter().all(|key| !key.own && !key.usable()), "and not pledge's");
+    assert!(PURPOSES.iter().all(|purpose| rig.shared.key_with_purpose(purpose).is_none()));
+    // Never used: the holder does not hear of the signature.
+    script.push(Step::Yes);
+    let wait = Wait::up_to(Duration::from_secs(5));
+    let ending = rig.shared.sign(&planted[0], b"data", &Ask { words: "sign", wait: &wait });
+    assert!(matches!(ending, Ending::Failed(_)), "{ending:?}");
+    assert_eq!(script.take_unasked(), 1, "the holder was asked to sign with a key pledge did not make");
+    // A setup makes its own four and names exactly the ones `create` returned.
+    script.push(Step::Yes);
+    let reply = setup(&rig, &bundle());
+    assert_eq!(reply["result"], "ok", "{reply}");
+    stop(&rig);
+    let first = named(&reply);
+    for blob in &planted {
+        let half = STANDARD.encode(blob);
+        assert!(first.iter().all(|line| !line.contains(&half)), "a planted key was named to the site");
+    }
+    for (purpose, line) in PURPOSES.iter().zip(&first) {
+        let made = rig.shared.key_with_purpose(purpose).expect("made");
+        assert!(made.own && made.public_line().starts_with(line.as_str()), "{purpose}: {line}");
+    }
+    // Named again, they are the same four: from what pledge wrote down, with the planted ones still listed.
+    assert_eq!(rig.shared.keys.read().expect("keys").len(), 8);
+    rig.dialogs.push(YES);
+    script.push(Step::Yes);
+    let again = setup(&rig, &new_bundle());
+    assert_eq!(again["data"]["again"], true, "{again}");
+    assert_eq!(named(&again), first);
+}
+
+#[test]
+fn a_state_from_before_takes_the_keys_the_record_shows_pledge_made_and_no_other() {
+    let mut rig = Rig::new([YES]);
+    // Made on the person's word, with its event in the record.
+    assert_eq!(call(&rig, "keys.create", &json!({"purpose": "confirmed"}))["result"], "ok");
+    // In the holder, and nothing in the record says that pledge made it.
+    rig.key(KeyMeta::of_purpose("automatic"));
+    let written = rig.dir.path().join(crate::own_keys::FILE_NAME);
+    fs::remove_file(&written).expect("a state from before has no such file");
+    rig.restart();
+    let own = |rig: &Rig| -> Vec<(String, bool)> {
+        let keys = rig.shared.keys.read().expect("keys");
+        let mut own: Vec<_> = keys.iter().map(|key| (key.meta.clone().expect("meta").purpose, key.own)).collect();
+        own.sort();
+        own
+    };
+    let expected = [("automatic".to_owned(), false), ("confirmed".to_owned(), true)];
+    assert_eq!(own(&rig), expected);
+    assert!(rig.shared.key_with_purpose("automatic").is_none(), "what the record does not show is not used");
+    // Once: the file is there now, and what it says holds from then on.
+    assert!(written.exists());
+    rig.restart();
+    assert_eq!(own(&rig), expected);
+}
+
+/// The key holder for a Mac, built with its fake, as the two processes `pledge serve` starts.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_setup_through_the_swift_holders_makes_four_p256_keys_and_names_exactly_those() {
+    use crate::holder::{ChildHolder, KeyHolder, Protection};
+    let Some(program) = crate::holder::mac_tests::program() else { return };
+    let start = || -> Box<dyn KeyHolder> { Box::new(ChildHolder::start(&program).expect("the holder starts")) };
+    let holders = crate::holders::Holders::two(start(), start());
+    let rig = Rig::with_holders(holders, |scripted| scripted, false, |_| {});
+    // The question on the terminal, then the holder's check, which the fake answers with yes.
+    rig.dialogs.push(YES);
+    let reply = setup(&rig, &bundle());
+    assert_eq!(reply["result"], "ok", "{reply}");
+    stop(&rig);
+    let asks = [Protection::Presence, Protection::None, Protection::Presence, Protection::None];
+    for ((purpose, line), protection) in PURPOSES.iter().zip(named(&reply)).zip(asks) {
+        let made = rig.shared.key_with_purpose(purpose).expect("made");
+        assert!(line.starts_with("ecdsa-sha2-nistp256 "), "{purpose}: {line}");
+        assert!(made.public_line().starts_with(&line), "{purpose}: the request names another key");
+        assert_eq!((made.protection, made.own), (protection, true), "{purpose}");
+    }
 }
 
 #[test]

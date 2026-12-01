@@ -31,13 +31,16 @@ pub struct Verb {
 /// The verbs, in the help's order. `key-holder` is not listed: `pledge serve`
 /// starts it.
 pub const VERBS: &[Verb] = &[
-    Verb { name: "serve", summary: "run pledge: the SSH agent socket, the dialogs, the record (keys in files)" },
+    Verb {
+        name: "serve",
+        summary: "run pledge: the SSH agent socket, the dialogs, the record (keys in files, or in the key holder config.json names)",
+    },
     Verb {
         name: "setup",
         summary: "set pledge up from a site bundle and its one-time code: four keys, config.json, the enrolment request",
     },
     Verb { name: "status", summary: "who and what this pledge is set up for, and how it stands with the broker" },
-    Verb { name: "keys", summary: "list the keys, make one (shared, bound), retire one" },
+    Verb { name: "keys", summary: "list the keys with their protection and how each stands, make one, retire one" },
     Verb { name: "programs", summary: "list the local programs and admit, block or forget one" },
     Verb {
         name: "agents",
@@ -65,7 +68,7 @@ pub fn usage() -> String {
          agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
          history  [--type T] [--result R] [--format json] [--verify]\n\
          \nhistory: `approved` means this machine signed, not that the action was done; what ran is in the service's own log, joined by the call's identifier\n\
-         \nall but serve take [--state-dir D] [--socket-dir D]; types: ed25519 (default), ecdsa-p256\n",
+         \nall but serve take [--state-dir D] [--socket-dir D]; types: ed25519 (the default with keys in files), ecdsa-p256 (the only one of a key holder that asks)\n",
     );
     text
 }
@@ -178,7 +181,15 @@ fn serve_verb(mut args: Vec<String>) -> Done {
     }
     no_more(&args)?;
     let holder_program = std::env::current_exe().map_err(Error::io("finding the pledge program"))?;
-    serve::run(ServeConfig { paths, holder_program, known_hosts, dialogs: Arc::new(Terminal::stdio()) })?;
+    // The programs config.json names are root's, and no option or variable says otherwise.
+    let program_owner = serve::Owner::Root;
+    serve::run(ServeConfig {
+        paths,
+        holder_program,
+        known_hosts,
+        dialogs: Arc::new(Terminal::stdio()),
+        program_owner,
+    })?;
     Ok(0)
 }
 
@@ -234,6 +245,29 @@ pub(crate) fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
     Ok(Client::connect(&paths.control_socket())?)
 }
 
+/// What `pledge keys list` says below a list with a key that is not pledge's own.
+pub const NOT_OWN_LEGEND: &str = "pledge: `not-own` is a key the key holder lists and pledge did not make: it is never used and never named to a site. `pledge keys retire FINGERPRINT` deletes it.";
+
+/// The lines of `pledge keys list`. For each key one line as before: its purpose, its fingerprint, its public line
+/// (what reads the list by its columns goes on reading it). Under it, indented: whether the key asks the person at
+/// every signature (`presence`) or not (`none`), and how it stands (`usable`, `ended`: the key holder no longer
+/// signs with it, `not-own`: pledge did not make it).
+#[must_use]
+pub(crate) fn keys_text(data: &Value) -> String {
+    let mut text = String::new();
+    for key in data["keys"].as_array().into_iter().flatten() {
+        let show = |name: &str| outside::text(key[name].as_str().unwrap_or(""));
+        let stands = match (key["own"] == false, key["ended"] == true) {
+            (true, _) => "not-own",
+            (false, true) => "ended",
+            (false, false) => "usable",
+        };
+        text.push_str(&format!("{:<7} {}  {}\n", show("purpose"), show("fingerprint"), show("public")));
+        text.push_str(&format!("        {}, {stands}\n", show("protection")));
+    }
+    text
+}
+
 fn keys_verb(mut args: Vec<String>) -> Done {
     let paths = paths(&mut args)?;
     let json_out = take_value(&mut args, "--format").as_deref() == Some("json");
@@ -247,9 +281,9 @@ fn keys_verb(mut args: Vec<String>) -> Done {
             if json_out {
                 println!("{}", outside::json(&data));
             } else {
-                for key in data["keys"].as_array().into_iter().flatten() {
-                    let show = |name: &str| outside::text(key[name].as_str().unwrap_or(""));
-                    println!("{:<7} {}  {}", show("purpose"), show("fingerprint"), show("public"));
+                print!("{}", keys_text(&data));
+                if data["keys"].as_array().into_iter().flatten().any(|key| key["own"] == false) {
+                    eprintln!("{NOT_OWN_LEGEND}");
                 }
             }
             Ok(0)

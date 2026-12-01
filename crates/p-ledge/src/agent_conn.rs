@@ -63,7 +63,7 @@ pub(crate) fn list_identities(shared: &Shared, program: Option<&str>) -> Vec<u8>
     // `ssh-add -l` prints it as it is), never refused over its comment.
     let comments: Vec<(&KeyInfo, String)> = keys
         .iter()
-        .filter(|key| offered.contains(&key.fingerprint))
+        .filter(|key| key.usable() && offered.contains(&key.fingerprint))
         .map(|key| (key, crate::outside::bounded(key.meta.as_ref().map_or("", |m| m.comment.as_str()), 200)))
         .collect();
     let identities: Vec<Identity<'_>> =
@@ -121,7 +121,9 @@ struct Attempt<'a> {
 }
 
 fn sign(shared: &Shared, program: Option<&str>, session: &Session, key_blob: &[u8], data: &[u8]) -> Vec<u8> {
-    let key = shared.keys.read().ok().and_then(|keys| keys.iter().find(|key| key.blob == key_blob).cloned());
+    // A key that ended, or that pledge did not make, is none of pledge's keys here.
+    let key =
+        shared.keys.read().ok().and_then(|keys| keys.iter().find(|key| key.blob == key_blob && key.usable()).cloned());
     let unreadable = || Use::Unreadable { data_hash: hash_line(data), data_len: data.len() };
     // 1. Data the SSH agent cannot interpret is refused, whichever program asked.
     let content = match SignContent::parse(data, &[key_blob]) {
@@ -235,10 +237,10 @@ fn decide(
     }
     let words = prompt_words(content, verified_host);
     let ask = Ask { words: &words, wait: &wait };
-    match shared.holder.lock().map(|mut holder| holder.sign(key_blob, data, &ask)) {
-        Ok(Ending::Done(signature)) => End::Approved(signature),
-        Ok(Ending::Declined) => declined(shared, program),
-        Ok(Ending::Closed(Closed::Deadline)) => End::Expired,
+    match shared.sign(key_blob, data, &ask) {
+        Ending::Done(signature) => End::Approved(signature),
+        Ending::Declined => declined(shared, program),
+        Ending::Closed(Closed::Deadline) => End::Expired,
         _ => End::Refused("unavailable"),
     }
 }

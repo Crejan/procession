@@ -23,8 +23,9 @@ pub fn of(shared: &Shared) -> Value {
         "version": version::VERSION,
         "release": version::release(),
         "commit": version::COMMIT,
-        "form": "files",
-        "protects_nothing": "keys are in files and the person is identified by the program's path",
+        "form": shared.form,
+        "protects_nothing": (shared.form == "files")
+            .then_some("keys are in files and the person is identified by the program's path"),
         "person": config.person,
         "site": config.broker.as_ref().and_then(|broker| broker.site.clone()),
         "broker": broker(shared),
