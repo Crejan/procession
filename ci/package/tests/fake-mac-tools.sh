@@ -1,12 +1,15 @@
 #!/bin/sh
-# STAND-INS for gh, security, codesign, pkgbuild, pkgutil, xcrun (notarytool, stapler), spctl, xcodebuild, cargo, rustc and
-# ci/package/package.sh, for tests/run-tests.sh only; the name it is called by says which one it is. They sign nothing, build
-# nothing, reach no keychain and no network. THEY PROVE NOTHING ABOUT APPLE'S TOOLS, GITHUB, CARGO OR THE REAL package.sh: not
-# their flags, not their output, not their exit codes. They let sign-mac.sh's and build-mac.sh's own flow run: its order, its
-# arguments, what it refuses. productsign, curl and xcode-select are here only to be noticed: neither script calls them.
+# STAND-INS for gh, security, codesign, pkgbuild, pkgutil, xcrun (notarytool, stapler), spctl, xcodebuild, cargo, rustc,
+# mktemp and ci/package/package.sh, for tests/run-tests.sh only; the name it is called by says which one it is. They sign
+# nothing, build nothing, reach no keychain and no network. THEY PROVE NOTHING ABOUT APPLE'S TOOLS, GITHUB, CARGO OR THE REAL
+# package.sh: not their flags, not their output, not their exit codes. They let sign-mac.sh's and build-mac.sh's own flow run:
+# its order, its arguments, what it refuses. productsign, curl and xcode-select are here only to be noticed: neither script
+# calls them. mktemp makes build-mac.sh's temporary directory in the test's state, not under /tmp, and names it in
+# $FAKE_STATE/tmp.
 #
 # Every call goes to $FAKE_STATE/calls, one line, each argument in brackets; xcodebuild, cargo and package.sh also say in
-# $FAKE_STATE/env where they ran and what they were given. State: identities-codesigning and identities (what security lists),
+# $FAKE_STATE/env where they ran and what they were given: tmp is the mode of their TMPDIR if that is the directory mktemp
+# made, stdin the number of bytes on their standard input. State: identities-codesigning and identities (what security lists),
 # sig.NAME (how codesign signed NAME), pkg (how pkgbuild signed), payload (what it packed), repo/releases/TAG (assets, draft:
 # true or false, target), repo/tags (lines: name type sha), repo/objects (lines: object sha type sha).
 # What the test can ask for, through the environment:
@@ -36,7 +39,11 @@ has() { n=$1; shift; for a in "$@"; do [ "$a" = "$n" ] && return 0; done; return
 last() { for a in "$@"; do :; done; printf '%s\n' "$a"; }
 unknown() { echo "stand-in: unknown call: $TOOL $*" >&2; exit 64; }
 # given WORDS: a line of $FAKE_STATE/env.
-given() { echo "$* pwd=$PWD target=${CARGO_TARGET_DIR:-} developer=${DEVELOPER_DIR:-} locale=${LC_ALL-unset}" >> "$FAKE_STATE/env"; }
+given() {
+  tmp="not the one mktemp made"
+  if [ -n "${TMPDIR:-}" ] && [ "$TMPDIR" = "$(cat "$FAKE_STATE/tmp" 2> /dev/null)" ] && [ -d "$TMPDIR" ]; then tmp=$(stat -f %Lp "$TMPDIR"); fi
+  echo "$* pwd=$PWD target=${CARGO_TARGET_DIR:-} developer=${DEVELOPER_DIR:-} locale=${LC_ALL-unset} tmp=$tmp stdin=$(wc -c | tr -d ' ')" >> "$FAKE_STATE/env"
+}
 
 case "$TOOL" in
   security)
@@ -126,6 +133,10 @@ case "$TOOL" in
     fails xcodebuild && { echo "stand-in: xcodebuild cannot answer" >&2; exit 1; }
     echo "Xcode 0.0 (stand-in)"
     echo "Build version STANDIN" ;;
+
+  mktemp)
+    [ "$*" = "-d /tmp/pb.XXXXXX" ] || unknown "$@"
+    /usr/bin/mktemp -d "$FAKE_STATE/pb.XXXXXX" | tee "$FAKE_STATE/tmp" ;;
 
   rustc)
     [ "$*" = --version ] || unknown "$@"

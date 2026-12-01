@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests of build-mac.sh's and sign-mac.sh's own flow, on a Mac, against stand-ins for Apple's tools, gh, cargo, rustc and
-# package.sh (fake-mac-tools.sh):
+# Tests of build-mac.sh's and sign-mac.sh's own flow, on a Mac, against stand-ins for Apple's tools, gh, cargo, rustc, mktemp
+# and package.sh (fake-mac-tools.sh):
 #   sh ci/package/tests/run-tests.sh
 # What each refuses, in which order it calls what, with which arguments, what it prints, and that nothing is published after a
 # STOP. WHAT THIS DOES NOT TEST: anything of Apple, GitHub, cargo or the real package.sh. The stand-ins do not model them: that
@@ -45,7 +45,7 @@ PROFILE="my notary profile"
 
 BIN=$T/bin
 mkdir "$BIN"
-for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl xcodebuild xcode-select cargo rustc package.sh; do
+for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl xcodebuild xcode-select cargo rustc mktemp package.sh; do
   cp "$HERE/fake-mac-tools.sh" "$BIN/$tool"; chmod 0755 "$BIN/$tool"
 done
 SYSTEM=/usr/bin:/bin:/usr/sbin:/sbin
@@ -82,7 +82,7 @@ mkdir "$T/scratch"
 built() {
   dir=$1; shift
   rm -rf "$dir"; mkdir -p "$dir"
-  env FAKE_STATE="$T/scratch" FAKE_BUILT_COMMIT="$COMMIT" "$@" sh "$BIN/package.sh" --release "$TAG" --out "$dir" > /dev/null \
+  env FAKE_STATE="$T/scratch" FAKE_BUILT_COMMIT="$COMMIT" "$@" sh "$BIN/package.sh" --release "$TAG" --out "$dir" > /dev/null < /dev/null \
     || { echo "STOP: the stand-in for package.sh failed: nothing more is run"; exit 2; }
 }
 built "$T/built"
@@ -116,12 +116,14 @@ fresh() {
   PKG=$W/release/procession-$TAG-arm64.pkg
 }
 signable() { fresh; mkdir -p "$M"; cp -R "$T/built" "$B"; }
-# run [VARIABLE=VALUE...] COMMAND...: one run; its output in SCREEN, its exit code in RC. The kernel ends a run that loops: no
-# file over 1 MiB (macOS's /bin/sh counts -f in KiB), no process over 10 s of CPU. Such a run is a failed case.
+# run [VARIABLE=VALUE...] COMMAND...: one run; its output in SCREEN, its exit code in RC, a typed line on its standard input.
+# The kernel ends a run that loops: no file over 1 MiB (macOS's /bin/sh counts -f in KiB), no process over 10 s of CPU. Such a
+# run is a failed case.
+echo "typed at the terminal" > "$T/typed"
 run() {
   SCREEN=$T/$N/screen
   # shellcheck disable=SC3045 # -t is not POSIX; the /bin/sh of macOS, where this runs, has it.
-  ( ulimit -f 1024 && ulimit -t 10 || exit 99; exec env PATH="$BIN:$SYSTEM" HOME="$H" FAKE_STATE="$S" "$@" ) > "$SCREEN" 2>&1
+  ( ulimit -f 1024 && ulimit -t 10 || exit 99; exec env PATH="$BIN:$SYSTEM" HOME="$H" FAKE_STATE="$S" "$@" ) > "$SCREEN" 2>&1 < "$T/typed"
   RC=$?
   case "$RC" in
     99) echo "STOP: the limits of a run cannot be set: nothing more is run"; exit 2 ;;
@@ -155,6 +157,10 @@ refused() {
   else bad "$1: exit code $RC, no STOP with '$2'"; sed 's/^/    | /' "$SCREEN"; fi
   same "$1: nothing is called" "$(grep -cv '^xcrun \[--find\]' "$S/calls" 2> /dev/null | grep -v '^0$')" ""
 }
+# tmp_gone WHAT: build-mac.sh made its temporary directory, and it is there no more.
+tmp_gone() { if [ -s "$S/tmp" ] && [ ! -e "$(cat "$S/tmp")" ]; then ok "$1"; else bad "$1: $(cat "$S/tmp" 2> /dev/null) was not made or is still there"; fi; }
+# no_work_dir WHAT: nothing lies where build-mac.sh has its work directory, so the next start is not refused.
+no_work_dir() { same "$1" "$(names "$H/procession-archives/$TAG")" ""; }
 
 # -- build-mac.sh ----------------------------------------------------------------------------------------------------------
 echo "== build-mac.sh: a run without --publish"
@@ -172,10 +178,14 @@ pledge --version"
 same "the order of the calls: the release, Xcode, the tests, then package.sh" "$(order)" "$UNTIL_PLEDGE"
 unpublished "without --publish nothing is published"
 has "the tests are the workspace's, locked and offline" "$S/calls" "cargo [test] [--workspace] [--locked] [--offline] [--no-fail-fast]"
+hasnot "without --skip-test no test is left out" "$S/calls" "[--skip]"
+hasnot "and nothing says that one was" "$SCREEN" "left out"
 has "package.sh is given the tag and the out directory" "$S/calls" "package.sh [--offline] [--release] [$TAG] [--out] [$M/out]"
-GIVEN="pwd=$M/src target=$M/src/target developer=$XCODE locale=${LC_ALL-unset}"
-same "the build runs in the clone, builds there, with Xcode's directory and the locale of the start" "$(tr '\n' ';' < "$S/env")" \
-  "xcodebuild developer=$XCODE;cargo fetch $GIVEN;cargo test $GIVEN;package.sh $GIVEN;"
+GIVEN="pwd=$M/src target=$M/src/target developer=$XCODE locale=${LC_ALL-unset} tmp=700 stdin=0"
+same "the build runs in the clone, builds there, with Xcode's directory, the locale of the start, the run's own TMPDIR (0700), no standard input" \
+  "$(tr '\n' ';' < "$S/env")" "xcodebuild developer=$XCODE;cargo fetch $GIVEN;cargo test $GIVEN;package.sh $GIVEN;"
+has "the temporary directory is asked for under /tmp, with a short name" "$S/calls" "mktemp [-d] [/tmp/pb.XXXXXX]"
+tmp_gone "and it is removed at the end"
 same "the clone is at the tag's commit, not at the checkout's" "$(git -C "$M/src" rev-parse HEAD)" "$COMMIT"
 same "and holds nothing of the checkout that is not in that commit" "$(names "$M/src")" ".git ci "
 same "nothing is written in the checkout" "$(git -C "$CHECKOUT" status --porcelain | tr '\n' ' ')" "?? untracked "
@@ -221,6 +231,25 @@ fresh; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "an option it does no
 fresh; mkdir -p "$M"; echo old > "$M/old"; make
 refused "a work directory that is not empty" "is not empty"
 same "what lies in it is untouched" "$(ls "$M")" old
+for t in a-b 'a b' 'a*' ''; do
+  fresh; start "$TAG" --repo "$REPO" --skip-test "$t"; refused "--skip-test '$t'" "--skip-test takes the full name"
+done
+fresh; start "$TAG" --repo "$REPO" --skip-test; refused "--skip-test without a name" "--skip-test needs"
+
+echo "== build-mac.sh: --skip-test"
+fresh; start "$TAG" --repo "$REPO" --skip-test a_test --skip-test of::a_module::tests::one
+same "exit code 0" "$RC" 0
+[ "$RC" = 0 ] || sed 's/^/    | /' "$SCREEN"
+SAID="left out by --skip-test: a_test;left out by --skip-test: of::a_module::tests::one;"
+has "each name is handed to the test programs as a skip of the whole name" "$S/calls" \
+  "cargo [test] [--workspace] [--locked] [--offline] [--no-fail-fast] [--] [--exact] [--skip] [a_test] [--skip] [of::a_module::tests::one]"
+same "it is said at the test step" "$(sed -n '/^== 5\./,/^== 6\./p' "$SCREEN" | grep '^left out' | tr '\n' ';')" "$SAID"
+same "and again before the last line" "$(tail -n 3 "$SCREEN" | sed '$d' | tr '\n' ';')" "$SAID"
+same "and in the log, by itself and at the head of what the tests printed" \
+  "$(tr '\n' ';' < "$M/log/left-out")$(head -n 2 "$M/log/test" | tr '\n' ';')" "$SAID$SAID"
+fresh; start "$TAG" --repo "$REPO" --skip-test a_test --publish
+same "with --publish it is said before the address, which stays the last line" "$RC $(tail -n 2 "$SCREEN" | tr '\n' ';')" \
+  "0 left out by --skip-test: a_test;   https://github.example/releases/tag/$UNSIGNED;"
 
 echo "== build-mac.sh: the tag and its release"
 fresh; echo "$TAG commit $OTHER" > "$S/repo/tags"; make_public
@@ -229,6 +258,8 @@ fresh; start "$TAG-2" --repo "$REPO" --publish
 stopped "a tag GitHub has and the checkout has not" "has no tag $TAG-2"; unbuilt "no tag in the checkout: nothing is built"
 fresh; rm -r "$S/repo/releases/$TAG"; make_public
 stopped "no release of the tag yet" "has no release $TAG"; unbuilt "no release yet: nothing is built"
+no_work_dir "no release yet: the work directory is taken away again, so the next start is not refused"
+tmp_gone "no release yet: the temporary directory is removed"
 fresh; echo true > "$S/repo/releases/$TAG/draft"; make_public
 stopped "a release that is still a draft" "is not published with exactly"; unbuilt "a draft: nothing is built"
 
@@ -236,7 +267,7 @@ echo "== build-mac.sh: Xcode, Rust, the tests"
 fresh; make_public FAKE_FAIL=xcodebuild
 stopped "Xcode does not answer" "Xcode does not answer"
 has "Xcode does not answer: it says what the operator runs for the licence" "$SCREEN" "xcodebuild -license accept"
-same "Xcode does not answer: nothing is cloned" "$(names "$M")" "fetched log out unpacked "
+no_work_dir "Xcode does not answer: nothing is cloned, and the work directory is taken away again"
 fresh; make_public FAKE_RUSTC=1.96.0
 stopped "another Rust than ci/linux/run.sh of the tag names" "this is not Rust 1.97.0"
 hasnot "another Rust: nothing is fetched or tested" "$S/calls" "cargo ["
@@ -244,6 +275,8 @@ fresh; make_public FAKE_FAIL=cargo-test
 stopped "a red test" "the workspace tests are red"
 hasnot "a red test: package.sh is not run" "$S/calls" "package.sh"
 same "a red test: out is empty, so sign-mac.sh finds no archive" "$(ls -A "$M/out")" ""
+has "a red test: the work directory stays, with what the tests printed" "$M/log/test" "test result: FAILED"
+tmp_gone "a red test: the temporary directory is removed"
 
 echo "== build-mac.sh: what came out"
 fresh; make_public FAKE_FAIL=package

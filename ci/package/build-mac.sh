@@ -2,9 +2,10 @@
 # Builds the Mac archive of a release (pledge, pact, preserve, unsigned) from the release's tag. Run on the operator's Mac,
 # in their own account, by hand, once per release: GitHub builds the Linux archive only. What the operator does around it:
 # doc/mvp-install.md, section 2.
-#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
-#   1. the work directory ~/procession-archives/TAG/mac-build, new or empty; nothing outside it is written by this script
+#   1. the work directory ~/procession-archives/TAG/mac-build, new or empty, and a temporary directory /tmp/pb.XXXXXX of this
+#      run's own; nothing outside the two is written by this script
 #   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
 #      Linux archive of that commit
 #   3. Xcode answers xcodebuild -version
@@ -18,6 +19,12 @@
 # The release is not TAG-mac-unsigned: a tag release-* would start .github/workflows/release.yml.
 # Xcode: DEVELOPER_DIR of the environment if it is set; else /Applications/Xcode.app/Contents/Developer if it is there, given
 # to the build only. xcode-select -s is never run. cargo keeps its own caches; the build's target directory is in the clone.
+# The temporary directory (mode 0700) is the TMPDIR of the builds and the tests, which get nothing on standard input: tests
+# bind Unix sockets under TMPDIR, and the one of a person's session on a Mac is too long for that. It is removed when the
+# run ends, at a STOP too. A run that stops before step 4 takes its work directory away again: the next start finds none.
+# --skip-test NAME leaves the test of that full name out of the workspace tests (cargo test ... -- --exact --skip NAME). It
+# is for a test that cannot run on this Mac and that the Linux job of the release ran, and it is the operator's choice for
+# this run: the run says "left out by --skip-test: NAME" at step 5, again before its last lines, and in log/left-out.
 #
 # Exit code: 0 done; 1 a step failed; 2 it could not start. 1 and 2 with a STOP line and a NOT DONE line.
 set -u
@@ -47,12 +54,22 @@ stop_with() {
   stop "$@"
 }
 trap 'stop "interrupted"' HUP INT TERM
+# What a run takes away again however it ends: its temporary directory, and its work directory while NEW names it (until
+# step 4: nothing is cloned or built yet).
+TMP='' NEW=''
+tidy() {
+  if [ -n "$NEW" ]; then rm -rf "$NEW"; fi
+  if [ -n "$TMP" ]; then rm -rf "$TMP" 2> /dev/null || echo "$TMP could not be removed: rm -rf $TMP" >&2; fi
+}
+trap tidy EXIT
 
 usage() {
   cat <<USAGE
-usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
   TAG                the release to build for: a tag release-* of this checkout, pushed, whose release has the Linux archive
   --repo OWNER/NAME  the repository on GitHub that has the release
+  --skip-test NAME   leave the test of that full name out of the workspace tests: one that cannot run on this Mac; may be
+                     given more than once
   --publish          publish the archive as the release mac-unsigned-TAG; without it nothing is published
   -h, --help         this text
 The environment: DEVELOPER_DIR names Xcode's Developer directory, if it is not /Applications/Xcode.app/Contents/Developer.
@@ -82,29 +99,37 @@ name_is_free() {
   [ -z "$REF_SHA" ] || stop "$REPO has a tag $UNSIGNED already: nothing is replaced"
 }
 
-# tools COMMAND...: COMMAND with the build's tools: cargo's directory after the system's, Xcode's if one was found, and the
-# locale this script was started with.
+# left_out: a line for each test that --skip-test names.
+left_out() { for t in $SKIP; do echo "left out by --skip-test: $t"; done; }
+
+# tools COMMAND...: COMMAND with the build's tools: cargo's directory after the system's, Xcode's if one was found, this
+# run's temporary directory, and the locale this script was started with.
 tools() {
   [ -z "$XCODE" ] || set -- DEVELOPER_DIR="$XCODE" "$@"
+  set -- TMPDIR="$TMP" "$@"
   if [ "${BUILD_LC_ALL+set}" = set ]; then env PATH="$BUILD_PATH" LC_ALL="$BUILD_LC_ALL" "$@"; else env -u LC_ALL PATH="$BUILD_PATH" "$@"; fi
 }
 
-# build NAME COMMAND...: COMMAND in the clone, with the build's tools. What it prints goes to the screen and to $LOG/NAME.
-# Returns 1 unless its exit code was 0.
+# build NAME COMMAND...: COMMAND in the clone, with the build's tools and nothing on standard input. What it prints goes to
+# the screen and to the end of $LOG/NAME. Returns 1 unless its exit code was 0.
 build() {
   name=$1; shift
   {
     ( cd "$SRC" && tools "$@" ) 2>&1 < /dev/null
     echo "$?" > "$LOG/$name.rc"
-  } | tee "$LOG/$name"
+  } | tee -a "$LOG/$name"
   [ "$(cat "$LOG/$name.rc" 2> /dev/null)" = 0 ]
 }
 
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' PUBLISH=0
+TAG='' REPO='' PUBLISH=0 SKIP=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
+    --skip-test)
+      [ "$#" -ge 2 ] || stop "--skip-test needs the full name of a test"
+      case "$2" in ''|*[!A-Za-z0-9_:]*) stop "--skip-test takes the full name of a test: letters, digits, _ and : only" ;; esac
+      SKIP="$SKIP $2"; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
@@ -112,7 +137,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$TAG" in
-  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]" ;;
+  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]" ;;
   *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
   release-?*) ;;
   *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
@@ -142,7 +167,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
 # Nothing of the account's environment says how or where the build is made.
 unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod mkdir ls; do
+for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod mkdir mktemp rm ls; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 BUILD_PATH=$PATH:${CARGO%/*}
@@ -164,6 +189,8 @@ else
   mkdir -p "$HOME/procession-archives/$TAG" || stop "cannot make $HOME/procession-archives/$TAG"
   mkdir "$WORK" || stop "cannot make $WORK"
 fi
+# New or empty: nothing of an earlier run is in it.
+NEW=$WORK
 RC=1
 LOG=$WORK/log
 SRC=$WORK/src
@@ -172,7 +199,16 @@ chmod 0700 "$WORK" || stop "cannot set the mode of $WORK"
 mkdir "$LOG" "$WORK/fetched" "$OUT" "$WORK/unpacked" || stop "cannot write in $WORK"
 CARGO_TARGET_DIR=$SRC/target
 export CARGO_TARGET_DIR
+# A short name: the tests bind Unix sockets below it, and a socket's path has about 100 bytes.
+TMP=$(mktemp -d /tmp/pb.XXXXXX 2> "$LOG/mktemp") || { TMP=''; stop_with "$LOG/mktemp" "cannot make a temporary directory under /tmp"; }
+case "$TMP" in
+  /*/pb.??????) ;;
+  *) said=$TMP; TMP=''; stop "mktemp named \"$said\", which is no directory /tmp/pb.XXXXXX of this run's own" ;;
+esac
+if [ -L "$TMP" ] || [ ! -d "$TMP" ]; then said=$TMP; TMP=''; stop "mktemp did not make the directory $said"; fi
+chmod 0700 "$TMP" || stop "cannot set the mode of $TMP"
 echo "   $WORK"
+echo "   $TMP: the TMPDIR of the builds and the tests, removed when this run ends"
 
 # -- 2. the tag --------------------------------------------------------------------------------------------------------------
 LEFT="the tag and its release are not checked; nothing was built or published"
@@ -225,6 +261,8 @@ echo "   $(sed -n 1p "$LOG/xcode"), DEVELOPER_DIR: ${XCODE:-not set}"
 # -- 4. the clone ------------------------------------------------------------------------------------------------------------
 LEFT="there is no clone of the tag; nothing was built or published"
 step 4 "a clone of the tag, from $TOP"
+# From here on the work directory stays, with its logs.
+NEW=''
 git -c advice.detachedHead=false clone --quiet --no-local --single-branch --branch "$TAG" "$TOP" "$SRC" > "$LOG/clone" 2>&1 < /dev/null \
   || stop_with "$LOG/clone" "git cannot clone the tag $TAG from $TOP"
 AT=$(git -C "$SRC" rev-parse --verify --quiet HEAD 2> /dev/null) || stop "the clone has no commit"
@@ -249,7 +287,15 @@ case "$(cat "$LOG/rustc")" in
 esac
 echo "   $(cat "$LOG/rustc")"
 build fetch cargo fetch --locked || stop "cargo fetch --locked failed; what it printed: $LOG/fetch"
-build test cargo test --workspace --locked --offline --no-fail-fast \
+# A test program leaves a test out by its full name with --exact --skip NAME: --exact makes a skip the whole name too, and
+# without a filter it changes nothing else.
+set --
+if [ -n "$SKIP" ]; then
+  left_out | tee "$LOG/left-out" "$LOG/test" || stop "cannot write $LOG/left-out"
+  set -- -- --exact
+  for t in $SKIP; do set -- "$@" --skip "$t"; done
+fi
+build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
   || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
 
 # -- 6. the archive ----------------------------------------------------------------------------------------------------------
@@ -299,6 +345,7 @@ echo "   \"client_release\": {\"tag\": \"$TAG\", \"sha256\": \"sha256:$DIGEST\"}
 echo "   That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints"
 echo "   the line of the signed package."
 if [ "$PUBLISH" = 0 ]; then
+  left_out
   echo "not published: --publish was not given. A run with --publish builds again, and its archive has another digest: pin that one."
   exit 0
 fi
@@ -332,4 +379,5 @@ LEFT="whether $UNSIGNED is published is not known: gh release view $UNSIGNED --r
   || stop_with "$LOG/view.err" "cannot read the release back"
 VIEW=$(cat "$LOG/view")
 case "$VIEW" in "false https://"*) ;; *) stop_with "$LOG/view" "GitHub does not say that $UNSIGNED is published" ;; esac
+left_out
 echo "   ${VIEW#false }"

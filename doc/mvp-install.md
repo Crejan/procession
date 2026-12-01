@@ -502,6 +502,7 @@ measured. Expect, in this order:
 ```
 == 1. the work directory
    <home>/procession-archives/<tag>/mac-build
+   /tmp/pb.<6 characters>: the TMPDIR of the builds and the tests, removed when this run ends
 == 2. the tag <tag>: here, on GitHub, and its release with the Linux archive
    commit: <commit>
    release <tag> of <owner>/<name>: published, with procession-<commit12>-x86_64-linux.tar.gz
@@ -528,10 +529,32 @@ measured. Expect, in this order:
 not published: --publish was not given. A run with --publish builds again, and its archive has another digest: pin that one.
 ```
 
-Compare the commit of step 2 with the one that was tagged. A red test ends
-the run in step 5 with a STOP (below) and no archive: report it; it is not
-worked around. The archive and its `SHA256SUMS` lie in
-`~/procession-archives/<tag>/mac-build/out`, where `sign-mac.sh` takes them.
+Compare the commit of step 2 with the one that was tagged. The builds and
+the tests get a short temporary directory of the run's own as `TMPDIR`
+(the one of a person's session on a Mac is too long for the Unix sockets
+the tests bind) and nothing on standard input; the directory is removed
+when the run ends. A red test ends the run in step 5 with a STOP (below)
+and no archive: report it; it is not worked around. The archive and its
+`SHA256SUMS` lie in `~/procession-archives/<tag>/mac-build/out`, where
+`sign-mac.sh` takes them.
+
+**A test that cannot run on this Mac.** `--skip-test <name>` after the
+repository, once per test, leaves the test of that full name out of the
+workspace tests; `<name>` is what its result line shows after `test `, for
+example
+
+```
+sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --skip-test a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open
+```
+
+It is for a test that cannot run on the Mac of the build and that the
+Linux job of the release ran (section 4), not for a red test. Leaving a
+test out is the operator's choice for that run, and the run says so: expect
+the line `left out by --skip-test: <name>` in step 5 before the tests,
+again before the last line, and in
+`~/procession-archives/<tag>/mac-build/log/left-out`. The name is compared
+as a whole: one that no test has leaves nothing out, and the line is
+printed all the same. Without the option nothing is left out.
 
 **Publishing the unsigned archive.** The same command with `--publish` at its
 end; after an earlier run the directory is moved away first (below). It does
@@ -622,11 +645,14 @@ NOT DONE: <what was not done, and that nothing was published>
 ```
 
 and the exit code 1, or 2 if it could not start. Nothing is tried again and
-nothing skipped. What the tools printed lies in
+no step is skipped. What the tools printed lies in
 `~/procession-archives/<tag>/mac-build/log` (`build-mac.sh`) and
 `~/procession-archives/<tag>/mac/log` (`sign-mac.sh`). A run wants its
-directory there, `mac-build` or `mac`, to be new or empty, so before the next
-one it is moved away:
+directory there, `mac-build` or `mac`, to be new or empty. A `build-mac.sh`
+that stopped before its step 4 has cloned and built nothing and has taken
+`mac-build` away again itself: give the command again. After any other
+stop, and after a run that ended, the directory is moved away before the
+next one:
 
 ```
 mv ~/procession-archives/<tag>/mac-build ~/procession-archives/<tag>/mac-build-1

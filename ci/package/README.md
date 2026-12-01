@@ -246,7 +246,7 @@ runs it with docker on x86_64; the hand recipe on the node runs it too
 ## Building the Mac archive
 
 ```
-sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--publish]
+sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
 ```
 
 The operator's steps and what it prints: `doc/mvp-install.md`, section 2.
@@ -259,8 +259,9 @@ builds nothing in the checkout: it clones the tag into
 `cargo test --workspace --locked --offline --no-fail-fast` and
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
 with the build's target directory in the clone. It writes only in
-`~/procession-archives/TAG/mac-build` (`gh` and cargo keep caches of their
-own) and publishes only with `--publish`, as the release `mac-unsigned-TAG`.
+`~/procession-archives/TAG/mac-build` and in a temporary directory of its
+own (`gh` and cargo keep caches of their own) and publishes only with
+`--publish`, as the release `mac-unsigned-TAG`.
 The archive and its `SHA256SUMS` stay in `out`, where `sign-mac.sh` takes
 them. `git`, `xcodebuild` and the other tools come from the system's
 directories, whatever the `PATH` says; `gh`, `cargo` and `rustc` are looked
@@ -268,6 +269,32 @@ up on it, and the directories of the last two come after the system's for
 the build. `CARGO_BUILD_TARGET`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
 `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` of the environment are not
 passed on; `RUSTUP_TOOLCHAIN` and the locale are.
+
+**The temporary directory and standard input.** The script makes
+`/tmp/pb.XXXXXX` with `mktemp -d` (mode 0700) and gives it as `TMPDIR` to
+the builds and the tests: tests bind Unix sockets under `TMPDIR`, a
+socket's path has about 100 bytes, and the `TMPDIR` of a person's session
+on a Mac (`/var/folders/...`, 49 characters) is too long for that. It is
+removed when the run ends, at a STOP too. The builds and the tests get
+nothing on standard input, so no test reads the operator's terminal.
+
+**What a stopped run leaves.** A run that stops before step 4 (the clone)
+has cloned and built nothing and takes its work directory away again: the
+next start finds none. From step 4 on the work directory stays, with its
+logs, and is moved away before the next run.
+
+**Leaving a test out.** `--skip-test NAME`, which may be given more than
+once, leaves the test of that full name out of the workspace tests:
+`cargo test ... -- --exact --skip NAME` (with `--exact` the test programs
+compare a skip with the whole name, as measured with Rust 1.97.0; without
+it a skip is every test whose name contains `NAME`). `NAME` is the name the
+test's result line shows, of letters, digits, `_` and `:`. It is for a test
+that cannot run on the Mac of the build and that the Linux job of the
+release ran; leaving a test out is the operator's choice for that run, and
+a name that no test has leaves nothing out. The run says
+`left out by --skip-test: NAME` at step 5, again before its last lines, and
+in `log/left-out` and at the head of `log/test`. Without the option nothing
+is left out.
 
 **Xcode.** `package.sh` on a Mac needs `xcodebuild -version` to answer, which
 it does not while only the Command Line Tools are selected. The script
@@ -280,10 +307,12 @@ the licence: `sudo env DEVELOPER_DIR=<that directory> xcodebuild -license accept
 It stops, with a STOP line and a NOT DONE line, at:
 
 - a `TAG` that is not `release-...` of letters, digits and `. _ -`, at most 64
-  characters; a missing or misshapen `--repo`; an option it does not have; a
-  system that is no arm64 Mac; the account root; a tool that is missing; a
+  characters; a missing or misshapen `--repo`; a `--skip-test` name with
+  another character than letters, digits, `_` and `:`; an option it does not
+  have; a system that is no arm64 Mac; the account root; a tool that is missing; a
   script that does not lie in a git checkout (all exit code 2);
 - a work directory that is not empty or a link (exit code 2);
+- a temporary directory that `mktemp` does not make;
 - with `--publish`, a release (a draft too) or a tag `mac-unsigned-TAG`,
   looked for before the build and again before the publishing;
 - a `TAG` the checkout does not have, or that is another commit on GitHub or
@@ -354,8 +383,9 @@ sh ci/package/tests/run-tests.sh
 ```
 
 They run both scripts against stand-ins for `gh`, `security`, `codesign`,
-`pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc` and
-`package.sh`, and check what each refuses, in which
+`pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc`,
+`mktemp` (which makes the temporary directory in the tests' own directory,
+not under `/tmp`) and `package.sh`, and check what each refuses, in which
 order it calls what, with which arguments, what it prints, and that nothing is
 published after a stop. `build-mac.sh` runs there in a git repository the
 tests make, with the tag, which it really clones; `git` is the real one. Each
