@@ -11,7 +11,8 @@ protocol PresenceContext: AnyObject {
     func authenticateOwner(_ prompt: String) -> SystemError?
 }
 
-/// A key's handle: whoever has it can sign. Never printed; wiped, as far as Data allows it, when it is let go.
+/// A key's handle: whoever has it can sign. The holder's own secret is kept the same way. Never printed; wiped, as
+/// far as Data allows it, when it is let go.
 final class Handle: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     private(set) var bytes: Data
 

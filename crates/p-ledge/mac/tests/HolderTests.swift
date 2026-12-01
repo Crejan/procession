@@ -69,6 +69,10 @@ private func isSystemFailure(_ ending: Ending?) -> Bool {
     return false
 }
 
+/// A secret and a handle of another program's making.
+private let foreign = Handle(Data(repeating: 7, count: KeyStore.secretBytes))
+private let planted = Handle(Data(repeating: 9, count: 32))
+
 private let asking: [Purpose] = [.shared, .confirmed, .delegation]
 private let silent: [Purpose] = [.bound, .automatic, .connection]
 /// Every step that ends without the holder's help or with its deadline.
@@ -310,74 +314,178 @@ func holderTests() {
         expectEqual(fixture.keys?.map(\.ended), [true], "kept, and listed as ended")
     }
 
-    Harness.test("a_key_whose_handle_cannot_be_read_is_listed_as_ended_and_signs_nothing") {
+    Harness.test("a_key_whose_handle_is_gone_or_not_the_holders_own_has_ended") {
         for purpose in [Purpose.confirmed, .automatic] {
             let fixture = Fixture()
             let blob = fixture.make(purpose)
-            // Another program's item in the handle's place: there, and refused.
+            let key = StoredKey(blob: blob, meta: Data("{}".utf8), protection: purpose.fitting, purpose: purpose)
+            let name = fixture.item(KeyStore.Service.handle, blob)
+            let whole = fixture.keychain.items[name]!
+            // Another program's item in the handle's place, which the holder cannot read.
             fixture.keychain.denying = [KeyStore.Service.handle]
             expectEqual(fixture.keys?.map(\.ended), [true], "refused, \(purpose)")
-            expectEqual(
-                fixture.sign(blob),
-                .failed(.system, domain: NSOSStatusErrorDomain, code: -25293, text: "keychain status -25293"))
-            expectEqual(fixture.prompts, [], "a prompt for a handle that is refused, \(purpose)")
+            expectEqual(fixture.sign(blob), .keyEnded, "refused, \(purpose)")
             fixture.keychain.denying = []
             expectEqual(fixture.keys?.map(\.ended), [false], "nothing was marked, \(purpose)")
-            expect(isDone(fixture.sign(blob)), "once it is given again, \(purpose)")
-            fixture.keychain.items[fixture.item(KeyStore.Service.handle, blob)] = nil
+            // One it can read: another handle under another secret, the layout before there were tags, the holder's
+            // own item with one bit of its tag turned.
+            var turned = whole
+            turned[turned.count - 1] ^= 1
+            let untagged: Data = Data([1]) + Wire.string(Data(count: 32)) + Wire.string(planted.bytes)
+            for replaced in [KeyStore.handleItem(key.description, planted, foreign), untagged, turned] {
+                fixture.keychain.items[name] = replaced
+                expectEqual(fixture.keys?.map(\.ended), [true], "replaced, \(purpose)")
+                expectEqual(fixture.sign(blob), .keyEnded, "replaced, \(purpose)")
+            }
+            expectEqual(fixture.prompts, [], "a prompt for a handle that is not the holder's own, \(purpose)")
+            expectEqual(fixture.signer.counts.signed, [], "a signature with it, \(purpose)")
+            // Checked at the use again, not only when the key is looked up.
+            let store = KeyStore(fixture.keychain)
+            fixture.keychain.items[name] = whole
+            let read = try? store.key(blob).get()
+            expectEqual(read, key, "as it was stored, \(purpose)")
+            fixture.keychain.items[name] = turned
+            if case .success(nil)? = read.map(store.handle) {} else { Harness.fail("a handle after it was replaced") }
+            fixture.keychain.items[name] = whole
+            expect(isDone(fixture.sign(blob)), "once it is there again, \(purpose)")
+            fixture.keychain.items[name] = nil
             expectEqual(fixture.keys?.map(\.ended), [true], "gone, before any signature, \(purpose)")
             expectEqual(fixture.sign(blob), .keyEnded)
-            expectEqual(fixture.keys?.map(\.ended), [true], "gone, \(purpose)")
-            expectEqual(fixture.retire(blob), .done(nil))
+            fixture.keychain.items[name] = turned
+            expectEqual(fixture.retire(blob), .done(nil), "one that ended goes at once, with what lies in its place")
             expect(fixture.keychain.items.isEmpty, "an item is left")
         }
     }
 
-    Harness.test("a_description_another_program_changed_signs_nothing") {
+    Harness.test("a_key_whose_description_is_gone_or_not_the_holders_own_is_listed_as_ended_never_absent") {
         let fixture = Fixture()
         let blob = fixture.make(.confirmed, "meta")
+        let ended = [ListedKey(blob: blob, meta: Data("meta".utf8), protection: .presence, purpose: .confirmed, ended: true)]
         let name = fixture.item(KeyStore.Service.key, blob)
         let whole = fixture.keychain.items[name]!
-        // Another purpose with the same protection, so other fixed words; another meta.
-        for changed in [
+        fixture.keychain.denying = [KeyStore.Service.key]
+        expectEqual(fixture.keys, ended, "refused")
+        expectEqual(fixture.sign(blob), .keyEnded, "refused")
+        fixture.keychain.denying = []
+        // Another purpose with the same protection, so other fixed words; another meta; another protection. Each as
+        // it was before there were tags, and under another secret.
+        let changed = [
             StoredKey(blob: blob, meta: Data("meta".utf8), protection: .presence, purpose: .shared),
             StoredKey(blob: blob, meta: Data("other".utf8), protection: .presence, purpose: .confirmed),
             StoredKey(blob: blob, meta: Data("meta".utf8), protection: .none, purpose: .automatic),
-        ] {
-            fixture.keychain.items[name] = changed.description
-            let before = fixture.prompts.count
-            expect(isSystemFailure(fixture.sign(blob)), "signed as \(changed.purpose)")
-            expectEqual(fixture.prompts.count, before, "a prompt")
+        ].flatMap { [$0.description, KeyStore.descriptionItem($0.description, foreign)] }
+        // Not one, cut short, a byte too many.
+        for replaced in changed + [Data([7]), Data(whole.dropLast()), whole + Data([0])] {
+            fixture.keychain.items[name] = replaced
+            expectEqual(fixture.keys, ended, "what the holder stored, not what lies in the description's place")
+            expectEqual(fixture.sign(blob), .keyEnded)
         }
+        expectEqual(fixture.prompts, [], "a prompt")
         fixture.keychain.items[name] = whole
         expect(isDone(fixture.sign(blob)), "as it was stored")
+        fixture.keychain.items[name] = nil
+        expectEqual(fixture.keys, ended, "gone")
+        // The holder's own item under another key's name is no key.
+        fixture.keychain.items[fixture.item(KeyStore.Service.key, Data([1]))] = whole
+        expectEqual(fixture.keys, ended, "a description under another key's name")
         // Two keys' handles exchanged.
+        fixture.keychain.items[name] = whole
         let other = fixture.make(.confirmed, "meta")
         let handles = [blob, other].map { fixture.item(KeyStore.Service.handle, $0) }
         let first = fixture.keychain.items[handles[0]]
         fixture.keychain.items[handles[0]] = fixture.keychain.items[handles[1]]
         fixture.keychain.items[handles[1]] = first
-        expect(isSystemFailure(fixture.sign(blob)) && isSystemFailure(fixture.sign(other)), "with the other's handle")
+        expect(fixture.sign(blob) == .keyEnded && fixture.sign(other) == .keyEnded, "with the other's handle")
     }
 
-    Harness.test("a_key_that_cannot_be_read_is_never_silently_absent") {
+    Harness.test("a_whole_key_another_program_planted_is_not_listed_and_never_used") {
         let fixture = Fixture()
-        let blob = fixture.make(.bound)
-        fixture.keychain.denying = [KeyStore.Service.key]
-        expect(fixture.keys == nil, "a list without the key that is refused")
-        expect(isSystemFailure(fixture.sign(blob)), "a sign with it")
-        fixture.keychain.denying = []
-        let name = fixture.item(KeyStore.Service.key, blob)
-        let whole = fixture.keychain.items[name]!
-        // Not one, cut short, and one with a protection that does not fit the purpose.
-        let unfit = StoredKey(blob: blob, meta: Data(), protection: .presence, purpose: .bound)
-        for broken in [Data([7]), Data(whole.dropLast()), whole + Data([0]), unfit.description] {
-            fixture.keychain.items[name] = broken
-            expect(fixture.keys == nil, "a list without the key that does not read")
+        let own = fixture.make(.automatic)
+        let ownTag = Data(fixture.keychain.items[fixture.item(KeyStore.Service.key, own)]!.suffix(32))
+        // Well formed, readable by the holder, of another program's making.
+        let key = StoredKey(
+            blob: SSHKey.blob(point: Data(repeating: 4, count: 65)), meta: Data("planted".utf8), protection: .none,
+            purpose: .automatic)
+        let names = [KeyStore.Service.key, KeyStore.Service.handle].map { fixture.item($0, key.blob) }
+        let description = key.description
+        let described: Data = Data([2]) + Wire.string(description)
+        let held: Data = described + Wire.string(planted.bytes)
+        let hashed: Data = Wire.string(Data(SHA256.hash(data: description)))
+        let untagged: Data = Data([1]) + hashed + Wire.string(planted.bytes)
+        let zero: Data = Wire.string(Data(count: 32))
+        let borrowed: Data = Wire.string(ownTag)
+        // Under another secret; as before there were tags; with a tag of nothing; with a tag of the holder's own,
+        // made for another key.
+        let variants: [[Data]] = [
+            [KeyStore.descriptionItem(description, foreign), KeyStore.handleItem(description, planted, foreign)],
+            [description, untagged],
+            [described + zero, held + zero],
+            [described + borrowed, held + borrowed],
+        ]
+        for items in variants {
+            for present in [[0, 1], [0], [1]] {
+                for (index, name) in names.enumerated() {
+                    fixture.keychain.items[name] = present.contains(index) ? items[index] : nil
+                }
+                let before = fixture.keychain.items
+                expectEqual(fixture.keys?.map(\.blob), [own], "the holder's own key and no other")
+                expect(fixture.sign(key.blob) == nil, "a signature with a planted key")
+                expect(fixture.retire(key.blob) == nil, "a planted key retired")
+                expectEqual(fixture.keychain.items, before, "what was planted is left as it is, and nothing is added")
+            }
         }
+        expectEqual(fixture.signer.counts.signed, [], "what was signed")
+        expect(isDone(fixture.sign(own)), "the holder's own key beside it")
+    }
+
+    Harness.test("without_its_secret_the_holder_has_no_key_and_it_takes_no_other_in_its_place") {
+        let fixture = Fixture()
+        let blob = fixture.make(.automatic)
+        let name = FakeKeychain.Name(service: KeyStore.Service.secret, account: KeyStore.secretAccount)
+        guard let item = fixture.keychain.items[name] else { return Harness.fail("no item of the secret") }
+        // Made with the first key, in its one item, and nowhere else.
+        let secret = Data(item.suffix(KeyStore.secretBytes))
+        expectEqual(item.count, 5 + KeyStore.secretBytes, "the item of the secret")
+        for (other, bytes) in fixture.keychain.items where other != name {
+            expect(bytes.range(of: secret) == nil, "the secret in the item \(other.service)")
+        }
+        expect(fixture.holder.list().message.range(of: secret) == nil, "the secret in the list")
+        _ = fixture.make(.bound)
+        expectEqual(fixture.keychain.items[name], item, "one secret, made once")
+        let all = fixture.keychain.items
+        let create = { fixture.holder.create(keyType: "ecdsa-p256", meta: Data(), protection: .none, purpose: .bound) }
+
+        // In its place: an item the holder cannot read, and one that is no secret. Nothing is listed, made or used,
+        // and what lies there is left.
+        let short: Data = Data([1]) + Wire.string(Data(count: 16))
+        for foreignItem in [item, Data("planted".utf8), short] {
+            fixture.keychain.items[name] = foreignItem
+            fixture.keychain.denying = foreignItem == item ? [KeyStore.Service.secret] : []
+            expect(fixture.keys == nil, "a list without the holder's secret")
+            expect(isSystemFailure(fixture.sign(blob)), "a signature without the holder's secret")
+            guard case .error = create() else { return Harness.fail("a key was made without the holder's secret") }
+            expectEqual(fixture.keychain.items[name], foreignItem, "what lies in the secret's place")
+            expectEqual(fixture.keychain.items.count, all.count, "nothing is added")
+        }
+        fixture.keychain.denying = []
+        // Another program's secret, well formed: the keys the holder made are none under it.
+        fixture.keychain.items[name] = KeyStore.secretItem(foreign)
+        expectEqual(fixture.keys, [], "keys under another secret")
+        expect(fixture.sign(blob) == nil, "a signature under another secret")
+
+        // Gone: every key with it, and nothing is tagged again.
         fixture.keychain.items[name] = nil
-        fixture.keychain.items[fixture.item(KeyStore.Service.key, Data([1]))] = whole
-        expect(fixture.keys == nil, "a description under another key's name")
+        expectEqual(fixture.keys, [], "keys without the secret")
+        expect(fixture.sign(blob) == nil, "a signature without the secret")
+        expectEqual(fixture.keychain.items.count, all.count - 1, "nothing is added")
+        // A new secret comes only with a new key.
+        let new = fixture.make(.bound)
+        expectEqual(fixture.keys?.map(\.blob), [new], "the new key, and none of the old")
+        expect(fixture.keychain.items[name] != nil && fixture.keychain.items[name] != item, "a new secret")
+        fixture.keychain.full = [KeyStore.Service.handle]
+        fixture.keychain.items[name] = nil
+        guard case .error = create() else { return Harness.fail("made, though the handle's service is full") }
+        expect(fixture.keychain.items[name] == nil, "a secret without a key")
     }
 
     Harness.test("a_key_that_is_not_stored_whole_leaves_nothing") {

@@ -214,7 +214,7 @@ The pairs below were observed on the owner's Mac (`port-0kp`, results of
 | `LA` -1, "Application retry limit exceeded.", after wrong fingers (2d) | failed, reason `1` |
 | `CryptoTokenKit` -3, "unable to sign digest" (15) | key-ended |
 | the key's handle is not found where it is kept, for a key the holder lists | key-ended |
-| access to the key's handle is refused | failed, reason `3` |
+| what lies where the key's handle is kept cannot be read, or is not the holder's own | key-ended |
 | -2 or -9 from any other domain | failed, reason `3` |
 | any pair not in this table | failed, reason `3`, domain and code kept |
 
@@ -225,13 +225,15 @@ observed"). They are failed, reason `3`, until a hand check shows them.
 A key that ended is listed with state `1` from then on.
 
 For list the holder reads every key's handle and uses nothing of what it
-read. A key whose handle it cannot have (gone, refused, or not the one stored
-with the key) is listed with state `1` for as long as that lasts: it signs
-nothing, so pledge is not offered it as a good key (seen 2026-12-01: an item
-another program put in a handle's place is refused with `NSOSStatusErrorDomain`
--25293). Only a handle that is gone ends the key: a sign with a refused one
-ends as the table says, and a retire of such a key that asks still needs its
-signature.
+read. A key whose handle is not there, cannot be read or is not the one the
+holder stored with it has ended for as long as that lasts: it is listed with
+state `1`, a sign with it ends `key-ended`, a retire deletes it at once, with
+what lies in the handle's place (seen 2026-12-01: an item another program put
+in a handle's place is refused with `NSOSStatusErrorDomain` -25293). What is
+not the holder's own is no key at all: it is not listed, and a request that
+names it gets the error reply of a blob the holder does not have. How the
+holder for a Mac tells its own is in
+[`keys-on-a-mac.md`](keys-on-a-mac.md).
 
 ### 5.2 What pledge makes of an ending
 
@@ -528,7 +530,10 @@ this page and on presence-failed: decided by the operator on 2026-11-26, as chos
 16. **A handle that is gone ends the key; a refused handle is failed.** From
     the plan's list of what the fake must model ("a key that is gone: the
     store finds nothing, or is denied"), which names the cases but not the
-    endings.
+    endings. Changed on 2026-12-01, when the operator decided that the holder
+    tells its own items from planted ones: an item in a handle's place that
+    the holder cannot read is not its own, so it ends the key as a handle
+    that is gone does (section 5.1).
 17. **A blob the holder does not have is an error reply**, not an ending;
     pledge treats it as failed.
 18. **Purpose `0`** (not kept) in a holder that asks nothing, so that the

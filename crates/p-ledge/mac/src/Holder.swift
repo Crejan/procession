@@ -14,7 +14,7 @@ final class Holder<S: Signer>: Answering {
     let asks = true
 
     func list() -> Reply {
-        switch store.listing() {
+        switch store.keys() {
         case .success(let keys): return .list(keys.map(Self.listed))
         case .failure(let error): return .error("the keys cannot be read: \(Self.told(error))")
         }
@@ -71,12 +71,19 @@ final class Holder<S: Signer>: Answering {
         }
     }
 
-    /// The ending of `act` on the key of `blob`, once there is one and the words fit.
+    /// The ending of `act` on the key of `blob`, once there is one and the words fit. No handle is read for words
+    /// that do not fit.
     private func withKey(_ blob: Data, _ words: String, _ act: (StoredKey) -> Ending) -> Reply {
+        switch store.has(blob) {
+        case .failure(let error): return .ending(Endings.failed(error))
+        case .success(false): return .error("no such key")
+        case .success(true): break
+        }
+        guard Words.fit(words) else { return .ending(.words) }
         switch store.key(blob) {
         case .failure(let error): return .ending(Endings.failed(error))
         case .success(nil): return .error("no such key")
-        case .success(let key?): return .ending(Words.fit(words) ? act(key) : .words)
+        case .success(let key?): return .ending(act(key))
         }
     }
 
@@ -98,8 +105,9 @@ final class Holder<S: Signer>: Answering {
     private func attempt(_ key: StoredKey, _ data: Data, _ words: String, _ call: Call) -> Outcome {
         let handle: Handle
         switch store.handle(key) {
-        case .failure(let error): return .not(error.isNotFound ? .keyEnded : Endings.failed(error), error)
-        case .success(let read): handle = read
+        case .failure(let error): return .not(Endings.failed(error), error)
+        case .success(nil): return .not(.keyEnded, nil)
+        case .success(let read?): handle = read
         }
         guard let point = SSHKey.point(of: key.blob) else { return Self.failed("the key's blob does not read") }
         var signed: Data?

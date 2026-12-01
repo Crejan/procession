@@ -82,6 +82,10 @@ func sourceTests() {
         expectEqual(occurrences("Darwin.write(", shipped), ["src/Server.swift": 1], "the pipe")
         expectEqual(occurrences("dataRepresentation", shipped).keys.sorted(), ["src/real/SecureEnclaveSigner.swift"])
         expectEqual(occurrences("dataRepresentation", shipped).values.reduce(0, +), 2, "the handle, out of and into a key")
+        let store = "src/KeyStore.swift"
+        expectEqual(occurrences("Service.secret", shipped).keys.sorted(), [store], "the holder's secret stays in the store")
+        expectEqual(occurrences("SystemRandomNumberGenerator()", shipped), [store: 1], "and is made in one place")
+        expectEqual(occurrences("keychain.add(Service.secret", shipped), [store: 1], "with a key, never alone")
     }
 
     Harness.test("an_item_is_made_only_with_the_access_list_of_this_program") {
