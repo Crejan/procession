@@ -347,6 +347,9 @@ async fn the_admin_page_is_for_tokens_and_for_administrators_the_rest() {
     for want in ["New read token", "New host token", "data-prefix=\"host:\"", "New resource", "name=\"reserve_groups\" data-type=\"list\"", "hx-post=\"/api/v1/resources\"", "(administrator)"] {
         assert!(a.body.contains(want), "{want}");
     }
+    // the token forms make the same request: the page script tells their fields apart by the mark
+    let marks: Vec<String> = a.body.split("<form ").skip(1).map(|c| format!(" {}", c.split('>').next().unwrap())).filter(|t| attr(t, "hx-post").as_deref() == Some("/api/v1/tokens")).map(|t| attr(&t, "data-form").unwrap_or_default()).collect();
+    assert_eq!(marks, ["person", "read", "host"]);
     ui.api("alice", "users", "POST", "/api/v1/tokens", json!({"scope": "person:alice"})).await;
     let t = ui.get("alice", "users", "/admin").await.body;
     assert!(t.contains("person:alice") && t.contains("Revoke") && t.contains("hx-delete=\"/api/v1/tokens/"), "{t}");

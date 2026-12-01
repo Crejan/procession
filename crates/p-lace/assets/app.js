@@ -1,12 +1,14 @@
 'use strict';
 // What htmx does not do for us, and nothing else (no inline script is allowed: Content-Security-Policy).
 //
-// 1. The API wants `Content-Type: application/json` on everything that changes something (cross-site requests), and
-//    typed members (a time, a list, a number); htmx sends forms as url-encoded text. `place-json` is the few lines of
-//    our own extension that does it (instead of a third vendored file, `json-enc`, which cannot convert types).
-// 2. What to do with the answer of such a request: show a refusal, show a token's secret once, go to a page, or tell the
-//    page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
-// 3. Times in the browser's time zone, and not refreshing a page under someone who is typing.
+// - The API wants `Content-Type: application/json` on everything that changes something (cross-site requests), and
+//   typed members (a time, a list, a number); htmx sends forms as url-encoded text. `place-json` is the few lines of
+//   our own extension that does it (instead of a third vendored file, `json-enc`, which cannot convert types).
+// - What to do with the answer of such a request: show a refusal, show a token's secret once, go to a page, or tell the
+//   page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
+// - A refresh replaces `#content` at every change. What the person has on the page and the server does not is carried
+//   over into the new content: unsent text, the focus and the cursor, a secret shown once, the line of the last refusal.
+// - Times in the browser's time zone.
 (function () {
   function member(el, body) {
     var name = el.getAttribute('name');
@@ -50,10 +52,24 @@
     }
   };
 
+  function isContent(el) { return !!el && el.id === 'content'; }
+
+  // Whether an event tells of the refresh. By its request: once the refresh has replaced `#content`, htmx tells of
+  // its end on a parent.
+  function ofRefresh(evt) {
+    var config = evt.detail.requestConfig;
+    return !!config && isContent(config.elt);
+  }
+
   function show(elt, text) {
     var box = (elt.closest && elt.closest('[data-box]')) || document;
     var out = box.querySelector('.error');
     if (out) { out.textContent = text; out.hidden = !text; }
+  }
+
+  function reveal(root, secret) {
+    var s = root.querySelector('#secret');
+    if (s) { s.textContent = secret; s.closest('[data-secret-box]').hidden = false; }
   }
 
   function localTimes() {
@@ -66,8 +82,81 @@
     });
   }
 
-  function typing() {
-    return !!document.querySelector('form.dirty') || !!document.querySelector('input:focus, textarea:focus, select:focus');
+  // The same form before and after a refresh: its request, and `data-form` where two forms make the same request.
+  function formKey(form) {
+    var request = [form.getAttribute('method'), form.getAttribute('action')];
+    ['hx-post', 'hx-put', 'hx-patch', 'hx-delete'].forEach(function (verb) {
+      if (form.hasAttribute(verb)) { request = [verb, form.getAttribute(verb)]; }
+    });
+    return JSON.stringify(request.concat(form.getAttribute('data-form')));
+  }
+
+  // The fields under `root` by what tells each apart: its form and its name. A key that two fields share tells
+  // neither apart: they are carried nowhere.
+  function fields(root) {
+    var by = {};
+    root.querySelectorAll('[name]').forEach(function (el) {
+      var form = el.closest('form');
+      if (!form) { return; }
+      var key = formKey(form) + el.getAttribute('name');
+      by[key] = key in by ? null : el;
+    });
+    return by;
+  }
+
+  // What stands in a field, what the server gave it, and that the server now has what stands in it.
+  function held(el) { return el.type === 'checkbox' ? el.checked : el.value; }
+  function given(el) {
+    if (el.type === 'checkbox') { return el.defaultChecked; }
+    if (!el.options) { return el.defaultValue; }
+    var first = Array.prototype.filter.call(el.options, function (o) { return o.defaultSelected; })[0] || el.options[0];
+    return first ? first.value : '';
+  }
+  function sent(el) {
+    if (el.type === 'checkbox') { el.defaultChecked = el.checked; }
+    else if (el.options) { Array.prototype.forEach.call(el.options, function (o) { o.defaultSelected = o.selected; }); }
+    else { el.defaultValue = el.value; }
+  }
+
+  // What the person has in `content` and the server does not.
+  function take(content) {
+    var by = fields(content);
+    var kept = { text: {}, focus: null, secret: null, refusal: null };
+    Object.keys(by).forEach(function (key) {
+      var el = by[key];
+      if (!el) { return; }
+      if (held(el) !== given(el)) { kept.text[key] = held(el); }
+      if (el === document.activeElement) {
+        kept.focus = { key: key, range: null };
+        try { kept.focus.range = [el.selectionStart, el.selectionEnd, el.selectionDirection]; } catch (e) { /* no cursor */ }
+      }
+    });
+    var s = content.querySelector('#secret');
+    if (s && !s.closest('[data-secret-box]').hidden) { kept.secret = s.textContent; }
+    var line = content.querySelector('.error');
+    if (line && !line.hidden) { kept.refusal = line.textContent; }
+    return kept;
+  }
+
+  // Into the new content. A field the change removed takes its text with it, and the focus then goes nowhere.
+  function give(content, kept) {
+    var by = fields(content);
+    Object.keys(kept.text).forEach(function (key) {
+      var el = by[key];
+      if (!el) { return; }
+      if (el.type === 'checkbox') { el.checked = kept.text[key]; } else { el.value = kept.text[key]; }
+    });
+    var el = kept.focus && by[kept.focus.key];
+    if (el) {
+      el.focus({ preventScroll: true });
+      var range = kept.focus.range;
+      if (range && typeof range[0] === 'number') {
+        try { el.setSelectionRange(range[0], range[1], range[2]); } catch (e) { /* no cursor */ }
+      }
+    }
+    if (kept.secret !== null) { reveal(content, kept.secret); }
+    var line = content.querySelector('.error');
+    if (line && kept.refusal !== null) { line.textContent = kept.refusal; line.hidden = false; }
   }
 
   function answered(evt) {
@@ -83,16 +172,14 @@
     }
     show(elt, '');
     var after = elt.getAttribute('data-after') || 'refresh';
-    if (after === 'secret') {
-      var s = document.getElementById('secret');
-      if (s) { s.textContent = data.secret; s.closest('[data-secret-box]').hidden = false; }
-    } else if (after.indexOf('goto:') === 0) {
+    if (after.indexOf('goto:') === 0) {
       window.location.assign(after.slice(5));
       return;
     }
-    var form = elt.closest && elt.closest('form');
-    if (form) { form.classList.remove('dirty'); }
-    if (after !== 'secret') { window.htmx.trigger(document.body, 'place:changed'); }
+    if (after === 'secret') { reveal(document, data.secret); }
+    // Sent with success: from here on its fields show what the server has.
+    elt.querySelectorAll('[name]').forEach(sent);
+    window.htmx.trigger(document.body, 'place:changed');
   }
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -102,19 +189,47 @@
 
   if (window.htmx) {
     window.htmx.defineExtension('place-json', extension);
+    // htmx wires new content up when it settles. No pause before that: a change that came in it would be lost.
+    window.htmx.config.defaultSettleDelay = 0;
   }
   document.addEventListener('DOMContentLoaded', localTimes);
   document.addEventListener('htmx:afterSettle', localTimes);
-  document.addEventListener('htmx:afterRequest', answered);
+  // Of an action only: the line is carried over, and a refresh that failed is no refusal.
   document.addEventListener('htmx:sendError', function (evt) {
-    if (evt.detail.elt) { show(evt.detail.elt, 'the server could not be reached'); }
+    if (evt.detail.elt && !isContent(evt.detail.elt)) { show(evt.detail.elt, 'the server could not be reached'); }
   });
-  // A refresh of the page's content (from the server's events) never takes the page from under someone who is typing.
+
+  var kept = null;
+  document.addEventListener('htmx:beforeSwap', function (evt) {
+    kept = isContent(evt.detail.target) ? take(evt.detail.target) : null;
+  });
+  document.addEventListener('htmx:afterSwap', function () {
+    var content = document.getElementById('content');
+    if (kept && content) { give(content, kept); }
+    kept = null;
+  });
+
+  // htmx drops a change that comes while a refresh is under way, with the content that refresh replaces. It is asked
+  // for once more when the refresh is done.
+  var under = false;
+  var missed = false;
+  function changed() {
+    if (under) { missed = true; }
+  }
+  // Capturing: heard before htmx starts the refresh this very event asks for.
+  document.addEventListener('sse:change', changed, true);
+  document.addEventListener('place:changed', changed, true);
   document.addEventListener('htmx:beforeRequest', function (evt) {
-    if (evt.detail.elt && evt.detail.elt.id === 'content' && typing()) { evt.preventDefault(); }
+    if (ofRefresh(evt)) { under = true; }
   });
-  document.addEventListener('input', function (ev) {
-    var f = ev.target.closest && ev.target.closest('form');
-    if (f) { f.classList.add('dirty'); }
+  document.addEventListener('htmx:afterRequest', function (evt) {
+    answered(evt);
+    if (!ofRefresh(evt)) { return; }
+    under = false;
+    if (missed) {
+      window.htmx.trigger(document.body, 'place:changed');
+      // After the trigger, so that its own event never counts as missed.
+      missed = false;
+    }
   });
 })();

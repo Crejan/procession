@@ -1,28 +1,94 @@
-// Run by tests/app_js.rs: the logic of assets/app.js against stand-ins for the browser (no browser is available where
-// the tests run). Exits non-zero at the first failed check.
+// Run by tests/app_js.rs: the logic of assets/app.js against stand-ins for the browser and for htmx. They are no
+// browser: an element here has only what the script reads and writes, and the order in which htmx tells of a refresh is
+// written down below as read in assets/vendor/htmx.min.js, not produced by it. Exits non-zero at the first failed check.
 'use strict';
 const assert = require('assert');
 const path = require('path');
 
+class Elt {
+  constructor(tag, attrs, props) {
+    this.tag = tag;
+    this.attrs = attrs || {};
+    this.kids = [];
+    this.parent = null;
+    this.hidden = 'hidden' in this.attrs;
+    this.textContent = '';
+    Object.assign(this, props);
+  }
+  get id() { return this.attrs.id; }
+  getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
+  hasAttribute(n) { return n in this.attrs; }
+  add(...kids) { kids.forEach((k) => { k.parent = this; this.kids.push(k); }); return this; }
+  matches(sel) {
+    if (sel[0] === '#') { return this.attrs.id === sel.slice(1); }
+    if (sel[0] === '.') { return this.attrs.class === sel.slice(1); }
+    if (sel[0] === '[') { return sel.slice(1, -1) in this.attrs; }
+    return this.tag === sel;
+  }
+  querySelectorAll(sel) { return this.kids.flatMap((k) => (k.matches(sel) ? [k] : []).concat(k.querySelectorAll(sel))); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) { for (let e = this; e; e = e.parent) { if (e.matches(sel)) { return e; } } return null; }
+  focus(how) { document.activeElement = this; this.focused = how; }
+  setSelectionRange(start, end, direction) { Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction }); }
+}
+
 const handlers = {};
+const capturing = {};
 const calls = [];
-const errorBox = { textContent: '', hidden: true };
-const secretBox = { hidden: true };
-const secret = { textContent: '', closest: () => secretBox };
-let typing = false;
+const body = new Elt('body');
 global.document = {
-  body: {},
-  addEventListener: (name, fn) => { handlers[name] = fn; },
-  querySelectorAll: () => [],
-  querySelector: (sel) => {
-    if (sel === '.error') { return errorBox; }
-    if (sel === 'form.dirty') { return typing ? {} : null; }
-    return null;
-  },
-  getElementById: (id) => (id === 'secret' ? secret : null),
+  body,
+  activeElement: body,
+  addEventListener: (name, fn, capture) => { assert.ok(!(name in handlers), name); handlers[name] = fn; capturing[name] = capture === true; },
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+  querySelector: (sel) => body.querySelector(sel),
+  getElementById: (id) => body.querySelector('#' + id),
 };
+
+// htmx at a refresh of `#content`, as far as the script meets it. An event asks for the refresh; the script listens
+// capturing, so it hears the event before htmx acts on it. htmx then tells `htmx:beforeRequest` on the content, or,
+// while a refresh is under way, queues the request on that content and loses it with it. At the answer it tells
+// `htmx:beforeSwap` on the old content, puts the new one in its place, tells `htmx:afterSwap` on the new one and
+// `htmx:afterRequest` on a parent, with the request of the content that is gone.
+let under = null;
+let fetched = 0;
+function put(content) {
+  body.kids.forEach((k) => { k.parent = null; });
+  body.kids = [];
+  body.add(content);
+  document.activeElement = body;
+  return content;
+}
+function ask(name) {
+  handlers[name]();
+  if (under) { return; }
+  under = document.getElementById('content');
+  fetched += 1;
+  handlers['htmx:beforeRequest']({ detail: { elt: under, requestConfig: { elt: under } } });
+}
+function arrive(fresh) {
+  const old = under;
+  assert.ok(old, 'a refresh is under way');
+  under = null;
+  handlers['htmx:beforeSwap']({ detail: { target: old } });
+  put(fresh);
+  handlers['htmx:afterSwap']({ detail: { elt: fresh } });
+  handlers['htmx:afterRequest']({ detail: { elt: body, requestConfig: { elt: old }, successful: true, xhr: { status: 200, responseText: '' } } });
+  return fresh;
+}
+// The answer of an action. Its swap is `none`: htmx tells of a swap of the element itself, then of the answer.
+function answer(elt, successful, status, text) {
+  handlers['htmx:beforeSwap']({ detail: { target: elt } });
+  if (successful) { handlers['htmx:afterSwap']({ detail: { elt } }); }
+  handlers['htmx:afterRequest']({ detail: { elt, requestConfig: { elt }, successful, xhr: { status, responseText: text } } });
+}
+
 global.window = {
-  htmx: { defineExtension: (n, e) => { calls.push(['define', n, e]); }, trigger: (el, name) => { calls.push(['trigger', name]); } },
+  htmx: {
+    config: { defaultSettleDelay: 20 },
+    defineExtension: (n, e) => { calls.push(['define', n, e]); },
+    trigger: (el, name) => { calls.push(['trigger', name]); ask(name); },
+  },
   location: { assign: (u) => { calls.push(['goto', u]); } },
 };
 const app = require(path.resolve(process.argv[2]));
@@ -34,11 +100,7 @@ function el(attrs, props) {
     getAttribute: (n) => (n in a ? a[n] : null),
     hasAttribute: (n) => n in a,
     closest: () => null,
-    classList: { add() {}, remove() {} },
   }, props || {});
-}
-function form(fields) {
-  return Object.assign(el({}), { querySelectorAll: () => fields, closest: () => null });
 }
 function member(attrs, props) { const b = {}; app.member(el(attrs, props), b); return b; }
 
@@ -60,7 +122,7 @@ assert.deepStrictEqual(member({}, { value: 'unnamed' }), {}, 'a field with no na
 assert.deepStrictEqual(member({ name: 'note' }, { value: '"quoted" <b>' }), { note: '"quoted" <b>' }, 'no escaping of values: JSON.stringify does it');
 
 // what a form or a button stands for
-const f = form([el({ name: 'purpose' }, { value: 'p' }), el({ name: 'until', 'data-type': 'time' }, { value: '2027-01-16T09:00' })]);
+const f = Object.assign(el({}), { querySelectorAll: () => [el({ name: 'purpose' }, { value: 'p' }), el({ name: 'until', 'data-type': 'time' }, { value: '2027-01-16T09:00' })] });
 assert.deepStrictEqual(app.payload(f), { purpose: 'p', until: '2027-01-16T09:00:00.000Z' });
 assert.deepStrictEqual(app.payload(el({ 'data-json': '{"until":null}' })), { until: null });
 assert.deepStrictEqual(app.payload(el({})), {}, 'a button without data-json sends {}');
@@ -86,51 +148,164 @@ assert.strictEqual(mime, 'text/json');
 assert.strictEqual(app.extension.encodeParameters(xhr, {}, el({})), '{}');
 assert.strictEqual(app.extension.encodeParameters(xhr, {}, el({ 'data-json': 'not json' })), '{}');
 
-// what happens with the answer
-function answer(attrs, successful, status, text, extra) {
-  const e = Object.assign(el(attrs), extra || {});
-  calls.length = 0;
-  errorBox.textContent = ''; errorBox.hidden = true; secret.textContent = ''; secretBox.hidden = true;
-  handlers['htmx:afterRequest']({ detail: { elt: e, successful, xhr: { status, responseText: text } } });
-  return e;
+// --- the pages, as the templates give their content (the parts the script touches) -----------------------------------
+
+function field(name, served) {
+  return new Elt('input', { name }, { type: 'text', value: served, defaultValue: served, selectionStart: null, selectionEnd: null, selectionDirection: null });
 }
-answer({ 'data-act': '' }, true, 200, '{"type":"reservation"}');
-assert.deepStrictEqual(calls, [['trigger', 'place:changed']], 'success: the page refreshes');
-assert.strictEqual(errorBox.hidden, true);
-answer({ 'data-act': '' }, false, 409, '{"error":{"code":"held","message":"holder: already holds a place"}}');
-assert.strictEqual(errorBox.textContent, 'held: holder: already holds a place');
-assert.strictEqual(errorBox.hidden, false);
-assert.deepStrictEqual(calls, [], 'failure: nothing refreshes');
-answer({ 'data-act': '' }, false, 503, '<html>');
-assert.strictEqual(errorBox.textContent, '503: the server refused the request');
-answer({ 'data-act': '', 'data-after': 'secret' }, true, 201, '{"secret":"place_abc"}');
-assert.strictEqual(secret.textContent, 'place_abc');
-assert.strictEqual(secretBox.hidden, false);
-assert.deepStrictEqual(calls, [], 'a token is shown, the page is not refreshed under it');
-answer({ 'data-act': '', 'data-after': 'goto:/' }, true, 201, '{}');
-assert.deepStrictEqual(calls, [['goto', '/']]);
-answer({}, true, 200, '{}'); // not one of ours: ignored
-assert.deepStrictEqual(calls, []);
-// text is shown as text
-answer({ 'data-act': '' }, false, 400, '{"error":{"code":"invalid","message":"<img src=x onerror=alert(1)>"}}');
-assert.strictEqual(errorBox.textContent, 'invalid: <img src=x onerror=alert(1)>');
+function form(attrs, ...fields) { return new Elt('form', Object.assign({ 'data-act': '' }, attrs)).add(...fields); }
+function content(...kids) {
+  return new Elt('div', { id: 'content' }).add(new Elt('div', { 'data-box': '' }).add(new Elt('p', { class: 'error', hidden: '' }), ...kids));
+}
+// templates/resource.html: the note, and the forms of the person's reservation or the one to reserve.
+function resourcePage(note, held) {
+  const api = '/api/v1/reservations/r1';
+  const forms = held
+    ? [form({ 'hx-patch': api }, field('until', '')), form({ 'hx-patch': api }, field('share', '')), form({ 'hx-patch': api }, field('hand_over', '')), new Elt('button', { 'hx-delete': api, 'data-act': '' })]
+    : [form({ 'hx-post': '/api/v1/resources/ws01/reservations' }, field('purpose', ''), field('until', ''))];
+  return content(form({ 'hx-put': '/api/v1/resources/ws01/note' }, field('note', note)), ...forms);
+}
+// templates/admin.html: the box of the secret, and one token form per mark, all with the same request.
+function adminPage(marks) {
+  const forms = marks.map((mark) => form(Object.assign({ 'hx-post': '/api/v1/tokens', 'data-after': 'secret' }, mark ? { 'data-form': mark } : {}), field('expires', '')));
+  return content(new Elt('div', { 'data-secret-box': '', hidden: '' }).add(new Elt('pre', { id: 'secret' })), ...forms);
+}
+// templates/index.html: the filters, a form htmx does not send.
+function listPage() {
+  const state = new Elt('select', { name: 'state' }, { value: '', options: [{ value: '', defaultSelected: true }, { value: 'free', defaultSelected: false }] });
+  return content(new Elt('form', { method: 'get', action: '/' }).add(field('kind', ''), state));
+}
 
-// a refresh of the content does not take the page from under someone who is typing
-function before(id) { let stopped = false; handlers['htmx:beforeRequest']({ detail: { elt: { id } }, preventDefault: () => { stopped = true; } }); return stopped; }
-typing = true;
-assert.strictEqual(before('content'), true);
-assert.strictEqual(before('other'), false, 'only the content refresh is held back');
-typing = false;
-assert.strictEqual(before('content'), false);
+function page(c) {
+  assert.strictEqual(under, null, 'the scenario before left no refresh open');
+  calls.length = 0;
+  fetched = 0;
+  return put(c);
+}
+function the(root, name) {
+  const found = root.querySelectorAll('[name]').filter((e) => e.attrs.name === name);
+  assert.strictEqual(found.length, 1, name);
+  return found[0];
+}
+// The person types `text` into `e`; with `at`, the field has the focus and the cursor stands there.
+function type(e, text, at) {
+  e.value = text;
+  if (at !== undefined) { document.activeElement = e; e.setSelectionRange(at, at, 'none'); }
+}
+const values = (root) => root.querySelectorAll('[name]').map((e) => e.value);
+const line = () => document.querySelector('.error');
+const secret = () => [document.querySelector('#secret').textContent, document.querySelector('[data-secret-box]').hidden];
 
-// the page's forms are marked dirty when typed in
-let marked = false;
-handlers['input']({ target: { closest: () => ({ classList: { add: () => { marked = true; } } }) } });
-assert.strictEqual(marked, true);
+// the person's own action with text left in other fields: the page refreshes at once, and the text is there again
+let c = page(resourcePage('n', true));
+type(the(c, 'note'), 'half a no');
+type(the(c, 'share'), 'bob');
+answer(c.querySelector('button'), true, 200, '{"type":"reservation"}');
+assert.deepStrictEqual(calls, [['trigger', 'place:changed']], 'success: the page is told to refresh');
+assert.strictEqual(fetched, 1, 'nothing holds the refresh back');
+c = arrive(resourcePage('n', false));
+assert.deepStrictEqual(values(c), ['half a no', '', ''], 'the note keeps its text; the field of the released reservation took its text with it');
+assert.strictEqual(fetched, 1);
 
-// a request that could not be sent
-errorBox.textContent = '';
-handlers['htmx:sendError']({ detail: { elt: el({ 'data-act': '' }) } });
-assert.strictEqual(errorBox.textContent, 'the server could not be reached');
+// another's change while a field has text and the focus: the page refreshes and keeps text, focus and cursor
+c = page(resourcePage('n', true));
+type(the(c, 'share'), 'bo', 1);
+ask('sse:change');
+assert.strictEqual(fetched, 1);
+c = arrive(resourcePage('their note', true));
+let share = the(c, 'share');
+assert.strictEqual(share.value, 'bo');
+assert.strictEqual(document.activeElement, share);
+assert.deepStrictEqual(share.focused, { preventScroll: true });
+assert.deepStrictEqual([share.selectionStart, share.selectionEnd, share.selectionDirection], [1, 1, 'none']);
+assert.strictEqual(the(c, 'note').value, 'their note', 'a field with nothing unsent shows what the server has');
+share.setSelectionRange(0, 2, 'backward');
+ask('sse:change');
+share = the(arrive(resourcePage('their note', true)), 'share');
+assert.deepStrictEqual([share.value, share.selectionStart, share.selectionEnd, share.selectionDirection], ['bo', 0, 2, 'backward'], 'a selection, and text carried over once is carried again');
+
+// a field the change removed takes its text with it, and the focus goes nowhere
+c = page(resourcePage('n', true));
+type(the(c, 'hand_over'), 'carol', 5);
+ask('sse:change');
+c = arrive(resourcePage('n', false));
+assert.deepStrictEqual(values(c), ['n', '', '']);
+assert.strictEqual(document.activeElement, body);
+ask('sse:change');
+assert.strictEqual(the(arrive(resourcePage('n', true)), 'hand_over').value, '', 'the text does not come back with the field');
+
+// a token's secret stays while the page refreshes under it; forms of the same request are told apart by their mark
+c = page(adminPage(['person', 'read']));
+type(c.querySelectorAll('form')[0].kids[0], '2027-01-16T09:00');
+type(c.querySelectorAll('form')[1].kids[0], '2027-02-01T09:00');
+answer(c.querySelectorAll('form')[0], true, 201, '{"secret":"place_abc"}');
+assert.deepStrictEqual(secret(), ['place_abc', false]);
+assert.strictEqual(fetched, 1, 'a new token is a change of the page: it refreshes');
+c = arrive(adminPage(['person', 'read']));
+assert.deepStrictEqual(secret(), ['place_abc', false], 'the secret is carried over');
+assert.deepStrictEqual(values(c), ['', '2027-02-01T09:00'], 'the form that was sent shows what the server has, the other keeps its own');
+ask('sse:change');
+arrive(adminPage(['person', 'read']));
+assert.deepStrictEqual(secret(), ['place_abc', false], 'also under another change');
+c = page(adminPage([null, null]));
+type(c.querySelectorAll('form')[0].kids[0], '2027-01-16T09:00');
+ask('sse:change');
+assert.deepStrictEqual(values(arrive(adminPage([null, null]))), ['', ''], 'two fields that nothing tells apart are carried nowhere');
+
+// a refusal: its line and the text that was refused stay, until an action succeeds
+c = page(resourcePage('n', true));
+type(the(c, 'hand_over'), 'nobodyknown');
+answer(the(c, 'hand_over').parent, false, 404, '{"error":{"code":"unknown-person","message":"hand_over: nobody of that name"}}');
+assert.deepStrictEqual([line().textContent, line().hidden], ['unknown-person: hand_over: nobody of that name', false]);
+assert.deepStrictEqual([calls, fetched], [[], 0], 'failure: nothing refreshes');
+ask('sse:change');
+c = arrive(resourcePage('n', true));
+assert.deepStrictEqual([line().textContent, line().hidden], ['unknown-person: hand_over: nobody of that name', false], 'the line is carried over');
+assert.strictEqual(the(c, 'hand_over').value, 'nobodyknown');
+answer(c.querySelector('button'), false, 503, '<html>');
+assert.strictEqual(line().textContent, '503: the server refused the request');
+answer(c.querySelector('button'), false, 400, '{"error":{"code":"invalid","message":"<img src=x onerror=alert(1)>"}}');
+assert.strictEqual(line().textContent, 'invalid: <img src=x onerror=alert(1)>', 'text is shown as text');
+answer(c.querySelector('button'), true, 200, '{}');
+arrive(resourcePage('n', false));
+assert.strictEqual(line().hidden, true, 'the action that succeeds takes the line away');
+
+// a form sent with success shows the server's value afterwards
+c = page(resourcePage('old', true));
+type(the(c, 'note'), ' new ');
+answer(the(c, 'note').parent, true, 200, '{}');
+assert.strictEqual(the(arrive(resourcePage('new', true)), 'note').value, 'new');
+
+// the filters of the list, typed and not sent
+c = page(listPage());
+type(the(c, 'kind'), 'work');
+the(c, 'state').value = 'free';
+ask('sse:change');
+assert.deepStrictEqual(values(arrive(listPage())), ['work', 'free']);
+
+// a change that comes while a refresh is under way is asked for once more, and once only
+page(resourcePage('n', true));
+ask('sse:change');
+ask('sse:change');
+assert.strictEqual(fetched, 1, 'htmx drops the second');
+arrive(resourcePage('n', true));
+assert.deepStrictEqual([calls, fetched], [[['trigger', 'place:changed']], 2]);
+arrive(resourcePage('n', true));
+assert.strictEqual(fetched, 2);
+assert.ok(capturing['sse:change'] && capturing['place:changed'], 'heard before htmx acts on them');
+assert.strictEqual(window.htmx.config.defaultSettleDelay, 0, 'htmx wires the new content up at once');
+
+// where an answer leads elsewhere, and what is not ours
+c = page(resourcePage('n', true));
+answer(form({ 'hx-post': '/api/v1/resources', 'data-after': 'goto:/' }), true, 201, '{}');
+answer(new Elt('div'), true, 200, '{}');
+assert.deepStrictEqual([calls, fetched], [[['goto', '/']], 0]);
+
+// a request that could not be sent: an action says so, a refresh is no refusal
+handlers['htmx:sendError']({ detail: { elt: c.querySelector('button') } });
+assert.strictEqual(line().textContent, 'the server could not be reached');
+line().hidden = true;
+handlers['htmx:sendError']({ detail: { elt: c } });
+assert.strictEqual(line().hidden, true);
 
 console.log('app.js: all checks passed');

@@ -18,18 +18,18 @@
 </table>
 {% endif %}
 <div data-secret-box hidden><p>Copy it now:</p><pre id="secret"></pre></div>
-<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret" data-form="person">
 <input type="hidden" name="scope" value="{{ person_scope }}">
 <label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
 <button type="submit">New token for me</button>
 </form>
 {% if site.admin %}
-<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret" data-form="read">
 <input type="hidden" name="scope" value="read">
 <label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
 <button type="submit">New read token</button>
 </form>
-<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret">
+<form class="inline" hx-post="/api/v1/tokens" hx-swap="none" data-act data-after="secret" data-form="host">
 <label>Host resource <input name="scope" data-prefix="host:" required></label>
 <label>End (optional) <input type="datetime-local" name="expires" data-type="time"></label>
 <button type="submit">New host token</button>

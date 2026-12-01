@@ -877,7 +877,6 @@ on the page and the server does not: the unsent content of every field, the
 focus and the cursor, a secret that is shown once and the line of the last
 refusal
 ([`pages-refresh-at-every-change-and-keep-what-is-typed`](adr/pages-refresh-at-every-change-and-keep-what-is-typed.md)).
-Not built yet: the pages still hold a refresh back while a field has text.
 If p-layer settles its template question (its SPEC, open decisions) the
 other way, place follows p-layer.
 
