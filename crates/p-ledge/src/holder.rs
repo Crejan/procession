@@ -1016,6 +1016,11 @@ impl<W> Drop for HolderClient<W> {
     }
 }
 
+/// The key holder for a Mac (`mac/`), as a process.
+#[cfg(all(test, target_os = "macos"))]
+#[path = "holder_mac_tests.rs"]
+mod mac_tests;
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
