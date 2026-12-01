@@ -427,6 +427,46 @@ fn a_kill_with_a_dialog_open_leaves_received_and_the_next_start_records_lost() {
     assert!(text(&out).contains("`approved` means this machine signed"), "{}", text(&out));
 }
 
+/// The tool of the hand check on a Mac (`examples/ask-pledge.rs`) stands in for a service and its agent: here against
+/// keys in files.
+#[test]
+fn the_tool_of_the_hand_check_submits_a_request_and_verifies_the_approval() {
+    let mut server = start("ask-pledge", true);
+    make_keys(&mut server);
+    let _ = agent(&mut server, &[]);
+    let keys = server._dir.join("keys.json");
+    fs::write(&keys, server.ok(&["keys", "list", "--format", "json"])).expect("keys");
+    // Built beside the binary, as every example is.
+    let tool = std::path::Path::new(common::PLEDGE).parent().expect("a directory").join("examples/ask-pledge");
+    let (socket, bundle) = (server.sockets.join("service.sock"), server._dir.join("bundle0"));
+    let service_key = server._dir.join("svc");
+    let ask = |rating: &str| {
+        let out = Command::new(&tool)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--bundle")
+            .arg(&bundle)
+            .arg("--service-key")
+            .arg(&service_key)
+            .arg("--keys")
+            .arg(&keys)
+            .args(["--person", "jan", "--rating", rating, "--param", "by=hand"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("the tool is built");
+        (out.status.code(), text(&out))
+    };
+    let (code, said) = ask("harmless");
+    assert!(code == Some(0) && said.contains("approved: an automatic approval, verified with ssh-keygen"), "{said}");
+    // Asked: the request, then the presence check of the form with keys in files.
+    server.answer("y\ny\n");
+    let (code, said) = ask("internal");
+    assert!(code == Some(0) && said.contains("approved: a confirmed approval, verified with ssh-keygen"), "{said}");
+    server.answer("n\n");
+    let (code, said) = ask("internal");
+    assert!(code == Some(4) && said.contains(": declined"), "{said}");
+}
+
 /// The same stage-1 run under `umask 002`, as a system account or a shared-group setup has it: the
 /// files this harness writes, and the files pledge writes, must not lean on the umask.
 #[test]
