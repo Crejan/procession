@@ -19,8 +19,8 @@ use ring::hmac;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
-const BUNDLE: &[u8] = include_bytes!("../contrib/jan-home.pledge");
-const REQUEST: &[u8] = include_bytes!("../contrib/jan-home.enrolment");
+const BUNDLE: &[u8] = include_bytes!("../contrib/kim-harbor.pledge");
+const REQUEST: &[u8] = include_bytes!("../contrib/kim-harbor.enrolment");
 const VPN_BUNDLE: &[u8] = include_bytes!("../contrib/eva-lab.pledge");
 const VPN_REQUEST: &[u8] = include_bytes!("../contrib/eva-lab.enrolment");
 const ENTRY: &[u8] = include_bytes!("../contrib/service-entry.json");
@@ -42,33 +42,33 @@ const WORKED: [Worked; 4] = [
         file: BUNDLE,
         kind: Tagged::PledgeSetup,
         label: "pledge-setup-v1@procession",
-        length: 1075,
-        sha256: "58a6c263d5ae6045153e8757e4227cd0d488db7392566ed82ce02010b9a5cfb9",
-        tag: "1ce84eab11fafcd52d948202ef82479f039dc32e350ed537aae6bf6001445df3",
+        length: 1085,
+        sha256: "88b89deb0455735bb8736b1ce461c5a7f0a84f987a7eb5e378c77936ab85a59f",
+        tag: "036dea3b10b65eae6c12ecb288e23e5136ff4b6e22a0e98a014c9eb54dc236b9",
     },
     Worked {
         file: REQUEST,
         kind: Tagged::Enrolment,
         label: "enrolment-v1@procession",
-        length: 685,
-        sha256: "a04ce122fa2ce0c0983d2a90d774430b6b88722d1e0606b9996ce5f7b76ca29a",
-        tag: "4f4aa98bf1e696e99e17032b6491e62a6f88f120a537b0ad518f0d717ad14a3e",
+        length: 687,
+        sha256: "309c15847678d81ebf34bbdaeb09273878407308972510fca50d86a4eb2f1817",
+        tag: "6c9858d96cc7ea3fac62ddd07dc46e7dbd46ebd96ab23925c727b4fe1dac443c",
     },
     Worked {
         file: VPN_BUNDLE,
         kind: Tagged::PledgeSetup,
         label: "pledge-setup-v1@procession",
-        length: 1731,
-        sha256: "16fb5d0f944247eac4a30eb8243f0ddf42d139127d2cd96d46179e02d863b8e7",
-        tag: "cce74d2c5da907ee8f08b057cd9608fc91df51bc1dc1969bb2d41179526b729c",
+        length: 1739,
+        sha256: "8fcf73e16ce6b68585a2a80ac5078c43da6325019452037d4b241ba4907c6612",
+        tag: "135e12b2274f586fe061599d4ef5a20a9af8573495be1552fbcbfad5fbcd916d",
     },
     Worked {
         file: VPN_REQUEST,
         kind: Tagged::Enrolment,
         label: "enrolment-v1@procession",
         length: 973,
-        sha256: "96ff9d2a7b7ba1b01bd7556b70304704b8cdf56ed6018175cad62f5f70e96848",
-        tag: "6875c04b57c156688438192ad0a7f5bae3210b4f545d720d81055ca9651e1250",
+        sha256: "9382d74311555657875e95c93ffac5de93ecaef8a878e8a3d96d8ab225552867",
+        tag: "89368ed956e337b1275b66699620bb3c02d43e350e8600cbe32c33cd82c0d368",
     },
 ];
 
@@ -96,9 +96,9 @@ fn with_mac(file: &[u8], mac: &[u8]) -> Vec<u8> {
 fn the_examples_are_read_and_answer_each_other() {
     let bundle = SiteBundle::open(BUNDLE, &code()).expect("the bundle");
     let content = bundle.content();
-    assert_eq!((content.site.as_str(), content.person.as_str()), ("home", "jan"));
+    assert_eq!((content.site.as_str(), content.person.as_str()), ("harbor", "kim"));
     assert_eq!(content.broker.name(), "page.example");
-    assert_eq!((content.release.tag.as_str(), content.vpn.as_ref()), ("v0.2.0-mac", None));
+    assert_eq!((content.release.tag.as_str(), content.vpn.as_ref()), ("release-2026-12-01", None));
 
     let request = Enrolment::open(REQUEST, &code()).expect("the request: its tag and its signature");
     assert_eq!(
@@ -108,7 +108,7 @@ fn the_examples_are_read_and_answer_each_other() {
 
     let entry = ServiceEntry::parse_unverified(ENTRY).expect("the entry");
     assert_eq!(entry.service.principal(), "player@player.example");
-    assert_eq!(entry.url, "https://player.home.example:8444/mcp");
+    assert_eq!(entry.url, "https://player.harbor.example:8444/mcp");
     // The signature carries the service's certificate, issued by the host key that the host's certificate certifies.
     assert_eq!(entry.service_cert.principals, ["player@player.example"]);
     assert_eq!(entry.service_cert.issuer, entry.host_key.fingerprint());
@@ -173,13 +173,13 @@ fn a_site_name_keeps_to_the_grammar_shared_with_the_site_project() {
         ("a-1", true),
         (long.as_str(), true),
         (longer.as_str(), false),
-        ("home-", false),
+        ("harbor-", false),
         ("-", false),
         ("1a", false),
-        ("Home", false),
+        ("Harbor", false),
         ("", false),
     ] {
-        let doc = doc.replacen(r#""site":"home""#, &format!(r#""site":"{site}""#), 1);
+        let doc = doc.replacen(r#""site":"harbor""#, &format!(r#""site":"{site}""#), 1);
         let mac = code().tag(Tagged::PledgeSetup, doc.as_bytes());
         let envelope = serde_json::json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)});
         let opened = SiteBundle::open(envelope.to_string().as_bytes(), &code());
@@ -275,7 +275,7 @@ fn a_vpn_authority_is_a_ca_of_its_own() {
         ("a certificate cut short", "client_ca", as_pem(&der[..der.len() / 2])),
         ("an address", "server", "192.0.2.1".into()),
         ("a name with a port", "server", "vpn.lab.example:500".into()),
-        ("no DNS name", "remote_id", "jan@example".into()),
+        ("no DNS name", "remote_id", "kim@example".into()),
     ] {
         let mut doc = vpn_doc();
         doc["vpn"][member] = value.into();
@@ -354,9 +354,9 @@ fn a_signing_request_has_one_form_and_is_signed_by_its_own_key() {
     let taken = |der: Vec<u8>| VpnRequest::read(der, "eva").is_ok();
     let made = csr(&good(), &key, &key);
     assert!(taken(made.clone()), "the one form");
-    assert!(VpnRequest::read(made.clone(), "jan").is_err(), "another person");
+    assert!(VpnRequest::read(made.clone(), "kim").is_err(), "another person");
     for (what, parts) in [
-        ("another name", Parts { name: name(0x0c, "jan"), ..good() }),
+        ("another name", Parts { name: name(0x0c, "kim"), ..good() }),
         ("a printable string", Parts { name: name(0x13, "eva"), ..good() }),
         ("no name", Parts { name: Vec::new(), ..good() }),
         ("a second name", Parts { name: name(0x0c, "eva").repeat(2), ..good() }),

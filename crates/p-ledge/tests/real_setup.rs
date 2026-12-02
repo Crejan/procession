@@ -24,7 +24,7 @@ const PROMPT: &str = "One-time code (it is not shown): ";
 
 /// The example bundle, sealed again so that it is good until 2099 and names a broker where nothing listens.
 fn bundle() -> Vec<u8> {
-    let envelope: Value = serde_json::from_slice(include_bytes!("../contrib/jan-home.pledge")).expect("json");
+    let envelope: Value = serde_json::from_slice(include_bytes!("../contrib/kim-harbor.pledge")).expect("json");
     let doc = STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64");
     let mut doc: Value = serde_json::from_slice(&doc).expect("json");
     doc["expires"] = "2099-01-01T00:00:00Z".into();
@@ -44,7 +44,7 @@ struct Desk {
 impl Desk {
     fn new(name: &str) -> Self {
         let server = Server::start(name, None);
-        let bundle_file = server._dir.join("jan-home.pledge");
+        let bundle_file = server._dir.join("kim-harbor.pledge");
         fs::write(&bundle_file, bundle()).expect("bundle");
         for dir in ["home", "bin"] {
             fs::create_dir(server._dir.join(dir)).expect("dir");
@@ -82,7 +82,7 @@ impl Desk {
     }
 
     fn enrolment(&self) -> PathBuf {
-        self.server._dir.join("jan-home.enrolment")
+        self.server._dir.join("kim-harbor.enrolment")
     }
 
     /// Everything `pledge serve` wrote up to and including a line with `until`. `wait_for` drops what comes before.
@@ -125,7 +125,7 @@ fn without_a_terminal_setup_is_refused_whatever_stands_in_a_pipe_an_argument_or_
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert!(text(&out).contains("no terminal") && !text(&out).contains("2345"), "{}", text(&out));
     // The code where it does not belong is refused, and not repeated.
-    let out = desk.server.pledge(&["setup", "jan-home.pledge", CODE]);
+    let out = desk.server.pledge(&["setup", "kim-harbor.pledge", CODE]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(!text(&out).contains(CODE), "{}", text(&out));
     desk.untouched();
@@ -163,15 +163,15 @@ fn the_code_is_in_no_file_and_in_nothing_pledge_serve_writes_and_the_link_starts
     let reply = call(CODE).expect("set up");
     assert!(reply["enrolment"].is_string());
     let written = desk.written_until("pledge: cannot reach the broker");
-    assert!(written.contains("set up pledge for jan"), "from before the first question on: {written}");
+    assert!(written.contains("set up pledge for kim"), "from before the first question on: {written}");
     let everything = format!("{reply}{written}{}", all_text(&desk.server.state)).to_uppercase();
     for form in ["TEST-CODE", "TESTCODE", "TEST CODE", "ONLY-2345", "TEST-C0DE"] {
         assert!(!everything.contains(form), "{form}");
     }
     let status: Value = serde_json::from_str(&desk.server.ok(&["status", "--format", "json"])).expect("json");
-    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
+    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("kim"), Some("harbor")));
     assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
-    assert!(desk.server.ok(&["history", "--verify"]).contains("setup site=home person=jan"));
+    assert!(desk.server.ok(&["history", "--verify"]).contains("setup site=harbor person=kim"));
 
     // Set up as it is, it answers the bundle again with the keys there are.
     let kept = |desk: &Desk| {
@@ -184,11 +184,11 @@ fn the_code_is_in_no_file_and_in_nothing_pledge_serve_writes_and_the_link_starts
     assert_eq!(again["again"], true);
     assert_eq!(kept(&desk), before);
     let written = desk.written_until("the administrator enrols them again");
-    assert!(written.contains("name the four existing keys of jan to the site home again"), "{written}");
+    assert!(written.contains("name the four existing keys of kim to the site harbor again"), "{written}");
     let file = STANDARD.decode(again["enrolment"].as_str().expect("enrolment")).expect("base64");
     let request = Enrolment::open(&file, &SetupCode::parse(CODE).expect("code")).expect("opens");
     assert!(before.1.contains(&request.keys.connection.to_string()), "{}", before.1);
-    assert!(desk.server.ok(&["history", "--verify"]).contains("setup-again site=home person=jan"));
+    assert!(desk.server.ok(&["history", "--verify"]).contains("setup-again site=harbor person=kim"));
     let everything = format!("{again}{written}{}", all_text(&desk.server.state)).to_uppercase();
     assert!(!everything.contains("TEST-CODE") && !everything.contains("TESTCODE"));
 }
@@ -205,11 +205,11 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     terminal.type_text("WRONG\u{15}TEST-CODE-ONLY-234X\u{7f}5").expect("type");
     terminal.type_line("").expect("type");
     terminal.read_until("within 60 seconds", PATIENCE).expect("asks in pledge serve");
-    let question = desk.written_until("set up pledge for jan at the site home");
+    let question = desk.written_until("set up pledge for kim at the site harbor");
     assert!(question.contains("confirmed, automatic, delegation and connection"), "{question}");
     desk.server.answer("y\n");
     let shown = terminal.read_until("work.sock", PATIENCE).expect("done");
-    assert!(shown.contains("pledge is set up for jan at the site home."), "{shown}");
+    assert!(shown.contains("pledge is set up for kim at the site harbor."), "{shown}");
     assert!(shown.contains("Registering pact with Claude Code, running: "), "{shown}");
     assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(0));
     let raw = String::from_utf8_lossy(terminal.raw()).into_owned();
@@ -218,7 +218,7 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     }
     let file = fs::read(desk.enrolment()).expect("written");
     let request = Enrolment::open(&file, &SetupCode::parse(CODE).expect("code")).expect("opens");
-    assert_eq!((request.site.as_str(), request.person.as_str()), ("home", "jan"));
+    assert_eq!((request.site.as_str(), request.person.as_str()), ("harbor", "kim"));
     let socket = desk.server._dir.join("home").join(".pact/work.sock");
     assert_eq!(
         fs::read_to_string(desk.server._dir.join("args")).expect("claude ran"),
@@ -226,7 +226,7 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     );
     // What the running pledge says now, and nothing of it anywhere in the record or in what pledge serve wrote.
     let status: Value = serde_json::from_str(&desk.server.ok(&["status", "--format", "json"])).expect("json");
-    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("jan"), Some("home")));
+    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("kim"), Some("harbor")));
     assert!(desk.server.ok(&["status"]).contains("broker: 127.0.0.1:1 (page.example), not connected"));
     let record = fs::read_to_string(desk.server.state.join("record.jsonl")).expect("record");
     let written = format!("{question}{}", desk.server.lines.try_iter().collect::<Vec<_>>().join("\n"));

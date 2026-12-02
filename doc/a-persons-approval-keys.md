@@ -26,7 +26,7 @@ pledge serve
 In a second one, with the bundle where it was saved:
 
 ```
-pledge setup ~/Downloads/jan-home.pledge
+pledge setup ~/Downloads/kim-harbor.pledge
 ```
 
 It asks for the code:
@@ -42,13 +42,13 @@ shows (the values of the example bundle):
 
 ```
 pledge: presence check
-  set up pledge for jan at the site home: make the keys confirmed, automatic, delegation and connection
-    site: home
-    person: jan
+  set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection
+    site: harbor
+    person: kim
     broker: page.example:8443 (TLS name page.example)
     TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F
     approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
-    SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI
+    SSH CA: SHA256:y1054pQV/92oJHyxC0+CV/lY6ubjfeAiSN0ItuUgNtQ
 Allow? [y/N]
 ```
 
@@ -60,11 +60,11 @@ touch or the login password is needed too; the four keys are then made by the
 key holder, as P-256 keys. The second terminal then says:
 
 ```
-pledge is set up for jan at the site home.
-Send this file to the administrator: /Users/jan/Downloads/jan-home.enrolment
-The site has pinned the release v0.2.0-mac; this is pledge 0.0.0 (no release, built from 0123456789ab). Ask the administrator which to install.
+pledge is set up for kim at the site harbor.
+Send this file to the administrator: /Users/kim/Downloads/kim-harbor.enrolment
+The site has pinned the release release-2026-12-01; this is pledge 0.0.0 (no release, built from 0123456789ab). Ask the administrator which to install.
 To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent "/var/folders/ab/cdef0123456789/T/pledge/agent.sock"
-Registering pact with Claude Code, running: /opt/homebrew/bin/claude mcp add --scope user approvals -- pact stdio --socket /Users/jan/.pact/work.sock
+Registering pact with Claude Code, running: /opt/homebrew/bin/claude mcp add --scope user approvals -- pact stdio --socket /Users/kim/.pact/work.sock
 ```
 
 The third line comes only if the pinned release is another one than this
@@ -131,7 +131,7 @@ enrolment file is moved away if it still lies where the bundle is saved: the
 new one has the same name, and no file is replaced. With `pledge serve` running:
 
 ```
-pledge setup ~/Downloads/jan-home.pledge
+pledge setup ~/Downloads/kim-harbor.pledge
 ```
 
 Because pledge is set up for this person and this site already, the question in
@@ -139,13 +139,13 @@ the terminal of `pledge serve` is another one:
 
 ```
 pledge: presence check
-  name the four existing keys of jan to the site home again: confirmed, automatic, delegation and connection; none is made
-    site: home
-    person: jan
+  name the four existing keys of kim to the site harbor again: confirmed, automatic, delegation and connection; none is made
+    site: harbor
+    person: kim
     broker: page.example:8443 (TLS name page.example)
     TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F
     approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
-    SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI
+    SSH CA: SHA256:y1054pQV/92oJHyxC0+CV/lY6ubjfeAiSN0ItuUgNtQ
     confirmed key: SHA256:<43 characters>
     automatic key: SHA256:<43 characters>
     delegation key: SHA256:<43 characters>
@@ -158,8 +158,8 @@ state directory, another machine): answer nothing and find out why. After `y`
 the second terminal says:
 
 ```
-Nothing was made: pledge is set up for jan at the site home already, and the request names the four keys there are.
-Send this file to the administrator, who enrols you again: /Users/jan/Downloads/jan-home.enrolment
+Nothing was made: pledge is set up for kim at the site harbor already, and the request names the four keys there are.
+Send this file to the administrator, who enrols you again: /Users/kim/Downloads/kim-harbor.enrolment
 To have SSH ask pledge for its keys, put this line into ~/.ssh/config, under the hosts pledge is for (pledge writes nothing there): IdentityAgent "/var/folders/ab/cdef0123456789/T/pledge/agent.sock"
 pact was not registered with Claude Code again. If it has to be, run: claude mcp add --scope user approvals -- pact stdio --socket ~/.pact/work.sock
 ```
@@ -371,7 +371,7 @@ gives.
 
 ```json
 {
-  "person": "jan",
+  "person": "kim",
   "hosts": [
     {"host": "player.example", "key": "ssh-ed25519 <base64> <comment>"}
   ],
@@ -388,7 +388,7 @@ gives.
     "tls_root": "-----BEGIN CERTIFICATE-----\n ... \n-----END CERTIFICATE-----\n",
     "site_ca": "ssh-ed25519 <base64> <comment>",
     "ssh_ca": "ssh-ed25519 <base64> <comment>",
-    "site": "home"
+    "site": "harbor"
   }
 }
 ```

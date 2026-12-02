@@ -406,7 +406,7 @@ file `<person>-<site>.pledge`, written by the site project. It holds no secret
 in the clear; what makes it good is its tag.
 
 ```json
-{"doc":"eyJ2IjoxLCJ0eXBlIjoicGxlZGdlLXNldHVwIi...","mac":"HOhOqxH6/NUtlIIC74JHnwOdwy41DtU3qua/YAFEXfM="}
+{"doc":"eyJ2IjoxLCJ0eXBlIjoicGxlZGdlLXNldHVwIi...","mac":"A23qOxC2Xq5sEuyyiOI+UTb/S24ioOmKAUyetU3CNrk="}
 ```
 
 `doc` is the base64 of the document's bytes, `mac` the base64 of its 32-byte
@@ -456,7 +456,7 @@ checks the tag first and reads the document only then. The document:
   entries (section 13), so that a new host needs no new bundle.
 - An absent `vpn` is left out, never `null`.
 
-Examples: `crates/p-ledge/contrib/jan-home.pledge`, and `eva-lab.pledge`
+Examples: `crates/p-ledge/contrib/kim-harbor.pledge`, and `eva-lab.pledge`
 beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
 `vpn.rs`); `pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7). It
 refuses a bundle with a `vpn` member.
@@ -508,35 +508,35 @@ is a test value and is of no use anywhere else.
 | code | `TEST-CODE-ONLY-2345` |
 | key, the 10 decoded bytes in hex | `992531386473578d6f9d` |
 
-The site bundle, `crates/p-ledge/contrib/jan-home.pledge`:
+The site bundle, `crates/p-ledge/contrib/kim-harbor.pledge`:
 
 | | |
 |---|---|
 | label | `pledge-setup-v1@procession` |
-| document's length | 1075 bytes |
-| document's SHA-256 | `58a6c263d5ae6045153e8757e4227cd0d488db7392566ed82ce02010b9a5cfb9` |
-| tag in hex | `1ce84eab11fafcd52d948202ef82479f039dc32e350ed537aae6bf6001445df3` |
-| tag in base64, the form in the file's `mac` | `HOhOqxH6/NUtlIIC74JHnwOdwy41DtU3qua/YAFEXfM=` |
+| document's length | 1085 bytes |
+| document's SHA-256 | `88b89deb0455735bb8736b1ce461c5a7f0a84f987a7eb5e378c77936ab85a59f` |
+| tag in hex | `036dea3b10b65eae6c12ecb288e23e5136ff4b6e22a0e98a014c9eb54dc236b9` |
+| tag in base64, the form in the file's `mac` | `A23qOxC2Xq5sEuyyiOI+UTb/S24ioOmKAUyetU3CNrk=` |
 
-The enrolment request, `crates/p-ledge/contrib/jan-home.enrolment`:
+The enrolment request, `crates/p-ledge/contrib/kim-harbor.enrolment`:
 
 | | |
 |---|---|
 | label | `enrolment-v1@procession` |
-| document's length | 685 bytes |
-| document's SHA-256 | `a04ce122fa2ce0c0983d2a90d774430b6b88722d1e0606b9996ce5f7b76ca29a` |
-| tag in hex | `4f4aa98bf1e696e99e17032b6491e62a6f88f120a537b0ad518f0d717ad14a3e` |
-| tag in base64, the form in the file's `mac` | `T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4=` |
+| document's length | 687 bytes |
+| document's SHA-256 | `309c15847678d81ebf34bbdaeb09273878407308972510fca50d86a4eb2f1817` |
+| tag in hex | `6c9858d96cc7ea3fac62ddd07dc46e7dbd46ebd96ab23925c727b4fe1dac443c` |
+| tag in base64, the form in the file's `mac` | `bJhY2WzH6j+sYt3QfcRufb1G69lqsjklxye0/h2sRDw=` |
 
 The site bundle with a `vpn`, `crates/p-ledge/contrib/eva-lab.pledge`:
 
 | | |
 |---|---|
 | label | `pledge-setup-v1@procession` |
-| document's length | 1731 bytes |
-| document's SHA-256 | `16fb5d0f944247eac4a30eb8243f0ddf42d139127d2cd96d46179e02d863b8e7` |
-| tag in hex | `cce74d2c5da907ee8f08b057cd9608fc91df51bc1dc1969bb2d41179526b729c` |
-| tag in base64, the form in the file's `mac` | `zOdNLF2pB+6PCLBXzZYI/JHfUbwdwZabstQReVJrcpw=` |
+| document's length | 1739 bytes |
+| document's SHA-256 | `8fcf73e16ce6b68585a2a80ac5078c43da6325019452037d4b241ba4907c6612` |
+| tag in hex | `135e12b2274f586fe061599d4ef5a20a9af8573495be1552fbcbfad5fbcd916d` |
+| tag in base64, the form in the file's `mac` | `E14SsidPWG/gYVmdTvWiCpr4VzSVvhVS+8v61fvNkW0=` |
 
 The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enrolment`:
 
@@ -544,14 +544,14 @@ The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enro
 |---|---|
 | label | `enrolment-v1@procession` |
 | document's length | 973 bytes |
-| document's SHA-256 | `96ff9d2a7b7ba1b01bd7556b70304704b8cdf56ed6018175cad62f5f70e96848` |
-| tag in hex | `6875c04b57c156688438192ad0a7f5bae3210b4f545d720d81055ca9651e1250` |
-| tag in base64, the form in the file's `mac` | `aHXAS1fBVmiEOBkq0Kf1uuMhC09UXXINgQVcqWUeElA=` |
+| document's SHA-256 | `9382d74311555657875e95c93ffac5de93ecaef8a878e8a3d96d8ab225552867` |
+| tag in hex | `89368ed956e337b1275b66699620bb3c02d43e350e8600cbe32c33cd82c0d368` |
+| tag in base64, the form in the file's `mac` | `iTaO2VbjN7EnW2ZpliC7PALUPjUOhgDL4ywzzYLA02g=` |
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 
 ```
-python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["doc"]))' crates/p-ledge/contrib/jan-home.pledge
+python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["doc"]))' crates/p-ledge/contrib/kim-harbor.pledge
 ```
 
 pledge's test asserts every value of these tables
@@ -563,7 +563,7 @@ What a person's pledge sends back once it has made their keys: a file
 `<person>-<site>.enrolment`, which answers one site bundle.
 
 ```json
-{"doc":"eyJ2IjoxLCJ0eXBlIjoiZW5yb2xtZW50Ii...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","mac":"T0qpi/HmlumeFwMrZJHmKm+I8SClN7CtUY8NcXrRSj4="}
+{"doc":"eyJ2IjoxLCJ0eXBlIjoiZW5yb2xtZW50Ii...","doc_sig":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0K...","mac":"bJhY2WzH6j+sYt3QfcRufb1G69lqsjklxye0/h2sRDw="}
 ```
 
 `doc` and `mac` are as in section 10. `doc_sig` is the base64 of the armoured
@@ -618,7 +618,7 @@ How the certificate that is issued comes back to pledge is not specified yet.
 pledge makes no signing request yet and writes no request for a bundle with
 `vpn`.
 
-Examples: `crates/p-ledge/contrib/jan-home.enrolment` and, with a
+Examples: `crates/p-ledge/contrib/kim-harbor.enrolment` and, with a
 `vpn_request`, `eva-lab.enrolment`, each answering the bundle beside it.
 Written and read by `crates/p-ledge/src/enrolment.rs`.
 
@@ -704,6 +704,6 @@ stranger's entry ends at `doc_sig`.
 Example: `crates/p-ledge/contrib/service-entry.json`. The entry lives in
 `p-act`, which the broker, the services and pledge share
 (`crates/p-act/src/service_entry.rs`, `p_act::ServiceEntry`). Run with
-OpenSSH 10.5 on 2026-11-30: the example's signature verifies as written in
+OpenSSH 10.5 on 2026-12-02: the example's signature verifies as written in
 point 2, its certificate is inside the signature, and it does not verify
 under `request-v1@procession`.

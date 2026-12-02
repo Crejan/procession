@@ -35,14 +35,14 @@ use crate::terminal::Typed;
 use crate::testing::{Rig, TestDir, write_settings};
 
 const CODE: &str = "TEST-CODE-ONLY-2345";
-const EXAMPLE: &[u8] = include_bytes!("../contrib/jan-home.pledge");
+const EXAMPLE: &[u8] = include_bytes!("../contrib/kim-harbor.pledge");
 const TLS_ROOT: &str = include_str!("../testdata/tls_root.pem");
 const OTHER_KEY: &str = include_str!("../testdata/other_key.pub");
 // The example bundle's anchors, as `openssl x509 -fingerprint -sha256` and `ssh-keygen -l` print them.
 const FINGERPRINTS: [&str; 3] = [
     "TLS root: CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F",
     "approvals CA: SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM",
-    "SSH CA: SHA256:rhUMxgm6fnsG67VubQwjp/FxSBs6slyP4I+cUmYSkwI",
+    "SSH CA: SHA256:y1054pQV/92oJHyxC0+CV/lY6ubjfeAiSN0ItuUgNtQ",
 ];
 
 const YES: Outcome<Answer> = Outcome::Answer(Answer::Yes(true));
@@ -207,10 +207,10 @@ fn a_setup_makes_four_keys_the_configuration_and_a_request_that_answers_the_bund
     let mut written: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
     let expected = json!({
         "address": "127.0.0.1:1", "server_name": "page.example", "tls_root": TLS_ROOT,
-        "site_ca": doc()["approvals_ca"], "ssh_ca": doc()["ssh_ca"], "site": "home",
+        "site_ca": doc()["approvals_ca"], "ssh_ca": doc()["ssh_ca"], "site": "harbor",
     });
     assert_eq!(written["broker"], expected);
-    assert_eq!(written["person"], "jan");
+    assert_eq!(written["person"], "kim");
     for member in ["person", "broker"] {
         written.as_object_mut().expect("object").remove(member);
     }
@@ -222,7 +222,7 @@ fn a_setup_makes_four_keys_the_configuration_and_a_request_that_answers_the_bund
     let shown = rig.shown();
     let questions: Vec<&String> = shown.iter().filter(|text| text.starts_with("confirm ")).collect();
     assert_eq!(questions.len(), 1, "{shown:?}");
-    for words in ["site: home", "person: jan", "broker: 127.0.0.1:1 (TLS name page.example)"]
+    for words in ["site: harbor", "person: kim", "broker: 127.0.0.1:1 (TLS name page.example)"]
         .into_iter()
         .chain(PURPOSES)
         .chain(FINGERPRINTS)
@@ -304,9 +304,9 @@ fn a_bundle_or_a_code_that_is_not_good_makes_nothing_and_asks_nobody() {
 /// The `config.json` a setup from [`bundle`] leaves.
 fn configured() -> Value {
     let doc = doc();
-    json!({"person": "jan", "broker": {
+    json!({"person": "kim", "broker": {
         "address": "127.0.0.1:1", "server_name": "page.example", "tls_root": TLS_ROOT,
-        "site_ca": doc["approvals_ca"], "ssh_ca": doc["ssh_ca"], "site": "home",
+        "site_ca": doc["approvals_ca"], "ssh_ca": doc["ssh_ca"], "site": "harbor",
     }})
 }
 
@@ -417,7 +417,7 @@ fn a_holder_that_asks_is_asked_once_with_words_that_always_fit() {
     let reply = setup(&rig, &bundle());
     assert_eq!(reply["result"], "ok", "{reply}");
     stop(&rig);
-    let words = "set up pledge for jan at the site home: make the keys confirmed, automatic, delegation and connection";
+    let words = "set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection";
     assert_eq!(script.prompts(), [words], "one presence check for the four keys and the request's signature");
     assert_eq!(rig.shown().iter().filter(|text| text.starts_with("confirm ")).count(), 1);
     let longest = crate::setup::words(&"j".repeat(32), &"s".repeat(32));
@@ -574,7 +574,7 @@ fn a_pledge_that_is_set_up_answers_a_new_bundle_with_the_keys_it_has_and_makes_n
     let shown = rig.shown().split_off(told);
     let [question, said] = shown.as_slice() else { panic!("{shown:?}") };
     let fingerprints = PURPOSES.map(|purpose| format!("{purpose} key: {}", fingerprint(&rig, purpose)));
-    for words in ["confirm name the four existing keys of jan to the site home again", "site: home", "person: jan"]
+    for words in ["confirm name the four existing keys of kim to the site harbor again", "site: harbor", "person: kim"]
         .into_iter()
         .chain(["broker: 127.0.0.1:1 (TLS name page.example)", "none is made"])
         .chain(FINGERPRINTS)
@@ -588,7 +588,7 @@ fn a_pledge_that_is_set_up_answers_a_new_bundle_with_the_keys_it_has_and_makes_n
     // One entry, of its own event, without the code and without a tag.
     let record = rig.record().split_off(entries);
     let [entry] = record.as_slice() else { panic!("{record:?}") };
-    assert_eq!((&entry["event"], &entry["person"]), (&json!("setup-again"), &json!("jan")));
+    assert_eq!((&entry["event"], &entry["person"]), (&json!("setup-again"), &json!("kim")));
     assert_eq!(entry["bundle"], opened.hash().to_string());
     assert_eq!(entry["keys"]["delegation"], fingerprint(&rig, "delegation"));
     let envelope: Value = serde_json::from_slice(&file).expect("json");
@@ -720,7 +720,7 @@ fn a_holder_that_asks_is_asked_once_with_the_words_for_the_keys_there_are() {
     script.push(Step::Yes);
     let reply = setup(&rig, &new_bundle());
     assert_eq!(reply["data"]["again"], true, "{reply}");
-    let words = "name the four existing keys of jan to the site home again: confirmed, automatic, delegation and connection; none is made";
+    let words = "name the four existing keys of kim to the site harbor again: confirmed, automatic, delegation and connection; none is made";
     assert_eq!(script.prompts()[1..], [words]);
     let (j, s) = ("j".repeat(32), "s".repeat(32));
     let (first, again) = (crate::setup::words(&j, &s), crate::setup::words_again(&j, &s));
@@ -777,7 +777,7 @@ fn what_changes_while_a_set_up_pledge_asks_is_looked_at_again() {
         }
         write_settings(&shared.config_file(), &configured().to_string());
         let bundle = SiteBundle::open(&bundle(), &code()).expect("bundle");
-        shared.approvals.adopt("jan", &bundle.content().broker);
+        shared.approvals.adopt("kim", &bundle.content().broker);
     });
     assert_eq!(error(&setup(&rig, &new_bundle())), "changed");
     assert_eq!(requests(&rig), 0);
@@ -882,7 +882,7 @@ impl Desk {
     }
 
     fn enrolment(&self) -> PathBuf {
-        self.dir.path().join("jan-home.enrolment")
+        self.dir.path().join("kim-harbor.enrolment")
     }
 
     /// The line about SSH, for the socket of this pledge: its path has a space.
@@ -917,9 +917,9 @@ fn the_command_writes_the_request_beside_the_bundle_and_says_what_it_runs() {
     let expected = ["mcp", "add", "--scope", "user", "approvals", "--", "pact", "stdio", "--socket", &socket];
     assert_eq!(desk.claude_args().expect("claude ran"), expected);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "pledge is set up for jan at the site home.");
+    assert_eq!(lines[0], "pledge is set up for kim at the site harbor.");
     assert_eq!(lines[1], format!("Send this file to the administrator: {}", path.display()));
-    assert!(lines[2].contains("pinned the release v0.2.0-mac") && lines[2].contains("no release"), "{out}");
+    assert!(lines[2].contains("pinned the release release-2026-12-01") && lines[2].contains("no release"), "{out}");
     let program = desk.dir.path().join("bin/claude");
     assert_eq!(lines[3], desk.ssh_line());
     assert_eq!(
@@ -1020,7 +1020,7 @@ fn the_command_says_that_nothing_was_made_and_registers_nothing_again() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
         lines[0],
-        "Nothing was made: pledge is set up for jan at the site home already, and the request names the four keys there are."
+        "Nothing was made: pledge is set up for kim at the site harbor already, and the request names the four keys there are."
     );
     assert_eq!(lines[1], format!("Send this file to the administrator, who enrols you again: {}", path.display()));
     assert!(lines[2].contains("pinned the release"), "{out}");
@@ -1149,7 +1149,7 @@ fn status_shows_what_there_is_and_asks_nobody() {
     stop(&rig);
     let asked = rig.shown().len();
     let status = call(&rig, "status", &json!({}))["data"].clone();
-    assert_eq!((&status["person"], &status["site"]), (&json!("jan"), &json!("home")));
+    assert_eq!((&status["person"], &status["site"]), (&json!("kim"), &json!("harbor")));
     let broker = &status["broker"];
     assert_eq!(
         (&broker["address"], &broker["server_name"], &broker["connected"]),
@@ -1159,8 +1159,8 @@ fn status_shows_what_there_is_and_asks_nobody() {
     let text = crate::status::text(&status);
     let fingerprint = rig.shared.key_with_purpose("confirmed").expect("key").fingerprint;
     for line in [
-        "person: jan",
-        "site: home",
+        "person: kim",
+        "site: harbor",
         "broker: 127.0.0.1:1 (page.example), not connected since ",
         &format!("SSH agent socket: {}/a run/agent.sock", rig.dir.path().display()),
         &format!("  confirmed  {fingerprint}  no certificate from the broker"),
