@@ -19,6 +19,11 @@
 //! 2 (so a program it starts cannot inherit the pty or anything the runner leaked), a window of 80 by 24, echo **off**
 //! unless asked for (a typed answer would otherwise match the caller's next pattern).
 //!
+//! **The end of the child:** macOS keeps a session leader in its exit until the output of its terminal has been read or the
+//! terminal is gone, so a wait for the child that does not read never ends there. Every wait here has a deadline and reads
+//! what the terminal shows meanwhile (kept for the next read); a kill that has not ended the child by then closes the
+//! terminal, which discards the rest, and waits once more.
+//!
 //! Dropping a [`Session`] kills the child's whole process group and reaps it: a failed test leaves nothing behind.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -170,6 +175,12 @@ impl fmt::Display for WaitError {
 }
 
 impl std::error::Error for WaitError {}
+
+/// How long a killed child is given to end while its terminal is read, and once more after the terminal is closed.
+const REAP: Duration = Duration::from_secs(5);
+
+/// The pause between two looks at the child.
+const STEP: Duration = Duration::from_millis(2);
 
 /// How far through an escape sequence the reader is, across chunks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -387,15 +398,40 @@ impl Session {
         }
     }
 
-    /// Whether the child has ended (its status is kept).
-    fn exited(&mut self) -> bool {
+    /// The child's status if it has ended (kept), without waiting.
+    fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.status.is_none()
-            && let Ok(Some(status)) = self.child.try_wait()
+            && let Some(status) = self.child.try_wait()?
         {
             self.status = Some(status);
             self.reaped = true;
         }
-        self.status.is_some()
+        Ok(self.status)
+    }
+
+    /// Whether the child has ended (its status is kept).
+    fn exited(&mut self) -> bool {
+        matches!(self.poll(), Ok(Some(_)))
+    }
+
+    /// The child's status if it ends within `deadline`. What its terminal shows meanwhile is read and kept, once even
+    /// with a deadline of zero: on macOS the child ends only when that output has been read.
+    fn ended_within(&mut self, deadline: Duration) -> io::Result<Option<ExitStatus>> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.poll()? {
+                return Ok(Some(status));
+            }
+            let left = deadline.saturating_sub(started.elapsed());
+            let step = left.min(STEP);
+            // A closed terminal has nothing to read: only the pause is left.
+            if self.closed || self.pump(step).is_err() {
+                std::thread::sleep(step);
+            }
+            if left.is_zero() {
+                return self.poll();
+            }
+        }
     }
 
     /// Microseconds below a million as a `suseconds_t`: an `i64` on Linux (every `u32` fits), an `i32` on macOS.
@@ -564,44 +600,52 @@ impl Session {
         self.closed = true;
     }
 
-    /// Wait for the child to end, at most `deadline`.
+    /// Wait for the child to end, at most `deadline`. What the terminal shows meanwhile is read and kept for the next
+    /// read.
     pub fn wait(&mut self, deadline: Duration) -> Result<ExitStatus, WaitError> {
-        let started = Instant::now();
-        loop {
-            if self.status.is_none() {
-                match self.child.try_wait() {
-                    Ok(Some(status)) => {
-                        self.status = Some(status);
-                        self.reaped = true;
-                    }
-                    Ok(None) => {}
-                    Err(e) => return Err(WaitError::Io(e)),
-                }
-            }
-            if let Some(status) = self.status {
-                return Ok(status);
-            }
-            if started.elapsed() >= deadline {
-                return Err(WaitError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(2));
+        match self.ended_within(deadline) {
+            Ok(Some(status)) => Ok(status),
+            Ok(None) => Err(WaitError::Timeout),
+            Err(e) => Err(WaitError::Io(e)),
         }
     }
 
-    /// Kill the child and everything in its process group, and reap it.
+    /// Kill the child and everything in its process group, and reap it. What it still wrote is read meanwhile; if it has
+    /// not ended after [`REAP`], the terminal is closed, which discards the rest, and it is given [`REAP`] once more.
+    ///
+    /// # Panics
+    ///
+    /// If the child has not ended by then. In a thread that panics already this is only written to standard error.
     pub fn kill(&mut self) {
-        if !self.reaped
-            && let Ok(pid) = libc::pid_t::try_from(self.child.id())
-        {
+        if self.reaped {
+            return;
+        }
+        if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
             // SAFETY: `kill` with the process group of our own child (its own session leader, not yet waited for, so the
             // id is still its own), and a signal number.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
         let _ = self.child.kill();
-        if let Ok(status) = self.child.wait() {
-            self.status.get_or_insert(status);
+        // An error says that there is no child to wait for.
+        let mut ended = !matches!(self.ended_within(REAP), Ok(None));
+        if !ended {
+            self.close_terminal();
+            ended = !matches!(self.ended_within(REAP), Ok(None));
         }
+        // Ended or not, it is not signalled or waited for again.
         self.reaped = true;
+        if !ended {
+            let what = format!(
+                "pty: the killed child {} did not end: waited {REAP:?} with its terminal read, then {REAP:?} more \
+                 with it closed",
+                self.child.id()
+            );
+            if std::thread::panicking() {
+                eprintln!("{what}");
+            } else {
+                panic!("{what}");
+            }
+        }
     }
 }
 
@@ -843,6 +887,22 @@ mod tests {
         assert_eq!(s.wait(SECONDS).unwrap().signal(), Some(libc::SIGKILL));
         let mut t = Session::spawn(sh("exit 7")).unwrap();
         assert_eq!(code(t.wait(SECONDS).unwrap()), Some(7));
+    }
+
+    /// macOS keeps a session leader in its exit until the output of its terminal is read: a kill and a wait read it.
+    #[test]
+    fn a_child_whose_output_nobody_read_ends_when_killed_and_when_waited_for() {
+        if !usable() {
+            return;
+        }
+        let mut killed = Session::spawn(sh("echo unread; sleep 100")).unwrap();
+        // Shown, and not read.
+        assert!(Session::wait_ready(killed.fd().unwrap(), SECONDS, false).unwrap());
+        killed.kill();
+        assert_eq!(killed.status.and_then(|s| s.signal()), Some(libc::SIGKILL), "reaped by the kill");
+        let mut ended = Session::spawn(sh("echo unread")).unwrap();
+        assert_eq!(code(ended.wait(SECONDS).unwrap()), Some(0), "ends by itself");
+        assert_eq!(ended.read_available(), "unread\n", "and what it wrote is kept");
     }
 
     #[test]

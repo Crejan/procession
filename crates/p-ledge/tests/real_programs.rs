@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, finish, pty_usable, run, text};
+use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, text};
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
 #[test]
@@ -52,26 +52,33 @@ fn a_key_holder_that_is_named_and_cannot_be_started_stops_the_start_and_keys_in_
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod");
         let mut serve = Command::new(PLEDGE);
         serve.arg("serve").arg("--state-dir").arg(&state).arg("--socket-dir").arg(&sockets);
-        let mut child = serve.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("start");
-        let begun = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("wait") {
-                break status;
-            }
-            if begun.elapsed() > PATIENCE {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{words}: pledge serve went on serving");
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        let mut said = String::new();
-        std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut said).expect("read");
-        assert_eq!(status.code(), Some(3), "{said}");
+        // It must refuse: a pledge serve that goes on serving is still running at the deadline.
+        let refused = run(&mut serve);
+        let said = text(&refused);
+        assert_eq!(refused.status.code(), Some(3), "{words}: {said}");
         assert!(said.contains("key_holder in config.json") && said.contains(words), "{said}");
         assert!(!state.join("keys").exists(), "{words}: a directory for keys in files was made");
         assert!(!sockets.join("agent.sock").exists(), "{words}: a socket was bound");
     }
+}
+
+/// The longest socket pledge binds is the one of an issuing, 34 bytes below the socket directory: a directory without
+/// room for it is refused at the start, not at the first issuing.
+#[test]
+fn a_socket_directory_too_long_for_the_issuing_socket_is_refused_at_the_start() {
+    let dir = Dir::new("long");
+    let state = dir.join("state");
+    let limit = if cfg!(target_os = "linux") { 107 } else { 103 };
+    // One byte too long for the issuing socket; `service.sock` would fit.
+    let sockets = dir.join(&"s".repeat(limit - 33 - dir.join("").as_os_str().len()));
+    assert_eq!(sockets.join("issue-0123456789abcdef/issue.sock").as_os_str().len(), limit + 1);
+    let out = run(Command::new(PLEDGE).arg("serve").arg("--state-dir").arg(&state).arg("--socket-dir").arg(&sockets));
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    for words in [format!("at most {limit} bytes"), "--socket-dir".to_owned(), sockets.display().to_string()] {
+        assert!(said.contains(&words), "no {words:?} in: {said}");
+    }
+    assert!(!sockets.exists() && !state.exists(), "nothing was made");
 }
 
 #[test]
@@ -137,7 +144,7 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
     let program = program_line.rsplit("program: ").next().expect("program").trim().to_owned();
     assert!(program.ends_with("ssh-keygen"), "{program_line}");
     server.answer(&format!("g\n{program}\ny\n"));
-    let output = child.wait_with_output().expect("wait");
+    let output = finish("ssh-keygen signing through pledge", child);
     assert!(output.status.success(), "{}", text(&output));
     let signature = server._dir.join("data.txt.sig");
     assert!(fs::read_to_string(&signature).expect("sig").contains("BEGIN SSH SIGNATURE"));
@@ -146,8 +153,11 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
         .args(["-Y", "check-novalidate", "-n", "git", "-s"])
         .arg(&signature)
         .stdin(fs::File::open(&data).expect("data"))
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("verify");
+    let verify = finish("ssh-keygen checking the signature", verify);
     assert!(verify.status.success() && text(&verify).contains("Good \"git\" signature"), "{}", text(&verify));
 
     // The same program is admitted now: only the presence check.
@@ -221,21 +231,16 @@ fn a_blocked_program_stays_blocked_and_a_second_pledge_serve_is_refused() {
     let child = keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("ssh-keygen");
     server.wait_for("program:");
     server.answer("b\n");
-    assert!(!child.wait_with_output().expect("wait").status.success());
+    assert!(!finish("ssh-keygen, whose program is blocked", child).status.success());
     assert!(server.ok(&["programs", "list"]).starts_with("blocked "));
     // Blocked: refused at once, nothing to answer.
     let output =
         run(server.with_agent("ssh-keygen").args(["-Y", "sign", "-n", "git", "-U", "-f"]).arg(&key_file).arg(&data));
     assert!(!output.status.success());
     // A second serve on the same directories does not start.
-    let second = Command::new(PLEDGE)
-        .args(["serve", "--state-dir"])
-        .arg(&server.state)
-        .arg("--socket-dir")
-        .arg(&server.sockets)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run");
+    let mut second = Command::new(PLEDGE);
+    second.args(["serve", "--state-dir"]).arg(&server.state).arg("--socket-dir").arg(&server.sockets);
+    let second = run(&mut second);
     assert_eq!(second.status.code(), Some(3), "{}", text(&second));
     assert!(text(&second).contains("in use"), "{}", text(&second));
     let history = server.history();
@@ -286,7 +291,7 @@ fn a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_ope
         .expect("pledge keys create");
     server.terminal.read_until("Allow? [y/N] ", PATIENCE).expect("the dialog");
     server.terminal.type_line("y").expect("type");
-    let made = finish(client);
+    let made = finish("pledge keys create", client);
     assert!(made.status.success(), "{}", text(&made));
     assert!(String::from_utf8_lossy(&made.stdout).starts_with("ssh-ed25519 AAAA"), "{}", text(&made));
 }
@@ -364,9 +369,8 @@ fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
     let shown = server.wait_for("host:");
     assert!(shown.contains("127.0.0.1"), "the dialog names the verified host: {shown}");
     server.answer(&format!("g\n{program}\ny\n"));
-    let output = child.wait_with_output().expect("wait");
-    let _ = daemon.kill();
-    let _ = daemon.wait();
+    let output = finish("ssh logging in through pledge", child);
+    end("sshd", &mut daemon);
     assert!(output.status.success(), "{}", text(&output));
     let login = server.history().into_iter().find(|e| e["use"] == "login").expect("a login was recorded");
     assert_eq!((login["result"].as_str(), login["host_verified"].as_bool()), (Some("approved"), Some(true)));

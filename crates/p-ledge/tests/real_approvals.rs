@@ -22,7 +22,7 @@ use p_act::{Call, CallContent, CallId, Document, Request, ServiceId, Timestamp};
 use serde_json::{Value, json};
 
 fn keygen(args: &[&str]) {
-    let out = Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("ssh-keygen");
+    let out = common::run(Command::new("ssh-keygen").args(args));
     assert!(out.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -257,8 +257,7 @@ fn the_same_bytes_get_the_same_answer_after_pledge_is_restarted() {
     // Stop pledge serve and start it again on the same directories.
     let (state, sockets) = (server.state.clone(), server.sockets.clone());
     let mut child = std::mem::replace(&mut server.child, Command::new("true").spawn().expect("spawn"));
-    child.kill().expect("kill");
-    child.wait().expect("wait");
+    common::end("pledge serve, before its restart", &mut child);
     let restarted = Command::new(common::PLEDGE)
         .args(["serve", "--state-dir"])
         .arg(&state)
@@ -365,7 +364,7 @@ fn a_bundle_is_never_written_to_a_terminal() {
     assert!(!String::from_utf8_lossy(terminal.raw()).contains("PRIVATE KEY"));
     assert!(server.ok(&["agents", "list"]).is_empty(), "nothing was issued");
 
-    let bundle = server.command(&["agents", "start", "--groups", "admins"]).stdin(Stdio::null()).output().expect("run");
+    let bundle = common::run(&mut server.command(&["agents", "start", "--groups", "admins"]));
     assert!(bundle.status.success(), "{}", text(&bundle));
     assert!(String::from_utf8_lossy(&bundle.stdout).contains("-----BEGIN OPENSSH PRIVATE KEY-----\n"));
     assert!(server.ok(&["agents", "list"]).starts_with("active"));
@@ -390,8 +389,7 @@ fn a_kill_with_a_dialog_open_leaves_received_and_the_next_start_records_lost() {
     // Kill the real binary, and start it again on the same directories.
     let (state, sockets) = (server.state.clone(), server.sockets.clone());
     let mut child = std::mem::replace(&mut server.child, Command::new("true").spawn().expect("spawn"));
-    child.kill().expect("kill");
-    child.wait().expect("wait");
+    common::end("pledge serve, killed with a dialog open", &mut child);
     server.child = Command::new(common::PLEDGE)
         .args(["serve", "--state-dir"])
         .arg(&state)
@@ -441,19 +439,18 @@ fn the_tool_of_the_hand_check_submits_a_request_and_verifies_the_approval() {
     let (socket, bundle) = (server.sockets.join("service.sock"), server._dir.join("bundle0"));
     let service_key = server._dir.join("svc");
     let ask = |rating: &str| {
-        let out = Command::new(&tool)
-            .arg("--socket")
-            .arg(&socket)
-            .arg("--bundle")
-            .arg(&bundle)
-            .arg("--service-key")
-            .arg(&service_key)
-            .arg("--keys")
-            .arg(&keys)
-            .args(["--person", "jan", "--rating", rating, "--param", "by=hand"])
-            .stdin(Stdio::null())
-            .output()
-            .expect("the tool is built");
+        let out = common::run(
+            Command::new(&tool)
+                .arg("--socket")
+                .arg(&socket)
+                .arg("--bundle")
+                .arg(&bundle)
+                .arg("--service-key")
+                .arg(&service_key)
+                .arg("--keys")
+                .arg(&keys)
+                .args(["--person", "jan", "--rating", rating, "--param", "by=hand"]),
+        );
         (out.status.code(), text(&out))
     };
     let (code, said) = ask("harmless");
@@ -475,13 +472,15 @@ fn the_harness_and_pledge_do_not_lean_on_the_umask() {
         return;
     }
     let exe = std::env::current_exe().expect("exe");
-    let out = Command::new("sh")
-        .args(["-c", "umask 002; exec \"$0\" --test-threads=1 --exact \"$@\"", exe.to_str().expect("path")])
-        .arg("a_bundle_from_agents_start_signs_calls_pledge_approves_and_the_record_holds")
-        .arg("agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_never_exists")
-        .env("PLEDGE_UMASK_CHILD", "1")
-        .output()
-        .expect("sh");
+    // Two tests, each with waits of its own: longer than one of them may take.
+    let out = common::run_within(
+        Command::new("sh")
+            .args(["-c", "umask 002; exec \"$0\" --test-threads=1 --exact \"$@\"", exe.to_str().expect("path")])
+            .arg("a_bundle_from_agents_start_signs_calls_pledge_approves_and_the_record_holds")
+            .arg("agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_never_exists")
+            .env("PLEDGE_UMASK_CHILD", "1"),
+        6 * PATIENCE,
+    );
     let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success() && all.contains("2 passed"), "under umask 002: {all}");
 }

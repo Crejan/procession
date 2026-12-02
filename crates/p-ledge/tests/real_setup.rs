@@ -121,7 +121,7 @@ fn without_a_terminal_setup_is_refused_whatever_stands_in_a_pipe_an_argument_or_
         .spawn()
         .expect("pledge");
     let _ = child.stdin.take().expect("stdin").write_all(format!("{CODE}\n").as_bytes());
-    let out = common::finish(child);
+    let out = common::finish("pledge setup without a terminal", child);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert!(text(&out).contains("no terminal") && !text(&out).contains("2345"), "{}", text(&out));
     // The code where it does not belong is refused, and not repeated.
@@ -259,12 +259,12 @@ fn a_wrong_code_and_ctrl_c_at_the_prompt_make_nothing() {
 fn status_names_the_socket_pledge_serve_has_whatever_the_command_finds_in_its_environment() {
     let server = Server::start_in("socket", "a run");
     let status = |extra: &[&str]| {
-        let out = server
-            .command(&[&["status"], extra].concat())
-            .env("XDG_RUNTIME_DIR", "/nonexistent/xdg")
-            .env("TMPDIR", "/nonexistent/tmp")
-            .output()
-            .expect("pledge");
+        let out = common::run(
+            server
+                .command(&[&["status"], extra].concat())
+                .env("XDG_RUNTIME_DIR", "/nonexistent/xdg")
+                .env("TMPDIR", "/nonexistent/tmp"),
+        );
         assert!(out.status.success(), "{}", text(&out));
         String::from_utf8(out.stdout).expect("UTF-8")
     };
@@ -278,7 +278,7 @@ fn status_names_the_socket_pledge_serve_has_whatever_the_command_finds_in_its_en
 #[test]
 fn the_version_names_the_commit_and_whether_it_is_a_release() {
     for flag in ["--version", "-V"] {
-        let out = Command::new(PLEDGE).arg(flag).output().expect("pledge");
+        let out = common::run(Command::new(PLEDGE).arg(flag));
         let text = String::from_utf8(out.stdout).expect("UTF-8");
         let release = match env!("RELEASE_TAG") {
             "" => "no release".to_owned(),

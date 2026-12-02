@@ -3,39 +3,30 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use p_ermit::pty::{Options, Session};
 
+#[path = "../../src/testing/short_dir.rs"]
+mod short_dir;
+
 pub const PLEDGE: &str = env!("CARGO_BIN_EXE_pledge");
 
 /// The longest a test waits for a process or for what a terminal shows.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
+/// A directory of a test's own, removed when dropped; its path is short enough for pledge's sockets below it.
 pub struct Dir(PathBuf);
 
 impl Dir {
     pub fn new(name: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let unique = format!("pl-it-{}-{}-{name}", std::process::id() % 100_000, NEXT.fetch_add(1, Ordering::Relaxed));
-        for base in [std::env::temp_dir(), PathBuf::from("/tmp/claude")] {
-            let dir = base.join(&unique);
-            fs::create_dir_all(&dir).expect("create dir");
-            let probe = dir.join("p.sock");
-            if UnixListener::bind(&probe).is_ok() {
-                let _ = fs::remove_file(&probe);
-                return Self(dir);
-            }
-            let _ = fs::remove_dir_all(&dir);
-        }
-        panic!("no directory where a Unix socket can be bound");
+        Self(short_dir::make("pl-it", name))
     }
     pub fn join(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -100,7 +91,7 @@ impl Server {
         });
         if let Err(how) = wait_until_bound(&sockets, || child.try_wait().expect("try_wait")) {
             let _ = child.kill();
-            let _ = child.wait();
+            let _ = ended_within(&mut child, PATIENCE);
             thread::sleep(Duration::from_millis(100));
             let written: Vec<String> = lines.try_iter().collect();
             panic!("{how}; it wrote:\n{}", written.join("\n"));
@@ -144,7 +135,7 @@ impl Server {
     }
 
     pub fn pledge(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("run pledge")
+        run(&mut self.command(args))
     }
 
     /// `pledge` with `args`, for this server, on a new pseudo-terminal.
@@ -174,8 +165,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        end("pledge serve", &mut self.child);
     }
 }
 
@@ -271,22 +261,79 @@ pub fn pty_usable() -> bool {
     false
 }
 
-/// What `child` wrote, once it has ended; it must end within `PATIENCE`.
-pub fn finish(mut child: Child) -> Output {
-    let deadline = Instant::now() + PATIENCE;
-    while child.try_wait().expect("try_wait").is_none() {
+/// What `child` wrote, once it has ended; it must end within `PATIENCE`. `what` names it in the failure.
+pub fn finish(what: &str, child: Child) -> Output {
+    finish_within(what, child, PATIENCE)
+}
+
+/// As [`finish`], with `wait` in place of `PATIENCE`. No wait here is without an end: not for the child, and not for
+/// what it wrote, which something it started may hold open.
+pub fn finish_within(what: &str, mut child: Child, wait: Duration) -> Output {
+    let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
+    let Some(status) = ended_within(&mut child, wait) else {
+        end(what, &mut child);
+        let wrote = [stdout, stderr].map(|pipe| pipe.recv_timeout(Duration::from_secs(1)).unwrap_or_default());
+        let wrote = wrote.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).concat();
+        panic!("{what}: still running after {wait:?}; it wrote:\n{wrote}");
+    };
+    let read = |pipe: Receiver<Vec<u8>>, name: &str| {
+        pipe.recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("{what}: ended with {status}, and its {name} is still open after {PATIENCE:?}"))
+    };
+    Output { status, stdout: read(stdout, "standard output"), stderr: read(stderr, "standard error") }
+}
+
+/// Reads `pipe` to its end in a thread.
+fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<u8>> {
+    let (sender, all) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = sender.send(bytes);
+    });
+    all
+}
+
+/// The status of `child` if it ends within `wait`.
+pub fn ended_within(child: &mut Child, wait: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            return Some(status);
+        }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let output = child.wait_with_output().expect("output");
-            panic!("still running after {PATIENCE:?}; it wrote:\n{}", text(&output));
+            return None;
         }
         thread::sleep(Duration::from_millis(20));
     }
-    child.wait_with_output().expect("output")
 }
 
+/// Kills `child` and waits for its end, at most `PATIENCE`: a child that is still there then fails the test (in a test
+/// that fails already, it is only said).
+pub fn end(what: &str, child: &mut Child) {
+    let _ = child.kill();
+    if ended_within(child, PATIENCE).is_none() {
+        let said = format!("{what}: killed, and still there after {PATIENCE:?}");
+        if thread::panicking() {
+            eprintln!("{said}");
+        } else {
+            panic!("{said}");
+        }
+    }
+}
+
+/// Runs `command` to its end, with nothing on standard input; it must end within `PATIENCE`.
 pub fn run(command: &mut Command) -> Output {
-    command.stdin(Stdio::null()).output().expect("run")
+    run_within(command, PATIENCE)
+}
+
+/// As [`run`], with `wait` in place of `PATIENCE`.
+pub fn run_within(command: &mut Command, wait: Duration) -> Output {
+    let what = format!("{command:?}");
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    finish_within(&what, child.unwrap_or_else(|e| panic!("{what}: {e}")), wait)
 }
 
 pub fn text(output: &Output) -> String {
