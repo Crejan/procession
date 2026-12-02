@@ -2,12 +2,12 @@
 # Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep, exit 1 if
 # any step failed.
 #
-#   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: one test round over the
-#                                          workspace, the p-reserve engine tests, clippy and the clippy sets below, the
-#                                          Linux check
-#   sh ci/sweep/sweep.sh --since <commit>  the landing check: a workspace build, then tests, clippy and the Linux check
-#                                          of the crates whose files changed since <commit> only; docslint alone when
-#                                          only documentation changed
+#   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
+#                                          round over the workspace, the p-reserve engine tests, clippy and the clippy
+#                                          sets below, the Linux check
+#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
+#                                          and the Linux check of the crates whose files changed since <commit> only;
+#                                          docslint alone when only documentation changed
 #
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
@@ -125,7 +125,11 @@ linux_check() {
   fi
 }
 
+# The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
+format_check() { run fmt '^Diff in' cargo fmt --all --check; }
+
 if [ -z "$since" ]; then
+  format_check
   run build '^error' cargo build --workspace --offline --all-targets --features p-layer/service-tests
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features p-layer/service-tests
   run reserve-engine "$tests" reserve_engine
@@ -142,7 +146,7 @@ else
       *.md) docs="$docs $f" ;;
       crates/*/*) c=${f#crates/}; c=${c%%/*}
         case " $changed " in *" $c "*) ;; *) changed="$changed $c" ;; esac ;;
-      ci/*|Cargo.toml|Cargo.lock) infra="$infra $f" ;;
+      ci/*|Cargo.toml|Cargo.lock|rustfmt.toml) infra="$infra $f" ;;
       *) docs="$docs $f" ;;
     esac
   done
@@ -152,6 +156,7 @@ else
   if [ -z "$changed" ] && [ -z "$infra" ]; then
     if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
   else
+    format_check
     run build '^error' cargo build --workspace --offline --all-targets
     if [ -n "$changed" ]; then
       p= feats= lx=
