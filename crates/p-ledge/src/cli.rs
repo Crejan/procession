@@ -252,6 +252,27 @@ pub(crate) fn known_services(control: &mut Client) -> std::result::Result<Vec<Va
     }
 }
 
+/// The delegations, page by page: all of them may not fit one line of the socket. The answer is one document.
+fn known_agents(control: &mut Client) -> std::result::Result<Value, ClientError> {
+    let mut delegations: Vec<Value> = Vec::new();
+    let mut broker_as_of = Value::Null;
+    let mut after = Value::Null;
+    loop {
+        let page = control.call("agents.list", json!({"after": after}))?;
+        if delegations.is_empty() {
+            broker_as_of = page["broker_as_of"].clone();
+        }
+        let found = page["delegations"].as_array().cloned().unwrap_or_default();
+        let Some(last) = found.last() else { break };
+        after = last["delegation"].clone();
+        delegations.extend(found);
+        if page["more"] != true {
+            break;
+        }
+    }
+    Ok(json!({"delegations": delegations, "broker_as_of": broker_as_of}))
+}
+
 pub(crate) fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
     let socket = paths.control_socket();
     Client::connect(&socket).map_err(|error| match error {
@@ -603,7 +624,7 @@ fn agents_verb(mut args: Vec<String>) -> Done {
             }
         }
         (Some("list"), None, None) => {
-            let data = client(&paths)?.call("agents.list", json!({}))?;
+            let data = known_agents(&mut client(&paths)?)?;
             if json_out {
                 println!("{}", outside::json(&data));
             } else {

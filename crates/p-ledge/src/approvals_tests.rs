@@ -792,7 +792,7 @@ fn a_request_for_a_service_not_in_its_delegation_is_refused_without_asking_and_t
     assert_eq!(lab.results(), [refused.clone(), refused], "recorded once each");
     assert_eq!(lab.entries()[0]["service"], json!({"host": "a.example", "name": "probe"}));
     assert_eq!(tells(&lab, "its key may be in other hands"), 1, "told once");
-    let listed = agents::list(&lab.rig.shared);
+    let listed = agents::page(&lab.rig.shared, None);
     assert_eq!(listed["delegations"][0]["services"].as_array().map(Vec::len), Some(3));
     assert_eq!(listed["delegations"][0]["issue_again"], false);
 }
@@ -813,9 +813,52 @@ fn a_stored_delegation_without_services_is_for_none_and_agents_list_says_to_issu
     assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::ServiceNotDelegated);
     assert_eq!(dialogs(&lab), 0);
     assert_eq!(tells(&lab, "start the agent again"), 1);
-    let listed = agents::list(&lab.rig.shared);
+    let listed = agents::page(&lab.rig.shared, None);
     assert_eq!(listed["delegations"][0]["services"], json!([]));
     assert_eq!(listed["delegations"][0]["issue_again"], true);
+}
+
+#[test]
+fn a_page_of_agents_list_stays_below_the_line_with_delegations_of_256_longest_services() {
+    let lab = Lab::new();
+    let words = RatingWords::of(Rating::HARMLESS);
+    let services: Vec<crate::delegations::DelegatedService> = (0..256)
+        .map(|n| crate::delegations::DelegatedService { host: format!("{n:0>64}"), name: format!("{n:p>64}") })
+        .collect();
+    for n in 0..5 {
+        let delegation = crate::delegations::Delegation {
+            id: format!("SHA256:{n:x>43}"),
+            agent_public: "ssh-ed25519 AAAA".into(),
+            certificate: "x".into(),
+            person: "jan".into(),
+            groups: vec!["g".repeat(64)],
+            automatic: words.clone(),
+            ask: words.clone(),
+            services: services.clone(),
+            other_service_refused: None,
+            issuer: "SHA256:issuer".into(),
+            issued: 0,
+            valid_until: i64::MAX / 2,
+            withdrawn: None,
+            last_asked: None,
+        };
+        lab.rig.shared.approvals.delegations.add(delegation).expect("added");
+    }
+    let (mut seen, mut after, mut pages) = (0, None, 0);
+    loop {
+        let page = agents::page(&lab.rig.shared, after.as_deref());
+        let line = serde_json::to_vec(&json!({"id": 1, "data": page})).expect("json").len();
+        assert!(line < crate::control::MAX_LINE, "{line}");
+        let found = page["delegations"].as_array().expect("list");
+        seen += found.len();
+        pages += 1;
+        after = found.last().and_then(|d| d["delegation"].as_str()).map(str::to_owned);
+        if page["more"] != true {
+            break;
+        }
+    }
+    assert_eq!(seen, 5);
+    assert!(pages > 1, "five delegations do not fit one line");
 }
 
 #[test]
@@ -831,12 +874,12 @@ fn a_delegation_exists_for_pledge_only_from_delivered() {
         PledgeReason::UnknownDelegation,
         "not delivered: pledge has never heard of it"
     );
-    assert!(agents::list(&lab.rig.shared)["delegations"].as_array().expect("list").is_empty(), "written nowhere");
+    assert!(agents::page(&lab.rig.shared, None)["delegations"].as_array().expect("list").is_empty(), "written nowhere");
     assert!(lab.rig.shared.approvals.delegations.all().is_empty());
     agents::delivered(&lab.rig.shared, delegation).expect("delivered");
     let (request, sig) = lab.make(&agent, &["after"], Rating::HARMLESS);
     approval(&lab.connect().ask(&request, &sig));
-    assert_eq!(agents::list(&lab.rig.shared)["delegations"][0]["state"], "active");
+    assert_eq!(agents::page(&lab.rig.shared, None)["delegations"][0]["state"], "active");
 }
 
 #[test]

@@ -309,33 +309,46 @@ pub fn withdraw(shared: &Shared, id: &str) -> Result<Value, Code> {
     }
 }
 
-/// `agents.list`.
+/// The most a page of `agents.list` holds, so that the reply stays below [`crate::control::MAX_LINE`] with its envelope.
+const PAGE_BYTES: usize = crate::control::MAX_LINE - 8 * 1024;
+
+/// A page of `agents.list`: the delegations after the one named `after`, as many as fit [`PAGE_BYTES`] (at least
+/// one), and whether there are more.
 #[must_use]
-pub fn list(shared: &Shared) -> Value {
+pub fn page(shared: &Shared, after: Option<&str>) -> Value {
     let now = shared.now().unix();
-    let delegations: Vec<Value> = shared
-        .approvals
-        .delegations
-        .all()
-        .iter()
-        .map(|d| {
-            let state = if d.withdrawn.is_some() {
-                "withdrawn"
-            } else if now >= d.valid_until {
-                "ended"
-            } else {
-                "active"
-            };
-            let time = |t: i64| Timestamp::from_unix(t).map(|t| t.to_string());
-            // An entry without services was issued before pledge kept them: it is for none and must be issued again.
-            json!({
-                "delegation": d.id, "person": d.person, "groups": d.groups, "automatic": d.automatic, "ask": d.ask,
-                "services": d.services, "issue_again": d.services.is_empty(),
-                "valid_until": time(d.valid_until), "state": state,
-                "withdrawn": d.withdrawn.and_then(time), "last_asked": d.last_asked.and_then(time),
-                "broker": shared.broker_state.withdrawal(&d.id).map(|w| w.words()),
-            })
-        })
-        .collect();
-    json!({"delegations": delegations, "broker_as_of": shared.broker_state.as_of()})
+    let all = shared.approvals.delegations.all();
+    let start = match after {
+        None => 0,
+        Some(id) => all.iter().position(|d| d.id == id).map_or(all.len(), |at| at + 1),
+    };
+    let mut delegations: Vec<Value> = Vec::new();
+    let mut bytes = 0;
+    let mut more = false;
+    for d in &all[start..] {
+        let state = if d.withdrawn.is_some() {
+            "withdrawn"
+        } else if now >= d.valid_until {
+            "ended"
+        } else {
+            "active"
+        };
+        let time = |t: i64| Timestamp::from_unix(t).map(|t| t.to_string());
+        // An entry without services was issued before pledge kept them: it is for none and must be issued again.
+        let shown = json!({
+            "delegation": d.id, "person": d.person, "groups": d.groups, "automatic": d.automatic, "ask": d.ask,
+            "services": d.services, "issue_again": d.services.is_empty(),
+            "valid_until": time(d.valid_until), "state": state,
+            "withdrawn": d.withdrawn.and_then(time), "last_asked": d.last_asked.and_then(time),
+            "broker": shared.broker_state.withdrawal(&d.id).map(|w| w.words()),
+        });
+        let size = serde_json::to_vec(&shown).map_or(usize::MAX, |b| b.len() + 1);
+        if !delegations.is_empty() && bytes + size > PAGE_BYTES {
+            more = true;
+            break;
+        }
+        bytes += size;
+        delegations.push(shown);
+    }
+    json!({"delegations": delegations, "more": more, "broker_as_of": shared.broker_state.as_of()})
 }

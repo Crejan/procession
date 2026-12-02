@@ -666,13 +666,13 @@ fn a_person_withdrawing_while_disconnected_is_told_to_the_broker_at_the_next_sig
     w.disconnect();
     crate::agents::withdraw(&w.lab.rig.shared, &delegation).expect("withdrawn");
     assert_eq!(w.lab.rig.shared.broker_state.withdrawal(&delegation), Some(Withdrawal::NotTold));
-    let listed = crate::agents::list(&w.lab.rig.shared);
+    let listed = crate::agents::page(&w.lab.rig.shared, None);
     assert_eq!(listed["delegations"][0]["state"], "withdrawn");
     assert_eq!(listed["delegations"][0]["broker"], "not told");
     // The next sign-in: told.
     let lines = W::new_session_on(&w);
     assert!(lines.iter().any(|l| matches!(FromPledge::parse(l.strip_suffix(b"\n").expect("line")), Ok(FromPledge::Withdraw(f)) if f.as_str() == delegation)));
-    assert_eq!(crate::agents::list(&w.lab.rig.shared)["delegations"][0]["broker"], "not stored yet");
+    assert_eq!(crate::agents::page(&w.lab.rig.shared, None)["delegations"][0]["broker"], "not stored yet");
 }
 
 #[test]
@@ -804,7 +804,7 @@ fn the_standings_at_is_shown_as_of_and_never_decides_anything() {
     }
     assert!(w.events("standing-ignored").is_empty());
     // Shown: `pledge agents list` and `status` carry it; it survives a restart with the restrictions.
-    let listed = crate::agents::list(&w.lab.rig.shared);
+    let listed = crate::agents::page(&w.lab.rig.shared, None);
     assert!(listed["broker_as_of"].is_string());
     w.lab.rig.restart();
     assert!(w.lab.rig.shared.broker_state.as_of().is_some());

@@ -387,7 +387,10 @@ fn dispatch(
             agents::abandoned(shared, &pending.remove(at).id);
             Ok(json!({}))
         }
-        "agents.list" => arguments::<NoArgs>(args).map(|_| agents::list(shared)),
+        "agents.list" => {
+            let after = arguments::<AgentsAfterArgs>(args)?.after;
+            Ok(agents::page(shared, after.as_deref()))
+        }
         "agents.withdraw" => agents::withdraw(shared, &arguments::<DelegationArgs>(args)?.delegation),
         _ => Err(Code::UnknownCommand),
     }
@@ -398,6 +401,13 @@ fn dispatch(
 struct AfterArgs {
     #[serde(default)]
     after: Option<DelegatedService>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentsAfterArgs {
+    #[serde(default)]
+    after: Option<String>,
 }
 
 #[derive(Deserialize)]

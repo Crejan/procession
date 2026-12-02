@@ -801,7 +801,8 @@ with host, name, URL, `at`, until when the host's certificate is good or that it
 lapsed, and whether `hosts` has another key for the host; the notice about the
 release the site pins; the path of the SSH agent socket (`agent_socket`); the
 number of delegations; version, release and commit of the running pledge. The services come page by page (`services.list`), since
-all of them may not fit one line of the socket.
+all of them may not fit one line of the socket, and so do the delegations of `pledge agents list` (`agents.list`, each page
+below the line by its size in bytes); the command still shows one list.
 
 **`pledge --version`** names the version, the release's tag if it was built as
 one (`PLEDGE_RELEASE`, which `ci/package/package.sh` sets), else that it is no
