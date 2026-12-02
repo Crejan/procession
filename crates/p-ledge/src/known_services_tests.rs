@@ -841,7 +841,7 @@ fn an_agent_gets_the_entries_named_or_all_that_are_good_and_never_more_than_a_bu
         edit_store(&w, |store| store["services"] = rows.into());
     };
     fill(MAX_OFFERED + 1, URL);
-    let mut lapsed = row(&w, "h99", "probe", URL);
+    let mut lapsed = row(&w, "hx", "probe", URL);
     lapsed["valid_before"] = (now() - 1).into();
     edit_store(&w, |store| store["services"].as_array_mut().expect("services").push(lapsed));
     let mut w = w.restart();
@@ -851,14 +851,14 @@ fn an_agent_gets_the_entries_named_or_all_that_are_good_and_never_more_than_a_bu
     let named: Vec<&str> = all.iter().map(String::as_str).collect();
     assert_eq!(offered(&w, &named[1..]).map(|s| s.len()), Ok(MAX_OFFERED));
     assert_eq!(offered(&w, &named), Err(NotOffered::TooMany));
-    for wrong in ["probe@h99", "other@h01", "probe@h", "h01/probe", "probe"] {
+    for wrong in ["probe@hx", "other@h01", "probe@h", "h01/probe", "probe"] {
         assert_eq!(offered(&w, &["probe@h01", wrong]), Err(NotOffered::NotKnown), "{wrong}: none, not a part");
     }
     // As codes of `agents.start`, before anybody is asked.
     w.ready();
     for (args, code) in [
         (from_entries(&[]), Code::TooManyServices),
-        (from_entries(&["probe@h99"]), Code::UnknownService),
+        (from_entries(&["probe@hx"]), Code::UnknownService),
         (from_entries(&["probe@h01", "probe@h01"]), Code::BadArguments),
         (StartArgs { tls_root: Some(TLS_ROOT.into()), ..from_entries(&["probe@h01"]) }, Code::BadArguments),
         (StartArgs { entries: Some(vec![]), ..Lab::start_args(&[], None, None, None) }, Code::BadArguments),
@@ -891,6 +891,20 @@ fn an_agent_gets_the_entries_named_or_all_that_are_good_and_never_more_than_a_bu
         w.restart()
     };
     assert_eq!(offered(&w, &[]), Err(NotOffered::TooMany), "more bytes than a bundle takes");
+}
+
+#[test]
+fn a_page_of_services_list_stays_below_the_line_with_256_services_of_the_largest_rows() {
+    let w = world(&[]);
+    let url = format!("https://a.example/{}", "\"".repeat(2048 - 18));
+    let rows: Vec<Value> = (0..MAX_OFFERED).map(|n| row(&w, &format!("{n:064}"), &"p".repeat(64), &url)).collect();
+    edit_store(&w, |store| store["services"] = rows.into());
+    let w = w.restart();
+    let config = w.lab.rig.shared.approvals.config();
+    let page = services(&w).page(&config, None, Timestamp::from_unix(now()).expect("time"));
+    assert_eq!(page["services"].as_array().map(Vec::len), Some(16));
+    let line = serde_json::to_vec(&json!({"id": 1, "data": page})).expect("json").len();
+    assert!(line < crate::control::MAX_LINE, "{line}");
 }
 
 // ---------------------------------------------------------------------------

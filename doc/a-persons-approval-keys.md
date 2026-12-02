@@ -102,7 +102,7 @@ pledge agents start --output <bundle file>
 pledge agents start --service player@player.example --output <bundle file>
 ```
 
-At most 16 services go into one start; with more known ones, name those the
+At most 256 services go into one start; with more known ones, name those the
 task needs. `config.json` needs neither `hosts` nor `services` nor the top-level
 `tls_root` for this. What is there by hand stays in force: with `services` in
 the file an agent gets those and no entry unless it is named, and a host that

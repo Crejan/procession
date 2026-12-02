@@ -507,7 +507,7 @@ as the file's are; `--service name@host` names an entry that is good now. Not
 both in one start, because a bundle has one TLS root: for entries it is the
 broker's, and `--tls-root` is refused; the `tls_root` of `config.json` is not
 used for them. With none named they are all that are good now. More than a
-bundle takes, 16 or too many bytes, is refused (`too-many-services`), and so are
+bundle takes, 256 or too many bytes, is refused (`too-many-services`), and so are
 a name that is none of them (`unknown-service`) and none at all (`no-services`).
 It is never a part of what was asked for. `pledge serve` chooses them: the
 command line sends names.

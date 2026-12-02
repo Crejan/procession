@@ -37,7 +37,7 @@ pub const MAX_SERVICES: usize = 512;
 /// A service's name in an entry is at most this many characters; the formats give it no bound of its own.
 pub const MAX_NAME_CHARS: usize = p_act::limits::MAX_NAME_CHARS;
 /// Services a bundle takes (`p_act::pact::bundle`).
-pub const MAX_OFFERED: usize = 16;
+pub const MAX_OFFERED: usize = 256;
 
 /// Entries that may wait to be verified; a further one is dropped, and comes again with the next sign-in.
 const MAX_PENDING: usize = 2 * MAX_SERVICES;
