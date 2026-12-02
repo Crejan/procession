@@ -254,7 +254,7 @@ dialog.
 **R9. pledge signs only what it shows, and shows it as it is.** A dialog is
 built from the request's fields and nothing else. No field is shortened or
 altered for display: a request with a field that is too long, or that
-contains control characters or bidirectional marks, is refused. What the
+contains control characters, bidirectional marks or line or paragraph separators, is refused. What the
 agent says about its reasons is shown as the agent's claim, apart from the
 rest.
 

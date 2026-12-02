@@ -64,9 +64,9 @@ pub(crate) enum Said {
     Closed(Cause),
 }
 
-/// Whether `text` may be shown in a window: pledge's rule for text from outside, and no line or paragraph separator.
+/// Whether `text` may be shown in a window: pledge's rule for text from outside.
 fn showable(text: &str) -> bool {
-    p_ermit::text::check(text).is_ok() && !text.contains(['\u{2028}', '\u{2029}'])
+    p_ermit::text::check(text).is_ok()
 }
 
 /// The show for `what`, as it crosses the pipe. `None` if a length or count is outside its bound or a text cannot be

@@ -127,10 +127,10 @@ before the window was up.
   U+007F to U+009F), no bidirectional mark (U+061C, U+200E, U+200F, U+202A
   to U+202E, U+2066 to U+2069) and no line or paragraph separator (U+2028,
   U+2029), so one line cannot pass for two and no text reads in another order
-  than its bytes. The first two are the rule pledge's own checks apply to
-  everything from outside; the separators are refused here because a window
-  starts a new line at them. pledge checks the whole rule before it sends,
-  and the dialog process checks what it is handed. A show that breaks it, or
+  than its bytes. This is the rule pledge's own checks apply to everything
+  from outside (a window starts a new line at a separator). pledge checks
+  the whole rule before it sends, and the dialog process checks what it is
+  handed. A show that breaks it, or
   a bound of section 3, is **not shown at all**: never shortened, never
   cleaned (the reason is that of
   [`../../../doc/adr/presence-prompt-words-never-cut.md`](../../../doc/adr/presence-prompt-words-never-cut.md):
@@ -297,9 +297,8 @@ or what counts as an answer, the stricter one. A change is a new version
    come.
 6. **Security: the text rule is checked on both sides, and a show that
    breaks it or a bound is not shown at all.** Other form: the dialog
-   process relies on pledge's check alone. The rule is pledge's own, and the
-   line and paragraph separators on top of it: a request that holds one
-   passes pledge's checks and cannot be asked through this dialog.
+   process relies on pledge's check alone. The rule is pledge's own, the
+   same on both sides.
 7. **The bounds of section 3.** A request's call is at most 16 KiB and has
    at most 64 parameters of at most 512 bytes; the bounds leave room above
    that. Bytes are counted, not characters, so that both sides count alike.

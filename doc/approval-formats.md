@@ -76,8 +76,9 @@ reader refuses a `v` it does not know.
 ## 2. Common rules
 
 - **Strings** contain no control characters (U+0000 to U+001F, U+007F to
-  U+009F) and no bidirectional marks (U+061C, U+200E, U+200F, U+202A to
-  U+202E, U+2066 to U+2069). A document with one is refused, not cleaned.
+  U+009F), no bidirectional marks (U+061C, U+200E, U+200F, U+202A to
+  U+202E, U+2066 to U+2069) and no line or paragraph separators (U+2028,
+  U+2029). A document with one is refused, not cleaned.
 - **Times** are UTC, to the second: `2026-11-11T15:04:05Z`.
 - **Identifiers** of calls are UUIDs, version 4, lower case with hyphens.
 - **A hash** of a document is SHA-256 over its bytes, written

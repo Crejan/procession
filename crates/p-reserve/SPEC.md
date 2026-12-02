@@ -197,7 +197,7 @@ repository address, no credential, no path from inside a home directory.
 
 Strings from outside (a file name in a snapshot, a host, a path, a tag) are
 shown through `p_ermit::text`, never raw: a control character (C1 included), a
-bidirectional mark or a byte that is not UTF-8 is written as visible literal
+bidirectional mark, a line or paragraph separator or a byte that is not UTF-8 is written as visible literal
 text (`\u{202e}`, `\x{ff}`), reversibly, and a record that holds one says
 `"escaped": true`. Each field has a bound on the escaped text (a name 1024
 characters, a path 8192, a host or a tag 512; proposed) and a record that was

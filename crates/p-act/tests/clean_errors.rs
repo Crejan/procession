@@ -31,6 +31,7 @@ fn every_variant_that_holds_a_string_is_clean_whatever_it_holds() {
                 ParseError::WrongDocumentType { expected: "call", found: s.into() },
                 ParseError::ControlCharacter(s.into()),
                 ParseError::BidiMark(s.into()),
+                ParseError::Separator(s.into()),
                 ParseError::MalformedUuid(s.into()),
                 ParseError::MalformedTime(s.into()),
                 ParseError::MalformedHost(s.into()),

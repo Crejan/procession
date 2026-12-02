@@ -1,6 +1,7 @@
-//! The workspace's rule for anything that is shown to a person or written to a log: **no control characters and no
-//! bidirectional marks**. A control character can rewrite a terminal or a log line; a bidirectional mark can make
-//! text read as something else than it is. One definition, so that every program refuses the same set.
+//! The workspace's rule for anything that is shown to a person or written to a log: **no control characters, no
+//! bidirectional marks and no line or paragraph separators**. A control character can rewrite a terminal or a log line;
+//! a bidirectional mark can make text read as something else than it is; a separator can make a window or terminal
+//! break the line, so one value looks like a line of its own. One definition, so that every program refuses the same set.
 //!
 //! Also the one syntax of a person's name, [`is_login`].
 
@@ -14,6 +15,8 @@ pub enum Refused {
     Control,
     /// A bidirectional mark: U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069.
     Bidi,
+    /// A line or paragraph separator: U+2028, U+2029.
+    Separator,
 }
 
 impl fmt::Display for Refused {
@@ -21,6 +24,7 @@ impl fmt::Display for Refused {
         f.write_str(match self {
             Refused::Control => "a control character",
             Refused::Bidi => "a bidirectional mark",
+            Refused::Separator => "a line or paragraph separator",
         })
     }
 }
@@ -33,7 +37,13 @@ pub fn is_bidi_mark(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// `Ok` if `s` has no control character and no bidirectional mark; else the kind of the first one found. The
+/// Whether `c` is U+2028 or U+2029.
+#[must_use]
+pub fn is_separator(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// `Ok` if `s` has no control character, bidirectional mark or separator; else the kind of the first one found. The
 /// character is not in the error.
 pub fn check(s: &str) -> Result<(), Refused> {
     for c in s.chars() {
@@ -42,6 +52,9 @@ pub fn check(s: &str) -> Result<(), Refused> {
         }
         if is_bidi_mark(c) {
             return Err(Refused::Bidi);
+        }
+        if is_separator(c) {
+            return Err(Refused::Separator);
         }
     }
     Ok(())
@@ -67,7 +80,7 @@ pub fn is_login(s: &str) -> bool {
 /// Text escaped by [`escape`], [`escape_bytes`]: every character [`check`] refuses, and every byte that is not UTF-8,
 /// is visible literal text, and a literal backslash is doubled, so the form is unambiguous and [`unescape`] undoes it.
 ///
-/// - a control character or a bidirectional mark is `\u{202e}` (lower-case hex, no leading zeros);
+/// - a control character, bidirectional mark or separator is `\u{202e}` (lower-case hex, no leading zeros);
 /// - a byte that is not part of valid UTF-8 is `\x{ff}` (two lower-case hex digits);
 /// - a backslash is `\\`.
 ///
@@ -76,7 +89,7 @@ pub fn is_login(s: &str) -> bool {
 pub struct Escaped {
     /// The escaped text.
     pub text: String,
-    /// How many control characters, bidirectional marks and invalid bytes were escaped (a doubled backslash is not
+    /// How many control characters, bidirectional marks, separators and invalid bytes were escaped (a doubled backslash is not
     /// one of them): non-zero is what a caller flags a record with.
     pub flagged: usize,
 }
@@ -118,7 +131,7 @@ struct Piece {
 fn char_piece(c: char) -> Piece {
     let (text, flagged) = if c == '\\' {
         ("\\\\".to_owned(), false)
-    } else if c.is_control() || is_bidi_mark(c) {
+    } else if c.is_control() || is_bidi_mark(c) || is_separator(c) {
         (format!("\\u{{{:x}}}", u32::from(c)), true)
     } else {
         (c.to_string(), false)
@@ -296,9 +309,12 @@ mod tests {
         }
         assert_eq!(check("ordinary \u{e9} \u{65e5}\u{672c} \u{2713} \u{1f600}"), Ok(()));
         assert_eq!(check(""), Ok(()));
-        // The boundaries: just outside the ranges is fine, and so are separators that are not control characters
-        // (U+2029 is a paragraph separator, category Zp; the rule is the formats', which is Cc and the marks above).
-        for c in ['\u{a0}', '\u{2065}', '\u{206a}', '\u{202f}', '\u{2029}', '\u{200d}'] {
+        for c in ['\u{2028}', '\u{2029}'] {
+            assert_eq!(check(&format!("a{c}b")), Err(Refused::Separator), "{c:?}");
+            assert_eq!(escape(&c.to_string()).text, format!("\\u{{{:x}}}", u32::from(c)));
+        }
+        // The boundaries: just outside the ranges is fine.
+        for c in ['\u{a0}', '\u{2065}', '\u{206a}', '\u{202f}', '\u{200d}'] {
             assert_eq!(check(&c.to_string()), Ok(()), "{c:?}");
         }
         assert_eq!(Refused::Control.to_string(), "a control character");
@@ -346,7 +362,7 @@ mod escape_tests {
             assert_eq!(unescape(&e.text).as_deref(), Some(s.as_str()), "{s:?}");
             assert_eq!(check(&e.text), Ok(()), "{s:?}");
             assert_eq!(e.flagged > 0, check(&s).is_err(), "{s:?}");
-            assert!(e.text.chars().all(|c| !c.is_control() && !is_bidi_mark(c)));
+            assert!(e.text.chars().all(|c| !c.is_control() && !is_bidi_mark(c) && !is_separator(c)));
         }
     }
 

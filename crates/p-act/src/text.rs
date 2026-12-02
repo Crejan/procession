@@ -3,12 +3,13 @@
 use crate::error::ParseError;
 
 /// Control characters (U+0000 to U+001F, U+007F to U+009F) and bidirectional
-/// marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are
-/// refused.
+/// marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the
+/// separators U+2028 and U+2029 are refused.
 pub(crate) fn check(member: &str, s: &str) -> Result<(), ParseError> {
     p_ermit::text::check(s).map_err(|refused| match refused {
         p_ermit::text::Refused::Control => ParseError::ControlCharacter(member.to_owned()),
         p_ermit::text::Refused::Bidi => ParseError::BidiMark(member.to_owned()),
+        p_ermit::text::Refused::Separator => ParseError::Separator(member.to_owned()),
     })
 }
 
@@ -57,6 +58,9 @@ mod tests {
         }
         for c in ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}'] {
             assert_eq!(check("m", &format!("a{c}b")), Err(ParseError::BidiMark("m".into())), "{c:?}");
+        }
+        for c in ['\u{2028}', '\u{2029}'] {
+            assert_eq!(check("m", &format!("a{c}b")), Err(ParseError::Separator("m".into())), "{c:?}");
         }
         assert_eq!(check("m", "ordinary ü 日本 ✓"), Ok(()));
     }

@@ -36,6 +36,8 @@ pub enum ParseError {
     ControlCharacter(String),
     #[error("member `{}` contains a bidirectional mark", shown(.0, 64))]
     BidiMark(String),
+    #[error("member `{}` contains a line or paragraph separator", shown(.0, 64))]
+    Separator(String),
     #[error("an id is not a version 4 UUID in lower case with hyphens")]
     MalformedUuid(String),
     #[error("a time is not a UTC time to the second, like 2026-11-11T15:04:05Z")]

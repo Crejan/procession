@@ -10,7 +10,7 @@ What may be trusted on a Unix system, checked the same way by every program that
   with no permission bit at all for group or others (reading is as bad as writing). The refusal gives the exact
   `chmod 600 <path>` or `chown` for the caller's path; the content is never in an error.
 - **text from elsewhere** (`p_ermit::text`): `check` is the rule for what is refused (no control characters, no
-  bidirectional marks); `escape`, `escape_bytes`, `escape_clipped`, `unescape` are the one escape form for diagnostic data
+  bidirectional marks, no U+2028 or U+2029); `escape`, `escape_bytes`, `escape_clipped`, `unescape` are the one escape form for diagnostic data
   that is shown or passed on instead: `\u{202e}`, `\x{ff}` for bytes that are not UTF-8, `\\` for a backslash,
   reversible, and the result passes `check`.
 - **JSON with no repeated key** (`p_ermit::json`, feature `json`: `serde_json`): `parse`, `parse_slice`, `check`, `from_str`,

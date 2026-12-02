@@ -227,7 +227,7 @@ What pledge does with a request, which arrives from the broker or, in stage
    name are the ones the call names. The request holds the call as the bytes the agent signed, so action,
    parameters and deadline cannot differ (`doc/approval-formats.md`).
 3. It checks that it can show every field as it is: none too long, none with
-   control characters or bidirectional marks.
+   control characters, bidirectional marks or line or paragraph separators.
 4. If any of these fails, the request is refused and recorded. No dialog.
 5. It applies the limits on how much an agent may ask
    (`doc/approvals.md`, section 7). How many requests of one agent may wait
@@ -310,7 +310,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `deadline-too-far` | the deadline is more than 10 minutes ahead |
 | `call-used` | pledge already decided on this call's identifier, for other bytes |
 | `service-mismatch` | the request is not signed by a service key a host pledge knows certified, or host and service are not the ones the call names; also where `config.json` and the site's entry have different keys for the host |
-| `not-showable` | a field is too long or holds a control character or a bidirectional mark |
+| `not-showable` | a field is too long or holds a control character, a bidirectional mark or a line or paragraph separator |
 | `limit` | too many requests of this agent are waiting |
 | `muted` | the person declined this agent three times within ten minutes |
 | `ceiling` | the rating is above the delegation's ask ceiling |

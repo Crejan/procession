@@ -1,5 +1,5 @@
 //! Strings from outside are shown through `p_ermit::text`, the workspace's rule: a control character, a bidirectional
-//! mark or a byte that is not UTF-8 becomes visible literal text (`\u{202e}`, `\x{ff}`), reversibly, and the record
+//! mark, a line or paragraph separator or a byte that is not UTF-8 becomes visible literal text (`\u{202e}`, `\x{ff}`), reversibly, and the record
 //! that held one is flagged. This module only names the two uses that recur here.
 
 pub use p_ermit::text::{Clipped, Escaped, escape, escape_bytes, escape_bytes_clipped, escape_clipped};
