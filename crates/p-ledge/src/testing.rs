@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// A fresh directory, removed when dropped. It is under `$TMPDIR`, or under
-/// `/tmp/claude` when `$TMPDIR` does not let a Unix socket be bound there (the
-/// sandbox of this development environment). The path is short, since a Unix
-/// socket path is limited to about 100 bytes.
+mod short_dir;
+
+/// A fresh directory, private to its test and removed when dropped. Where it lies, and why its path is short:
+/// [`short_dir`].
 pub struct TestDir(PathBuf);
 
 impl TestDir {
@@ -17,18 +17,7 @@ impl TestDir {
     /// If no directory can be made.
     #[must_use]
     pub fn new(name: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let unique = format!("pl-{}-{}-{name}", std::process::id() % 100_000, NEXT.fetch_add(1, Ordering::Relaxed));
-        let mut candidates = vec![std::env::temp_dir()];
-        candidates.push(PathBuf::from("/tmp/claude"));
-        for base in candidates {
-            let dir = base.join(&unique);
-            if std::fs::create_dir_all(&dir).is_ok() && can_bind_socket(&dir) {
-                return Self(dir);
-            }
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        panic!("no directory where a Unix socket can be bound");
+        Self(short_dir::make("pl", name))
     }
 
     /// The directory.
@@ -44,11 +33,38 @@ impl Drop for TestDir {
     }
 }
 
-fn can_bind_socket(dir: &Path) -> bool {
-    let path = dir.join("probe.sock");
-    let ok = std::os::unix::net::UnixListener::bind(&path).is_ok();
-    let _ = std::fs::remove_file(path);
-    ok
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::short_dir::{ROOM_BELOW, SOCKET_PATH_MAX, under};
+
+    #[test]
+    fn a_tests_directory_leaves_room_for_the_issuing_socket_whatever_the_temporary_directory_is() {
+        let issuing = "work/issue-0123456789abcdef/issue.sock";
+        // A person's session on a Mac has 49 characters; the others are short, or longer than it.
+        let mac = format!("/var/folders/xx/{}/T/", "x".repeat(30));
+        let (longer, longest) = (format!("{mac}{}/", "y".repeat(10)), format!("/{}", "z".repeat(200)));
+        let name = "a-name-that-is-longer-than-the-room-any-of-them-leaves";
+        let short = ["/tmp", "/tmp/claude", "/tmp/pb.a1B2c3", "/var/tmp/"];
+        let long = [mac.as_str(), longer.as_str(), longest.as_str()];
+        let mut taken = Vec::new();
+        for base in short.into_iter().chain(long) {
+            for (n, name) in [(0, "conn"), (4_000_000, name)] {
+                let Some(dir) = under(Path::new(base), "pl-it", 99_999, n, name) else { continue };
+                let socket = dir.join(issuing);
+                assert!(socket.as_os_str().len() <= SOCKET_PATH_MAX, "{}", socket.display());
+                assert!(dir.as_os_str().len() + ROOM_BELOW <= SOCKET_PATH_MAX, "{}", dir.display());
+                let unique = dir.strip_prefix(base).expect("under the base").to_string_lossy().into_owned();
+                assert!(unique.starts_with(&format!("pl-it-99999-{n}")) && !unique.contains('/'), "{unique}");
+                taken.push(base);
+            }
+        }
+        taken.dedup();
+        assert_eq!(taken, short, "a long one is not taken: the directory goes under a short one");
+        let whole = under(Path::new("/tmp"), "pl", 1_234_567, 3, "conn");
+        assert_eq!(whole.as_deref(), Some(Path::new("/tmp/pl-34567-3-conn")), "a name that fits is kept whole");
+    }
 }
 
 /// Writes a settings file the way pledge's rules want one: mode 0600, whatever the umask says.

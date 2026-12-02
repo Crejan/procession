@@ -1,5 +1,5 @@
 //! pledge's connection to the broker against p-age's real code, over real TLS 1.3 (rustls on both sides) on
-//! Unix sockets under `/tmp/claude` or the system's temporary directory. The sandbox cannot bind TCP, so
+//! a Unix socket in a directory of the test's own. The sandbox cannot bind TCP, so
 //! `TcpStream::connect`, name resolution and real-network timeouts are what these tests never ran.
 
 use std::path::PathBuf;
@@ -12,12 +12,13 @@ use p_act::exchange::{ClearancePolicy, Message, Outcome, Submit};
 use p_act::rating::Rating;
 use p_act::sign::{ApprovalKind, ApprovalTrust, PublicKey, verify_approval};
 use p_age::net::{Broker, Lines, serve_tls};
-use p_age::testing::{BrokerSetup, PersonSpec, SiteBuilder, TestBroker, TestPki, socket_dir, write_certificate};
+use p_age::testing::{BrokerSetup, PersonSpec, SiteBuilder, TestBroker, TestPki, write_certificate};
 use tokio::io::AsyncWriteExt;
 
 use crate::approvals_tests::{Lab, yes};
 use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsLines};
 use crate::broker_state::Withdrawal;
+use crate::testing::TestDir;
 
 /// The broker's clock: the real time, which a test can move to a date its own certificate is not valid at.
 struct MovableClock(std::sync::atomic::AtomicI64);
@@ -36,13 +37,13 @@ struct Site2 {
     root_pem: String,
     tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     clock: Arc<MovableClock>,
+    /// The socket's directory, removed with this.
+    _socket_dir: TestDir,
 }
 
 impl Drop for Site2 {
-    /// The socket is a file in a shared directory: removed when the test ends.
     fn drop(&mut self) {
         self.cut();
-        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
@@ -93,10 +94,8 @@ impl Site2 {
         let ca = pki;
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
-        let base = socket_dir();
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let socket = base.join(format!("pl-tls-{}-{}.sock", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        let _ = std::fs::remove_file(&socket);
+        let socket_dir = TestDir::new("tls");
+        let socket = socket_dir.path().join("tls.sock");
         let listener = {
             let _guard = rt.enter();
             tokio::net::UnixListener::bind(&socket).expect("bind")
@@ -109,7 +108,7 @@ impl Site2 {
                 accept_tasks.lock().expect("tasks").push(task);
             }
         });
-        Self { rt, broker, socket, root_pem: ca.root_pem.clone(), tasks, clock }
+        Self { rt, broker, socket, root_pem: ca.root_pem.clone(), tasks, clock, _socket_dir: socket_dir }
     }
 
     /// The broker closes every connection it holds.
