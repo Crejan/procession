@@ -595,7 +595,7 @@ is `seq` and `prev`, and a time earlier than the entry before is reported by `pl
 went back by ... at entry ..."), not as a break: only a `seq` that does not follow, a `prev` that does not match, or a line that
 cannot be read fail the verification.
 
-Kept for a year, readable with `pledge history`. Each entry carries the hash
+Kept for a year, readable with `pledge history`, which names the file it read on standard error and, with `--verify`, says in words that the record verified. Each entry carries the hash
 of the one before it, so that removing or changing one in the middle shows;
 entries older than a year are removed from the start without re-hashing what
 is kept, so the first one kept cannot say so itself: `pledge history` says it

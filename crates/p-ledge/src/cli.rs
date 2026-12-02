@@ -150,9 +150,7 @@ impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
         match error {
             ClientError::Refused(code) => Self::Refused(code),
-            ClientError::Io(e)
-                if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::ConnectionRefused =>
-            {
+            ClientError::Io(e) if is_no_answer(&e) => {
                 Self::Failed("pledge serve is not running (no answer on its control socket)".into())
             }
             other => Self::Failed(other.to_string()),
@@ -172,8 +170,21 @@ fn no_more(args: &[String]) -> std::result::Result<(), Failure> {
     args.first().map_or(Ok(()), |extra| Err(Failure::Usage(format!("unexpected '{extra}'"))))
 }
 
+/// The line `pledge serve` prints when a directory was given: the options every command needs then.
+fn directories_line(paths: &Paths) -> String {
+    format!(
+        "pledge: use these directories with every command: --state-dir {} --socket-dir {}",
+        paths.state.display(),
+        paths.sockets.display()
+    )
+}
+
 fn serve_verb(mut args: Vec<String>) -> Done {
+    let given = args.iter().any(|a| a == "--state-dir" || a == "--socket-dir");
     let paths = paths(&mut args)?;
+    if given {
+        eprintln!("{}", directories_line(&paths));
+    }
     let mut known_hosts: Vec<PathBuf> =
         take_values(&mut args, "--known-hosts").into_iter().map(PathBuf::from).collect();
     if known_hosts.is_empty() {
@@ -242,7 +253,20 @@ pub(crate) fn known_services(control: &mut Client) -> std::result::Result<Vec<Va
 }
 
 pub(crate) fn client(paths: &Paths) -> std::result::Result<Client, Failure> {
-    Ok(Client::connect(&paths.control_socket())?)
+    let socket = paths.control_socket();
+    Client::connect(&socket).map_err(|error| match error {
+        ClientError::Io(e) if is_no_answer(&e) => Failure::Failed(not_running(&socket)),
+        other => other.into(),
+    })
+}
+
+fn is_no_answer(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::ConnectionRefused
+}
+
+/// The refusal when nothing answers: it names the socket that was asked.
+fn not_running(socket: &Path) -> String {
+    format!("pledge serve is not running (no answer on {})", socket.display())
 }
 
 /// What `pledge keys list` says below a list with a key that is not pledge's own.
@@ -672,13 +696,23 @@ pub(crate) fn duration_words(seconds: i64) -> String {
     parts.join(" ")
 }
 
+fn record_line(record: &Path) -> String {
+    format!("pledge: reading the record {}", record.display())
+}
+
+fn verified_line(entries: usize) -> String {
+    format!("pledge: the record verified: {entries} entries, the chain is unbroken")
+}
+
 pub(crate) fn history_verb(mut args: Vec<String>) -> Done {
     let paths = paths(&mut args)?;
     let json_out = take_value(&mut args, "--format").as_deref() == Some("json");
     let (entry_type, result) = (take_value(&mut args, "--type"), take_value(&mut args, "--result"));
     let verify = take_switch(&mut args, "--verify");
     no_more(&args)?;
-    let report = read_and_verify(&paths.record())?;
+    let record = paths.record();
+    eprintln!("{}", record_line(&record));
+    let report = read_and_verify(&record)?;
     if let Some(seq) = report.starts_at {
         eprintln!("pledge: earlier entries were removed; the record starts at #{seq}");
     }
@@ -708,6 +742,9 @@ pub(crate) fn history_verb(mut args: Vec<String>) -> Done {
         for back in &report.clock_back {
             eprintln!("pledge: the clock went back by {} at entry {}", duration_words(back.seconds), back.seq);
         }
+    }
+    if verify && report.breaks.is_empty() {
+        eprintln!("{}", verified_line(report.entries.len()));
     }
     Ok(if verify && !report.breaks.is_empty() { 3 } else { 0 })
 }
@@ -755,6 +792,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_lines_name_the_directories_the_socket_and_the_record() {
+        let dir = crate::testing::TestDir::new("cli-lines");
+        let paths = Paths { state: dir.path().join("state"), sockets: dir.path().join("sock") };
+        let line = directories_line(&paths);
+        assert!(line.contains(&format!("--state-dir {}", paths.state.display())), "{line}");
+        assert!(line.contains(&format!("--socket-dir {}", paths.sockets.display())), "{line}");
+        let Err(Failure::Failed(refusal)) = client(&paths) else { panic!("no serve is running here") };
+        assert!(refusal.contains(&paths.control_socket().display().to_string()), "{refusal}");
+        assert!(record_line(&paths.record()).contains(&paths.record().display().to_string()));
+        assert!(verified_line(3).contains("verified"));
+    }
 
     #[test]
     fn a_history_line_names_who_asked_and_what_without_raw_control_characters() {

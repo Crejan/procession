@@ -774,6 +774,28 @@ fn pause_of<T>(result: &Result<T, End>) -> Option<(&'static str, &'static str)> 
     }
 }
 
+/// Says "cannot reach the broker" once: again when the reason changes or a connection was up in between.
+#[derive(Default)]
+struct UnreachableNotice {
+    last: Option<String>,
+}
+
+impl UnreachableNotice {
+    /// Whether this failure is to be said now.
+    fn should_say(&mut self, reason: &str) -> bool {
+        if self.last.as_deref() == Some(reason) {
+            return false;
+        }
+        self.last = Some(reason.to_owned());
+        true
+    }
+
+    /// A connection was made: the next failure is news again.
+    fn connected(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Starts the link: a supervisor thread that connects with `connect` (which returns a ready transport, the
 /// handshake done), runs a session, and reconnects with [`backoff`]. Returns the handle.
 pub fn start(
@@ -788,11 +810,13 @@ pub fn start(
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
         let mut paused_for: Option<&'static str> = None;
+        let mut unreachable = UnreachableNotice::default();
         while !thread_link.stop.load(Ordering::SeqCst) {
             let mut signed_in = false;
             let mut paused = false;
             match connect() {
                 Ok(mut transport) => {
+                    unreachable.connected();
                     // What was queued for an older connection is not for this one.
                     while rx.try_recv().is_ok() {}
                     match transport.binding() {
@@ -837,7 +861,10 @@ pub fn start(
                 }
                 Err(e) => {
                     thread_link.note_failure(LinkFailure::of_connect(&e), shared.now().unix());
-                    eprintln!("pledge: cannot reach the broker: {e}");
+                    let reason = e.to_string();
+                    if unreachable.should_say(&reason) {
+                        eprintln!("pledge: cannot reach the broker: {reason}");
+                    }
                 }
             }
             if signed_in && !paused {
@@ -852,4 +879,20 @@ pub fn start(
         }
     });
     link
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::UnreachableNotice;
+
+    #[test]
+    fn an_unreachable_broker_is_said_once_again_on_a_new_reason_or_after_a_connection() {
+        let mut notice = UnreachableNotice::default();
+        assert!(notice.should_say("refused"));
+        assert!(!notice.should_say("refused"));
+        assert!(notice.should_say("timed out"));
+        assert!(!notice.should_say("timed out"));
+        notice.connected();
+        assert!(notice.should_say("timed out"));
+    }
 }
