@@ -85,7 +85,7 @@ and no service sees it. It covers nothing at the top of a scale, nothing above
 the ask ceiling, no service outside the delegation and no call that is not a
 step. It is the one presence check of the plan; the steps are signed by a key
 that does not ask. Its rules are those of
-`mac-presence-check-per-signature-also-for-a-plan`.
+[`mac-presence-check-per-signature-also-for-a-plan`](../../crates/p-ledge/adr/mac-presence-check-per-signature-also-for-a-plan.md).
 
 **What the person sees.** A dialog built from the plan's fields alone, nothing
 shortened. Each change is shown alone and whole, a read as one block with every
@@ -130,7 +130,7 @@ ends at `until`. A step whose call failed after pledge signed is spent.
 - Open: an order among the steps of a plan is not decided; nothing here stops a
   model from running change 2 after change 1 failed, and the person can end the plan.
 - Successors of accepted ADRs that a plan makes false, as drafts:
-  `mac-presence-check-per-signature-also-for-a-plan`,
-  `a-plan-keeps-two-steps-as-a-delegation-does`,
-  `presence-prompt-names-what-is-asked-and-never-cuts`,
-  `pact-signs-calls-and-plans-in-process`, `pact-offers-a-plan-tool-of-its-own`.
+  [`mac-presence-check-per-signature-also-for-a-plan`](../../crates/p-ledge/adr/mac-presence-check-per-signature-also-for-a-plan.md),
+  [`a-plan-keeps-two-steps-as-a-delegation-does`](../../crates/p-ledge/adr/a-plan-keeps-two-steps-as-a-delegation-does.md),
+  [`presence-prompt-names-what-is-asked-and-never-cuts`](presence-prompt-names-what-is-asked-and-never-cuts.md),
+  [`pact-signs-calls-and-plans-in-process`](../../crates/p-act/adr/pact-signs-calls-and-plans-in-process.md), [`pact-offers-a-plan-tool-of-its-own`](pact-offers-a-plan-tool-of-its-own.md).
