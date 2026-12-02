@@ -721,6 +721,10 @@ fn record_line(record: &Path) -> String {
     format!("pledge: reading the record {}", record.display())
 }
 
+fn no_record_line(record: &Path) -> String {
+    format!("pledge: there is no record file {}: nothing was recorded here, so there is nothing to verify", record.display())
+}
+
 fn verified_line(entries: usize) -> String {
     format!("pledge: the record verified: {entries} entries, the chain is unbroken")
 }
@@ -733,7 +737,11 @@ pub(crate) fn history_verb(mut args: Vec<String>) -> Done {
     no_more(&args)?;
     let record = paths.record();
     eprintln!("{}", record_line(&record));
+    let missing = matches!(std::fs::metadata(&record), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     let report = read_and_verify(&record)?;
+    if missing {
+        eprintln!("{}", no_record_line(&record));
+    }
     if let Some(seq) = report.starts_at {
         eprintln!("pledge: earlier entries were removed; the record starts at #{seq}");
     }
@@ -764,7 +772,7 @@ pub(crate) fn history_verb(mut args: Vec<String>) -> Done {
             eprintln!("pledge: the clock went back by {} at entry {}", duration_words(back.seconds), back.seq);
         }
     }
-    if verify && report.breaks.is_empty() {
+    if verify && !missing && report.breaks.is_empty() {
         eprintln!("{}", verified_line(report.entries.len()));
     }
     Ok(if verify && !report.breaks.is_empty() { 3 } else { 0 })
@@ -825,6 +833,8 @@ mod tests {
         assert!(refusal.contains(&paths.control_socket().display().to_string()), "{refusal}");
         assert!(record_line(&paths.record()).contains(&paths.record().display().to_string()));
         assert!(verified_line(3).contains("verified"));
+        let none = no_record_line(&paths.record());
+        assert!(none.contains(&paths.record().display().to_string()) && !none.contains("verified"), "{none}");
     }
 
     #[test]
