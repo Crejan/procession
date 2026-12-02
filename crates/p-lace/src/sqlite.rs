@@ -23,9 +23,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior};
-use serde::de::DeserializeOwned;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
@@ -130,7 +130,8 @@ fn uuid(s: &str) -> Result<Uuid> {
 }
 
 fn check_dir(dir: &Path, file_uid: u32) -> std::io::Result<()> {
-    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{}: {why}", dir.display()));
+    let bad =
+        |why: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{}: {why}", dir.display()));
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(bad("is not a directory"));
@@ -200,7 +201,8 @@ impl SqliteStore {
             return Err(storage(format!("{shown}: this is not a p-lace database")));
         }
         if version == 0 {
-            let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).map_err(|e| db(&e))?;
+            let tables: i64 =
+                tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).map_err(|e| db(&e))?;
             if tables != 0 {
                 return Err(storage(format!("{shown}: this is not a p-lace database")));
             }
@@ -230,7 +232,8 @@ struct SqlTx<'a>(&'a rusqlite::Transaction<'a>);
 type RawResource = (String, String, Option<i64>, String, String);
 type RawReservation = (String, String, String, String, i64, Option<i64>, String, String);
 type RawPerson = (String, String, String, String, Option<i64>, i64);
-type RawEvent = (i64, i64, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>);
+type RawEvent =
+    (i64, i64, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>);
 
 const RESOURCE_COLS: &str = "id, source, retired, note, def";
 const RESERVATION_COLS: &str = "id, resource, holder, purpose, since, until, shared_with, logins";
@@ -297,7 +300,9 @@ impl Tx for SqlTx<'_> {
     }
 
     fn reservations_of(&self, resource: &str) -> Result<Vec<Reservation>> {
-        let sql = format!("SELECT {RESERVATION_COLS} FROM reservations WHERE resource = ?1 AND closed IS NULL ORDER BY since, id");
+        let sql = format!(
+            "SELECT {RESERVATION_COLS} FROM reservations WHERE resource = ?1 AND closed IS NULL ORDER BY since, id"
+        );
         self.reservations(&sql, &[&resource])
     }
 
@@ -313,7 +318,9 @@ impl Tx for SqlTx<'_> {
 
     fn reservations_due(&self, now: Timestamp, resource: Option<&str>) -> Result<Vec<Reservation>> {
         let now = ts(now)?;
-        let base = format!("SELECT {RESERVATION_COLS} FROM reservations WHERE closed IS NULL AND until IS NOT NULL AND until <= ?1");
+        let base = format!(
+            "SELECT {RESERVATION_COLS} FROM reservations WHERE closed IS NULL AND until IS NOT NULL AND until <= ?1"
+        );
         match resource {
             Some(r) => self.reservations(&format!("{base} AND resource = ?2 ORDER BY until, id"), &[&now, &r]),
             None => self.reservations(&format!("{base} ORDER BY until, id"), &[&now]),
@@ -349,7 +356,10 @@ impl Tx for SqlTx<'_> {
 
     fn close_reservation(&mut self, id: Uuid, at: Timestamp) -> Result<()> {
         self.0
-            .execute("UPDATE reservations SET closed = ?2 WHERE id = ?1 AND closed IS NULL", params![id.to_string(), ts(at)?])
+            .execute(
+                "UPDATE reservations SET closed = ?2 WHERE id = ?1 AND closed IS NULL",
+                params![id.to_string(), ts(at)?],
+            )
             .map(drop)
             .map_err(|e| db(&e))
     }
@@ -357,13 +367,22 @@ impl Tx for SqlTx<'_> {
     fn person(&self, login: &str) -> Result<Option<Person>> {
         let raw: Option<RawPerson> = self
             .0
-            .query_row("SELECT login, name, mail, groups, groups_at, last_seen FROM persons WHERE login = ?1", [login], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-            })
+            .query_row(
+                "SELECT login, name, mail, groups, groups_at, last_seen FROM persons WHERE login = ?1",
+                [login],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
             .optional()
             .map_err(|e| db(&e))?;
         raw.map(|(login, name, mail, groups, groups_at, last_seen)| {
-            Ok(Person { login, name, mail, groups: unjson_list(&groups)?, groups_at: from_opt_ts(groups_at)?, last_seen: from_ts(last_seen)? })
+            Ok(Person {
+                login,
+                name,
+                mail,
+                groups: unjson_list(&groups)?,
+                groups_at: from_opt_ts(groups_at)?,
+                last_seen: from_ts(last_seen)?,
+            })
         })
         .transpose()
     }
@@ -411,7 +430,8 @@ impl Tx for SqlTx<'_> {
     }
 
     fn last_event_seq(&self) -> Result<u64> {
-        let n: i64 = self.0.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(|e| db(&e))?;
+        let n: i64 =
+            self.0.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(|e| db(&e))?;
         u64::try_from(n).map_err(|_| storage("a stored sequence number is negative"))
     }
 
@@ -423,7 +443,10 @@ impl Tx for SqlTx<'_> {
 
     fn admin_releases_of(&self, holder: &str, since: Timestamp) -> Result<Vec<Event>> {
         let since = ts(since)?;
-        self.events("WHERE kind = 'Released' AND reason = 'Admin' AND detail = ?1 AND at >= ?2 ORDER BY seq", &[&holder, &since])
+        self.events(
+            "WHERE kind = 'Released' AND reason = 'Admin' AND detail = ?1 AND at >= ?2 ORDER BY seq",
+            &[&holder, &since],
+        )
     }
 
     fn put_token(&mut self, t: TokenRecord) -> Result<()> {
@@ -438,15 +461,28 @@ impl Tx for SqlTx<'_> {
     }
 
     fn tokens(&self) -> Result<Vec<TokenRecord>> {
-        let mut stmt = self.0.prepare_cached("SELECT id, hash, scope, created_by, created, expires FROM tokens ORDER BY created, id").map_err(|e| db(&e))?;
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT id, hash, scope, created_by, created, expires FROM tokens ORDER BY created, id")
+            .map_err(|e| db(&e))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            })
             .map_err(|e| db(&e))?;
         rows.map(|row| {
             let (id, hash, scope, created_by, created, expires) = row.map_err(|e| db(&e))?;
             Ok(TokenRecord {
                 id,
-                hash: <[u8; 32]>::try_from(hash.as_slice()).map_err(|_| storage("a stored token hash has the wrong length"))?,
+                hash: <[u8; 32]>::try_from(hash.as_slice())
+                    .map_err(|_| storage("a stored token hash has the wrong length"))?,
                 scope: Scope::parse(&scope).map_err(|_| storage("a stored token scope is not valid"))?,
                 created_by,
                 created: from_ts(created)?,
@@ -463,15 +499,29 @@ impl Tx for SqlTx<'_> {
 
 impl SqlTx<'_> {
     fn events(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Event>> {
-        let sql = format!("SELECT seq, at, kind, resource, reservation, by, surface, call_id, reason, detail FROM events {tail}");
+        let sql = format!(
+            "SELECT seq, at, kind, resource, reservation, by, surface, call_id, reason, detail FROM events {tail}"
+        );
         let mut stmt = self.0.prepare_cached(&sql).map_err(|e| db(&e))?;
         let rows = stmt
             .query_map(args, |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
             })
             .map_err(|e| db(&e))?;
         rows.map(|row| {
-            let (seq, at, kind, resource, reservation, by, surface, call_id, reason, detail): RawEvent = row.map_err(|e| db(&e))?;
+            let (seq, at, kind, resource, reservation, by, surface, call_id, reason, detail): RawEvent =
+                row.map_err(|e| db(&e))?;
             Ok(Event {
                 seq: u64::try_from(seq).map_err(|_| storage("a stored sequence number is negative"))?,
                 at: from_ts(at)?,

@@ -132,7 +132,13 @@ fn start_watchdog(cfg: &Config, engine: &Engine, accounts: &SystemAccounts) -> R
         },
     );
     let cpus = cpus(engine);
-    let dog = Watchdog::new(sentinel, Box::new(CanaryPool::new(w.canary_interval)), &w.canary_cpus, &cpus.online, &cpus.housekeeping);
+    let dog = Watchdog::new(
+        sentinel,
+        Box::new(CanaryPool::new(w.canary_interval)),
+        &w.canary_cpus,
+        &cpus.online,
+        &cpus.housekeeping,
+    );
     if let Some(warning) = start_warning(&cpus.housekeeping) {
         log_warn!("watchdog: {warning}");
     }

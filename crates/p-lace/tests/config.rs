@@ -13,9 +13,15 @@ fn an_empty_file_is_the_defaults_of_the_spec() {
     let c = parse("").unwrap();
     assert_eq!(c, Config::default());
     let s = &c.server;
-    assert_eq!((s.listen.as_str(), s.socket.as_str(), s.database.as_str()), ("127.0.0.1:8470", "/run/p-lace/place.sock", "/var/lib/p-lace/place.db"));
+    assert_eq!(
+        (s.listen.as_str(), s.socket.as_str(), s.database.as_str()),
+        ("127.0.0.1:8470", "/run/p-lace/place.sock", "/var/lib/p-lace/place.db")
+    );
     assert_eq!(s.trusted_proxies, vec!["127.0.0.1/32", "::1/128"]);
-    assert_eq!((s.user_header.as_str(), s.groups_header.as_str(), s.name_header.as_str(), s.email_header.as_str()), ("Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"));
+    assert_eq!(
+        (s.user_header.as_str(), s.groups_header.as_str(), s.name_header.as_str(), s.email_header.as_str()),
+        ("Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email")
+    );
     assert_eq!((s.adapter_retries, s.adapter_parallel), (5, 8));
     assert_eq!(c.host.token_file, "/etc/p-lace/host-token");
     assert_eq!(c.host.pam_services, vec!["sshd", "gdm-password"]);
@@ -74,7 +80,13 @@ stale_after = "15m"
 
 #[test]
 fn unknown_and_repeated_keys_are_refused() {
-    for bad in ["bogus = 1", "[server]\nlistn = \"x\"", "[host]\nservr = \"x\"", "[server]\nlisten = \"127.0.0.1:1\"\nlisten = \"127.0.0.1:2\"", "[server]\n[server]"] {
+    for bad in [
+        "bogus = 1",
+        "[server]\nlistn = \"x\"",
+        "[host]\nservr = \"x\"",
+        "[server]\nlisten = \"127.0.0.1:1\"\nlisten = \"127.0.0.1:2\"",
+        "[server]\n[server]",
+    ] {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
@@ -139,7 +151,10 @@ fn prometheus_url_follows_the_workspace_rule_and_carries_no_credentials() {
         assert!(parse(ok).is_ok(), "{ok}");
     }
     for (doc, member) in [
-        ("[server]\nprometheus_url = \"https://user:SECRET@prom.example.org\"\nprometheus_tls_root = \"/r.pem\"\n", "server.prometheus_url"),
+        (
+            "[server]\nprometheus_url = \"https://user:SECRET@prom.example.org\"\nprometheus_tls_root = \"/r.pem\"\n",
+            "server.prometheus_url",
+        ),
         ("[server]\nprometheus_url = \"http://SECRET.example.org:9090\"\n", "server.prometheus_url"),
         ("[server]\nprometheus_url = \"http://127.0.0.1:9090/?SECRET=1\"\n", "server.prometheus_url"),
         ("[server]\nprometheus_url = \"https://prom.example.org\"\n", "server.prometheus_tls_root"),

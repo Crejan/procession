@@ -132,7 +132,9 @@ fn fieldbus_master(env: &Env) -> Result<Guard, Error> {
     let scan = fieldbus::evidence(&env.root, |n| globs.is_match(n), !configured.is_empty())?;
     g.unread(scan.unreadable);
     g.matched.extend(scan.items.iter().map(|e| match e {
-        Evidence::EthertypeSocket { inode, ethertype } => format!("packet socket {inode} on ethertype 0x{ethertype:04x}"),
+        Evidence::EthertypeSocket { inode, ethertype } => {
+            format!("packet socket {inode} on ethertype 0x{ethertype:04x}")
+        }
         Evidence::InterfaceSocket { inode, iface: Some(n), .. } => format!("packet socket {inode} on {n}"),
         Evidence::InterfaceSocket { inode, .. } => format!("packet socket {inode} on every interface"),
         Evidence::BypassNic { address, driver } => format!("{address} bound to {driver}"),

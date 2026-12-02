@@ -21,8 +21,8 @@ pub mod sqlite;
 pub mod status;
 pub mod store;
 pub mod token;
-pub mod ui;
 pub mod tokenops;
+pub mod ui;
 pub mod validate;
 pub mod views;
 

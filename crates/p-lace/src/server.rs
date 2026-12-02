@@ -24,28 +24,30 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use jiff::Timestamp;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::{broadcast, watch, Semaphore};
+use tokio::sync::{Semaphore, broadcast, watch};
 
-use crate::api::{event_record, execute, ApiError, ListFilter, Request, ResourcePatch, StateFilter, Which, SCHEMA_VERSION};
+use crate::api::{
+    ApiError, ListFilter, Request, ResourcePatch, SCHEMA_VERSION, StateFilter, Which, event_record, execute,
+};
 use crate::error::Refusal;
-use crate::identity::{socket_actor, LocalAccounts, ProxyError, ProxyTrust, SocketError};
-use crate::import::{parse as parse_import, MAX_IMPORT_BYTES};
+use crate::identity::{LocalAccounts, ProxyError, ProxyTrust, SocketError, socket_actor};
+use crate::import::{MAX_IMPORT_BYTES, parse as parse_import};
 use crate::model::{Actor, Credential, ResourceDef, Surface};
 use crate::ops::Core;
 use crate::store::Store;
-use crate::token::{host_actor, Need, Scope};
+use crate::token::{Need, Scope, host_actor};
 
 /// Largest body of any request but an import, in bytes.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -193,7 +195,11 @@ fn json_body(body: &[u8]) -> Result<Value, Failure> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(json!({}));
     }
-    p_ermit::json::parse_slice(body).map_err(|e| Failure { status: StatusCode::BAD_REQUEST, code: "invalid", message: e.to_string() })
+    p_ermit::json::parse_slice(body).map_err(|e| Failure {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: e.to_string(),
+    })
 }
 
 fn typed<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T, Failure> {
@@ -201,7 +207,8 @@ fn typed<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T, Failure> {
 }
 
 fn query(q: Option<&str>, allowed: &[&str]) -> Result<Vec<(String, String)>, Failure> {
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(q.unwrap_or("")).map_err(|_| invalid("the query string is not valid"))?;
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_str(q.unwrap_or("")).map_err(|_| invalid("the query string is not valid"))?;
     if pairs.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
         return Err(invalid("the query string has a parameter that is not known here"));
     }
@@ -218,7 +225,10 @@ fn one<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str>, 
 }
 
 fn kv(s: &str) -> Result<(String, String), Failure> {
-    s.split_once('=').filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_owned(), v.to_owned())).ok_or_else(|| invalid("a label filter is KEY=VALUE"))
+    s.split_once('=')
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| invalid("a label filter is KEY=VALUE"))
 }
 
 fn state_filter(s: &str) -> Result<StateFilter, Failure> {
@@ -286,7 +296,8 @@ fn host_as(login: Option<String>, groups: Option<Vec<String>>) -> Result<Option<
 }
 
 fn uuid(s: &str) -> Result<uuid::Uuid, Failure> {
-    uuid::Uuid::parse_str(s).map_err(|_| fail(StatusCode::NOT_FOUND, "unknown-reservation", "reservation: does not exist"))
+    uuid::Uuid::parse_str(s)
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "unknown-reservation", "reservation: does not exist"))
 }
 
 /// `PATCH reservations/<rid>`: exactly one of `until`, `share`, `unshare`, `hand_over`.
@@ -297,7 +308,9 @@ fn patch_reservation(rid: uuid::Uuid, body: Value) -> Result<Request, Failure> {
     }
     let which = Which::Id(rid);
     let (key, value) = o.into_iter().next().ok_or_else(|| invalid("empty"))?;
-    let logins = |v: Value| -> Result<Vec<String>, Failure> { serde_json::from_value(v).map_err(|_| invalid("a list of logins is expected")) };
+    let logins = |v: Value| -> Result<Vec<String>, Failure> {
+        serde_json::from_value(v).map_err(|_| invalid("a list of logins is expected"))
+    };
     Ok(match key.as_str() {
         "until" => Request::Extend {
             which,
@@ -308,7 +321,9 @@ fn patch_reservation(rid: uuid::Uuid, body: Value) -> Result<Request, Failure> {
         },
         "share" => Request::Share { which, logins: logins(value)? },
         "unshare" => Request::Unshare { which, logins: logins(value)? },
-        "hand_over" => Request::HandOver { which, to: serde_json::from_value(value).map_err(|_| invalid("hand_over is a login"))? },
+        "hand_over" => {
+            Request::HandOver { which, to: serde_json::from_value(value).map_err(|_| invalid("hand_over is a login"))? }
+        }
         _ => return Err(invalid("give exactly one of until, share, unshare, hand_over")),
     })
 }
@@ -326,10 +341,13 @@ fn patch_resource(id: String, body: Value) -> Result<Request, Failure> {
 
 fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
     let path = uri.path();
-    let Some(rest) = path.strip_prefix("/api/v1/") else { return Err(fail(StatusCode::NOT_FOUND, "not-found", "no such route")) };
+    let Some(rest) = path.strip_prefix("/api/v1/") else {
+        return Err(fail(StatusCode::NOT_FOUND, "not-found", "no such route"));
+    };
     let segs: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
     let q = uri.query();
-    let limit_ok = body.len() <= MAX_BODY_BYTES || (method == Method::PUT && segs.first() == Some(&"import") && body.len() <= MAX_IMPORT_BYTES);
+    let limit_ok = body.len() <= MAX_BODY_BYTES
+        || (method == Method::PUT && segs.first() == Some(&"import") && body.len() <= MAX_IMPORT_BYTES);
     if !limit_ok {
         return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "invalid", "the body is too large"));
     }
@@ -340,7 +358,10 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
         (Method::GET, ["me"]) => req(Request::Me),
         (Method::GET, ["events"]) => {
             let p = query(q, &["since"])?;
-            let since = one(&p, "since")?.map(str::parse::<u64>).transpose().map_err(|_| invalid("since is a sequence number"))?;
+            let since = one(&p, "since")?
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| invalid("since is a sequence number"))?;
             Ok(Op::Events { since })
         }
         (Method::GET, ["resources"]) => {
@@ -368,8 +389,15 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
         (Method::DELETE, ["resources", r]) => req(Request::ResourceRetire { id: id(r), retire: true }),
         (Method::GET, ["resources", r, "history"]) => {
             let p = query(q, &["limit", "before"])?;
-            let limit = one(&p, "limit")?.map(str::parse::<usize>).transpose().map_err(|_| invalid("limit is a number"))?.unwrap_or(50);
-            let before = one(&p, "before")?.map(str::parse::<u64>).transpose().map_err(|_| invalid("before is a sequence number"))?;
+            let limit = one(&p, "limit")?
+                .map(str::parse::<usize>)
+                .transpose()
+                .map_err(|_| invalid("limit is a number"))?
+                .unwrap_or(50);
+            let before = one(&p, "before")?
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| invalid("before is a sequence number"))?;
             req(Request::History { resource: id(r), limit, before })
         }
         (Method::GET, ["resources", r, "notice"]) => {
@@ -378,7 +406,11 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
         }
         (Method::GET, ["resources", r, "busy"]) => {
             query(q, &[])?;
-            Ok(Op::Req { request: Box::new(Request::Busy { resources: vec![id(r)], labels: vec![] }), need: Some(Need::Busy(id(r))), host_as: None })
+            Ok(Op::Req {
+                request: Box::new(Request::Busy { resources: vec![id(r)], labels: vec![] }),
+                need: Some(Need::Busy(id(r))),
+                host_as: None,
+            })
         }
         (Method::GET, ["busy"]) => {
             let p = query(q, &["resource", "label"])?;
@@ -397,18 +429,30 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
         (Method::DELETE, ["resources", r, "reservations"]) => {
             // release the caller's own place of this resource (a host has no reservation id to name)
             let b: ReleaseBody = typed(json_body(body)?)?;
-            Ok(Op::Req { request: Box::new(Request::Release { which: Which::Held { resource: id(r), holder: None } }), need: None, host_as: host_as(b.login, b.groups)? })
+            Ok(Op::Req {
+                request: Box::new(Request::Release { which: Which::Held { resource: id(r), holder: None } }),
+                need: None,
+                host_as: host_as(b.login, b.groups)?,
+            })
         }
         (Method::POST, ["resources", r, "adopt"]) => {
             let b: AdoptBody = typed(json_body(body)?)?;
             req(Request::Adopt { resource: id(r), login: b.login, purpose: b.purpose, until: b.until })
         }
-        (Method::PUT, ["resources", r, "note"]) => req(Request::EditNote { resource: id(r), note: typed::<NoteBody>(json_body(body)?)?.note }),
-        (_, ["resources", _, "actions", _, _]) => Err(fail(StatusCode::NOT_FOUND, "unknown-resource", "capability: no adapter is configured")),
+        (Method::PUT, ["resources", r, "note"]) => {
+            req(Request::EditNote { resource: id(r), note: typed::<NoteBody>(json_body(body)?)?.note })
+        }
+        (_, ["resources", _, "actions", _, _]) => {
+            Err(fail(StatusCode::NOT_FOUND, "unknown-resource", "capability: no adapter is configured"))
+        }
         (Method::PATCH, ["reservations", rid]) => req(patch_reservation(uuid(rid)?, json_body(body)?)?),
         (Method::DELETE, ["reservations", rid]) => {
             let b: ReleaseBody = typed(json_body(body)?)?;
-            Ok(Op::Req { request: Box::new(Request::Release { which: Which::Id(uuid(rid)?) }), need: None, host_as: host_as(b.login, b.groups)? })
+            Ok(Op::Req {
+                request: Box::new(Request::Release { which: Which::Id(uuid(rid)?) }),
+                need: None,
+                host_as: host_as(b.login, b.groups)?,
+            })
         }
         (Method::PUT, ["import", source]) => {
             let p = query(q, &["check"])?;
@@ -442,7 +486,8 @@ pub(crate) enum Auth {
 }
 
 fn bearer(headers: &[(String, String)]) -> Result<Option<&str>, Failure> {
-    let values: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str()).collect();
+    let values: Vec<&str> =
+        headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str()).collect();
     match values.as_slice() {
         [] => Ok(None),
         [v] => match v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")) {
@@ -457,17 +502,30 @@ fn unauthenticated(message: &str) -> Failure {
     fail(StatusCode::UNAUTHORIZED, "unauthenticated", message)
 }
 
-pub(crate) fn authenticate<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String)], now: Timestamp) -> Result<Auth, Failure> {
+pub(crate) fn authenticate<S: Store>(
+    st: &AppState<S>,
+    en: &Entrance,
+    headers: &[(String, String)],
+    now: Timestamp,
+) -> Result<Auth, Failure> {
     let refs: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
     let bearer = bearer(headers)?;
     match en {
         Entrance::Unix { uid, gid } => {
             if bearer.is_some() || st.proxy.has_identity_header(&refs) {
-                return Err(invalid("credentials of another entrance: the local socket takes the kernel's identity only"));
+                return Err(invalid(
+                    "credentials of another entrance: the local socket takes the kernel's identity only",
+                ));
             }
             let actor = socket_actor(*uid, *gid, st.accounts.as_ref()).map_err(|e| match e {
-                SocketError::NoAccount | SocketError::BadLogin => fail(StatusCode::FORBIDDEN, "not-allowed", "this account is not one the register can carry"),
-                SocketError::GroupsUnavailable => fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "the groups of this account could not be read: try again"),
+                SocketError::NoAccount | SocketError::BadLogin => {
+                    fail(StatusCode::FORBIDDEN, "not-allowed", "this account is not one the register can carry")
+                }
+                SocketError::GroupsUnavailable => fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    "the groups of this account could not be read: try again",
+                ),
             })?;
             see(st, &actor, now)?;
             Ok(Auth::Person(actor))
@@ -477,7 +535,11 @@ pub(crate) fn authenticate<S: Store>(st: &AppState<S>, en: &Entrance, headers: &
                 tracing::warn!("identity headers from a peer that is not a trusted proxy");
                 Err(invalid("identity headers from a peer that is not a trusted proxy"))
             }
-            Err(ProxyError::Malformed(what)) => Err(Failure { status: StatusCode::BAD_REQUEST, code: "invalid", message: format!("identity header: {what}") }),
+            Err(ProxyError::Malformed(what)) => Err(Failure {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("identity header: {what}"),
+            }),
             Ok(Some(id)) => {
                 if bearer.is_some() {
                     return Err(invalid("a bearer token together with identity headers"));
@@ -505,19 +567,38 @@ fn see<S: Store>(st: &AppState<S>, actor: &Actor, now: Timestamp) -> Result<(), 
 }
 
 /// The kind of request, for a token's scope (SPEC 5.3).
-fn need_of<S: Store>(st: &AppState<S>, request: &Request, override_: &Option<Need>, now: Timestamp) -> Result<Need, Failure> {
+fn need_of<S: Store>(
+    st: &AppState<S>,
+    request: &Request,
+    override_: &Option<Need>,
+    now: Timestamp,
+) -> Result<Need, Failure> {
     if let Some(n) = override_ {
         return Ok(n.clone());
     }
     Ok(match request {
-        Request::List(_) | Request::Get { .. } | Request::Show { .. } | Request::Who { .. } | Request::History { .. } | Request::Me | Request::Busy { .. } => Need::Read,
+        Request::List(_)
+        | Request::Get { .. }
+        | Request::Show { .. }
+        | Request::Who { .. }
+        | Request::History { .. }
+        | Request::Me
+        | Request::Busy { .. } => Need::Read,
         Request::Reserve { resource, .. } => Need::Reserve(resource.clone()),
         Request::Release { which } => Need::Release(match which {
             Which::Held { resource, .. } => resource.clone(),
             Which::Id(id) => st.core.reservation_by_id(*id, now).map_err(ApiError::from)?.resource,
         }),
-        Request::Extend { .. } | Request::Share { .. } | Request::Unshare { .. } | Request::HandOver { .. } | Request::Adopt { .. } | Request::EditNote { .. } => Need::Write,
-        Request::ResourceCreate(_) | Request::ResourceReplace(_) | Request::ResourcePatch { .. } | Request::ResourceRetire { .. } => Need::ResourceAdmin,
+        Request::Extend { .. }
+        | Request::Share { .. }
+        | Request::Unshare { .. }
+        | Request::HandOver { .. }
+        | Request::Adopt { .. }
+        | Request::EditNote { .. } => Need::Write,
+        Request::ResourceCreate(_)
+        | Request::ResourceReplace(_)
+        | Request::ResourcePatch { .. }
+        | Request::ResourceRetire { .. } => Need::ResourceAdmin,
         Request::Import { .. } => Need::Import,
         Request::TokenCreate { .. } | Request::TokenList | Request::TokenRevoke { .. } => Need::Tokens,
     })
@@ -530,11 +611,24 @@ fn reader() -> Actor {
 }
 
 fn is_write(r: &Request) -> bool {
-    !matches!(r, Request::List(_) | Request::Get { .. } | Request::Show { .. } | Request::Who { .. } | Request::History { .. } | Request::Me | Request::Busy { .. } | Request::TokenList)
+    !matches!(
+        r,
+        Request::List(_)
+            | Request::Get { .. }
+            | Request::Show { .. }
+            | Request::Who { .. }
+            | Request::History { .. }
+            | Request::Me
+            | Request::Busy { .. }
+            | Request::TokenList
+    )
 }
 
 fn created(r: &Request) -> bool {
-    matches!(r, Request::Reserve { .. } | Request::Adopt { .. } | Request::ResourceCreate(_) | Request::TokenCreate { .. })
+    matches!(
+        r,
+        Request::Reserve { .. } | Request::Adopt { .. } | Request::ResourceCreate(_) | Request::TokenCreate { .. }
+    )
 }
 
 /// The whole of a request after parsing, on a blocking thread.
@@ -542,8 +636,20 @@ fn process<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String
     let now = st.now();
     let auth = authenticate(st, en, headers, now)?;
     let (need, request, host_as_) = match op {
-        Op::Version => return Ok(Done::Answer(Answer { status: StatusCode::OK, body: json!({"schema_version": SCHEMA_VERSION, "type": "version", "version": env!("CARGO_PKG_VERSION"), "api": 1}), etag: None })),
-        Op::Adapters => return Ok(Done::Answer(Answer { status: StatusCode::OK, body: json!({"schema_version": SCHEMA_VERSION, "type": "adapters", "adapters": []}), etag: None })),
+        Op::Version => {
+            return Ok(Done::Answer(Answer {
+                status: StatusCode::OK,
+                body: json!({"schema_version": SCHEMA_VERSION, "type": "version", "version": env!("CARGO_PKG_VERSION"), "api": 1}),
+                etag: None,
+            }));
+        }
+        Op::Adapters => {
+            return Ok(Done::Answer(Answer {
+                status: StatusCode::OK,
+                body: json!({"schema_version": SCHEMA_VERSION, "type": "adapters", "adapters": []}),
+                etag: None,
+            }));
+        }
         Op::Events { since } => {
             check_scope(&auth, &Need::Read)?;
             return Ok(Done::Events { since });
@@ -566,9 +672,15 @@ fn process<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String
         (Auth::Person(a), None) => a.clone(),
         (Auth::Token(rec), None) => match &rec.scope {
             Scope::Read => reader(),
-            Scope::Host { .. } if matches!(need, Need::Reserve(_) | Need::Release(_)) => return Err(invalid("a host token must name the login (and groups) it acts for")),
+            Scope::Host { .. } if matches!(need, Need::Reserve(_) | Need::Release(_)) => {
+                return Err(invalid("a host token must name the login (and groups) it acts for"));
+            }
             Scope::Host { .. } => reader(),
-            Scope::Person { login } => st.core.person_token_actor(login, now).map_err(ApiError::from)?.ok_or_else(|| unauthenticated("the owner of this token is not known"))?,
+            Scope::Person { login } => st
+                .core
+                .person_token_actor(login, now)
+                .map_err(ApiError::from)?
+                .ok_or_else(|| unauthenticated("the owner of this token is not known"))?,
         },
         (Auth::Token(rec), Some(h)) => match &rec.scope {
             Scope::Host { resource } => host_actor(resource, &h.login, &h.groups).map_err(ApiError::from)?,
@@ -587,7 +699,9 @@ fn process<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String
 
 fn check_scope(auth: &Auth, need: &Need) -> Result<(), Failure> {
     match auth {
-        Auth::Token(rec) if !rec.scope.permits(need) => Err(fail(StatusCode::FORBIDDEN, "not-allowed", "this token's scope does not allow this")),
+        Auth::Token(rec) if !rec.scope.permits(need) => {
+            Err(fail(StatusCode::FORBIDDEN, "not-allowed", "this token's scope does not allow this"))
+        }
         _ => Ok(()),
     }
 }
@@ -598,7 +712,10 @@ pub(crate) fn header_pairs(h: &HeaderMap) -> Vec<(String, String)> {
     h.iter()
         .map(|(n, v)| {
             // A value that is not UTF-8 becomes a control character, which every identity check refuses.
-            (n.as_str().to_owned(), std::str::from_utf8(v.as_bytes()).map_or_else(|_| "\u{0}".to_owned(), str::to_owned))
+            (
+                n.as_str().to_owned(),
+                std::str::from_utf8(v.as_bytes()).map_or_else(|_| "\u{0}".to_owned(), str::to_owned),
+            )
         })
         .collect()
 }
@@ -621,7 +738,12 @@ async fn dispatch<S: Store + 'static>(
         return ui_response(st, en, &headers, &uri).await;
     }
     if method != Method::GET && !json_content_type(&headers) {
-        return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid", "requests that change anything carry Content-Type: application/json").into_response();
+        return fail(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid",
+            "requests that change anything carry Content-Type: application/json",
+        )
+        .into_response();
     }
     let op = match parse_route(&method, &uri, &body) {
         Ok(op) => op,
@@ -656,11 +778,20 @@ async fn dispatch<S: Store + 'static>(
     }
 }
 
-async fn ui_response<S: Store + 'static>(st: Arc<AppState<S>>, en: Entrance, headers: &HeaderMap, uri: &Uri) -> Response {
+async fn ui_response<S: Store + 'static>(
+    st: Arc<AppState<S>>,
+    en: Entrance,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Response {
     let list = header_pairs(headers);
     let inm = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let (path, query) = (uri.path().to_owned(), uri.query().map(str::to_owned));
-    let a = match tokio::task::spawn_blocking(move || crate::ui::answer(&st, &en, &list, &path, query.as_deref(), inm.as_deref())).await {
+    let a = match tokio::task::spawn_blocking(move || {
+        crate::ui::answer(&st, &en, &list, &path, query.as_deref(), inm.as_deref())
+    })
+    .await
+    {
         Ok(a) => a,
         Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", "the request failed").into_response(),
     };
@@ -685,7 +816,10 @@ struct Feed<S: Store> {
     queue: VecDeque<crate::model::Event>,
 }
 
-fn events<S: Store + 'static>(st: Arc<AppState<S>>, since: Option<u64>) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
+fn events<S: Store + 'static>(
+    st: Arc<AppState<S>>,
+    since: Option<u64>,
+) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = st.changes.subscribe();
     let start = since.unwrap_or_else(|| st.core.last_event_seq().unwrap_or(0));
     let feed = Feed { st, rx, last: start, queue: VecDeque::new() };
@@ -706,7 +840,9 @@ fn events<S: Store + 'static>(st: Arc<AppState<S>>, since: Option<u64>) -> Sse<i
                 Ok(Ok(_)) => {}
                 _ => return None,
             }
-            if let Ok(Err(broadcast::error::RecvError::Closed)) = tokio::time::timeout(Duration::from_secs(30), f.rx.recv()).await {
+            if let Ok(Err(broadcast::error::RecvError::Closed)) =
+                tokio::time::timeout(Duration::from_secs(30), f.rx.recv()).await
+            {
                 return None;
             }
         }
@@ -743,7 +879,12 @@ pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
     }
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
-        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{}: exists and is not a socket", path.display()))),
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{}: exists and is not a socket", path.display()),
+            ));
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -753,7 +894,11 @@ pub fn bind_unix(path: &Path) -> std::io::Result<UnixListener> {
 }
 
 /// Serve the local socket until `shutdown` turns true. Every connection's peer credentials are read from the kernel.
-pub async fn serve_unix<S: Store + 'static>(state: Arc<AppState<S>>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve_unix<S: Store + 'static>(
+    state: Arc<AppState<S>>,
+    listener: UnixListener,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -774,7 +919,11 @@ pub async fn serve_unix<S: Store + 'static>(state: Arc<AppState<S>>, listener: U
 }
 
 /// Serve TCP until `shutdown` turns true.
-pub async fn serve_tcp<S: Store + 'static>(state: Arc<AppState<S>>, listener: TcpListener, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve_tcp<S: Store + 'static>(
+    state: Arc<AppState<S>>,
+    listener: TcpListener,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -826,7 +975,9 @@ pub async fn status_refresh<S: Store + 'static>(state: Arc<AppState<S>>, mut shu
         }
         let st = Arc::clone(&state);
         let defs = match tokio::task::spawn_blocking(move || st.core.overview(st.now())).await {
-            Ok(Ok(views)) => views.into_iter().filter(|v| v.resource.retired.is_none()).map(|v| v.resource.def).collect(),
+            Ok(Ok(views)) => {
+                views.into_iter().filter(|v| v.resource.retired.is_none()).map(|v| v.resource.def).collect()
+            }
             _ => Vec::new(),
         };
         tokio::select! {

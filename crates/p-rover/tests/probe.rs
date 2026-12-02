@@ -91,12 +91,17 @@ fn a_probe_refuses_before_it_touches_anything_when_a_guard_matches() {
 #[test]
 fn the_result_lists_what_each_guard_checked_also_when_nothing_matched() {
     let (host, ledger) = quiet_host();
-    let report = jitter::run(&env(&host, ledger.path()), &Args { arm: true, duration: Duration::from_secs(10) }).unwrap();
+    let report =
+        jitter::run(&env(&host, ledger.path()), &Args { arm: true, duration: Duration::from_secs(10) }).unwrap();
     golden("probe-jitter", &report);
     for name in ["isolation", "rt-threads", "fieldbus-master", "site"] {
         let g = guard(&report, name);
         assert!(!g["checked"].as_array().unwrap().is_empty(), "{g}");
-        assert_eq!((&g["matched"], &g["unreadable"], &g["refuses"]), (&Value::Array(vec![]), &Value::Array(vec![]), &Value::Bool(false)), "{g}");
+        assert_eq!(
+            (&g["matched"], &g["unreadable"], &g["refuses"]),
+            (&Value::Array(vec![]), &Value::Array(vec![]), &Value::Bool(false)),
+            "{g}"
+        );
     }
     // Until the ledger exists the lock cannot be taken, so an armed probe still refuses.
     assert_eq!(guard(&report, "lock")["refuses"], true);

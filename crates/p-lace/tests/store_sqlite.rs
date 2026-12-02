@@ -71,7 +71,8 @@ mod sqlite {
     }
 
     fn def(id: &str, capacity: u32) -> ResourceDef {
-        serde_json::from_value(json!({"id": id, "kind": "k", "reserve_groups": ["users"], "capacity": capacity})).unwrap()
+        serde_json::from_value(json!({"id": id, "kind": "k", "reserve_groups": ["users"], "capacity": capacity}))
+            .unwrap()
     }
 
     fn boss() -> Actor {
@@ -162,10 +163,16 @@ mod sqlite {
         let core = Core::new(SqliteStore::open(&path).unwrap(), policy());
         let rs = core.reservations("ws01").unwrap();
         assert_eq!(rs.len(), 1);
-        assert_eq!((rs[0].purpose.as_str(), rs[0].shared_with.clone(), rs[0].until, rs[0].since), ("ünï \u{2014} 日本", vec!["u1".to_owned()], Some(t(900)), t(1)));
+        assert_eq!(
+            (rs[0].purpose.as_str(), rs[0].shared_with.clone(), rs[0].until, rs[0].since),
+            ("ünï \u{2014} 日本", vec!["u1".to_owned()], Some(t(900)), t(1))
+        );
         assert_eq!(core.resource("ws01").unwrap().note, "a note");
         let kinds: Vec<_> = core.history("ws01").unwrap().iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, vec![EventKind::ResourceCreated, EventKind::Reserved, EventKind::Shared, EventKind::NoteEdited]);
+        assert_eq!(
+            kinds,
+            vec![EventKind::ResourceCreated, EventKind::Reserved, EventKind::Shared, EventKind::NoteEdited]
+        );
         // the sequence goes on where it stopped
         core.release(&user("u0"), rs[0].id, t(4)).unwrap();
         assert_eq!(core.history("ws01").unwrap().last().unwrap().seq, 5);
@@ -189,7 +196,14 @@ mod sqlite {
             source: "provisioning".into(),
             retired: Some(t(5)),
         };
-        let person = Person { login: "p".into(), name: "P".into(), mail: "p@x".into(), groups: vec!["g".into()], groups_at: Some(t(3)), last_seen: t(4) };
+        let person = Person {
+            login: "p".into(),
+            name: "P".into(),
+            mail: "p@x".into(),
+            groups: vec!["g".into()],
+            groups_at: Some(t(3)),
+            last_seen: t(4),
+        };
         let person2 = Person { groups_at: None, login: "q".into(), ..person.clone() };
         let rsv = Reservation {
             id: uuid::Uuid::from_u128(0x0123_4567_89ab_7def_8123_4567_89ab_cdef),
@@ -210,7 +224,9 @@ mod sqlite {
             })
             .unwrap();
         let got = store
-            .transaction(|tx| Ok((tx.resource("x1")?, tx.person("p")?, tx.person("q")?, tx.reservation(rsv.id)?, tx.resources()?)))
+            .transaction(|tx| {
+                Ok((tx.resource("x1")?, tx.person("p")?, tx.person("q")?, tx.reservation(rsv.id)?, tx.resources()?))
+            })
             .unwrap();
         assert_eq!(got.0, Some(res.clone()));
         assert_eq!((got.1, got.2), (Some(person), Some(person2)));
@@ -224,7 +240,9 @@ mod sqlite {
         let base = dir();
         let path = base.path().join("place.db");
         drop(SqliteStore::open(&path).unwrap());
-        let version = |p: &Path| -> i64 { Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap() };
+        let version = |p: &Path| -> i64 {
+            Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+        };
         assert_eq!(version(&path), 3);
         drop(SqliteStore::open(&path).unwrap());
         assert_eq!(version(&path), 3, "opening again changes nothing");
@@ -288,7 +306,9 @@ mod sqlite {
         core.release(&user("u0"), r1.id, t(2)).unwrap();
         core.reserve(&user("u0"), "ws01", "again", None, t(3)).unwrap();
         let (all, open): (i64, i64) = raw
-            .query_row("SELECT count(*), count(*) FILTER (WHERE closed IS NULL) FROM reservations", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT count(*), count(*) FILTER (WHERE closed IS NULL) FROM reservations", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!((all, open), (2, 1));
     }
@@ -419,9 +439,24 @@ mod sqlite {
     fn a_time_the_database_cannot_hold_is_an_error_not_a_panic() {
         let base = dir();
         let store = SqliteStore::open(&base.path().join("place.db")).unwrap();
-        store.transaction(|tx| tx.put_resource(Resource { def: def("a", 1), note: String::new(), source: "ui".into(), retired: None })).unwrap();
+        store
+            .transaction(|tx| {
+                tx.put_resource(Resource { def: def("a", 1), note: String::new(), source: "ui".into(), retired: None })
+            })
+            .unwrap();
         let far = Timestamp::from_second(32_000_000_000).unwrap(); // the year 3000
-        let e = store.transaction(|tx| tx.put_person(Person { login: "p".into(), name: String::new(), mail: String::new(), groups: vec![], groups_at: None, last_seen: far })).unwrap_err();
+        let e = store
+            .transaction(|tx| {
+                tx.put_person(Person {
+                    login: "p".into(),
+                    name: String::new(),
+                    mail: String::new(),
+                    groups: vec![],
+                    groups_at: None,
+                    last_seen: far,
+                })
+            })
+            .unwrap_err();
         assert!(matches!(e, p_lace::Error::Storage(_)), "{e}");
         assert_eq!(store.transaction(|tx| tx.person("p")).unwrap(), None);
     }

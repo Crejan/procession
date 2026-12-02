@@ -7,7 +7,7 @@ use crate::error::{Code, Refusal, Result};
 use crate::model::{Actor, Credential, Surface};
 use crate::ops::Core;
 use crate::store::Store;
-use crate::token::{generate, person_actor, verify, view, Scope, TokenRecord, TokenView};
+use crate::token::{Scope, TokenRecord, TokenView, generate, person_actor, verify, view};
 
 /// Most tokens the register holds (a proposal; the SPEC names none).
 pub const MAX_TOKENS: usize = 10_000;
@@ -28,12 +28,20 @@ impl<S: Store> Core<S> {
     /// # Errors
     /// `not-allowed`; `invalid` (an end that is not in the future, a scope that names nothing valid, too many tokens);
     /// `unknown-resource` for a host token of a resource that does not exist.
-    pub fn token_create(&self, actor: &Actor, scope: Scope, expires: Option<Timestamp>, now: Timestamp) -> Result<(String, TokenRecord)> {
+    pub fn token_create(
+        &self,
+        actor: &Actor,
+        scope: Scope,
+        expires: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<(String, TokenRecord)> {
         Self::token_caller(actor)?;
         match &scope {
             Scope::Read | Scope::Host { .. } => self.require_server_admin(actor)?,
             Scope::Person { login } if *login == actor.login => {}
-            Scope::Person { .. } => return Err(Refusal::not_allowed("a person token is made by that person for themselves").into()),
+            Scope::Person { .. } => {
+                return Err(Refusal::not_allowed("a person token is made by that person for themselves").into());
+            }
         }
         if expires.is_some_and(|e| e <= now) {
             return Err(Refusal::invalid("expires", "is not in the future").into());

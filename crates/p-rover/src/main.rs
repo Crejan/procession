@@ -8,8 +8,8 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_roc::{CpuSet, Root};
 use p_rover::analyze;
-use p_rover::probe::jitter;
 use p_rover::observe::{clock, cmdline, hung, irq, lastboot, nic, procs, sched, serial};
+use p_rover::probe::jitter;
 use p_rover::{Config, Env, Error, Report, render};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]

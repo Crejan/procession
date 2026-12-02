@@ -14,7 +14,8 @@ const MAX_BYTES: u64 = 4096;
 /// # Errors
 /// When the file is refused, cannot be read, or is not UTF-8.
 pub fn read_secret(path: &Path) -> Result<String> {
-    let bytes = p_ermit::settings::read_secret_checked(path, MAX_BYTES).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = p_ermit::settings::read_secret_checked(path, MAX_BYTES)
+        .with_context(|| format!("reading {}", path.display()))?;
     String::from_utf8(bytes).map_err(|e| {
         // Do not leave the bytes in freed memory.
         let mut b = e.into_bytes();

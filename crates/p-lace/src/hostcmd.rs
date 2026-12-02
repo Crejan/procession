@@ -16,12 +16,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::{Reply, ReservationRecord};
 use crate::config::HostConfig;
 use crate::host::{
-    busy, gate, notice_text, read_notice_file, write_notice_file, Gate, NoticeBody, NoticeFile, EXIT_UNKNOWN,
+    EXIT_UNKNOWN, Gate, NoticeBody, NoticeFile, busy, gate, notice_text, read_notice_file, write_notice_file,
 };
 use crate::validate;
 
@@ -63,7 +63,13 @@ pub trait HostApi: Send + Sync {
     ///
     /// # Errors
     /// The server could not be reached or did not answer HTTP.
-    fn request(&self, method: &str, path: &str, body: Option<&Value>, if_none_match: Option<&str>) -> Result<HttpAnswer, Unreachable>;
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpAnswer, Unreachable>;
 }
 
 /// The real thing: `ureq` to `server` with the token, under the workspace's rules for a URL that a token is sent to
@@ -106,16 +112,24 @@ impl UreqApi {
 }
 
 impl HostApi for UreqApi {
-    fn request(&self, method: &str, path: &str, body: Option<&Value>, if_none_match: Option<&str>) -> Result<HttpAnswer, Unreachable> {
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpAnswer, Unreachable> {
         let url = format!("{}{path}", self.base);
         let auth = format!("Bearer {}", self.token);
-        let unreachable = |e: ureq::Error| Unreachable(format!("{}: {}", self.base, match e {
+        let unreachable = |e: ureq::Error| {
+            Unreachable(format!("{}: {}", self.base, match e {
             ureq::Error::Timeout(_) => "timed out".to_owned(),
             ureq::Error::HostNotFound => "the name does not resolve".to_owned(),
             ureq::Error::ConnectionFailed => "the connection failed".to_owned(),
             ureq::Error::Tls(_) | ureq::Error::Rustls(_) => "the TLS handshake failed (the server's certificate is not the configured root's, or it does not speak TLS 1.3)".to_owned(),
             _ => "the request failed".to_owned(),
-        }));
+        }))
+        };
         let total = Some(Duration::from_secs(30));
         let mut response = match (method, body) {
             ("GET", _) => {
@@ -125,15 +139,37 @@ impl HostApi for UreqApi {
                 }
                 r.call().map_err(unreachable)?
             }
-            ("POST", Some(b)) => self.agent.post(&url).config().timeout_global(total).build().header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?,
-            ("DELETE", Some(b)) => {
-                self.agent.delete(&url).force_send_body().config().timeout_global(total).build().header("Authorization", &auth).header("Content-Type", "application/json").send(b.to_string()).map_err(unreachable)?
-            }
+            ("POST", Some(b)) => self
+                .agent
+                .post(&url)
+                .config()
+                .timeout_global(total)
+                .build()
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json")
+                .send(b.to_string())
+                .map_err(unreachable)?,
+            ("DELETE", Some(b)) => self
+                .agent
+                .delete(&url)
+                .force_send_body()
+                .config()
+                .timeout_global(total)
+                .build()
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json")
+                .send(b.to_string())
+                .map_err(unreachable)?,
             _ => return Err(Unreachable("an unsupported request".to_owned())),
         };
         let status = response.status().as_u16();
         let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let body = response.body_mut().with_config().limit(1024 * 1024).read_to_string().map_err(|_| Unreachable(format!("{}: the answer was not read", self.base)))?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_to_string()
+            .map_err(|_| Unreachable(format!("{}: the answer was not read", self.base)))?;
         Ok(HttpAnswer { status, body, etag })
     }
 }
@@ -173,7 +209,8 @@ pub fn resource_name(cfg: &HostConfig, hostname: &dyn Fn() -> Option<String>) ->
     } else {
         cfg.resource.clone()
     };
-    validate::word(&name, "resource").map_err(|_| "this host's resource name is not a resource id: set host.resource".to_owned())?;
+    validate::word(&name, "resource")
+        .map_err(|_| "this host's resource name is not a resource id: set host.resource".to_owned())?;
     Ok(name)
 }
 
@@ -248,7 +285,13 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
 ///
 /// # Errors
 /// [`SyncError`]; the old copy is left as it was.
-pub fn sync_once(api: &dyn HostApi, state_dir: &Path, resource: &str, now: Timestamp, st: &mut SyncState) -> Result<SyncResult, SyncError> {
+pub fn sync_once(
+    api: &dyn HostApi,
+    state_dir: &Path,
+    resource: &str,
+    now: Timestamp,
+    st: &mut SyncState,
+) -> Result<SyncResult, SyncError> {
     let path = state_dir.join(STATE_FILE);
     let current = read_notice_file(&path).ok().flatten().filter(|f| f.resource == resource);
     if current.is_none() {
@@ -258,9 +301,13 @@ pub fn sync_once(api: &dyn HostApi, state_dir: &Path, resource: &str, now: Times
     let answer = api.request("GET", &route, None, st.etag.as_deref()).map_err(|e| SyncError::Unreachable(e.0))?;
     match answer.status {
         304 => {
-            let Some(mut file) = current else { return Err(SyncError::Invalid("not modified, but there is no copy".to_owned())) };
+            let Some(mut file) = current else {
+                return Err(SyncError::Invalid("not modified, but there is no copy".to_owned()));
+            };
             file.fetched_at = now;
-            ensure_dir(state_dir).and_then(|()| write_notice_file(state_dir, &file)).map_err(|e| SyncError::Write(e.kind().to_string()))?;
+            ensure_dir(state_dir)
+                .and_then(|()| write_notice_file(state_dir, &file))
+                .map_err(|e| SyncError::Write(e.kind().to_string()))?;
             Ok(SyncResult::Unchanged)
         }
         200 => {
@@ -273,13 +320,16 @@ pub fn sync_once(api: &dyn HostApi, state_dir: &Path, resource: &str, now: Times
                 o.remove("schema_version"); // NoticeBody has its own, equal member
                 o.insert("schema_version".into(), 1.into());
             }
-            let body: NoticeBody = serde_json::from_value(v).map_err(|_| SyncError::Invalid("a member is wrong or unknown".to_owned()))?;
+            let body: NoticeBody =
+                serde_json::from_value(v).map_err(|_| SyncError::Invalid("a member is wrong or unknown".to_owned()))?;
             if body.resource != resource {
                 return Err(SyncError::Invalid("the notice is for another resource".to_owned()));
             }
             let file = NoticeFile::new(body, now);
             file.validate().map_err(|w| SyncError::Invalid(w.to_owned()))?;
-            ensure_dir(state_dir).and_then(|()| write_notice_file(state_dir, &file)).map_err(|e| SyncError::Write(e.kind().to_string()))?;
+            ensure_dir(state_dir)
+                .and_then(|()| write_notice_file(state_dir, &file))
+                .map_err(|e| SyncError::Write(e.kind().to_string()))?;
             st.etag = answer.etag;
             Ok(SyncResult::Updated)
         }
@@ -310,7 +360,9 @@ pub fn run_sync(
             }
             Err(e) => {
                 if !st.failing {
-                    log(&format!("place host sync: {e}; the copy of the reservation stays and ages, and is unknown after stale_after"));
+                    log(&format!(
+                        "place host sync: {e}; the copy of the reservation stays and ages, and is unknown after stale_after"
+                    ));
                     st.failing = true;
                 }
             }
@@ -346,7 +398,8 @@ impl HostAccounts for SystemHostAccounts {
         Some((u.name, u.gid.as_raw()))
     }
     fn groups(&self, login: &str, gid: u32) -> Result<Vec<String>, std::io::Error> {
-        p_ermit::peer::account_groups(login, gid).map_err(|e| std::io::Error::new(e.source_error().kind(), "the group database could not be read"))
+        p_ermit::peer::account_groups(login, gid)
+            .map_err(|e| std::io::Error::new(e.source_error().kind(), "the group database could not be read"))
     }
     fn primary_gid(&self, login: &str) -> Option<u32> {
         nix::unistd::User::from_name(login).ok().flatten().map(|u| u.gid.as_raw())
@@ -367,13 +420,21 @@ pub struct Caller {
 ///
 /// # Errors
 /// What is missing or does not match, without echoing the values.
-pub fn caller_from_sudo(sudo_uid: Option<&str>, sudo_user: Option<&str>, accounts: &dyn HostAccounts) -> Result<Caller, String> {
-    let uid: u32 = sudo_uid.ok_or("this is run through sudo (SUDO_UID is not set)")?.parse().map_err(|_| "SUDO_UID is not a number".to_owned())?;
+pub fn caller_from_sudo(
+    sudo_uid: Option<&str>,
+    sudo_user: Option<&str>,
+    accounts: &dyn HostAccounts,
+) -> Result<Caller, String> {
+    let uid: u32 = sudo_uid
+        .ok_or("this is run through sudo (SUDO_UID is not set)")?
+        .parse()
+        .map_err(|_| "SUDO_UID is not a number".to_owned())?;
     let (login, gid) = accounts.user(uid).ok_or("the account of SUDO_UID is not known here")?;
     if sudo_user != Some(login.as_str()) {
         return Err("SUDO_USER does not match the account of SUDO_UID".to_owned());
     }
-    let groups = accounts.groups(&login, gid).map_err(|_| "the groups of the caller could not be read: try again".to_owned())?;
+    let groups =
+        accounts.groups(&login, gid).map_err(|_| "the groups of the caller could not be read: try again".to_owned())?;
     Ok(Caller { login, groups })
 }
 
@@ -410,7 +471,8 @@ fn through_server(
     if !(200..300).contains(&answer.status) {
         return Err(ClaimError::Refused(refusal_text(&answer)));
     }
-    let v = p_ermit::json::parse(&answer.body).map_err(|_| ClaimError::Refused("the answer is not understood".to_owned()))?;
+    let v = p_ermit::json::parse(&answer.body)
+        .map_err(|_| ClaimError::Refused("the answer is not understood".to_owned()))?;
     serde_json::from_value(v).map_err(|_| ClaimError::Refused("the answer is not understood".to_owned()))
 }
 
@@ -418,7 +480,14 @@ fn through_server(
 ///
 /// # Errors
 /// [`ClaimError`].
-pub fn claim(api: &dyn HostApi, server: &str, resource: &str, caller: &Caller, purpose: &str, until: Option<Timestamp>) -> Result<ReservationRecord, ClaimError> {
+pub fn claim(
+    api: &dyn HostApi,
+    server: &str,
+    resource: &str,
+    caller: &Caller,
+    purpose: &str,
+    until: Option<Timestamp>,
+) -> Result<ReservationRecord, ClaimError> {
     let body = json!({"login": caller.login, "groups": caller.groups, "purpose": purpose, "until": until.map(|t| t.to_string())});
     match through_server(api, server, "POST", &format!("/api/v1/resources/{resource}/reservations"), &body)? {
         Reply::Reservation(r) => Ok(r),
@@ -451,7 +520,13 @@ pub fn run_notice(state_dir: &Path, login: &str, now: Timestamp, stale_after: Du
 /// What `place host gate` decides for `pam_user`. A copy that is missing or unreadable, a group lookup that fails, or
 /// anything unclear allows: the gate only adds a denial on top of the host's own stack, and only when sure.
 #[must_use]
-pub fn run_gate(state_dir: &Path, pam_user: &str, accounts: &dyn HostAccounts, now: Timestamp, stale_after: Duration) -> Gate {
+pub fn run_gate(
+    state_dir: &Path,
+    pam_user: &str,
+    accounts: &dyn HostAccounts,
+    now: Timestamp,
+    stale_after: Duration,
+) -> Gate {
     let Ok(stale) = jiff::SignedDuration::try_from(stale_after) else { return Gate::Allow };
     let Ok(Some(file)) = read_notice_file(&state_dir.join(STATE_FILE)) else { return Gate::Allow };
     let groups = accounts.primary_gid(pam_user).and_then(|gid| accounts.groups(pam_user, gid).ok());
@@ -459,7 +534,11 @@ pub fn run_gate(state_dir: &Path, pam_user: &str, accounts: &dyn HostAccounts, n
         Some(g) => gate(Some(&file), pam_user, &g, now, stale),
         // We cannot tell whether the account is in an exempt group: deny only a login that nothing could exempt.
         None => {
-            if file.exempt_groups.is_empty() { gate(Some(&file), pam_user, &[], now, stale) } else { Gate::Allow }
+            if file.exempt_groups.is_empty() {
+                gate(Some(&file), pam_user, &[], now, stale)
+            } else {
+                Gate::Allow
+            }
         }
     }
 }
@@ -471,7 +550,10 @@ pub fn run_busy(state_dir: &Path, now: Timestamp, stale_after: Duration, fail_op
     match read_notice_file(&state_dir.join(STATE_FILE)) {
         Ok(file) => busy(file.as_ref(), now, stale, fail_open),
         Err(e) => {
-            let why = format!("state of the reservation unknown: the local copy cannot be used ({})", crate::api::shown(&e.to_string(), 200));
+            let why = format!(
+                "state of the reservation unknown: the local copy cannot be used ({})",
+                crate::api::shown(&e.to_string(), 200)
+            );
             if fail_open {
                 crate::host::Busy { code: 0, stdout: String::new(), stderr: why }
             } else {
@@ -494,7 +576,9 @@ fn pam_lines(binary: &str) -> (String, String) {
 }
 
 fn autostart(binary: &str) -> String {
-    format!("[Desktop Entry]\nType=Application\nName=place notice\nComment=Tells you when this host is reserved by someone else\nExec={binary} host notice --desktop\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+    format!(
+        "[Desktop Entry]\nType=Application\nName=place notice\nComment=Tells you when this host is reserved by someone else\nExec={binary} host notice --desktop\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+    )
 }
 
 fn tmpfiles() -> String {
@@ -562,7 +646,9 @@ pub fn install(root: &Path, cfg: &HostConfig, binary: &str) -> Result<Report, St
                 write_file(&path, &with_pam_lines(&original, binary), mode).map_err(|e| io(&path, e))?;
                 report.push(format!("pam: {}", path.display()));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => report.push(format!("skipped, no such PAM service file: {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.push(format!("skipped, no such PAM service file: {}", path.display()))
+            }
             Err(e) => return Err(io(&path, e)),
         }
     }
@@ -599,7 +685,11 @@ pub fn uninstall(root: &Path, cfg: &HostConfig) -> Result<Report, String> {
             Err(e) => return Err(io(&path, e)),
         }
     }
-    for rel in ["etc/xdg/autostart/place-notice.desktop", "etc/systemd/system/p-lace-host.service", "etc/tmpfiles.d/p-lace.conf"] {
+    for rel in [
+        "etc/xdg/autostart/place-notice.desktop",
+        "etc/systemd/system/p-lace-host.service",
+        "etc/tmpfiles.d/p-lace.conf",
+    ] {
         let path = root.join(rel);
         match std::fs::remove_file(&path) {
             Ok(()) => report.push(format!("removed: {}", path.display())),

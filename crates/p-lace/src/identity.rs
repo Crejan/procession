@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 use ipnet::IpNet;
 
-use crate::config::{is_header_name, parse_net, ConfigError, ServerConfig};
+use crate::config::{ConfigError, ServerConfig, is_header_name, parse_net};
 use crate::model::{Actor, Surface};
 use crate::validate;
 
@@ -63,7 +63,10 @@ impl ProxyTrust {
         let nets = s
             .trusted_proxies
             .iter()
-            .map(|n| parse_net(n).ok_or_else(|| bad("server.trusted_proxies", "has an entry that is not an address or prefix")))
+            .map(|n| {
+                parse_net(n)
+                    .ok_or_else(|| bad("server.trusted_proxies", "has an entry that is not an address or prefix"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if ![&s.user_header, &s.groups_header, &s.name_header, &s.email_header].iter().all(|h| is_header_name(h)) {
             return Err(bad("server.*_header", "is not a header name"));
@@ -92,7 +95,9 @@ impl ProxyTrust {
     /// Whether any header of the request is one of the four identity headers.
     #[must_use]
     pub fn has_identity_header(&self, headers: &[(&str, &str)]) -> bool {
-        headers.iter().any(|(n, _)| [&self.user, &self.groups, &self.name, &self.email].iter().any(|h| n.eq_ignore_ascii_case(h)))
+        headers
+            .iter()
+            .any(|(n, _)| [&self.user, &self.groups, &self.name, &self.email].iter().any(|h| n.eq_ignore_ascii_case(h)))
     }
 
     /// Decide who a request is. `headers` is every (name, value) of the request.
@@ -138,7 +143,12 @@ impl ProxyTrust {
         validate::login(login, "login").map_err(|_| ProxyError::Malformed("login"))?;
         let mut list: Vec<String> = Vec::new();
         // A group the register cannot carry is left out, as on the socket; each entry is checked before `trim`.
-        let fit = groups.first().map_or("", |s| *s).split(',').filter(|g| validate::plain(g, "groups", 8192).is_ok()).map(str::trim);
+        let fit = groups
+            .first()
+            .map_or("", |s| *s)
+            .split(',')
+            .filter(|g| validate::plain(g, "groups", 8192).is_ok())
+            .map(str::trim);
         for g in fit.filter(|g| validate::account(g, "groups").is_ok()) {
             if !list.iter().any(|x| x == g) {
                 list.push(g.to_owned());
@@ -180,7 +190,8 @@ impl LocalAccounts for SystemAccounts {
     }
 
     fn groups(&self, login: &str, gid: u32) -> Result<Vec<String>, std::io::Error> {
-        p_ermit::peer::account_groups(login, gid).map_err(|e| std::io::Error::new(e.source_error().kind(), "the account database could not give the groups"))
+        p_ermit::peer::account_groups(login, gid)
+            .map_err(|e| std::io::Error::new(e.source_error().kind(), "the account database could not give the groups"))
     }
 }
 

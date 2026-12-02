@@ -14,10 +14,10 @@ use jiff::Timestamp;
 use rust_embed::RustEmbed;
 use serde_json::json;
 
-use crate::api::{execute, shown, ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter};
+use crate::api::{ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter, execute, shown};
 use crate::client::enc;
-use crate::server::{authenticate, AppState, Auth, Entrance, Failure};
-use crate::status::{State, MAX_FACT_CHARS};
+use crate::server::{AppState, Auth, Entrance, Failure, authenticate};
+use crate::status::{MAX_FACT_CHARS, State};
 use crate::store::Store;
 
 /// The assets the pages use, compiled into the binary (`assets/`).
@@ -228,7 +228,13 @@ struct NoLoginPage {
 
 fn html(status: StatusCode, page: &impl Template) -> UiAnswer {
     let body = page.render().unwrap_or_else(|_| "page error".to_owned());
-    UiAnswer { status, content_type: "text/html; charset=utf-8", body: body.into_bytes(), cache: "no-store", etag: None }
+    UiAnswer {
+        status,
+        content_type: "text/html; charset=utf-8",
+        body: body.into_bytes(),
+        cache: "no-store",
+        etag: None,
+    }
 }
 
 fn message(site: Site, status: StatusCode, title: &str, text: &str) -> UiAnswer {
@@ -244,7 +250,13 @@ fn link_v(title: &str, url: &str) -> LinkV {
 }
 
 fn holder_v(r: &crate::api::ReservationRecord) -> HolderV {
-    HolderV { name: shown(&r.holder_name, 100), login: shown(&r.holder, 64), purpose: shown(&r.purpose, 200), since: time_v(r.since), until: r.until.map(time_v) }
+    HolderV {
+        name: shown(&r.holder_name, 100),
+        login: shown(&r.holder, 64),
+        purpose: shown(&r.purpose, 200),
+        since: time_v(r.since),
+        until: r.until.map(time_v),
+    }
 }
 
 fn card(r: &ResourceRecord) -> Card {
@@ -268,19 +280,53 @@ fn parse_query(q: Option<&str>) -> Vec<(String, String)> {
 
 /// The address the list refreshes itself from: this page with its filters (a form value, so encoded).
 fn refresh_of(kind: &str, label: &str, state: &str) -> String {
-    let pairs: Vec<(&str, &str)> = [("kind", kind), ("label", label), ("state", state)].into_iter().filter(|(_, v)| !v.is_empty()).collect();
-    if pairs.is_empty() { "/".to_owned() } else { format!("/?{}", serde_urlencoded::to_string(&pairs).unwrap_or_default()) }
+    let pairs: Vec<(&str, &str)> =
+        [("kind", kind), ("label", label), ("state", state)].into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    if pairs.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/?{}", serde_urlencoded::to_string(&pairs).unwrap_or_default())
+    }
 }
 
-fn list_page(site: Site, core_reply: Reply, released: &[crate::api::EventRecord], kind: &str, label: &str, state: &str) -> UiAnswer {
-    let Reply::Resources { resources } = core_reply else { return message(site, StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer") };
+fn list_page(
+    site: Site,
+    core_reply: Reply,
+    released: &[crate::api::EventRecord],
+    kind: &str,
+    label: &str,
+    state: &str,
+) -> UiAnswer {
+    let Reply::Resources { resources } = core_reply else {
+        return message(site, StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer");
+    };
     let mut cards: Vec<Card> = resources.iter().map(card).collect();
     cards.sort_by_key(|c| !c.mine); // "mine" first; the order of the register otherwise (stable)
-    let released = released.iter().map(|e| ReleasedV { resource: shown(&e.resource, 64), by: shown(&e.by, 64), at: time_v(e.at) }).collect();
-    html(StatusCode::OK, &IndexPage { site, refresh: refresh_of(kind, label, state), kind: shown(kind, 64), label: shown(label, 200), state: state.to_owned(), released, cards })
+    let released = released
+        .iter()
+        .map(|e| ReleasedV { resource: shown(&e.resource, 64), by: shown(&e.by, 64), at: time_v(e.at) })
+        .collect();
+    html(
+        StatusCode::OK,
+        &IndexPage {
+            site,
+            refresh: refresh_of(kind, label, state),
+            kind: shown(kind, 64),
+            label: shown(label, 200),
+            state: state.to_owned(),
+            released,
+            cards,
+        },
+    )
 }
 
-fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, history: &[crate::api::EventRecord], server_admin: bool) -> UiAnswer {
+fn resource_page(
+    site: Site,
+    actor: &crate::model::Actor,
+    r: &ResourceRecord,
+    history: &[crate::api::EventRecord],
+    server_admin: bool,
+) -> UiAnswer {
     let admin_here = server_admin || actor.groups.iter().any(|g| r.admin_groups.contains(g));
     let api = format!("/api/v1/resources/{}", enc(&r.id));
     let holders: Vec<HeldV> = r
@@ -295,20 +341,31 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
                 purpose: shown(&x.purpose, 200),
                 since: time_v(x.since),
                 until: x.until.map(time_v),
-                shared: x.shared_with.iter().map(|l| SharedV { login: shown(l, 64), json: json!({"unshare": [l]}).to_string() }).collect(),
+                shared: x
+                    .shared_with
+                    .iter()
+                    .map(|l| SharedV { login: shown(l, 64), json: json!({"unshare": [l]}).to_string() })
+                    .collect(),
                 mine,
                 can_manage: mine || admin_here,
                 open_json: json!({"until": null}).to_string(),
                 confirm: if mine {
                     format!("Release {}?", shown(&r.name, 100))
                 } else {
-                    format!("Release {}'s reservation of {}? They will see that it was ended.", shown(&x.holder, 64), shown(&r.name, 100))
+                    format!(
+                        "Release {}'s reservation of {}? They will see that it was ended.",
+                        shown(&x.holder, 64),
+                        shown(&r.name, 100)
+                    )
                 },
             }
         })
         .collect();
     let full = r.reservations.len() >= r.capacity as usize;
-    let can_reserve = r.retired.is_none() && !r.mine && !full && (admin_here || actor.groups.iter().any(|g| r.reserve_groups.contains(g)));
+    let can_reserve = r.retired.is_none()
+        && !r.mine
+        && !full
+        && (admin_here || actor.groups.iter().any(|g| r.reserve_groups.contains(g)));
     let page = ResourcePage {
         site,
         refresh: format!("/resources/{}", enc(&r.id)),
@@ -319,7 +376,14 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
             kind: shown(&r.kind, 64),
             state: r.state.clone(),
             status: r.status.map(State::as_str),
-            facts: r.facts.iter().flatten().map(|(k, v)| (shown(k, 63), v.as_deref().map_or_else(|| "unknown".to_owned(), |s| shown(s, MAX_FACT_CHARS)))).collect(),
+            facts: r
+                .facts
+                .iter()
+                .flatten()
+                .map(|(k, v)| {
+                    (shown(k, 63), v.as_deref().map_or_else(|| "unknown".to_owned(), |s| shown(s, MAX_FACT_CHARS)))
+                })
+                .collect(),
             retired: r.retired.is_some(),
             capacity: r.capacity,
             source: shown(&r.source, 64),
@@ -330,7 +394,11 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
             notice: r.capabilities.contains_key("notice"),
             reserve_groups: r.reserve_groups.iter().map(|g| shown(g, 64)).collect(),
             links: r.links.iter().map(|l| link_v(&l.title, &l.url)).collect(),
-            dropped: r.dropped_links.iter().map(|d| format!("{}: {}", shown(&d.title, 64), shown(&d.why, 100))).collect(),
+            dropped: r
+                .dropped_links
+                .iter()
+                .map(|d| format!("{}: {}", shown(&d.title, 64), shown(&d.why, 100)))
+                .collect(),
             can_retire: server_admin && r.source == "ui",
             unretire_json: json!({"retired": false}).to_string(),
         },
@@ -345,7 +413,11 @@ fn resource_page(site: Site, actor: &crate::model::Actor, r: &ResourceRecord, hi
                 kind: shown(&e.kind, 40),
                 by: shown(&e.by, 64),
                 surface: shown(&e.surface, 16),
-                detail: [e.reason.clone(), e.detail.as_ref().map(|d| shown(d, 200))].into_iter().flatten().collect::<Vec<_>>().join(" "),
+                detail: [e.reason.clone(), e.detail.as_ref().map(|d| shown(d, 200))]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" "),
             })
             .collect(),
     };
@@ -364,7 +436,10 @@ fn admin_page(site: Site, login: &str, tokens: &[crate::api::TokenOut]) -> UiAns
             groups_as_of: t.groups_as_of.map_or_else(|| "-".to_owned(), |e| e.to_string()),
         })
         .collect();
-    html(StatusCode::OK, &AdminPage { site, refresh: "/admin".to_owned(), person_scope: format!("person:{login}"), tokens })
+    html(
+        StatusCode::OK,
+        &AdminPage { site, refresh: "/admin".to_owned(), person_scope: format!("person:{login}"), tokens },
+    )
 }
 
 fn api_error(site: Site, e: &ApiError) -> UiAnswer {
@@ -379,7 +454,13 @@ fn api_error(site: Site, e: &ApiError) -> UiAnswer {
 
 fn asset(name: &str, if_none_match: Option<&str>, versioned: bool) -> UiAnswer {
     let Some(f) = Assets::get(name) else {
-        return UiAnswer { status: StatusCode::NOT_FOUND, content_type: "text/plain; charset=utf-8", body: b"not found".to_vec(), cache: "no-store", etag: None };
+        return UiAnswer {
+            status: StatusCode::NOT_FOUND,
+            content_type: "text/plain; charset=utf-8",
+            body: b"not found".to_vec(),
+            cache: "no-store",
+            etag: None,
+        };
     };
     let etag = format!("\"{}\"", hex12(&f.metadata.sha256_hash()));
     let content_type = match name.rsplit('.').next() {
@@ -400,18 +481,33 @@ fn asset(name: &str, if_none_match: Option<&str>, versioned: bool) -> UiAnswer {
 /// A path under `/assets/` is a file that is compiled in; `vendor/` holds the files that are not ours. A name with `..`,
 /// a leading slash, a backslash or a control character is no asset.
 fn asset_name(rest: &str) -> Option<&str> {
-    let ok = !rest.is_empty() && !rest.starts_with('/') && rest.split('/').all(|s| !s.is_empty() && s != "." && s != "..") && !rest.contains('\\') && !rest.chars().any(char::is_control);
+    let ok = !rest.is_empty()
+        && !rest.starts_with('/')
+        && rest.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+        && !rest.contains('\\')
+        && !rest.chars().any(char::is_control);
     ok.then_some(rest)
 }
 
 /// Whether `path` is one the UI answers (so the server hands it over instead of the API).
 #[must_use]
 pub fn is_ui_path(path: &str) -> bool {
-    path == "/" || path == "/admin" || path == "/resources" || path.starts_with("/resources/") || path.starts_with("/assets/")
+    path == "/"
+        || path == "/admin"
+        || path == "/resources"
+        || path.starts_with("/resources/")
+        || path.starts_with("/assets/")
 }
 
 /// Answer a `GET` of a UI path, on a blocking thread.
-pub fn answer<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String)], path: &str, query: Option<&str>, if_none_match: Option<&str>) -> UiAnswer {
+pub fn answer<S: Store>(
+    st: &AppState<S>,
+    en: &Entrance,
+    headers: &[(String, String)],
+    path: &str,
+    query: Option<&str>,
+    if_none_match: Option<&str>,
+) -> UiAnswer {
     if let Some(rest) = path.strip_prefix("/assets/") {
         let versioned = parse_query(query).iter().any(|(k, _)| k == "v");
         return match asset_name(rest) {
@@ -422,7 +518,14 @@ pub fn answer<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, Str
     let now = (st.clock)();
     let actor = match authenticate(st, en, headers, now) {
         Ok(Auth::Person(a)) => a,
-        Ok(Auth::Token(_)) => return message(Site::new("", false, false), StatusCode::FORBIDDEN, "Not for tokens", "the pages are for people behind the proxy; a token uses the API"),
+        Ok(Auth::Token(_)) => {
+            return message(
+                Site::new("", false, false),
+                StatusCode::FORBIDDEN,
+                "Not for tokens",
+                "the pages are for people behind the proxy; a token uses the API",
+            );
+        }
         Err(Failure { status: StatusCode::UNAUTHORIZED, .. }) => return no_login(),
         Err(f) => return message(Site::new("", false, false), f.status, "Refused", &shown(&f.message, 200)),
     };
@@ -437,7 +540,14 @@ pub fn answer<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, Str
             let labels = match label.split_once('=') {
                 _ if label.is_empty() => vec![],
                 Some((k, v)) if !k.is_empty() => vec![(k.to_owned(), v.to_owned())],
-                _ => return message(site(false), StatusCode::BAD_REQUEST, "Not possible", "a label filter is KEY=VALUE"),
+                _ => {
+                    return message(
+                        site(false),
+                        StatusCode::BAD_REQUEST,
+                        "Not possible",
+                        "a label filter is KEY=VALUE",
+                    );
+                }
             };
             let state_f = match state.as_str() {
                 "" => None,
@@ -445,14 +555,25 @@ pub fn answer<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, Str
                 "held" => Some(StateFilter::Held),
                 "mine" => Some(StateFilter::Mine),
                 "retired" => Some(StateFilter::Retired),
-                _ => return message(site(false), StatusCode::BAD_REQUEST, "Not possible", "state is free, held, mine or retired"),
+                _ => {
+                    return message(
+                        site(false),
+                        StatusCode::BAD_REQUEST,
+                        "Not possible",
+                        "state is free, held, mine or retired",
+                    );
+                }
             };
             let released = match run(Request::Me) {
                 Ok(Reply::Me { released_by_admin, .. }) => released_by_admin,
                 Ok(_) => Vec::new(),
                 Err(e) => return api_error(site(false), &e),
             };
-            match run(Request::List(ListFilter { kind: (!kind.is_empty()).then_some(kind.clone()), labels, state: state_f })) {
+            match run(Request::List(ListFilter {
+                kind: (!kind.is_empty()).then_some(kind.clone()),
+                labels,
+                state: state_f,
+            })) {
                 Ok(reply) => list_page(site(true), reply, &released, &kind, &label, &state),
                 Err(e) => api_error(site(false), &e),
             }

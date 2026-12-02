@@ -1,9 +1,9 @@
 //! SPEC 5.3: tokens, their scopes, and the two ways a token becomes a caller.
 
 use jiff::{SignedDuration, Timestamp};
-use p_lace::model::{Credential, Person, Surface};
-use p_lace::token::{generate, host_actor, person_actor, verify, view, Need, Scope};
 use p_lace::Code;
+use p_lace::model::{Credential, Person, Surface};
+use p_lace::token::{Need, Scope, generate, host_actor, person_actor, verify, view};
 
 fn t(offset: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + offset).unwrap()
@@ -51,7 +51,18 @@ fn verify_finds_the_right_record_and_nothing_else() {
     assert_eq!(verify(&s2, &all, t(101)), None);
     // not tokens
     let upper = s1.to_uppercase();
-    for bad in ["", "place_", "x", &s1[6..], &s1[..s1.len() - 1], &format!("{s1}0"), &format!("PLACE_{}", &s1[6..]), &format!("place_{}", "g".repeat(64)), &upper, "Bearer x"] {
+    for bad in [
+        "",
+        "place_",
+        "x",
+        &s1[6..],
+        &s1[..s1.len() - 1],
+        &format!("{s1}0"),
+        &format!("PLACE_{}", &s1[6..]),
+        &format!("place_{}", "g".repeat(64)),
+        &upper,
+        "Bearer x",
+    ] {
         assert_eq!(verify(bad, &all, t(1)), None, "{bad}");
     }
     assert_eq!(verify(&s1, &[], t(1)), None);
@@ -59,7 +70,12 @@ fn verify_finds_the_right_record_and_nothing_else() {
 
 #[test]
 fn a_token_of_a_scope_that_names_nonsense_is_not_made() {
-    for scope in [Scope::Host { resource: "BAD".into() }, Scope::Host { resource: String::new() }, Scope::Person { login: "a b".into() }, Scope::Person { login: "a\u{85}".into() }] {
+    for scope in [
+        Scope::Host { resource: "BAD".into() },
+        Scope::Host { resource: String::new() },
+        Scope::Person { login: "a b".into() },
+        Scope::Person { login: "a\u{85}".into() },
+    ] {
         assert_eq!(generate(scope, "boss", t(0), None).unwrap_err().code(), Some(Code::Invalid));
     }
     assert!(generate(Scope::Read, "bad\u{202e}", t(0), None).is_err());
@@ -67,7 +83,7 @@ fn a_token_of_a_scope_that_names_nonsense_is_not_made() {
 
 #[test]
 fn the_scope_table() {
-    use Need::{Busy, Import, Notice, Read, Release, ResourceAdmin, Reserve, Tokens, Write};
+    use Need::{Busy, Import, Notice, Read, Release, Reserve, ResourceAdmin, Tokens, Write};
     let s = |x: &str| x.to_owned();
     // (need, read token, host token for ws01, person token)
     #[rustfmt::skip]
@@ -107,7 +123,14 @@ fn a_host_token_names_the_login_and_groups_but_is_never_an_administrator() {
 }
 
 fn alice(groups_at: Option<Timestamp>) -> Person {
-    Person { login: "alice".into(), name: "A".into(), mail: String::new(), groups: vec!["users".into(), "site-admins".into()], groups_at, last_seen: t(0) }
+    Person {
+        login: "alice".into(),
+        name: "A".into(),
+        mail: String::new(),
+        groups: vec!["users".into(), "site-admins".into()],
+        groups_at,
+        last_seen: t(0),
+    }
 }
 
 #[test]
@@ -117,7 +140,10 @@ fn a_person_token_acts_with_the_groups_of_the_last_proxy_visit_if_they_are_recen
     let p = alice(Some(t(0)));
     let at = person_actor(&p, t(week), max);
     assert_eq!(at.groups, vec!["users", "site-admins"], "exactly the age bound still counts");
-    assert_eq!((at.surface, at.credential.clone(), at.can_administer()), (Surface::Api, Credential::PersonToken, false));
+    assert_eq!(
+        (at.surface, at.credential.clone(), at.can_administer()),
+        (Surface::Api, Credential::PersonToken, false)
+    );
     let old = person_actor(&p, t(week + 1), max);
     assert_eq!((old.login.as_str(), old.groups.is_empty()), ("alice", true), "older: a person in no group");
     assert!(person_actor(&alice(None), t(1), max).groups.is_empty(), "never asserted: no group");

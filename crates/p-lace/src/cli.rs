@@ -15,17 +15,19 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::tz::TimeZone;
-use jiff::{civil, Timestamp};
+use jiff::{Timestamp, civil};
 use p_ermit::text;
 use serde_json::Value;
 
-use crate::api::{execute, ApiError, ListFilter, Reply, Request, ResourcePatch, ResourceRecord, ReservationRecord, StateFilter, Which};
+use crate::api::{
+    ApiError, ListFilter, Reply, Request, ReservationRecord, ResourcePatch, ResourceRecord, StateFilter, Which, execute,
+};
 use crate::client::{Client, ClientError};
-use crate::config::{Config, Dur, DEFAULT_PATH};
-use crate::host::{holder_line, NoticeHolder};
+use crate::config::{Config, DEFAULT_PATH, Dur};
+use crate::host::{NoticeHolder, holder_line};
 use crate::hostcmd::{self, HostEnv};
-use crate::identity::{socket_actor, SystemAccounts};
-use crate::import::{parse as parse_import, MAX_IMPORT_BYTES};
+use crate::identity::{SystemAccounts, socket_actor};
+use crate::import::{MAX_IMPORT_BYTES, parse as parse_import};
 use crate::model::{Actor, ResourceDef, Surface};
 use crate::ops::Core;
 use crate::sqlite::SqliteStore;
@@ -389,7 +391,10 @@ pub enum ResourceCommand {
 }
 
 fn key_value(s: &str) -> Result<(String, String), String> {
-    s.split_once('=').filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_owned(), v.to_owned())).ok_or_else(|| "expected KEY=VALUE".to_owned())
+    s.split_once('=')
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| "expected KEY=VALUE".to_owned())
 }
 
 fn capability(s: &str) -> Result<(String, Value), String> {
@@ -490,7 +495,13 @@ fn shown(s: &str, max: usize) -> String {
 }
 
 fn holder_of(r: &ReservationRecord) -> NoticeHolder {
-    NoticeHolder { login: r.holder.clone(), name: r.holder_name.clone(), purpose: r.purpose.clone(), since: r.since, until: r.until }
+    NoticeHolder {
+        login: r.holder.clone(),
+        name: r.holder_name.clone(),
+        purpose: r.purpose.clone(),
+        since: r.since,
+        until: r.until,
+    }
 }
 
 fn table(rows: &[Vec<String>]) -> String {
@@ -500,8 +511,11 @@ fn table(rows: &[Vec<String>]) -> String {
     let mut out = String::new();
     for r in rows {
         let last = r.len() - 1;
-        let line: Vec<String> =
-            r.iter().enumerate().map(|(i, cell)| if i == last { cell.clone() } else { format!("{cell:<w$}", w = widths[i]) }).collect();
+        let line: Vec<String> = r
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| if i == last { cell.clone() } else { format!("{cell:<w$}", w = widths[i]) })
+            .collect();
         out.push_str(line.join("  ").trim_end());
         out.push('\n');
     }
@@ -520,7 +534,12 @@ fn list_text(resources: &[ResourceRecord]) -> String {
     head.push("HELD BY".into());
     let mut rows = vec![head];
     for r in resources {
-        let held = r.reservations.iter().map(|x| holder_line(&holder_of(x)).replacen("reserved by ", "", 1)).collect::<Vec<_>>().join("; ");
+        let held = r
+            .reservations
+            .iter()
+            .map(|x| holder_line(&holder_of(x)).replacen("reserved by ", "", 1))
+            .collect::<Vec<_>>()
+            .join("; ");
         let mine = if r.mine { " (yours)" } else { "" };
         let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}", r.state)];
         if with_status {
@@ -552,7 +571,10 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
     }
     line("source", shown(&r.source, 64));
     line("capacity", r.capacity.to_string());
-    line("labels", r.labels.iter().map(|(k, v)| format!("{}={}", shown(k, 63), shown(v, 200))).collect::<Vec<_>>().join(", "));
+    line(
+        "labels",
+        r.labels.iter().map(|(k, v)| format!("{}={}", shown(k, 63), shown(v, 200))).collect::<Vec<_>>().join(", "),
+    );
     line("reserve groups", r.reserve_groups.iter().map(|g| shown(g, 64)).collect::<Vec<_>>().join(", "));
     line("admin groups", r.admin_groups.iter().map(|g| shown(g, 64)).collect::<Vec<_>>().join(", "));
     line("capabilities", r.capabilities.keys().map(|k| shown(k, 64)).collect::<Vec<_>>().join(", "));
@@ -572,14 +594,23 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
     for x in &r.reservations {
         let mut s = holder_line(&holder_of(x));
         if !x.shared_with.is_empty() {
-            s.push_str(&format!(" [shared with {}]", x.shared_with.iter().map(|l| shown(l, 64)).collect::<Vec<_>>().join(", ")));
+            s.push_str(&format!(
+                " [shared with {}]",
+                x.shared_with.iter().map(|l| shown(l, 64)).collect::<Vec<_>>().join(", ")
+            ));
         }
         line("held", s);
     }
     if !history.is_empty() {
         out.push_str("history\n");
         for e in history {
-            let mut parts = vec![e.seq.to_string(), e.at.to_string(), e.kind.clone(), format!("by {}", shown(&e.by, 64)), e.surface.clone()];
+            let mut parts = vec![
+                e.seq.to_string(),
+                e.at.to_string(),
+                e.kind.clone(),
+                format!("by {}", shown(&e.by, 64)),
+                e.surface.clone(),
+            ];
             parts.extend(e.reason.clone());
             parts.extend(e.detail.as_ref().map(|d| shown(d, 200)));
             parts.extend(e.call_id.as_ref().map(|c| format!("call {}", shown(c, 64))));
@@ -593,7 +624,13 @@ fn show_text_history(history: &[crate::api::EventRecord]) -> String {
     history
         .iter()
         .map(|e| {
-            let mut parts = vec![e.seq.to_string(), e.at.to_string(), e.kind.clone(), format!("by {}", shown(&e.by, 64)), e.surface.clone()];
+            let mut parts = vec![
+                e.seq.to_string(),
+                e.at.to_string(),
+                e.kind.clone(),
+                format!("by {}", shown(&e.by, 64)),
+                e.surface.clone(),
+            ];
             parts.extend(e.reason.clone());
             parts.extend(e.detail.as_ref().map(|d| shown(d, 200)));
             format!("{}\n", parts.join(" "))
@@ -602,13 +639,26 @@ fn show_text_history(history: &[crate::api::EventRecord]) -> String {
 }
 
 fn admin_release_line(e: &crate::api::EventRecord) -> String {
-    format!("your reservation of {} was ended by an administrator ({}) at {}", shown(&e.resource, 64), shown(&e.by, 64), e.at)
+    format!(
+        "your reservation of {} was ended by an administrator ({}) at {}",
+        shown(&e.resource, 64),
+        shown(&e.by, 64),
+        e.at
+    )
 }
 
 fn reservation_text(r: &ReservationRecord) -> String {
-    let mut s = format!("{} holds {}: {}", shown(&r.holder, 64), shown(&r.resource, 64), holder_line(&holder_of(r)).replacen("reserved by ", "", 1));
+    let mut s = format!(
+        "{} holds {}: {}",
+        shown(&r.holder, 64),
+        shown(&r.resource, 64),
+        holder_line(&holder_of(r)).replacen("reserved by ", "", 1)
+    );
     if !r.shared_with.is_empty() {
-        s.push_str(&format!(" [shared with {}]", r.shared_with.iter().map(|l| shown(l, 64)).collect::<Vec<_>>().join(", ")));
+        s.push_str(&format!(
+            " [shared with {}]",
+            r.shared_with.iter().map(|l| shown(l, 64)).collect::<Vec<_>>().join(", ")
+        ));
     }
     s.push('\n');
     s
@@ -619,7 +669,13 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
     if check {
         out.push_str("check only, nothing was applied\n");
     }
-    let list = |label: &str, ids: &[String]| if ids.is_empty() { String::new() } else { format!("{label}: {}\n", ids.iter().map(|i| shown(i, 64)).collect::<Vec<_>>().join(", ")) };
+    let list = |label: &str, ids: &[String]| {
+        if ids.is_empty() {
+            String::new()
+        } else {
+            format!("{label}: {}\n", ids.iter().map(|i| shown(i, 64)).collect::<Vec<_>>().join(", "))
+        }
+    };
     out.push_str(&list("created", &p.created));
     for c in &p.changed {
         out.push_str(&format!("changed: {} ({})\n", shown(&c.id, 64), c.fields.join(", ")));
@@ -627,7 +683,12 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
     out.push_str(&list("un-retired", &p.unretired));
     out.push_str(&list("retired", &p.retired));
     for d in &p.dropped_links {
-        out.push_str(&format!("dropped link: {} {}: {}\n", shown(&d.resource, 64), shown(&d.title, 64), shown(&d.why, 100)));
+        out.push_str(&format!(
+            "dropped link: {} {}: {}\n",
+            shown(&d.resource, 64),
+            shown(&d.title, 64),
+            shown(&d.why, 100)
+        ));
     }
     out.push_str(&format!("unchanged: {}\n", p.unchanged));
     out
@@ -650,8 +711,18 @@ pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
         Reply::Released { resource, reason } => ok(format!("released {} ({reason})\n", shown(resource, 64))),
         Reply::Busy(b) => {
             let out = match b.resources.as_slice() {
-                [one] => if one.held { format!("{}\n", one.line) } else { String::new() },
-                many => many.iter().filter(|i| i.held).map(|i| format!("{}: {}\n", shown(&i.resource, 64), i.line)).collect(),
+                [one] => {
+                    if one.held {
+                        format!("{}\n", one.line)
+                    } else {
+                        String::new()
+                    }
+                }
+                many => many
+                    .iter()
+                    .filter(|i| i.held)
+                    .map(|i| format!("{}: {}\n", shown(&i.resource, 64), i.line))
+                    .collect(),
             };
             (b.code, out)
         }
@@ -668,7 +739,8 @@ pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
             if tokens.is_empty() {
                 return (0, String::new());
             }
-            let mut rows = vec![vec!["ID".to_owned(), "SCOPE".into(), "MADE BY".into(), "UNTIL".into(), "GROUPS AS OF".into()]];
+            let mut rows =
+                vec![vec!["ID".to_owned(), "SCOPE".into(), "MADE BY".into(), "UNTIL".into(), "GROUPS AS OF".into()]];
             for t in tokens {
                 rows.push(vec![
                     shown(&t.id, 16),
@@ -694,9 +766,12 @@ pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
 
 fn read_limited(path: &PathBuf, what: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: cannot open the {what}: {}", path.display(), e.kind()))?;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("{}: cannot open the {what}: {}", path.display(), e.kind()))?;
     let mut bytes = Vec::new();
-    file.take(MAX_IMPORT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: cannot read the {what}: {}", path.display(), e.kind()))?;
+    file.take(MAX_IMPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: cannot read the {what}: {}", path.display(), e.kind()))?;
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(format!("{}: the {what} is too large", path.display()));
     }
@@ -732,14 +807,21 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
     let which = |resource: String, w: Whose| Which::Held { resource, holder: w.holder };
     let req = match command {
         Command::List { kind, labels, free, mine, held, retired } => {
-            let state = [(free, StateFilter::Free), (mine, StateFilter::Mine), (held, StateFilter::Held), (retired, StateFilter::Retired)]
-                .into_iter()
-                .find_map(|(on, s)| on.then_some(s));
+            let state = [
+                (free, StateFilter::Free),
+                (mine, StateFilter::Mine),
+                (held, StateFilter::Held),
+                (retired, StateFilter::Retired),
+            ]
+            .into_iter()
+            .find_map(|(on, s)| on.then_some(s));
             Request::List(ListFilter { kind, labels, state })
         }
         Command::Show { id, history } => Request::Show { resource: id, history },
         Command::Who { id } => Request::Who { resource: id },
-        Command::Reserve { id, purpose, ending: e } => Request::Reserve { resource: id.ok_or(NEEDS_ID)?, purpose, until: ending(&e, now, tz)? },
+        Command::Reserve { id, purpose, ending: e } => {
+            Request::Reserve { resource: id.ok_or(NEEDS_ID)?, purpose, until: ending(&e, now, tz)? }
+        }
         Command::Extend { id, ending: e, open_ended, whose } => {
             if !open_ended && e.until.is_none() && e.duration.is_none() {
                 return Err("extend needs --until, --for or --open-ended".to_owned());
@@ -750,7 +832,9 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
         Command::Share { id, logins, whose } => Request::Share { which: which(id, whose), logins },
         Command::Unshare { id, logins, whose } => Request::Unshare { which: which(id, whose), logins },
         Command::HandOver { id, login, whose } => Request::HandOver { which: which(id, whose), to: login },
-        Command::Adopt { id, login, purpose, ending: e } => Request::Adopt { resource: id, login, purpose, until: ending(&e, now, tz)? },
+        Command::Adopt { id, login, purpose, ending: e } => {
+            Request::Adopt { resource: id, login, purpose, until: ending(&e, now, tz)? }
+        }
         Command::Note { id, text } => Request::EditNote { resource: id, note: text },
         Command::Busy { ids, labels } => Request::Busy { resources: ids, labels },
         Command::Import { file, check: c } => {
@@ -830,7 +914,9 @@ fn actor_of(env: &Env) -> Result<Actor, String> {
     socket_actor(p_ermit::peer::own_uid(), p_ermit::peer::own_gid(), &SystemAccounts).map_err(|e| match e {
         crate::identity::SocketError::NoAccount => "this account has no login".to_owned(),
         crate::identity::SocketError::BadLogin => "this account's login is not one the register can carry".to_owned(),
-        crate::identity::SocketError::GroupsUnavailable => "the groups of this account could not be read: try again".to_owned(),
+        crate::identity::SocketError::GroupsUnavailable => {
+            "the groups of this account could not be read: try again".to_owned()
+        }
     })
 }
 
@@ -851,7 +937,11 @@ where
         Ok(c) => c,
         Err(e) => {
             let text = e.to_string();
-            return if e.use_stderr() { Outcome { code: 2, stdout: String::new(), stderr: text } } else { Outcome { code: 0, stdout: text, stderr: String::new() } };
+            return if e.use_stderr() {
+                Outcome { code: 2, stdout: String::new(), stderr: text }
+            } else {
+                Outcome { code: 0, stdout: text, stderr: String::new() }
+            };
         }
     };
     let format = cli.format;
@@ -870,7 +960,11 @@ where
         return host_command(command, &config, &host, env);
     }
     // On a host (a `[host]` configuration), reserve and release go through the sudo helpers, not the register's socket.
-    if !config.host.server.is_empty() && !cli.direct && cli.socket.is_none() && matches!(&cli.command, Command::Reserve { .. } | Command::Release { .. }) {
+    if !config.host.server.is_empty()
+        && !cli.direct
+        && cli.socket.is_none()
+        && matches!(&cli.command, Command::Reserve { .. } | Command::Release { .. })
+    {
         return via_sudo(cli.command, env);
     }
     let (request, check) = match request_of(cli.command, env) {
@@ -880,7 +974,9 @@ where
     if !cli.direct {
         let socket = cli.socket.unwrap_or_else(|| PathBuf::from(&config.server.socket));
         let request = match request {
-            Request::TokenCreate { scope: Scope::Person { .. }, expires } => Request::TokenCreate { scope: Scope::Person { login: String::new() }, expires },
+            Request::TokenCreate { scope: Scope::Person { .. }, expires } => {
+                Request::TokenCreate { scope: Scope::Person { login: String::new() }, expires }
+            }
             other => other,
         };
         return match Client::new(&socket).perform(&request) {
@@ -896,7 +992,9 @@ where
             // `busy` answers as on a host (SPEC 8.3): a register that cannot be asked is "unknown", not "refused".
             Err(ClientError::Unreachable(why)) => fail(
                 if matches!(request, Request::Busy { .. }) { crate::host::EXIT_UNKNOWN } else { 1 },
-                &format!("cannot reach the server: {why} (is `place serve` running? as the server's account or root, `--direct` opens the database itself)"),
+                &format!(
+                    "cannot reach the server: {why} (is `place serve` running? as the server's account or root, `--direct` opens the database itself)"
+                ),
             ),
         };
     }
@@ -916,7 +1014,9 @@ where
         return error_outcome(format, &e.into());
     }
     let request = match request {
-        Request::TokenCreate { scope: Scope::Person { .. }, expires } => Request::TokenCreate { scope: Scope::Person { login: actor.login.clone() }, expires },
+        Request::TokenCreate { scope: Scope::Person { .. }, expires } => {
+            Request::TokenCreate { scope: Scope::Person { login: actor.login.clone() }, expires }
+        }
         other => other,
     };
     match execute(&core, &actor, env.now, request) {
@@ -947,7 +1047,11 @@ fn prometheus_of(config: &Config) -> Result<Option<crate::status::Prometheus>, S
     if s.prometheus_url.is_empty() {
         return Ok(None);
     }
-    let root = if s.prometheus_tls_root.is_empty() { None } else { Some(crate::hostcmd::read_tls_root(std::path::Path::new(&s.prometheus_tls_root))?) };
+    let root = if s.prometheus_tls_root.is_empty() {
+        None
+    } else {
+        Some(crate::hostcmd::read_tls_root(std::path::Path::new(&s.prometheus_tls_root))?)
+    };
     crate::status::Prometheus::new(&s.prometheus_url, root.as_deref()).map(Some)
 }
 
@@ -956,7 +1060,7 @@ fn serve(cli: &Cli) -> Outcome {
     use std::sync::Arc;
 
     use crate::identity::ProxyTrust;
-    use crate::server::{run as run_server, AppState};
+    use crate::server::{AppState, run as run_server};
 
     let config = match Config::load(cli.config.as_deref().unwrap_or_else(|| std::path::Path::new(DEFAULT_PATH))) {
         Ok(c) => c,
@@ -1091,7 +1195,11 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
                 (Ok(r), Ok(a)) => (r, a),
                 (Err(e), _) | (_, Err(e)) => return fail(1, &e),
             };
-            let caller = match hostcmd::caller_from_sudo(host.var("SUDO_UID").as_deref(), host.var("SUDO_USER").as_deref(), host.accounts().as_ref()) {
+            let caller = match hostcmd::caller_from_sudo(
+                host.var("SUDO_UID").as_deref(),
+                host.var("SUDO_USER").as_deref(),
+                host.accounts().as_ref(),
+            ) {
                 Ok(c) => c,
                 Err(why) => return fail(1, &why),
             };
@@ -1108,7 +1216,11 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
                 (Ok(r), Ok(a)) => (r, a),
                 (Err(e), _) | (_, Err(e)) => return fail(1, &e),
             };
-            let caller = match hostcmd::caller_from_sudo(host.var("SUDO_UID").as_deref(), host.var("SUDO_USER").as_deref(), host.accounts().as_ref()) {
+            let caller = match hostcmd::caller_from_sudo(
+                host.var("SUDO_UID").as_deref(),
+                host.var("SUDO_USER").as_deref(),
+                host.accounts().as_ref(),
+            ) {
                 Ok(c) => c,
                 Err(why) => return fail(1, &why),
             };
@@ -1124,11 +1236,18 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
             if host.var("PAM_TYPE").is_some_and(|t| t != "open_session") {
                 return ok(String::new());
             }
-            let login = host.var("PAM_USER").filter(|u| !u.is_empty()).or_else(|| host.accounts().user(p_ermit::peer::own_uid()).map(|(l, _)| l)).unwrap_or_default();
+            let login = host
+                .var("PAM_USER")
+                .filter(|u| !u.is_empty())
+                .or_else(|| host.accounts().user(p_ermit::peer::own_uid()).map(|(l, _)| l))
+                .unwrap_or_default();
             let Some(text) = hostcmd::run_notice(&state_dir, &login, env.now, stale) else { return ok(String::new()) };
             if desktop {
                 // best effort: `notify-send` where there is one (the SPEC names `notify-send`)
-                let sent = std::process::Command::new("notify-send").args(["--app-name=place", "This host is reserved", &text]).status().is_ok_and(|s| s.success());
+                let sent = std::process::Command::new("notify-send")
+                    .args(["--app-name=place", "This host is reserved", &text])
+                    .status()
+                    .is_ok_and(|s| s.success());
                 if sent {
                     return ok(String::new());
                 }
@@ -1139,15 +1258,22 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
             let Some(user) = host.var("PAM_USER").filter(|u| !u.is_empty()) else { return ok(String::new()) };
             match hostcmd::run_gate(&state_dir, &user, host.accounts().as_ref(), env.now, stale) {
                 crate::host::Gate::Allow => ok(String::new()),
-                crate::host::Gate::Deny(why) => Outcome { code: crate::host::EXIT_REFUSED, stdout: format!("{why}\n"), stderr: String::new() },
+                crate::host::Gate::Deny(why) => {
+                    Outcome { code: crate::host::EXIT_REFUSED, stdout: format!("{why}\n"), stderr: String::new() }
+                }
             }
         }
         HostCommand::Busy { fail_open } => {
             let b = hostcmd::run_busy(&state_dir, env.now, stale, fail_open);
-            Outcome { code: b.code, stdout: if b.stdout.is_empty() { String::new() } else { format!("{}\n", b.stdout) }, stderr: if b.stderr.is_empty() { String::new() } else { format!("{}\n", b.stderr) } }
+            Outcome {
+                code: b.code,
+                stdout: if b.stdout.is_empty() { String::new() } else { format!("{}\n", b.stdout) },
+                stderr: if b.stderr.is_empty() { String::new() } else { format!("{}\n", b.stderr) },
+            }
         }
         HostCommand::Install { root, binary } => match hostcmd::install(&root, cfg, &binary) {
-            Ok(r) => ok(r.iter().map(|l| format!("{l}\n")).collect::<String>() + "Now: systemctl daemon-reload && systemctl enable --now p-lace-host && systemd-tmpfiles --create\n"),
+            Ok(r) => ok(r.iter().map(|l| format!("{l}\n")).collect::<String>()
+                + "Now: systemctl daemon-reload && systemctl enable --now p-lace-host && systemd-tmpfiles --create\n"),
             Err(e) => fail(1, &e),
         },
         HostCommand::Uninstall { root } => match hostcmd::uninstall(&root, cfg) {
@@ -1173,8 +1299,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::status::{Shown, State, StatusBoard};
     use crate::MemStore;
+    use crate::status::{Shown, State, StatusBoard};
 
     #[test]
     fn show_and_list_print_status_and_facts_escaped_and_json_carries_them() {
@@ -1185,7 +1311,8 @@ mod tests {
         let def: ResourceDef = serde_json::from_value(serde_json::json!({"id": "ws01", "kind": "k", "status": {"query": "up", "facts": {"kernel": {"query": "q", "label": "release"}, "cpus": "c"}}})).unwrap();
         let source = def.status.clone().unwrap();
         core.create_resource(&root, def, now).unwrap();
-        let facts = BTreeMap::from([("kernel".to_owned(), Some("6.8\u{1b}[31m\nX".to_owned())), ("cpus".to_owned(), None)]);
+        let facts =
+            BTreeMap::from([("kernel".to_owned(), Some("6.8\u{1b}[31m\nX".to_owned())), ("cpus".to_owned(), None)]);
         board.keep("ws01", &source, Instant::now(), Shown { state: State::Up, facts });
 
         let show = execute(&core, &root, now, Request::Show { resource: "ws01".into(), history: 0 }).unwrap();
@@ -1195,10 +1322,16 @@ mod tests {
         let kernel = text.lines().find(|l| l.contains("kernel")).unwrap();
         assert!(!kernel.contains('\u{1b}') && !text.contains("\nX"), "{text:?}");
         let json = show.to_json();
-        assert_eq!((json["resource"]["status"].clone(), json["resource"]["facts"]["cpus"].clone()), (serde_json::json!("up"), Value::Null));
+        assert_eq!(
+            (json["resource"]["status"].clone(), json["resource"]["facts"]["cpus"].clone()),
+            (serde_json::json!("up"), Value::Null)
+        );
 
         let list = execute(&core, &root, now, Request::List(ListFilter::default())).unwrap();
         let text = render(&list, false).1;
-        assert!(text.starts_with("ID    KIND  STATE  STATUS  HELD BY\n") && text.contains("ws01  k     free   up"), "{text}");
+        assert!(
+            text.starts_with("ID    KIND  STATE  STATUS  HELD BY\n") && text.contains("ws01  k     free   up"),
+            "{text}"
+        );
     }
 }

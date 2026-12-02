@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Refusal, Result};
 use crate::model::{Actor, EventKind, Resource, ResourceDef};
-use crate::ops::{log, Core, Ev};
+use crate::ops::{Core, Ev, log};
 use crate::store::{Store, Tx};
 use crate::validate;
 
@@ -159,7 +159,8 @@ fn summarize(steps: &[Step], in_file: usize) -> Plan {
             Step::Update { def, fields, unretire } => {
                 touched += 1;
                 if !fields.is_empty() {
-                    plan.changed.push(Changed { id: def.id.clone(), fields: fields.iter().map(|f| (*f).to_owned()).collect() });
+                    plan.changed
+                        .push(Changed { id: def.id.clone(), fields: fields.iter().map(|f| (*f).to_owned()).collect() });
                 }
                 if *unretire {
                     plan.unretired.push(def.id.clone());
@@ -218,7 +219,9 @@ impl<S: Store> Core<S> {
             Step::Update { def, fields, unretire } => {
                 let id = def.id.clone();
                 let Some(mut res) = tx.resource(&id)? else {
-                    return Err(Refusal::new(crate::Code::UnknownResource, "resource", "vanished during the import").into());
+                    return Err(
+                        Refusal::new(crate::Code::UnknownResource, "resource", "vanished during the import").into()
+                    );
                 };
                 res.def = def;
                 if unretire {
@@ -235,7 +238,9 @@ impl<S: Store> Core<S> {
             }
             Step::Retire(id) => {
                 let Some(mut res) = tx.resource(&id)? else {
-                    return Err(Refusal::new(crate::Code::UnknownResource, "resource", "vanished during the import").into());
+                    return Err(
+                        Refusal::new(crate::Code::UnknownResource, "resource", "vanished during the import").into()
+                    );
                 };
                 res.retired = Some(now);
                 tx.put_resource(res)?;

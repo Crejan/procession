@@ -13,18 +13,20 @@ use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::Request;
 use http_body_util::BodyExt;
-use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use p_lace::cli::{run, Env};
+use jiff::tz::TimeZone;
+use p_lace::cli::{Env, run};
 use p_lace::config::{HostConfig, ServerConfig};
-use p_lace::host::{read_notice_file, write_notice_file, Mode, NoticeFile, NoticeHolder};
-use p_lace::hostcmd::{self, caller_from_sudo, HostAccounts, HostApi, HostEnv, HttpAnswer, SyncError, SyncState, Unreachable};
+use p_lace::host::{Mode, NoticeFile, NoticeHolder, read_notice_file, write_notice_file};
+use p_lace::hostcmd::{
+    self, HostAccounts, HostApi, HostEnv, HttpAnswer, SyncError, SyncState, Unreachable, caller_from_sudo,
+};
 use p_lace::identity::{LocalAccounts, ProxyTrust};
 use p_lace::model::{Actor, Surface};
-use p_lace::server::{router, AppState, Entrance};
+use p_lace::server::{AppState, Entrance, router};
 use p_lace::token::Scope;
 use p_lace::{Core, MemStore, Policy};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const NOW: i64 = 1_800_000_000;
@@ -61,8 +63,19 @@ impl Server {
         );
         let boss = Actor::new("boss", &["site-admins"], Surface::Cli);
         let core = &state.core;
-        for (id, caps) in [("ws01", json!({"notice": {"mode": "enforce", "exempt_groups": ["rt-admins"]}})), ("ws02", json!({"notice": {}}))] {
-            core.create_resource(&boss, serde_json::from_value(json!({"id": id, "kind": "workstation", "reserve_groups": ["users"], "capabilities": caps})).unwrap(), at(0)).unwrap();
+        for (id, caps) in [
+            ("ws01", json!({"notice": {"mode": "enforce", "exempt_groups": ["rt-admins"]}})),
+            ("ws02", json!({"notice": {}})),
+        ] {
+            core.create_resource(
+                &boss,
+                serde_json::from_value(
+                    json!({"id": id, "kind": "workstation", "reserve_groups": ["users"], "capabilities": caps}),
+                )
+                .unwrap(),
+                at(0),
+            )
+            .unwrap();
         }
         Server { state: Arc::new(state) }
     }
@@ -73,7 +86,12 @@ impl Server {
     }
 
     fn api(&self, token: String) -> RouterApi {
-        RouterApi { rt: tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), state: Arc::clone(&self.state), token, down: AtomicBool::new(false) }
+        RouterApi {
+            rt: tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(),
+            state: Arc::clone(&self.state),
+            token,
+            down: AtomicBool::new(false),
+        }
     }
 
     /// Someone reserves through the web.
@@ -92,11 +110,18 @@ struct RouterApi {
 }
 
 impl HostApi for RouterApi {
-    fn request(&self, method: &str, path: &str, body: Option<&Value>, inm: Option<&str>) -> Result<HttpAnswer, Unreachable> {
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        inm: Option<&str>,
+    ) -> Result<HttpAnswer, Unreachable> {
         if self.down.load(Ordering::SeqCst) {
             return Err(Unreachable("the connection failed".into()));
         }
-        let mut b = Request::builder().method(method).uri(path).header("Authorization", format!("Bearer {}", self.token));
+        let mut b =
+            Request::builder().method(method).uri(path).header("Authorization", format!("Bearer {}", self.token));
         if let Some(e) = inm {
             b = b.header("If-None-Match", e);
         }
@@ -108,7 +133,11 @@ impl HostApi for RouterApi {
         let resp = self.rt.block_on(async { app.oneshot(req).await.unwrap() });
         let (parts, body) = resp.into_parts();
         let bytes = self.rt.block_on(async { body.collect().await.unwrap().to_bytes() });
-        Ok(HttpAnswer { status: parts.status.as_u16(), body: String::from_utf8_lossy(&bytes).into_owned(), etag: parts.headers.get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned) })
+        Ok(HttpAnswer {
+            status: parts.status.as_u16(),
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            etag: parts.headers.get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned),
+        })
     }
 }
 
@@ -161,7 +190,10 @@ fn sync_writes_the_copy_asks_again_with_the_tag_and_renews_the_time() {
     s.reserve("alice", "ws01", "latency tests");
     assert_eq!(hostcmd::sync_once(&api, d.path(), "ws01", at(60), &mut st), Ok(hostcmd::SyncResult::Updated));
     let h = read(d.path()).unwrap();
-    assert_eq!((h.fetched_at, h.holders[0].login.as_str(), h.holders[0].purpose.as_str(), h.allowed_logins.clone()), (at(60), "alice", "latency tests", vec!["alice".to_owned()]));
+    assert_eq!(
+        (h.fetched_at, h.holders[0].login.as_str(), h.holders[0].purpose.as_str(), h.allowed_logins.clone()),
+        (at(60), "alice", "latency tests", vec!["alice".to_owned()])
+    );
     // the copy was wiped (a reboot clears /run) while the tag is remembered: it asks for the whole thing
     std::fs::remove_file(d.path().join("reservation.json")).unwrap();
     assert_eq!(hostcmd::sync_once(&api, d.path(), "ws01", at(90), &mut st), Ok(hostcmd::SyncResult::Updated));
@@ -186,19 +218,32 @@ fn a_failing_poll_leaves_the_copy_as_it_was() {
     api.down.store(false, Ordering::SeqCst);
     // a token for another resource, a revoked one, a server error
     let other = s.api(s.token("ws02"));
-    assert_eq!(hostcmd::sync_once(&other, d.path(), "ws01", at(60), &mut SyncState::default()), Err(SyncError::Refused(403, "not-allowed".into())));
+    assert_eq!(
+        hostcmd::sync_once(&other, d.path(), "ws01", at(60), &mut SyncState::default()),
+        Err(SyncError::Refused(403, "not-allowed".into()))
+    );
     let bad = s.api("place_".to_owned() + &"0".repeat(64));
-    assert_eq!(hostcmd::sync_once(&bad, d.path(), "ws01", at(60), &mut SyncState::default()), Err(SyncError::Refused(401, "unauthenticated".into())));
+    assert_eq!(
+        hostcmd::sync_once(&bad, d.path(), "ws01", at(60), &mut SyncState::default()),
+        Err(SyncError::Refused(401, "unauthenticated".into()))
+    );
     let scripted = Script::new(vec![answer(503, "<html>", None), answer(404, "", None)]);
-    assert!(matches!(hostcmd::sync_once(&scripted, d.path(), "ws01", at(60), &mut SyncState::default()), Err(SyncError::Unreachable(m)) if m.contains("503")));
-    assert_eq!(hostcmd::sync_once(&scripted, d.path(), "ws01", at(60), &mut SyncState::default()), Err(SyncError::Refused(404, "unknown".into())));
+    assert!(
+        matches!(hostcmd::sync_once(&scripted, d.path(), "ws01", at(60), &mut SyncState::default()), Err(SyncError::Unreachable(m)) if m.contains("503"))
+    );
+    assert_eq!(
+        hostcmd::sync_once(&scripted, d.path(), "ws01", at(60), &mut SyncState::default()),
+        Err(SyncError::Refused(404, "unknown".into()))
+    );
     assert_eq!(std::fs::read(d.path().join("reservation.json")).unwrap(), before);
 }
 
 #[test]
 fn an_answer_that_is_not_this_hosts_notice_is_not_written() {
     let d = dir();
-    let good = |res: &str| json!({"type": "notice", "schema_version": 1, "resource": res, "mode": "warn", "exempt_groups": [], "holders": [], "allowed_logins": []}).to_string();
+    let good = |res: &str| {
+        json!({"type": "notice", "schema_version": 1, "resource": res, "mode": "warn", "exempt_groups": [], "holders": [], "allowed_logins": []}).to_string()
+    };
     for (what, body) in [
         ("another resource", good("ws02")),
         ("not a notice", json!({"type": "busy"}).to_string()),
@@ -226,7 +271,10 @@ fn a_copy_that_cannot_be_written_is_an_error() {
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
     let r = hostcmd::sync_once(&api, d.path(), "ws01", now(), &mut SyncState::default());
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    if std::fs::write(d.path().join("probe"), "x").is_ok() && std::fs::remove_file(d.path().join("probe")).is_ok() && r.is_ok() {
+    if std::fs::write(d.path().join("probe"), "x").is_ok()
+        && std::fs::remove_file(d.path().join("probe")).is_ok()
+        && r.is_ok()
+    {
         // running as root: a read-only directory does not stop root
         eprintln!("SKIPPED: the directory's mode does not stop this account");
         assert!(std::env::var_os("PLACE_TESTS_STRICT").is_none());
@@ -238,7 +286,9 @@ fn a_copy_that_cannot_be_written_is_an_error() {
 #[test]
 fn the_sync_loop_says_when_it_starts_failing_and_when_it_recovers_once_each() {
     let d = dir();
-    let ok = || answer(200, &json!({"type": "notice", "schema_version": 1, "resource": "ws01", "mode": "warn", "exempt_groups": [], "holders": [], "allowed_logins": []}).to_string(), Some("\"t\""));
+    let ok = || {
+        answer(200, &json!({"type": "notice", "schema_version": 1, "resource": "ws01", "mode": "warn", "exempt_groups": [], "holders": [], "allowed_logins": []}).to_string(), Some("\"t\""))
+    };
     let down = || Err(Unreachable("the connection failed".into()));
     let api = Script::new(vec![ok(), down(), down(), down(), answer(304, "", None), answer(304, "", None)]);
     let mut lines = Vec::new();
@@ -345,7 +395,10 @@ fn claim_and_unclaim_go_through_the_server_by_the_rules_of_the_register() {
     assert_eq!(s.state.core.reservations("ws01").unwrap().len(), 1);
     hostcmd::unclaim(&api, "https://place.example.org", "ws01", &alice).unwrap();
     assert!(s.state.core.reservations("ws01").unwrap().is_empty());
-    assert!(matches!(hostcmd::unclaim(&api, "https://place.example.org", "ws01", &alice), Err(hostcmd::ClaimError::Refused(_))));
+    assert!(matches!(
+        hostcmd::unclaim(&api, "https://place.example.org", "ws01", &alice),
+        Err(hostcmd::ClaimError::Refused(_))
+    ));
     // another resource is out of the token's reach
     let e = hostcmd::claim(&api, "https://x", "ws02", &alice, "", None).unwrap_err();
     assert!(matches!(&e, hostcmd::ClaimError::Refused(m) if m.starts_with("not-allowed:")), "{e:?}");
@@ -393,7 +446,12 @@ impl Host {
     }
 
     fn run(&self, args: &[&str]) -> p_lace::cli::Outcome {
-        let mut all = vec!["place".to_owned(), "--config".into(), self.cfg.path().join("p-lace.toml").display().to_string(), "host".into()];
+        let mut all = vec![
+            "place".to_owned(),
+            "--config".into(),
+            self.cfg.path().join("p-lace.toml").display().to_string(),
+            "host".into(),
+        ];
         all.extend(args.iter().map(|a| (*a).to_owned()));
         run(all, &Env { now: now(), tz: TimeZone::UTC, actor: None, host: self.env.clone() })
     }
@@ -419,7 +477,13 @@ fn place_host_claim_reserves_for_the_sudo_caller_and_syncs_at_once() {
 
 #[test]
 fn claim_without_a_proper_sudo_caller_is_refused() {
-    for vars in [vec![], vec![("SUDO_UID", "1000")], vec![("SUDO_UID", "1000"), ("SUDO_USER", "dave")], vec![("SUDO_USER", "alice")], vec![("SUDO_UID", "4242"), ("SUDO_USER", "alice")]] {
+    for vars in [
+        vec![],
+        vec![("SUDO_UID", "1000")],
+        vec![("SUDO_UID", "1000"), ("SUDO_USER", "dave")],
+        vec![("SUDO_USER", "alice")],
+        vec![("SUDO_UID", "4242"), ("SUDO_USER", "alice")],
+    ] {
         let h = Host::new(&vars);
         let o = h.run(&["claim"]);
         assert_eq!((o.code, o.stdout.as_str()), (1, ""), "{vars:?}: {o:?}");
@@ -443,7 +507,16 @@ fn fixture(d: &Path, mode: Mode, holders: &[(&str, Option<Timestamp>)], allowed:
         fetched_at: fetched,
         mode,
         exempt_groups: vec!["rt-admins".into()],
-        holders: holders.iter().map(|(l, u)| NoticeHolder { login: (*l).into(), name: format!("Name {l}"), purpose: "work".into(), since: at(-100), until: *u }).collect(),
+        holders: holders
+            .iter()
+            .map(|(l, u)| NoticeHolder {
+                login: (*l).into(),
+                name: format!("Name {l}"),
+                purpose: "work".into(),
+                since: at(-100),
+                until: *u,
+            })
+            .collect(),
         allowed_logins: allowed.iter().map(|s| (*s).to_owned()).collect(),
     };
     write_notice_file(d, &f).unwrap();
@@ -525,7 +598,12 @@ fn place_host_busy_has_its_exit_codes() {
     fixture(h.state.path(), Mode::Warn, &[("alice", None)], &["alice"], now());
     let o = b(&h, &[]);
     assert_eq!(o.code, 3);
-    assert!(o.stdout.starts_with("reserved by Name alice (alice)") && o.stdout.ends_with('\n') && o.stdout.matches('\n').count() == 1, "{o:?}");
+    assert!(
+        o.stdout.starts_with("reserved by Name alice (alice)")
+            && o.stdout.ends_with('\n')
+            && o.stdout.matches('\n').count() == 1,
+        "{o:?}"
+    );
     fixture(h.state.path(), Mode::Warn, &[("alice", None)], &["alice"], at(-2000));
     assert_eq!(b(&h, &[]).code, 4, "stale");
     assert_eq!(b(&h, &["--fail-open"]).code, 0);
@@ -554,21 +632,38 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     assert_eq!(report.len(), 5, "{report:?}");
     let sshd = std::fs::read_to_string(pam.join("sshd")).unwrap();
     let lines: Vec<&str> = sshd.lines().collect();
-    let gate = lines.iter().position(|l| l.starts_with("account requisite pam_exec.so quiet /usr/bin/place host gate")).unwrap();
+    let gate = lines
+        .iter()
+        .position(|l| l.starts_with("account requisite pam_exec.so quiet /usr/bin/place host gate"))
+        .unwrap();
     let first_account = lines.iter().position(|l| l.starts_with("account    required")).unwrap();
     assert!(gate < first_account, "the gate comes before the other account lines: {sshd}");
-    assert_eq!(lines.last().unwrap(), &"session optional pam_exec.so stdout quiet /usr/bin/place host notice # p-lace host");
+    assert_eq!(
+        lines.last().unwrap(),
+        &"session optional pam_exec.so stdout quiet /usr/bin/place host notice # p-lace host"
+    );
     assert!(lines.iter().filter(|l| l.contains("# p-lace host")).count() == 2);
     let gdm = std::fs::read_to_string(pam.join("gdm-password")).unwrap();
     assert!(gdm.find("host gate").unwrap() < gdm.find("pam_permit").unwrap());
-    assert_eq!(std::fs::metadata(pam.join("gdm-password")).unwrap().permissions().mode() & 0o7777, 0o600, "the mode of the file stays");
+    assert_eq!(
+        std::fs::metadata(pam.join("gdm-password")).unwrap().permissions().mode() & 0o7777,
+        0o600,
+        "the mode of the file stays"
+    );
     // the other files
     let desktop = std::fs::read_to_string(root.path().join("etc/xdg/autostart/place-notice.desktop")).unwrap();
     assert!(desktop.contains("Exec=/usr/bin/place host notice --desktop") && desktop.contains("NoDisplay=true"));
     let unit = std::fs::read_to_string(root.path().join("etc/systemd/system/p-lace-host.service")).unwrap();
     assert!(unit.contains("ExecStart=/usr/bin/place host sync") && unit.contains("ReadWritePaths=/run/place"));
-    assert_eq!(std::fs::read_to_string(root.path().join("etc/tmpfiles.d/p-lace.conf")).unwrap().lines().last().unwrap(), "d /run/place 0755 root root -");
-    for f in ["etc/xdg/autostart/place-notice.desktop", "etc/systemd/system/p-lace-host.service", "etc/tmpfiles.d/p-lace.conf"] {
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("etc/tmpfiles.d/p-lace.conf")).unwrap().lines().last().unwrap(),
+        "d /run/place 0755 root root -"
+    );
+    for f in [
+        "etc/xdg/autostart/place-notice.desktop",
+        "etc/systemd/system/p-lace-host.service",
+        "etc/tmpfiles.d/p-lace.conf",
+    ] {
         assert_eq!(std::fs::metadata(root.path().join(f)).unwrap().permissions().mode() & 0o7777, 0o644, "{f}");
     }
     // idempotent
@@ -579,7 +674,11 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     assert_eq!(out.len(), 5, "{out:?}");
     assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), SSHD);
     assert_eq!(std::fs::read_to_string(pam.join("gdm-password")).unwrap(), GDM);
-    for f in ["etc/xdg/autostart/place-notice.desktop", "etc/systemd/system/p-lace-host.service", "etc/tmpfiles.d/p-lace.conf"] {
+    for f in [
+        "etc/xdg/autostart/place-notice.desktop",
+        "etc/systemd/system/p-lace-host.service",
+        "etc/tmpfiles.d/p-lace.conf",
+    ] {
         assert!(!root.path().join(f).exists(), "{f}");
     }
     assert!(hostcmd::uninstall(root.path(), &cfg).unwrap().is_empty(), "nothing to remove the second time");
@@ -588,7 +687,11 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     let r = hostcmd::install(root.path(), &cfg, "/opt/place/bin/place").unwrap();
     assert!(r.iter().any(|l| l.starts_with("skipped") && l.contains("gdm-password")), "{r:?}");
     assert!(std::fs::read_to_string(pam.join("sshd")).unwrap().contains("/opt/place/bin/place host gate"));
-    assert!(std::fs::read_to_string(root.path().join("etc/systemd/system/p-lace-host.service")).unwrap().contains("ExecStart=/opt/place/bin/place host sync"));
+    assert!(
+        std::fs::read_to_string(root.path().join("etc/systemd/system/p-lace-host.service"))
+            .unwrap()
+            .contains("ExecStart=/opt/place/bin/place host sync")
+    );
 }
 
 #[test]
@@ -603,7 +706,10 @@ fn install_through_the_command_line_and_the_pam_services_come_from_the_settings(
     assert!(o.stdout.contains("systemctl daemon-reload"));
     assert!(std::fs::read_to_string(root.path().join("etc/pam.d/sshd")).unwrap().contains("host gate"));
     // never a service that is not named: cron, sudo, su and the console login must not be gated
-    assert_eq!(std::fs::read_to_string(root.path().join("etc/pam.d/cron")).unwrap(), "account required pam_permit.so\n");
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("etc/pam.d/cron")).unwrap(),
+        "account required pam_permit.so\n"
+    );
     assert_eq!(h.run(&["uninstall", "--root", &root.path().display().to_string()]).code, 0);
     assert_eq!(std::fs::read_to_string(root.path().join("etc/pam.d/sshd")).unwrap(), SSHD);
 }
@@ -653,12 +759,12 @@ fn the_token_goes_only_where_the_workspace_rule_allows() {
     }
     // everything else is refused, and no error holds the URL or the token
     for bad in [
-        "http://localhost:8470",            // a name: needs https
+        "http://localhost:8470", // a name: needs https
         "http://place.example.org",
         "http://10.0.0.1",
         "http://127.0.0.1.evil.org",
-        "http://0x7f.1",                    // not a strict dotted literal
-        "https://10.0.0.1",                 // never an IP literal off loopback
+        "http://0x7f.1",    // not a strict dotted literal
+        "https://10.0.0.1", // never an IP literal off loopback
         "https://[2001:db8::1]",
         "https://place.example.org@evil.example",
         "https://user:pw@place.example.org",
@@ -671,7 +777,10 @@ fn the_token_goes_only_where_the_workspace_rule_allows() {
         "",
     ] {
         let e = hostcmd::UreqApi::new(bad, t(), Some(&pem)).err().unwrap_or_default();
-        assert!(e.starts_with("host.server:") && !e.contains("evil") && !e.contains("place_x") && !e.contains("pw"), "{bad:?}: {e}");
+        assert!(
+            e.starts_with("host.server:") && !e.contains("evil") && !e.contains("place_x") && !e.contains("pw"),
+            "{bad:?}: {e}"
+        );
     }
     // https needs a root, and it must be one certificate
     let e = hostcmd::UreqApi::new("https://place.example.org", t(), None).err().unwrap();
@@ -726,7 +835,10 @@ fn the_commands_refuse_an_https_server_without_a_root_and_a_server_off_the_rule(
     let tok = h.cfg.path().join("tok");
     std::fs::write(&tok, format!("place_{}", "ab".repeat(32))).unwrap();
     std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
-    write("https://place.example.org", &format!("tls_root = \"{}\"\ntoken_file = \"{}\"\n", pem.display(), tok.display()));
+    write(
+        "https://place.example.org",
+        &format!("tls_root = \"{}\"\ntoken_file = \"{}\"\n", pem.display(), tok.display()),
+    );
     let o = h.run(&["sync", "--once"]);
     assert!(o.stderr.contains("host.tls_root") && !o.stderr.contains("junk"), "{o:?}");
     std::fs::write(&pem, root_pem()).unwrap();
@@ -775,17 +887,33 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     let sudo = write_script(
         d.path(),
         "sudo",
-        &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nshift\nshift\nSUDO_UID={uid} SUDO_USER={login} exec '{}' --config '{}' \"$@\"\n", log.display(), env!("CARGO_BIN_EXE_place"), cfg.display()),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nshift\nshift\nSUDO_UID={uid} SUDO_USER={login} exec '{}' --config '{}' \"$@\"\n",
+            log.display(),
+            env!("CARGO_BIN_EXE_place"),
+            cfg.display()
+        ),
     );
     // a server that nobody listens on: the helper must refuse and say which server
-    std::fs::write(&cfg, "[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\nstate_dir_is_not_a_key = 1\n").unwrap();
+    std::fs::write(&cfg, "[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\nstate_dir_is_not_a_key = 1\n")
+        .unwrap();
     std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let bad = run(["place", "--config", &cfg.display().to_string(), "reserve"], &Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
+    let bad = run(
+        ["place", "--config", &cfg.display().to_string(), "reserve"],
+        &Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() },
+    );
     assert_eq!(bad.code, 1, "an unknown key in the settings is refused: {bad:?}");
     let tokfile = d.path().join("host-token");
     std::fs::write(&tokfile, format!("place_{}\n", "cd".repeat(32))).unwrap();
     std::fs::set_permissions(&tokfile, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::write(&cfg, format!("[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\ntoken_file = \"{}\"\n", tokfile.display())).unwrap();
+    std::fs::write(
+        &cfg,
+        format!(
+            "[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\ntoken_file = \"{}\"\n",
+            tokfile.display()
+        ),
+    )
+    .unwrap();
     let mut env = Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() };
     env.host.sudo = Some(sudo);
     env.host.vars = Some(BTreeMap::from([("PLACE_BINARY".to_owned(), env!("CARGO_BIN_EXE_place").to_owned())]));
@@ -802,11 +930,16 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     let logged = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = logged.lines().collect();
     assert_eq!(lines.len(), 2, "{logged}");
-    assert!(lines[0].starts_with(&format!("-n {} host claim --purpose latency --until ", env!("CARGO_BIN_EXE_place"))), "{logged}");
+    assert!(
+        lines[0].starts_with(&format!("-n {} host claim --purpose latency --until ", env!("CARGO_BIN_EXE_place"))),
+        "{logged}"
+    );
     assert!(lines[1] == format!("-n {} host unclaim", env!("CARGO_BIN_EXE_place")), "{logged}");
     // argv after the program's path (which may contain anything, a login name too) names no user
     for line in &lines {
-        let after = line.strip_prefix(&format!("-n {} ", env!("CARGO_BIN_EXE_place"))).unwrap_or_else(|| panic!("unexpected sudo line: {line}"));
+        let after = line
+            .strip_prefix(&format!("-n {} ", env!("CARGO_BIN_EXE_place")))
+            .unwrap_or_else(|| panic!("unexpected sudo line: {line}"));
         assert!(after.starts_with("host claim") || after == "host unclaim", "{after}");
         assert!(!after.split_whitespace().any(|a| a.contains(login.as_str())), "argv names no user: {after}");
     }
@@ -818,6 +951,16 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     let plain = d.path().join("plain.toml");
     std::fs::write(&plain, "").unwrap();
     std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let o = run(["place", "--config", &plain.display().to_string(), "--socket", &d.path().join("none").display().to_string(), "reserve"], &Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() });
+    let o = run(
+        [
+            "place",
+            "--config",
+            &plain.display().to_string(),
+            "--socket",
+            &d.path().join("none").display().to_string(),
+            "reserve",
+        ],
+        &Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() },
+    );
     assert_eq!(o.code, 2, "{o:?}");
 }

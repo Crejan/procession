@@ -417,7 +417,8 @@ fn a_holder_that_asks_is_asked_once_with_words_that_always_fit() {
     let reply = setup(&rig, &bundle());
     assert_eq!(reply["result"], "ok", "{reply}");
     stop(&rig);
-    let words = "set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection";
+    let words =
+        "set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection";
     assert_eq!(script.prompts(), [words], "one presence check for the four keys and the request's signature");
     assert_eq!(rig.shown().iter().filter(|text| text.starts_with("confirm ")).count(), 1);
     let longest = crate::setup::words(&"j".repeat(32), &"s".repeat(32));

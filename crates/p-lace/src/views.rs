@@ -109,7 +109,8 @@ impl<S: Store> Core<S> {
     /// # Errors
     /// `Storage` only.
     pub fn released_by_admin(&self, holder: &str, now: Timestamp) -> Result<Vec<crate::model::Event>> {
-        let since = now.checked_sub(jiff::SignedDuration::from_hours(RELEASE_NOTICE_DAYS * 24)).unwrap_or(Timestamp::MIN);
+        let since =
+            now.checked_sub(jiff::SignedDuration::from_hours(RELEASE_NOTICE_DAYS * 24)).unwrap_or(Timestamp::MIN);
         self.store.transaction(|tx| tx.admin_releases_of(holder, since))
     }
 }
@@ -156,7 +157,11 @@ impl UnfitLogins {
                 if distinct.len() > UNFIT_NAMED {
                     named.push(format!("and {} more", distinct.len() - UNFIT_NAMED));
                 }
-                format!("{kind}: {} row(s) with a login that does not fit the login rule: {}", rows.len(), named.join(" "))
+                format!(
+                    "{kind}: {} row(s) with a login that does not fit the login rule: {}",
+                    rows.len(),
+                    named.join(" ")
+                )
             })
             .collect()
     }
@@ -170,8 +175,10 @@ impl<S: Store> Core<S> {
     pub fn unfit_logins(&self) -> Result<UnfitLogins> {
         let unfit = |l: &String| crate::validate::login(l, "login").is_err();
         self.store.transaction(|tx| {
-            let mut out =
-                UnfitLogins { persons: tx.person_logins()?.into_iter().filter(unfit).collect(), ..UnfitLogins::default() };
+            let mut out = UnfitLogins {
+                persons: tx.person_logins()?.into_iter().filter(unfit).collect(),
+                ..UnfitLogins::default()
+            };
             for r in tx.resources()? {
                 for rsv in tx.reservations_of(&r.def.id)? {
                     out.holders.extend(Some(rsv.holder).filter(unfit));

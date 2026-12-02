@@ -161,7 +161,10 @@ pub fn render_watchdog(ev: &WatchdogEvent, help_url: Option<&str>) -> (String, S
         WatchdogKind::Demoted => {
             let comm = ev.subject().map_or("?", |o| o.comm.as_str());
             (
-                format!("realtime thread \"{comm}\" {}", if ev.enforced { "was demoted" } else { "would have been demoted" }),
+                format!(
+                    "realtime thread \"{comm}\" {}",
+                    if ev.enforced { "was demoted" } else { "would have been demoted" }
+                ),
                 format!(
                     "Housekeeping CPU {} ran no ordinary work for {stale}, and your thread was the realtime thread \
                      using it most. It {} SCHED_OTHER, nice 0{report}.",
@@ -191,7 +194,8 @@ pub fn render_watchdog(ev: &WatchdogEvent, help_url: Option<&str>) -> (String, S
     let _ = writeln!(b, "p-usher on {} watches its housekeeping CPUs for starvation.\n", ev.host);
     let _ = writeln!(b, "{what}\n");
     if let Some(c) = &ev.change {
-        let _ = writeln!(b, "  Change:       {}{}", describe_change(c), if ev.enforced { "" } else { " (not applied)" });
+        let _ =
+            writeln!(b, "  Change:       {}{}", describe_change(c), if ev.enforced { "" } else { " (not applied)" });
     }
     let _ = writeln!(b, "  Time:         {}\n", humantime::format_rfc3339_seconds(ev.at));
     if !ev.offenders.is_empty() {
@@ -247,7 +251,11 @@ impl EmailNotifier {
             let _ = crate::sys::set_normal(0);
             for mail in rx {
                 if let Err(e) = mailer.send(&mail) {
-                    log_warn!("email to {}: {}", crate::text::clean(&mail.to, crate::text::NAME_MAX), crate::text::clean_error(&e));
+                    log_warn!(
+                        "email to {}: {}",
+                        crate::text::clean(&mail.to, crate::text::NAME_MAX),
+                        crate::text::clean_error(&e)
+                    );
                 }
             }
         })?;

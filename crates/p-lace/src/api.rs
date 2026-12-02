@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::host::{busy_from_holders, NoticeHolder};
+use crate::host::{NoticeHolder, busy_from_holders};
 use crate::import::{ImportFile, Plan};
-use crate::links::{render_links, DroppedLink, ShownLink};
+use crate::links::{DroppedLink, ShownLink, render_links};
 use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef};
 use crate::ops::Core;
 use crate::status::State;
@@ -500,7 +500,13 @@ pub struct TokenOut {
 
 impl From<TokenView> for TokenOut {
     fn from(v: TokenView) -> Self {
-        TokenOut { id: v.id, scope: v.scope.to_string(), created_by: v.created_by, expires: v.expires, groups_as_of: v.groups_as_of }
+        TokenOut {
+            id: v.id,
+            scope: v.scope.to_string(),
+            created_by: v.created_by,
+            expires: v.expires,
+            groups_as_of: v.groups_as_of,
+        }
     }
 }
 
@@ -631,14 +637,20 @@ fn apply_patch(mut def: ResourceDef, p: ResourcePatch) -> ResourceDef {
     def
 }
 
-fn holders_record<S: Store>(core: &Core<S>, resource: &str, now: Timestamp) -> Result<Vec<ReservationRecord>, ApiError> {
+fn holders_record<S: Store>(
+    core: &Core<S>,
+    resource: &str,
+    now: Timestamp,
+) -> Result<Vec<ReservationRecord>, ApiError> {
     Ok(core.view(resource, now)?.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect())
 }
 
 /// The open reservation a request means.
 fn reserved<S: Store>(core: &Core<S>, actor: &Actor, which: &Which, now: Timestamp) -> Result<Reservation, ApiError> {
     Ok(match which {
-        Which::Held { resource, holder } => core.open_reservation(resource, holder.as_deref().unwrap_or(&actor.login), now)?,
+        Which::Held { resource, holder } => {
+            core.open_reservation(resource, holder.as_deref().unwrap_or(&actor.login), now)?
+        }
         Which::Id(id) => core.reservation_by_id(*id, now)?,
     })
 }
@@ -656,16 +668,26 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
     core.expire(now)?;
     match request {
         Request::List(f) => {
-            let resources = core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| resource_record(core, actor, v)).collect();
+            let resources = core
+                .overview(now)?
+                .iter()
+                .filter(|v| matches(v, actor, &f))
+                .map(|v| resource_record(core, actor, v))
+                .collect();
             Ok(Reply::Resources { resources })
         }
-        Request::Get { resource } => Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&resource, now)?)))),
+        Request::Get { resource } => {
+            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&resource, now)?))))
+        }
         Request::Show { resource, history } => {
             let v = core.view(&resource, now)?;
             let mut events = core.history(&resource)?;
             let skip = events.len().saturating_sub(history);
             events.drain(..skip);
-            Ok(Reply::Show { resource: Box::new(resource_record(core, actor, &v)), history: events.iter().map(event_record).collect() })
+            Ok(Reply::Show {
+                resource: Box::new(resource_record(core, actor, &v)),
+                history: events.iter().map(event_record).collect(),
+            })
         }
         Request::Who { resource } => Ok(Reply::Who { holders: holders_record(core, &resource, now)?, resource }),
         Request::History { resource, limit, before } => {
@@ -711,7 +733,9 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let (secret, rec) = core.token_create(actor, scope, expires, now)?;
             Ok(Reply::Token { id: rec.id, scope: rec.scope.to_string(), secret, expires: rec.expires })
         }
-        Request::TokenList => Ok(Reply::Tokens { tokens: core.token_list(actor)?.into_iter().map(TokenOut::from).collect() }),
+        Request::TokenList => {
+            Ok(Reply::Tokens { tokens: core.token_list(actor)?.into_iter().map(TokenOut::from).collect() })
+        }
         Request::TokenRevoke { id } => {
             core.token_revoke(actor, &id)?;
             Ok(Reply::Done { what: "token revoked".into() })
@@ -728,7 +752,9 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let mut ids = resources;
             if !labels.is_empty() {
                 let f = ListFilter { labels, ..ListFilter::default() };
-                ids.extend(core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| v.resource.def.id.clone()));
+                ids.extend(
+                    core.overview(now)?.iter().filter(|v| matches(v, actor, &f)).map(|v| v.resource.def.id.clone()),
+                );
             }
             ids.sort();
             ids.dedup();

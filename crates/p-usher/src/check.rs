@@ -64,7 +64,10 @@ mod tests {
             d.path(),
             "p.toml",
             0o644,
-            &format!("[email]\nrelay = \"mail\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\npassword_file = {:?}\n", pw.display().to_string()),
+            &format!(
+                "[email]\nrelay = \"mail\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\npassword_file = {:?}\n",
+                pw.display().to_string()
+            ),
         );
         assert_eq!(problems(&cfg, true, "h", &accounts()), Vec::<String>::new());
     }
@@ -82,14 +85,25 @@ mod tests {
             d.path(),
             "p.toml",
             0o644,
-            &format!("[email]\nrelay = \"mail\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\npassword_file = {:?}\n", pw.display().to_string()),
+            &format!(
+                "[email]\nrelay = \"mail\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\npassword_file = {:?}\n",
+                pw.display().to_string()
+            ),
         );
         let p = problems(&cfg, true, "h", &accounts());
         assert_eq!(p.len(), 1);
         assert!(p[0].starts_with("email.password_file:") && p[0].contains("chmod 600"), "{p:?}");
 
-        let no_file = write(d.path(), "n.toml", 0o644, "[email]\nrelay = \"m\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\n");
-        assert_eq!(problems(&no_file, true, "h", &accounts()), vec!["email.username needs email.password_file".to_string()]);
+        let no_file = write(
+            d.path(),
+            "n.toml",
+            0o644,
+            "[email]\nrelay = \"m\"\nfrom = \"a@b.c\"\nadmin = \"x@y.z\"\nusername = \"u\"\n",
+        );
+        assert_eq!(
+            problems(&no_file, true, "h", &accounts()),
+            vec!["email.username needs email.password_file".to_string()]
+        );
     }
 
     #[test]

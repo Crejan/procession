@@ -127,11 +127,8 @@ impl Tx for MemTx<'_> {
             .collect())
     }
     fn put_reservation(&mut self, r: Reservation) -> Result<()> {
-        let clash = self
-            .0
-            .reservations
-            .values()
-            .any(|o| o.id != r.id && o.resource == r.resource && o.holder == r.holder);
+        let clash =
+            self.0.reservations.values().any(|o| o.id != r.id && o.resource == r.resource && o.holder == r.holder);
         if clash {
             return Err(Refusal::new(Code::Held, "holder", "already holds a place of this resource").into());
         }
@@ -172,7 +169,10 @@ impl Tx for MemTx<'_> {
             .events
             .iter()
             .filter(|e| {
-                e.kind == EventKind::Released && e.reason == Some(ReleaseReason::Admin) && e.detail.as_deref() == Some(holder) && e.at >= since
+                e.kind == EventKind::Released
+                    && e.reason == Some(ReleaseReason::Admin)
+                    && e.detail.as_deref() == Some(holder)
+                    && e.at >= since
             })
             .cloned()
             .collect())

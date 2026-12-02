@@ -5,7 +5,9 @@ use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 
 use p_lace::config::ServerConfig;
-use p_lace::identity::{socket_actor, socket_identity, LocalAccounts, ProxyError, ProxyTrust, SocketError, SystemAccounts};
+use p_lace::identity::{
+    LocalAccounts, ProxyError, ProxyTrust, SocketError, SystemAccounts, socket_actor, socket_identity,
+};
 use p_lace::model::Surface;
 
 fn trust() -> ProxyTrust {
@@ -16,13 +18,22 @@ fn ip(s: &str) -> IpAddr {
     s.parse().unwrap()
 }
 
-const ALICE: &[(&str, &str)] = &[("Remote-User", "alice"), ("Remote-Groups", "users, ws-users,,users"), ("Remote-Name", "Alice A"), ("Remote-Email", "alice@example.org")];
+const ALICE: &[(&str, &str)] = &[
+    ("Remote-User", "alice"),
+    ("Remote-Groups", "users, ws-users,,users"),
+    ("Remote-Name", "Alice A"),
+    ("Remote-Email", "alice@example.org"),
+];
 
 #[test]
 fn a_trusted_peer_asserts_a_person() {
     for peer in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
         let id = trust().identify(ip(peer), ALICE).unwrap().unwrap();
-        assert_eq!((id.login.as_str(), id.name.as_str(), id.mail.as_str()), ("alice", "Alice A", "alice@example.org"), "{peer}");
+        assert_eq!(
+            (id.login.as_str(), id.name.as_str(), id.mail.as_str()),
+            ("alice", "Alice A", "alice@example.org"),
+            "{peer}"
+        );
         assert_eq!(id.groups, vec!["users", "ws-users"], "split, trimmed, empty dropped, once each");
     }
     let a = trust().identify(ip("127.0.0.1"), ALICE).unwrap().unwrap().actor(Surface::Web);
@@ -33,7 +44,11 @@ fn a_trusted_peer_asserts_a_person() {
 fn header_names_are_case_insensitive_and_configurable() {
     let h = [("remote-user", "bob"), ("REMOTE-GROUPS", "g")];
     assert_eq!(trust().identify(ip("127.0.0.1"), &h).unwrap().unwrap().groups, vec!["g"]);
-    let cfg = ServerConfig { user_header: "X-Auth-User".into(), groups_header: "X-Auth-Groups".into(), ..ServerConfig::default() };
+    let cfg = ServerConfig {
+        user_header: "X-Auth-User".into(),
+        groups_header: "X-Auth-Groups".into(),
+        ..ServerConfig::default()
+    };
     let t = ProxyTrust::new(&cfg).unwrap();
     let id = t.identify(ip("127.0.0.1"), &[("x-auth-user", "carol"), ("X-AUTH-GROUPS", "a,b")]).unwrap().unwrap();
     assert_eq!((id.login.as_str(), id.groups.len()), ("carol", 2));
@@ -55,9 +70,15 @@ fn identity_headers_from_any_other_peer_are_refused_not_anonymous() {
 fn x_forwarded_for_is_never_read() {
     let t = trust();
     // an untrusted peer claiming to be behind a trusted address gains nothing
-    assert_eq!(t.identify(ip("10.0.0.1"), &[("X-Forwarded-For", "127.0.0.1"), ("Remote-User", "root")]), Err(ProxyError::UntrustedPeer));
+    assert_eq!(
+        t.identify(ip("10.0.0.1"), &[("X-Forwarded-For", "127.0.0.1"), ("Remote-User", "root")]),
+        Err(ProxyError::UntrustedPeer)
+    );
     // and forwarded-for alone is not an identity header
-    assert_eq!(t.identify(ip("10.0.0.1"), &[("X-Forwarded-For", "127.0.0.1"), ("Forwarded", "for=127.0.0.1")]), Ok(None));
+    assert_eq!(
+        t.identify(ip("10.0.0.1"), &[("X-Forwarded-For", "127.0.0.1"), ("Forwarded", "for=127.0.0.1")]),
+        Ok(None)
+    );
     // a trusted peer with a foreign forwarded address is still trusted by its own address
     assert!(t.identify(ip("127.0.0.1"), &[("X-Forwarded-For", "10.0.0.1"), ("Remote-User", "a")]).unwrap().is_some());
 }
@@ -75,9 +96,19 @@ fn no_identity_is_none_from_anyone() {
 
 #[test]
 fn trusted_proxies_are_addresses_or_prefixes() {
-    let cfg = ServerConfig { trusted_proxies: vec!["10.1.0.0/16".into(), "192.0.2.7".into(), "2001:db8::/32".into()], ..ServerConfig::default() };
+    let cfg = ServerConfig {
+        trusted_proxies: vec!["10.1.0.0/16".into(), "192.0.2.7".into(), "2001:db8::/32".into()],
+        ..ServerConfig::default()
+    };
     let t = ProxyTrust::new(&cfg).unwrap();
-    for (peer, yes) in [("10.1.200.3", true), ("10.2.0.1", false), ("192.0.2.7", true), ("192.0.2.8", false), ("2001:db8::5", true), ("127.0.0.1", false)] {
+    for (peer, yes) in [
+        ("10.1.200.3", true),
+        ("10.2.0.1", false),
+        ("192.0.2.7", true),
+        ("192.0.2.8", false),
+        ("2001:db8::5", true),
+        ("127.0.0.1", false),
+    ] {
         assert_eq!(t.is_trusted(ip(peer)), yes, "{peer}");
     }
     let bad = ServerConfig { trusted_proxies: vec!["nonsense".into()], ..ServerConfig::default() };
@@ -105,14 +136,21 @@ fn malformed_values_are_refused_whole() {
         assert!(matches!(t.identify(from, &h), Err(ProxyError::Malformed(_))), "{h:?}");
     }
     let many: String = (0..300).map(|i| format!("g{i}")).collect::<Vec<_>>().join(",");
-    assert_eq!(t.identify(from, &[("Remote-User", "a"), ("Remote-Groups", &many)]), Err(ProxyError::Malformed("groups")));
+    assert_eq!(
+        t.identify(from, &[("Remote-User", "a"), ("Remote-Groups", &many)]),
+        Err(ProxyError::Malformed("groups"))
+    );
 }
 
 #[test]
 fn a_group_that_does_not_fit_is_left_out_on_the_proxy_path() {
     let h = [("Remote-User", "alice"), ("Remote-Groups", "users,bad group,a:b,staff\u{85},\u{202e}x,wheel")];
     let id = trust().identify(ip("127.0.0.1"), &h).unwrap().unwrap();
-    assert_eq!((id.login.as_str(), id.groups), ("alice", vec!["users".to_owned(), "wheel".to_owned()]), "left out, never trimmed into a fit");
+    assert_eq!(
+        (id.login.as_str(), id.groups),
+        ("alice", vec!["users".to_owned(), "wheel".to_owned()]),
+        "left out, never trimmed into a fit"
+    );
 }
 
 #[test]
@@ -189,5 +227,12 @@ fn the_identity_of_a_real_unix_peer_is_the_kernels() {
     assert_eq!(actor.login, login);
     assert_eq!(actor.is_root, peer.uid() == 0);
     // the groups are those p-ermit reads for the account, and the account is in at least its primary group's list
-    assert_eq!(actor.groups, p_ermit::peer::account_groups(&login, peer.gid()).unwrap_or_default().into_iter().filter(|g| !g.contains(char::is_whitespace)).collect::<Vec<_>>());
+    assert_eq!(
+        actor.groups,
+        p_ermit::peer::account_groups(&login, peer.gid())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|g| !g.contains(char::is_whitespace))
+            .collect::<Vec<_>>()
+    );
 }

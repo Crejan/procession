@@ -257,9 +257,7 @@ pub(crate) fn parse_net(s: &str) -> Option<IpNet> {
 
 /// A header name: an HTTP token.
 pub(crate) fn is_header_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 impl Config {
@@ -269,7 +267,8 @@ impl Config {
     /// The file is not acceptable (owner, mode, size, syntax, unknown or repeated key), or a member is wrong.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let label = path.display().to_string();
-        let found = p_ermit::settings::read_toml_optional::<Config>(path).map_err(|e| err(&label, "", &e.to_string()))?;
+        let found =
+            p_ermit::settings::read_toml_optional::<Config>(path).map_err(|e| err(&label, "", &e.to_string()))?;
         let cfg = found.unwrap_or_default();
         cfg.check(&label)?;
         Ok(cfg)
@@ -303,10 +302,15 @@ impl Config {
                 return bad("host.server", why);
             }
             if self.host.server.starts_with("https://") && self.host.tls_root.is_empty() {
-                return bad("host.tls_root", "is required when host.server is https (the site's one TLS root, a PEM file)");
+                return bad(
+                    "host.tls_root",
+                    "is required when host.server is https (the site's one TLS root, a PEM file)",
+                );
             }
         }
-        for (m, p) in [("server.socket", &s.socket), ("server.database", &s.database), ("host.token_file", &self.host.token_file)] {
+        for (m, p) in
+            [("server.socket", &s.socket), ("server.database", &s.database), ("host.token_file", &self.host.token_file)]
+        {
             if !p.starts_with('/') || p.contains('\0') {
                 return bad(m, "is not an absolute path");
             }
@@ -333,10 +337,15 @@ impl Config {
                 return bad("server.prometheus_url", "has a query string");
             }
             if s.prometheus_url.starts_with("https://") && s.prometheus_tls_root.is_empty() {
-                return bad("server.prometheus_tls_root", "is required when server.prometheus_url is https (one TLS root, a PEM file)");
+                return bad(
+                    "server.prometheus_tls_root",
+                    "is required when server.prometheus_url is https (one TLS root, a PEM file)",
+                );
             }
         }
-        if !s.prometheus_tls_root.is_empty() && (!s.prometheus_tls_root.starts_with('/') || s.prometheus_tls_root.contains('\0')) {
+        if !s.prometheus_tls_root.is_empty()
+            && (!s.prometheus_tls_root.starts_with('/') || s.prometheus_tls_root.contains('\0'))
+        {
             return bad("server.prometheus_tls_root", "is not an absolute path");
         }
         if s.adapter_parallel == 0 || s.adapter_retries == 0 {
@@ -370,7 +379,8 @@ impl Config {
                 }
             }
         }
-        if !self.host.tls_root.is_empty() && (!self.host.tls_root.starts_with('/') || self.host.tls_root.contains('\0')) {
+        if !self.host.tls_root.is_empty() && (!self.host.tls_root.starts_with('/') || self.host.tls_root.contains('\0'))
+        {
             return bad("host.tls_root", "is not an absolute path");
         }
         if self.host.pam_services.iter().any(|p| validate::word(p, "pam_services").is_err()) {

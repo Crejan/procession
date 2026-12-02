@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::{Code, Refusal, Result};
 use crate::model::{
-    Actor, Credential, Event, EventKind, Person, ReleaseReason, Reservation, Resource, ResourceDef, Surface, SOURCE_UI,
+    Actor, Credential, Event, EventKind, Person, ReleaseReason, Reservation, Resource, ResourceDef, SOURCE_UI, Surface,
 };
 use crate::store::{Store, Tx};
 use crate::validate;
@@ -31,7 +31,13 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { admin_groups: Vec::new(), max_until: SignedDuration::from_hours(90 * 24), adapters: BTreeSet::new(), groups_max_age: SignedDuration::from_hours(7 * 24), kind_links: crate::links::KindLinks::new() }
+        Self {
+            admin_groups: Vec::new(),
+            max_until: SignedDuration::from_hours(90 * 24),
+            adapters: BTreeSet::new(),
+            groups_max_age: SignedDuration::from_hours(7 * 24),
+            kind_links: crate::links::KindLinks::new(),
+        }
     }
 }
 
@@ -97,7 +103,11 @@ fn reservation_of(tx: &dyn Tx, id: Uuid) -> Result<Reservation> {
 }
 
 fn new_id(now: Timestamp) -> Uuid {
-    let ts = uuid::Timestamp::from_unix(uuid::NoContext, now.as_second().max(0).unsigned_abs(), now.subsec_nanosecond().unsigned_abs());
+    let ts = uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        now.as_second().max(0).unsigned_abs(),
+        now.subsec_nanosecond().unsigned_abs(),
+    );
     Uuid::new_v7(ts)
 }
 
@@ -185,7 +195,15 @@ impl<S: Store> Core<S> {
     ///
     /// # Errors
     /// `invalid` for a login, name, mail or group that fails the rule for strings from outside.
-    pub fn see(&self, login: &str, name: &str, mail: &str, groups: &[String], surface: Surface, now: Timestamp) -> Result<()> {
+    pub fn see(
+        &self,
+        login: &str,
+        name: &str,
+        mail: &str,
+        groups: &[String],
+        surface: Surface,
+        now: Timestamp,
+    ) -> Result<()> {
         validate::login(login, "login")?;
         validate::plain(name, "name", validate::MAX_NAME)?;
         validate::plain(mail, "mail", validate::MAX_LABEL_VALUE)?;
@@ -213,7 +231,14 @@ impl<S: Store> Core<S> {
                     groups_at: Some(now),
                     last_seen: now,
                 },
-                None => Person { login: login.to_owned(), name: String::new(), mail: String::new(), groups: Vec::new(), groups_at: None, last_seen: now },
+                None => Person {
+                    login: login.to_owned(),
+                    name: String::new(),
+                    mail: String::new(),
+                    groups: Vec::new(),
+                    groups_at: None,
+                    last_seen: now,
+                },
             };
             tx.put_person(person)
         })
@@ -232,13 +257,11 @@ impl<S: Store> Core<S> {
             let due = tx.reservations_due(now, None)?;
             for r in &due {
                 tx.close_reservation(r.id, now)?;
-                Ev::new(EventKind::Released, &r.resource).rsv(r.id).reason(ReleaseReason::Ended).detail(r.holder.clone()).write(
-                    tx,
-                    "server",
-                    Surface::Server,
-                    None,
-                    now,
-                )?;
+                Ev::new(EventKind::Released, &r.resource)
+                    .rsv(r.id)
+                    .reason(ReleaseReason::Ended)
+                    .detail(r.holder.clone())
+                    .write(tx, "server", Surface::Server, None, now)?;
             }
             Ok(due.len())
         })
@@ -415,7 +438,8 @@ impl<S: Store> Core<S> {
             let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
             logins.iter().filter(|l| !rsv.shared_with.contains(l)).try_for_each(|l| validate::login(l, "logins"))?;
             let before = rsv.shared_with.len();
-            let removed: Vec<&str> = logins.iter().filter(|l| rsv.shared_with.contains(l)).map(String::as_str).collect();
+            let removed: Vec<&str> =
+                logins.iter().filter(|l| rsv.shared_with.contains(l)).map(String::as_str).collect();
             let detail = removed.join(" ");
             rsv.shared_with.retain(|s| !logins.contains(s));
             if rsv.shared_with.len() != before {
@@ -441,14 +465,19 @@ impl<S: Store> Core<S> {
             if to == rsv.holder {
                 return Err(Refusal::invalid("to", "is the holder already").into());
             }
-            let person = tx
-                .person(to)?
-                .ok_or(Refusal::new(Code::UnknownPerson, "to", "is a person never seen"))?;
+            let person = tx.person(to)?.ok_or(Refusal::new(Code::UnknownPerson, "to", "is a person never seen"))?;
             let Some(groups) = person.fresh_groups(now, self.policy.groups_max_age) else {
-                return Err(Refusal::new(Code::NotAllowed, "to", "groups are not known or too old: the person must visit once").into());
+                return Err(Refusal::new(
+                    Code::NotAllowed,
+                    "to",
+                    "groups are not known or too old: the person must visit once",
+                )
+                .into());
             };
             if !groups.iter().any(|g| res.def.reserve_groups.contains(g)) {
-                return Err(Refusal::new(Code::NotAllowed, "to", "is not in a group that may reserve this resource").into());
+                return Err(
+                    Refusal::new(Code::NotAllowed, "to", "is not in a group that may reserve this resource").into()
+                );
             }
             if tx.reservations_of(&rsv.resource)?.iter().any(|o| o.holder == to) {
                 return Err(Refusal::new(Code::Held, "to", "already holds a place of this resource").into());
@@ -478,7 +507,12 @@ impl<S: Store> Core<S> {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
             };
             tx.close_reservation(id, now)?;
-            log(tx, actor, now, Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()))?;
+            log(
+                tx,
+                actor,
+                now,
+                Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()),
+            )?;
             Ok(reason)
         })
     }

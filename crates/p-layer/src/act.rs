@@ -430,7 +430,10 @@ mod tests {
             ("other with priority", request("policy", &policy("other", 0), &policy("other", 1))),
             ("batch", request("policy", &policy("other", 0), &policy("batch", 0))),
             ("priority over u8", request("policy", &policy("other", 0), &policy("fifo", 256))),
-            ("policy extra member", request("policy", &policy("other", 0), &json!({"policy": "rr", "priority": 1, "x": 0}))),
+            (
+                "policy extra member",
+                request("policy", &policy("other", 0), &json!({"policy": "rr", "priority": 1, "x": 0})),
+            ),
         ];
         for (what, body) in cases {
             assert!(parsed(&body).is_err(), "{what}: {body}");

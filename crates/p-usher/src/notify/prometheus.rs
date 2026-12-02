@@ -83,7 +83,12 @@ impl PrometheusTextfile {
         let _ = writeln!(out, "p_usher_up {}", u8::from(self.up));
         // The watchdog's series only once it has any, so the file of a host without it stays as it was.
         if !self.staleness.is_empty() {
-            header(&mut out, "p_usher_watchdog_staleness_seconds", "gauge", "Seconds since the canary on this CPU last ran.");
+            header(
+                &mut out,
+                "p_usher_watchdog_staleness_seconds",
+                "gauge",
+                "Seconds since the canary on this CPU last ran.",
+            );
             for (cpu, d) in &self.staleness {
                 let _ = writeln!(out, "p_usher_watchdog_staleness_seconds{{cpu=\"{cpu}\"}} {:.3}", d.as_secs_f64());
             }

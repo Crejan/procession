@@ -91,10 +91,12 @@ pub fn evidence(root: &Root, is_fieldbus: impl Fn(&str) -> bool, any_fieldbus: b
     match pci::network_devices(root) {
         Ok(scan) => {
             out.unreadable.extend(scan.unreadable);
-            out.items.extend(scan.items.into_iter().filter(|n| n.attached.is_bypass()).map(|n| Evidence::BypassNic {
-                driver: n.driver.unwrap_or_default(),
-                address: n.address,
-            }));
+            out.items.extend(
+                scan.items
+                    .into_iter()
+                    .filter(|n| n.attached.is_bypass())
+                    .map(|n| Evidence::BypassNic { driver: n.driver.unwrap_or_default(), address: n.address }),
+            );
         }
         Err(e) => out.unreadable.push(Unreadable::new(root.sys.join("bus/pci/devices").display().to_string(), &e)),
     }

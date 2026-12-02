@@ -94,7 +94,7 @@ impl Scope {
     /// token for token, import and resource-administration routes.
     #[must_use]
     pub fn permits(&self, need: &Need) -> bool {
-        use Need::{Busy, Import, Notice, Read, Release, ResourceAdmin, Reserve, Tokens};
+        use Need::{Busy, Import, Notice, Read, Release, Reserve, ResourceAdmin, Tokens};
         match self {
             Scope::Read => matches!(need, Read | Notice(_) | Busy(_)),
             Scope::Host { resource } => match need {
@@ -151,7 +151,12 @@ fn digest(secret: &[u8; BYTES]) -> [u8; 32] {
 /// # Errors
 /// `invalid` for a scope naming something that is not a resource id or a login; `Storage` if the system has no
 /// randomness.
-pub fn generate(scope: Scope, created_by: &str, now: Timestamp, expires: Option<Timestamp>) -> Result<(String, TokenRecord)> {
+pub fn generate(
+    scope: Scope,
+    created_by: &str,
+    now: Timestamp,
+    expires: Option<Timestamp>,
+) -> Result<(String, TokenRecord)> {
     match &scope {
         Scope::Host { resource } => validate::word(resource, "resource")?,
         Scope::Person { login } => validate::login(login, "login")?,
@@ -161,7 +166,8 @@ pub fn generate(scope: Scope, created_by: &str, now: Timestamp, expires: Option<
     let mut secret = [0_u8; BYTES];
     getrandom::fill(&mut secret).map_err(|_| crate::Error::Storage("no source of randomness".into()))?;
     let hash = digest(&secret);
-    let record = TokenRecord { id: hex(&hash[..6]), hash, scope, created_by: created_by.to_owned(), created: now, expires };
+    let record =
+        TokenRecord { id: hex(&hash[..6]), hash, scope, created_by: created_by.to_owned(), created: now, expires };
     Ok((format!("{PREFIX}{}", hex(&secret)), record))
 }
 

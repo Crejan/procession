@@ -194,7 +194,9 @@ pub fn render_links(def: &ResourceDef, kind_links: &KindLinks) -> LinkSet {
     for (title, template) in own.chain(of_kind) {
         match render_one(&env, template, &context) {
             Ok(url) => set.shown.push(ShownLink { title: title.to_owned(), url }),
-            Err(why) => set.dropped.push(DroppedLink { title: text::escape_clipped(title, 64).text, why: why.to_owned() }),
+            Err(why) => {
+                set.dropped.push(DroppedLink { title: text::escape_clipped(title, 64).text, why: why.to_owned() })
+            }
         }
     }
     set

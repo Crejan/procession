@@ -141,7 +141,10 @@ impl NoticeFile {
         if validate::word(&self.resource, "resource").is_err() {
             return Err("resource is not a resource id");
         }
-        if self.holders.len() > MAX_HOLDERS || self.allowed_logins.len() > MAX_HOLDERS * 4 || self.exempt_groups.len() > 4 * validate::MAX_ITEMS {
+        if self.holders.len() > MAX_HOLDERS
+            || self.allowed_logins.len() > MAX_HOLDERS * 4
+            || self.exempt_groups.len() > 4 * validate::MAX_ITEMS
+        {
             return Err("too many entries");
         }
         if !self.exempt_groups.iter().chain(&self.allowed_logins).all(|s| validate::account(s, "x").is_ok()) {
@@ -217,8 +220,18 @@ impl<S: Store> Core<S> {
             open.sort_by(|a, b| (a.since, &a.holder).cmp(&(b.since, &b.holder)));
             open.iter()
                 .map(|r| {
-                    let name = tx.person(&r.holder)?.map(|p| p.name).filter(|n| !n.is_empty()).unwrap_or_else(|| r.holder.clone());
-                    Ok(NoticeHolder { login: r.holder.clone(), name, purpose: r.purpose.clone(), since: r.since, until: r.until })
+                    let name = tx
+                        .person(&r.holder)?
+                        .map(|p| p.name)
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| r.holder.clone());
+                    Ok(NoticeHolder {
+                        login: r.holder.clone(),
+                        name,
+                        purpose: r.purpose.clone(),
+                        since: r.since,
+                        until: r.until,
+                    })
                 })
                 .collect()
         })
@@ -233,10 +246,18 @@ impl<S: Store> Core<S> {
         let Some(settings) = res.def.capabilities.get("notice") else {
             return Err(Refusal::invalid("resource", "has no notice capability").into());
         };
-        let mode = if settings.get("mode").and_then(|m| m.as_str()) == Some("enforce") { Mode::Enforce } else { Mode::Warn };
+        let mode =
+            if settings.get("mode").and_then(|m| m.as_str()) == Some("enforce") { Mode::Enforce } else { Mode::Warn };
         let mut exempt: Vec<String> = res.def.admin_groups.clone();
         exempt.extend(self.policy.admin_groups.iter().cloned());
-        exempt.extend(settings.get("exempt_groups").and_then(|g| g.as_array()).into_iter().flatten().filter_map(|g| g.as_str().map(str::to_owned)));
+        exempt.extend(
+            settings
+                .get("exempt_groups")
+                .and_then(|g| g.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g.as_str().map(str::to_owned)),
+        );
         exempt.sort();
         exempt.dedup();
         let holders = self.holders(resource, now)?;
@@ -247,7 +268,14 @@ impl<S: Store> Core<S> {
         }
         allowed.sort();
         allowed.dedup();
-        Ok(NoticeBody { schema_version: 1, resource: res.def.id, mode, exempt_groups: exempt, holders, allowed_logins: allowed })
+        Ok(NoticeBody {
+            schema_version: 1,
+            resource: res.def.id,
+            mode,
+            exempt_groups: exempt,
+            holders,
+            allowed_logins: allowed,
+        })
     }
 }
 
@@ -299,7 +327,12 @@ pub fn holder_line(h: &NoticeHolder) -> String {
 /// free or there never was a file; else who holds it. When the copy is stale and last named a holder, that the state is
 /// unknown. Every string from the file is escaped.
 #[must_use]
-pub fn notice_text(file: Option<&NoticeFile>, login: &str, now: Timestamp, stale_after: SignedDuration) -> Option<String> {
+pub fn notice_text(
+    file: Option<&NoticeFile>,
+    login: &str,
+    now: Timestamp,
+    stale_after: SignedDuration,
+) -> Option<String> {
     let allowed = file.is_some_and(|f| f.allowed_logins.iter().any(|l| l == login));
     match state(file, now, stale_after) {
         HostState::Missing | HostState::Free => None,
@@ -323,7 +356,13 @@ pub enum Gate {
 /// allowed, and in none of the exempt groups (`user_groups` are the groups of `pam_user` on this host). Every other
 /// case allows: a missing, stale or unreadable file must never lock people out.
 #[must_use]
-pub fn gate(file: Option<&NoticeFile>, pam_user: &str, user_groups: &[String], now: Timestamp, stale_after: SignedDuration) -> Gate {
+pub fn gate(
+    file: Option<&NoticeFile>,
+    pam_user: &str,
+    user_groups: &[String],
+    now: Timestamp,
+    stale_after: SignedDuration,
+) -> Gate {
     let Some(f) = file else { return Gate::Allow };
     let HostState::Held(holders) = state(file, now, stale_after) else { return Gate::Allow };
     let exempt = pam_user == "root"
@@ -368,6 +407,10 @@ pub fn busy_from_holders(holders: &[NoticeHolder]) -> Busy {
     if holders.is_empty() {
         Busy { code: EXIT_FREE, stdout: String::new(), stderr: String::new() }
     } else {
-        Busy { code: EXIT_HELD, stdout: holders.iter().map(holder_line).collect::<Vec<_>>().join("; "), stderr: String::new() }
+        Busy {
+            code: EXIT_HELD,
+            stdout: holders.iter().map(holder_line).collect::<Vec<_>>().join("; "),
+            stderr: String::new(),
+        }
     }
 }

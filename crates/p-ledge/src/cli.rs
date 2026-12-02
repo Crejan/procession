@@ -722,7 +722,10 @@ fn record_line(record: &Path) -> String {
 }
 
 fn no_record_line(record: &Path) -> String {
-    format!("pledge: there is no record file {}: nothing was recorded here, so there is nothing to verify", record.display())
+    format!(
+        "pledge: there is no record file {}: nothing was recorded here, so there is nothing to verify",
+        record.display()
+    )
 }
 
 fn verified_line(entries: usize) -> String {

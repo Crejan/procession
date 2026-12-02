@@ -77,7 +77,11 @@ pub fn limits(cfg: &JitterConfig, duration: Duration) -> Result<Limits, Vec<Stri
         why.push("--duration must be at least 1s".into());
     }
     if let Some(max) = max_duration.filter(|m| duration > *m) {
-        why.push(format!("--duration {} exceeds max_duration {}", humantime::format_duration(duration), humantime::format_duration(max)));
+        why.push(format!(
+            "--duration {} exceeds max_duration {}",
+            humantime::format_duration(duration),
+            humantime::format_duration(max)
+        ));
     }
     match (max_duration, cfg.priority, cfg.interval_us, cfg.threshold_us) {
         (Some(max_duration), Some(priority), Some(interval_us), Some(threshold_us)) if why.is_empty() => {

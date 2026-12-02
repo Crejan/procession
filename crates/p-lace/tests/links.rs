@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use p_lace::links::{check_syntax, render_links, KindLinks};
+use p_lace::links::{KindLinks, check_syntax, render_links};
 use p_lace::model::{Actor, ResourceDef, Surface};
 use p_lace::{Code, Core, MemStore, Policy};
 use serde_json::json;
@@ -109,7 +109,13 @@ fn a_dropped_links_title_is_escaped_in_the_report() {
 
 #[test]
 fn a_template_that_works_too_hard_is_stopped() {
-    let set = render_links(&def(&[("loop", "https://x/{% for i in range(100000) %}{% for j in range(100000) %}a{% endfor %}{% endfor %}")]), &KindLinks::new());
+    let set = render_links(
+        &def(&[(
+            "loop",
+            "https://x/{% for i in range(100000) %}{% for j in range(100000) %}a{% endfor %}{% endfor %}",
+        )]),
+        &KindLinks::new(),
+    );
     assert!(set.shown.is_empty());
     assert_eq!(set.dropped[0].why, "the template is too complex");
 }
@@ -145,7 +151,9 @@ fn a_template_that_does_not_parse_is_refused_when_the_resource_is_defined_and_th
     assert_eq!(e.code(), Some(Code::Invalid));
     assert!(e.to_string().contains("links") && !e.to_string().contains("SECRET"), "{e}");
     // a status query is a template too
-    let d: ResourceDef = serde_json::from_value(json!({"id": "n2", "kind": "k", "status": {"query": "up{instance=\"{{ id\"}"}})).unwrap();
+    let d: ResourceDef =
+        serde_json::from_value(json!({"id": "n2", "kind": "k", "status": {"query": "up{instance=\"{{ id\"}"}}))
+            .unwrap();
     assert_eq!(core.create_resource(&boss(), d, at(0)).unwrap_err().code(), Some(Code::Invalid));
     let d: ResourceDef = serde_json::from_value(json!({"id": "n3", "kind": "k", "status": {"query": "up{instance=\"{{ id }}.example.org:9100\"}", "facts": {"cpu": "node_cpu{host=\"{{ id }}\"}"}}})).unwrap();
     assert!(core.create_resource(&boss(), d, at(0)).is_ok(), "PromQL braces are not template syntax");
@@ -154,7 +162,13 @@ fn a_template_that_does_not_parse_is_refused_when_the_resource_is_defined_and_th
 #[test]
 fn server_wide_templates_apply_to_every_resource_of_their_kind() {
     let mut kl = KindLinks::new();
-    kl.insert("workstation".into(), BTreeMap::from([("dashboard".to_owned(), "https://grafana.example.org/d/node?var-host={{ id }}".to_owned()), ("bad".to_owned(), "ftp://x".to_owned())]));
+    kl.insert(
+        "workstation".into(),
+        BTreeMap::from([
+            ("dashboard".to_owned(), "https://grafana.example.org/d/node?var-host={{ id }}".to_owned()),
+            ("bad".to_owned(), "ftp://x".to_owned()),
+        ]),
+    );
     let core = core(kl);
     let mut a = def(&[("own", "https://own/{{ id }}")]);
     a.id = "ws01".into();
@@ -167,7 +181,10 @@ fn server_wide_templates_apply_to_every_resource_of_their_kind() {
         core.create_resource(&boss(), d, at(0)).unwrap();
     }
     let set = core.links("ws01").unwrap();
-    assert_eq!(set.shown.iter().map(|l| (l.title.as_str(), l.url.as_str())).collect::<Vec<_>>(), vec![("own", "https://own/ws01"), ("dashboard", "https://grafana.example.org/d/node?var-host=ws01")]);
+    assert_eq!(
+        set.shown.iter().map(|l| (l.title.as_str(), l.url.as_str())).collect::<Vec<_>>(),
+        vec![("own", "https://own/ws01"), ("dashboard", "https://grafana.example.org/d/node?var-host=ws01")]
+    );
     assert_eq!(set.dropped.len(), 1);
     assert_eq!(core.links("ws02").unwrap().shown[0].url, "https://grafana.example.org/d/node?var-host=ws02");
     assert!(core.links("rt03").unwrap().shown.is_empty());
@@ -176,8 +193,16 @@ fn server_wide_templates_apply_to_every_resource_of_their_kind() {
 
 #[test]
 fn the_configuration_carries_and_checks_the_server_wide_templates() {
-    let c = p_lace::config::Config::parse(b"[links.workstation]\ndashboard = \"https://grafana.example.org/d/node?var-host={{ id }}\"\n").unwrap();
-    assert_eq!(c.policy().kind_links["workstation"]["dashboard"], "https://grafana.example.org/d/node?var-host={{ id }}");
-    let e = p_lace::config::Config::parse(b"[links.workstation]\ndashboard = \"https://x/SECRET{{ id\"\n").unwrap_err().to_string();
+    let c = p_lace::config::Config::parse(
+        b"[links.workstation]\ndashboard = \"https://grafana.example.org/d/node?var-host={{ id }}\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        c.policy().kind_links["workstation"]["dashboard"],
+        "https://grafana.example.org/d/node?var-host={{ id }}"
+    );
+    let e = p_lace::config::Config::parse(b"[links.workstation]\ndashboard = \"https://x/SECRET{{ id\"\n")
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("links.workstation.dashboard") && !e.contains("SECRET"), "{e}");
 }

@@ -1,6 +1,6 @@
 //! `place`: resources and who holds them. See `p_lace::cli`.
 
-use p_lace::cli::{run, Env};
+use p_lace::cli::{Env, run};
 
 fn main() {
     let outcome = run(std::env::args_os(), &Env::process());

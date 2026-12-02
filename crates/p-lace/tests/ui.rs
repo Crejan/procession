@@ -16,11 +16,11 @@ use jiff::Timestamp;
 use p_lace::config::ServerConfig;
 use p_lace::identity::{LocalAccounts, ProxyTrust};
 use p_lace::model::Reservation;
-use p_lace::server::{router, AppState, Entrance};
+use p_lace::server::{AppState, Entrance, router};
 use p_lace::status::{Shown, State, StatusBoard};
 use p_lace::ui::{Assets, CSP};
 use p_lace::{Core, MemStore, Policy, Store};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
@@ -65,7 +65,14 @@ impl Ui {
         Ui { state: Arc::new(state) }
     }
 
-    async fn send(&self, en: Entrance, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> Page {
+    async fn send(
+        &self,
+        en: Entrance,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Page {
         let mut b = Request::builder().method(method).uri(path);
         for (k, v) in headers {
             b = b.header(*k, *v);
@@ -76,7 +83,11 @@ impl Ui {
         let req = b.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default())).unwrap();
         let resp = router(Arc::clone(&self.state)).layer(Extension(en)).oneshot(req).await.unwrap();
         let (parts, body) = resp.into_parts();
-        Page { status: parts.status, headers: parts.headers, body: String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned() }
+        Page {
+            status: parts.status,
+            headers: parts.headers,
+            body: String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned(),
+        }
     }
 
     async fn get(&self, login: &str, groups: &str, path: &str) -> Page {
@@ -90,7 +101,14 @@ impl Ui {
     }
 
     async fn api(&self, login: &str, groups: &str, method: &str, path: &str, body: Value) -> Page {
-        self.send(Entrance::Tcp("127.0.0.1".parse::<IpAddr>().unwrap()), method, path, &[("Remote-User", login), ("Remote-Groups", groups)], Some(body)).await
+        self.send(
+            Entrance::Tcp("127.0.0.1".parse::<IpAddr>().unwrap()),
+            method,
+            path,
+            &[("Remote-User", login), ("Remote-Groups", groups)],
+            Some(body),
+        )
+        .await
     }
 
     async fn boss(&self, method: &str, path: &str, body: Value) -> Page {
@@ -103,8 +121,14 @@ impl Ui {
     async fn world() -> Ui {
         let ui = Ui::new();
         ui.boss("POST", "/api/v1/resources", json!({"id": "ws01", "kind": "workstation", "name": "Workstation 01", "labels": {"room": "r101"}, "reserve_groups": ["users"], "admin_groups": ["ws-admins"], "attributes": {"cpu": "16 cores"}, "links": [{"title": "Dashboard", "url": "https://grafana.example.org/d/node?var-host={{ id }}"}, {"title": "Bad", "url": "ftp://x/{{ id }}"}]})).await;
-        ui.boss("POST", "/api/v1/resources", json!({"id": "ws02", "kind": "workstation", "reserve_groups": ["users"], "capacity": 2})).await;
-        ui.boss("POST", "/api/v1/resources", json!({"id": "rt03", "kind": "realtime-host", "reserve_groups": ["rt"]})).await;
+        ui.boss(
+            "POST",
+            "/api/v1/resources",
+            json!({"id": "ws02", "kind": "workstation", "reserve_groups": ["users"], "capacity": 2}),
+        )
+        .await;
+        ui.boss("POST", "/api/v1/resources", json!({"id": "rt03", "kind": "realtime-host", "reserve_groups": ["rt"]}))
+            .await;
         for (l, g) in [("alice", "users"), ("bob", "users"), ("carol", "users")] {
             ui.get(l, g, "/").await;
         }
@@ -128,12 +152,25 @@ async fn pages_carry_a_strict_policy_and_are_not_cached() {
         let p = ui.get("alice", "users", path).await;
         csp_ok(&p);
         assert_eq!(p.headers.get("cache-control").unwrap(), "no-store", "{path}");
-        assert!(p.headers.get("content-type").unwrap().to_str().unwrap().starts_with("text/html; charset=utf-8"), "{path}");
+        assert!(
+            p.headers.get("content-type").unwrap().to_str().unwrap().starts_with("text/html; charset=utf-8"),
+            "{path}"
+        );
     }
-    for part in ["default-src 'none'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "connect-src 'self'"] {
+    for part in [
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "connect-src 'self'",
+    ] {
         assert!(CSP.contains(part), "{part}");
     }
-    assert!(!CSP.contains("unsafe") && !CSP.contains("http") && !CSP.contains('*'), "no inline, no external origin: {CSP}");
+    assert!(
+        !CSP.contains("unsafe") && !CSP.contains("http") && !CSP.contains('*'),
+        "no inline, no external origin: {CSP}"
+    );
     // the API says nothing can be loaded from its answers either
     let a = ui.get("alice", "users", "/api/v1/me").await;
     assert!(a.headers.get("content-security-policy").unwrap().to_str().unwrap().starts_with("default-src 'none'"));
@@ -143,18 +180,34 @@ async fn pages_carry_a_strict_policy_and_are_not_cached() {
 async fn no_page_has_inline_script_inline_style_a_handler_or_an_external_origin() {
     let ui = Ui::world().await;
     ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "p"})).await;
-    for (who, groups, path) in [("alice", "users", "/"), ("alice", "users", "/resources/ws01"), ("boss", "site-admins", "/resources/ws01"), ("boss", "site-admins", "/admin"), ("alice", "users", "/admin"), ("alice", "users", "/resources/nope")] {
+    for (who, groups, path) in [
+        ("alice", "users", "/"),
+        ("alice", "users", "/resources/ws01"),
+        ("boss", "site-admins", "/resources/ws01"),
+        ("boss", "site-admins", "/admin"),
+        ("alice", "users", "/admin"),
+        ("alice", "users", "/resources/nope"),
+    ] {
         let p = ui.get(who, groups, path).await;
         let b = &p.body;
         for tag in b.split("<script").skip(1) {
             let head = tag.split('>').next().unwrap();
-            assert!(head.contains(" src=\"/assets/") && tag.trim_start_matches(|c| c != '>').starts_with("></script>"), "{path}: {head}");
+            assert!(
+                head.contains(" src=\"/assets/") && tag.trim_start_matches(|c| c != '>').starts_with("></script>"),
+                "{path}: {head}"
+            );
         }
         assert!(!b.contains(" style=") && !b.contains("<style"), "{path}: inline style");
         assert!(!b.contains("javascript:"), "{path}");
         for attr in b.split(|c: char| c.is_whitespace()).filter(|w| w.len() > 3) {
             let a = attr.to_ascii_lowercase();
-            assert!(!(a.starts_with("on") && a.contains('=') && a.as_bytes().get(2).is_some_and(u8::is_ascii_lowercase) && !a.starts_with("one")), "{path}: handler {attr}");
+            assert!(
+                !(a.starts_with("on")
+                    && a.contains('=')
+                    && a.as_bytes().get(2).is_some_and(u8::is_ascii_lowercase)
+                    && !a.starts_with("one")),
+                "{path}: handler {attr}"
+            );
         }
         // every src and stylesheet href is on this origin
         for key in ["src=\"", "rel=\"stylesheet\" href=\""] {
@@ -162,7 +215,10 @@ async fn no_page_has_inline_script_inline_style_a_handler_or_an_external_origin(
                 assert!(chunk.starts_with("/assets/"), "{path}: {key}{}", &chunk[..chunk.len().min(40)]);
             }
         }
-        assert!(!b.contains("<iframe") && !b.contains("<object") && !b.contains("<embed") && !b.contains("<base"), "{path}");
+        assert!(
+            !b.contains("<iframe") && !b.contains("<object") && !b.contains("<embed") && !b.contains("<base"),
+            "{path}"
+        );
         // external links only as links to http(s), with rel
         for chunk in b.split("<a href=\"http").skip(1) {
             let tag = chunk.split('>').next().unwrap();
@@ -177,8 +233,24 @@ async fn no_page_has_inline_script_inline_style_a_handler_or_an_external_origin(
 async fn assets_are_served_with_their_type_a_hash_in_the_url_and_a_long_cache() {
     let ui = Ui::world().await;
     let page = ui.get("alice", "users", "/").await;
-    let js = page.body.split("src=\"").find(|c| c.starts_with("/assets/app.js")).unwrap().split('"').next().unwrap().to_owned();
-    let css = page.body.split("href=\"").find(|c| c.starts_with("/assets/style.css")).unwrap().split('"').next().unwrap().to_owned();
+    let js = page
+        .body
+        .split("src=\"")
+        .find(|c| c.starts_with("/assets/app.js"))
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let css = page
+        .body
+        .split("href=\"")
+        .find(|c| c.starts_with("/assets/style.css"))
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
     assert!(js.starts_with("/assets/app.js?v=") && css.starts_with("/assets/style.css?v="), "{js} {css}");
     let a = ui.get("", "", &js).await; // no identity: assets are not secret
     assert_eq!(a.status, StatusCode::OK);
@@ -194,12 +266,26 @@ async fn assets_are_served_with_their_type_a_hash_in_the_url_and_a_long_cache() 
     // without the hash in the URL it may be cached but must be checked
     let plain = ui.get("", "", "/assets/app.js").await;
     assert_eq!(plain.headers.get("cache-control").unwrap(), "no-cache");
-    for bad in ["/assets/nope.js", "/assets/", "/assets/../Cargo.toml", "/assets/%2e%2e/Cargo.toml", "/assets/vendor/../app.js", "/assets//app.js", "/assets/app.js/x", "/assets/..%2fapp.js", "/assets/\\app.js"] {
+    for bad in [
+        "/assets/nope.js",
+        "/assets/",
+        "/assets/../Cargo.toml",
+        "/assets/%2e%2e/Cargo.toml",
+        "/assets/vendor/../app.js",
+        "/assets//app.js",
+        "/assets/app.js/x",
+        "/assets/..%2fapp.js",
+        "/assets/\\app.js",
+    ] {
         let p = ui.get("", "", bad).await;
         assert_eq!(p.status, StatusCode::NOT_FOUND, "{bad}");
     }
     // the hash in the URL is the file's
-    let h: String = Sha256::digest(Assets::get("app.js").unwrap().data.as_ref()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let h: String = Sha256::digest(Assets::get("app.js").unwrap().data.as_ref())
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert!(js.ends_with(&h), "{js} {h}");
 }
 
@@ -217,7 +303,10 @@ fn the_script_is_valid_javascript() {
 #[test]
 fn vendored_files_match_their_recorded_hashes() {
     let manifest = Assets::get("vendor/MANIFEST").map(|f| String::from_utf8(f.data.into_owned()).unwrap());
-    let files: Vec<String> = Assets::iter().filter(|n| n.starts_with("vendor/") && !matches!(n.as_ref(), "vendor/README.md" | "vendor/MANIFEST")).map(|n| n.into_owned()).collect();
+    let files: Vec<String> = Assets::iter()
+        .filter(|n| n.starts_with("vendor/") && !matches!(n.as_ref(), "vendor/README.md" | "vendor/MANIFEST"))
+        .map(|n| n.into_owned())
+        .collect();
     let Some(manifest) = manifest else {
         assert!(files.is_empty(), "vendored files without a MANIFEST: {files:?}");
         skipped("no vendored files yet (htmx and its SSE extension are to come from the owner)");
@@ -227,7 +316,8 @@ fn vendored_files_match_their_recorded_hashes() {
     for line in manifest.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
         let parts: Vec<&str> = line.split_whitespace().collect();
         assert_eq!(parts.len(), 3, "MANIFEST line `file version sha256`: {line}");
-        let f = Assets::get(&format!("vendor/{}", parts[0])).unwrap_or_else(|| panic!("MANIFEST names a file that is not embedded: {}", parts[0]));
+        let f = Assets::get(&format!("vendor/{}", parts[0]))
+            .unwrap_or_else(|| panic!("MANIFEST names a file that is not embedded: {}", parts[0]));
         let got: String = Sha256::digest(f.data.as_ref()).iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(got, parts[2], "{}: the embedded bytes are not the recorded ones", parts[0]);
         assert!(!parts[1].is_empty());
@@ -253,18 +343,41 @@ async fn vendored_scripts_are_loaded_only_when_they_are_there() {
 async fn the_list_shows_resources_holders_links_and_puts_mine_first() {
     let ui = Ui::world().await;
     ui.api("bob", "users", "POST", "/api/v1/resources/ws02/reservations", json!({"purpose": "bobs work"})).await;
-    ui.api("alice", "users", "POST", "/api/v1/resources/ws02/reservations", json!({"purpose": "latency tests", "until": "2027-01-15T10:00:00Z"})).await;
+    ui.api(
+        "alice",
+        "users",
+        "POST",
+        "/api/v1/resources/ws02/reservations",
+        json!({"purpose": "latency tests", "until": "2027-01-15T10:00:00Z"}),
+    )
+    .await;
     let p = ui.get("alice", "users", "/").await;
     assert_eq!(p.status, StatusCode::OK);
     let b = &p.body;
-    for want in ["Workstation 01", "ws02", "rt03", "bobs work", "latency tests", "(alice)", "(bob)", "open-ended", "datetime=\"2027-01-15T10:00:00Z\"", "href=\"/resources/ws01\"", "2 places", "room"] {
+    for want in [
+        "Workstation 01",
+        "ws02",
+        "rt03",
+        "bobs work",
+        "latency tests",
+        "(alice)",
+        "(bob)",
+        "open-ended",
+        "datetime=\"2027-01-15T10:00:00Z\"",
+        "href=\"/resources/ws01\"",
+        "2 places",
+        "room",
+    ] {
         assert!(b.contains(want) || want == "room", "{want}\n{b}");
     }
     assert!(b.contains("href=\"https://grafana.example.org/d/node?var-host=ws01\" rel=\"noopener noreferrer\" target=\"_blank\">Dashboard</a>"), "{b}");
     assert!(!b.contains("ftp://"), "the link that is not http(s) is dropped");
     assert!(b.find("ws02").unwrap() < b.find("Workstation 01").unwrap(), "mine first, whatever the register's order");
     assert!(b.contains("card mine"));
-    assert!(ui.get("bob", "users", "/").await.body.find("ws02").unwrap() < ui.get("bob", "users", "/").await.body.find("Workstation 01").unwrap());
+    assert!(
+        ui.get("bob", "users", "/").await.body.find("ws02").unwrap()
+            < ui.get("bob", "users", "/").await.body.find("Workstation 01").unwrap()
+    );
     // filters
     let free = ui.get("alice", "users", "/?state=free").await.body;
     assert!(free.contains("Workstation 01") && !free.contains("bobs work"));
@@ -276,7 +389,10 @@ async fn the_list_shows_resources_holders_links_and_puts_mine_first() {
     assert!(lab.contains("value=\"room=r101\""));
     assert_eq!(ui.get("alice", "users", "/?state=weird").await.status, StatusCode::BAD_REQUEST);
     assert_eq!(ui.get("alice", "users", "/?label=novalue").await.status, StatusCode::BAD_REQUEST);
-    assert!(p.body.contains("sse-connect=\"/api/v1/events\"") && p.body.contains("hx-trigger=\"sse:change, place:changed from:body\""));
+    assert!(
+        p.body.contains("sse-connect=\"/api/v1/events\"")
+            && p.body.contains("hx-trigger=\"sse:change, place:changed from:body\"")
+    );
 }
 
 #[tokio::test]
@@ -291,7 +407,10 @@ async fn a_holder_is_shown_an_administrators_release_on_the_next_visit() {
     let r = ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({})).await;
     let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
     ui.api("alice", "users", "DELETE", &format!("/api/v1/reservations/{rid}"), json!({})).await;
-    assert!(!ui.get("alice", "users", "/").await.body.contains("ended by an administrator"), "one's own release is no news");
+    assert!(
+        !ui.get("alice", "users", "/").await.body.contains("ended by an administrator"),
+        "one's own release is no news"
+    );
 }
 
 #[tokio::test]
@@ -313,7 +432,21 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
     ui.api("alice", "users", "PATCH", &format!("/api/v1/reservations/{rid}"), json!({"share": ["bob"]})).await;
     let mine = ui.get("alice", "users", "/resources/ws01").await.body;
-    for want in [&format!("hx-patch=\"/api/v1/reservations/{rid}\""), "Set end", "No end", "Share", "Hand over", "Release</button>", "Stop sharing", "hx-confirm=\"Release Workstation 01?\"", "Shared with:", "name=\"until\"", "name=\"share\"", "name=\"hand_over\"", "hx-put=\"/api/v1/resources/ws01/note\""] {
+    for want in [
+        &format!("hx-patch=\"/api/v1/reservations/{rid}\""),
+        "Set end",
+        "No end",
+        "Share",
+        "Hand over",
+        "Release</button>",
+        "Stop sharing",
+        "hx-confirm=\"Release Workstation 01?\"",
+        "Shared with:",
+        "name=\"until\"",
+        "name=\"share\"",
+        "name=\"hand_over\"",
+        "hx-put=\"/api/v1/resources/ws01/note\"",
+    ] {
         assert!(mine.contains(want), "{want}");
     }
     assert!(!mine.contains("Reserve</h2>") && !mine.contains(">Reserve</button>"), "held by me: no reserve form");
@@ -329,15 +462,32 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     // an administrator can release another's, with a confirmation that names the holder
     ui.api("bob", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "q"})).await;
     let admin = ui.get("boss", "site-admins", "/resources/ws01").await.body;
-    assert!(admin.contains("Release (administrator)") && admin.contains("Release bob&#39;s reservation of Workstation 01? They will see that it was ended."), "{admin}");
+    assert!(
+        admin.contains("Release (administrator)")
+            && admin.contains("Release bob&#39;s reservation of Workstation 01? They will see that it was ended."),
+        "{admin}"
+    );
     assert!(admin.contains("Retire") && admin.contains("hx-confirm=\"Retire Workstation 01?"));
     let wsadmin = ui.get("walt", "ws-admins", "/resources/ws01").await.body;
-    assert!(wsadmin.contains("Release (administrator)") && !wsadmin.contains("Retire Workstation"), "a resource administrator may release but not retire");
+    assert!(
+        wsadmin.contains("Release (administrator)") && !wsadmin.contains("Retire Workstation"),
+        "a resource administrator may release but not retire"
+    );
     // history, attributes, labels, retired
-    assert!(admin.contains("<td>reserved</td>") && admin.contains("<td>web</td>") && admin.contains("16 cores") && admin.contains("label room"));
+    assert!(
+        admin.contains("<td>reserved</td>")
+            && admin.contains("<td>web</td>")
+            && admin.contains("16 cores")
+            && admin.contains("label room")
+    );
     ui.boss("DELETE", "/api/v1/resources/ws01", json!({})).await;
     let retired = ui.get("boss", "site-admins", "/resources/ws01").await.body;
-    assert!(retired.contains("This resource is retired") && retired.contains("Bring back") && retired.contains("&#34;retired&#34;:false"), "{retired}");
+    assert!(
+        retired.contains("This resource is retired")
+            && retired.contains("Bring back")
+            && retired.contains("&#34;retired&#34;:false"),
+        "{retired}"
+    );
     assert!(!ui.get("carol", "users", "/resources/ws01").await.body.contains(">Reserve</button>"));
     assert_eq!(ui.get("alice", "users", "/resources/nope").await.status, StatusCode::NOT_FOUND);
     assert_eq!(ui.get("alice", "users", "/resources/a/b").await.status, StatusCode::NOT_FOUND);
@@ -348,18 +498,32 @@ async fn the_status_panel_is_there_for_a_resource_with_a_source_and_absent_witho
     let source = json!({"query": "up", "facts": {"cpus": "node_cpus", "kernel": {"query": "node_uname_info", "label": "release"}}});
     let board = Arc::new(StatusBoard::new(Duration::from_secs(60)));
     let facts = BTreeMap::from([("cpus".to_owned(), Some("<b>16</b>".to_owned())), ("kernel".to_owned(), None)]);
-    board.keep("ws01", &serde_json::from_value(source.clone()).unwrap(), Instant::now(), Shown { state: State::Down, facts });
+    board.keep(
+        "ws01",
+        &serde_json::from_value(source.clone()).unwrap(),
+        Instant::now(),
+        Shown { state: State::Down, facts },
+    );
     let ui = Ui::with_status(board);
     ui.boss("POST", "/api/v1/resources", json!({"id": "ws01", "kind": "workstation", "status": source})).await;
     ui.boss("POST", "/api/v1/resources", json!({"id": "ws02", "kind": "workstation"})).await;
     let with = ui.get("alice", "users", "/resources/ws01").await.body;
-    for want in ["<h2>Status</h2>", "<span class=\"badge down\">down</span>", "<dt>cpus</dt><dd>&#60;b&#62;16&#60;/b&#62;</dd>", "<dt>kernel</dt><dd>unknown</dd>"] {
+    for want in [
+        "<h2>Status</h2>",
+        "<span class=\"badge down\">down</span>",
+        "<dt>cpus</dt><dd>&#60;b&#62;16&#60;/b&#62;</dd>",
+        "<dt>kernel</dt><dd>unknown</dd>",
+    ] {
         assert!(with.contains(want), "{want}\n{with}");
     }
     let without = ui.get("alice", "users", "/resources/ws02").await.body;
     assert!(!without.contains("<h2>Status</h2>") && !without.contains("data-status"), "{without}");
     let list = ui.get("alice", "users", "/").await.body;
-    assert_eq!(list.matches("<span class=\"badge down\">status down</span>").count(), 1, "on the card of the resource with a source, and on no other\n{list}");
+    assert_eq!(
+        list.matches("<span class=\"badge down\">status down</span>").count(),
+        1,
+        "on the card of the resource with a source, and on no other\n{list}"
+    );
 }
 
 #[tokio::test]
@@ -367,14 +531,35 @@ async fn the_admin_page_is_for_tokens_and_for_administrators_the_rest() {
     let ui = Ui::world().await;
     let p = ui.get("alice", "users", "/admin").await;
     assert_eq!(p.status, StatusCode::OK);
-    assert!(p.body.contains("New token for me") && p.body.contains("value=\"person:alice\"") && p.body.contains("data-secret-box"));
-    assert!(!p.body.contains("New read token") && !p.body.contains("New resource") && !p.body.contains("New host token"));
+    assert!(
+        p.body.contains("New token for me")
+            && p.body.contains("value=\"person:alice\"")
+            && p.body.contains("data-secret-box")
+    );
+    assert!(
+        !p.body.contains("New read token") && !p.body.contains("New resource") && !p.body.contains("New host token")
+    );
     let a = ui.get("boss", "site-admins", "/admin").await;
-    for want in ["New read token", "New host token", "data-prefix=\"host:\"", "New resource", "name=\"reserve_groups\" data-type=\"list\"", "hx-post=\"/api/v1/resources\"", "(administrator)"] {
+    for want in [
+        "New read token",
+        "New host token",
+        "data-prefix=\"host:\"",
+        "New resource",
+        "name=\"reserve_groups\" data-type=\"list\"",
+        "hx-post=\"/api/v1/resources\"",
+        "(administrator)",
+    ] {
         assert!(a.body.contains(want), "{want}");
     }
     // the token forms make the same request: the page script tells their fields apart by the mark
-    let marks: Vec<String> = a.body.split("<form ").skip(1).map(|c| format!(" {}", c.split('>').next().unwrap())).filter(|t| attr(t, "hx-post").as_deref() == Some("/api/v1/tokens")).map(|t| attr(&t, "data-form").unwrap_or_default()).collect();
+    let marks: Vec<String> = a
+        .body
+        .split("<form ")
+        .skip(1)
+        .map(|c| format!(" {}", c.split('>').next().unwrap()))
+        .filter(|t| attr(t, "hx-post").as_deref() == Some("/api/v1/tokens"))
+        .map(|t| attr(&t, "data-form").unwrap_or_default())
+        .collect();
     assert_eq!(marks, ["person", "read", "host"]);
     ui.api("alice", "users", "POST", "/api/v1/tokens", json!({"scope": "person:alice"})).await;
     let t = ui.get("alice", "users", "/admin").await.body;
@@ -395,7 +580,15 @@ async fn no_identity_is_a_page_that_says_so_and_a_token_is_not_for_pages() {
     assert_eq!(p.status, StatusCode::BAD_REQUEST, "identity headers from another peer");
     let made = ui.boss("POST", "/api/v1/tokens", json!({"scope": "read"})).await;
     let secret = serde_json::from_str::<Value>(&made.body).unwrap()["secret"].as_str().unwrap().to_owned();
-    let p = ui.send(Entrance::Tcp("10.0.0.5".parse().unwrap()), "GET", "/", &[("Authorization", &format!("Bearer {secret}"))], None).await;
+    let p = ui
+        .send(
+            Entrance::Tcp("10.0.0.5".parse().unwrap()),
+            "GET",
+            "/",
+            &[("Authorization", &format!("Bearer {secret}"))],
+            None,
+        )
+        .await;
     assert_eq!(p.status, StatusCode::FORBIDDEN);
     assert!(p.body.contains("a token uses the API"));
     // the local socket may look too
@@ -411,7 +604,15 @@ async fn no_identity_is_a_page_that_says_so_and_a_token_is_not_for_pages() {
 async fn only_get_reaches_the_pages() {
     let ui = Ui::world().await;
     for m in ["POST", "PUT", "DELETE", "PATCH"] {
-        let p = ui.send(Entrance::Tcp("127.0.0.1".parse().unwrap()), m, "/", &[("Remote-User", "alice"), ("Content-Type", "application/json")], Some(json!({}))).await;
+        let p = ui
+            .send(
+                Entrance::Tcp("127.0.0.1".parse().unwrap()),
+                m,
+                "/",
+                &[("Remote-User", "alice"), ("Content-Type", "application/json")],
+                Some(json!({})),
+            )
+            .await;
         assert_eq!(p.status, StatusCode::NOT_FOUND, "{m}");
     }
 }
@@ -426,9 +627,29 @@ async fn nothing_from_outside_can_break_out_of_a_page() {
     ui.boss("POST", "/api/v1/resources", json!({"id": "evil1", "kind": "k", "name": "<img src=x onerror=alert(1)>", "labels": {"room": "</dd><b>x</b>"}, "reserve_groups": ["users"], "links": [{"title": attack, "url": "https://x/{{ labels.room }}"}], "attributes": {"a": quote}})).await;
     ui.api("alice", "users", "PUT", "/api/v1/resources/evil1/note", json!({"note": quote})).await;
     // a display name from the proxy
-    ui.send(Entrance::Tcp("127.0.0.1".parse().unwrap()), "GET", "/", &[("Remote-User", "mallory"), ("Remote-Groups", "users"), ("Remote-Name", "<b>M</b>\" x=\"")], None).await;
+    ui.send(
+        Entrance::Tcp("127.0.0.1".parse().unwrap()),
+        "GET",
+        "/",
+        &[("Remote-User", "mallory"), ("Remote-Groups", "users"), ("Remote-Name", "<b>M</b>\" x=\"")],
+        None,
+    )
+    .await;
     ui.api("mallory", "users", "POST", "/api/v1/resources/evil1/reservations", json!({"purpose": attack})).await;
-    ui.api("mallory", "users", "PATCH", &format!("/api/v1/reservations/{}", serde_json::from_str::<Value>(&ui.get("alice", "users", "/api/v1/resources/evil1").await.body).unwrap()["reservations"][0]["id"].as_str().unwrap()), json!({"share": ["alice"]})).await;
+    ui.api(
+        "mallory",
+        "users",
+        "PATCH",
+        &format!(
+                "/api/v1/reservations/{}",
+                serde_json::from_str::<Value>(&ui.get("alice", "users", "/api/v1/resources/evil1").await.body).unwrap()
+                    ["reservations"][0]["id"]
+                    .as_str()
+                    .unwrap()
+            ),
+        json!({"share": ["alice"]}),
+    )
+    .await;
     // (every request through the proxy states the name again: the last one stands)
     ui.get_with("mallory", "users", "/", &[("Remote-Name", "<b>M</b>\" x=\"")]).await;
     for path in ["/", "/resources/evil1", "/?kind=%3Cscript%3E&label=a%3D%22x", "/?kind=%22%3E%3Cscript%3E"] {
@@ -437,9 +658,17 @@ async fn nothing_from_outside_can_break_out_of_a_page() {
         for bad in ["<script>alert", "<img src=x", "</dd><b>", "<b>M</b>", "<b>x</b>"] {
             assert!(!b.contains(bad), "{path}: {bad}\n{b}");
         }
-        assert!(!b.contains("onmouseover=\"alert") && !b.contains("\" x=\""), "{path}: an attribute was broken out of\n{b}");
+        assert!(
+            !b.contains("onmouseover=\"alert") && !b.contains("\" x=\""),
+            "{path}: an attribute was broken out of\n{b}"
+        );
         if path == "/resources/evil1" {
-            assert!(b.contains("&#60;script&#62;alert(1)&#60;/script&#62;") && b.contains("&#60;img src=x onerror=alert(1)&#62;") && b.contains("&#60;b&#62;M&#60;/b&#62;"), "{b}");
+            assert!(
+                b.contains("&#60;script&#62;alert(1)&#60;/script&#62;")
+                    && b.contains("&#60;img src=x onerror=alert(1)&#62;")
+                    && b.contains("&#60;b&#62;M&#60;/b&#62;"),
+                "{b}"
+            );
             assert!(b.contains("&#34; onmouseover=&#34;alert(1)"), "{b}");
         }
     }
@@ -466,7 +695,10 @@ async fn control_and_bidirectional_characters_in_the_register_are_made_visible_n
     for path in ["/", "/resources/ws02"] {
         let p = ui.get("bob", "users", path).await;
         for c in p.body.chars() {
-            assert!(c == '\n' || c == '\r' || c == '\t' || (!c.is_control() && !p_ermit::text::is_bidi_mark(c)), "{path}: {c:?}");
+            assert!(
+                c == '\n' || c == '\r' || c == '\t' || (!c.is_control() && !p_ermit::text::is_bidi_mark(c)),
+                "{path}: {c:?}"
+            );
         }
         assert!(p.body.contains("\\u{202e}") && p.body.contains("\\u{85}"), "{path}");
     }
@@ -534,7 +766,9 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 
 /// The request an element asks htmx to make: `hx-post`, `hx-put`, `hx-patch` or `hx-delete`.
 fn hx_request(tag: &str) -> Option<(String, String)> {
-    ["post", "put", "patch", "delete"].iter().find_map(|m| attr(tag, &format!("hx-{m}")).map(|u| (m.to_ascii_uppercase(), u)))
+    ["post", "put", "patch", "delete"]
+        .iter()
+        .find_map(|m| attr(tag, &format!("hx-{m}")).map(|u| (m.to_ascii_uppercase(), u)))
 }
 
 fn forms(html: &str) -> Vec<Form> {
@@ -549,7 +783,11 @@ fn forms(html: &str) -> Vec<Form> {
             .filter(|t| t.starts_with("input"))
             .filter_map(|t| {
                 let t = format!(" {}", t);
-                Some((attr(&t, "name")?, attr(&t, "data-type").unwrap_or_else(|| "text".into()), attr(&t, "value").unwrap_or_default()))
+                Some((
+                    attr(&t, "name")?,
+                    attr(&t, "data-type").unwrap_or_else(|| "text".into()),
+                    attr(&t, "value").unwrap_or_default(),
+                ))
             })
             .collect();
         out.push(Form { api, method, fields });
@@ -592,7 +830,13 @@ async fn every_form_and_button_of_the_pages_names_a_route_and_members_the_api_ta
     let rid = serde_json::from_str::<Value>(&r.body).unwrap()["id"].as_str().unwrap().to_owned();
     ui.api("alice", "users", "PATCH", &format!("/api/v1/reservations/{rid}"), json!({"share": ["bob"]})).await;
     let mut pages = String::new();
-    for (w, g, p) in [("alice", "users", "/resources/ws01"), ("boss", "site-admins", "/resources/ws01"), ("boss", "site-admins", "/admin"), ("alice", "users", "/admin"), ("bob", "users", "/resources/ws02")] {
+    for (w, g, p) in [
+        ("alice", "users", "/resources/ws01"),
+        ("boss", "site-admins", "/resources/ws01"),
+        ("boss", "site-admins", "/admin"),
+        ("alice", "users", "/admin"),
+        ("bob", "users", "/resources/ws02"),
+    ] {
         pages.push_str(&ui.get(w, g, p).await.body);
     }
     let all = forms(&pages);
@@ -621,10 +865,16 @@ async fn every_form_and_button_of_the_pages_names_a_route_and_members_the_api_ta
         let body = body_of(f);
         let fresh = Ui::world().await;
         fresh.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "p"})).await;
-        let rid2 = serde_json::from_str::<Value>(&fresh.get("alice", "users", "/api/v1/resources/ws01").await.body).unwrap()["reservations"][0]["id"].as_str().unwrap().to_owned();
+        let rid2 = serde_json::from_str::<Value>(&fresh.get("alice", "users", "/api/v1/resources/ws01").await.body)
+            .unwrap()["reservations"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let api = f.api.replace(&rid, &rid2);
         let person_token = body["scope"].as_str().is_some_and(|s| s.starts_with("person:"));
-        let admin_route = (api.contains("/api/v1/resources") && !api.contains("/reservations") && !api.ends_with("/note")) || (api.contains("/tokens") && !person_token);
+        let admin_route =
+            (api.contains("/api/v1/resources") && !api.contains("/reservations") && !api.ends_with("/note"))
+                || (api.contains("/tokens") && !person_token);
         let own = body["scope"].as_str().and_then(|s| s.strip_prefix("person:")).map(str::to_owned);
         let (who, groups) = match (&own, admin_route) {
             (Some(l), _) if l == "boss" => ("boss", "site-admins"),
@@ -638,7 +888,12 @@ async fn every_form_and_button_of_the_pages_names_a_route_and_members_the_api_ta
             for (name, _, _) in &f.fields {
                 let one = json!({ name.clone(): body[name].clone() });
                 let r = fresh.api(who, groups, &f.method, &api, one).await;
-                assert!(!r.body.contains("wrong, unknown or missing") && !r.body.contains("exactly one"), "{} {api} {name}: {}", f.method, r.body);
+                assert!(
+                    !r.body.contains("wrong, unknown or missing") && !r.body.contains("exactly one"),
+                    "{} {api} {name}: {}",
+                    f.method,
+                    r.body
+                );
             }
             continue;
         }
@@ -665,10 +920,18 @@ async fn the_pages_are_wired_to_htmx_and_its_sse_extension_and_to_nothing_unsafe
     let ui = Ui::world().await;
     let r = ui.api("alice", "users", "POST", "/api/v1/resources/ws01/reservations", json!({"purpose": "p"})).await;
     let _ = r;
-    for (who, groups, path) in [("alice", "users", "/"), ("alice", "users", "/resources/ws01"), ("boss", "site-admins", "/admin"), ("alice", "users", "/?kind=workstation&state=held")] {
+    for (who, groups, path) in [
+        ("alice", "users", "/"),
+        ("alice", "users", "/resources/ws01"),
+        ("boss", "site-admins", "/admin"),
+        ("alice", "users", "/?kind=workstation&state=held"),
+    ] {
         let b = ui.get(who, groups, path).await.body;
         // the scripts, in the order that works: htmx, the extension, ours
-        let order: Vec<usize> = ["/assets/vendor/htmx.min.js", "/assets/vendor/sse.js", "/assets/app.js"].iter().map(|s| b.find(s).unwrap_or_else(|| panic!("{path}: {s}"))).collect();
+        let order: Vec<usize> = ["/assets/vendor/htmx.min.js", "/assets/vendor/sse.js", "/assets/app.js"]
+            .iter()
+            .map(|s| b.find(s).unwrap_or_else(|| panic!("{path}: {s}")))
+            .collect();
         assert!(order[0] < order[1] && order[1] < order[2], "{path}");
         assert!(b.contains("<body hx-ext=\"place-json\">"), "{path}");
         assert!(b.contains("sse-connect=\"/api/v1/events\""), "{path}");
@@ -679,13 +942,40 @@ async fn the_pages_are_wired_to_htmx_and_its_sse_extension_and_to_nothing_unsafe
         // the settings that keep htmx from doing anything the policy would not allow
         let cfg = b.split("name=\"htmx-config\" content='").nth(1).unwrap().split('\'').next().unwrap();
         let cfg: Value = serde_json::from_str(cfg).unwrap();
-        assert_eq!((cfg["allowEval"].clone(), cfg["includeIndicatorStyles"].clone(), cfg["selfRequestsOnly"].clone(), cfg["historyEnabled"].clone(), cfg["methodsThatUseUrlParams"].clone()), (json!(false), json!(false), json!(true), json!(false), json!(["get"])), "{path}");
+        assert_eq!(
+            (
+                cfg["allowEval"].clone(),
+                cfg["includeIndicatorStyles"].clone(),
+                cfg["selfRequestsOnly"].clone(),
+                cfg["historyEnabled"].clone(),
+                cfg["methodsThatUseUrlParams"].clone()
+            ),
+            (json!(false), json!(false), json!(true), json!(false), json!(["get"])),
+            "{path}"
+        );
         // htmx features that need eval or reach elsewhere are not used
-        for bad in ["hx-on", "hx-vals", "hx-headers", "hx-boost", "hx-ws", "ws-connect", "hx-history", "hx-disable", "javascript:", "js:"] {
+        for bad in [
+            "hx-on",
+            "hx-vals",
+            "hx-headers",
+            "hx-boost",
+            "hx-ws",
+            "ws-connect",
+            "hx-history",
+            "hx-disable",
+            "javascript:",
+            "js:",
+        ] {
             assert!(!b.contains(bad), "{path}: {bad}");
         }
         // every request an element makes updates nothing by itself, and says it is ours
-        for chunk in b.split("hx-post=\"").skip(1).chain(b.split("hx-patch=\"").skip(1)).chain(b.split("hx-put=\"").skip(1)).chain(b.split("hx-delete=\"").skip(1)) {
+        for chunk in b
+            .split("hx-post=\"")
+            .skip(1)
+            .chain(b.split("hx-patch=\"").skip(1))
+            .chain(b.split("hx-put=\"").skip(1))
+            .chain(b.split("hx-delete=\"").skip(1))
+        {
             let tag = chunk.split('>').next().unwrap();
             assert!(tag.contains("hx-swap=\"none\"") && tag.contains("data-act"), "{path}: {tag}");
             assert!(tag.starts_with("/api/v1/"), "{path}: only the API is asked");

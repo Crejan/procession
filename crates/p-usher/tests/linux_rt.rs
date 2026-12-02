@@ -173,7 +173,9 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
     let (root, none, all) = (Root::system(), CpuSet::new(), online.clone());
     let mut events = Vec::new();
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) && !events.iter().any(|e: &WatchdogEvent| e.kind == WatchdogKind::Demoted) {
+    while started.elapsed() < Duration::from_secs(10)
+        && !events.iter().any(|e: &WatchdogEvent| e.kind == WatchdogKind::Demoted)
+    {
         thread::sleep(Duration::from_millis(100));
         let threads = sample(&root).into_iter().filter(|t| t.tgid == own).collect();
         events.extend(sentinel.check(Check {

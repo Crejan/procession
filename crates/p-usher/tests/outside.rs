@@ -53,7 +53,12 @@ fn a_hostile_thread_name_is_escaped_in_the_log_the_mail_and_the_metrics() {
     let rec = Recorder::new(false);
     let mut engine = Engine::new(
         settings(Mode::Report),
-        env(ProcFs::new(d.path().join("proc"), fixtures().join("sys")), FakeSetter::default(), &clock, vec![Box::new(rec.clone())]),
+        env(
+            ProcFs::new(d.path().join("proc"), fixtures().join("sys")),
+            FakeSetter::default(),
+            &clock,
+            vec![Box::new(rec.clone())],
+        ),
     );
     let events = engine.tick().unwrap();
     let ev = events.iter().find(|e| e.tid == 101).expect("the hostile thread is dealt with");
@@ -84,11 +89,18 @@ fn assert_no_internal(what: &str, out: &str) {
     for (i, _) in chars.iter().enumerate().filter(|(_, c)| **c == ESC) {
         let next = chars.get(i + 1).copied();
         assert!(next != Some(ESC), "{what}: a doubled ESC (internal form) reached the output");
-        assert!(next.is_none_or(|n| stands_for_byte(n).is_none()), "{what}: an encoded invalid byte reached the output");
+        assert!(
+            next.is_none_or(|n| stands_for_byte(n).is_none()),
+            "{what}: an encoded invalid byte reached the output"
+        );
         assert_eq!(next, Some('B'), "{what}: an ESC that is not the genuine one");
     }
     assert_eq!(chars.iter().filter(|c| **c == ESC).count(), out.matches("A\u{10FFFF}B").count(), "{what}");
-    assert_eq!(out.matches("C\\x{ff}D").count() + out.matches("C\\\\x{ff}D").count(), out.matches("A\u{10FFFF}B").count(), "{what}: the invalid byte is not shown as its escape");
+    assert_eq!(
+        out.matches("C\\x{ff}D").count() + out.matches("C\\\\x{ff}D").count(),
+        out.matches("A\u{10FFFF}B").count(),
+        "{what}: the invalid byte is not shown as its escape"
+    );
 }
 
 #[test]
@@ -109,7 +121,12 @@ fn the_internal_markers_never_reach_the_log_the_mail_or_the_metrics() {
     let clock = clock();
     let mut engine = Engine::new(
         settings(Mode::Report),
-        env(ProcFs::new(d.path().join("proc"), fixtures().join("sys")), FakeSetter::default(), &clock, vec![Box::new(Recorder::new(false))]),
+        env(
+            ProcFs::new(d.path().join("proc"), fixtures().join("sys")),
+            FakeSetter::default(),
+            &clock,
+            vec![Box::new(Recorder::new(false))],
+        ),
     );
     let events = engine.tick().unwrap();
     let ev = events.iter().find(|e| e.tid == 101).unwrap();
