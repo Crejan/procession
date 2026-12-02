@@ -152,15 +152,38 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
+/// The longest path a Unix socket can be bound at here: `sun_path` holds it and its end.
+fn socket_path_max() -> usize {
+    // SAFETY: plain data for which all-zero is valid.
+    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_path.len() - 1
+}
+
+/// Refuses a socket directory whose path leaves no room for the longest socket pledge binds in it: the private SSH agent
+/// socket of an issuing, which is bound only when a certificate is issued.
+fn check_socket_dir_fits(sockets: &Path) -> Result<()> {
+    let (longest, max) = (crate::issue::socket_path_len(sockets), socket_path_max());
+    if longest > max {
+        return Err(Error::Refused(format!(
+            "the socket directory is too long: a socket's path has at most {max} bytes here, and the longest pledge \
+             binds in it would have {longest}; give a shorter one with --socket-dir, not {}",
+            sockets.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Runs until killed.
 ///
 /// # Errors
 ///
-/// Whatever stops it from starting: a directory that is not private, a
-/// record another pledge serve holds, a key that cannot be loaded.
+/// Whatever stops it from starting: a socket directory with too long a path, a
+/// directory that is not private, a record another pledge serve holds, a key
+/// that cannot be loaded.
 pub fn run(config: Config) -> Result<()> {
     // Every signature is checked, and every delegation issued, by one ssh-keygen: the system's, at its fixed path.
     p_act::keygen::Keygen::system().map_err(|e| Error::Refused(e.to_string()))?;
+    check_socket_dir_fits(&config.paths.sockets)?;
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
     eprintln!("{}", if settings.key_holder.is_some() { HOLDER_NOTICE } else { WARNING });

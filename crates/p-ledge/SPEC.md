@@ -628,6 +628,13 @@ local service ────┴──> service.sock ──────┤─ dialo
 taking a connection, is what anything that waits for pledge may rely on; one
 socket taking a connection says nothing about the others.
 
+A socket's path is limited by the system (103 bytes on macOS, 107 on Linux).
+The longest socket pledge binds is the private SSH agent socket of an
+issuing, `issue-<16 hex digits>/issue.sock` in the socket directory, bound
+only when a certificate is issued. `pledge serve` refuses to start (exit
+code 3) if the socket directory's path leaves no room for it, and names the
+limit, the directory and `--socket-dir`.
+
 - **The process that holds the keys parses nothing.** Signing requests and
   requests are read and checked in a separate process without access to
   keys; the key holder receives what to sign and with which key. This keeps

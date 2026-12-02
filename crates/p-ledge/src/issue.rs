@@ -111,6 +111,15 @@ fn random_name() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The private SSH agent's socket in the directory of one issuing.
+const SOCKET: &str = "issue.sock";
+
+/// How long the path of that socket is with `work_dir`: the same at every issuing, and the longest path pledge binds a
+/// socket at.
+pub(crate) fn socket_path_len(work_dir: &Path) -> usize {
+    work_dir.join(format!("issue-{:016x}", 0)).join(SOCKET).as_os_str().len()
+}
+
 fn keygen(args: &[&std::ffi::OsStr], env_agent: Option<&Path>) -> Result<(), IssueError> {
     // The system's ssh-keygen at its fixed path, checked once, with a cleared environment; the only variable added
     // is the private agent socket for the signing.
@@ -248,7 +257,7 @@ fn issue_with(
     // The private SSH agent, for this one issuing.
     fs::write(path("delegation.pub"), format!("{}\n", delegation.public_line()))
         .map_err(io("writing the delegation key"))?;
-    let socket = path("issue.sock");
+    let socket = path(SOCKET);
     let listener = UnixListener::bind(&socket).map_err(io("binding the private SSH agent socket"))?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(io("protecting the socket"))?;
     let stop = Arc::new(AtomicBool::new(false));
