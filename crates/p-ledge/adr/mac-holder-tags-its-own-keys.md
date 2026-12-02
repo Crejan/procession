@@ -2,7 +2,7 @@
 id: mac-holder-tags-its-own-keys
 title: The key holder on a Mac tells its own keys from planted ones by a tag made with a secret of its own
 date: 2026-12-01
-status: proposed
+status: accepted
 ---
 
 # The key holder on a Mac tells its own keys from planted ones by a tag made with a secret of its own

@@ -3,7 +3,7 @@
 //
 // An item's access list keeps other programs from reading it, not from deleting it or putting another in its place.
 // So the holder keeps one secret of its own, and every item it makes for a key carries a tag made with it: an item
-// without a good tag is no key (ADR draft mac-holder-tags-its-own-keys).
+// without a good tag is no key (ADR mac-holder-tags-its-own-keys).
 //
 // A key is two items, both named by the SHA-256 of its public blob: its description with a tag, and its description
 // once more with its handle and a tag over both. Either one alone shows that the key is the holder's own; only both,
