@@ -155,14 +155,14 @@ mod sqlite {
         seeded(&path, 2, 2);
         {
             let core = Core::new(SqliteStore::open(&path).unwrap(), policy());
-            let r = core.reserve(&user("u0"), "ws01", "ünï — 日本", Some(t(900)), t(1)).unwrap();
+            let r = core.reserve(&user("u0"), "ws01", "ünï \u{2014} 日本", Some(t(900)), t(1)).unwrap();
             core.share(&user("u0"), r.id, &["u1".into()], t(2)).unwrap();
             core.edit_note(&user("u1"), "ws01", "a note", t(3)).unwrap();
         }
         let core = Core::new(SqliteStore::open(&path).unwrap(), policy());
         let rs = core.reservations("ws01").unwrap();
         assert_eq!(rs.len(), 1);
-        assert_eq!((rs[0].purpose.as_str(), rs[0].shared_with.clone(), rs[0].until, rs[0].since), ("ünï — 日本", vec!["u1".to_owned()], Some(t(900)), t(1)));
+        assert_eq!((rs[0].purpose.as_str(), rs[0].shared_with.clone(), rs[0].until, rs[0].since), ("ünï \u{2014} 日本", vec!["u1".to_owned()], Some(t(900)), t(1)));
         assert_eq!(core.resource("ws01").unwrap().note, "a note");
         let kinds: Vec<_> = core.history("ws01").unwrap().iter().map(|e| e.kind).collect();
         assert_eq!(kinds, vec![EventKind::ResourceCreated, EventKind::Reserved, EventKind::Shared, EventKind::NoteEdited]);
