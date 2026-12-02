@@ -1,6 +1,6 @@
 #!/bin/sh
-# Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep, exit 1 if
-# any step failed.
+# Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep (without
+# TMPDIR: a new directory /tmp/sweep.*, named at the start), exit 1 if any step failed.
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
 #                                          round over the workspace, the p-reserve engine tests, clippy and the clippy
@@ -18,8 +18,13 @@ case "$1" in
   --since) since=$2; [ -n "$since" ] || { echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2; } ;;
   *) echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2 ;;
 esac
-out="$TMPDIR/sweep"
-mkdir -p "$out"
+if [ -n "$TMPDIR" ]; then
+  out="$TMPDIR/sweep"
+  mkdir -p "$out" || exit 2
+else
+  out=$(mktemp -d /tmp/sweep.XXXXXX) || exit 2
+  echo "logs: $out"
+fi
 git log --oneline -1
 date
 failed=0
