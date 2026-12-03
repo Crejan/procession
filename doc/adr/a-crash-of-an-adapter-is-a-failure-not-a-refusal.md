@@ -2,7 +2,7 @@
 id: a-crash-of-an-adapter-is-a-failure-not-a-refusal
 title: An adapter's exit 1 is a refusal only with its reason; a crash is a failure
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # An adapter's exit 1 is a refusal only with its reason; a crash is a failure
@@ -48,7 +48,8 @@ ending the process from inside it skips `finally` blocks and flushing.
 
 ## Decision
 
-Proposed: option C.
+Decided by the operator on 2026-12-03, option C ("C, the core reads exit 1
+without a message as a failure, in every language").
 
 - Exit 1 with a `{"message": ...}` on stdout is a refusal, with that
   message as its reason.
