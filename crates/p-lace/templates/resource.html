@@ -56,9 +56,8 @@
 {% if let Some(l) = d.log %}<pre>{{ l }}</pre>{% endif %}
 {% endfor %}
 {% endfor %}
-{% if has_results %}
+{# Always there: a result may arrive, or be carried over, after a refresh that offers no such action any more. #}
 <div data-secret-box hidden><p>Result (shown here only):</p><pre id="secret"></pre><p><a data-open hidden rel="noopener noreferrer" target="_blank">Open in a new window</a></p></div>
-{% endif %}
 
 <h2>Note</h2>
 <p>{% if r.note.is_empty() %}<span class="muted">none</span>{% else %}{{ r.note }}{% endif %}</p>

@@ -13,9 +13,13 @@ class Elt {
     this.parent = null;
     this.hidden = 'hidden' in this.attrs;
     this.textContent = '';
+    this.heard = {};
     Object.assign(this, props);
   }
   get id() { return this.attrs.id; }
+  get isConnected() { return this === body || (!!this.parent && this.parent.isConnected); }
+  // As a browser: adding the same listener twice keeps one.
+  addEventListener(name, fn) { (this.heard[name] = this.heard[name] || new Set()).add(fn); }
   getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
   hasAttribute(n) { return n in this.attrs; }
   add(...kids) { kids.forEach((k) => { k.parent = this; this.kids.push(k); }); return this; }
@@ -45,6 +49,11 @@ global.document = {
   getElementById: (id) => body.querySelector('#' + id),
 };
 
+// An event at `e`: its own listeners hear it, and the document only while `e` is in it.
+function tell(e, name, detail) {
+  (e.heard[name] || []).forEach((fn) => fn({ detail }));
+  if (e.isConnected && handlers[name]) { handlers[name]({ detail }); }
+}
 // htmx at a refresh of `#content`, as far as the script meets it. An event asks for the refresh; the script listens
 // capturing, so it hears the event before htmx acts on it. htmx then tells `htmx:beforeRequest` on the content, or,
 // while a refresh is under way, queues the request on that content and loses it with it. At the answer it tells
@@ -53,9 +62,10 @@ global.document = {
 let under = null;
 let fetched = 0;
 function put(content) {
-  body.kids.forEach((k) => { k.parent = null; });
+  const around = body.kids.filter((k) => k.id !== 'content');
+  body.kids.filter((k) => k.id === 'content').forEach((k) => { k.parent = null; });
   body.kids = [];
-  body.add(content);
+  body.add(...around, content);
   document.activeElement = body;
   return content;
 }
@@ -64,24 +74,54 @@ function ask(name) {
   if (under) { return; }
   under = document.getElementById('content');
   fetched += 1;
-  handlers['htmx:beforeRequest']({ detail: { elt: under, requestConfig: { elt: under } } });
+  tell(under, 'htmx:beforeRequest', { elt: under, requestConfig: { elt: under } });
 }
 function arrive(fresh) {
   const old = under;
   assert.ok(old, 'a refresh is under way');
   under = null;
-  handlers['htmx:beforeSwap']({ detail: { target: old } });
+  const requestConfig = { elt: old };
+  const swap = { target: old, requestConfig, shouldSwap: true, serverResponse: '<main><div id="content"></div></main>' };
+  tell(old, 'htmx:beforeSwap', swap);
+  assert.strictEqual(swap.shouldSwap, true, 'a page is put in place');
   put(fresh);
-  handlers['htmx:afterSwap']({ detail: { elt: fresh } });
-  handlers['htmx:afterRequest']({ detail: { elt: body, requestConfig: { elt: old }, successful: true, xhr: { status: 200, responseText: '' } } });
+  tell(fresh, 'htmx:afterSwap', { elt: fresh, requestConfig });
+  tell(body, 'htmx:afterRequest', { elt: body, requestConfig, successful: true, xhr: { status: 200, responseText: '' } });
   return fresh;
 }
-// The answer of an action. Its swap is `none`: htmx tells of a swap of the element itself, then of the answer.
-function answer(elt, successful, status, text) {
-  handlers['htmx:beforeSwap']({ detail: { target: elt } });
-  if (successful) { handlers['htmx:afterSwap']({ detail: { elt } }); }
-  handlers['htmx:afterRequest']({ detail: { elt, requestConfig: { elt }, successful, xhr: { status, responseText: text } } });
+// A refresh that brings no new content: refused with `status`, not sent at all (0), or answered with `text`, which is not
+// the page. Returns whether htmx would still swap.
+function fail(status, text) {
+  const old = under;
+  assert.ok(old, 'a refresh is under way');
+  under = null;
+  const requestConfig = { elt: old };
+  const xhr = { status, responseText: text || '' };
+  const detail = { elt: old, requestConfig, xhr };
+  const swap = { target: old, requestConfig, xhr, shouldSwap: status === 200, serverResponse: text || '' };
+  if (status) { tell(old, 'htmx:beforeSwap', swap); }
+  if (status >= 400) { tell(old, 'htmx:responseError', detail); }
+  tell(old, 'htmx:afterRequest', Object.assign({ successful: status ? status < 400 : undefined }, detail));
+  if (!status) { tell(old, 'htmx:sendError', detail); }
+  return swap.shouldSwap;
 }
+// An action: htmx tells of its request, and returns here what tells of its answer. The swap is `none`, its target is the
+// `#content` the element was in (`hx-target` is inherited), and htmx tells of that swap, then of the answer at the
+// element. An element a refresh has replaced by then is in no document: only its own listeners hear of it (read in
+// htmx.min.js: a parent is told only where the element leaves while its own answer is handled).
+function send(elt) {
+  const requestConfig = { elt };
+  const target = elt.closest('#content') || elt;
+  tell(elt, 'htmx:beforeRequest', { elt, requestConfig });
+  return (successful, status, text) => {
+    const xhr = { status, responseText: text || '' };
+    if (status) { tell(target, 'htmx:beforeSwap', { target, requestConfig, shouldSwap: successful, serverResponse: xhr.responseText }); }
+    if (successful) { tell(target, 'htmx:afterSwap', { elt: target, requestConfig }); }
+    tell(elt, 'htmx:afterRequest', { elt, requestConfig, successful: status ? successful : undefined, xhr });
+    if (!status) { tell(elt, 'htmx:sendError', { elt, requestConfig, xhr }); }
+  };
+}
+function answer(elt, successful, status, text) { send(elt)(successful, status, text); }
 
 global.window = {
   htmx: {
@@ -176,11 +216,17 @@ function listPage() {
   return content(new Elt('form', { method: 'get', action: '/' }).add(field('kind', ''), state));
 }
 
+// templates/base.html: the line of a refresh that failed, outside what refreshes.
+let stale = null;
 function page(c) {
   assert.strictEqual(under, null, 'the scenario before left no refresh open');
   calls.length = 0;
   fetched = 0;
-  return put(c);
+  body.kids = [];
+  put(c);
+  stale = new Elt('p', { id: 'stale', hidden: '' });
+  body.add(stale);
+  return c;
 }
 function the(root, name) {
   const found = root.querySelectorAll('[name]').filter((e) => e.attrs.name === name);
@@ -297,15 +343,76 @@ assert.strictEqual(window.htmx.config.defaultSettleDelay, 0, 'htmx wires the new
 
 // where an answer leads elsewhere, and what is not ours
 c = page(resourcePage('n', true));
-answer(form({ 'hx-post': '/api/v1/resources', 'data-after': 'goto:/' }), true, 201, '{}');
-answer(new Elt('div'), true, 200, '{}');
+const create = form({ 'hx-post': '/api/v1/resources', 'data-after': 'goto:/' });
+const plain = new Elt('div');
+c.add(create, plain);
+answer(create, true, 201, '{}');
+answer(plain, true, 200, '{}');
 assert.deepStrictEqual([calls, fetched], [[['goto', '/']], 0]);
 
-// a request that could not be sent: an action says so, a refresh is no refusal
-handlers['htmx:sendError']({ detail: { elt: c.querySelector('button') } });
+// a request that could not be sent
+c = page(resourcePage('n', true));
+answer(c.querySelector('button'), false, 0);
 assert.strictEqual(line().textContent, 'the server could not be reached');
-line().hidden = true;
-handlers['htmx:sendError']({ detail: { elt: c } });
-assert.strictEqual(line().hidden, true);
+
+// an answer that comes after a refresh has replaced its form is shown on the new content: a refusal ...
+c = page(resourcePage('n', true));
+type(the(c, 'hand_over'), 'nobodyknown');
+let later = send(the(c, 'hand_over').parent);
+ask('sse:change');
+c = arrive(resourcePage('n', false));
+later(false, 404, '{"error":{"code":"unknown-reservation","message":"it has ended"}}');
+assert.deepStrictEqual([line().textContent, line().hidden], ['unknown-reservation: it has ended', false]);
+ask('sse:change');
+arrive(resourcePage('n', false));
+assert.strictEqual(line().textContent, 'unknown-reservation: it has ended', 'and carried on from there');
+c = page(resourcePage('n', true));
+later = send(c.querySelector('button'));
+ask('sse:change');
+arrive(resourcePage('n', true));
+later(false, 0);
+assert.strictEqual(line().textContent, 'the server could not be reached');
+
+// ... a new secret ...
+c = page(adminPage(['person', 'read']));
+type(c.querySelectorAll('form')[0].kids[0], '2027-01-16T09:00');
+later = send(c.querySelectorAll('form')[0]);
+ask('sse:change');
+c = arrive(adminPage(['person', 'read']));
+later(true, 201, '{"secret":"place_late"}');
+assert.deepStrictEqual(secret(), ['place_late', false]);
+c = arrive(adminPage(['person', 'read']));
+assert.deepStrictEqual([secret(), values(c)], [['place_late', false], ['', '']], 'what was sent is no longer unsent in the form that took its place');
+
+// ... and a success, which leaves what was typed into the new form since
+c = page(resourcePage('old', true));
+type(the(c, 'note'), 'mine');
+later = send(the(c, 'note').parent);
+ask('sse:change');
+c = arrive(resourcePage('old', true));
+type(the(c, 'note'), 'mine and more');
+later(true, 200, '{}');
+assert.strictEqual(the(arrive(resourcePage('mine', true)), 'note').value, 'mine and more');
+
+// a refresh that fails leaves the content and says so, until one succeeds
+c = page(resourcePage('n', true));
+for (const [status, text, why] of [
+  [404, '<h1>Not possible</h1>', 'the server answered 404'],
+  [401, '<h1>No login</h1>', 'the server answered 401'],
+  [0, '', 'the server could not be reached'],
+  [200, '<form id="login"></form>', 'the answer was not this page'],
+]) {
+  stale.hidden = true;
+  ask('sse:change');
+  assert.strictEqual(fail(status, text), false, 'the content stays: ' + status);
+  assert.strictEqual(stale.hidden, false, why);
+  assert.ok(stale.textContent.includes(why), stale.textContent);
+  assert.strictEqual(line().hidden, true, 'a refresh that failed is no refusal');
+}
+answer(c.querySelector('button'), false, 503, '<html>');
+assert.strictEqual(stale.hidden, false, 'an action does not take the line away');
+ask('sse:change');
+arrive(resourcePage('n', true));
+assert.strictEqual(stale.hidden, true);
 
 console.log('app.js: all checks passed');

@@ -8,6 +8,7 @@
 //   page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
 // - A refresh replaces `#content` at every change. What the person has on the page and the server does not is carried
 //   over into the new content: unsent text, the focus and the cursor, a secret shown once, the line of the last refusal.
+//   An answer that comes after its form was replaced goes to the new content; a refresh that fails is said so.
 // - Times in the browser's time zone.
 (function () {
   function member(el, body) {
@@ -65,8 +66,9 @@
     return !!config && isContent(config.elt);
   }
 
+  // On the line of the box `elt` is in; of the page, where a refresh has taken `elt` out of it.
   function show(elt, text) {
-    var box = (elt.closest && elt.closest('[data-box]')) || document;
+    var box = (elt.isConnected !== false && elt.closest && elt.closest('[data-box]')) || document;
     var out = box.querySelector('.error');
     if (out) { out.textContent = text; out.hidden = !text; }
   }
@@ -131,6 +133,20 @@
     else { el.defaultValue = el.value; }
   }
 
+  // A form sent with success: from here on its fields show what the server has. Where a refresh has replaced the form,
+  // those are the fields now in its place that still hold what was sent.
+  function settle(elt) {
+    var sentFields = elt.querySelectorAll('[name]');
+    if (elt.isConnected !== false) { sentFields.forEach(sent); return; }
+    var content = document.getElementById('content');
+    if (!content) { return; }
+    var now = fields(content);
+    sentFields.forEach(function (el) {
+      var fresh = now[formKey(elt) + el.getAttribute('name')];
+      if (fresh && held(fresh) === held(el)) { sent(fresh); }
+    });
+  }
+
   // What the person has in `content` and the server does not.
   function take(content) {
     var by = fields(content);
@@ -184,7 +200,8 @@
     try { data = JSON.parse(xhr.responseText); } catch (e) { data = {}; }
     if (!evt.detail.successful) {
       var e = data && data.error ? data.error : {};
-      show(elt, (e.code || String(xhr.status)) + ': ' + (e.message || 'the server refused the request'));
+      show(elt, xhr.status ? (e.code || String(xhr.status)) + ': ' + (e.message || 'the server refused the request')
+        : 'the server could not be reached');
       return;
     }
     show(elt, '');
@@ -197,8 +214,7 @@
     if (after === 'result' && typeof data.result === 'string') {
       reveal(document, data.result, data.result_kind === 'url' || data.result_kind === 'secret-url');
     }
-    // Sent with success: from here on its fields show what the server has.
-    elt.querySelectorAll('[name]').forEach(sent);
+    settle(elt);
     window.htmx.trigger(document.body, 'place:changed');
   }
 
@@ -214,16 +230,32 @@
   }
   document.addEventListener('DOMContentLoaded', localTimes);
   document.addEventListener('htmx:afterSettle', localTimes);
-  // Of an action only: the line is carried over, and a refresh that failed is no refusal.
+  // A refresh that failed leaves the content as it is. A line outside what refreshes says so until one succeeds; it is
+  // no refusal of an action. An empty `why` takes it away.
+  function stale(why) {
+    var out = document.getElementById('stale');
+    if (!out) { return; }
+    out.textContent = why ? 'Not refreshed: ' + why + '. What is shown may be out of date; reload the page.' : '';
+    out.hidden = !why;
+  }
+  document.addEventListener('htmx:responseError', function (evt) {
+    if (ofRefresh(evt)) { stale('the server answered ' + evt.detail.xhr.status); }
+  });
   document.addEventListener('htmx:sendError', function (evt) {
-    if (evt.detail.elt && !isContent(evt.detail.elt)) { show(evt.detail.elt, 'the server could not be reached'); }
+    if (ofRefresh(evt)) { stale('the server could not be reached'); }
   });
 
   var kept = null;
   document.addEventListener('htmx:beforeSwap', function (evt) {
+    // An answer without `#content` (a proxy's login page, say) would take the content away.
+    if (ofRefresh(evt) && evt.detail.shouldSwap && !/\sid="content"/.test(evt.detail.serverResponse)) {
+      evt.detail.shouldSwap = false;
+      stale('the answer was not this page (the login may have lapsed)');
+    }
     kept = isContent(evt.detail.target) ? take(evt.detail.target) : null;
   });
-  document.addEventListener('htmx:afterSwap', function () {
+  document.addEventListener('htmx:afterSwap', function (evt) {
+    if (ofRefresh(evt)) { stale(''); }
     var content = document.getElementById('content');
     if (kept && content) { give(content, kept); }
     kept = null;
@@ -240,10 +272,13 @@
   document.addEventListener('sse:change', changed, true);
   document.addEventListener('place:changed', changed, true);
   document.addEventListener('htmx:beforeRequest', function (evt) {
-    if (ofRefresh(evt)) { under = true; }
+    if (ofRefresh(evt)) { under = true; return; }
+    // An action's answer is heard at its element: one a refresh has replaced by then tells the document nothing.
+    // (Adding the same listener again adds none.)
+    var elt = evt.detail.elt;
+    if (elt && elt.hasAttribute && elt.hasAttribute('data-act')) { elt.addEventListener('htmx:afterRequest', answered); }
   });
   document.addEventListener('htmx:afterRequest', function (evt) {
-    answered(evt);
     if (!ofRefresh(evt)) { return; }
     under = false;
     if (missed) {

@@ -11,7 +11,7 @@
 use askama::Template;
 use axum::http::StatusCode;
 use jiff::Timestamp;
-use p_lace_adapter::{FieldType, ResultKind};
+use p_lace_adapter::FieldType;
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 
@@ -324,8 +324,6 @@ struct ResourcePage {
     can_reserve: bool,
     history: Vec<EventV>,
     panels: Vec<PanelV>,
-    /// An offered action answers something.
-    has_results: bool,
 }
 
 struct TokenV {
@@ -543,11 +541,9 @@ fn resource_page(
         && (admin_here || actor.groups.iter().any(|g| r.reserve_groups.contains(g)));
     let panels: Vec<PanelV> =
         r.adapters.iter().map(|p| panel_v(p, &api, admin_here, !full && r.retired.is_none())).collect();
-    let has_results = r.adapters.iter().flat_map(|p| &p.actions).any(|a| a.result != ResultKind::None);
     let page = ResourcePage {
         site,
         panels,
-        has_results,
         refresh: format!("/resources/{}", enc(&r.id)),
         r: ResV {
             id: shown(&r.id, 64),

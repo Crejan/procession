@@ -36,4 +36,5 @@ button { cursor: pointer; border-color: var(--accent); color: var(--accent); }
 button.danger { border-color: var(--bad); color: var(--bad); }
 .error { color: var(--bad); margin: .4rem 0; }
 .notice { border: 1px solid var(--warn); color: var(--warn); border-radius: .4rem; padding: .4rem .6rem; margin: .6rem 0; }
+#stale { position: sticky; top: 0; background: var(--card); }
 pre { background: var(--card); border: 1px solid var(--line); padding: .5rem; overflow-x: auto; }

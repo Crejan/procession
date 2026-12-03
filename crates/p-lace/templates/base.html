@@ -17,6 +17,7 @@
 <span class="who">{{ site.login }}{% if site.admin %} (administrator){% endif %}</span>
 </header>
 <main{% if site.live %} hx-ext="sse" sse-connect="/api/v1/events"{% endif %}>
+<p id="stale" class="notice" role="alert" hidden></p>
 {% block content %}{% endblock %}
 </main>
 </body>

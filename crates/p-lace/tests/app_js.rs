@@ -1,6 +1,6 @@
 //! The logic of `assets/app.js` run by node against stand-ins for the browser (typed members, the JSON extension for htmx,
-//! what happens with an answer, what a refresh carries over). The stand-ins are no browser: layout, real htmx and the
-//! real DOM are not covered.
+//! what happens with an answer, what a refresh carries over, a refresh that fails). The stand-ins are no browser: layout,
+//! real htmx and the real DOM are not covered.
 
 #[test]
 fn the_script_does_what_the_pages_expect_of_it() {

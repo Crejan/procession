@@ -938,6 +938,10 @@ async fn the_pages_are_wired_to_htmx_and_its_sse_extension_and_to_nothing_unsafe
         let refresh = b.split("id=\"content\" hx-get=\"").nth(1).unwrap().split('"').next().unwrap();
         let want = if path.starts_with("/?") { "/?kind=workstation&#38;state=held" } else { path };
         assert_eq!(refresh, want, "the content refreshes itself from the page's own address");
+        // what the page script writes into: the line of a failed refresh outside what refreshes, and on a resource the
+        // box of a result, offered or not (one may arrive after a refresh)
+        assert!(b.find("id=\"stale\"").unwrap() < b.find("id=\"content\"").unwrap(), "{path}");
+        assert!(!path.starts_with("/resources/") || b.contains("<pre id=\"secret\">"), "{path}");
         assert!(b.contains("hx-select=\"#content\"") && b.contains("hx-swap=\"outerHTML\""), "{path}");
         // the settings that keep htmx from doing anything the policy would not allow
         let cfg = b.split("name=\"htmx-config\" content='").nth(1).unwrap().split('\'').next().unwrap();
