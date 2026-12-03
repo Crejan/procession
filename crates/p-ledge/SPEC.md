@@ -98,14 +98,28 @@ in the namespace `connection-v1@procession`.
   ([`doc/keys-on-a-mac.md`](doc/keys-on-a-mac.md), attack 15). The file is the
   person's, as `config.json` is: it does not stand against a program that
   writes pledge's own state.
-- **A state from before `own-keys.json`.** At the first start without the
-  file, a key the holder lists is written down only if the record shows that
-  pledge made it: an event `key-created` with its fingerprint and purpose and
-  no `key-retired` after it, in a record whose chain verifies. Any other key
-  is named on pledge's terminal and stays `not-own`. The file is written at
-  that start, also when it is empty, and nothing is taken from the record
-  again. A key whose event was trimmed with the entries older than a year
-  cannot be shown and is made anew.
+- **A state from before `own-keys.json`.** At a start without the file, in a
+  state whose record does not show it (next point), a key the holder lists is
+  written down only if the record shows that pledge made it: an event
+  `key-created` with its fingerprint and purpose and no `key-retired` after
+  it, in a record whose chain verifies. Any other key is named on pledge's
+  terminal and stays `not-own`. The file is written at that start, also when
+  it is empty. A key whose event was trimmed with the entries older than a
+  year cannot be shown and is made anew.
+- **A file that is gone is not made again.** The record's event `started`
+  carries `own_keys_file: true`. Once an entry of the record has it, also in a
+  record that does not verify, a missing file is not made from the record: no
+  key the holder lists counts as pledge's. pledge starts and says so on its
+  terminal, with what to do: put the file back from a backup and start pledge
+  again; without one, delete each `not-own` key (`pledge keys retire`), make
+  new keys (`pledge setup` or `pledge keys create`), and have an administrator
+  enter the new ones and block the old. It writes the file when it next makes
+  a key, and says the same at each start until then. This holds against a
+  deleted file, not against someone who also rewrites the record: its chain
+  has no key (section 6). The record shows nothing, and the file is made from
+  it as above, where no `started` with the member is in it: the file was
+  deleted before the first such entry, or every such entry has been trimmed
+  (a `pledge serve` that ran for over a year).
 - **A key that ended** (the key holder no longer signs with it) is listed as
   `ended`, offered to nobody and never handed to a holder again: a request
   that needs it is refused `unavailable` before anyone is asked.

@@ -6,7 +6,7 @@
 //! key a holder merely lists is shown, never used and never named to a site.
 //!
 //! The file is the person's, as `config.json` is: it stands against what lies in a holder's place, not against a
-//! program that writes pledge's own state.
+//! program that writes pledge's own state. A deleted file is not made again from a record that shows it existed.
 
 use std::fs;
 use std::io::Write as _;
@@ -18,12 +18,16 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::host_key::fingerprint;
+use crate::dialog::Dialogs;
 use crate::error::{Error, Result};
 use crate::holder::{HeldKey, Protection};
 use crate::record::read_and_verify;
 
 /// The file's name in the state directory.
 pub const FILE_NAME: &str = "own-keys.json";
+
+/// The member of the record's event `started` that shows the file was there.
+pub const SHOWN: &str = "own_keys_file";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,16 +83,27 @@ impl OwnKeys {
         Ok(Some(Self { path: path.to_owned(), keys: file.keys }))
     }
 
-    /// The first start with this file: of the keys the holders list, those the record shows pledge made (an event
-    /// `key-created` with the key's fingerprint and purpose, and no `key-retired` after it) are written down. Any
-    /// other is said on standard error and left out. A record that does not verify shows nothing.
+    /// A start without the file. Where the record shows the file was there ([`SHOWN`]), nothing is taken from it and
+    /// nothing is written: no key counts, and the person is told. Else this is the first start with the file: of the
+    /// keys the holders list, those the record shows pledge made (an event `key-created` with the key's fingerprint
+    /// and purpose, and no `key-retired` after it) are written down. Any other is said on standard error and left
+    /// out. A record that does not verify shows no key.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be written.
-    pub fn from_record(path: &Path, held: &[HeldKey], record: &Path) -> Result<Self> {
+    pub fn without_file(path: &Path, held: &[HeldKey], record: &Path, person: &dyn Dialogs) -> Result<Self> {
+        let report = read_and_verify(record);
+        // Also in a record that does not verify: this only takes keys away.
+        if report.as_ref().is_ok_and(|report| report.entries.iter().any(|entry| entry[SHOWN] == true)) {
+            person.tell(&format!(
+                "{} is gone, and the record shows that it was there: it is not made again from the record, and no key the key holder lists counts as pledge's. Put the file back from a backup and start pledge again. Without one: delete each key `pledge keys list` shows as `not-own` with `pledge keys retire FINGERPRINT`, make new keys (`pledge setup`, or `pledge keys create`), and have an administrator enter the new ones and block the old. If you did not remove the file, find out what writes in pledge's state directory",
+                path.display()
+            ));
+            return Ok(Self { path: path.to_owned(), keys: Vec::new() });
+        }
         let mut made: Vec<(String, String)> = Vec::new();
-        match read_and_verify(record) {
+        match report {
             Ok(report) if report.breaks.is_empty() => {
                 for entry in &report.entries {
                     let Some(key) = entry["key_fingerprint"].as_str() else { continue };

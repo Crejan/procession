@@ -15,8 +15,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
-
 use crate::agent::known_hosts::KnownHosts;
 use crate::config::Config as Settings;
 use crate::dialog::Dialogs;
@@ -207,7 +205,7 @@ pub fn run(config: Config) -> Result<()> {
         start_broker_link(&shared, broker)?;
     }
     shared.settle_lost();
-    shared.event("started", json!({"form": form, "version": env!("CARGO_PKG_VERSION")}));
+    shared.record_started();
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
         let mut last = for_trim.now().unix();

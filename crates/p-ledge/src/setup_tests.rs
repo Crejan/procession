@@ -1225,29 +1225,58 @@ fn a_key_the_holder_lists_that_pledge_did_not_make_is_never_named_to_a_site_and_
     assert_eq!(named(&again), first);
 }
 
+/// A key in the holder, with the event `key-created` in the record.
+fn key_the_record_shows(rig: &Rig, purpose: &str) {
+    let blob = rig.key(KeyMeta::of_purpose(purpose));
+    let print = crate::agent::host_key::fingerprint(&blob);
+    rig.shared.event("key-created", json!({"purpose": purpose, "key_fingerprint": print}));
+}
+
+/// Which keys the holder lists, by purpose, and whether each counts as pledge's.
+fn counted(rig: &Rig) -> Vec<(String, bool)> {
+    let keys = rig.shared.keys.read().expect("keys");
+    let mut counted: Vec<_> = keys.iter().map(|key| (key.meta.clone().expect("meta").purpose, key.own)).collect();
+    counted.sort();
+    counted
+}
+
 #[test]
 fn a_state_from_before_takes_the_keys_the_record_shows_pledge_made_and_no_other() {
-    let mut rig = Rig::new([YES]);
-    // Made on the person's word, with its event in the record.
-    assert_eq!(call(&rig, "keys.create", &json!({"purpose": "confirmed"}))["result"], "ok");
+    let mut rig = Rig::new([]);
+    // As a pledge from before left it: its starts say nothing of the file.
+    rig.shared.event("started", json!({"form": "files"}));
+    key_the_record_shows(&rig, "confirmed");
     // In the holder, and nothing in the record says that pledge made it.
     rig.key(KeyMeta::of_purpose("automatic"));
     let written = rig.dir.path().join(crate::own_keys::FILE_NAME);
     fs::remove_file(&written).expect("a state from before has no such file");
     rig.restart();
-    let own = |rig: &Rig| -> Vec<(String, bool)> {
-        let keys = rig.shared.keys.read().expect("keys");
-        let mut own: Vec<_> = keys.iter().map(|key| (key.meta.clone().expect("meta").purpose, key.own)).collect();
-        own.sort();
-        own
-    };
     let expected = [("automatic".to_owned(), false), ("confirmed".to_owned(), true)];
-    assert_eq!(own(&rig), expected);
+    assert_eq!(counted(&rig), expected);
     assert!(rig.shared.key_with_purpose("automatic").is_none(), "what the record does not show is not used");
     // Once: the file is there now, and what it says holds from then on.
     assert!(written.exists());
     rig.restart();
-    assert_eq!(own(&rig), expected);
+    assert_eq!(counted(&rig), expected);
+}
+
+#[test]
+fn a_deleted_own_keys_json_is_not_rebuilt_from_a_record_that_shows_it_existed() {
+    let mut rig = Rig::new([]);
+    // A key the record shows, so that a rebuild would take it.
+    key_the_record_shows(&rig, "confirmed");
+    rig.shared.record_started();
+    let written = rig.dir.path().join(crate::own_keys::FILE_NAME);
+    fs::remove_file(&written).expect("the file");
+    // And the start after the one that refused refuses too.
+    for start in ["the first", "the second"] {
+        rig.restart();
+        rig.shared.record_started();
+        assert_eq!(counted(&rig), [("confirmed".to_owned(), false)], "{start} start");
+        assert!(!written.exists(), "{start} start made the file again");
+    }
+    let told = rig.shown().into_iter().filter(|text| text.starts_with("tell ") && text.contains("pledge keys retire"));
+    assert_eq!(told.count(), 2, "each start says what to do");
 }
 
 /// The key holder for a Mac, built with its fake, as the two processes `pledge serve` starts.

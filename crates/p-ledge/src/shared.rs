@@ -228,8 +228,14 @@ impl Shared {
         let own_file = parts.state_dir.join(crate::own_keys::FILE_NAME);
         let own = match OwnKeys::open(&own_file)? {
             Some(own) => own,
-            // A state from before pledge wrote its keys down, or a new one: once, from the record.
-            None => OwnKeys::from_record(&own_file, &parts.holders.list()?, &parts.state_dir.join("record.jsonl"))?,
+            // A state from before pledge wrote its keys down, or a new one: once, from the record. Or a file that
+            // is gone.
+            None => OwnKeys::without_file(
+                &own_file,
+                &parts.holders.list()?,
+                &parts.state_dir.join("record.jsonl"),
+                &*parts.dialogs,
+            )?,
         };
         let shared = Self {
             holders: parts.holders,
@@ -359,6 +365,14 @@ impl Shared {
                 eprintln!("pledge: could not record a lost request: {e}");
             }
         }
+    }
+
+    /// Records the event `started`, which also shows that `own-keys.json` was settled: from then on a missing file
+    /// is not made from the record. Call after [`settle_lost`](Self::settle_lost).
+    pub fn record_started(&self) {
+        let mut members = json!({"form": self.form, "version": env!("CARGO_PKG_VERSION")});
+        members[crate::own_keys::SHOWN] = true.into();
+        self.event("started", members);
     }
 
     /// The time now.
