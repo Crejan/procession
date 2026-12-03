@@ -394,6 +394,28 @@ type(the(c, 'note'), 'mine and more');
 later(true, 200, '{}');
 assert.strictEqual(the(arrive(resourcePage('mine', true)), 'note').value, 'mine and more');
 
+// ... and what was typed while the answer was on its way was not sent: it stays
+c = page(resourcePage('n', true));
+type(the(c, 'share'), 'bob');
+later = send(the(c, 'share').parent);
+type(the(c, 'share'), 'bob carol');
+later(true, 200, '{}');
+assert.strictEqual(the(arrive(resourcePage('n', true)), 'share').value, 'bob carol', 'typed since sending');
+c = page(resourcePage('old', true));
+type(the(c, 'note'), 'new');
+later = send(the(c, 'note').parent);
+type(the(c, 'note'), 'old');
+later(true, 200, '{}');
+assert.strictEqual(the(arrive(resourcePage('new', true)), 'note').value, 'old', 'also back to what the page had given');
+c = page(resourcePage('n', true));
+type(the(c, 'share'), 'bob');
+later = send(the(c, 'share').parent);
+type(the(c, 'share'), 'bob carol');
+ask('sse:change');
+c = arrive(resourcePage('n', true));
+later(true, 200, '{}');
+assert.strictEqual(the(arrive(resourcePage('n', true)), 'share').value, 'bob carol', 'also where a refresh then replaced the form');
+
 // a refresh that fails leaves the content and says so, until one succeeds
 c = page(resourcePage('n', true));
 for (const [status, text, why] of [
@@ -414,5 +436,24 @@ assert.strictEqual(stale.hidden, false, 'an action does not take the line away')
 ask('sse:change');
 arrive(resourcePage('n', true));
 assert.strictEqual(stale.hidden, true);
+
+// The stream of changes breaks and comes back. As read in assets/vendor/sse.js: `htmx:sseError` at every error of the
+// stream, `htmx:sseOpen` whenever it opens; a stream the extension makes anew does not ask for what it missed.
+c = page(resourcePage('n', true));
+tell(body, 'htmx:sseOpen', {});
+assert.deepStrictEqual([stale.hidden, fetched], [true, 0], 'the first opening asks for nothing');
+tell(body, 'htmx:sseError', {});
+assert.strictEqual(stale.hidden, false);
+assert.ok(stale.textContent.includes('the stream of changes broke'), stale.textContent);
+answer(c.querySelector('button'), true, 200, '{}');
+arrive(resourcePage('n', false));
+assert.strictEqual(stale.hidden, false, 'a refresh does not take the line away while the stream is broken');
+tell(body, 'htmx:sseError', {});
+tell(body, 'htmx:sseOpen', {});
+assert.strictEqual(fetched, 2, 'the stream is back: one refresh');
+arrive(resourcePage('n', false));
+assert.strictEqual(stale.hidden, true);
+tell(body, 'htmx:sseOpen', {});
+assert.strictEqual(fetched, 2);
 
 console.log('app.js: all checks passed');

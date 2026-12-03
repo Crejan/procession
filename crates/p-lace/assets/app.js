@@ -8,7 +8,8 @@
 //   page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
 // - A refresh replaces `#content` at every change. What the person has on the page and the server does not is carried
 //   over into the new content: unsent text, the focus and the cursor, a secret shown once, the line of the last refusal.
-//   An answer that comes after its form was replaced goes to the new content; a refresh that fails is said so.
+//   An answer that comes after its form was replaced goes to the new content; a refresh that fails is said so, and so
+//   is a broken stream of changes.
 // - Times in the browser's time zone.
 (function () {
   function member(el, body) {
@@ -128,22 +129,32 @@
     return first ? first.value : '';
   }
   function sent(el) {
+    el.typedSince = false;
     if (el.type === 'checkbox') { el.defaultChecked = el.checked; }
     else if (el.options) { Array.prototype.forEach.call(el.options, function (o) { o.defaultSelected = o.selected; }); }
     else { el.defaultValue = el.value; }
   }
 
-  // A form sent with success: from here on its fields show what the server has. Where a refresh has replaced the form,
-  // those are the fields now in its place that still hold what was sent.
-  function settle(elt) {
-    var sentFields = elt.querySelectorAll('[name]');
-    if (elt.isConnected !== false) { sentFields.forEach(sent); return; }
-    var content = document.getElementById('content');
-    if (!content) { return; }
-    var now = fields(content);
-    sentFields.forEach(function (el) {
-      var fresh = now[formKey(elt) + el.getAttribute('name')];
-      if (fresh && held(fresh) === held(el)) { sent(fresh); }
+  // The named fields of a form as it is sent, each with what it holds.
+  function asSent(elt) {
+    return Array.prototype.map.call(elt.querySelectorAll('[name]'), function (el) { return { el: el, held: held(el) }; });
+  }
+
+  // A form sent with success: a field that still holds what was sent shows what the server has from here on. What was
+  // typed since stays unsent. Where a refresh has replaced the form, the fields are those now in its place.
+  function settle(elt, was) {
+    var now = null;
+    if (elt.isConnected === false) {
+      var content = document.getElementById('content');
+      if (!content) { return; }
+      now = fields(content);
+    }
+    was.forEach(function (w) {
+      var el = now ? now[formKey(elt) + w.el.getAttribute('name')] : w.el;
+      if (!el) { return; }
+      if (held(el) === w.held) { sent(el); }
+      // Unsent even where it is back at what the page had given.
+      else if (!now) { el.typedSince = true; }
     });
   }
 
@@ -154,7 +165,7 @@
     Object.keys(by).forEach(function (key) {
       var el = by[key];
       if (!el) { return; }
-      if (held(el) !== given(el)) { kept.text[key] = held(el); }
+      if (el.typedSince || held(el) !== given(el)) { kept.text[key] = held(el); }
       if (el === document.activeElement) {
         kept.focus = { key: key, range: null };
         try { kept.focus.range = [el.selectionStart, el.selectionEnd, el.selectionDirection]; } catch (e) { /* no cursor */ }
@@ -214,7 +225,7 @@
     if (after === 'result' && typeof data.result === 'string') {
       reveal(document, data.result, data.result_kind === 'url' || data.result_kind === 'secret-url');
     }
-    settle(elt);
+    settle(elt, evt.detail.requestConfig.asSent);
     window.htmx.trigger(document.body, 'place:changed');
   }
 
@@ -245,6 +256,20 @@
     if (ofRefresh(evt)) { stale('the server could not be reached'); }
   });
 
+  // While the stream of changes is broken, changes go unheard, and a stream the extension makes anew does not ask for
+  // what it missed: one refresh when it is back.
+  var broken = false;
+  var BROKEN = 'the stream of changes broke';
+  document.addEventListener('htmx:sseError', function () {
+    broken = true;
+    stale(BROKEN);
+  });
+  document.addEventListener('htmx:sseOpen', function () {
+    if (!broken) { return; }
+    broken = false;
+    window.htmx.trigger(document.body, 'place:changed');
+  });
+
   var kept = null;
   document.addEventListener('htmx:beforeSwap', function (evt) {
     // An answer without `#content` (a proxy's login page, say) would take the content away.
@@ -255,7 +280,7 @@
     kept = isContent(evt.detail.target) ? take(evt.detail.target) : null;
   });
   document.addEventListener('htmx:afterSwap', function (evt) {
-    if (ofRefresh(evt)) { stale(''); }
+    if (ofRefresh(evt)) { stale(broken ? BROKEN : ''); }
     var content = document.getElementById('content');
     if (kept && content) { give(content, kept); }
     kept = null;
@@ -276,7 +301,11 @@
     // An action's answer is heard at its element: one a refresh has replaced by then tells the document nothing.
     // (Adding the same listener again adds none.)
     var elt = evt.detail.elt;
-    if (elt && elt.hasAttribute && elt.hasAttribute('data-act')) { elt.addEventListener('htmx:afterRequest', answered); }
+    if (elt && elt.hasAttribute && elt.hasAttribute('data-act')) {
+      // htmx reads the fields right after telling this: what is typed from here on is not sent.
+      evt.detail.requestConfig.asSent = asSent(elt);
+      elt.addEventListener('htmx:afterRequest', answered);
+    }
   });
   document.addEventListener('htmx:afterRequest', function (evt) {
     if (!ofRefresh(evt)) { return; }

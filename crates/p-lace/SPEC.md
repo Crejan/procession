@@ -949,8 +949,10 @@ refusal
 ([`pages-refresh-at-every-change-and-keep-what-is-typed`](adr/pages-refresh-at-every-change-and-keep-what-is-typed.md)).
 An action's answer that comes after a refresh has replaced its form is
 shown on the new content. A refresh that fails (refused, no answer, an
-answer that is not the page) leaves the content as it is and says above it
-that it may be out of date, until a refresh succeeds.
+answer that is not the page) or a stream of changes that breaks leaves the
+content as it is and says above it that it may be out of date, until a
+refresh succeeds while the stream is there. A stream that comes back
+refreshes the page.
 If p-layer settles its template question (its SPEC, open decisions) the
 other way, place follows p-layer.
 
