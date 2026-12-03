@@ -46,15 +46,20 @@ Read, not run (see "Not verified"):
   signed and with the hardened runtime, and X holds the pipes. Checking the
   parent again later does not help: it stays pledge. **So a parent check,
   however exact the requirement, does not tell who speaks to the holder.**
-- What the kernel does attest is the peer of a Unix domain socket:
-  `getsockopt(LOCAL_PEERTOKEN)` gives the audit token of the process that
-  connected. An audit token carries a process version besides the process
-  id; Apple documents it as the way to name a process that survives neither
-  the reuse of its number nor, as XNU's sources read, an `exec`.
+- The peer of a Unix domain socket is attested less than this draft read
+  (corrected, see "Corrections"). `getsockopt(LOCAL_PEERTOKEN)` takes, at the
+  moment of the call, the process id that last bound, listened, accepted,
+  connected, sent, received or polled on the peer's socket, and gives the
+  audit token of whatever runs under that id now; no token is taken at
+  `connect` (XNU, tag `xnu-12377.1.9`: `bsd/kern/uipc_usrreq.c` lines
+  900-935, `bsd/kern/uipc_socket.c` lines 400-423). An audit token carries a
+  process version besides the process id, and every `exec` changes the
+  version and keeps the id (`bsd/kern/kern_exec.c` lines 7096-7105).
   `SecCodeCopyGuestWithAttributes` with `kSecGuestAttributeAudit` takes such a
   token, and `SecCodeCheckValidity` checks the running code against a
-  requirement. A connection made by C before its `exec` names a process that
-  no longer exists: the check finds no code and refuses.
+  requirement. But the token `LOCAL_PEERTOKEN` gives is made at the call: a
+  connection made by C before its `exec` of the signed pledge is named as
+  pledge, with a valid token.
 - `SPEC.md` section 11 lists "who a program is, from its code signature" as
   open for `control.sock` as well; nothing in the project checks a peer's
   signature yet. The holder's check of its own signature
@@ -67,7 +72,7 @@ Read, not run (see "Not verified"):
 
 | Option | What it costs | What it protects | What it leaves open |
 |---|---|---|---|
-| **a. The process that connects**, over a listening socket pledge hands the holder as its standard input (below) | the transport of `holder-protocol.md` section 2 changes; pledge's side is a Unix socket in Rust's standard library; the test tool does what pledge does | the identity the kernel attests for the one channel requests arrive on, taken at connect | a fault in the token's handling by the system; a fault in pledge itself (it gets every key) |
+| **a. The process that connects**, over a listening socket pledge hands the holder as its standard input (below) | the transport of `holder-protocol.md` section 2 changes; pledge's side is a Unix socket in Rust's standard library; the test tool does what pledge does | a program that connects as itself (corrected: the identity is looked up by process id when the holder asks, not taken at connect) | a program that connects and then `exec`s the signed pledge in the same process (see "Corrections"); a fault in pledge itself (it gets every key) |
 | b. The same check over XPC, with a peer code signing requirement set on the connection | the holder becomes an XPC service started by `launchd`, the protocol's framing moves into XPC messages, pledge calls `libxpc` from Rust; the most change | the same, through Apple's own interface for exactly this check | as a, plus `launchd`'s lifecycle in place of pledge's |
 | c. **The parent**, by process id, checked at the start and again until the end | the least: one check in the holder | a program that starts the holder and stays itself | the `exec` above: any program of the account still gets the keys that do not ask. Section 3.3 stays untrue; a row in the attack table must say so |
 
@@ -261,7 +266,7 @@ S=$PWD/build/pledge-key-holder-drive-signed
 | 4 | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as 3 |
 | 5 | `$D $H list` | the unsigned tool: `pledge-key-holder: the caller is not allowed:` and the reason (not signed), then `the holder closed the connection before the version reply` and `the holder ended (status 2)`; no prompt, no dialog |
 | 6 | `$S $H list` | the signed tool: `version 1, asks: true`; no dialog. **Stop** if 5 or 6 shows otherwise |
-| 7 | `$D --exec-after-connect $S $H list` | **the test**: the unsigned tool connects, becomes the signed one by `exec`, the signed one starts the holder, and the holder refuses: `the caller is not allowed:` and the reason (expected: the token names no running code; write it down as it comes), then `the holder closed the connection before the version reply`, status 2; no prompt, no dialog. **Stop** and write down every line if it says `version 1`: the audit token does not hold against `exec`, and the check is not trusted |
+| 7 | `$D --exec-after-connect $S $H list` | **the test**: the unsigned tool connects, becomes the signed one by `exec`, the signed one starts the holder, and the holder refuses: `the caller is not allowed:` and the reason (write it down as it comes; by XNU's source this step shows `version 1`, see "Corrections"), then `the holder closed the connection before the version reply`, status 2; no prompt, no dialog. **Stop** and write down every line if it says `version 1`: the audit token does not hold against `exec`, and the check is not trusted |
 | 8 | `codesign --force --options runtime --timestamp --identifier $CALLER_ID.other --sign $IDENTITY $S`, then `$S $H list` | the keychain's prompt as 3; then refused as 5: the right team under another identifier is not pledge |
 | 9 | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S $H list` | as 8: the right identifier without the hardened runtime is refused |
 | 10 | `pgrep -fl pledge-key-holder` | nothing: no holder is left |
@@ -281,7 +286,7 @@ A point of the Mac package beside the fixed holder and dialog (the package's
 holder and dialog are built in, `config.json` cannot turn them off): when
 the identifiers are fixed, pledge's identifier goes into the holder as
 `CALLER_ID`, and pledge is signed with the hardened runtime and without the
-four entitlements, because from then on that is what the holder checks. The
+three entitlements, because from then on that is what the holder checks. The
 check itself and the transport are built before the package, in
 `crates/p-ledge`; until they land the holder answers any caller, as today.
 
@@ -330,10 +335,12 @@ documentation and headers and XNU's sources as the designer remembers them,
 not checked on a Mac:
 
 - that `LOCAL_PEERTOKEN` gives the token of the connecting process, taken at
-  `connect`, also when the listening socket was inherited by another process;
+  `connect`: read after acceptance in XNU's source, it is not so (see
+  "Corrections");
 - that the process version in a token changes at `exec`, so that
   `SecCodeCopyGuestWithAttributes` with a token taken before an `exec` finds
-  no code (step 7 of the hand test shows it);
+  no code: XNU's source has it so (see "Corrections"), but `LOCAL_PEERTOKEN`
+  takes no token before the `exec`;
 - that the dynamic status gives the hardened runtime, ad-hoc and debugged
   flags of another process of the same uid, and that the entitlements read
   through the token are those of the running code, not of its file now;
@@ -341,3 +348,33 @@ not checked on a Mac:
   same account under the hardened runtime (the `exec` above rests on it; the
   conclusion does not, since the race can also be won without it);
 - that none of this needs an entitlement or shows a dialog.
+
+## Corrections
+
+- 2026-12-03: the builder of the check read Apple's published XNU, tag
+  `xnu-12377.1.9` (commit `f6217f891ac0bb64f3d375211650a4c1ff8ca1ea`), and
+  the designer read the same places: `getsockopt(LOCAL_PEERTOKEN)` takes no
+  token at `connect`. It takes the process id that last bound, listened,
+  accepted, connected, sent, received or polled on the peer's socket
+  (`bsd/kern/uipc_socket.c` lines 400-423 and the callers of
+  `so_update_last_owner_locked`), and at the moment of the call gives the
+  audit token of whatever runs under that id now (`bsd/kern/uipc_usrreq.c`
+  lines 900-935). An `exec` keeps the id and changes the process version
+  (`bsd/kern/kern_exec.c` lines 7096-7105). So a process that connects and
+  then `exec`s the signed pledge, while another process keeps a copy of the
+  connection, is named as pledge. Under "What a parent's signature is worth",
+  the statement that the token is that of the process that connected and
+  that a connection made before an `exec` names no running code became what
+  the source says; in the table of Q1, option a's "taken at connect" became
+  the lookup by process id; in the hand test, step 7's expectation now says
+  that by the source it shows `version 1`, its Stop case; under "Not
+  verified", the first two points say what the source showed. Not run on a
+  Mac; the XNU of the running macOS was not checked against the tag. pledge's
+  own check of its listener by `LOCAL_PEERPID` is supported by the same
+  source (`bsd/kern/uipc_socket2.c` line 384). The decision is unchanged; the
+  question what binds the holder to pledge instead is the draft
+  [`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md).
+- 2026-12-03: under "Where it enters the Mac package", "without the four
+  entitlements" became "without the three entitlements". "What identifies
+  pledge", point 4, has named three since the first draft; there is no
+  fourth. The decision is unchanged.
