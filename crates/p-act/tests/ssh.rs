@@ -896,6 +896,28 @@ fn other_extensions_and_critical_options_are_refused() {
 }
 
 #[test]
+fn a_certificate_with_groups_and_grant_verifies_and_still_admits_no_other_extension() {
+    let keys = Keys::new();
+    let ca = keys.key("ca");
+    let groups = "extension:groups@procession=admins,diag";
+    let grant = format!("extension:grant@procession={}", "0f".repeat(32));
+    let (line, sig) = cert_line_and_sig(&keys, &ca, "alice", &[groups, &grant]);
+    let call = Call::compose(&call_content("probe", "a.example")).unwrap();
+    // ssh-keygen verifies the call under such a certificate, and the reader gives what it gave without the grant.
+    let agent = verify_call_agent(&call, &sig, &keys.public(&ca)).unwrap();
+    assert_eq!((agent.person.as_str(), agent.groups.join(",")), ("alice", "admins,diag".to_owned()));
+    assert_eq!(verify_agent_certificate(&line, &keys.public(&ca)).unwrap(), agent);
+    // The value is not read, and a delegation without groups has the grant alone.
+    let (sig, _) = agent_sig(&keys, &ca, "alice", &["extension:grant@procession=no digest"]);
+    assert!(signature_agent(&sig).unwrap().groups.is_empty());
+    let (sig, _) = agent_sig(&keys, &ca, "alice", &[groups, &grant, "extension:grant2@procession=a"]);
+    assert!(matches!(signature_agent(&sig), Err(SignError::UnknownExtension(e)) if e == "grant2@procession"));
+    // pledge is to compare one digest: a certificate with two names none.
+    let (sig, _) = agent_sig(&keys, &ca, "alice", &[&grant, "extension:grant@procession=other"]);
+    assert!(matches!(signature_agent(&sig), Err(SignError::RepeatedGrant)), "{:?}", signature_agent(&sig));
+}
+
+#[test]
 fn a_person_is_at_most_32_characters() {
     let keys = Keys::new();
     let ca = keys.key("ca");

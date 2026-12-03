@@ -776,7 +776,8 @@ delegation key, with a presence check at the issuing. The broker reads and check
 it with `p-act`, against the **person's delegation key from the site project**:
 the issuer is that key and no other, the rules are those of
 `approval-formats.md` section 3.1 (the person as the only principal, the groups
-only in `groups@procession`, no other extension, no critical option, Ed25519 or
+only in `groups@procession`, no extension but that and `grant@procession`, whose
+value the broker does not read, no critical option, Ed25519 or
 ECDSA P-256), and the validity is at most 24 hours. It registers the delegation
 under its identifier, the SHA-256 fingerprint of the agent's public key, with the
 person, the end and the groups read from the certificate (`crates/p-age/src/register.rs`).

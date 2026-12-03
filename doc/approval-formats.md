@@ -162,9 +162,14 @@ contains.
   or has an empty name is refused. The extension is inside the certificate,
   so it is signed by the person's delegation key; the broker reads the
   groups from there and from nowhere else.
-- **Nothing else.** A certificate with any other extension, or with any
-  critical option, is refused. It is issued with `-O clear`, so that it
-  carries none of the login extensions.
+- **The delegation's grant is fixed by a digest in the extension
+  `grant@procession`** (below). A reader of the certificate accepts the
+  extension once, refuses a certificate that has it twice, and does not read
+  its value: only pledge, which keeps the salt, can compare it. A
+  certificate without it is accepted by these readers.
+- **Nothing else.** A certificate with any extension but `groups@procession`
+  and `grant@procession`, or with any critical option, is refused. It is
+  issued with `-O clear`, so that it carries none of the login extensions.
 - **The key ID** is a free label for the person's dialogs and the record. No
   decision is ever made on it.
 - **A delegation's identifier** is the SHA-256 fingerprint of the agent's
@@ -187,10 +192,52 @@ ssh-keygen -s <delegation key> -I '<label>' -n <person> -V +8h -O clear \
 
 Checked with OpenSSH 10.2: `-Y verify -I <person>` accepts a signature by
 such a key (an unknown extension is ignored, unlike a critical option), and
-`ssh-keygen -L` shows the extension.
+`ssh-keygen -L` shows the extension. That `-Y verify` also accepts one by a
+key whose certificate has both extensions is a test of `p-act`
+(`crates/p-act/tests/ssh.rs`).
 
 Who needs what from it: a service the person; the broker the person and the
 groups; pledge neither, but it checks that the certificate is one it issued.
+
+**The grant** is what pledge lets through under the delegation: the
+automatic ceiling, the ask ceiling, the services and the narrowings of
+parameters. Why a digest of it is in the certificate:
+[`a-delegations-grant-is-fixed-in-its-certificate`](adr/a-delegations-grant-is-fixed-in-its-certificate.md).
+The readers above are built; pledge does not yet write the extension or
+compare it.
+
+The extension's value is the digest in 64 lower-case hex digits: SHA-256
+over these, one after the other:
+
+1. the ASCII bytes of `grant-digest-v1@procession`, then one byte `0x00`
+   (as the label of a tag, section 11);
+2. the salt: 32 random bytes pledge draws for this delegation and keeps with
+   it. Neither the broker nor the agent is given it;
+3. the grant's canonical bytes.
+
+**The grant's canonical bytes.** Below, a *string* is its length in bytes as
+four bytes, big-endian, then those bytes, which are UTF-8. The canonical
+bytes are five strings:
+
+| String | Holds |
+|---|---|
+| the version | the ASCII bytes of `grant-v1@procession` |
+| the automatic ceiling | three strings: the exposure, the damage and the disruption, in the words of section 4 |
+| the ask ceiling | the same |
+| the services | for each service two strings: the host's name and the service's name (section 3) |
+| the narrowings | for each narrowing six strings: the host's name, the service's name, the action in the call's words (section 3), the position's name (section 13), the form, the value |
+
+- A narrowing is one exact value or one pattern of one position: the form is
+  `exact` or `pattern`, the value is the exact value or the pattern's text,
+  byte for byte as the person gave it. A position with several has one
+  entry for each.
+- Services are sorted by host, then name; narrowings by their six strings in
+  the order above. Strings compare byte by byte, and one that begins another
+  comes first. The length in front of a string takes no part in the order.
+- No service and no narrowing appears twice: what is given twice is written
+  once.
+- A delegation without services, or without narrowings, has that string
+  empty.
 
 ### 3.2 The certificates the site CA issues
 

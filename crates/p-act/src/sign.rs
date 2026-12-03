@@ -137,10 +137,15 @@ pub enum SignError {
         shown(.0, 128)
     )]
     SiteCertificateExtension(String),
-    #[error("the agent's certificate has the extension `{}`, only `groups@procession` is allowed", shown(.0, 128))]
+    #[error(
+        "the agent's certificate has the extension `{}`, only `groups@procession` and `grant@procession` are allowed",
+        shown(.0, 128)
+    )]
     UnknownExtension(String),
     #[error("the agent's certificate has a bad `groups@procession`: {0}")]
     BadGroups(&'static str),
+    #[error("the agent's certificate has `grant@procession` twice")]
+    RepeatedGrant,
     #[error("not a fingerprint like SHA256:<43 base64 characters>")]
     MalformedFingerprint(String),
     #[error("the clearance names another approval than the one held")]
@@ -487,6 +492,9 @@ pub(crate) fn put_string(out: &mut Vec<u8>, s: &[u8]) {
 
 /// The name of the extension that carries a delegation's groups.
 pub const GROUPS_EXTENSION: &str = "groups@procession";
+/// The name of the extension that carries the digest of a delegation's grant. The readers here accept it and do not
+/// read its value: only pledge can compare it.
+pub const GRANT_EXTENSION: &str = "grant@procession";
 
 /// Name/data pairs of a certificate's option or extension list. The data is a
 /// string, which for a value is itself a string; an empty one has no value.
@@ -636,8 +644,8 @@ pub struct Agent {
 
 /// The person and groups of the agent's certificate inside `sig`, if it keeps
 /// to section 3.1: exactly one principal, a person's name; no critical
-/// option; no extension but a well-formed `groups@procession`. A claim until a
-/// verification succeeds ([`verify_call_agent`]).
+/// option; no extension but a well-formed `groups@procession` and a `grant@procession`, whose value is not read. A
+/// claim until a verification succeeds ([`verify_call_agent`]).
 pub fn signature_agent(sig: &str) -> Result<Agent, SignError> {
     agent_from_certificate(signature_certificate(sig)?)
 }
@@ -661,9 +669,9 @@ pub(crate) fn certificate_line_blob(line: &str) -> Result<Vec<u8>, SignError> {
 /// The formats section 3.1 rules applied to a bare certificate line (a `-cert.pub` file's content), the
 /// same rules and errors as [`signature_agent`] applies to the certificate inside a signature: exactly
 /// one principal, a person's name; no critical option; no extension but a well-formed
-/// `groups@procession`; **the certified key is Ed25519**; a user certificate; the issuing key Ed25519
-/// or P-256. For pledge to check a certificate before it hands it out, and for the broker to check one
-/// at registration. Validity is reported in the result, not judged.
+/// `groups@procession` and `grant@procession`; **the certified key is Ed25519**; a user certificate;
+/// the issuing key Ed25519 or P-256. For pledge to check a certificate before it hands it out, and for
+/// the broker to check one at registration. Validity is reported in the result, not judged.
 pub fn agent_certificate(line: &str) -> Result<Agent, SignError> {
     agent_from_certificate(certificate_from_blob(&certificate_line_blob(line)?)?)
 }
@@ -682,12 +690,20 @@ pub(crate) fn agent_from_certificate(cert: Certificate) -> Result<Agent, SignErr
         return Err(SignError::CriticalOption(name.clone()));
     }
     let mut groups = None;
+    let mut grant = false;
     for (name, data) in &cert.extensions {
-        if name != GROUPS_EXTENSION {
-            return Err(SignError::UnknownExtension(name.clone()));
-        }
-        if groups.replace(parse_groups(data)?).is_some() {
-            return Err(SignError::BadGroups("the extension appears twice"));
+        match name.as_str() {
+            GROUPS_EXTENSION => {
+                if groups.replace(parse_groups(data)?).is_some() {
+                    return Err(SignError::BadGroups("the extension appears twice"));
+                }
+            }
+            GRANT_EXTENSION => {
+                if std::mem::replace(&mut grant, true) {
+                    return Err(SignError::RepeatedGrant);
+                }
+            }
+            _ => return Err(SignError::UnknownExtension(name.clone())),
         }
     }
     let person = match <[String; 1]>::try_from(cert.principals) {
@@ -1030,8 +1046,8 @@ pub fn certificate_issuer(line: &str) -> Result<Fingerprint, SignError> {
 }
 
 /// An agent's certificate checked in full, as pledge does before it hands one out and the broker at
-/// registration: the section 3.1 rules ([`agent_certificate`]: one principal, no critical option, only a
-/// well-formed `groups@procession`, the certified key Ed25519, a user certificate), **and** its
+/// registration: the section 3.1 rules ([`agent_certificate`]: one principal, no critical option, no extension
+/// but those two, the certified key Ed25519, a user certificate), **and** its
 /// signature is good and made by `delegation_key` ([`certificate_issuer`]). The validity is in the
 /// result (`valid_after`, `valid_before`) and is the caller's to judge.
 pub fn verify_agent_certificate(line: &str, delegation_key: &PublicKey) -> Result<Agent, SignError> {
