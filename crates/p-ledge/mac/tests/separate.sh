@@ -10,12 +10,12 @@ fail() { echo "FAIL $1"; failed=1; }
 # has FILE WORD
 has() { LC_ALL=C grep -qa -- "$2" "$1"; }
 
-for word in FakeSigner FakeKeychain FakeStep "FAKE: software keys"; do
+for word in FakeSigner FakeKeychain FakeCaller FakeStep "FAKE: software keys"; do
   if ! has "$fake" "$word"; then fail "the fake has no $word: this check looks for the wrong word"
   elif has "$program" "$word"; then fail "the_program_holds_nothing_of_the_fake: $word"
   else ok "the_program_holds_nothing_of_the_fake: $word"; fi
 done
-for word in SecItemAdd SecItemCopyMatching LAContext SecureEnclave; do
+for word in SecItemAdd SecItemCopyMatching LAContext SecureEnclave SecCodeCopyGuestWithAttributes; do
   if ! has "$program" "$word"; then fail "the program has no $word: this check looks for the wrong word"
   elif has "$fake" "$word"; then fail "the_fake_reaches_nothing_real: $word"
   else ok "the_fake_reaches_nothing_real: $word"; fi

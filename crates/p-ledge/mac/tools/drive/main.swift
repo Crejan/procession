@@ -1,5 +1,6 @@
-// Speaks to a key holder by hand, for the checks only a person can make. It starts the program it is given, says what
-// it is told to and prints what comes back. It holds no key and touches no keychain.
+// Speaks to a key holder by hand, for the checks only a person can make. It starts the program it is given as pledge
+// does (../../../doc/holder-protocol.md, section 2), says what it is told to and prints what comes back. It holds no key
+// and touches no keychain.
 
 import CryptoKit
 import Foundation
@@ -13,47 +14,115 @@ let usage = """
       check [OPTIONS]                a presence check without a signature
       retire N [OPTIONS]             only a key this tool made
     options: --words TEXT  --timeout MS  --stop-after MS
+    before PROGRAM: --exec-after-connect TOOL  makes the socket and the connection, then becomes TOOL by exec;
+      TOOL, this tool signed, starts PROGRAM and speaks over the connection
     """
 
-func fail(_ text: String) -> Never {
+func say(_ text: String) {
     FileHandle.standardError.write(Data("\(text)\n".utf8))
+}
+
+func fail(_ text: String) -> Never {
+    say(text)
     exit(2)
 }
 
 /// What marks a key as made by hand, in its description.
 let ours = "made by hand with pledge-key-holder-drive"
 
+typealias Ends = (listener: Int32, connection: Int32)
+
+/// A listening socket that no path leads to and the connection this process made to it, as pledge makes them.
+func privateSocket() -> Ends {
+    var template = Array("/tmp/pledge-drive.XXXXXX".utf8CString)
+    guard let made = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress!) }) else {
+        fail("no directory for the socket: errno \(errno)")
+    }
+    let directory = String(cString: made)
+    let path = directory + "/h.sock"
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let ends: Ends = (socket(AF_UNIX, SOCK_STREAM, 0), socket(AF_UNIX, SOCK_STREAM, 0))
+    withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            guard bind(ends.listener, $0, length) == 0, listen(ends.listener, 1) == 0,
+                connect(ends.connection, $0, length) == 0
+            else { fail("\(path): errno \(errno)") }
+        }
+    }
+    var pid: pid_t = 0
+    var size = socklen_t(MemoryLayout<pid_t>.size)
+    guard getsockopt(ends.connection, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid == getpid() else {
+        fail("the listener's process id is \(pid), not this one's \(getpid())")
+    }
+    guard unlink(path) == 0, rmdir(directory) == 0 else { fail("\(path) cannot be removed: errno \(errno)") }
+    return ends
+}
+
+/// Makes the socket and the connection and, before any holder runs, becomes `tool`, which keeps both.
+func becomeAfterConnecting(_ tool: String, _ rest: [String]) -> Never {
+    let ends = privateSocket()
+    var argv: [UnsafeMutablePointer<CChar>?] =
+        ([tool, "--inherited", "\(ends.listener)", "\(ends.connection)"] + rest).map { strdup($0) }
+    argv.append(nil)
+    execv(tool, &argv)
+    fail("\(tool) cannot be run: errno \(errno)")
+}
+
 final class HolderProcess {
     private let process = Process()
-    private let input = Pipe()
-    private let output = Pipe()
+    private let connection: Int32
+    private var agreed = false
 
-    init(_ program: String) {
+    /// `inherited`: the socket and the connection, where this process had them before it became this program.
+    init(_ program: String, _ inherited: Ends?) {
+        let ends = inherited ?? privateSocket()
+        connection = ends.connection
+        _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
         process.executableURL = URL(fileURLWithPath: program)
-        process.standardInput = input
-        process.standardOutput = output
+        process.standardInput = FileHandle(fileDescriptor: ends.listener, closeOnDealloc: false)
+        process.standardOutput = FileHandle.nullDevice
         do { try process.run() } catch { fail("\(program) cannot be started: \(error.localizedDescription)") }
+        // While this process holds the listener too, a holder that ends before it accepts leaves the connection open.
+        close(ends.listener)
         guard let version = call(.version(HolderProtocol.version)).flatMap(Reply.readVersion),
             version.version == HolderProtocol.version
         else { fail("the holder does not speak version \(HolderProtocol.version)") }
+        agreed = true
         print("version \(version.version), asks: \(version.asks)")
     }
 
     private func read(_ count: Int) -> Data {
-        var bytes = Data()
-        while bytes.count < count {
-            let part = output.fileHandleForReading.readData(ofLength: count - bytes.count)
-            if part.isEmpty {
+        var bytes = Data(count: count)
+        var filled = 0
+        while filled < count {
+            let n = bytes.withUnsafeMutableBytes { Darwin.read(connection, $0.baseAddress! + filled, count - filled) }
+            if n < 0, errno == EINTR { continue }
+            // End of file, or a reset where the holder closed with a request unread.
+            if n <= 0 {
+                if !agreed { say("the holder closed the connection before the version reply") }
                 process.waitUntilExit()
                 fail("the holder ended (status \(process.terminationStatus))")
             }
-            bytes += part
+            filled += n
         }
         return bytes
     }
 
+    /// A holder that has gone makes this fail; the read that follows says so.
     func send(_ request: Request) {
-        input.fileHandleForWriting.write(HolderProtocol.frame(request.message))
+        let frame = HolderProtocol.frame(request.message)
+        frame.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Void in
+            var written = 0
+            while written < bytes.count {
+                let n = Darwin.write(connection, bytes.baseAddress! + written, bytes.count - written)
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { return }
+                written += n
+            }
+        }
     }
 
     /// The ok body; nil after an error reply, which is printed.
@@ -88,6 +157,17 @@ func next(_ what: String) -> String {
 }
 
 signal(SIGPIPE, SIG_IGN)
+if arguments.first == "--exec-after-connect" {
+    arguments.removeFirst()
+    becomeAfterConnecting(next("TOOL"), arguments)
+}
+var inherited: Ends?
+// Only --exec-after-connect writes this.
+if arguments.first == "--inherited" {
+    arguments.removeFirst()
+    guard let listener = Int32(next("LISTENER")), let connection = Int32(next("CONNECTION")) else { fail(usage) }
+    inherited = (listener, connection)
+}
 let program = next("PROGRAM")
 let verb = next("VERB")
 var positional: [String] = []
@@ -110,7 +190,7 @@ func positional(_ index: Int, _ what: String) -> String {
     return positional[index]
 }
 
-let holder = HolderProcess(program)
+let holder = HolderProcess(program, inherited)
 
 func keys() -> [ListedKey] {
     guard let keys = holder.call(.list).flatMap(Reply.readList) else { fail("no list") }

@@ -38,7 +38,7 @@ struct SignedBuild {
             entitlements: entitlements)
     }
 
-    private static func information(_ code: SecStaticCode, _ flags: UInt32) throws -> [String: Any] {
+    static func information(_ code: SecStaticCode, _ flags: UInt32) throws -> [String: Any] {
         var found: CFDictionary?
         let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: flags), &found)
         guard status == errSecSuccess, let found = found as? [String: Any] else {

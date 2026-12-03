@@ -14,10 +14,10 @@ struct CodeFacts {
 }
 
 enum BuildSignature {
-    private static let adhoc: UInt32 = 0x2
-    private static let hardenedRuntime: UInt32 = 0x1_0000
-    private static let valid: UInt32 = 0x1
-    private static let debugged: UInt32 = 0x1000_0000
+    static let adhoc: UInt32 = 0x2
+    static let hardenedRuntime: UInt32 = 0x1_0000
+    static let valid: UInt32 = 0x1
+    static let debugged: UInt32 = 0x1000_0000
 
     /// A team identifier: ten capital letters or digits.
     static func isTeam(_ team: String) -> Bool {

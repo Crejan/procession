@@ -5,10 +5,7 @@ guard CommandLine.arguments.count == 1 else {
     exit(2)
 }
 signal(SIGPIPE, SIG_IGN)
-// Only the server writes to the pipe: what a framework prints goes to standard error.
-let pipe = dup(STDOUT_FILENO)
-guard pipe >= 0, dup2(STDERR_FILENO, STDOUT_FILENO) >= 0 else {
-    Log.line("cannot start: no output")
-    exit(2)
-}
-exit(Server(makeHolder(), input: STDIN_FILENO, output: pipe).serve())
+let start = makeStart()
+// Standard input is the listening socket. The keychain is opened only for a caller that passed.
+guard let connection = Entry.accept(STDIN_FILENO, start.caller) else { exit(2) }
+exit(Server(start.holder(), input: connection, output: connection).serve())

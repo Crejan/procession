@@ -1,4 +1,4 @@
-// The holder's end of the pipe: ../../doc/holder-protocol.md, sections 7 and 8.
+// The holder's end of the connection: ../../doc/holder-protocol.md, sections 7 and 8.
 
 import Foundation
 
@@ -29,7 +29,7 @@ final class Server {
         self.output = output
     }
 
-    /// Serves until pledge ends the pipe (status 0) or breaks the protocol (status 1).
+    /// Serves until pledge ends the connection (status 0) or breaks the protocol (status 1).
     func serve() -> Int32 {
         while true {
             switch readMessage() {
@@ -160,8 +160,9 @@ final class Server {
                 Darwin.read(input, $0.baseAddress! + filled, count - filled)
             }
             if n < 0, errno == EINTR { continue }
+            // A pledge that went with a reply unread leaves a reset: its end, as end of file is.
+            if n == 0 || (n < 0 && errno == ECONNRESET) { break }
             if n < 0 { return nil }
-            if n == 0 { break }
             filled += n
         }
         return bytes.prefix(filled)

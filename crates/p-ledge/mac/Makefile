@@ -1,7 +1,8 @@
 # pledge's key holder for a Mac (../doc/holder-for-a-mac.md) and its dialog program (../doc/dialog-protocol.md).
 #
-#   make program TEAM_ID=...   build/pledge-key-holder, for a build signed by that team; with no team it makes and
-#                              uses no key
+#   make program TEAM_ID=... CALLER_ID=...
+#                              build/pledge-key-holder, for a build signed by that team, which answers only the program
+#                              of that team signed as CALLER_ID; with no team it makes and uses no key
 #   make fake                  build/pledge-key-holder-fake, with software keys, for the tests
 #   make drive                 build/pledge-key-holder-drive, which speaks to a holder by hand
 #   make dialog                build/pledge-dialog, the window that shows a request
@@ -16,6 +17,8 @@ SWIFTC ?= swiftc
 SWIFTFLAGS ?=
 # The ten characters in parentheses at the end of the signing identity's name.
 TEAM_ID ?=
+# pledge's code signing identifier: the holder answers no other program. There is no default.
+CALLER_ID ?=
 
 B = build
 # The calls that make an access list have been deprecated since macOS 10.10; every other warning is an error.
@@ -55,15 +58,26 @@ dialog: $(DIALOG)
 dialog-scripted: $(DIALOG)-scripted
 dialog-drive: $(DIALOG)-drive
 
-# Written again only when the team is another one.
+# Written again only when the team or the caller is another one.
 $(B)/SigningTeam.swift: FORCE
-	@mkdir -p $(B)
+	@test -n '$(CALLER_ID)' || { echo 'CALLER_ID is required'; exit 1; }
 	@case '$(TEAM_ID)' in *[!A-Z0-9]*) echo 'TEAM_ID is ten capital letters or digits'; exit 1 ;; esac
-	@echo 'let signingTeam = "$(TEAM_ID)"' > $@.new
+	@case '$(CALLER_ID)' in *[!A-Za-z0-9.-]*) echo 'CALLER_ID is letters, digits, dots and hyphens'; exit 1 ;; esac
+	@mkdir -p $(B)
+	@printf 'let signingTeam = "%s"\nlet callerIdentifier = "%s"\n' '$(TEAM_ID)' '$(CALLER_ID)' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
+# For the tests: the real program built for no team and no caller. It makes and uses no key and answers nobody, and
+# takes the place of no build for a team.
+$(B)/NoTeam.swift: Makefile
+	@mkdir -p $(B)
+	@printf 'let signingTeam = ""\nlet callerIdentifier = ""\n' > $@
 
 $(PROGRAM): $(SHARED) $(REAL) $(SRC)/main.swift $(B)/SigningTeam.swift Makefile
 	$(SWIFTC) -O $(FLAGS) $(SHARED) $(REAL) $(SRC)/main.swift $(B)/SigningTeam.swift -o $@
+
+$(PROGRAM)-no-team: $(SHARED) $(REAL) $(SRC)/main.swift $(B)/NoTeam.swift Makefile
+	$(SWIFTC) -O $(FLAGS) $(SHARED) $(REAL) $(SRC)/main.swift $(B)/NoTeam.swift -o $@
 
 $(PROGRAM)-fake: $(SHARED) $(FAKE) $(SRC)/main.swift Makefile
 	@mkdir -p $(B)
@@ -93,9 +107,9 @@ $(B)/dialog-tests: $(DIALOG_CODEC) $(DIALOG_TESTS) Makefile
 	@mkdir -p $(B)
 	$(SWIFTC) -Onone $(FLAGS) $(DIALOG_CODEC) $(DIALOG_TESTS) -o $@
 
-test: $(B)/holder-tests program fake $(B)/dialog-tests dialog dialog-scripted
+test: $(B)/holder-tests $(PROGRAM)-no-team fake $(B)/dialog-tests dialog dialog-scripted
 	$(B)/holder-tests
-	sh tests/separate.sh $(PROGRAM) $(PROGRAM)-fake
+	sh tests/separate.sh $(PROGRAM)-no-team $(PROGRAM)-fake
 	$(B)/dialog-tests
 	sh tests/dialog-separate.sh $(DIALOG) $(DIALOG)-scripted
 

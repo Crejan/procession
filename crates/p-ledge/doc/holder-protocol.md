@@ -56,13 +56,16 @@ lists as chosen on this page.
 - The command line that starts a holder is not part of this protocol.
 - The holder in files checks no caller: its keys are files any program of the
   account can read ([`../SPEC.md`](../SPEC.md) section 8).
-- **Decided, not built** (accepted
-  [`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md),
-  2026-12-03): a holder on a Mac serves the connection only if the process
-  that made it is pledge, by its audit token; any other it closes without a
-  byte and ends. The holder for a Mac does not take this transport yet: it
-  still reads its standard input and writes its standard output, so pledge
-  cannot start it, and with `key_holder` naming it pledge does not start.
+- A holder on a Mac reads the audit token the kernel gives for the connection
+  it accepted and serves the connection only if the process the token names
+  passes as pledge
+  ([`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md);
+  [`holder-for-a-mac.md`](holder-for-a-mac.md), "Who it answers"). Any other
+  connection it closes without a byte; the reason goes to standard error and
+  the holder ends with status 2, before it touches the keychain. pledge sees
+  the end of the connection before the version reply. **Built, not shown**,
+  and the kernel's published source says that the process a token names is
+  not always the one that made the connection (the same section).
 
 ## 3. Encoding
 

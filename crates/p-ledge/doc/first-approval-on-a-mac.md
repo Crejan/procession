@@ -2,11 +2,6 @@
 
 *Runbook.*
 
-**It cannot be run now.** pledge starts a key holder over a socket
-([`holder-protocol.md`](holder-protocol.md) section 2), which the key holder
-for a Mac does not take yet: step 11 would stop at `the key holder speaks no
-version of the protocol`.
-
 A hand check for the owner, on their own Mac, in Terminal windows of the
 logged-in session (not over `ssh`), with the network up (a signature takes a
 timestamp). It is the first time `pledge serve` starts the signed key holder
@@ -26,7 +21,10 @@ What the run uses, and why:
   root's.** `pledge serve` starts only programs that root owns, in
   directories that root owns (`../SPEC.md`, section 8). Two commands of this
   run need `sudo` for that, and one removes the copies at the end.
-- **Identifiers of this run.** The release's identifiers for the three
+- **Identifiers of this run.** The key holder is built to answer the program
+  signed under `PLEDGE_ID`, which step 5 signs pledge under
+  ([`holder-for-a-mac.md`](holder-for-a-mac.md), "Who it answers"; built, not
+  shown). The release's identifiers for the three
   programs are not fixed yet. The keychain gives an item only to a build of
   the same team under the same identifier, so the keys of this run are of use
   to this run only, and its last steps remove them.
@@ -63,7 +61,7 @@ W=$REPO/crates/p-ledge/mac/build/pledge-dialog
 | | Command | What to see |
 |---|---|---|
 | 1 | `cargo build --release -p p-ledge --bins --examples` | `Finished`; `$P` and `$A` are there |
-| 2 | `make -C crates/p-ledge/mac clean && make -C crates/p-ledge/mac program dialog TEAM_ID=$TEAM` | two `swiftc` lines; three warnings for keychain calls deprecated in macOS 10.10; no error |
+| 2 | `make -C crates/p-ledge/mac clean && make -C crates/p-ledge/mac program dialog TEAM_ID=$TEAM CALLER_ID=$PLEDGE_ID` | two `swiftc` lines; three warnings for keychain calls deprecated in macOS 10.10; no error |
 | 3 | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID --sign $IDENTITY $H` | the keychain asks for its password before the identity's key is used: **Allow**, never Always Allow; then `replacing existing signature` |
 | 4 | `codesign --force --options runtime --timestamp --identifier $DIALOG_ID --sign $IDENTITY $W` | as 3 |
 | 5 | `codesign --force --options runtime --timestamp --identifier $PLEDGE_ID --sign $IDENTITY $P` | as 3 |
@@ -99,7 +97,7 @@ values.
 
 | | Command | What to see |
 |---|---|---|
-| 11 | first terminal: `$P serve --state-dir $R/state --socket-dir $R/run` | `pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.` and the rest of that line, then `pledge: serving. SSH agent socket:` with a path under `$R/run`; the start also prints `pledge: use these directories with every command: ...`. No prompt, no dialog of the keychain. **Stop** at `key_holder in config.json:` or `dialog in config.json:` (the line says which path is not trusted and why), and at `the key holder speaks no version of the protocol` (the holder's own line above it says why it did not start; `makes and uses no key` is a signature that does not fit step 2's team). **To see:** the holders are started with an empty environment for the first time; write down any line of theirs |
+| 11 | first terminal: `$P serve --state-dir $R/state --socket-dir $R/run` | `pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.` and the rest of that line, then `pledge: serving. SSH agent socket:` with a path under `$R/run`; the start also prints `pledge: use these directories with every command: ...`. No prompt, no dialog of the keychain. **Stop** at `key_holder in config.json:` or `dialog in config.json:` (the line says which path is not trusted and why), at `another process listens on the key holder's socket` (pledge's own check of the socket it made, by `LOCAL_PEERPID`, which no run on a Mac has shown yet), and at `the key holder speaks no version of the protocol` (the holder's own line above it says why it did not start: `makes and uses no key` is a signature of the holder that does not fit step 2's team, `the caller is not allowed:` a pledge that does not pass as step 2's `PLEDGE_ID` of that team). **To see:** the holders are started with an empty environment for the first time; write down any line of theirs |
 | 12 | second terminal: `pgrep -fl pledge-key-holder` | two lines, both `$LIB/pledge-key-holder`: one process for the keys that ask, one for the others |
 | 13 | `$P status --state-dir $R/state --socket-dir $R/run` | `person: tester`, `broker: not configured`, four lines of keys with `none` |
 | 14 | `ls $R/state` | among others `config.json`, `own-keys.json` and `record.jsonl`, and no `keys` directory: no key is in a file |

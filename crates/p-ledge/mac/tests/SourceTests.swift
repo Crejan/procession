@@ -99,8 +99,19 @@ func sourceTests() {
             expectEqual(occurrences(word, shipped), [:], word)
         }
         expectEqual(occurrences("LoginKeychain(", real), ["src/real/Parts.swift": 1])
-        expectEqual(occurrences("LoginKeychain(SignedBuild(team: signingTeam))", real), ["src/real/Parts.swift": 1],
+        expectEqual(occurrences("let build = try SignedBuild(team: signingTeam)", real), ["src/real/Parts.swift": 1])
+        expectEqual(occurrences("LoginKeychain(build)", real), ["src/real/Parts.swift": 1],
                     "opened only by a build that has shown its signature")
+    }
+
+    Harness.test("the_keychain_is_opened_only_after_a_caller_passed") {
+        let main = fileText("src/main.swift")
+        let (accepted, opened) = (main.range(of: "Entry.accept("), main.range(of: "start.holder()"))
+        expect(accepted != nil && opened != nil && accepted!.upperBound < opened!.lowerBound, "the order in main.swift")
+        expectEqual(occurrences("start.holder()", shipped), ["src/main.swift": 1])
+        expectEqual(occurrences("Start(caller: caller) {", real), ["src/real/Parts.swift": 1], "the keychain is in holder")
+        expectEqual(occurrences("CallerSignature(team: signingTeam, identifier: callerIdentifier)", real),
+                    ["src/real/Parts.swift": 1], "the real program asks the token")
     }
 
     Harness.test("nothing_at_run_time_chooses_the_fake_or_anything_else") {

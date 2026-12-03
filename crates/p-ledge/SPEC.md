@@ -956,15 +956,20 @@ never a request, an argument of a client or a variable of the environment.
 starts every holder with a listening Unix socket that no path leads to as
 its standard input, and speaks over the one connection the holder accepts
 ([`doc/holder-protocol.md`](doc/holder-protocol.md) section 2). The holder in
-files takes that transport and checks no caller. **Decided, not built:** the
-Mac holder takes the transport and serves the connection only if the process
-that made it, named by its audit token, is pledge: the holder's own uid, the
-holder's team and pledge's identifier (built into the holder), the hardened
-runtime, not ad-hoc signed, not debugged, none of the entitlements that let
-code in. Any other connection is closed without a byte and the holder ends
-with status 2, before the keychain. There is no list of other programs and no
-way to add one: another program reaches a key only through pledge's sockets.
-Until it is built, pledge cannot start the Mac holder.
+files takes that transport and checks no caller. The Mac holder takes it and
+serves the connection only if the process that the connection's audit token
+names passes as pledge: the holder's own uid, the holder's team and pledge's
+identifier (built into the holder, `CALLER_ID`), the hardened runtime, not
+ad-hoc signed, not debugged, none of the entitlements that let code in. Any
+other connection is closed without a byte and the holder ends with status 2,
+before the keychain. There is no list of other programs and no way to add
+one: another program is to reach a key only through pledge's sockets.
+**Built, not shown**: nothing of it has run on a Mac. And the kernel's
+published source says the token is that of the process that last used the
+connecting socket when the holder asks, not of the one that connected, so
+that a program that arranges this with an `exec` is expected to be answered
+([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md), "Who it answers");
+the operator's hand test there shows which it is.
 
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.
