@@ -14,7 +14,8 @@
 //!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
 //! ended), that its stored grant is the one the call's certificate fixes, that
-//! the call's service is one the delegation was issued with, the
+//! the call's service is one the delegation was issued with, that its
+//! parameters are within what the delegation narrows them to, the
 //! deadline by pledge's own clock, the identifier, the service's
 //! signature and the host it names, that every field can be shown as it is, the
 //! limits, and the mode from the ceilings.
@@ -46,6 +47,7 @@ use crate::dialog::{Description, Outcome as Dialog, Wait};
 use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
 use crate::known_services::HostKey;
 use crate::mute::Muter;
+use crate::narrowing::{self, Outside};
 use crate::shared::{KeyInfo, Shared};
 
 /// The namespace of an approval.
@@ -265,6 +267,8 @@ struct Facts {
     why: Option<&'static str>,
     /// The key holder's error domain and code of a failed presence check.
     holder: Option<(String, i64)>,
+    /// The narrowed action and position a request was refused at, never the value.
+    narrowed: Option<(String, String, String)>,
 }
 
 /// Seconds from `now` that a stored entry is kept: to the call's deadline, but
@@ -301,6 +305,7 @@ fn is_verdict(reason: PledgeReason) -> bool {
             | PledgeReason::DelegationEnded
             | PledgeReason::DelegationWithdrawn
             | PledgeReason::ServiceNotDelegated
+            | PledgeReason::ParameterNotDelegated
             | PledgeReason::ServiceMismatch
             | PledgeReason::NotShowable
             | PledgeReason::Ceiling
@@ -677,6 +682,60 @@ fn tell_changed(shared: &Shared, id: &str, now: i64) {
     ));
 }
 
+/// Holds the call's parameters against what the delegation narrows them to, by what the service's entry marks now.
+/// `Some`: the reason it is refused with.
+fn outside_the_narrowing(
+    shared: &Shared,
+    delegation: &crate::delegations::Delegation,
+    call: &p_act::Call,
+    facts: &mut Facts,
+) -> Option<PledgeReason> {
+    let service = call.service();
+    let of_service: Vec<_> = delegation.narrowings.iter().filter(|n| n.is_of(&service.host, &service.name)).collect();
+    if of_service.is_empty() {
+        return None;
+    }
+    let now = shared.now();
+    let Some(narrowable) = shared.services.narrowable(&shared.approvals.config(), &service.host, &service.name, now)
+    else {
+        // Without the entry no narrowed name can be resolved: a passing condition, an entry may come again.
+        facts.why =
+            Some("pledge holds no good entry of the service, so what the delegation narrows cannot be resolved");
+        return Some(PledgeReason::Unavailable);
+    };
+    let (narrowing, unmarked) = match narrowing::check(&of_service, &narrowable, call.action(), call.params()) {
+        Ok(()) => return None,
+        Err(Outside::Unmarked(narrowing)) => (narrowing, true),
+        Err(Outside::Value(narrowing)) => (narrowing, false),
+    };
+    facts.why = Some(if unmarked {
+        "the service's entry no longer marks a name the delegation narrows"
+    } else {
+        "a parameter is outside what the delegation narrows it to"
+    });
+    facts.narrowed = Some((call.action().to_owned(), narrowing.action.clone(), narrowing.position.clone()));
+    tell_narrowing(shared, &delegation.id, unmarked, now.unix());
+    Some(PledgeReason::ParameterNotDelegated)
+}
+
+/// The first request under a delegation refused for a narrowing is told to the person, once. The agent's bundle says
+/// nothing of a narrowing, so unlike a service it was not issued for this is also what a misled agent sends.
+fn tell_narrowing(shared: &Shared, id: &str, unmarked: bool, now: i64) {
+    if !shared.approvals.delegations.note_narrowing(id, now).unwrap_or(false) {
+        return;
+    }
+    let id = crate::outside::text(id);
+    shared.dialogs.tell(&if unmarked {
+        format!(
+            "the agent {id} is refused at a service whose entry no longer marks a position its delegation narrows (`pledge history` names it): start the agent again with `pledge agents start`"
+        )
+    } else {
+        format!(
+            "the agent {id} sent a parameter outside what its delegation narrows it to (`pledge history` names the action and the position). Its bundle does not tell it the narrowing: it may only have tried, it may have been misled by text it read, or its key is in other hands. `pledge agents withdraw {id}` ends it"
+        )
+    });
+}
+
 /// The first request under a delegation for a service it is not for is told to the person, once. A holder that got its
 /// bundle from pledge never sends one, unless an earlier pledge issued the delegation.
 fn tell_other_service(shared: &Shared, delegation: &crate::delegations::Delegation, now: i64) {
@@ -806,6 +865,10 @@ fn process(
         }
         tell_other_service(shared, &delegation, now.unix());
         return refuse(PledgeReason::ServiceNotDelegated);
+    }
+    // After the service binding and before the ceilings, whatever the rating.
+    if let Some(reason) = outside_the_narrowing(shared, &delegation, call, facts) {
+        return refuse(reason);
     }
     let Some(ceilings) = delegation.ceilings() else {
         // pledge's own stored data is unusable: its fault, not a verdict on the request.
@@ -1086,6 +1149,10 @@ fn entry(hash: &str, ending: &Ending, facts: &Facts) -> Value {
     put("host_text", facts.host_text.map(Value::from));
     put("why", facts.why.map(Value::from));
     put("holder", facts.holder.as_ref().map(|(domain, code)| json!({"domain": domain, "code": code})));
+    if let Some((action, of, position)) = &facts.narrowed {
+        put("action", Some(action.clone().into()));
+        put("narrowed", Some(format!("{of}.{position}").into()));
+    }
     Value::Object(entry)
 }
 

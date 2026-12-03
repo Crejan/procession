@@ -19,7 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use p_act::sign::{Fingerprint, PublicKey};
-use p_act::{DocumentHash, EntryFault, HostTrust, ServiceEntry, ServiceId, Timestamp};
+use p_act::{DocumentHash, EntryFault, HostTrust, Narrowable, ServiceEntry, ServiceId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -65,6 +65,8 @@ pub struct Known {
     pub service_key: Fingerprint,
     /// The hash of the entry's document.
     pub hash: DocumentHash,
+    /// The positions a delegation may narrow, by name.
+    pub narrowable: Narrowable,
     valid_after: u64,
     valid_before: u64,
 }
@@ -77,6 +79,7 @@ impl Known {
             host_key: entry.host_key.clone(),
             service_key: entry.service_cert.fingerprint.clone(),
             hash: entry.hash(),
+            narrowable: entry.narrowable.clone(),
             valid_after: entry.host_cert.valid_after,
             valid_before: entry.host_cert.valid_before,
         }
@@ -143,6 +146,8 @@ struct Row {
     valid_after: u64,
     valid_before: u64,
     hash: String,
+    #[serde(default, skip_serializing_if = "Narrowable::is_empty")]
+    narrowable: Narrowable,
 }
 
 impl Row {
@@ -157,6 +162,7 @@ impl Row {
             valid_after: known.valid_after,
             valid_before: known.valid_before,
             hash: known.hash.to_string(),
+            narrowable: known.narrowable.clone(),
         }
     }
 
@@ -166,6 +172,7 @@ impl Row {
             host_key: PublicKey::parse(&self.host_key).ok()?,
             service_key: self.service_key.parse().ok()?,
             hash: self.hash.parse().ok()?,
+            narrowable: self.narrowable,
             valid_after: self.valid_after,
             valid_before: self.valid_before,
             url: self.url,
@@ -345,6 +352,16 @@ impl KnownServices {
                 None => HostKey::Is(own),
             },
         }
+    }
+
+    /// What a delegation may narrow of this service, by the entry held for exactly this host and name; `None` if none
+    /// is held that is good now.
+    #[must_use]
+    pub fn narrowable(&self, config: &Config, host: &str, name: &str, now: Timestamp) -> Option<Narrowable> {
+        self.usable(config, |entries| {
+            let held = entries.get(&(host.to_owned(), name.to_owned())).filter(|known| known.is_good(now));
+            held.map(|known| known.narrowable.clone())
+        })
     }
 
     /// Whether the person is to be told that the two keys of `host` differ: once, until pledge exits.

@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The formats and ratings of the approval system.
-p-act = { path = "../p-act", features = ["pact", "broker-tls"] }
+p-act = { path = "../p-act", features = ["pact", "broker-tls", "pattern"] }
 # The one rule for strings that come from outside: validation at entry, the escape form at output.
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
 # Verifies the host's signature in session-bind@openssh.com and the CA's in a

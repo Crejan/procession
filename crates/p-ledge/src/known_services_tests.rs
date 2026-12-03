@@ -58,7 +58,7 @@ pub(crate) fn lab(hosts: &[(&str, &str)]) -> Lab {
     )
 }
 
-fn world(hosts: &[(&str, &str)]) -> W {
+pub(crate) fn world(hosts: &[(&str, &str)]) -> W {
     W::of(lab(hosts))
 }
 
@@ -74,6 +74,8 @@ pub(crate) struct Made<'a> {
     pub(crate) host: &'a str,
     pub(crate) name: &'a str,
     pub(crate) plus: i64,
+    /// What the entry marks narrowable: action, position name, place.
+    pub(crate) narrowable: &'a [(&'a str, &'a str, usize)],
 }
 
 /// probe on a.example, good in every point.
@@ -87,6 +89,7 @@ pub(crate) const GOOD: Made<'static> = Made {
     host: "a.example",
     name: "probe",
     plus: -60,
+    narrowable: &[],
 };
 
 fn file(lab: &Lab, name: &str) -> PathBuf {
@@ -123,8 +126,11 @@ pub(crate) fn made(lab: &Lab, made: &Made<'_>) -> ServiceEntry {
     let service = ServiceId { host: made.host.into(), name: made.name.into() };
     let at = Timestamp::from_unix(now() + made.plus).expect("time");
     let signer = Signer::certified(file(lab, made.signer)).expect("signer");
-    ServiceEntry::compose(&signer, &service, URL, at, &certificate(lab, made, true), &Default::default())
-        .expect("entry")
+    let mut narrowable = p_act::Narrowable::new();
+    for (action, position, place) in made.narrowable {
+        narrowable.entry((*action).to_owned()).or_default().insert((*position).to_owned(), *place);
+    }
+    ServiceEntry::compose(&signer, &service, URL, at, &certificate(lab, made, true), &narrowable).expect("entry")
 }
 
 fn entry(w: &W, made: &Made<'_>) -> ServiceEntry {
@@ -145,7 +151,7 @@ fn verified(w: &W) {
     assert!(services(w).wait(services(w).came(), &|| Instant::now() >= end), "verified within 20 s");
 }
 
-fn take(w: &mut W, made: &Made<'_>) -> ServiceEntry {
+pub(crate) fn take(w: &mut W, made: &Made<'_>) -> ServiceEntry {
     let entry = entry(w, made);
     carry(w, &entry);
     verified(w);

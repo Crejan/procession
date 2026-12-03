@@ -1,8 +1,9 @@
 //! The delegations pledge issued: who, which groups, the two ceilings, the
-//! services, how long, and whether withdrawn. They are kept in
+//! services, the narrowings of parameters, how long, and whether withdrawn. They are kept in
 //! `delegations.json` in the state directory and are the only thing that makes
 //! a call count: pledge checks itself that a call is under one of them and for
-//! one of its services (R8). The ceilings and the services, the grant, are fixed
+//! one of its services (R8). The ceilings, the services and the narrowings, the
+//! grant, are fixed
 //! by a digest in the agent's certificate under the salt kept here. The agent's
 //! private key is not kept.
 
@@ -16,6 +17,7 @@ use p_act::rating::{Ceilings, Damage, Disruption, Exposure, Rating};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::narrowing::Narrowing;
 
 /// A rating as it is written in files and commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +124,12 @@ pub struct Delegation {
     /// is told once.
     #[serde(default)]
     pub changed_refused: Option<i64>,
+    /// What it narrows parameters to, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrowings: Vec<Narrowing>,
+    /// When a request outside a narrowing was first refused (Unix time): the person is told once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrowing_refused: Option<i64>,
     /// The fingerprint of the delegation key that issued the certificate.
     pub issuer: String,
     /// When it was issued (Unix time).
@@ -154,7 +162,7 @@ impl Delegation {
 
     /// The digest of the grant as the entry holds it now. `None` without a salt that reads.
     pub(crate) fn grant_digest(&self) -> Option<String> {
-        crate::grant::digest(self.salt.as_deref()?, &self.automatic, &self.ask, &self.services)
+        crate::grant::digest(self.salt.as_deref()?, &self.automatic, &self.ask, &self.services, &self.narrowings)
     }
 
     /// Whether an earlier pledge issued it, without services or without a salt: nothing is signed under it.
@@ -302,6 +310,21 @@ impl Delegations {
         })
     }
 
+    /// Notes that a request under the delegation was refused as outside a narrowing. `true` the first time.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if it cannot be saved.
+    pub fn note_narrowing(&self, id: &str, now: i64) -> Result<bool> {
+        self.with(|list| match list.iter_mut().find(|d| d.id == id && d.narrowing_refused.is_none()) {
+            Some(d) => {
+                d.narrowing_refused = Some(now);
+                Ok(true)
+            }
+            None => Ok(false),
+        })
+    }
+
     /// Notes that a request was refused because the entry is not what the certificate fixes. `true` the first time.
     ///
     /// # Errors
@@ -354,6 +377,8 @@ mod tests {
             other_service_refused: None,
             salt: None,
             changed_refused: None,
+            narrowings: vec![],
+            narrowing_refused: None,
             issuer: "SHA256:x".into(),
             issued: 1000,
             valid_until: 2000,

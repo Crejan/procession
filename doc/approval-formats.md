@@ -205,8 +205,7 @@ automatic ceiling, the ask ceiling, the services and the narrowings of
 parameters. Why a digest of it is in the certificate:
 [`a-delegations-grant-is-fixed-in-its-certificate`](adr/a-delegations-grant-is-fixed-in-its-certificate.md).
 pledge writes the extension at issuing and compares it at every request
-(`crates/p-ledge/SPEC.md` section 4). It keeps no narrowings yet, so their
-string is empty in every digest it makes.
+(`crates/p-ledge/SPEC.md` section 4).
 
 The extension's value is the digest in 64 lower-case hex digits: SHA-256
 over these, one after the other:
@@ -707,12 +706,10 @@ host certificate, as `<type> <base64>` without a comment. The document:
   signs in both: an entry never verifies as a request.
 
 **The narrowable positions.** A service says by this member which positions of
-its parameters a delegation may narrow. pledge is to turn the name a person
-writes in a narrowing into a place in the call's `params` by it: proposed by the
-draft
-[`city-mail-as-a-procession-service`](adr/city-mail-as-a-procession-service.md),
-not built. The member itself is built: the reader (`ServiceEntry`) and the
-writer, which takes names and places from the service's catalogue
+its parameters a delegation may narrow. pledge turns the name a person writes
+in a narrowing into a place in the call's `params` by it
+(`crates/p-ledge/SPEC.md` section 4, "Narrowings"). The reader is
+`ServiceEntry`; the writer takes names and places from the service's catalogue
 (`ParamSpec::narrowable`).
 
 ```json

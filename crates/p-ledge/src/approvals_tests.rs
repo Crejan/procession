@@ -216,6 +216,7 @@ impl Lab {
             entries: None,
             tls_root: None,
             deadline_seconds: None,
+            narrow: vec![],
         }
     }
 
@@ -840,6 +841,8 @@ fn a_page_of_agents_list_stays_below_the_line_with_delegations_of_256_longest_se
             other_service_refused: None,
             salt: None,
             changed_refused: None,
+            narrowings: vec![],
+            narrowing_refused: None,
             issuer: "SHA256:issuer".into(),
             issued: 0,
             valid_until: i64::MAX / 2,

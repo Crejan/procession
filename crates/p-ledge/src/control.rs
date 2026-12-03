@@ -174,6 +174,14 @@ pub enum Code {
     NoServices,
     /// `agents.start`: a service that was named is none pledge knows from the site, or its entry is not good now.
     UnknownService,
+    /// `agents.start`: a narrowing names no service, where there are several, or one the delegation is not for.
+    NarrowingService,
+    /// `agents.start`: a narrowing of a position that no entry pledge holds marks narrowable.
+    NarrowingNotOffered,
+    /// `agents.start`: a narrowing's pattern does not compile.
+    BadPattern,
+    /// `agents.start`: more narrowings than `agents.list` can show of one delegation.
+    NarrowingsTooLarge,
     /// `agents.start`: more services than a bundle takes.
     TooManyServices,
     /// `setup`: what was typed is not a one-time code.
@@ -223,6 +231,10 @@ impl Code {
             Self::NoServices => "no-services",
             Self::UnknownService => "unknown-service",
             Self::TooManyServices => "too-many-services",
+            Self::NarrowingService => "narrowing-service",
+            Self::NarrowingNotOffered => "narrowing-not-offered",
+            Self::BadPattern => "bad-pattern",
+            Self::NarrowingsTooLarge => "narrowings-too-large",
             Self::BadCode => "bad-code",
             Self::TagMismatch => "tag-mismatch",
             Self::BadBundle => "bad-bundle",

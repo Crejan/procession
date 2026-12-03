@@ -7,8 +7,8 @@
 //! `agents.delivered`: until then it is held on the connection that started
 //! it, signs for no call, and has been written nowhere; a connection that ends
 //! first leaves only a record entry. pledge keeps the certificate, the
-//! ceilings, the services and the salt of their digest, which the certificate
-//! carries, never the key.
+//! ceilings, the services, the narrowings and the salt of their digest, which
+//! the certificate carries, never the key.
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use crate::delegations::{DelegatedService, Delegation, RatingWords, services_wor
 use crate::dialog::{Outcome, Wait};
 use crate::issue::{Issuing, issue};
 use crate::known_services::NotOffered;
+use crate::narrowing::{self, Asked, Narrowing, Unfit};
 use crate::shared::Shared;
 
 /// The shortest a delegation may last: a minute.
@@ -61,6 +62,9 @@ pub struct StartArgs {
     pub tls_root: Option<String>,
     /// The deadline the agent is told to give its calls.
     pub deadline_seconds: Option<u32>,
+    /// What parameters are narrowed to; only for services from `entries`.
+    #[serde(default)]
+    pub narrow: Vec<Asked>,
 }
 
 /// How long `agents.start` waits for entries that are still being verified.
@@ -90,6 +94,39 @@ fn chosen(
         NotOffered::TooMany => Code::TooManyServices,
     })?;
     Ok((services, config.broker.as_ref().map(|broker| broker.tls_root.clone())))
+}
+
+/// The narrowings of the delegation, or why nothing is issued. A service named by URL has no signed names, so takes
+/// none.
+fn narrowings(
+    shared: &Shared,
+    asked: &[Asked],
+    from_entries: bool,
+    groups: &[String],
+    services: &[DelegatedService],
+) -> Result<Vec<Narrowing>, Code> {
+    let config = shared.approvals.config();
+    let marked = |s: &DelegatedService| {
+        from_entries.then(|| shared.services.narrowable(&config, &s.host, &s.name, shared.now())).flatten()
+    };
+    let narrowings = narrowing::resolve(asked, services, &marked).map_err(|(index, why)| {
+        let (code, why) = match why {
+            Unfit::Service => (Code::NarrowingService, "names no service of the delegation".to_owned()),
+            Unfit::NotOffered => (Code::NarrowingNotOffered, "is for a position no entry marks narrowable".to_owned()),
+            Unfit::NotShowable => (Code::BadArguments, "has a value that cannot be shown as it is".to_owned()),
+            Unfit::Pattern(why) => {
+                (Code::BadPattern, format!("has a pattern the engine refuses: {}", crate::outside::bounded(&why, 200)))
+            }
+        };
+        eprintln!("pledge: narrowing {} of {} of the agent {why}: nothing issued", index + 1, asked.len());
+        code
+    })?;
+    // `agents.list` shows a delegation whole, in one line of the control socket.
+    let shown = json!({"groups": groups, "services": services, "narrowings": narrowings});
+    if !narrowings.is_empty() && serde_json::to_vec(&shown).map_or(usize::MAX, |b| b.len()) > PAGE_BYTES - LIST_REST {
+        return Err(Code::NarrowingsTooLarge);
+    }
+    Ok(narrowings)
 }
 
 /// The host of a service's URL, with its port, as the question shows it.
@@ -166,6 +203,8 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     {
         return Err(Code::BadArguments);
     }
+    // Judged before anything is asked or issued.
+    let narrowings = narrowings(shared, &args.narrow, args.entries.is_some(), &groups, &services)?;
     let bundle_config = BundleConfig {
         services: chosen_services
             .iter()
@@ -180,8 +219,10 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         None => Vec::new(),
     };
     let reached = if reached.is_empty() { String::new() } else { format!("; reached: {}", reached.join(", ")) };
+    // One line each, the value at its end: no value can pass for another part of the question.
+    let narrowed: String = narrowings.iter().map(|n| format!("\n  narrowed: {}", n.words())).collect();
     let question = format!(
-        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}{reached}",
+        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}{reached}{narrowed}",
         if groups.is_empty() { "(none)".to_owned() } else { groups.join(",") },
         RatingWords::of(automatic).exposure,
         RatingWords::of(automatic).damage,
@@ -201,7 +242,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     // The grant just confirmed, fixed in the certificate the delegation key signs.
     let (automatic, ask) = (RatingWords::of(automatic), RatingWords::of(ask));
     let salt = crate::grant::new_salt().ok_or(Code::Unavailable)?;
-    let grant = crate::grant::digest(&salt, &automatic, &ask, &services).ok_or(Code::Unavailable)?;
+    let grant = crate::grant::digest(&salt, &automatic, &ask, &services, &narrowings).ok_or(Code::Unavailable)?;
     let issued = issue(
         shared,
         &shared.work_dir,
@@ -250,6 +291,8 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         other_service_refused: None,
         salt: Some(salt),
         changed_refused: None,
+        narrowings,
+        narrowing_refused: None,
         issuer: issuer.fingerprint,
         issued: now.unix(),
         valid_until,
@@ -272,11 +315,15 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
 pub fn delivered(shared: &Shared, delegation: Delegation) -> Result<Value, Code> {
     let (id, person, groups) = (delegation.id.clone(), delegation.person.clone(), delegation.groups.clone());
     let (automatic, ask, until) = (delegation.automatic.clone(), delegation.ask.clone(), delegation.valid_until);
-    let services = delegation.services.clone();
+    let (services, narrowings) = (delegation.services.clone(), delegation.narrowings.clone());
     shared.approvals.delegations.add(delegation).map_err(|_| Code::Unavailable)?;
     shared.event(
         "delegation-issued",
-        json!({"delegation": id, "person": person, "groups": groups, "automatic": automatic, "ask": ask, "services": services, "valid_until": Timestamp::from_unix(until).map(|t| t.to_string())}),
+        json!({
+            "delegation": id, "person": person, "groups": groups, "automatic": automatic, "ask": ask,
+            "services": services, "narrowings": narrowings,
+            "valid_until": Timestamp::from_unix(until).map(|t| t.to_string()),
+        }),
     );
     Ok(json!({}))
 }
@@ -325,6 +372,8 @@ pub fn withdraw(shared: &Shared, id: &str) -> Result<Value, Code> {
 
 /// The most a page of `agents.list` holds, so that the reply stays below [`crate::control::MAX_LINE`] with its envelope.
 const PAGE_BYTES: usize = crate::control::MAX_LINE - 8 * 1024;
+/// What an entry of `agents.list` holds beside its groups, services and narrowings, generously.
+const LIST_REST: usize = 4 * 1024;
 
 /// A page of `agents.list`: the delegations after the one named `after`, as many as fit [`PAGE_BYTES`] (at least
 /// one), and whether there are more.
@@ -351,7 +400,8 @@ pub fn page(shared: &Shared, after: Option<&str>) -> Value {
         // An entry an earlier pledge issued must be issued again; one found changed outside pledge is marked.
         let shown = json!({
             "delegation": d.id, "person": d.person, "groups": d.groups, "automatic": d.automatic, "ask": d.ask,
-            "services": d.services, "issue_again": d.issue_again(), "changed_outside": d.changed_refused.is_some(),
+            "services": d.services, "narrowings": d.narrowings,
+            "issue_again": d.issue_again(), "changed_outside": d.changed_refused.is_some(),
             "valid_until": time(d.valid_until), "state": state,
             "withdrawn": d.withdrawn.and_then(time), "last_asked": d.last_asked.and_then(time),
             "broker": shared.broker_state.withdrawal(&d.id).map(|w| w.words()),

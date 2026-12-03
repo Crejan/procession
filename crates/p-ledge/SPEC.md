@@ -233,7 +233,8 @@ What pledge does with a request, which arrives from the broker or, in stage
    issued itself, not ended, not withdrawn; the grant pledge keeps for it is
    the one the call's certificate fixes ("The grant is fixed in the
    certificate", below); the host and service the call
-   names are among those the delegation is for; the call's deadline has not
+   names are among those the delegation is for; its parameters are within
+   what the delegation narrows them to ("Narrowings", below); the call's deadline has not
    passed and is not further away than the longest allowed; pledge has not
    decided on this call's identifier before (`doc/approvals.md`, R5: the
    same request again gets the same answer again, from a store on disk; a
@@ -323,6 +324,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `delegation-ended` | its delegation's validity has passed |
 | `delegation-withdrawn` | its delegation was withdrawn |
 | `service-not-delegated` | the call names a host and service its delegation was not issued for; an entry without services or without a salt, issued by an earlier pledge, is for none |
+| `parameter-not-delegated` | a parameter is outside what the delegation narrows it to, or the service's entry no longer marks a name the delegation narrows |
 | `deadline-past` | the call's deadline has passed |
 | `deadline-too-far` | the deadline is more than 10 minutes ahead |
 | `call-used` | pledge already decided on this call's identifier, for other bytes |
@@ -374,8 +376,8 @@ broker nor a service learns the services.
 **The grant is fixed in the certificate** (ADR
 `doc/adr/a-delegations-grant-is-fixed-in-its-certificate.md`, with its
 principle: what pledge lets through is covered by a signature with the
-person's key, and a file alone widens nothing). The grant is the two ceilings
-and the services. At `agents start` pledge draws a salt of 32 random bytes,
+person's key, and a file alone widens nothing). The grant is the two
+ceilings, the services and the narrowings. At `agents start` pledge draws a salt of 32 random bytes,
 keeps it in the delegation's entry, and puts the digest of salt and grant
 into the certificate's extension `grant@procession`
 (`doc/approval-formats.md`, section 3.1), which the delegation key signs. At
@@ -396,10 +398,59 @@ told, and the entry's being there at all. With keys in files (section 8) a
 program that reads the keys signs without pledge, and the digest protects
 nothing against it.
 
-Issuing: the person picks groups, the two ceilings and the services; a
-presence check, whose question lists all three, the services grouped by name
-(`probe on 3 hosts: a, b, c`), and for services from entries also the host and
-port of each URL (`reached: player@h at h.example:8444`); pledge creates the agent's key pair, issues its certificate
+**Narrowings** (ADR `doc/adr/city-mail-as-a-procession-service.md`,
+proposed; the operator's Q6 b, Q7 1 and Q8 2 there). A delegation may narrow a
+parameter of a service. At `agents start`,
+`--narrow [name@host/]tool.position=value` gives one exact value, equal byte
+for byte, and `--narrow-pattern [name@host/]tool.position=pattern` a pattern in
+the `regex` crate's syntax that must match the whole value
+(`p_act::pattern`), within the engine's standard limits and no others. Both
+are repeatable; a value passes a position's narrowing if one of its exact
+values or patterns holds it. `tool` is the action's words joined by `_`;
+`name@host` is needed where the delegation is for more than one service.
+Everything after the first `=` is the value.
+
+- **Only a marked position** of a service named from its entry: a good entry
+  pledge holds marks the position `narrowable` (`doc/approval-formats.md`,
+  section 13). A service named by URL, by `--service host/name=url` or in
+  `config.json`, takes no narrowing (`narrowing-not-offered`). Refused also,
+  before anything is asked or issued: no service or another one named where one
+  is needed (`narrowing-service`); a value with a control character, a
+  bidirectional mark or a line or paragraph separator, which could not be shown
+  as it is (`bad-arguments`; a pattern can still name such a character by an
+  escape); a pattern that does not compile (`bad-pattern`; `pledge serve` says
+  which and why); and narrowings so large that `agents list` could not show the
+  delegation in one line of `control.sock`, about 80 KiB with its groups and
+  services (`narrowings-too-large`).
+- **Kept** in the delegation's entry by position name and form, and part of
+  the grant: the certificate fixes them. The question at issuing and `agents
+  list` show each on a line of its own by service, tool and position, an exact
+  value as itself, a pattern as written with the words "the whole value
+  matches" (`agents list --format json` escapes strings as every JSON output of
+  pledge does). The bundle says nothing of them.
+- **Checked** after the service binding and before the request's signature, the
+  limits and the ceilings, whatever the rating. The name is resolved to a place
+  by the good entry pledge holds for that host and service at the time of the
+  request. If the entry no longer marks any one of the names the delegation
+  narrows for that service, every call of that service is refused, so a release
+  that renames or moves a position or renames its action cannot widen a
+  delegation. A call of a narrowed action without a value at a narrowed
+  position, or with one that nothing holds, is refused. Both are
+  `parameter-not-delegated`, a verdict. A position the delegation does not
+  narrow is not narrowed. With no good entry of the service the name cannot be
+  resolved: `unavailable`, not stored.
+- **Recorded and told.** The record entry names the call's action and the
+  narrowed action and position (`narrowed`), never the value or another
+  parameter. The first `parameter-not-delegated` under a delegation is told to
+  the person once (the entry keeps when). The agent was told nothing of the
+  narrowing, so the words say that it may only have tried, may have been misled,
+  or its key may be in other hands.
+
+Issuing: the person picks groups, the two ceilings, the services and the
+narrowings; a presence check, whose question lists all of them, the services
+grouped by name (`probe on 3 hosts: a, b, c`), and for services from entries
+also the host and port of each URL (`reached: player@h at h.example:8444`);
+pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
 the extension `groups@procession`, the grant's digest in
 `grant@procession`; `doc/approval-formats.md`, section 3.1),
@@ -407,9 +458,9 @@ registers it with the broker, and writes key and
 certificate to where the person's start of the sandbox reads them (standard
 output of `pledge agents start`, for a pipe into an SSH connection, or a
 file only the person can read). pledge keeps the ceilings, the services,
-the salt and the certificate, not the agent's private key. `pledge agents list` shows
-the delegations pledge issued, the services each is for and when each last
-asked; pledge cannot know
+the narrowings, the salt and the certificate, not the agent's private key. `pledge agents list` shows
+the delegations pledge issued, the services each is for, its narrowings and
+when each last asked; pledge cannot know
 whether an agent still runs.
 
 The person is the `person` member of `config.json`: the person's name in the
@@ -510,7 +561,8 @@ of each host and name.
 - **The store**, `services.json` in the state directory: atomic, synced, 0600,
   refused whole if it cannot be read or breaks its form (pledge then does not
   start, as with its other state files: it could let an older entry in). It
-  holds what was verified, not the entry's bytes, and what it was verified for:
+  holds what was verified, the narrowable positions among it, not the entry's
+  bytes, and what it was verified for:
   the SSH CA's key, the person, the site. Under any other of the three nothing
   of it is used, its `at`s included, and the first entry taken replaces it. A
   restart does not verify it again: whoever can write it can write

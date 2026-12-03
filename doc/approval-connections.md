@@ -270,10 +270,9 @@ that store, not a new decision:
   answer for, naming a service that delegation was not issued for
   (`approvals.md`, R8).
   `parameter-not-delegated` is a call under a delegation that narrows a
-  parameter, with a value outside the narrowing
-  ([`adr/city-mail-as-a-procession-service.md`](adr/city-mail-as-a-procession-service.md),
-  proposed). The code is in the closed list; pledge does not narrow yet and
-  so does not say it.
+  parameter, with a value outside the narrowing, or at a service whose entry
+  no longer marks a narrowed name
+  (`crates/p-ledge/SPEC.md` section 4, "Narrowings").
   `unavailable` also covers pledge's own stored data being unusable; that is
   pledge's fault, not the caller's, and it writes an event to the record.
 - The store lives to the call's deadline, not past it, and at most 11

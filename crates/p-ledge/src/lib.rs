@@ -47,6 +47,7 @@ pub mod holders;
 pub mod issue;
 pub mod known_services;
 pub mod mute;
+pub mod narrowing;
 pub mod outside;
 pub mod own_keys;
 pub mod paths;
@@ -79,6 +80,8 @@ mod holder_double;
 mod known_services_tests;
 #[cfg(test)]
 mod mac_form_tests;
+#[cfg(test)]
+mod narrowing_tests;
 #[cfg(test)]
 mod outside_tests;
 #[cfg(test)]

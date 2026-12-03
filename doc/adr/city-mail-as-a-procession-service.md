@@ -587,8 +587,8 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 3 | R10 at the broker, the group job, renewals | no: the service checks the person itself | not built |
 | 4 | the command (U6) | no | not built |
 | - | the catalogue's patterns as a check | yes | not built (description only) |
-| - | a delegation that narrows parameters (Q6 b) | yes, before any automatic send | not built |
-| - | the grant fixed by a digest in the agent's certificate | yes, before any automatic send | built, without narrowings; not run on a Mac or a host |
+| - | a delegation that narrows parameters (Q6 b) | yes, before any automatic send | built in pledge; not run on a Mac or a host |
+| - | the grant fixed by a digest in the agent's certificate | yes, before any automatic send | built, narrowings included; not run on a Mac or a host |
 
 ### Scope of the MVP
 

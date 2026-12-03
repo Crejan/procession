@@ -14,6 +14,7 @@ use crate::control::{Client, ClientError};
 use crate::dialog::Terminal;
 use crate::error::{Error, Result};
 use crate::holder::{KeyStore, accept_on_stdin, serve_holder};
+use crate::narrowing::{Asked, Form, Narrowing};
 use crate::outside;
 use crate::paths::Paths;
 use crate::record::read_and_verify;
@@ -65,7 +66,7 @@ pub fn usage() -> String {
          status   [--format json]\n\
          keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT\n\
          programs list | admit PROGRAM | block PROGRAM | forget PROGRAM\n\
-         agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
+         agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--narrow [name@host/]tool.position=value]... [--narrow-pattern [name@host/]tool.position=pattern]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
          history  [--type T] [--result R] [--format json] [--verify]\n\
          \nhistory: `approved` means this machine signed, not that the action was done; what ran is in the service's own log, joined by the call's identifier\n\
          \nall but serve take [--state-dir D] [--socket-dir D]; types: ed25519 (the default with keys in files), ecdsa-p256 (the only one of a key holder that asks)\n",
@@ -439,6 +440,7 @@ pub(crate) fn history_line(entry: &Value) -> String {
             add("agent=", text("delegation"));
             add("call=", text("call"));
             add("action=", text("action"));
+            add("narrowed=", text("narrowed"));
             add("key=", text("key"));
             add("last-entry-before-start=", text("last_entry_before_start"));
         }
@@ -541,12 +543,28 @@ fn bundle_services(config: &Config, options: &[String]) -> std::result::Result<S
         .map(Services::Own)
 }
 
-/// What a refusal of `agents.start` that is about the services means for the person.
+/// The narrowings of `--narrow` and `--narrow-pattern` (both repeatable).
+fn narrowing_options(args: &mut Vec<String>) -> std::result::Result<Vec<Asked>, Failure> {
+    let mut all = Vec::new();
+    for (option, form) in [("--narrow", Form::Exact), ("--narrow-pattern", Form::Pattern)] {
+        for text in take_values(args, option) {
+            let usage = || Failure::Usage(format!("{option} [name@host/]tool.position=value"));
+            all.push(Asked::parse(&text, form).ok_or_else(usage)?);
+        }
+    }
+    Ok(all)
+}
+
+/// What a refusal of `agents.start` that is about the services or narrowings means for the person.
 fn start_refused(error: ClientError) -> Failure {
     let ClientError::Refused(code) = error else { return error.into() };
     Failure::Refused(match code.as_str() {
         "no-services" => "no services: pledge knows none of the site that is good now (`pledge status`), and neither config.json nor --service host/name=url names one; an agent would have nowhere to send its calls".into(),
         "unknown-service" => "a service named with --service name@host is none that pledge knows from the site, or its entry is not good now: `pledge status` lists them. Nothing was issued".into(),
+        "narrowing-service" => "a narrowing names its service as --narrow name@host/tool.position=value where the agent is for more than one, and only a service the agent is for. Nothing was issued".into(),
+        "narrowing-not-offered" => "a narrowing is only for a position that the verified entry of a service of the site marks narrowable; a service named by URL (--service host/name=url, or config.json's services) takes none. Nothing was issued".into(),
+        "bad-pattern" => "a pattern of --narrow-pattern does not compile under the engine's limits; `pledge serve` says which one and why. Nothing was issued".into(),
+        "narrowings-too-large" => "the narrowings are too large for `pledge agents list` to show the delegation: narrow less, or with shorter values. Nothing was issued".into(),
         "too-many-services" => format!("more services than a bundle takes ({}, and its size): name those the agent is for with --service name@host. Nothing was issued", crate::known_services::MAX_OFFERED),
         _ => code,
     })
@@ -561,6 +579,7 @@ fn agents_verb(mut args: Vec<String>) -> Done {
         (take_value(&mut args, "--valid"), take_value(&mut args, "--label"), take_value(&mut args, "--output"));
     let (tls_root, deadline) = (take_value(&mut args, "--tls-root"), take_value(&mut args, "--deadline"));
     let service_options = take_values(&mut args, "--service");
+    let narrow = narrowing_options(&mut args)?;
     let mut words = args.iter().map(String::as_str);
     match (words.next(), words.next(), words.next()) {
         (Some("start"), None, None) => {
@@ -612,6 +631,9 @@ fn agents_verb(mut args: Vec<String>) -> Done {
             if let Some(label) = label {
                 start["label"] = json!(label);
             }
+            if !narrow.is_empty() {
+                start["narrow"] = json!(narrow);
+            }
             let mut control = client(&paths)?;
             let data = control.call("agents.start", start).map_err(start_refused)?;
             let id = data["delegation"].as_str().unwrap_or_default().to_owned();
@@ -656,6 +678,11 @@ fn agents_verb(mut args: Vec<String>) -> Done {
                         d["groups"],
                         show("last_asked")
                     );
+                    let narrowings: Vec<Narrowing> =
+                        serde_json::from_value(d["narrowings"].clone()).unwrap_or_default();
+                    for narrowing in narrowings {
+                        println!("          narrowed: {}", narrowing.words());
+                    }
                 }
                 // What pledge keeps of the broker's word (restrictions, groups) is as old as that standing; shown, never decided on.
                 // The JSON form carries it as `broker_as_of`.
