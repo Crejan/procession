@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{Semaphore, broadcast, watch};
 
-use crate::acts::Delivered;
+use crate::acts::Reconciled;
 use crate::api::{
     ApiError, ListFilter, Request, ResourcePatch, SCHEMA_VERSION, StateFilter, Which, event_record, execute,
 };
@@ -262,7 +262,8 @@ fn state_filter(s: &str) -> Result<StateFilter, Failure> {
         "mine" => Ok(StateFilter::Mine),
         "retired" => Ok(StateFilter::Retired),
         "drift" => Ok(StateFilter::Drift),
-        _ => Err(invalid("state is free, held, mine, retired or drift")),
+        "differs" => Ok(StateFilter::Differs),
+        _ => Err(invalid("state is free, held, mine, retired, drift or differs")),
     }
 }
 
@@ -477,10 +478,9 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
             action: decoded(action)?,
             params: json_body(body)?,
         }),
-        (Method::POST, ["resources", r, "outbox", seq, "retry"]) => {
+        (Method::POST, ["resources", r, "adapters", capability, "retry"]) => {
             let NoBody {} = typed(json_body(body)?)?;
-            let seq = seq.parse::<u64>().map_err(|_| invalid("seq is a number"))?;
-            req(Request::Retry { resource: id(r), seq })
+            req(Request::Retry { resource: id(r), capability: decoded(capability)? })
         }
         (Method::PATCH, ["reservations", rid]) => req(patch_reservation(uuid(rid)?, json_body(body)?)?),
         (Method::DELETE, ["reservations", rid]) => {
@@ -1023,9 +1023,9 @@ pub async fn status_refresh<S: Store + 'static>(state: Arc<AppState<S>>, mut shu
     }
 }
 
-/// Give the adapters the events of the outbox (SPEC 7.3): every resource's oldest row when its time has come, at most
-/// `adapter_parallel` calls at once, until `shutdown` turns true. It looks after every change and every second.
-pub async fn deliver<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: watch::Receiver<bool>) {
+/// Reconcile the adapters' targets with the register (SPEC 7.3): every row that is not in step when its time has come,
+/// at most `adapter_parallel` calls at once, until `shutdown` turns true. It looks after every change and every second.
+pub async fn reconcile<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: watch::Receiver<bool>) {
     let mut changes = state.changes.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1046,7 +1046,7 @@ pub async fn deliver<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: 
             _ = tick.tick() => {}
         }
         let st = Arc::clone(&state);
-        let Ok(Ok(due)) = tokio::task::spawn_blocking(move || st.core.deliveries_due(st.now())).await else {
+        let Ok(Ok(due)) = tokio::task::spawn_blocking(move || st.core.reconciles_due(st.now())).await else {
             continue;
         };
         for row in due {
@@ -1056,10 +1056,10 @@ pub async fn deliver<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: 
             }
             let st = Arc::clone(&state);
             running.spawn_blocking(move || {
-                let changed = match st.core.deliver(&row, st.now()) {
-                    Ok(d) => matches!(d, Delivered::Done | Delivered::Attention | Delivered::Later),
+                let changed = match st.core.reconcile(&row, st.now()) {
+                    Ok(r) => r != Reconciled::Skipped,
                     Err(e) => {
-                        tracing::warn!(error = %e, "an event could not be handled");
+                        tracing::warn!(error = %e, "a resource could not be reconciled");
                         false
                     }
                 };
@@ -1070,7 +1070,7 @@ pub async fn deliver<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: 
 }
 
 /// Everything `place serve` runs: the TCP listener (if `tcp` is given), the local socket (if `socket` is given), the
-/// sweep, the status refresher and the outbox of the adapters, which are described first, until `stop` completes.
+/// sweep, the status refresher and the reconciling of the adapters, which are described first, until `stop` completes.
 ///
 /// # Errors
 /// A listener that cannot be bound.
@@ -1095,7 +1095,7 @@ pub async fn run<S: Store + 'static>(
         tasks.push(tokio::spawn(serve_unix(Arc::clone(&state), listener, rx.clone())));
     }
     tasks.push(tokio::spawn(status_refresh(Arc::clone(&state), rx.clone())));
-    tasks.push(tokio::spawn(deliver(Arc::clone(&state), rx.clone())));
+    tasks.push(tokio::spawn(reconcile(Arc::clone(&state), rx.clone())));
     tasks.push(tokio::spawn(sweep(Arc::clone(&state), rx)));
     stop.await;
     adapters.stop();

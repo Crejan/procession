@@ -284,7 +284,7 @@ impl<S: Store> Core<S> {
                     .detail(r.holder.clone())
                     .by_server(tx, now)?;
                 if let Some(res) = tx.resource(&r.resource)? {
-                    self.announce(tx, &res, EventName::Released, Some(r), None, now)?;
+                    self.changed(tx, &res, Some(EventName::Released), now)?;
                 }
             }
             Ok(due.len())
@@ -316,7 +316,7 @@ impl<S: Store> Core<S> {
             }
             let r = self.place(tx, &res, &claim, now)?;
             log(tx, actor, now, Ev::new(EventKind::Reserved, resource).rsv(r.id))?;
-            self.announce(tx, &res, EventName::Reserved, None, Some(&r), now)?;
+            self.changed(tx, &res, Some(EventName::Reserved), now)?;
             Ok(r)
         })
     }
@@ -357,7 +357,7 @@ impl<S: Store> Core<S> {
                 })?;
             }
             log(tx, actor, now, Ev::new(EventKind::Adopted, resource).rsv(r.id).detail(holder.to_owned()))?;
-            self.announce(tx, &res, EventName::Reserved, None, Some(&r), now)?;
+            self.changed(tx, &res, Some(EventName::Reserved), now)?;
             Ok(r)
         })
     }
@@ -409,10 +409,11 @@ impl<S: Store> Core<S> {
     pub fn extend(&self, actor: &Actor, id: Uuid, until: Option<Timestamp>, now: Timestamp) -> Result<Reservation> {
         self.expire(now)?;
         self.store.transaction(|tx| {
-            let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
+            let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
             self.check_until(until, now)?;
             rsv.until = until;
             tx.put_reservation(rsv.clone())?;
+            self.changed(tx, &res, None, now)?;
             log(tx, actor, now, Ev::new(EventKind::Extended, &rsv.resource).rsv(id))?;
             Ok(rsv)
         })
@@ -426,7 +427,7 @@ impl<S: Store> Core<S> {
     pub fn share(&self, actor: &Actor, id: Uuid, logins: &[String], now: Timestamp) -> Result<Reservation> {
         self.expire(now)?;
         self.store.transaction(|tx| {
-            let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
+            let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
             let mut changed = Vec::new();
             for l in logins {
                 validate::login(l, "logins")?;
@@ -446,6 +447,7 @@ impl<S: Store> Core<S> {
             }
             if !changed.is_empty() {
                 tx.put_reservation(rsv.clone())?;
+                self.changed(tx, &res, None, now)?;
                 let detail = changed.join(" ");
                 log(tx, actor, now, Ev::new(EventKind::Shared, &rsv.resource).rsv(id).detail(detail))?;
             }
@@ -461,7 +463,7 @@ impl<S: Store> Core<S> {
     pub fn unshare(&self, actor: &Actor, id: Uuid, logins: &[String], now: Timestamp) -> Result<Reservation> {
         self.expire(now)?;
         self.store.transaction(|tx| {
-            let (mut rsv, _) = self.as_holder_or_admin(tx, actor, id)?;
+            let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
             logins.iter().filter(|l| !rsv.shared_with.contains(l)).try_for_each(|l| validate::login(l, "logins"))?;
             let before = rsv.shared_with.len();
             let removed: Vec<&str> =
@@ -470,6 +472,7 @@ impl<S: Store> Core<S> {
             rsv.shared_with.retain(|s| !logins.contains(s));
             if rsv.shared_with.len() != before {
                 tx.put_reservation(rsv.clone())?;
+                self.changed(tx, &res, None, now)?;
                 log(tx, actor, now, Ev::new(EventKind::Unshared, &rsv.resource).rsv(id).detail(detail))?;
             }
             Ok(rsv)
@@ -508,12 +511,11 @@ impl<S: Store> Core<S> {
             if tx.reservations_of(&rsv.resource)?.iter().any(|o| o.holder == to) {
                 return Err(Refusal::new(Code::Held, "to", "already holds a place of this resource").into());
             }
-            let before = rsv.clone();
             let old = std::mem::replace(&mut rsv.holder, to.to_owned());
             rsv.shared_with.retain(|s| s != to);
             tx.put_reservation(rsv.clone())?;
             log(tx, actor, now, Ev::new(EventKind::HandedOver, &rsv.resource).rsv(id).detail(format!("{old} {to}")))?;
-            self.announce(tx, &res, EventName::HandedOver, Some(&before), Some(&rsv), now)?;
+            self.changed(tx, &res, Some(EventName::HandedOver), now)?;
             Ok(rsv)
         })
     }
@@ -542,7 +544,7 @@ impl<S: Store> Core<S> {
                 now,
                 Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()),
             )?;
-            self.announce(tx, &res, EventName::Released, Some(&rsv), None, now)?;
+            self.changed(tx, &res, Some(EventName::Released), now)?;
             Ok(reason)
         })
     }
@@ -606,6 +608,7 @@ impl<S: Store> Core<S> {
             self.check_settings(tx, &def)?;
             res.def = def;
             tx.put_resource(res.clone())?;
+            crate::acts::drop_lost_rows(tx, &res.def)?;
             log(tx, actor, now, Ev::new(EventKind::ResourceEdited, &res.def.id))?;
             Ok(res)
         })

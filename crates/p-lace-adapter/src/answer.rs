@@ -102,11 +102,17 @@ impl Answer {
         serde_json::to_value(d).map_or_else(|_| Self::failed("the description cannot be written"), Self::done)
     }
 
-    /// The answer to `status`: fields by name, whether the resource is in use, and a holder the adapter sees on the
-    /// target who holds no reservation.
+    /// The answer to `status`: fields by name, whether the resource is in use, a holder the adapter sees on the target
+    /// who holds no reservation, and how the target is not as the call's reservations ask (`None`: it is, which is when
+    /// a `reconcile` with the same input would have nothing to do).
     #[must_use]
-    pub fn status(fields: Map<String, Value>, in_use: bool, foreign_holder: Option<&str>) -> Self {
-        Self::done(json!({"fields": fields, "in_use": in_use, "foreign_holder": foreign_holder}))
+    pub fn status(
+        fields: Map<String, Value>,
+        in_use: bool,
+        foreign_holder: Option<&str>,
+        differs: Option<&str>,
+    ) -> Self {
+        Self::done(json!({"fields": fields, "in_use": in_use, "foreign_holder": foreign_holder, "differs": differs}))
     }
 
     /// The answer to `act`: the result by the action's kind (`Value::Null` for `none`), and accounts to record on the
@@ -121,9 +127,9 @@ impl Answer {
         Self::done(Value::Object(o))
     }
 
-    /// The answer to `event`.
+    /// The answer to `reconcile`: the target is as the register asks, as far as the adapter may make it.
     #[must_use]
-    pub fn handled() -> Self {
+    pub fn reconciled() -> Self {
         Self::done(json!({}))
     }
 

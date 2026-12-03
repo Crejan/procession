@@ -15,7 +15,7 @@ use p_lace::adapters::{Adapters, Outcome, Ran};
 use p_lace::config::AdapterConfig;
 use p_lace::model::{Actor, ResourceDef, Surface};
 use p_lace::{Core, MemStore, Policy};
-use p_lace_adapter::{Call, EventName, read_act, read_event, read_status};
+use p_lace_adapter::{Call, read_act, read_reconcile, read_status};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -103,14 +103,21 @@ fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
 
     std::fs::write(python.state("ws01.in_use"), "").unwrap();
     std::fs::write(python.state("ws01.foreign"), "mallory\u{1b}").unwrap();
+    std::fs::write(python.state("ws01.differs"), "seat held by mallory\u{1b}").unwrap();
     let ran = adapters.call(
         "dummy",
-        |config| Call::Status { config, resource: resource.clone(), reservations: vec![reservation.clone()] },
+        |config| Call::Status {
+            config,
+            resource: resource.clone(),
+            reservations: vec![reservation.clone()],
+            applied: None,
+        },
         true,
     );
     let status = read_status(&done(ran), describe).unwrap();
     assert!(status.in_use);
     assert_eq!(status.foreign_holder.as_deref(), Some("mallory\\u{1b}"));
+    assert_eq!(status.differs.as_deref(), Some("seat held by mallory\\u{1b}"));
     let shown = |name: &str| status.fields.get(name).map(String::as_str);
     assert_eq!(shown("message"), Some("bench\\u{202e}"));
     assert_eq!((shown("count"), shown("since")), (Some("1"), Some("2027-01-15T08:00:00Z")));
@@ -145,30 +152,29 @@ fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
     let Outcome::Refused(why) = act("ping", json!({"note": 7})).outcome else { panic!("not refused") };
     assert!(why.contains("params/note"), "{why}");
 
-    let event = || {
+    let reconcile = || {
         adapters.call(
             "dummy",
-            |config| Call::Event {
+            |config| Call::Reconcile {
                 config,
-                event: EventName::Released,
                 resource: resource.clone(),
-                before: Some(reservation.clone()),
-                after: None,
+                reservations: Vec::new(),
+                applied: Some(vec![reservation.clone()]),
             },
             true,
         )
     };
-    read_event(&done(event())).unwrap();
+    read_reconcile(&done(reconcile())).unwrap();
     for (ending, expected) in [
-        ("1", Outcome::Refused("the dummy refuses the event released".to_owned())),
+        ("1", Outcome::Refused("the dummy refuses".to_owned())),
         ("2", Outcome::Unreachable("the dummy is away".to_owned())),
     ] {
-        std::fs::write(python.state("event.exit"), ending).unwrap();
-        assert_eq!(event().outcome, expected);
+        std::fs::write(python.state("reconcile.exit"), ending).unwrap();
+        assert_eq!(reconcile().outcome, expected);
     }
     // An exception nobody catches: Python's code 1 without a message is a failure.
-    std::fs::write(python.state("event.exit"), "3").unwrap();
-    let ran = event();
+    std::fs::write(python.state("reconcile.exit"), "3").unwrap();
+    let ran = reconcile();
     assert_eq!(ran.outcome, Outcome::Failed("exit code 1 without a message".to_owned()), "{ran:?}");
     assert!(ran.stderr.contains("the dummy fails"), "{ran:?}");
 }

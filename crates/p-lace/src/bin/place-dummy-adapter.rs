@@ -4,7 +4,8 @@
 //!
 //! Its settings in the configuration: `state_dir` (optional), a directory where it appends every call to `calls.log`
 //! and reads what to report: `<resource>.in_use` (the file is there), `<resource>.foreign` (a login seen on the
-//! target), `event.exit` (the code `event` ends with: 1 or 2).
+//! target), `<resource>.differs` (how the target is not as asked), `reconcile.exit` (the code `reconcile` ends with: 1
+//! or 2, anything else a failure).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -98,7 +99,9 @@ fn status(state: &State, resource: &Resource, reservations: &[Reservation]) -> A
         ("page".to_owned(), json!(format!("https://dummy.invalid/{}", resource.id))),
         ("mode".to_owned(), json!(if in_use { "busy" } else { "idle" })),
     ]);
-    Answer::status(fields, in_use, foreign.as_deref().filter(|f| !f.is_empty()))
+    let differs = state.read(&format!("{}.differs", resource.id)).map(|d| clean(&d));
+    let foreign = foreign.as_deref().filter(|f| !f.is_empty());
+    Answer::status(fields, in_use, foreign, differs.as_deref().filter(|d| !d.is_empty()))
 }
 
 fn act(description: &Describe, call: &Call, resource: &Resource, action: &str, params: &Value) -> Answer {
@@ -126,9 +129,9 @@ fn answer(call: &Call, state: &State) -> Answer {
         Call::Describe { .. } => Answer::describe(&description),
         Call::Status { resource, reservations, .. } => status(state, resource, reservations),
         Call::Act { resource, action, params, .. } => act(&description, call, resource, action, params),
-        Call::Event { .. } => match state.read("event.exit").as_deref() {
-            None => Answer::handled(),
-            Some("1") => Answer::refused("the dummy refuses the event"),
+        Call::Reconcile { .. } => match state.read("reconcile.exit").as_deref() {
+            None => Answer::reconciled(),
+            Some("1") => Answer::refused("the dummy refuses"),
             Some("2") => Answer::unreachable("the dummy is away"),
             Some(_) => Answer::failed("the dummy fails"),
         },
@@ -143,7 +146,7 @@ fn main() -> ExitCode {
                 Call::Describe { config }
                 | Call::Status { config, .. }
                 | Call::Act { config, .. }
-                | Call::Event { config, .. } => config,
+                | Call::Reconcile { config, .. } => config,
             });
             match state.log(&call) {
                 Ok(()) => answer(&call, &state),

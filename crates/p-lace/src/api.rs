@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::host::{NoticeHolder, busy_from_holders};
 use crate::import::{ImportFile, Plan};
 use crate::links::{DroppedLink, ShownLink, render_links};
-use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef};
+use crate::model::{Actor, Event, ReleaseReason, Reservation, Resource, ResourceDef, SyncState};
 use crate::ops::Core;
 use crate::status::State;
 use crate::store::Store;
@@ -41,6 +41,8 @@ pub enum StateFilter {
     Retired,
     /// An adapter reports a holder who holds no reservation.
     Drift,
+    /// An adapter's target was found not to be as the register asks.
+    Differs,
 }
 
 /// What `list` asks for.
@@ -242,12 +244,12 @@ pub enum Request {
         /// Its parameters, an object.
         params: Value,
     },
-    /// Try an event again that needs attention.
+    /// Have an adapter's row that waits or differs tried at once.
     Retry {
         /// Which resource.
         resource: String,
-        /// The row of the outbox.
-        seq: u64,
+        /// The capability.
+        capability: String,
     },
     /// Every adapter's description.
     Adapters,
@@ -334,9 +336,18 @@ pub struct ResourceRecord {
     /// The status source's facts by name, `null` where unknown; present exactly when `status` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<BTreeMap<String, Option<String>>>,
-    /// One per capability that is an adapter: its status, the actions the caller may run, what waits in its outbox.
+    /// One per capability that is an adapter: its status, the actions the caller may run, where it stands with the
+    /// register.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<AdapterPanel>,
+}
+
+impl ResourceRecord {
+    /// Whether an adapter's target was found not to be as the register asks.
+    #[must_use]
+    pub fn differs(&self) -> bool {
+        self.adapters.iter().any(|a| a.sync.state == SyncState::Differs)
+    }
 }
 
 /// One event of the history.
@@ -707,8 +718,8 @@ fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
             Some(StateFilter::Held) => !retired && !v.held.is_empty(),
             // A retired resource stays in view of whoever still holds it (SPEC 4).
             Some(StateFilter::Mine) => mine,
-            // Drift is what the adapters say: filtered once they have answered.
-            None | Some(StateFilter::Drift) => !retired || mine,
+            // Drift and mismatches are in the adapters' panels: filtered once those are made.
+            None | Some(StateFilter::Drift | StateFilter::Differs) => !retired || mine,
         }
 }
 
@@ -775,6 +786,9 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let mut resources = records(core, actor, &views, STATUS_WAIT)?;
             if f.state == Some(StateFilter::Drift) {
                 resources.retain(|r| r.adapters.iter().any(|a| a.foreign_holder.is_some()));
+            }
+            if f.state == Some(StateFilter::Differs) {
+                resources.retain(ResourceRecord::differs);
             }
             Ok(Reply::Resources { resources })
         }
@@ -896,9 +910,9 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             let result = acted.result.map(ResultText);
             Ok(Reply::Action { resource, capability, action, result_kind: acted.kind, result })
         }
-        Request::Retry { resource, seq } => {
-            core.retry_delivery(actor, &resource, seq, now)?;
-            Ok(Reply::Done { what: "to be tried again".into() })
+        Request::Retry { resource, capability } => {
+            core.try_now(actor, &resource, &capability, now)?;
+            Ok(Reply::Done { what: "to be tried at once".into() })
         }
         Request::Adapters => {
             let admin = core.is_server_admin_actor(actor);

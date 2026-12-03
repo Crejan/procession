@@ -235,6 +235,7 @@ impl<S: Store> Core<S> {
                 if unretire {
                     res.retired = None;
                 }
+                crate::acts::drop_lost_rows(tx, &res.def)?;
                 tx.put_resource(res)?;
                 if !fields.is_empty() {
                     log(tx, actor, now, Ev::new(EventKind::ResourceEdited, &id).detail(fields.join(" ")))?;

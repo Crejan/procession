@@ -1,6 +1,7 @@
-//! What the register and the adapters do with each other (SPEC 7): an action, checked and then run; the outbox of
-//! changes an adapter asked to learn of; the panel a surface shows for a capability; the check of a capability's
-//! settings. An adapter reacts and acts; it decides nothing, and its failure never undoes a reservation.
+//! What the register and the adapters do with each other (SPEC 7): an action, checked and then run; the reconciling
+//! of each resource with the register after the changes an adapter asked for; the panel a surface shows for a
+//! capability; the check of a capability's settings. An adapter reacts and acts; it decides nothing, and its failure
+//! never undoes a reservation.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -8,24 +9,25 @@ use std::time::Duration;
 use backon::{BackoffBuilder, ExponentialBuilder};
 use jiff::Timestamp;
 use p_lace_adapter as contract;
-use p_lace_adapter::{Call, EventName, Requires, ResultKind, read_act};
+use p_lace_adapter::{Call, EventName, Requires, ResultKind, read_act, read_reconcile, read_status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::adapters::{Known, Outcome};
 use crate::error::{Code, Error, Refusal, Result};
-use crate::model::{Actor, Credential, Delivery, EventKind, Reservation, Resource, ResourceDef};
+use crate::model::{Actor, Credential, EventKind, Reservation, Resource, ResourceDef, SyncRow, SyncState};
 use crate::ops::{Core, Ev, log, resource_of};
 use crate::store::{Store, Tx};
 use crate::validate;
 use crate::views::ResourceView;
 
 /// The built-in capability, which is no adapter.
-const BUILT_IN: &str = "notice";
+pub(crate) const BUILT_IN: &str = "notice";
 /// Most accounts adapters may add to one reservation.
 // ASSUMED (SPEC 3.2 names no limit).
 const MAX_LOGINS: usize = 32;
-/// The first delay before an event is tried again, and the longest.
+/// The first delay before a reconcile is tried again, and the longest, which is also how often a resource that differs
+/// is tried.
 // ASSUMED (SPEC 7.3 says backoff and no times).
 const FIRST_DELAY: Duration = Duration::from_secs(5);
 const LONGEST_DELAY: Duration = Duration::from_secs(300);
@@ -63,21 +65,36 @@ pub struct PanelAction {
     pub confirm: Option<String>,
 }
 
-/// A change the adapter has not taken yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PanelDelivery {
-    /// Its position in the outbox (for a retry).
-    pub seq: u64,
-    /// The event.
-    pub event: EventName,
-    /// Tries so far.
+/// Where a capability stands with the register (SPEC 7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PanelSync {
+    /// `in-step`, `pending` or `differs`.
+    pub state: SyncState,
+    /// When it left `in-step`.
+    pub since: Option<Timestamp>,
+    /// Tries since the last change the adapter asked for.
     pub tries: u32,
-    /// No try is left, or the adapter refused: an administrator retries. Later events of the resource wait behind it.
-    pub attention: bool,
+    /// The next try; `null` in step.
+    pub next_at: Option<Timestamp>,
+    /// How the target differs, as `status` said it (or how `status` failed); `null` unless `differs`.
+    pub reason: Option<String>,
     /// How the last try ended; empty before the first.
     pub error: String,
     /// The adapter's standard error of that try, for administrators only.
     pub log: Option<String>,
+}
+
+fn panel_sync(row: Option<&SyncRow>, admin: bool) -> PanelSync {
+    let Some(r) = row.filter(|r| r.state != SyncState::InStep) else { return PanelSync::default() };
+    PanelSync {
+        state: r.state,
+        since: r.since,
+        tries: r.tries,
+        next_at: Some(r.next_at),
+        reason: (r.state == SyncState::Differs).then(|| r.reason.clone()),
+        error: r.error.clone(),
+        log: (admin && !r.log.is_empty()).then(|| r.log.clone()),
+    }
 }
 
 /// What a surface shows of one capability of a resource (SPEC 7.4).
@@ -95,8 +112,8 @@ pub struct AdapterPanel {
     pub foreign_holder: Option<String>,
     /// The actions the viewer may run.
     pub actions: Vec<PanelAction>,
-    /// Changes the adapter has not taken yet, oldest first.
-    pub outbox: Vec<PanelDelivery>,
+    /// Where it stands with the register.
+    pub sync: PanelSync,
 }
 
 /// What an action answered. Its result may be a bearer secret: it is in no debug line.
@@ -114,25 +131,27 @@ impl std::fmt::Debug for Acted {
     }
 }
 
-/// What became of one delivery.
+/// What became of one try to reconcile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Delivered {
-    /// The adapter took it, or does not want it: it is gone from the outbox.
-    Done,
-    /// It stays, to be tried again later.
+pub enum Reconciled {
+    /// The target is as the call asked: the row is in step, or due again for a change that came meanwhile.
+    Closed,
+    /// It stays, to be tried again after a delay that grows.
     Later,
-    /// It needs attention.
-    Attention,
-    /// Nothing was tried: it is not (or no longer) the next one, or the adapter is not described.
+    /// The target differs from the register: shown, and tried again.
+    Differs,
+    /// Nothing was tried: nothing waits (any more), or the adapter is not described.
     Skipped,
 }
 
-/// The payload of a row of the outbox: the change as it was.
-#[derive(Serialize, Deserialize)]
-struct Change {
-    resource: contract::Resource,
-    before: Option<contract::Reservation>,
-    after: Option<contract::Reservation>,
+/// How a try ended, to be written into its row.
+enum End {
+    /// The target is as `sent` asked: by the call's exit 0, or, with the call's error, as `status` found.
+    Matches { sent: Vec<contract::Reservation>, found: Option<String> },
+    /// Tries are left.
+    Later { error: String, log: String },
+    /// `status` found the target otherwise, or gave no answer.
+    Differs { reason: String, error: String, log: String },
 }
 
 fn wire_resource(r: &Resource, capability: &str) -> contract::Resource {
@@ -168,6 +187,35 @@ fn wire_reservation(tx: &dyn Tx, r: &Reservation) -> Result<contract::Reservatio
 
 fn open_of(tx: &dyn Tx, resource: &str, now: Timestamp) -> Result<Vec<Reservation>> {
     Ok(tx.reservations_of(resource)?.into_iter().filter(|r| r.until.is_none_or(|u| u > now)).collect())
+}
+
+/// Every reservation of a resource that is not closed, as a call carries them: what the register is, for `applied`. One
+/// whose end has come stays in until its release is a change of its own.
+pub(crate) fn wire_open(tx: &dyn Tx, resource: &str) -> Result<Vec<contract::Reservation>> {
+    tx.reservations_of(resource)?.iter().map(|r| wire_reservation(tx, r)).collect()
+}
+
+/// In the transaction of a definition: the rows of capabilities the resource no longer has go.
+pub(crate) fn drop_lost_rows(tx: &mut dyn Tx, def: &ResourceDef) -> Result<()> {
+    for row in tx.sync_rows(Some(&def.id))? {
+        if !def.capabilities.contains_key(&row.adapter) {
+            tx.remove_sync_row(&def.id, &row.adapter)?;
+        }
+    }
+    Ok(())
+}
+
+/// The row is in step with the register as it is now.
+fn in_step(row: &mut SyncRow, applied: Vec<contract::Reservation>) {
+    row.applied = Some(applied);
+    row.wanted = row.generation;
+    row.state = SyncState::InStep;
+    row.since = None;
+    row.tries = 0;
+    row.judged = false;
+    row.reason.clear();
+    row.error.clear();
+    row.log.clear();
 }
 
 fn no_such_action() -> Error {
@@ -320,7 +368,12 @@ impl<S: Store> Core<S> {
                 && !a.reservation_logins.is_empty()
             {
                 match record_accounts(tx, concerned.as_ref(), &a.reservation_logins, now)? {
-                    Ok(id) => event = event.rsv(id),
+                    Ok(id) => {
+                        event = event.rsv(id);
+                        // The accounts are part of the register: a row in step moves `applied` with them.
+                        let res = resource_of(tx, resource)?;
+                        self.changed(tx, &res, None, now)?;
+                    }
                     Err(why) => unrecorded = Some(why),
                 }
             }
@@ -335,145 +388,237 @@ impl<S: Store> Core<S> {
         Ok(Acted { kind: declared.result, result: answer.result })
     }
 
-    /// In the transaction of a change: one row of the outbox for every adapter of the resource that wants the event
-    /// (or is not described, so that nothing is lost while it is broken).
-    pub(crate) fn announce(
+    /// In the transaction of every change of a resource's reservations, `event` naming it if adapters can ask for it:
+    /// an adapter of the resource that asks for it (or is not described, so that nothing is lost while it is broken) has
+    /// a change waiting; for every other, a row in step moves `applied` along and nothing is called.
+    pub(crate) fn changed(
         &self,
         tx: &mut dyn Tx,
         res: &Resource,
-        event: EventName,
-        before: Option<&Reservation>,
-        after: Option<&Reservation>,
+        event: Option<EventName>,
         now: Timestamp,
     ) -> Result<()> {
         for capability in res.def.capabilities.keys() {
-            if capability == BUILT_IN
-                || !self.adapters().configured(capability)
-                || self.adapters().wants(capability, event) == Some(false)
-            {
+            if capability == BUILT_IN || !self.adapters().configured(capability) {
                 continue;
             }
-            let change = Change {
-                resource: wire_resource(res, capability),
-                before: before.map(|r| wire_reservation(tx, r)).transpose()?,
-                after: after.map(|r| wire_reservation(tx, r)).transpose()?,
-            };
-            let payload =
-                serde_json::to_string(&change).map_err(|_| Error::Storage("an event could not be written".into()))?;
-            tx.append_delivery(Delivery {
-                seq: 0,
-                adapter: capability.clone(),
-                resource: res.def.id.clone(),
-                event,
-                payload,
-                tries: 0,
-                next_at: now,
-                attention: false,
-                error: String::new(),
-                log: String::new(),
-            })?;
+            let wants = event.is_some_and(|e| self.adapters().wants(capability, e) != Some(false));
+            let mut row =
+                tx.sync_row(&res.def.id, capability)?.unwrap_or_else(|| SyncRow::new(&res.def.id, capability, now));
+            if wants {
+                row.generation = row.generation.saturating_add(1);
+                if row.state == SyncState::InStep {
+                    row.state = SyncState::Pending;
+                    row.since = Some(now);
+                }
+                row.next_at = now;
+                row.tries = 0;
+                row.judged = false;
+            } else if row.state == SyncState::InStep {
+                row.applied = Some(wire_open(tx, &res.def.id)?);
+            } else {
+                continue;
+            }
+            tx.put_sync_row(row)?;
         }
         Ok(())
     }
 
-    /// The rows of the outbox to try now: of each adapter and resource the oldest, if its time has come, it needs no
-    /// attention and its adapter is described. Later rows of the same resource wait for it: order is kept.
+    /// The rows to try now: not in step, their time has come, their adapter described. The row of an adapter that is no
+    /// longer configured goes: there is nothing left to be in step with.
     ///
     /// # Errors
     /// `Storage` only.
-    pub fn deliveries_due(&self, now: Timestamp) -> Result<Vec<Delivery>> {
-        let rows = self.store.transaction(|tx| tx.deliveries(None))?;
-        let mut seen = std::collections::BTreeSet::new();
+    pub fn reconciles_due(&self, now: Timestamp) -> Result<Vec<SyncRow>> {
+        let rows = self.store.transaction(|tx| {
+            let mut kept = Vec::new();
+            for row in tx.sync_rows(None)? {
+                if self.adapters().configured(&row.adapter) {
+                    kept.push(row);
+                } else {
+                    tx.remove_sync_row(&row.resource, &row.adapter)?;
+                }
+            }
+            Ok(kept)
+        })?;
         Ok(rows
             .into_iter()
-            .filter(|d| seen.insert((d.adapter.clone(), d.resource.clone())))
-            .filter(|d| !d.attention && d.next_at <= now && self.adapters().described(&d.adapter).is_some())
+            .filter(|r| r.state != SyncState::InStep && r.next_at <= now)
+            .filter(|r| self.adapters().described(&r.adapter).is_some())
             .collect())
     }
 
-    /// Try one row of the outbox: call `event`, and remove the row, set its next try, or mark it for attention (a
-    /// refusal at once; exit 2 and failures after `adapter_retries` tries). The reservation stands whatever comes.
+    /// One try of a row (SPEC 7.3): call `reconcile` with the register as it is and what was last applied. Exit 0: in
+    /// step. Else, while tries are left, later; after a refusal or the last try `status` is asked with the same input:
+    /// a target that matches closes the row, one that differs (or no answer) leaves it `differs`, tried again every
+    /// longest delay. The reservations stand whatever comes.
     ///
     /// # Errors
     /// `Storage` only.
-    pub fn deliver(&self, due: &Delivery, now: Timestamp) -> Result<Delivered> {
-        let Some(described) = self.adapters().described(&due.adapter) else { return Ok(Delivered::Skipped) };
-        let _turn = self.adapters().turn(&due.adapter, &due.resource);
-        let next = self
-            .store
-            .transaction(|tx| Ok(tx.deliveries(Some(&due.resource))?.into_iter().find(|d| d.adapter == due.adapter)))?;
-        let Some(mut row) = next.filter(|d| d.seq == due.seq && !d.attention && d.next_at <= now) else {
-            return Ok(Delivered::Skipped);
-        };
-        if !described.describe.events.contains(&row.event) {
-            self.store.transaction(|tx| tx.remove_delivery(row.seq))?;
-            return Ok(Delivered::Done);
-        }
-        let change: Change =
-            serde_json::from_str(&row.payload).map_err(|_| Error::Storage("a stored event is not valid".into()))?;
-        let event = row.event;
+    pub fn reconcile(&self, due: &SyncRow, now: Timestamp) -> Result<Reconciled> {
+        let (id, name) = (due.resource.as_str(), due.adapter.as_str());
+        let Some(described) = self.adapters().described(name) else { return Ok(Reconciled::Skipped) };
+        let _turn = self.adapters().turn(name, id);
+        // What has ended is released first: the call sends the register of now.
+        self.expire(now)?;
+        let read = self.store.transaction(|tx| {
+            let Some(mut row) = tx.sync_row(id, name)?.filter(|r| r.state != SyncState::InStep && r.next_at <= now)
+            else {
+                return Ok(None);
+            };
+            let Some(res) = tx.resource(id)?.filter(|r| r.def.capabilities.contains_key(name)) else {
+                tx.remove_sync_row(id, name)?;
+                return Ok(None);
+            };
+            // Marked while the adapter was not described, and it turns out to ask for no change at all.
+            if row.state == SyncState::Pending && described.describe.events.is_empty() {
+                in_step(&mut row, wire_open(tx, id)?);
+                tx.put_sync_row(row)?;
+                return Ok(None);
+            }
+            let sent = open_of(tx, id, now)?.iter().map(|r| wire_reservation(tx, r)).collect::<Result<Vec<_>>>()?;
+            Ok(Some((row, wire_resource(&res, name), sent)))
+        })?;
+        let Some((row, resource, sent)) = read else { return Ok(Reconciled::Skipped) };
         let ran = self.adapters().call(
-            &row.adapter,
-            |config| Call::Event {
+            name,
+            |config| Call::Reconcile {
                 config,
-                event,
-                resource: change.resource,
-                before: change.before,
-                after: change.after,
+                resource: resource.clone(),
+                reservations: sent.clone(),
+                applied: row.applied.clone(),
             },
             true,
         );
         // Cut off because the server stops: that was no try of the adapter's.
         if self.adapters().stopped() {
-            return Ok(Delivered::Skipped);
+            return Ok(Reconciled::Skipped);
         }
         let (refused, error) = match ran.outcome {
-            Outcome::Done(stdout) => match p_lace_adapter::read_event(&stdout) {
-                Ok(()) => {
-                    self.store.transaction(|tx| tx.remove_delivery(row.seq))?;
-                    self.adapters().forget_status(&row.resource);
-                    return Ok(Delivered::Done);
-                }
+            Outcome::Done(stdout) => match read_reconcile(&stdout) {
+                Ok(()) => return self.settle(&row, End::Matches { sent, found: None }, now),
                 Err(w) => (false, format!("the adapter's answer: {w}")),
             },
             Outcome::Refused(m) => (true, format!("refused: {m}")),
             Outcome::Unreachable(m) => (false, format!("cannot reach its target: {m}")),
             Outcome::Failed(why) => (false, format!("failed: {why}")),
         };
-        row.tries = row.tries.saturating_add(1);
-        row.attention = refused || row.tries >= self.adapters().retries();
-        row.next_at = now.checked_add(delay(row.tries)).unwrap_or(Timestamp::MAX);
-        row.error = error;
-        row.log = ran.stderr.chars().take(4000).collect();
-        let attention = row.attention;
-        self.store.transaction(|tx| {
-            if attention {
-                let detail = format!("{} {}", row.adapter, row.event.as_str());
-                Ev::new(EventKind::NeedsAttention, &row.resource).detail(detail).by_server(tx, now)?;
+        let mut log = ran.stderr;
+        if !refused && !row.judged && row.tries.saturating_add(1) < self.adapters().retries() {
+            return self.settle(&row, End::Later { error, log }, now);
+        }
+        let asked = self.adapters().call(
+            name,
+            |config| Call::Status { config, resource, reservations: sent.clone(), applied: row.applied.clone() },
+            true,
+        );
+        if self.adapters().stopped() {
+            return Ok(Reconciled::Skipped);
+        }
+        let differs = match asked.outcome {
+            Outcome::Done(stdout) => match read_status(&stdout, &described.describe) {
+                Ok(status) => status.differs,
+                Err(w) => Some(format!("status: the adapter's answer: {w}")),
+            },
+            Outcome::Refused(m) => Some(format!("status refused: {m}")),
+            Outcome::Unreachable(m) => Some(format!("status cannot reach its target: {m}")),
+            Outcome::Failed(why) => {
+                log.push_str(&asked.stderr);
+                Some(format!("status failed: {why}"))
             }
-            tx.put_delivery(row.clone())
-        })?;
-        Ok(if attention { Delivered::Attention } else { Delivered::Later })
+        };
+        let end = match differs {
+            None => End::Matches { sent, found: Some(error) },
+            Some(reason) => End::Differs { reason, error, log },
+        };
+        self.settle(&row, end, now)
     }
 
-    /// An administrator of the resource has a row that needs attention tried again, from the first try.
+    /// Write how the try of `tried` ended into the row as it is now, and into the history where a mismatch begins or
+    /// ends. A change the adapter asked for while it ran has made the row due again with all its tries; that stays.
+    fn settle(&self, tried: &SyncRow, end: End, now: Timestamp) -> Result<Reconciled> {
+        let (id, name) = (tried.resource.as_str(), tried.adapter.as_str());
+        let differed = tried.state == SyncState::Differs;
+        let keep = |log: String| log.chars().take(4000).collect::<String>();
+        let (result, closed) = self.store.transaction(|tx| {
+            // Gone: the capability was taken from the resource while the call ran.
+            let Some(mut row) = tx.sync_row(id, name)? else { return Ok((Reconciled::Skipped, false)) };
+            let moved = row.generation != tried.generation;
+            let next = |wait| now.checked_add(wait).unwrap_or(Timestamp::MAX);
+            let mut history = None;
+            let (result, closed) = match end {
+                End::Matches { sent, found } => {
+                    if differed || (found.is_some() && !moved) {
+                        let how = found
+                            .map_or_else(|| "by the adapter".to_owned(), |error| format!("found by status; {error}"));
+                        history = Some((EventKind::Matches, format!("{name}: {how}")));
+                    }
+                    if moved {
+                        row.applied = Some(sent);
+                        row.wanted = tried.generation;
+                        row.state = SyncState::Pending;
+                        row.reason.clear();
+                        row.error.clear();
+                        row.log.clear();
+                    } else {
+                        // Changes the adapter did not ask for may have come while it ran: `applied` moves with them.
+                        in_step(&mut row, wire_open(tx, id)?);
+                    }
+                    (Reconciled::Closed, true)
+                }
+                End::Later { error, log } => {
+                    if !moved {
+                        row.tries = tried.tries.saturating_add(1);
+                        row.next_at = next(delay(row.tries));
+                    }
+                    row.error = error;
+                    row.log = keep(log);
+                    (Reconciled::Later, false)
+                }
+                End::Differs { reason, error, log } => {
+                    if !differed {
+                        history = Some((EventKind::Differs, format!("{name}: {reason}; {error}")));
+                    }
+                    if !moved {
+                        row.tries = tried.tries.saturating_add(1);
+                        row.next_at = next(LONGEST_DELAY);
+                        row.judged = true;
+                    }
+                    row.state = SyncState::Differs;
+                    row.reason = reason;
+                    row.error = error;
+                    row.log = keep(log);
+                    (Reconciled::Differs, false)
+                }
+            };
+            if let Some((kind, detail)) = history {
+                Ev::new(kind, id).detail(detail).by_server(tx, now)?;
+            }
+            tx.put_sync_row(row)?;
+            Ok((result, closed))
+        })?;
+        if closed {
+            self.adapters().forget_status(id);
+        }
+        Ok(result)
+    }
+
+    /// An administrator of the resource has a row that waits or differs tried at once. Nobody closes one by hand.
     ///
     /// # Errors
-    /// `unknown-resource`, `not-allowed`, `invalid` (no such row needs attention).
-    pub fn retry_delivery(&self, actor: &Actor, resource: &str, seq: u64, now: Timestamp) -> Result<()> {
+    /// `unknown-resource`, `not-allowed`, `invalid` (nothing waits for this adapter).
+    pub fn try_now(&self, actor: &Actor, resource: &str, capability: &str, now: Timestamp) -> Result<()> {
         self.store.transaction(|tx| {
             let res = resource_of(tx, resource)?;
             Self::scope(actor, resource, false)?;
             if !self.is_admin(actor, &res) {
-                return Err(Refusal::not_allowed("only an administrator retries").into());
+                return Err(Refusal::not_allowed("only an administrator has it tried at once").into());
             }
-            let Some(mut row) = tx.deliveries(Some(resource))?.into_iter().find(|d| d.seq == seq && d.attention) else {
-                return Err(Refusal::invalid("seq", "no such event needs attention").into());
+            let Some(mut row) = tx.sync_row(resource, capability)?.filter(|r| r.state != SyncState::InStep) else {
+                return Err(Refusal::invalid("capability", "nothing waits for this adapter").into());
             };
-            row.attention = false;
-            row.tries = 0;
             row.next_at = now;
-            tx.put_delivery(row)
+            tx.put_sync_row(row)
         })
     }
 
@@ -495,23 +640,29 @@ impl<S: Store> Core<S> {
         if views.iter().all(|v| capabilities(v).is_empty()) {
             return Ok(views.iter().map(|_| Vec::new()).collect());
         }
-        let (asked, held, outbox) = self.store.transaction(|tx| {
+        let (asked, held, rows) = self.store.transaction(|tx| {
             let mut asked = Vec::new();
             let mut held = Vec::new();
+            let mut rows = BTreeMap::new();
             for v in views {
                 let reservations =
                     v.held.iter().map(|h| wire_reservation(tx, &h.reservation)).collect::<Result<Vec<_>>>()?;
                 for c in capabilities(v) {
+                    let row = tx.sync_row(&v.resource.def.id, &c)?;
                     let call = Call::Status {
                         config: Map::new(),
                         resource: wire_resource(&v.resource, &c),
                         reservations: reservations.clone(),
+                        applied: row.as_ref().and_then(|r| r.applied.clone()),
                     };
+                    if let Some(row) = row {
+                        rows.insert((v.resource.def.id.clone(), c.clone()), row);
+                    }
                     asked.push((v.resource.def.id.clone(), c, call));
                 }
                 held.push(reservations);
             }
-            Ok((asked, held, tx.deliveries(None)?))
+            Ok((asked, held, rows))
         })?;
         let mut answers = self.adapters().status(asked, wait).into_iter();
         Ok(views
@@ -558,25 +709,14 @@ impl<S: Store> Core<S> {
                             .as_ref()
                             .and_then(|s| s.foreign_holder.clone())
                             .filter(|f| !open.iter().any(|r| r.holder == *f || r.logins.iter().any(|l| l == f)));
-                        let outbox = outbox
-                            .iter()
-                            .filter(|d| d.adapter == capability && d.resource == v.resource.def.id)
-                            .map(|d| PanelDelivery {
-                                seq: d.seq,
-                                event: d.event,
-                                tries: d.tries,
-                                attention: d.attention,
-                                error: d.error.clone(),
-                                log: (admin && !d.log.is_empty()).then(|| d.log.clone()),
-                            })
-                            .collect();
+                        let sync = panel_sync(rows.get(&(v.resource.def.id.clone(), capability.clone())), admin);
                         AdapterPanel {
                             broken: described.is_none(),
                             in_use: status.as_ref().map(|s| s.in_use),
                             fields,
                             foreign_holder,
                             actions,
-                            outbox,
+                            sync,
                             capability,
                         }
                     })

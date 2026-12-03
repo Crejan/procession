@@ -275,33 +275,81 @@ pub enum EventKind {
     ResourceUnretired,
     /// An adapter's action ran; `detail` is the capability, the action and how it ended, never its result.
     Acted,
-    /// An event an adapter wants could not be given to it; `detail` is the capability and the event.
+    /// No longer written (a queue of events that could not be delivered); kept for the events already recorded.
     NeedsAttention,
+    /// A target was found not to be as the register asks; `detail` is the capability, how it differs and how the call
+    /// ended.
+    Differs,
+    /// A target is as the register asks again, or was found to be after a call that did not end well; `detail` is the
+    /// capability and how that is known.
+    Matches,
 }
 
-/// A row of the outbox: a change one adapter has yet to learn of (SPEC 7.3).
+/// Where one resource stands with one adapter (SPEC 7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncState {
+    /// The adapter was in step with the register at the last change it asked for.
+    #[default]
+    InStep,
+    /// A change waits.
+    Pending,
+    /// The target was found not to be as the register asks.
+    Differs,
+}
+
+/// What the register holds of one resource and one adapter: one row, never more (SPEC 7.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Delivery {
-    /// Position in the outbox; the store gives it.
-    pub seq: u64,
-    /// The adapter.
-    pub adapter: String,
+pub struct SyncRow {
     /// The resource.
     pub resource: String,
-    /// What happened.
-    pub event: p_lace_adapter::EventName,
-    /// The change as it was, as JSON.
-    pub payload: String,
-    /// Tries so far.
+    /// The adapter.
+    pub adapter: String,
+    /// The open reservations, as a call sends them, the last time the adapter was in step; `None` before the first.
+    pub applied: Option<Vec<p_lace_adapter::Reservation>>,
+    /// Counts the changes the adapter asked for.
+    pub generation: u64,
+    /// The generation the adapter was last in step with; in step when it is `generation`.
+    pub wanted: u64,
+    /// Where it stands.
+    pub state: SyncState,
+    /// When it left `in-step`.
+    pub since: Option<Timestamp>,
+    /// Tries since the last change the adapter asked for.
     pub tries: u32,
     /// Not tried before this.
     pub next_at: Timestamp,
-    /// No further try without an administrator.
-    pub attention: bool,
-    /// How the last try ended.
+    /// `status` found it differing and the adapter asked for no change since: no backoff, and every try that does not
+    /// end well asks `status` again.
+    pub judged: bool,
+    /// How the target differs; empty unless `differs`.
+    pub reason: String,
+    /// How the last try ended; empty before the first.
     pub error: String,
-    /// The adapter's standard error of the last try.
+    /// The adapter's standard error of that try.
     pub log: String,
+}
+
+impl SyncRow {
+    /// The row of a resource and adapter that has none yet: in step, with nothing applied.
+    #[must_use]
+    pub fn new(resource: &str, adapter: &str, now: Timestamp) -> Self {
+        Self {
+            resource: resource.to_owned(),
+            adapter: adapter.to_owned(),
+            applied: None,
+            generation: 0,
+            wanted: 0,
+            state: SyncState::InStep,
+            since: None,
+            tries: 0,
+            next_at: now,
+            judged: false,
+            reason: String::new(),
+            error: String::new(),
+            log: String::new(),
+        }
+    }
 }
 
 /// Why a reservation ended (SPEC 3.3).

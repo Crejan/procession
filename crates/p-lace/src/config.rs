@@ -145,7 +145,7 @@ pub struct ServerConfig {
     pub prometheus_url: String,
     /// The one TLS root for an https `prometheus_url`: a PEM file (a settings file's rules). Required for https.
     pub prometheus_tls_root: String,
-    /// Tries of an adapter event before "needs attention".
+    /// Tries of a reconcile before `status` is asked whether the target matches.
     #[serde(default = "d_retries")]
     pub adapter_retries: u32,
     /// How long an adapter's or Prometheus's status is reused.

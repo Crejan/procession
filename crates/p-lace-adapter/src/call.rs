@@ -18,8 +18,8 @@ pub enum Verb {
     Status,
     /// Run an action.
     Act,
-    /// A change the adapter asked to learn of.
-    Event,
+    /// Make the target as the register asks.
+    Reconcile,
 }
 
 impl Verb {
@@ -30,12 +30,12 @@ impl Verb {
             Verb::Describe => "describe",
             Verb::Status => "status",
             Verb::Act => "act",
-            Verb::Event => "event",
+            Verb::Reconcile => "reconcile",
         }
     }
 }
 
-/// A change of the register an adapter can ask for.
+/// A change of the register an adapter can ask to be reconciled after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EventName {
@@ -139,6 +139,8 @@ pub enum Call {
         resource: Resource,
         /// Its open reservations.
         reservations: Vec<Reservation>,
+        /// The open reservations the last time the adapter was in step with the register; `null` before the first.
+        applied: Option<Vec<Reservation>>,
     },
     /// `act`.
     Act {
@@ -155,18 +157,16 @@ pub enum Call {
         /// Who asks.
         caller: Caller,
     },
-    /// `event`.
-    Event {
+    /// `reconcile`. It does not say which changes came: the target is to be as `reservations` asks, whatever was before.
+    Reconcile {
         /// Settings of the adapter.
         config: Map<String, Value>,
-        /// What happened.
-        event: EventName,
-        /// The resource as it was at the change.
+        /// The resource.
         resource: Resource,
-        /// The reservation before; `null` for `reserved`.
-        before: Option<Reservation>,
-        /// The reservation after; `null` for `released`.
-        after: Option<Reservation>,
+        /// Its open reservations now.
+        reservations: Vec<Reservation>,
+        /// The open reservations the last time the adapter was in step with the register; `null` before the first.
+        applied: Option<Vec<Reservation>>,
     },
 }
 
@@ -180,6 +180,7 @@ struct StatusIn {
     config: Map<String, Value>,
     resource: Resource,
     reservations: Vec<Reservation>,
+    applied: Option<Vec<Reservation>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,12 +194,11 @@ struct ActIn {
 }
 
 #[derive(Serialize, Deserialize)]
-struct EventIn {
+struct ReconcileIn {
     config: Map<String, Value>,
-    event: EventName,
     resource: Resource,
-    before: Option<Reservation>,
-    after: Option<Reservation>,
+    reservations: Vec<Reservation>,
+    applied: Option<Vec<Reservation>>,
 }
 
 /// Why a call could not be read.
@@ -221,7 +221,7 @@ impl Call {
             Call::Describe { .. } => Verb::Describe,
             Call::Status { .. } => Verb::Status,
             Call::Act { .. } => Verb::Act,
-            Call::Event { .. } => Verb::Event,
+            Call::Reconcile { .. } => Verb::Reconcile,
         }
     }
 
@@ -232,14 +232,14 @@ impl Call {
     pub fn to_input(&self) -> Result<Vec<u8>, CallError> {
         let value = match self.clone() {
             Call::Describe { config } => serde_json::to_value(DescribeIn { config }),
-            Call::Status { config, resource, reservations } => {
-                serde_json::to_value(StatusIn { config, resource, reservations })
+            Call::Status { config, resource, reservations, applied } => {
+                serde_json::to_value(StatusIn { config, resource, reservations, applied })
             }
             Call::Act { config, resource, reservations, action, params, caller } => {
                 serde_json::to_value(ActIn { config, resource, reservations, action, params, caller })
             }
-            Call::Event { config, event, resource, before, after } => {
-                serde_json::to_value(EventIn { config, event, resource, before, after })
+            Call::Reconcile { config, resource, reservations, applied } => {
+                serde_json::to_value(ReconcileIn { config, resource, reservations, applied })
             }
         };
         let mut value = value.map_err(|_| CallError("cannot be written".to_owned()))?;
@@ -266,7 +266,12 @@ impl Call {
             "describe" => Call::Describe { config: typed::<DescribeIn>(value)?.config },
             "status" => {
                 let i: StatusIn = typed(value)?;
-                Call::Status { config: i.config, resource: i.resource, reservations: i.reservations }
+                Call::Status {
+                    config: i.config,
+                    resource: i.resource,
+                    reservations: i.reservations,
+                    applied: i.applied,
+                }
             }
             "act" => {
                 let i: ActIn = typed(value)?;
@@ -279,9 +284,14 @@ impl Call {
                     caller: i.caller,
                 }
             }
-            "event" => {
-                let i: EventIn = typed(value)?;
-                Call::Event { config: i.config, event: i.event, resource: i.resource, before: i.before, after: i.after }
+            "reconcile" => {
+                let i: ReconcileIn = typed(value)?;
+                Call::Reconcile {
+                    config: i.config,
+                    resource: i.resource,
+                    reservations: i.reservations,
+                    applied: i.applied,
+                }
             }
             _ => return Err(CallError("the last argument is no verb".to_owned())),
         })

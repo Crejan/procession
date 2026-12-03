@@ -1,6 +1,7 @@
 //! The adapter contract (SPEC 7), against the dummy adapter and against fixture adapters written as shell scripts:
 //! each verb's input, the exit codes, the time limit and the bounds of the output, `requires` and the parameter schema
-//! before `act`, a `secret-url` kept nowhere, the outbox's order and retries, and the pages made from a `describe`.
+//! before `act`, a `secret-url` kept nowhere, the reconciling of a resource with the register, and the pages made from a
+//! `describe`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -15,11 +16,11 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::{SignedDuration, Timestamp};
-use p_lace::acts::Delivered;
+use p_lace::acts::Reconciled;
 use p_lace::adapters::{Adapters, Known};
 use p_lace::config::{AdapterConfig, ServerConfig};
 use p_lace::identity::{LocalAccounts, ProxyTrust};
-use p_lace::model::{Actor, EventKind, ResourceDef, Surface};
+use p_lace::model::{Actor, EventKind, ResourceDef, Surface, SyncRow, SyncState};
 use p_lace::server::{AppState, Entrance, router};
 use p_lace::sqlite::SqliteStore;
 use p_lace::{Code, Core, Error, Policy, Store};
@@ -133,13 +134,30 @@ impl World {
         self.calls().into_iter().filter(|(v, _)| v == verb).map(|(_, i)| i).collect()
     }
 
-    /// One round of the outbox at `at`.
-    fn round(&self, at: Timestamp) -> Vec<Delivered> {
-        self.core.deliveries_due(at).unwrap().iter().map(|d| self.core.deliver(d, at).unwrap()).collect()
+    /// One round of the rows that are due at `at`.
+    fn round(&self, at: Timestamp) -> Vec<Reconciled> {
+        self.core.reconciles_due(at).unwrap().iter().map(|r| self.core.reconcile(r, at).unwrap()).collect()
     }
 
-    fn outbox(&self) -> Vec<p_lace::model::Delivery> {
-        self.core.store().transaction(|tx| tx.deliveries(None)).unwrap()
+    /// The one row of `ws01`.
+    fn row(&self) -> SyncRow {
+        let mut rows = self.core.store().transaction(|tx| tx.sync_rows(Some("ws01"))).unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    }
+
+    /// The details of the events of `kind` of `ws01`.
+    fn recorded(&self, kind: EventKind) -> Vec<String> {
+        let history = self.core.history("ws01").unwrap();
+        history.into_iter().filter(|e| e.kind == kind).map(|e| e.detail.unwrap_or_default()).collect()
+    }
+
+    /// What the dummy reads: `Some` writes the file, `None` removes it.
+    fn set(&self, name: &str, value: Option<&str>) {
+        match value {
+            Some(v) => std::fs::write(self.path(name), v).unwrap(),
+            None => std::fs::remove_file(self.path(name)).unwrap(),
+        }
     }
 }
 
@@ -175,13 +193,17 @@ fn every_verb_gets_its_input_as_the_contract_says() {
     assert_eq!(w.core.reservations("ws01").unwrap()[0].logins, ["shared01"]);
 
     w.core.hand_over(&alice(), r.id, "bob", t(5)).unwrap();
-    assert_eq!([w.round(t(6)), w.round(t(6))].concat(), [Delivered::Done, Delivered::Done]);
-    let events = w.called("event");
-    assert_eq!(events[0]["event"], "reserved");
-    assert_eq!((&events[0]["before"], &events[0]["after"]["holder"]), (&Value::Null, &json!("alice")));
-    assert_eq!(events[1]["event"], "handed-over");
-    assert_eq!((&events[1]["before"]["holder"], &events[1]["after"]["holder"]), (&json!("alice"), &json!("bob")));
-    assert!(w.outbox().is_empty());
+    // Two changes wait in one row: one call, with the register as it is, and nothing applied before.
+    assert_eq!(w.round(t(6)), [Reconciled::Closed]);
+    let sent = w.called("reconcile");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["resource"]["settings"], json!({"label": "bench"}));
+    assert_eq!((&sent[0]["reservations"][0]["holder"], &sent[0]["applied"]), (&json!("bob"), &Value::Null));
+    w.core.release(&bob(), r.id, t(7)).unwrap();
+    assert_eq!(w.round(t(8)), [Reconciled::Closed]);
+    let sent = w.called("reconcile").pop().unwrap();
+    assert_eq!((&sent["reservations"], &sent["applied"][0]["holder"]), (&json!([]), &json!("bob")));
+    assert_eq!((w.row().state, w.row().applied), (SyncState::InStep, Some(Vec::new())));
 }
 
 #[test]
@@ -316,7 +338,7 @@ impl Write for Lines {
     }
 }
 
-/// A fixture adapter `fixture`: `describe` prints a file, `act` and `event` run `act.sh`, which a test writes. Every
+/// A fixture adapter `fixture`: `describe` prints a file, every other verb runs `act.sh`, which a test writes. Every
 /// run is under kernel limits of CPU time and file size.
 fn fixture(dir: &Path, timeout: &str) -> AdapterConfig {
     let action = |name: &str, result: &str| {
@@ -412,18 +434,21 @@ fn exit_1_is_a_refusal_only_with_a_message_and_else_a_failure_that_is_retried() 
     assert_eq!((code, recorded.as_str()), (Code::AdapterRefused, "fixture go: refused"), "{why}");
     assert!(why.contains("the desk is locked"), "{why}");
 
-    // An event: tried again as any failure is, and needing attention only when the tries run out.
+    // A reconcile: tried again as any failure is; with the tries run out `status` is asked, and one that gives no
+    // answer leaves the resource differing.
     std::fs::write(w.path("act.sh"), "exit 1").unwrap();
     w.core.release(&alice(), r.id, t(3)).unwrap();
-    assert_eq!(w.round(t(4)), [Delivered::Later]);
-    assert_eq!(w.outbox()[0].error, "failed: exit code 1 without a message");
+    assert_eq!(w.round(t(4)), [Reconciled::Later]);
+    assert_eq!(w.row().error, "failed: exit code 1 without a message");
     let later = t(4) + SignedDuration::from_hours(1);
-    assert_eq!(w.round(later), [Delivered::Attention]);
-    // With a message it needs attention at once, from the first try.
+    assert_eq!(w.round(later), [Reconciled::Differs]);
+    assert_eq!(w.row().reason, "status failed: exit code 1 without a message");
+    // With a message it is a refusal: `status` is asked from the first try.
     std::fs::write(w.path("act.sh"), refusal).unwrap();
-    w.core.retry_delivery(&boss(), "ws01", w.outbox()[0].seq, later).unwrap();
-    assert_eq!(w.round(later), [Delivered::Attention]);
-    assert_eq!(w.outbox()[0].error, "refused: the desk is locked");
+    let r = w.core.reserve(&alice(), "ws01", "", None, later).unwrap();
+    w.core.release(&alice(), r.id, later).unwrap();
+    assert_eq!(w.round(later), [Reconciled::Differs]);
+    assert_eq!((w.row().tries, w.row().error.as_str()), (1, "refused: the desk is locked"));
 }
 
 #[test]
@@ -453,34 +478,124 @@ fn a_secret_url_goes_to_the_caller_and_nowhere_else() {
     assert!(!logged.contains("s3cret"), "{logged}");
     let history = w.core.history("ws01").unwrap();
     assert_eq!(history.iter().filter(|e| e.kind == EventKind::Acted).count(), 2);
-    assert!(!format!("{history:?}{:?}", w.outbox()).contains("s3cret"));
+    let rows = w.core.store().transaction(|tx| tx.sync_rows(None)).unwrap();
+    assert!(!format!("{history:?}{rows:?}").contains("s3cret"));
 }
 
 #[test]
-fn events_reach_an_adapter_in_order_and_are_retried_until_it_takes_them() {
+fn a_later_state_replaces_an_earlier_one_that_has_not_gone_through() {
     let w = World::dummy();
-    std::fs::write(w.path("event.exit"), "2").unwrap();
     let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    assert_eq!(w.round(t(1)), [Reconciled::Closed]);
+    w.set("reconcile.exit", Some("2"));
     w.core.release(&alice(), r.id, t(2)).unwrap();
-    // Only the oldest of a resource is due; exit 2 puts it off.
-    assert_eq!(w.round(t(3)), [Delivered::Later]);
-    assert_eq!(w.round(t(4)), [], "tried again before its time");
-    let later = t(3) + SignedDuration::from_hours(1);
-    assert_eq!(w.round(later), [Delivered::Attention]);
-    assert_eq!(w.round(later + SignedDuration::from_hours(1)), [], "the release overtook the reservation");
-    assert!(w.core.history("ws01").unwrap().iter().any(|e| e.kind == EventKind::NeedsAttention));
-    assert!(w.core.reservations("ws01").unwrap().iter().all(|x| x.id != r.id), "the release stands");
-    let stuck = w.outbox()[0].seq;
-    assert_eq!(code(w.core.retry_delivery(&alice(), "ws01", stuck, later)), Code::NotAllowed);
-    // A refusal needs attention at once.
-    std::fs::write(w.path("event.exit"), "1").unwrap();
-    w.core.retry_delivery(&boss(), "ws01", stuck, later).unwrap();
-    assert_eq!(w.round(later), [Delivered::Attention]);
-    std::fs::remove_file(w.path("event.exit")).unwrap();
-    w.core.retry_delivery(&boss(), "ws01", stuck, later).unwrap();
-    assert_eq!([w.round(later), w.round(later)].concat(), [Delivered::Done, Delivered::Done]);
-    let order: Vec<Value> = w.called("event").iter().map(|e| e["event"].clone()).collect();
-    assert_eq!(order[order.len() - 2..], [json!("reserved"), json!("released")]);
+    assert_eq!(w.round(t(2)), [Reconciled::Later]);
+    assert_eq!(w.round(t(3)), [], "tried again before its time");
+    // Bob takes over while alice's release waits: due at once, with all its tries, and one call makes the register true.
+    w.core.reserve(&bob(), "ws01", "", None, t(3)).unwrap();
+    w.set("reconcile.exit", None);
+    assert_eq!(w.round(t(3)), [Reconciled::Closed]);
+    let sent = w.called("reconcile").pop().unwrap();
+    assert_eq!((&sent["reservations"][0]["holder"], &sent["applied"][0]["holder"]), (&json!("bob"), &json!("alice")));
+    assert_eq!(w.round(t(3) + SignedDuration::from_hours(1)), [], "the release is still waiting");
+    assert_eq!(w.called("reconcile").len(), 3);
+}
+
+#[test]
+fn a_refused_try_whose_target_matches_closes_by_itself() {
+    let w = World::dummy();
+    w.set("reconcile.exit", Some("1"));
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    assert_eq!(w.round(t(1)), [Reconciled::Closed]);
+    assert_eq!(w.row().state, SyncState::InStep);
+    // `status` is asked about the same two states.
+    let (call, asked) = (w.called("reconcile").pop().unwrap(), w.called("status").pop().unwrap());
+    assert_eq!((&asked["reservations"], &asked["applied"]), (&call["reservations"], &call["applied"]));
+    assert_eq!(w.recorded(EventKind::Matches), ["dummy: found by status; refused: the dummy refuses"]);
+    // The same when the tries run out, and not before.
+    w.set("reconcile.exit", Some("2"));
+    w.core.release(&alice(), r.id, t(2)).unwrap();
+    assert_eq!(w.round(t(2)), [Reconciled::Later]);
+    assert_eq!(w.called("status").len(), 1);
+    assert_eq!(w.round(t(2) + SignedDuration::from_hours(1)), [Reconciled::Closed]);
+    assert_eq!(w.recorded(EventKind::Matches).len(), 2);
+    assert!(w.recorded(EventKind::Differs).is_empty());
+}
+
+#[test]
+fn a_mismatch_neither_holds_back_nor_is_closed_by_hand() {
+    let w = World::dummy();
+    w.set("reconcile.exit", Some("1"));
+    w.set("ws01.differs", Some("seat still held by mallory"));
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    assert_eq!(w.round(t(1)), [Reconciled::Differs]);
+    let row = w.row();
+    assert_eq!((row.state, row.reason.as_str()), (SyncState::Differs, "seat still held by mallory"));
+    assert_eq!(row.next_at, t(301));
+    // Nobody closes it by hand: an administrator has it tried, and it stays while the target differs.
+    assert_eq!(code(w.core.try_now(&alice(), "ws01", "dummy", t(2))), Code::NotAllowed);
+    w.core.try_now(&boss(), "ws01", "dummy", t(2)).unwrap();
+    assert_eq!(w.round(t(2)), [Reconciled::Differs]);
+    // Every later try asks `status` again and waits the longest delay, whatever tries a refusal had left.
+    w.set("reconcile.exit", Some("2"));
+    assert_eq!(w.round(t(302)), [Reconciled::Differs]);
+    assert_eq!(w.row().next_at, t(602));
+    assert_eq!(
+        w.recorded(EventKind::Differs),
+        ["dummy: seat still held by mallory; refused: the dummy refuses"],
+        "once per mismatch"
+    );
+    // It holds nothing back: a change is made, tried at once with the delays from the first, and the adapter ends it.
+    w.core.release(&alice(), r.id, t(303)).unwrap();
+    assert_eq!(w.round(t(303)), [Reconciled::Later]);
+    assert_eq!((w.row().state, w.row().next_at), (SyncState::Differs, t(308)));
+    w.core.reserve(&bob(), "ws01", "", None, t(304)).unwrap();
+    w.set("reconcile.exit", None);
+    assert_eq!(w.round(t(304)), [Reconciled::Closed]);
+    assert_eq!(w.called("reconcile").pop().unwrap()["reservations"][0]["holder"], "bob");
+    assert_eq!(w.row().state, SyncState::InStep);
+    assert_eq!(w.recorded(EventKind::Matches), ["dummy: by the adapter"]);
+    assert_eq!(code(w.core.try_now(&boss(), "ws01", "dummy", t(305))), Code::Invalid);
+}
+
+#[test]
+fn a_change_the_adapter_did_not_ask_for_moves_applied_without_a_call() {
+    let dir = private_dir();
+    // The fixture asks for `released` only.
+    let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();
+    let w = World::new(dir, config, 2, json!({"fixture": {}}));
+    std::fs::write(w.path("act.sh"), r#"echo '{"schema_version":1,"result":null,"reservation_logins":["shared01"]}'"#)
+        .unwrap();
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    w.core.share(&alice(), r.id, &["bob".to_owned()], t(2)).unwrap();
+    // An account an action records is part of what a later call must know of.
+    w.core.act(&alice(), "ws01", "fixture", "go", &json!({}), t(3)).unwrap();
+    assert!(w.core.reconciles_due(t(4)).unwrap().is_empty());
+    let applied = w.row().applied.unwrap();
+    assert_eq!(
+        (applied[0].shared_with[0].login.as_str(), applied[0].logins.as_slice()),
+        ("bob", &["shared01".to_owned()][..])
+    );
+    // One made while a call runs is in `applied` when the call has ended well.
+    std::fs::write(
+        w.path("act.sh"),
+        "touch \"$d/running\"\nwhile [ ! -e \"$d/go\" ]; do sleep 0.05; done\necho '{\"schema_version\":1}'",
+    )
+    .unwrap();
+    w.core.release(&alice(), r.id, t(5)).unwrap();
+    std::thread::scope(|s| {
+        let round = s.spawn(|| w.round(t(5)));
+        let until = Instant::now() + Duration::from_secs(15);
+        while !w.path("running").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let reserved = w.core.reserve(&bob(), "ws01", "", None, t(6));
+        std::fs::write(w.path("go"), "").unwrap();
+        reserved.unwrap();
+        assert_eq!(round.join().unwrap(), [Reconciled::Closed]);
+    });
+    assert_eq!(w.row().state, SyncState::InStep);
+    assert_eq!(w.row().applied.unwrap()[0].holder, "bob");
 }
 
 struct Nobody;
@@ -541,7 +656,7 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
         "<option value=\"&#34;shared01&#34;\">shared01</option>",
         "<select name=\"as\" data-type=\"json\" required><option value=\"&#34;alice&#34;\">alice</option></select>",
         "hx-confirm=\"Make a new link?\"",
-        "Not yet delivered: reserved",
+        "Not yet in step since",
         "<pre id=\"secret\">",
     ] {
         assert!(page.contains(expected), "{expected} is not on the page:\n{page}");
@@ -557,4 +672,33 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
     assert!(body.contains("\"foreign_holder\":\"mallory\""), "{body}");
     let (_, admin) = send(&state, "boss", "site-admins", "GET", "/admin", None).await;
     assert!(admin.contains("drift: mallory holds it"), "{admin}");
+
+    // A resource that differs: on its page, in the list's filter, among what an administrator looks at.
+    std::fs::write(_dir.path().join("reconcile.exit"), "1").unwrap();
+    std::fs::write(_dir.path().join("ws01.differs"), "<seat> held").unwrap();
+    let st = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || {
+        for row in st.core.reconciles_due(t(10)).unwrap() {
+            st.core.reconcile(&row, t(10)).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let retry = format!("{api}/adapters/dummy/retry");
+    let (_, page) = send(&state, "boss", "site-admins", "GET", "/resources/ws01", None).await;
+    for expected in
+        ["Differs from the register since", "&#60;seat&#62; held", "Try now", &format!("hx-post=\"{retry}\"")]
+    {
+        assert!(page.contains(expected), "{expected} is not on the page:\n{page}");
+    }
+    let (_, page) = send(&state, "alice", "users", "GET", "/resources/ws01", None).await;
+    assert!(page.contains("Differs from the register since") && !page.contains("Try now"), "{page}");
+    let (_, body) = send(&state, "alice", "users", "GET", "/api/v1/resources?state=differs", None).await;
+    assert!(body.contains("\"state\":\"differs\""), "{body}");
+    let (_, admin) = send(&state, "boss", "site-admins", "GET", "/admin", None).await;
+    assert!(admin.contains("differs from the register: &#60;seat&#62; held"), "{admin}");
+    let (status, body) = send(&state, "alice", "users", "POST", &retry, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(&state, "boss", "site-admins", "POST", &retry, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

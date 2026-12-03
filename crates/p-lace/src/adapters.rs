@@ -1,6 +1,6 @@
 //! The adapters (SPEC 7): which command a capability is bound to, what each described, and the one place that runs
 //! them. A call is a process of its own, in its own process group, killed with the group at its time limit; standard
-//! output is bounded, standard error is kept for the log and the "needs attention" view. What a call means for the
+//! output is bounded, standard error is kept for the log and for a row that waits or differs. What a call means for the
 //! register is decided elsewhere (`acts`); nothing here reads or writes it.
 //!
 //! The processes run on a small runtime of this registry's own, so that the core stays synchronous and may be called
@@ -122,7 +122,7 @@ struct State {
     status: BTreeMap<(String, String), Answered>,
     /// `status` calls under way.
     asking: BTreeSet<Key>,
-    /// (adapter, resource) pairs an `act` or an `event` is running for.
+    /// (adapter, resource) pairs an `act` or a `reconcile` is running for.
     busy: BTreeSet<(String, String)>,
 }
 
@@ -160,7 +160,7 @@ impl Drop for Adapters {
     }
 }
 
-/// Holds an (adapter, resource) pair: an `act` and an `event` of one resource never run at once.
+/// Holds an (adapter, resource) pair: an `act` and a `reconcile` of one resource never run at once.
 #[derive(Debug)]
 pub struct Turn<'a> {
     adapters: &'a Adapters,
@@ -205,7 +205,7 @@ impl Adapters {
         Self::with(entries, parallel, retries, status_ttl)
     }
 
-    /// Tries of an event before it needs attention.
+    /// Tries of a reconcile before `status` is asked whether the target matches.
     #[must_use]
     pub fn retries(&self) -> u32 {
         self.retries
@@ -352,7 +352,7 @@ impl Adapters {
         ran
     }
 
-    /// Wait until no `act` and no `event` of this adapter runs for this resource, and hold it.
+    /// Wait until no `act` and no `reconcile` of this adapter runs for this resource, and hold it.
     #[must_use]
     pub fn turn(&self, adapter: &str, resource: &str) -> Turn<'_> {
         let pair = (adapter.to_owned(), resource.to_owned());
@@ -448,7 +448,7 @@ fn with_config(mut call: Call, with: Map<String, Value>) -> Call {
         Call::Describe { config }
         | Call::Status { config, .. }
         | Call::Act { config, .. }
-        | Call::Event { config, .. } => *config = with,
+        | Call::Reconcile { config, .. } => *config = with,
     }
     call
 }

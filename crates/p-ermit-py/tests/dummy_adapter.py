@@ -2,7 +2,8 @@
 p_ermit. It also shows how an adapter in Python is written. It keeps no call log.
 
 Its settings in the configuration: `state_dir`, a directory it reads what to report from: `<resource>.in_use` (the file
-is there), `<resource>.foreign` (a login seen on the target), `event.exit` (the code `event` ends with: 1 or 2).
+is there), `<resource>.foreign` (a login seen on the target), `<resource>.differs` (how the target is not as asked),
+`reconcile.exit` (the code `reconcile` ends with: 1 or 2, anything else a failure).
 """
 
 import pathlib
@@ -72,6 +73,7 @@ def status(call):
     resource, reservations = call.resource, call.reservations
     # Text from a target is escaped by the adapter before it answers.
     foreign = read(call.config, resource["id"] + ".foreign")
+    differs = read(call.config, resource["id"] + ".differs")
     adapter.answer({
         "fields": {
             "ready": True,
@@ -83,6 +85,7 @@ def status(call):
         },
         "in_use": read(call.config, resource["id"] + ".in_use") is not None,
         "foreign_holder": text.escape(foreign).text if foreign else None,
+        "differs": text.escape(differs).text if differs else None,
     })
 
 
@@ -107,12 +110,12 @@ def act(call):
     adapter.refuse("no such action")
 
 
-def event(call):
-    ending = read(call.config, "event.exit")
+def reconcile(call):
+    ending = read(call.config, "reconcile.exit")
     if ending is None:
         adapter.answer({})
     if ending == "1":
-        adapter.refuse("the dummy refuses the event " + call.event)
+        adapter.refuse("the dummy refuses")
     if ending == "2":
         adapter.unreachable("the dummy is away")
     raise RuntimeError("the dummy fails")
@@ -122,7 +125,7 @@ def main():
     call = adapter.read_call(sys.argv, sys.stdin)
     if call.verb == "describe":
         adapter.answer(DESCRIPTION)
-    {"status": status, "act": act, "event": event}[call.verb](call)
+    {"status": status, "act": act, "reconcile": reconcile}[call.verb](call)
 
 
 if __name__ == "__main__":

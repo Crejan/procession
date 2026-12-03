@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::acts::AdapterPanel;
 use crate::api::{AdapterOut, ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter, execute, shown};
 use crate::client::enc;
+use crate::model::SyncState;
 use crate::server::{AppState, Auth, Entrance, Failure, authenticate};
 use crate::status::{MAX_FACT_CHARS, State};
 use crate::store::Store;
@@ -112,6 +113,7 @@ struct Card {
     capacity: u32,
     mine: bool,
     drift: bool,
+    differs: bool,
     note: String,
     links: Vec<LinkV>,
     holders: Vec<HolderV>,
@@ -211,10 +213,13 @@ struct ActionV {
     nothing_for: Option<String>,
 }
 
-struct DeliveryV {
-    event: &'static str,
+/// A row that waits or differs.
+struct SyncV {
+    differs: bool,
+    since: Option<TimeV>,
+    next: Option<TimeV>,
     tries: u32,
-    attention: bool,
+    reason: String,
     error: String,
     log: Option<String>,
     retry: Option<String>,
@@ -227,7 +232,7 @@ struct PanelV {
     fields: Vec<FieldV>,
     drift: Option<DriftV>,
     actions: Vec<ActionV>,
-    outbox: Vec<DeliveryV>,
+    sync: Option<SyncV>,
 }
 
 fn required_of(schema: &Value) -> Vec<&str> {
@@ -306,18 +311,16 @@ fn panel_v(p: &AdapterPanel, api: &str, admin_here: bool, place_free: bool) -> P
                     .map(|n| shown(n, 64)),
             })
             .collect(),
-        outbox: p
-            .outbox
-            .iter()
-            .map(|d| DeliveryV {
-                event: d.event.as_str(),
-                tries: d.tries,
-                attention: d.attention,
-                error: shown(&d.error, 600),
-                log: d.log.as_deref().map(|l| shown(l, 4000)),
-                retry: (d.attention && admin_here).then(|| format!("{api}/outbox/{}/retry", d.seq)),
-            })
-            .collect(),
+        sync: (p.sync.state != SyncState::InStep).then(|| SyncV {
+            differs: p.sync.state == SyncState::Differs,
+            since: p.sync.since.map(time_v),
+            next: p.sync.next_at.map(time_v),
+            tries: p.sync.tries,
+            reason: shown(p.sync.reason.as_deref().unwrap_or_default(), 600),
+            error: shown(&p.sync.error, 600),
+            log: p.sync.log.as_deref().map(|l| shown(l, 4000)),
+            retry: admin_here.then(|| format!("{api}/adapters/{}/retry", enc(&p.capability))),
+        }),
     }
 }
 
@@ -368,7 +371,7 @@ struct AdapterV {
     log: Option<String>,
 }
 
-/// Drift, or an event that needs attention.
+/// Drift, or a resource that differs from the register.
 struct FindingV {
     href: String,
     resource: String,
@@ -381,12 +384,10 @@ fn findings_of(resources: &[ResourceRecord]) -> Vec<FindingV> {
     for r in resources {
         for p in &r.adapters {
             let drift = p.foreign_holder.as_ref().map(|w| format!("drift: {} holds it on the target", shown(w, 64)));
-            let stuck = p
-                .outbox
-                .iter()
-                .filter(|d| d.attention)
-                .map(|d| format!("needs attention: {}, {}", d.event.as_str(), shown(&d.error, 200)));
-            found.extend(drift.into_iter().chain(stuck).map(|what| FindingV {
+            let differs = (p.sync.state == SyncState::Differs).then(|| {
+                format!("differs from the register: {}", shown(p.sync.reason.as_deref().unwrap_or_default(), 200))
+            });
+            found.extend(drift.into_iter().chain(differs).map(|what| FindingV {
                 href: format!("/resources/{}", enc(&r.id)),
                 resource: shown(&r.id, 64),
                 adapter: shown(&p.capability, 63),
@@ -454,6 +455,7 @@ fn card(r: &ResourceRecord) -> Card {
         capacity: r.capacity,
         mine: r.mine,
         drift: r.adapters.iter().any(|a| a.foreign_holder.is_some()),
+        differs: r.differs(),
         note: shown(&r.note, 200),
         links: r.links.iter().map(|l| link_v(&l.title, &l.url)).collect(),
         holders: r.reservations.iter().map(holder_v).collect(),
@@ -769,6 +771,7 @@ pub fn answer<S: Store>(
                 "mine" => Some(StateFilter::Mine),
                 "retired" => Some(StateFilter::Retired),
                 "drift" => Some(StateFilter::Drift),
+                "differs" => Some(StateFilter::Differs),
                 _ => {
                     return message(
                         site(false),

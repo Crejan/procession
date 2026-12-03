@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
-use crate::model::{Delivery, Event, Person, Reservation, Resource};
+use crate::model::{Event, Person, Reservation, Resource, SyncRow, SyncState};
 use crate::store::{Store, Tx};
 use crate::token::{Scope, TokenRecord};
 
@@ -76,7 +76,64 @@ const MIGRATIONS: &[&str] = &[
          error TEXT NOT NULL, log TEXT NOT NULL
      ) STRICT;
      CREATE INDEX outbox_by_resource ON outbox(resource, seq);",
+    // 5: one row per resource and adapter in place of the outbox, whose rows `outbox_to_rows` carries over
+    "CREATE TABLE sync (
+         resource TEXT NOT NULL, adapter TEXT NOT NULL, applied TEXT, generation INTEGER NOT NULL,
+         wanted INTEGER NOT NULL, state TEXT NOT NULL, since INTEGER, tries INTEGER NOT NULL, next_at INTEGER NOT NULL,
+         judged INTEGER NOT NULL, reason TEXT NOT NULL, error TEXT NOT NULL, log TEXT NOT NULL,
+         PRIMARY KEY (resource, adapter)
+     ) STRICT;",
 ];
+
+/// The migration whose rows [`outbox_to_rows`] makes.
+const ROWS_MIGRATION: usize = 5;
+
+/// A resource and adapter with rows in the outbox becomes one `pending` row whose `applied` is the `before` of the
+/// oldest; every other resource and adapter gets an `in-step` row whose `applied` is its open reservations. The outbox
+/// goes.
+fn outbox_to_rows(tx: &rusqlite::Transaction<'_>, now: Timestamp) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Change {
+        before: Option<p_lace_adapter::Reservation>,
+    }
+    let mut oldest = std::collections::BTreeMap::new();
+    {
+        let mut stmt =
+            tx.prepare("SELECT resource, adapter, payload, error, log FROM outbox ORDER BY seq").map_err(|e| db(&e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let key: (String, String) = (r.get(0)?, r.get(1)?);
+                let rest: (String, String, String) = (r.get(2)?, r.get(3)?, r.get(4)?);
+                Ok((key, rest))
+            })
+            .map_err(|e| db(&e))?;
+        for row in rows {
+            let (key, rest) = row.map_err(|e| db(&e))?;
+            oldest.entry(key).or_insert(rest);
+        }
+    }
+    let mut store = SqlTx(tx);
+    for res in store.resources()? {
+        for capability in res.def.capabilities.keys().filter(|c| *c != crate::acts::BUILT_IN) {
+            let mut row = SyncRow::new(&res.def.id, capability, now);
+            match oldest.remove(&(res.def.id.clone(), capability.clone())) {
+                Some((payload, error, log)) => {
+                    let change: Change =
+                        serde_json::from_str(&payload).map_err(|_| storage("a stored event is not valid"))?;
+                    row.applied = change.before.map(|b| vec![b]);
+                    row.generation = 1;
+                    row.state = SyncState::Pending;
+                    row.since = Some(now);
+                    row.error = error;
+                    row.log = log;
+                }
+                None => row.applied = Some(crate::acts::wire_open(&store, &res.def.id)?),
+            }
+            store.put_sync_row(row)?;
+        }
+    }
+    tx.execute_batch("DROP TABLE outbox").map_err(|e| db(&e))
+}
 
 /// The register in a SQLite file.
 #[derive(Debug)]
@@ -214,8 +271,11 @@ impl SqliteStore {
                 return Err(storage(format!("{shown}: this is not a p-lace database")));
             }
         }
-        for sql in &MIGRATIONS[version..] {
+        for (number, sql) in (1..).zip(MIGRATIONS).skip(version) {
             tx.execute_batch(sql).map_err(|e| db(&e))?;
+            if number == ROWS_MIGRATION {
+                outbox_to_rows(&tx, Timestamp::now())?;
+            }
         }
         tx.pragma_update(None, "application_id", APPLICATION_ID).map_err(|e| db(&e))?;
         tx.pragma_update(None, "user_version", MIGRATIONS.len()).map_err(|e| db(&e))?;
@@ -503,84 +563,99 @@ impl Tx for SqlTx<'_> {
         self.0.execute("DELETE FROM tokens WHERE id = ?1", [id]).map(|n| n > 0).map_err(|e| db(&e))
     }
 
-    fn append_delivery(&mut self, d: Delivery) -> Result<()> {
+    fn sync_row(&self, resource: &str, adapter: &str) -> Result<Option<SyncRow>> {
+        Ok(self.rows("WHERE resource = ?1 AND adapter = ?2", &[&resource, &adapter])?.pop())
+    }
+
+    fn sync_rows(&self, resource: Option<&str>) -> Result<Vec<SyncRow>> {
+        self.rows("WHERE ?1 IS NULL OR resource = ?1 ORDER BY resource, adapter", &[&resource])
+    }
+
+    fn put_sync_row(&mut self, r: SyncRow) -> Result<()> {
+        let applied = r
+            .applied
+            .as_ref()
+            .map(|a| serde_json::to_string(a).map_err(|_| storage("a list could not be written")))
+            .transpose()?;
+        let count = |n: u64| i64::try_from(n).map_err(|_| storage("a generation is out of range"));
         self.0
             .execute(
-                "INSERT INTO outbox (adapter, resource, event, payload, tries, next_at, attention, error, log)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT OR REPLACE INTO sync (resource, adapter, applied, generation, wanted, state, since, tries,
+                                              next_at, judged, reason, error, log)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
-                    d.adapter,
-                    d.resource,
-                    word(&d.event)?,
-                    d.payload,
-                    d.tries,
-                    ts(d.next_at)?,
-                    d.attention,
-                    d.error,
-                    d.log
+                    r.resource,
+                    r.adapter,
+                    applied,
+                    count(r.generation)?,
+                    count(r.wanted)?,
+                    word(&r.state)?,
+                    opt_ts(r.since)?,
+                    r.tries,
+                    ts(r.next_at)?,
+                    r.judged,
+                    r.reason,
+                    r.error,
+                    r.log
                 ],
             )
             .map(drop)
             .map_err(|e| db(&e))
     }
 
-    fn deliveries(&self, resource: Option<&str>) -> Result<Vec<Delivery>> {
-        let mut stmt = self
-            .0
-            .prepare_cached(
-                "SELECT seq, adapter, resource, event, payload, tries, next_at, attention, error, log FROM outbox
-                 WHERE ?1 IS NULL OR resource = ?1 ORDER BY seq",
-            )
-            .map_err(|e| db(&e))?;
+    fn remove_sync_row(&mut self, resource: &str, adapter: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM sync WHERE resource = ?1 AND adapter = ?2", [resource, adapter])
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+}
+
+impl SqlTx<'_> {
+    fn rows(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<SyncRow>> {
+        let sql = format!(
+            "SELECT resource, adapter, applied, generation, wanted, state, since, tries, next_at, judged, reason, error,
+                    log FROM sync {tail}"
+        );
+        let mut stmt = self.0.prepare_cached(&sql).map_err(|e| db(&e))?;
         let rows = stmt
-            .query_map([resource], |r| {
+            .query_map(args, |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
+                    (r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?),
+                    (r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<i64>>(6)?),
+                    (r.get::<_, u32>(7)?, r.get::<_, i64>(8)?, r.get::<_, bool>(9)?),
+                    (r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?),
                 ))
             })
             .map_err(|e| db(&e))?;
+        let count = |n: i64| u64::try_from(n).map_err(|_| storage("a stored generation is negative"));
         rows.map(|row| {
-            let (seq, adapter, resource, event, payload, tries, next_at, attention, error, log) =
-                row.map_err(|e| db(&e))?;
-            Ok(Delivery {
-                seq: u64::try_from(seq).map_err(|_| storage("a stored sequence number is negative"))?,
-                adapter,
+            let (
+                (resource, adapter, applied),
+                (generation, wanted, state, since),
+                (tries, next_at, judged),
+                (reason, error, log),
+            ) = row.map_err(|e| db(&e))?;
+            let applied = applied
+                .map(|a| serde_json::from_str(&a).map_err(|_| storage("a stored list is not valid")))
+                .transpose()?;
+            Ok(SyncRow {
                 resource,
-                event: unword(&event)?,
-                payload,
+                adapter,
+                applied,
+                generation: count(generation)?,
+                wanted: count(wanted)?,
+                state: unword(&state)?,
+                since: from_opt_ts(since)?,
                 tries,
                 next_at: from_ts(next_at)?,
-                attention,
+                judged,
+                reason,
                 error,
                 log,
             })
         })
         .collect()
-    }
-
-    fn put_delivery(&mut self, d: Delivery) -> Result<()> {
-        let seq = i64::try_from(d.seq).map_err(|_| storage("a sequence number is out of range"))?;
-        self.0
-            .execute(
-                "UPDATE outbox SET tries = ?2, next_at = ?3, attention = ?4, error = ?5, log = ?6 WHERE seq = ?1",
-                params![seq, d.tries, ts(d.next_at)?, d.attention, d.error, d.log],
-            )
-            .map(drop)
-            .map_err(|e| db(&e))
-    }
-
-    fn remove_delivery(&mut self, seq: u64) -> Result<()> {
-        let seq = i64::try_from(seq).map_err(|_| storage("a sequence number is out of range"))?;
-        self.0.execute("DELETE FROM outbox WHERE seq = ?1", [seq]).map(drop).map_err(|e| db(&e))
     }
 }
 

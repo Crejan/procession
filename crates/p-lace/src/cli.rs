@@ -32,7 +32,7 @@ use crate::host::{NoticeHolder, holder_line};
 use crate::hostcmd::{self, HostEnv};
 use crate::identity::{SystemAccounts, socket_actor};
 use crate::import::{MAX_IMPORT_BYTES, parse as parse_import};
-use crate::model::{Actor, ResourceDef, Surface};
+use crate::model::{Actor, ResourceDef, Surface, SyncState};
 use crate::ops::Core;
 use crate::sqlite::SqliteStore;
 use crate::token::Scope;
@@ -558,7 +558,8 @@ fn list_text(resources: &[ResourceRecord]) -> String {
             .join("; ");
         let mine = if r.mine { " (yours)" } else { "" };
         let drift = if r.adapters.iter().any(|a| a.foreign_holder.is_some()) { " (drift)" } else { "" };
-        let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}{drift}", r.state)];
+        let differs = if r.differs() { " (differs)" } else { "" };
+        let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}{drift}{differs}", r.state)];
         if with_status {
             row.push(r.status.map_or("-", crate::status::State::as_str).to_owned());
         }
@@ -656,12 +657,26 @@ fn adapters_text(panels: &[AdapterPanel]) -> String {
         if !p.actions.is_empty() {
             line("actions", p.actions.iter().map(|a| shown(&a.name, 64)).collect::<Vec<_>>().join(", "));
         }
-        for d in &p.outbox {
-            let attention = if d.attention { ", needs attention" } else { "" };
-            line(
-                "waiting",
-                format!("{} after {} tries{attention} {}", d.event.as_str(), d.tries, shown(&d.error, 200)),
-            );
+        let s = &p.sync;
+        let time = |t: Option<Timestamp>| t.map_or_else(|| "-".to_owned(), |t| t.to_string());
+        match s.state {
+            SyncState::InStep => {}
+            SyncState::Pending => {
+                let mut v = format!("not yet in step since {}", time(s.since));
+                if s.tries > 0 {
+                    v.push_str(&format!(", {} tries, {}", s.tries, shown(&s.error, 600)));
+                }
+                line("pending", v);
+            }
+            SyncState::Differs => {
+                let reason = shown(s.reason.as_deref().unwrap_or_default(), 600);
+                line("differs", format!("differs from the register since {}: {reason}", time(s.since)));
+                line("last call", shown(&s.error, 600));
+                line("next try", time(s.next_at));
+            }
+        }
+        if let Some(log) = &s.log {
+            line("standard error", shown(log, 4000));
         }
     }
     out

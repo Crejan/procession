@@ -39,10 +39,10 @@ Python type is a `TypeError`.
 | `p_ermit.adapter.answer(obj)` | writes the `dict` (`schema_version` is added) and raises `SystemExit(0)` |
 | `p_ermit.adapter.refuse(message)`, `unreachable(message)` | writes `{"message": ...}` and raises `SystemExit(1)`, `SystemExit(2)` |
 
-A call has `verb`, `config`, `resource`, `reservations`, `action`, `params`,
-`caller`, `event`, `before` and `after`, the members of the contract's input as
-`dict`, `list` and `str`; one that the verb does not have is `None`. Times are
-RFC 3339 text. `check_params` checks the call as `read_call` read it: what a
+A call has `verb`, `config`, `resource`, `reservations`, `applied`, `action`,
+`params` and `caller`, the members of the contract's input as `dict`, `list`
+and `str`; one that the verb does not have is `None`, and so is `applied` before
+the adapter was first in step. Times are RFC 3339 text. `check_params` checks the call as `read_call` read it: what a
 script changes in these `dict`s and `list`s is not in it.
 
 ## 4. Numbers

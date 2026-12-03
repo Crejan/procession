@@ -27,11 +27,7 @@ struct Call {
     #[pyo3(get)]
     caller: Py<PyAny>,
     #[pyo3(get)]
-    event: Py<PyAny>,
-    #[pyo3(get)]
-    before: Py<PyAny>,
-    #[pyo3(get)]
-    after: Py<PyAny>,
+    applied: Py<PyAny>,
     /// As it was read, which is what [`check_params`] checks: what a script does to the members above is not in it.
     read: p_lace_adapter::Call,
 }
@@ -70,9 +66,7 @@ fn read_call(py: Python<'_>, argv: Vec<String>, stdin: &Bound<'_, PyAny>) -> PyR
         action: member("action")?,
         params: member("params")?,
         caller: member("caller")?,
-        event: member("event")?,
-        before: member("before")?,
-        after: member("after")?,
+        applied: member("applied")?,
         read: call,
     })
 }

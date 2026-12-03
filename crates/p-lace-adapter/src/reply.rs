@@ -69,6 +69,8 @@ pub struct StatusReply {
     pub in_use: bool,
     /// Whom the target shows who holds no reservation (drift).
     pub foreign_holder: Option<String>,
+    /// How the target is not as the call's reservations ask; `None` when it is.
+    pub differs: Option<String>,
 }
 
 fn field(f: &StatusField, v: &Value) -> Result<String, Wrong> {
@@ -90,7 +92,7 @@ fn field(f: &StatusField, v: &Value) -> Result<String, Wrong> {
 /// Not strict JSON, a field that is not declared or not of its type, or a member that is wrong.
 pub fn read_status(stdout: &[u8], d: &Describe) -> Result<StatusReply, Wrong> {
     let o = object(stdout)?;
-    only(&o, &["fields", "in_use", "foreign_holder"])?;
+    only(&o, &["fields", "in_use", "foreign_holder", "differs"])?;
     let Some(Value::Object(given)) = o.get("fields") else { return Err(Wrong::new("fields", "is not an object")) };
     let mut fields = BTreeMap::new();
     for (name, v) in given {
@@ -105,7 +107,13 @@ pub fn read_status(stdout: &[u8], d: &Describe) -> Result<StatusReply, Wrong> {
         Some(Value::String(s)) if !s.is_empty() => Some(clipped(s, MAX_LOGIN_CHARS)),
         Some(_) => return Err(Wrong::new("foreign_holder", "is neither a login nor null")),
     };
-    Ok(StatusReply { fields, in_use: *in_use, foreign_holder })
+    // Required: an answer without it must not read as "the target matches".
+    let differs = match o.get("differs") {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(clipped(s, MAX_MESSAGE_CHARS)),
+        _ => return Err(Wrong::new("differs", "is neither a text nor null")),
+    };
+    Ok(StatusReply { fields, in_use: *in_use, foreign_holder, differs })
 }
 
 /// An `act` answer.
@@ -148,11 +156,11 @@ pub fn read_act(stdout: &[u8], action: &Action) -> Result<ActReply, Wrong> {
     Ok(ActReply { result, reservation_logins })
 }
 
-/// Read an `event` answer: an object of `schema_version` 1 and nothing else.
+/// Read a `reconcile` answer: an object of `schema_version` 1 and nothing else.
 ///
 /// # Errors
 /// Not that.
-pub fn read_event(stdout: &[u8]) -> Result<(), Wrong> {
+pub fn read_reconcile(stdout: &[u8]) -> Result<(), Wrong> {
     only(&object(stdout)?, &[])
 }
 

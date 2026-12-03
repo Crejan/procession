@@ -46,7 +46,7 @@ mod sqlite {
     use std::time::Duration;
 
     use jiff::Timestamp;
-    use p_lace::model::{Actor, EventKind, Person, Reservation, Resource, ResourceDef, Surface};
+    use p_lace::model::{Actor, EventKind, Person, Reservation, Resource, ResourceDef, Surface, SyncState};
     use p_lace::{Code, Core, Policy, SqliteStore, Store};
     use rusqlite::Connection;
     use serde_json::json;
@@ -243,9 +243,9 @@ mod sqlite {
         let version = |p: &Path| -> i64 {
             Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
         };
-        assert_eq!(version(&path), 4);
+        assert_eq!(version(&path), 5);
         drop(SqliteStore::open(&path).unwrap());
-        assert_eq!(version(&path), 4, "opening again changes nothing");
+        assert_eq!(version(&path), 5, "opening again changes nothing");
         // from a newer p-lace
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
         let e = SqliteStore::open(&path).unwrap_err().to_string();
@@ -263,6 +263,60 @@ mod sqlite {
         drop(SqliteStore::open(&third).unwrap());
         Connection::open(&third).unwrap().pragma_update(None, "application_id", 7).unwrap();
         assert!(SqliteStore::open(&third).unwrap_err().to_string().contains("not a p-lace database"));
+    }
+
+    #[test]
+    fn a_migration_turns_waiting_rows_into_pending_rows() {
+        let base = dir();
+        let path = base.path().join("place.db");
+        {
+            let policy = Policy { adapters: ["dcv".to_owned()].into(), ..policy() };
+            let core = Core::new(SqliteStore::open(&path).unwrap(), policy);
+            core.see("u0", "", "", &["users".to_owned()], Surface::Web, t(0)).unwrap();
+            for id in ["ws01", "ws02"] {
+                let mut d = def(id, 1);
+                d.capabilities = [("dcv".to_owned(), json!({})), ("notice".to_owned(), json!({}))].into();
+                core.create_resource(&boss(), d, t(0)).unwrap();
+                core.reserve(&user("u0"), id, "", None, t(1)).unwrap();
+            }
+        }
+        // The register as the version before left it: an outbox, with two changes of ws01 waiting, the older one refused.
+        let before = json!({"id": "r0", "holder": "anna", "holder_name": "", "holder_mail": "", "purpose": "",
+                            "since": "2027-01-15T08:00:00Z", "until": null, "shared_with": [], "logins": []});
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "DROP TABLE sync;
+                 CREATE TABLE outbox (
+                     seq INTEGER PRIMARY KEY AUTOINCREMENT, adapter TEXT NOT NULL, resource TEXT NOT NULL,
+                     event TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL, next_at INTEGER NOT NULL,
+                     attention INTEGER NOT NULL, error TEXT NOT NULL, log TEXT NOT NULL
+                 ) STRICT;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+            let insert = "INSERT INTO outbox (adapter, resource, event, payload, tries, next_at, attention, error, log)
+                          VALUES ('dcv', 'ws01', ?1, ?2, 1, 0, ?3, ?4, '')";
+            let released = json!({"before": before, "after": null}).to_string();
+            raw.execute(insert, rusqlite::params!["released", released, true, "refused: no"]).unwrap();
+            let reserved = json!({"before": null, "after": before}).to_string();
+            raw.execute(insert, rusqlite::params!["reserved", reserved, false, ""]).unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        let rows = store.transaction(|tx| tx.sync_rows(None)).unwrap();
+        let seen: Vec<(&str, &str, SyncState, Vec<&str>)> = rows
+            .iter()
+            .map(|r| {
+                let applied = r.applied.iter().flatten().map(|a| a.holder.as_str()).collect();
+                (r.resource.as_str(), r.adapter.as_str(), r.state, applied)
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [("ws01", "dcv", SyncState::Pending, vec!["anna"]), ("ws02", "dcv", SyncState::InStep, vec!["u0"])]
+        );
+        assert_eq!((rows[0].tries, rows[0].error.as_str()), (0, "refused: no"));
+        assert_ne!(rows[0].generation, rows[0].wanted);
     }
 
     // -- the rules SQLite itself keeps --

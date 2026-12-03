@@ -288,8 +288,9 @@ impl Client {
                 let path = format!("{}/actions/{}/{}", res(resource), enc(capability), enc(action));
                 self.reply("POST", &path, Some(params)).await
             }
-            Request::Retry { resource, seq } => {
-                self.reply("POST", &format!("{}/outbox/{seq}/retry", res(resource)), Some(&json!({}))).await
+            Request::Retry { resource, capability } => {
+                let path = format!("{}/adapters/{}/retry", res(resource), enc(capability));
+                self.reply("POST", &path, Some(&json!({}))).await
             }
             Request::Adapters => self.reply("GET", "/api/v1/adapters", None).await,
         }
@@ -323,6 +324,7 @@ fn list_query(f: &ListFilter) -> String {
                 StateFilter::Mine => "mine",
                 StateFilter::Retired => "retired",
                 StateFilter::Drift => "drift",
+                StateFilter::Differs => "differs",
             }
             .to_owned(),
         ));
