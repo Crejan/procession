@@ -151,8 +151,7 @@ fn every_verb_gets_its_input_as_the_contract_says() {
     assert_eq!(status["resource"]["settings"], json!({"label": "bench"}));
     assert_eq!(status["reservations"][0]["holder"], "alice");
     assert_eq!(status["reservations"][0]["holder_mail"], "alice@example.org");
-    let shown: Vec<(&str, Option<&str>)> =
-        panel.fields.iter().map(|f| (f.name.as_str(), f.value.as_deref())).collect();
+    let shown: Vec<(&str, Option<&str>)> = panel.fields.iter().map(|f| (f.name.as_str(), f.value.as_deref())).collect();
     assert_eq!(shown[1..3], [("message", Some("bench")), ("count", Some("1"))]);
     assert_eq!(panel.in_use, Some(false));
 
@@ -350,7 +349,8 @@ async fn send(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, String) {
-    let mut b = Request::builder().method(method).uri(path).header("Remote-User", login).header("Remote-Groups", groups);
+    let mut b =
+        Request::builder().method(method).uri(path).header("Remote-User", login).header("Remote-Groups", groups);
     if body.is_some() {
         b = b.header("Content-Type", "application/json");
     }

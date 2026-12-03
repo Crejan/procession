@@ -508,7 +508,17 @@ impl Tx for SqlTx<'_> {
             .execute(
                 "INSERT INTO outbox (adapter, resource, event, payload, tries, next_at, attention, error, log)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![d.adapter, d.resource, word(&d.event)?, d.payload, d.tries, ts(d.next_at)?, d.attention, d.error, d.log],
+                params![
+                    d.adapter,
+                    d.resource,
+                    word(&d.event)?,
+                    d.payload,
+                    d.tries,
+                    ts(d.next_at)?,
+                    d.attention,
+                    d.error,
+                    d.log
+                ],
             )
             .map(drop)
             .map_err(|e| db(&e))

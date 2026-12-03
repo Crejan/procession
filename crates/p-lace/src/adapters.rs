@@ -110,13 +110,16 @@ fn undescribed(definition: Option<Definition>) -> Entry {
     Entry { definition, known: Known::Broken { why: "not described yet".to_owned(), stderr: String::new() } }
 }
 
+/// A `status` call: resource, capability and its input.
 type Key = (String, String, Vec<u8>);
+/// What a `status` call answered, when and to what input.
+type Answered = (Instant, Vec<u8>, Option<StatusReply>);
 
 #[derive(Debug, Default)]
 struct State {
     adapters: BTreeMap<String, Entry>,
-    /// (resource, capability) to when and to what input a `status` answered.
-    status: BTreeMap<(String, String), (Instant, Vec<u8>, Option<StatusReply>)>,
+    /// By (resource, capability).
+    status: BTreeMap<(String, String), Answered>,
     /// `status` calls under way.
     asking: BTreeSet<Key>,
     /// (adapter, resource) pairs an `act` or an `event` is running for.
@@ -278,6 +281,12 @@ impl Adapters {
         self.shared.stop.send_replace(true);
     }
 
+    /// Whether [`Adapters::stop`] was called.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        *self.shared.stop.borrow()
+    }
+
     /// Run `describe` of every adapter at once and wait up to `wait`; what takes longer is read when it ends.
     pub fn describe_all(&self, wait: Duration) {
         let Some(rt) = self.runtime() else { return };
@@ -302,7 +311,9 @@ impl Adapters {
                     Outcome::Refused(m) | Outcome::Unreachable(m) => {
                         Known::Broken { why: format!("describe was refused: {m}"), stderr: ran.stderr }
                     }
-                    Outcome::Failed(why) => Known::Broken { why: format!("describe failed: {why}"), stderr: ran.stderr },
+                    Outcome::Failed(why) => {
+                        Known::Broken { why: format!("describe failed: {why}"), stderr: ran.stderr }
+                    }
                 };
                 if let Known::Broken { why, stderr } = &known {
                     tracing::warn!(adapter = %name, %why, stderr = %clip(stderr), "the adapter is broken");

@@ -122,6 +122,8 @@ pub struct Caller {
 }
 
 /// A call: the verb and its input.
+// A call is made once and moved whole: boxing a variant would only cost every reader a deref.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     /// `describe`.

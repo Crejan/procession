@@ -753,7 +753,13 @@ pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
         }),
         Reply::Adapters { adapters } => ok(adapters
             .iter()
-            .map(|a| format!("{} {}\n", shown(&a.name, 63), a.broken.as_deref().map_or("described".to_owned(), |b| shown(b, 200))))
+            .map(|a| {
+                format!(
+                    "{} {}\n",
+                    shown(&a.name, 63),
+                    a.broken.as_deref().map_or("described".to_owned(), |b| shown(b, 200))
+                )
+            })
             .collect()),
         Reply::Resources { resources } => ok(list_text(resources)),
         Reply::Show { resource, history } => ok(show_text(resource, history)),
@@ -1185,7 +1191,8 @@ fn serve(cli: &Cli) -> Outcome {
         Err(why) => return fail(1, &why),
     };
     let adapters = adapters_of(&config);
-    let core = Core::new(store, config.policy()).with_status(status_board(&config)).with_adapters(Arc::clone(&adapters));
+    let core =
+        Core::new(store, config.policy()).with_status(status_board(&config)).with_adapters(Arc::clone(&adapters));
     match core.unfit_logins() {
         Ok(unfit) => unfit.lines().iter().for_each(|line| tracing::warn!("{line}")),
         Err(e) => tracing::warn!("stored logins could not be checked against the login rule: {e}"),

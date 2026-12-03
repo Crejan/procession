@@ -192,8 +192,7 @@ fn record_accounts(
     now: Timestamp,
 ) -> Result<std::result::Result<uuid::Uuid, &'static str>> {
     let Some(was) = meant(snapshot, caller) else { return Ok(Err("no one reservation they belong to")) };
-    let Some(mut r) =
-        tx.reservation(was.id)?.filter(|r| r.holder == was.holder && r.until.is_none_or(|u| u > now))
+    let Some(mut r) = tx.reservation(was.id)?.filter(|r| r.holder == was.holder && r.until.is_none_or(|u| u > now))
     else {
         return Ok(Err("the reservation has ended"));
     };
@@ -398,9 +397,9 @@ impl<S: Store> Core<S> {
     pub fn deliver(&self, due: &Delivery, now: Timestamp) -> Result<Delivered> {
         let Some(described) = self.adapters().described(&due.adapter) else { return Ok(Delivered::Skipped) };
         let _turn = self.adapters().turn(&due.adapter, &due.resource);
-        let next = self.store.transaction(|tx| {
-            Ok(tx.deliveries(Some(&due.resource))?.into_iter().find(|d| d.adapter == due.adapter))
-        })?;
+        let next = self
+            .store
+            .transaction(|tx| Ok(tx.deliveries(Some(&due.resource))?.into_iter().find(|d| d.adapter == due.adapter)))?;
         let Some(mut row) = next.filter(|d| d.seq == due.seq && !d.attention && d.next_at <= now) else {
             return Ok(Delivered::Skipped);
         };
@@ -422,6 +421,10 @@ impl<S: Store> Core<S> {
             },
             true,
         );
+        // Cut off because the server stops: that was no try of the adapter's.
+        if self.adapters().stopped() {
+            return Ok(Delivered::Skipped);
+        }
         let (refused, error) = match ran.outcome {
             Outcome::Done(stdout) => match p_lace_adapter::read_event(&stdout) {
                 Ok(()) => {
@@ -477,12 +480,7 @@ impl<S: Store> Core<S> {
     ///
     /// # Errors
     /// `Storage` only.
-    pub fn panels(
-        &self,
-        actor: &Actor,
-        views: &[ResourceView],
-        wait: Duration,
-    ) -> Result<Vec<Vec<AdapterPanel>>> {
+    pub fn panels(&self, actor: &Actor, views: &[ResourceView], wait: Duration) -> Result<Vec<Vec<AdapterPanel>>> {
         let capabilities = |v: &ResourceView| -> Vec<String> {
             v.resource
                 .def
@@ -546,9 +544,10 @@ impl<S: Store> Core<S> {
                             })
                             .collect();
                         // The core's own look: a cached answer must not call a holder of now a stranger.
-                        let foreign_holder = status.as_ref().and_then(|s| s.foreign_holder.clone()).filter(|f| {
-                            !open.iter().any(|r| r.holder == *f || r.logins.iter().any(|l| l == f))
-                        });
+                        let foreign_holder = status
+                            .as_ref()
+                            .and_then(|s| s.foreign_holder.clone())
+                            .filter(|f| !open.iter().any(|r| r.holder == *f || r.logins.iter().any(|l| l == f)));
                         let outbox = outbox
                             .iter()
                             .filter(|d| d.adapter == capability && d.resource == v.resource.def.id)
@@ -582,9 +581,10 @@ impl<S: Store> Core<S> {
         for (capability, settings) in def.capabilities.iter().filter(|(c, _)| *c != BUILT_IN) {
             let refused = |at: String, why| Error::RefusedAt { at, refusal: Refusal::invalid("capabilities", why) };
             match self.adapters().described(capability) {
-                Some(d) => d.schemas.check_settings(settings).map_err(|e| {
-                    refused(format!("{capability}: {e}"), "settings do not fit the adapter's schema")
-                })?,
+                Some(d) => d
+                    .schemas
+                    .check_settings(settings)
+                    .map_err(|e| refused(format!("{capability}: {e}"), "settings do not fit the adapter's schema"))?,
                 // A name without a command (a core built from a policy alone) has no schema to check against.
                 None if !self.adapters().runnable(capability) => {}
                 None => {
