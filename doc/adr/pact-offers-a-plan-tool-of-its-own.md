@@ -81,7 +81,7 @@ because once this ADR is accepted the old one is marked superseded as a whole.
   `host` is not sent to the service.
 - **The tool `plan` is `pact`'s own.** It takes `steps`, each with `tool`,
   `host` and `params` and an optional `bound`, an optional `claim`, an optional
-  `valid_seconds` (proposed: 900 by default, 3600 at most) and `wait_seconds`. A
+  `valid_seconds` (900 by default, 3600 at most) and `wait_seconds`. A
   service's tool of that name is dropped with a log line. pact checks every
   step as it checks a tool call (the tool exists, the host is one of the tool's,
   the bounds of `params`); the step's bound is the tool's listed rating or a
@@ -126,3 +126,9 @@ because once this ADR is accepted the old one is marked superseded as a whole.
   in parallel, five at a time; or one plan, then one tool call per host.
 - A service that carries a plan reads all of it, which a service otherwise
   never does.
+
+## Corrections
+
+- 2026-12-03: under Decision, "`valid_seconds` (proposed: 900 by default, 3600
+  at most)" became "`valid_seconds` (900 by default, 3600 at most)". The operator
+  accepted the ADR with these numbers on 2026-12-03. The decision is unchanged.

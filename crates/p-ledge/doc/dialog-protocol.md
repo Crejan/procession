@@ -28,7 +28,7 @@ types.
   ([`../adr/mac-process-split.md`](../adr/mac-process-split.md)).
 - **It can never approve.** Where a key enforces presence, the person's yes is
   the answer to the key holder's prompt, never a click
-  ([`../adr/confirmed-approval-in-one-step.md`](../adr/confirmed-approval-in-one-step.md)).
+  ([`../adr/a-plan-keeps-two-steps-as-a-delegation-does.md`](../adr/a-plan-keeps-two-steps-as-a-delegation-does.md)).
   No message of this protocol says yes, and pledge reads none as one
   (section 7).
 - How the dialog and the key holder's prompt follow each other in an
@@ -133,7 +133,7 @@ before the window was up.
   handed. A show that breaks it, or
   a bound of section 3, is **not shown at all**: never shortened, never
   cleaned (the reason is that of
-  [`../../../doc/adr/presence-prompt-words-never-cut.md`](../../../doc/adr/presence-prompt-words-never-cut.md):
+  [`../../../doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md`](../../../doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md):
   what was left out is where a lie would be).
 - Besides the message the window has words of its own, the same for every
   question: its name, the button that declines, and that it cannot approve.
@@ -145,7 +145,7 @@ before the window was up.
   show and reads until the ending. After its ending the dialog process
   writes nothing more and exits. pledge runs one dialog process at a time; a
   question that waits its turn counts the wait against its own time
-  ([`../adr/confirmed-approval-in-one-step.md`](../adr/confirmed-approval-in-one-step.md):
+  ([`../adr/a-plan-keeps-two-steps-as-a-delegation-does.md`](../adr/a-plan-keeps-two-steps-as-a-delegation-does.md):
   one dialog at a time).
 - **Showing.** pledge takes a dialog process that has not said showing 5
   seconds after the show was written as broken, unless an ending came first.

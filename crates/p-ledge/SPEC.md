@@ -292,7 +292,8 @@ the screen unlocks and at the latest every 5 seconds, and at its deadline it is
 expired; the record says why it could not be asked. A cancel at the system's
 prompt is the person's no. A finger not recognised raises dialog and prompt
 once more; a second failure, or an ending pledge's table does not know, is
-refused with `presence-failed` (ADR `mac-presence-check-per-signature`).
+refused with `presence-failed` (ADR
+`mac-presence-check-per-signature-also-for-a-plan`).
 
 **Refusal reasons.** A refusal carries one code of this closed list, never
 text; pledge puts nothing it received into what it sends. A reader maps a code
@@ -534,7 +535,7 @@ command line sends names.
   the service, its host and the action; for a login the user and the host; for
   a delegation the person, the number of groups and the validity. Never a
   parameter or the claim. What does not fit is refused, never cut (ADR
-  `presence-prompt-words-never-cut`).
+  `presence-prompt-names-what-is-asked-and-never-cuts`).
 - The question of a setup shows the site, the person, the broker's address
   and TLS name, and the fingerprints of the three anchors as `openssl x509
   -fingerprint -sha256` and `ssh-keygen -l` print them; where the keys there

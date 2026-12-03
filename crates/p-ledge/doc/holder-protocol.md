@@ -151,7 +151,7 @@ ok reply with an ending (section 5).
   words and the words handed in, and signs only after the person's answer; it
   makes one fresh authentication context for this one signature and
   invalidates it before it replies, on every path; nothing outlives the call
-  ([`../adr/mac-presence-check-per-signature.md`](../adr/mac-presence-check-per-signature.md)).
+  ([`../adr/mac-presence-check-per-signature-also-for-a-plan.md`](../adr/mac-presence-check-per-signature-also-for-a-plan.md)).
   For a key with protection `0` it signs at once and shows nothing. A blob
   the holder does not have is an error reply.
 - **check** is a presence check that ends in no signature: making a key,
@@ -198,7 +198,7 @@ domain is `pledge-holder`, the code `0`, the text says what failed.
 
 An ending is read from the system's error **domain and code together**, from
 one table in the holder; a code alone means nothing
-([`../adr/mac-presence-check-per-signature.md`](../adr/mac-presence-check-per-signature.md)).
+([`../adr/mac-presence-check-per-signature-also-for-a-plan.md`](../adr/mac-presence-check-per-signature-also-for-a-plan.md)).
 The pairs below were observed on the owner's Mac (`port-0kp`, results of
 2026-11-18 and 2026-11-20, check numbers in brackets). Domain `LA` is
 `com.apple.LocalAuthentication`.
@@ -237,8 +237,8 @@ holder for a Mac tells its own is in
 
 ### 5.2 What pledge makes of an ending
 
-From [`../adr/mac-presence-check-per-signature.md`](../adr/mac-presence-check-per-signature.md)
-and [`../adr/confirmed-approval-in-one-step.md`](../adr/confirmed-approval-in-one-step.md):
+From [`../adr/mac-presence-check-per-signature-also-for-a-plan.md`](../adr/mac-presence-check-per-signature-also-for-a-plan.md)
+and [`../adr/a-plan-keeps-two-steps-as-a-delegation-does.md`](../adr/a-plan-keeps-two-steps-as-a-delegation-does.md):
 
 - **done**: the signature is used; for check, the act goes on.
 - **declined**: the person's no; it counts toward muting.
@@ -257,7 +257,7 @@ and [`../adr/confirmed-approval-in-one-step.md`](../adr/confirmed-approval-in-on
 
 ## 6. Prompt words
 
-From [`../../../doc/adr/presence-prompt-words-never-cut.md`](../../../doc/adr/presence-prompt-words-never-cut.md)
+From [`../../../doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md`](../../../doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md)
 and [`../SPEC.md`](../SPEC.md) section 11 ("the key holder always puts its
 own fixed words first"):
 

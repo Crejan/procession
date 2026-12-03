@@ -394,7 +394,7 @@ Core tools:
 
 Every tool carries the outside-text mark, the boolean `_meta` member
 `procession/host_text`
-([`pact-takes-the-host-as-a-parameter`](../../doc/adr/pact-takes-the-host-as-a-parameter.md)),
+([`pact-offers-a-plan-tool-of-its-own`](../../doc/adr/pact-offers-a-plan-tool-of-its-own.md)),
 signed in the request; it marks an answer that can carry text the service
 did not write (`ToolSpec::host_text` in
 `crates/p-act/src/service/catalogue.rs`). Every tool that returns text

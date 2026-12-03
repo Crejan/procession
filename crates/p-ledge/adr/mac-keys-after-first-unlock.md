@@ -33,4 +33,12 @@ class "when unlocked" is not used.
   delegation ends or an administrator blocks the person (`doc/approvals.md`,
   section 4, the row on a stolen machine).
 - The asking keys cannot ask behind a locked screen; what pledge does then is
-  [`mac-presence-check-per-signature`](mac-presence-check-per-signature.md).
+  [`mac-presence-check-per-signature-also-for-a-plan`](mac-presence-check-per-signature-also-for-a-plan.md).
+
+## Corrections
+
+- 2026-12-03: under Consequences, the reference for what pledge does when the
+  asking keys cannot ask, `mac-presence-check-per-signature`, became
+  `mac-presence-check-per-signature-also-for-a-plan`. The first is superseded by
+  the second, which restates the rule for a locked screen. The decision is
+  unchanged.

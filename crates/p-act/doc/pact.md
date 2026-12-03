@@ -74,8 +74,9 @@ the parser and the writer are `p_act::pact::bundle` (`Bundle::parse`,
 
 ## Signing
 
-In process, by [pact-signs-calls-in-process](../adr/pact-signs-calls-in-process.md)
-(`p_act::pact::sshsig::CallSigner`). The process is made not dumpable and
+In process, by [pact-signs-calls-and-plans-in-process](../adr/pact-signs-calls-and-plans-in-process.md)
+(`p_act::pact::sshsig::CallSigner`). It signs calls; the plan's signature that
+the ADR also decides is not built. The process is made not dumpable and
 without core files (`p_act::pact::rt::harden`); the buffers that held the bundle
 are wiped on a best-effort basis.
 
@@ -91,8 +92,9 @@ is not repeated before a query finds out.
 ### The tools
 
 The catalogue (`p_act::pact::catalogue`) is the services' listings, checked by
-the rules of [pact-takes-the-host-as-a-parameter](../../../doc/adr/pact-takes-the-host-as-a-parameter.md),
-one tool per service type.
+the rules of [pact-offers-a-plan-tool-of-its-own](../../../doc/adr/pact-offers-a-plan-tool-of-its-own.md),
+one tool per service type. Of that ADR the tool `plan` is not built, and `pact`
+reads no `procession/rating`.
 `pact` asks every service of the bundle for `tools/list` at start and again
 every `REFRESH` (`p_act::pact::cli`). A service that is not reached at a refresh
 (`TransportError::NotReached`: the connection is refused, has no route or is not

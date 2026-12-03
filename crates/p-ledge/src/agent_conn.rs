@@ -207,7 +207,7 @@ fn decide(
         policy.decide(&SigningRequest { program: program.to_owned(), key: key_name.to_owned(), use_: Some(use_) })
     };
     let wait = Wait::up_to(shared.dialog_timeout);
-    // Where the key asks, its prompt is the presence check (adr/confirmed-approval-in-one-step.md).
+    // Where the key asks, its prompt is the presence check (adr/a-plan-keeps-two-steps-as-a-delegation-does.md).
     let key_asks = key.is_some_and(|key| key.protection == Protection::Presence);
     let presence = |shared: &Shared| {
         if key_asks {
@@ -246,7 +246,7 @@ fn decide(
 }
 
 /// The words a key that asks shows after its fixed words: for a login the user and the host, for a
-/// signature its namespace (`doc/adr/presence-prompt-words-never-cut.md`).
+/// signature its namespace (`doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md`).
 fn prompt_words(content: &SignContent, verified_host: Option<&str>) -> String {
     match content {
         SignContent::Userauth(login) => {

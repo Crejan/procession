@@ -493,7 +493,8 @@ fn approval_key_blob(shared: &Shared, key: &KeyInfo, role: &str) -> Result<Vec<u
 }
 
 /// The words a key that asks shows for a request: the action, the service and its host
-/// (`doc/adr/presence-prompt-words-never-cut.md`). `Call::showable` bounds the names so that they fit.
+/// (`doc/adr/presence-prompt-names-what-is-asked-and-never-cuts.md`). `Call::showable` bounds the names so
+/// that they fit.
 fn request_words(request: &Request) -> String {
     let call = request.call();
     format!("approve {} of {} on {}", call.action(), call.service().name, call.service().host)
@@ -522,7 +523,8 @@ pub(crate) enum OneStep {
     Failed(&'static str),
 }
 
-/// How often a presence check that cannot be asked now is asked again (`adr/mac-presence-check-per-signature.md`).
+/// How often a presence check that cannot be asked now is asked again
+/// (`adr/mac-presence-check-per-signature-also-for-a-plan.md`).
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 
 /// Where the dialog of a request in one step stands.
@@ -542,8 +544,8 @@ mod shown {
 }
 
 /// Where the confirmed approval key asks, the request's dialog and the key's prompt come together and the
-/// prompt's answer is the yes; the dialog can only say no (`adr/confirmed-approval-in-one-step.md`). The
-/// identifier is reserved before this is called.
+/// prompt's answer is the yes; the dialog can only say no
+/// (`adr/a-plan-keeps-two-steps-as-a-delegation-does.md`). The identifier is reserved before this is called.
 ///
 /// The prompt is up only while the dialog is: it is raised once the dialog says that the request is on the screen,
 /// and stopped when the dialog ends, whatever it ends with. A signature that comes after the dialog ended is not

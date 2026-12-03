@@ -221,7 +221,7 @@ passing condition. So does `presence-failed`: the presence check that a key
 enforces on the person's machine could not be completed (not recognised
 twice, or an ending the key holder reports as failed, a pair of error domain
 and code its table does not know included;
-[`../crates/p-ledge/adr/mac-presence-check-per-signature.md`](../crates/p-ledge/adr/mac-presence-check-per-signature.md)).
+[`../crates/p-ledge/adr/mac-presence-check-per-signature-also-for-a-plan.md`](../crates/p-ledge/adr/mac-presence-check-per-signature-also-for-a-plan.md)).
 It is not the person's no and counts toward no muting; nothing was signed, and
 the same request may be submitted again. With keys in files nothing produces
 it.

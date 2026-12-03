@@ -2,7 +2,7 @@
 //! an Ed25519 key, certified or not.
 //!
 //! This is a second writer of the format that `ssh-keygen -Y sign` writes, and
-//! it exists only here (ADR `pact-signs-calls-in-process`):
+//! it exists only here (ADR `pact-signs-calls-and-plans-in-process`):
 //! everything else in `p-act` signs through `ssh-keygen`. Its specification is
 //! the test: for the same key, certificate and message the output must be, byte
 //! for byte, what `ssh-keygen -Y sign` writes (Ed25519 is deterministic), and

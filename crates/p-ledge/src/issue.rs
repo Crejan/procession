@@ -48,7 +48,7 @@ pub const BACKDATE_SECONDS: i64 = 60;
 /// Slack when judging the validity `ssh-keygen` wrote against the one asked for.
 const SLACK_SECONDS: i64 = 5;
 /// How long the delegation key's signature may wait for the person
-/// (`adr/mac-presence-check-per-signature.md`).
+/// (`adr/mac-presence-check-per-signature-also-for-a-plan.md`).
 const ISSUE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const CERTIFICATE_PREFIX: &str = "ssh-ed25519-cert-v01@openssh.com ";
 

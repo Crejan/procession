@@ -38,7 +38,7 @@ and 16 are reads, 256 calls over all hosts; one plan of an agent waits for an
 answer and four approved ones may be open. `answer_by` is at most 10 minutes
 ahead when first seen; `until` is later, at most 60 minutes ahead, and never
 after the delegation's end. A plan that asks more is refused, not shortened.
-These numbers are proposed with this ADR.
+These numbers are decided with this ADR.
 
 **Who signs what.** The agent's key signs the plan in the namespace
 `plan-v1@procession`. The person's confirmed approval key signs the plan's exact
@@ -129,8 +129,18 @@ ends at `until`. A step whose call failed after pledge signed is spent.
   operator has not confirmed it.
 - Open: an order among the steps of a plan is not decided; nothing here stops a
   model from running change 2 after change 1 failed, and the person can end the plan.
-- Successors of accepted ADRs that a plan makes false, as drafts:
+- Successors of ADRs that a plan makes false:
   [`mac-presence-check-per-signature-also-for-a-plan`](../../crates/p-ledge/adr/mac-presence-check-per-signature-also-for-a-plan.md),
   [`a-plan-keeps-two-steps-as-a-delegation-does`](../../crates/p-ledge/adr/a-plan-keeps-two-steps-as-a-delegation-does.md),
   [`presence-prompt-names-what-is-asked-and-never-cuts`](presence-prompt-names-what-is-asked-and-never-cuts.md),
   [`pact-signs-calls-and-plans-in-process`](../../crates/p-act/adr/pact-signs-calls-and-plans-in-process.md), [`pact-offers-a-plan-tool-of-its-own`](pact-offers-a-plan-tool-of-its-own.md).
+
+## Corrections
+
+- 2026-12-03: under Decision, "These numbers are proposed with this ADR" became
+  "These numbers are decided with this ADR". The operator accepted the ADR with
+  these numbers on 2026-12-03. The decision is unchanged.
+- 2026-12-03: under Consequences, "Successors of accepted ADRs that a plan makes
+  false, as drafts" became "Successors of ADRs that a plan makes false". The
+  operator accepted the five successors on 2026-12-03, and the ADRs they succeed
+  are superseded. The decision is unchanged.
