@@ -6,7 +6,7 @@
 //! key a holder merely lists is shown, never used and never named to a site.
 //!
 //! The file is the person's, as `config.json` is: it stands against what lies in a holder's place, not against a
-//! program that writes pledge's own state. A deleted file is not made again from a record that shows it existed.
+//! program that writes pledge's own state. A missing file is never made from the record.
 
 use std::fs;
 use std::io::Write as _;
@@ -17,17 +17,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::host_key::fingerprint;
 use crate::dialog::Dialogs;
 use crate::error::{Error, Result};
 use crate::holder::{HeldKey, Protection};
-use crate::record::read_and_verify;
 
 /// The file's name in the state directory.
 pub const FILE_NAME: &str = "own-keys.json";
-
-/// The member of the record's event `started` that shows the file was there.
-pub const SHOWN: &str = "own_keys_file";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +33,7 @@ struct Entry {
     purpose: String,
     /// `none` or `presence`.
     protection: String,
-    /// When it was made, or `before` for one taken from the record at the first start.
+    /// When it was made.
     made: String,
 }
 
@@ -53,11 +48,6 @@ fn protection_word(protection: Protection) -> &'static str {
         Protection::None => "none",
         Protection::Presence => "presence",
     }
-}
-
-/// The purpose a key's stored description names, if it reads.
-fn purpose_of(meta: &[u8]) -> Option<String> {
-    p_ermit::json::from_slice::<crate::shared::KeyMeta>(meta).ok().map(|meta| meta.purpose)
 }
 
 /// The keys pledge wrote down.
@@ -83,58 +73,17 @@ impl OwnKeys {
         Ok(Some(Self { path: path.to_owned(), keys: file.keys }))
     }
 
-    /// A start without the file. Where the record shows the file was there ([`SHOWN`]), nothing is taken from it and
-    /// nothing is written: no key counts, and the person is told. Else this is the first start with the file: of the
-    /// keys the holders list, those the record shows pledge made (an event `key-created` with the key's fingerprint
-    /// and purpose, and no `key-retired` after it) are written down. Any other is said on standard error and left
-    /// out. A record that does not verify shows no key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Io`] if the file cannot be written.
-    pub fn without_file(path: &Path, held: &[HeldKey], record: &Path, person: &dyn Dialogs) -> Result<Self> {
-        let report = read_and_verify(record);
-        // Also in a record that does not verify: this only takes keys away.
-        if report.as_ref().is_ok_and(|report| report.entries.iter().any(|entry| entry[SHOWN] == true)) {
+    /// A start without the file: no key counts and nothing is written; the next [`add`](Self::add) writes it. Where
+    /// the holder lists keys, the person is told what to do.
+    #[must_use]
+    pub fn without_file(path: &Path, held: &[HeldKey], person: &dyn Dialogs) -> Self {
+        if !held.is_empty() {
             person.tell(&format!(
-                "{} is gone, and the record shows that it was there: it is not made again from the record, and no key the key holder lists counts as pledge's. Put the file back from a backup and start pledge again. Without one: delete each key `pledge keys list` shows as `not-own` with `pledge keys retire FINGERPRINT`, make new keys (`pledge setup`, or `pledge keys create`), and have an administrator enter the new ones and block the old. If you did not remove the file, find out what writes in pledge's state directory",
+                "there is no {}, and the key holder lists keys: none of them counts as pledge's. If the file was there, put it back from a backup and start pledge again; if you did not remove it, find out what writes in pledge's state directory. Without it: delete each key `pledge keys list` shows as `not-own` with `pledge keys retire FINGERPRINT`, make new keys (`pledge setup`, or `pledge keys create`), and have an administrator enter the new ones and block the old",
                 path.display()
             ));
-            return Ok(Self { path: path.to_owned(), keys: Vec::new() });
         }
-        let mut made: Vec<(String, String)> = Vec::new();
-        match report {
-            Ok(report) if report.breaks.is_empty() => {
-                for entry in &report.entries {
-                    let Some(key) = entry["key_fingerprint"].as_str() else { continue };
-                    match (entry["event"].as_str(), entry["purpose"].as_str()) {
-                        (Some("key-created"), Some(purpose)) => made.push((key.to_owned(), purpose.to_owned())),
-                        (Some("key-retired"), _) => made.retain(|(fingerprint, _)| fingerprint != key),
-                        _ => {}
-                    }
-                }
-            }
-            _ if held.is_empty() => {}
-            _ => eprintln!("pledge: the record does not verify, so it does not show which keys pledge made"),
-        }
-        let mut keys = Vec::new();
-        for key in held {
-            let print = fingerprint(&key.blob);
-            match purpose_of(&key.meta) {
-                Some(purpose) if made.contains(&(print.clone(), purpose.clone())) => keys.push(Entry {
-                    public: STANDARD.encode(&key.blob),
-                    purpose,
-                    protection: protection_word(key.protection).to_owned(),
-                    made: "before".to_owned(),
-                }),
-                _ => eprintln!(
-                    "pledge: the key holder lists the key {print}, and the record does not show that pledge made it: it is not used and not named to a site. `pledge keys list` shows it; `pledge keys retire {print}` deletes it"
-                ),
-            }
-        }
-        let own = Self { path: path.to_owned(), keys };
-        own.write()?;
-        Ok(own)
+        Self { path: path.to_owned(), keys: Vec::new() }
     }
 
     /// Whether pledge made the key `blob`, for `purpose` and with `protection`.

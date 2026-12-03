@@ -259,7 +259,18 @@ both mode 0600 in a directory of mode 0700; `<id>` is the fingerprint without
 `SHA256:`, with `/` and `+` replaced by `_` (`crates/p-ledge/src/holder.rs`).
 Nothing is copied, printed or moved of the `.pk8` files. pledge writes down
 each key it makes in `own-keys.json` in the state directory, and uses and
-names no other (`crates/p-ledge/SPEC.md`, section 2).
+names no other (`crates/p-ledge/SPEC.md`, section 2). That file is never made
+again from the record: without it, no key that is there counts, and `pledge
+keys list` shows each as `not-own`.
+
+A state left by the builds `release-2026-12-01` and
+`mac-unsigned-release-2026-12-01`, or older ones, has no `own-keys.json`, so
+its keys are over: withdraw each with `pledge keys retire`, make new ones
+(`pledge setup`, or the commands above), and have the administrator enter the
+new ones and block the old. If `config.json` names a broker, `pledge serve`
+does not start until the member `broker` is taken out of it. `pledge setup`
+writes the member again; whoever makes the keys with `pledge keys create` puts
+it back by hand and starts pledge again.
 
 Where `config.json` names a key holder (section 5, "On a Mac"), there is no
 `keys/` directory: the keys are made and kept by the key holder, the presence

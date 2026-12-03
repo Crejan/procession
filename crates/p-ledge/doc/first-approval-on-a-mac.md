@@ -100,7 +100,7 @@ values.
 | 11 | first terminal: `$P serve --state-dir $R/state --socket-dir $R/run` | `pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.` and the rest of that line, then `pledge: serving. SSH agent socket:` with a path under `$R/run`; the start also prints `pledge: use these directories with every command: ...`. No prompt, no dialog of the keychain. **Stop** at `key_holder in config.json:` or `dialog in config.json:` (the line says which path is not trusted and why), at `another process listens on the key holder's socket` (pledge's own check of the socket it made, by `LOCAL_PEERPID`, which no run on a Mac has shown yet), and at `the key holder speaks no version of the protocol` (the holder's own line above it says why it did not start: `makes and uses no key` is a signature of the holder that does not fit step 2's team, `the caller is not allowed:` a pledge that does not pass as step 2's `PLEDGE_ID` of that team). **To see:** the holders are started with an empty environment for the first time; write down any line of theirs |
 | 12 | second terminal: `pgrep -fl pledge-key-holder` | two lines, both `$LIB/pledge-key-holder`: one process for the keys that ask, one for the others |
 | 13 | `$P status --state-dir $R/state --socket-dir $R/run` | `person: tester`, `broker: not configured`, four lines of keys with `none` |
-| 14 | `ls $R/state` | among others `config.json`, `own-keys.json` and `record.jsonl`, and no `keys` directory: no key is in a file |
+| 14 | `ls $R/state` | among others `config.json` and `record.jsonl`, no `own-keys.json` yet (pledge writes it with the first key), and no `keys` directory: no key is in a file |
 
 ## The keys
 
