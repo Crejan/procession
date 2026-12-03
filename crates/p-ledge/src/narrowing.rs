@@ -9,6 +9,7 @@ use p_act::pattern::{Bounds, WholeValue};
 use serde::{Deserialize, Serialize};
 
 use crate::delegations::DelegatedService;
+use crate::known_services::Unplaced;
 
 /// How a value narrows. The order of the variants is that of their words (`doc/approval-formats.md`, section 3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -125,18 +126,20 @@ pub(crate) enum Unfit {
     Service,
     /// No verified entry of the service marks this position of this tool narrowable.
     NotOffered,
+    /// The service's entry has not come since pledge started, so what it marks is not known.
+    NotCome,
     /// The value holds a character that cannot be shown as it is.
     NotShowable,
     /// The pattern does not compile; why, in the engine's words.
     Pattern(String),
 }
 
-/// The narrowings of a delegation for `services`, sorted, each once. `narrowable` is what a service's good entry marks;
-/// `None` where pledge has no signed names for it. `Err`: which of `asked` cannot be granted, and why.
+/// The narrowings of a delegation for `services`, sorted, each once. `narrowable` is what a service's good entry marks,
+/// or why pledge has no signed names for it. `Err`: which of `asked` cannot be granted, and why.
 pub(crate) fn resolve(
     asked: &[Asked],
     services: &[DelegatedService],
-    narrowable: &dyn Fn(&DelegatedService) -> Option<Narrowable>,
+    narrowable: &dyn Fn(&DelegatedService) -> Result<Narrowable, Unplaced>,
 ) -> Result<Vec<Narrowing>, (usize, Unfit)> {
     let one = |asked: &Asked| {
         let service = match &asked.service {
@@ -146,9 +149,12 @@ pub(crate) fn resolve(
         let service = service.ok_or(Unfit::Service)?;
         // An action's word holds no `_` and no space is part of a tool's name, so this is exact.
         let action = asked.tool.replace('_', " ");
-        let marked = !asked.tool.contains(' ')
-            && narrowable(service)
-                .is_some_and(|all| all.get(&action).is_some_and(|names| names.contains_key(&asked.position)));
+        let all = narrowable(service).map_err(|why| match why {
+            Unplaced::NoEntry => Unfit::NotOffered,
+            Unplaced::NotCome => Unfit::NotCome,
+        })?;
+        let marked =
+            !asked.tool.contains(' ') && all.get(&action).is_some_and(|names| names.contains_key(&asked.position));
         if !marked {
             return Err(Unfit::NotOffered);
         }

@@ -4,14 +4,15 @@
 use p_act::exchange::{Answer, PledgeReason};
 use p_act::rating::{Damage, Disruption, Exposure, Rating};
 use p_act::sign::sign_call;
-use p_act::{Call, CallContent, CallId, ServiceId, Timestamp};
+use p_act::{Call, CallContent, CallId, ServiceEntry as Entry, ServiceId, Timestamp};
 use serde_json::{Value, json};
 
+use crate::agents::StartArgs;
 use crate::approvals_tests::{Agent, approval, dialogs, now, refusal, uuid};
 use crate::broker_tests::W;
 use crate::config::ServiceEntry;
 use crate::control::Code;
-use crate::known_services_tests::{GOOD, Made, from_entries, take, world};
+use crate::known_services_tests::{GOOD, Made, carry, from_entries, take, verified, world};
 use crate::narrowing::{Asked, Form};
 
 /// `mail send` with `to` first, `mail reply` with `to` second.
@@ -22,15 +23,19 @@ fn narrow(text: &str, form: Form) -> Asked {
     Asked::parse(text, form).expect("a narrowing")
 }
 
-/// An agent for probe on a.example, from its entry that marks [`MARKED`], whose `mail_send.to` is narrowed to
-/// `city.hall` and [`PATTERN`].
-fn narrowed(w: &mut W) -> Agent {
-    w.ready();
-    take(w, &Made { narrowable: MARKED, ..GOOD });
+/// `agents start` for probe on a.example with `mail_send.to` narrowed to `city.hall` and [`PATTERN`].
+fn narrowing_to() -> StartArgs {
     let mut args = from_entries(&["probe@a.example"]);
     args.narrow =
         vec![narrow("mail_send.to=city.hall", Form::Exact), narrow(&format!("mail_send.to={PATTERN}"), Form::Pattern)];
-    w.start(args).1
+    args
+}
+
+/// An agent of [`narrowing_to`], from probe's entry that marks [`MARKED`], and that entry.
+fn narrowed(w: &mut W) -> (Agent, Entry) {
+    w.ready();
+    let entry = take(w, &Made { narrowable: MARKED, ..GOOD });
+    (w.start(narrowing_to()).1, entry)
 }
 
 /// pledge's answer to a request of `action` with `params`, rated `rating`.
@@ -70,7 +75,7 @@ fn told(w: &W, words: &str) -> usize {
 #[test]
 fn a_parameter_outside_its_narrowing_is_refused_without_asking_and_one_inside_passes() {
     let mut w = world(&[]);
-    let agent = narrowed(&mut w);
+    let (agent, carried) = narrowed(&mut w);
     let question = w.lab.rig.shown().into_iter().find(|s| s.contains("start an agent")).expect("question");
     assert!(
         question.ends_with(&format!(
@@ -102,6 +107,8 @@ fn a_parameter_outside_its_narrowing_is_refused_without_asking_and_one_inside_pa
     assert_eq!(listed["delegations"][0]["narrowings"].as_array().map(Vec::len), Some(2), "{listed}");
     // Read again from disk, the grant is still the certificate's.
     let mut w = w.restart();
+    carry(&mut w, &carried);
+    verified(&w);
     passes(&mut w, &agent, "mail send", &["city.hall"]);
     outside(&mut w, &agent, "mail send", &["eve"]);
     // Taken out of the file, the narrowing is not gone: the entry is no longer what the certificate fixes.
@@ -116,7 +123,7 @@ fn a_parameter_outside_its_narrowing_is_refused_without_asking_and_one_inside_pa
 #[test]
 fn a_narrowed_name_is_resolved_by_the_entry_of_now_so_a_release_cannot_widen_a_delegation() {
     let mut w = world(&[]);
-    let agent = narrowed(&mut w);
+    let (agent, _) = narrowed(&mut w);
     passes(&mut w, &agent, "mail send", &["city.hall", "eve"]);
     // `to` moved to the second place.
     take(&mut w, &Made { narrowable: &[("mail send", "to", 1)], plus: -30, ..GOOD });
@@ -126,6 +133,31 @@ fn a_narrowed_name_is_resolved_by_the_entry_of_now_so_a_release_cannot_widen_a_d
     take(&mut w, &Made { narrowable: &[("mail post", "to", 0)], plus: -10, ..GOOD });
     outside(&mut w, &agent, "mail post", &["city.hall"]);
     outside(&mut w, &agent, "rt procs", &[]);
+}
+
+#[test]
+fn a_narrowed_name_is_placed_only_by_an_entry_verified_since_start() {
+    let mut w = world(&[]);
+    let (agent, entry) = narrowed(&mut w);
+    // A writer of the file alone moves `to` to where the subject is, and keeps the entry's `at`.
+    let path = w.lab.rig.dir.path().join("services.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    file["services"][0]["narrowable"]["mail send"]["to"] = json!(1);
+    std::fs::write(&path, file.to_string()).expect("write");
+    let mut w = w.restart();
+    // Signed in, with no entry come yet.
+    w.ready();
+    // The recipient is outside the narrowing, the subject inside: by the file's places it would be approved.
+    let moved = ["eve", "city.hall"];
+    let answer = ask(&mut w, &agent, "mail send", &moved, Rating::HARMLESS);
+    assert_eq!(refusal(&answer), PledgeReason::Unavailable);
+    let refused = crate::agents::start(&w.lab.rig.shared, narrowing_to()).err();
+    assert_eq!(refused, Some(Code::NarrowingNotOffered));
+    // The same entry, carried again, is verified and takes the file's place.
+    carry(&mut w, &entry);
+    verified(&w);
+    outside(&mut w, &agent, "mail send", &moved);
+    passes(&mut w, &agent, "mail send", &["city.hall", "eve"]);
 }
 
 #[test]

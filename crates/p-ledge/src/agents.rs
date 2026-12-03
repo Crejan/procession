@@ -28,7 +28,7 @@ use crate::control::Code;
 use crate::delegations::{DelegatedService, Delegation, RatingWords, services_words};
 use crate::dialog::{Outcome, Wait};
 use crate::issue::{Issuing, issue};
-use crate::known_services::NotOffered;
+use crate::known_services::{NotOffered, Unplaced};
 use crate::narrowing::{self, Asked, Narrowing, Unfit};
 use crate::shared::Shared;
 
@@ -107,12 +107,18 @@ fn narrowings(
 ) -> Result<Vec<Narrowing>, Code> {
     let config = shared.approvals.config();
     let marked = |s: &DelegatedService| {
-        from_entries.then(|| shared.services.narrowable(&config, &s.host, &s.name, shared.now())).flatten()
+        if !from_entries {
+            return Err(Unplaced::NoEntry);
+        }
+        shared.services.narrowable(&config, &s.host, &s.name, shared.now())
     };
     let narrowings = narrowing::resolve(asked, services, &marked).map_err(|(index, why)| {
         let (code, why) = match why {
             Unfit::Service => (Code::NarrowingService, "names no service of the delegation".to_owned()),
             Unfit::NotOffered => (Code::NarrowingNotOffered, "is for a position no entry marks narrowable".to_owned()),
+            Unfit::NotCome => {
+                (Code::NarrowingNotOffered, "is for a service whose entry has not come since pledge started".to_owned())
+            }
             Unfit::NotShowable => (Code::BadArguments, "has a value that cannot be shown as it is".to_owned()),
             Unfit::Pattern(why) => {
                 (Code::BadPattern, format!("has a pattern the engine refuses: {}", crate::outside::bounded(&why, 200)))

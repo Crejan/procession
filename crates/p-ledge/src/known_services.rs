@@ -7,6 +7,9 @@
 //! ([`KnownServices::wait`]).
 //!
 //! An entry is never taken out, also when it lapsed: its `at` is what keeps an older one out.
+//!
+//! No signature covers the file, so it places no narrowed name: only an entry verified since start does
+//! ([`KnownServices::narrowable`]).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -67,6 +70,8 @@ pub struct Known {
     pub hash: DocumentHash,
     /// The positions a delegation may narrow, by name.
     pub narrowable: Narrowable,
+    /// Its signature was verified since pledge started; `false` for what is only read from the file.
+    verified: bool,
     valid_after: u64,
     valid_before: u64,
 }
@@ -80,6 +85,7 @@ impl Known {
             service_key: entry.service_cert.fingerprint.clone(),
             hash: entry.hash(),
             narrowable: entry.narrowable.clone(),
+            verified: true,
             valid_after: entry.host_cert.valid_after,
             valid_before: entry.host_cert.valid_before,
         }
@@ -95,6 +101,12 @@ impl Known {
 
     fn lapsed(&self, now: Timestamp) -> bool {
         u64::try_from(now.unix()).unwrap_or(0) >= self.valid_before
+    }
+
+    /// What an entry of `at` has to be later than: the `at` of the one held. One only read from the file does not
+    /// stand against its own `at`, so that the same entry, carried again, is verified.
+    fn bar(held: Option<&Self>, at: Timestamp) -> Option<Timestamp> {
+        held.filter(|held| held.verified || held.at != at).map(|held| held.at)
     }
 
     /// When the host's certificate ends; `None` if it does not.
@@ -173,6 +185,7 @@ impl Row {
             service_key: self.service_key.parse().ok()?,
             hash: self.hash.parse().ok()?,
             narrowable: self.narrowable,
+            verified: false,
             valid_after: self.valid_after,
             valid_before: self.valid_before,
             url: self.url,
@@ -251,6 +264,15 @@ pub enum HostKey {
         /// The key in the site's entry.
         site: PublicKey,
     },
+}
+
+/// Why no narrowed name of a service can be placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplaced {
+    /// No entry of it is good now.
+    NoEntry,
+    /// The good entry held is only read from the file: it has not come since pledge started.
+    NotCome,
 }
 
 /// Why no services could be taken from the entries.
@@ -354,13 +376,25 @@ impl KnownServices {
         }
     }
 
-    /// What a delegation may narrow of this service, by the entry held for exactly this host and name; `None` if none
-    /// is held that is good now.
-    #[must_use]
-    pub fn narrowable(&self, config: &Config, host: &str, name: &str, now: Timestamp) -> Option<Narrowable> {
+    /// What a delegation may narrow of this service, by the entry held for exactly this host and name.
+    ///
+    /// # Errors
+    ///
+    /// [`Unplaced`]: none is held that is good now, or it was not verified since pledge started.
+    pub fn narrowable(
+        &self,
+        config: &Config,
+        host: &str,
+        name: &str,
+        now: Timestamp,
+    ) -> std::result::Result<Narrowable, Unplaced> {
         self.usable(config, |entries| {
             let held = entries.get(&(host.to_owned(), name.to_owned())).filter(|known| known.is_good(now));
-            held.map(|known| known.narrowable.clone())
+            match held {
+                Some(known) if known.verified => Ok(known.narrowable.clone()),
+                Some(_) => Err(Unplaced::NotCome),
+                None => Err(Unplaced::NoEntry),
+            }
         })
     }
 
@@ -509,9 +543,9 @@ pub fn receive(shared: &Arc<Shared>, doc: Vec<u8>, sig: String, host_cert: Strin
         return refuse(shared, id, hash, Some(&entry.service), "name-too-long");
     }
     let key = (entry.service.host.clone(), entry.service.name.clone());
-    let held = services.usable(&shared.approvals.config(), |entries| entries.get(&key).map(|known| known.at));
+    let bar = services.usable(&shared.approvals.config(), |entries| Known::bar(entries.get(&key), entry.at));
     // Every sign-in brings the whole list again.
-    if !entry.is_later_than(held) {
+    if !entry.is_later_than(bar) {
         return;
     }
     let mut queue = locked(&services.queue);
@@ -542,11 +576,12 @@ fn judge(
     held: &Entries,
     now: Timestamp,
 ) -> std::result::Result<Option<Known>, &'static str> {
-    let before = held.get(&(entry.service.host.clone(), entry.service.name.clone())).map(|known| known.at);
+    let same = held.get(&(entry.service.host.clone(), entry.service.name.clone()));
+    let before = Known::bar(same, entry.at);
     if !entry.is_later_than(before) {
         return Ok(None);
     }
-    if let (None, Some(code)) = (before, full(held, &entry.service.host)) {
+    if let (None, Some(code)) = (same, full(held, &entry.service.host)) {
         return Err(code);
     }
     match entry.verify(HostTrust::SshCa(ca), before, now) {
@@ -562,6 +597,8 @@ fn verify(shared: &Shared, batch: &[Pending]) {
     let Some((made_for, ca)) = MadeFor::of(&shared.approvals.config()) else { return };
     let mut entries = services.under(&made_for, Entries::clone);
     let mut taken = Vec::new();
+    // Entries that said what the file did: verified now, and nothing new to record.
+    let mut confirmed = false;
     for pending in batch {
         #[cfg(test)]
         {
@@ -572,13 +609,17 @@ fn verify(shared: &Shared, batch: &[Pending]) {
         match judge(entry, &ca, &entries, shared.now()) {
             Ok(None) => {}
             Ok(Some(known)) => {
-                entries.insert((entry.service.host.clone(), entry.service.name.clone()), known.clone());
-                taken.push((pending, known));
+                let before = entries.insert((entry.service.host.clone(), entry.service.name.clone()), known.clone());
+                if before == Some(Known { verified: false, ..known.clone() }) {
+                    confirmed = true;
+                } else {
+                    taken.push((pending, known));
+                }
             }
             Err(code) => refuse(shared, *id, entry.hash(), Some(&entry.service), code),
         }
     }
-    if taken.is_empty() {
+    if taken.is_empty() && !confirmed {
         return;
     }
     if let Err(e) = services.replace(made_for, entries) {

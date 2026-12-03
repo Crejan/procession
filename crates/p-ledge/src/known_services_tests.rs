@@ -141,12 +141,12 @@ fn services(w: &W) -> &KnownServices {
     &w.lab.rig.shared.services
 }
 
-fn carry(w: &mut W, entry: &ServiceEntry) {
+pub(crate) fn carry(w: &mut W, entry: &ServiceEntry) {
     w.sign_in();
     w.feed(&ToPledge::carrying(entry)).expect("carried");
 }
 
-fn verified(w: &W) {
+pub(crate) fn verified(w: &W) {
     let end = Instant::now() + Duration::from_secs(20);
     assert!(services(w).wait(services(w).came(), &|| Instant::now() >= end), "verified within 20 s");
 }

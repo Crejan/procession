@@ -768,7 +768,9 @@ has another key for the host, the request is refused
 (`crates/p-ledge/SPEC.md`, section 4; its bounds and its store are there too).
 The broker can withhold an entry or repeat an older one; it cannot make one,
 and a repeated one ends at point 3: pledge keeps the `at` of what it took
-across restarts.
+across restarts. One repetition pledge verifies again: of the `at` of an entry
+it has only read from its store since it started
+(`crates/p-ledge/SPEC.md`, section 4, "The store").
 
 **The broker's trust is another one.** It has no SSH CA. Point 1 is for it:
 the certificate certifies exactly the key its site file has for the host, its

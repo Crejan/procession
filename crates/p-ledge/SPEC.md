@@ -404,9 +404,11 @@ values or patterns holds it. `tool` is the action's words joined by `_`;
 Everything after the first `=` is the value.
 
 - **Only a marked position** of a service named from its entry: a good entry
-  pledge holds marks the position `narrowable` (`doc/approval-formats.md`,
-  section 13). A service named by URL, by `--service host/name=url` or in
-  `config.json`, takes no narrowing (`narrowing-not-offered`). Refused also,
+  pledge holds, and verified since it started ("The store", below), marks the
+  position `narrowable` (`doc/approval-formats.md`, section 13). A service
+  named by URL, by `--service host/name=url` or in `config.json`, takes no
+  narrowing, and neither does one whose entry has not come since pledge started
+  (`narrowing-not-offered`; `pledge serve` says which of these). Refused also,
   before anything is asked or issued: no service or another one named where one
   is needed (`narrowing-service`); a value with a control character, a
   bidirectional mark or a line or paragraph separator, which could not be shown
@@ -424,14 +426,16 @@ Everything after the first `=` is the value.
 - **Checked** after the service binding and before the request's signature, the
   limits and the ceilings, whatever the rating. The name is resolved to a place
   by the good entry pledge holds for that host and service at the time of the
-  request. If the entry no longer marks any one of the names the delegation
+  request, and only if pledge verified it since it started: never by the places
+  `services.json` stores. If the entry no longer marks any one of the names the delegation
   narrows for that service, every call of that service is refused, so a release
   that renames or moves a position or renames its action cannot widen a
   delegation. A call of a narrowed action without a value at a narrowed
   position, or with one that nothing holds, is refused. Both are
   `parameter-not-delegated`, a verdict. A position the delegation does not
-  narrow is not narrowed. With no good entry of the service the name cannot be
-  resolved: `unavailable`, not stored.
+  narrow is not narrowed. With no good entry of the service, or one that is
+  only read from `services.json`, the name cannot be resolved: `unavailable`,
+  not stored.
 - **Recorded and told.** The record entry names the call's action and the
   narrowed action and position (`narrowed`), never the value or another
   parameter. The first `parameter-not-delegated` under a delegation is told to
@@ -562,15 +566,21 @@ of each host and name.
   bytes, and what it was verified for:
   the SSH CA's key, the person, the site. Under any other of the three nothing
   of it is used, its `at`s included, and the first entry taken replaces it. A
-  restart does not verify it again: whoever can write it can write
-  `config.json`.
+  start does not verify it again, and uses its URLs and keys as they stand:
+  whoever can write it can write `config.json`. Its narrowable places it does
+  not use: no signature of the person covers either file, and a place moved in
+  this one would move a narrowing to another parameter of the real service's
+  own request. A carried entry with the same `at` as one only read from the file
+  is verified and taken like a later one; the broker carries every entry at
+  every sign-in. Until it has, a request under a narrowing of that service is
+  `unavailable` and `agents start` takes no narrowing for it.
 - **Bounds of pledge's own**: 512 services, 8 of one host, a name of at most 64
   characters, 1024 entries that wait to be verified. A further one is refused;
   it comes again with the next sign-in. A full store still takes a later entry
   of a service it has.
 - **Nothing waits for the verifying but a request.** The thread of the
-  connection reads an entry, drops one that is not later than the one held, and
-  queues the rest. One thread verifies them in the order they came, 32 between
+  connection reads an entry, drops one that is not later than the one held
+  (but for the case under "The store"), and queues the rest. One thread verifies them in the order they came, 32 between
   two writes of the store. A request from the broker is held, and judged once
   the entries that came before it are through. While it is held it can be
   cancelled, closed or refused like one that is shown, and at its deadline it
@@ -674,7 +684,10 @@ nothing verified. The codes are those of `p_act::EntryFault` and, pledge's own,
 `malformed`, `name-too-long`, `list-full-host`, `list-full`, `queue-full` and
 `not-stored`. The same entry is recorded once for a code until pledge exits, not
 at every sign-in; after 128 refusals one entry with the code `more` ends them
-until then. An entry that is not later than the one held has none. No event
+until then. An entry that is not later than the one held has none. One with the
+same `at` as an entry only read from `services.json` is verified, and has an
+event if it is refused, or if it is taken and says something other than the
+file did. No event
 holds an entry's bytes. `release-pinned` has the tag, and this pledge's own
 release and commit.
 

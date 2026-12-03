@@ -45,7 +45,7 @@ use crate::config::{BrokerEntry, Config};
 use crate::delegations::{Delegations, RatingWords};
 use crate::dialog::{Description, Outcome as Dialog, Wait};
 use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
-use crate::known_services::HostKey;
+use crate::known_services::{HostKey, Unplaced};
 use crate::mute::Muter;
 use crate::narrowing::{self, Outside};
 use crate::shared::{KeyInfo, Shared};
@@ -696,12 +696,20 @@ fn outside_the_narrowing(
         return None;
     }
     let now = shared.now();
-    let Some(narrowable) = shared.services.narrowable(&shared.approvals.config(), &service.host, &service.name, now)
-    else {
-        // Without the entry no narrowed name can be resolved: a passing condition, an entry may come again.
-        facts.why =
-            Some("pledge holds no good entry of the service, so what the delegation narrows cannot be resolved");
-        return Some(PledgeReason::Unavailable);
+    let narrowable = match shared.services.narrowable(&shared.approvals.config(), &service.host, &service.name, now) {
+        Ok(narrowable) => narrowable,
+        // Without a verified entry no narrowed name can be resolved: a passing condition, an entry may come again.
+        Err(unplaced) => {
+            facts.why = Some(match unplaced {
+                Unplaced::NoEntry => {
+                    "pledge holds no good entry of the service, so what the delegation narrows cannot be resolved"
+                }
+                Unplaced::NotCome => {
+                    "the service's entry has not come since pledge started, so what the delegation narrows cannot be resolved"
+                }
+            });
+            return Some(PledgeReason::Unavailable);
+        }
     };
     let (narrowing, unmarked) = match narrowing::check(&of_service, &narrowable, call.action(), call.params()) {
         Ok(()) => return None,
