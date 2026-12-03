@@ -28,16 +28,18 @@ so a file it writes counts from pledge's next start.
 
 ### The files
 
-Read from the code on `agent/main` at `b78b4ac`, not run.
+Read from the code on `agent/main` at `b78b4ac`, not run; the rows for
+`own-keys.json` and the record again at `d644f27`, which landed the refusal
+to rebuild a deleted `own-keys.json`.
 
 | File | What it holds | Who writes it | What a writer alone gains | Holds |
 |---|---|---|---|---|
-| `own-keys.json` | the public half, purpose and protection of each key pledge made (`SPEC.md` section 2, "Which keys are pledge's") | pledge, when a key is made or retired (`src/own_keys.rs`, `add`, `remove`) | nothing. A key counts as pledge's only if the file **and** the key holder's own description agree on purpose and protection (`src/own_keys.rs`, `has`); the purpose comes from the holder's description, which the holder tags on a Mac (`keys-on-a-mac.md` attack 15). A written entry for a key the holder does not list, or with another purpose, makes no key usable; a deleted entry makes a key `not-own` | **yes**: it only narrows |
+| `own-keys.json` | the public half, purpose and protection of each key pledge made (`SPEC.md` section 2, "Which keys are pledge's") | pledge, when a key is made or retired (`src/own_keys.rs`, `add`, `remove`) | nothing. A key counts as pledge's only if the file **and** the key holder's own description agree on purpose and protection (`src/own_keys.rs`, `has`); the purpose comes from the holder's description, which the holder tags on a Mac (`keys-on-a-mac.md` attack 15). A written entry for a key the holder does not list, or with another purpose, makes no key usable; a deleted entry makes a key `not-own`. With a further means, a secret of the writer's own planted where the holder keeps its secret (`keys-on-a-mac.md` attack 15, "What is left"), the holder lists a key the writer made, and a written entry for it makes it pledge's: offered, used, and named to the site in a later enrolment request (`SPEC.md` section 2). The file stands against what lies in the holder's place, not against a program that writes pledge's state (`src/own_keys.rs`, module text) | **yes** against a writer alone; with a planted secret, no: attack 15's gap, below |
 | `programs.json` | for each program, `admitted` or `blocked` (`src/shared.rs`, `load_programs`) | pledge: a block at once; admitting generally and lifting a block only after a presence check (`src/control.rs`, `program_decision`) | an `admitted` line for any program it names, also one that "admit generally" would never be offered for ([`admit-generally-only-identified-code`](admit-generally-only-identified-code.md)): that program skips the dialog about an unknown program, and its signing requests go straight to the presence check. Loading checks only the name's form and the word (`src/shared.rs`, `load_programs`). A shared key still never signs without the person: each signature has its own presence check (`src/policy.rs`, module text) | **no**: Q1 |
 | `answers.jsonl` | `used` (a call's identifier with its request's hash) and `answer` (pledge's answer for a request's hash, until the deadline) (`src/answers.rs`, module text) | pledge, appended; compacted when it opens | nothing that reaches a service. A written `approved` answer is returned as it is (`src/approvals.rs`, `answer_from_stored`), but a service takes an approval only if it verifies over the service's own request (`crates/p-act/src/sign.rs`, `verify_approval`; `crates/p-act/src/service/core.rs`, where it calls it), so only a signature the person's key made for exactly that request is any use. A written `declined` or `refused` narrows. A deleted `used` line lets a second request under one call be rated; the service's own store refuses a used identifier before it submits (`crates/p-act/src/service/core.rs`, `call-used`), and the second request is still inside the grant the certificate covers | **yes**, but for the lost `used` line: Q2 |
 | `config.json` | the person, the site, the broker's address and anchors (`tls_root`, `site_ca`, `ssh_ca`), `hosts` with their keys, `services` with URLs, `key_holder`, `dialog`, limits (`src/config.rs`) | the setup, from a bundle checked by the administrator's code and one presence check (`SPEC.md` section 7, points 1 to 3) | without `key_holder` and `dialog` pledge starts with keys in files, has none of the holder's keys and says so (`SPEC.md` section 8): that narrows; it cannot name a program of its own (same section). With a host's key, a CA or a broker of its own **and** a service or broker of its own, the writer has pledge take that service for the real host: its requests are put to the person in the real host's name, and those under a delegation's automatic ceiling are signed (`src/approvals.rs`, step 2, the host key). Each such approval is over the writer's own request bytes, and no real service takes it (above). A broker of its own cannot pass on pledge's sign-in, which is bound to the TLS connection (`src/broker_link.rs`, the exported 32 bytes) | **yes** against a writer alone; with a service of its own: Q3 |
 | `services.json` | the service entries pledge verified against `broker.ssh_ca`, as verified values, not the entry's bytes (`SPEC.md` section 4, "The services pledge knows") | pledge, after verifying an entry | as `config.json`: which key is a service's key (`src/approvals.rs`, step 2). "A restart does not verify it again: whoever can write it can write `config.json`" (`SPEC.md` section 4, "The store"). Where the file and `config.json` name different keys the request is refused (`HostKey::Differs`) | as `config.json`: Q3 |
-| the record (`record.jsonl`) | what pledge did, as a hash chain (ADR [`record-is-a-chain-of-raw-lines`](record-is-a-chain-of-raw-lines.md)) | pledge, appended | pledge reads it at start for two things: requests it was holding when it went down, which it only records as `lost` (`src/shared.rs`, `settle_lost`), and, **only when `own-keys.json` is missing**, which keys the holder lists that pledge made (`src/own_keys.rs`, `from_record`). A writer who deletes `own-keys.json` and writes `key-created` lines can have pledge take a key the holder lists as its own; on a Mac the holder lists only keys with its own good tag, so that needs a key planted with a secret of the writer's own before the holder's first key, the gap attack 15 leaves. The chain is a check against forgetting, not against the person's account (`SPEC.md` section 6) | **yes** against a writer alone; it reopens attack 15's gap, below |
+| the record (`record.jsonl`) | what pledge did, as a hash chain (ADR [`record-is-a-chain-of-raw-lines`](record-is-a-chain-of-raw-lines.md)) | pledge, appended | pledge reads it at start for two things: requests it was holding when it went down, which it only records as `lost` (`src/shared.rs`, `settle_lost`), and, **only when `own-keys.json` is missing and no entry's `started` carries `own_keys_file`**, which keys the holder lists that pledge made (`src/own_keys.rs`, `from_record`; `SPEC.md` section 2, "A file that is gone is not made again"). Deleting `own-keys.json`, also with `key-created` lines added, now makes no key pledge's. A writer who rewrites the record, drops the member and chains it anew still has the file rebuilt from its `key-created` lines: the chain has no key (`SPEC.md` section 6). On a Mac that takes a key the holder lists, so it needs the same planted secret as writing `own-keys.json` itself | **yes** against a writer alone; with a planted secret, no: the same gap as `own-keys.json`, by a second way, below |
 
 Beside the six, `broker-state.json` (named under "Not verified" in the
 principle's ADR): it keeps restrictions, which only narrow; certificates,
@@ -130,7 +132,8 @@ setup, which the operator can take later without undoing a.
 
 ## Decision
 
-To be decided by the operator: Q1, Q2 and Q3. Recommended: Q1 c, Q2 a, Q3 a.
+To be decided by the operator: Q1, Q2, Q3 and Q4. Recommended: Q1 c, Q2 a,
+Q3 a, Q4 b.
 
 ## Consequences
 
@@ -140,23 +143,83 @@ To be decided by the operator: Q1, Q2 and Q3. Recommended: Q1 c, Q2 a, Q3 a.
   lasts until pledge exits; `programs.json` keeps blocks only. The
   `presence-for-acts-without-a-signature` ADR stays true: admitting is still
   an act without a signature, it is no longer kept.
+- With Q4 b: `SPEC.md` section 2 loses "A state from before `own-keys.json`"
+  and the limits of "A file that is gone is not made again"; a missing file
+  is always handled as that point says now.
 - With Q2 a and Q3 a: the principle's ADR gains, under `## Corrections`,
   that a lost narrowing is not a departure and that "lets through" is
   measured at a real service.
-- `keys-on-a-mac.md` section 4: rows for `programs.json` (by Q1) and for the
-  record with `own-keys.json` missing (attack 15's gap, below).
+- `keys-on-a-mac.md` section 4: a row for `programs.json` (by Q1); attack
+  15's "What is left" names the record beside `own-keys.json` until Q4 b
+  removes it.
 
-### Attack 15's gap and the record
+### Attack 15's gap: `own-keys.json` and the record
 
 `own-keys.json` is what stands against a key planted with a secret of the
-writer's own (`keys-on-a-mac.md` attack 15). A writer who also deletes that
-file and writes `key-created` lines into the record has pledge take such a
-key as its own at the next start. That is the record and `own-keys.json`
-together, and only with the planted secret; it widens nothing alone. Closing
-it needs no question: pledge can refuse to rebuild `own-keys.json` from the
-record once a record shows an earlier start that wrote the file. That is a
-change to the SPEC's "A state from before `own-keys.json`", for the mayor
-to weigh as work, not a decision.
+writer's own (`keys-on-a-mac.md` attack 15). An earlier text of this draft
+said that pledge refusing to rebuild a deleted file from the record closes
+the gap and needs no question. That was too strong. The refusal is built
+(`d644f27`; `SPEC.md` section 2, "A file that is gone is not made again") and
+narrows it; it does not close it.
+
+**Measured by the principle.** A writer of one file alone gains nothing: a
+deleted `own-keys.json` is no longer rebuilt, also with lines added to the
+record, and a written entry or record line names no key the holder lists
+unless a secret of the writer's own is planted. With that further means,
+neither holds:
+
+- the writer writes an entry for its key into `own-keys.json`, the file is
+  read as it stands;
+- or it deletes the file and rewrites the record without the member
+  `own_keys_file`, chained anew, and pledge rebuilds the file from its
+  `key-created` lines.
+
+Both are the same capability: any program of the account writes both files
+(mode 0700, the person's own). The record is a second way to the gap, not a
+gap of its own, and the refusal shuts only the way that needs no write. The
+refusal also shows nothing where the file was deleted before the first
+`started` with the member, or once every such entry is trimmed (a `pledge
+serve` that ran for over a year).
+
+**What the gap reaches.** A key the writer made, and so knows, counted as
+pledge's. Whatever pledge signs with it the writer could sign itself, and a
+real service takes it only once an administrator has entered it, and a host
+only once the person puts its public part where they log in. What it
+adds is that a later enrolment request takes its keys from `own-keys.json`
+(`SPEC.md` section 2), so the site is asked to enter the writer's key in the
+person's name. Planting the secret first ends every key the holder had
+(attack 15, "What is left"), except on a Mac where the holder has made no key
+yet.
+
+**What would close it.** Nothing in the state directory: whatever pledge
+writes there, such a writer writes too. Dropping the one-time rebuild
+removes the record's way and its two limits, and leaves the file's. Closing
+the file's way needs an anchor the account cannot write; the one pledge
+has is the site, which certifies the person's keys.
+
+#### Q4. What stands against a planted key, by `own-keys.json` and the record
+
+| Option | What it costs | What it protects | What it leaves open |
+|---|---|---|---|
+| a. **As built**: keep the one-time rebuild with the refusal; `keys-on-a-mac.md` attack 15 names the record beside `own-keys.json` under "What is left" | nothing | a deleted file, also with lines added to the record | a writer of the state directory with a planted secret, by the file or by a rewritten record; the record shows nothing before the first `started` with the member, or after a year of `pledge serve` |
+| b. **Drop the one-time rebuild**: a missing `own-keys.json` is never made from the record; a start without it is handled as the refusal is now | a state from before `own-keys.json` takes no key: the person retires the keys as `not-own`, makes new ones, and an administrator enters them and blocks the old. Such a state is one of the builds tagged `release-2026-12-01` and `mac-unsigned-release-2026-12-01` (`6e29efc`, which has no `own-keys.json`), or older. The record is then read at start for lost requests only, and `from_record` and the member go | the record's way to the gap and both limits of the refusal | the file's way: a writer of the state directory with a planted secret writes the entry itself |
+| c. **The site as the anchor**, beside b: a later enrolment request names for each purpose only the key the site has already entered for it, by the site's certificate pledge keeps; a different key goes only through a new setup, which the administrator handles as new keys | a check of the request against the certificates when pledge answers a later bundle, and a new rule in `SPEC.md` section 7; not verified that pledge holds a certificate for every purpose (below) | the site is never asked to enter the writer's key in a later request | the key is still pledge's on the Mac and offered there, which gives the writer nothing it lacks; a first setup on a Mac where the secret was planted before the holder's first key |
+
+**Recommendation: b**, provided no person keeps a state from one of those
+builds that should keep its keys; the operator knows where they were
+installed. It takes the record out of the question of which keys are
+pledge's, so attack 15's remainder is one file, as `SPEC.md` section 2
+already says of it, and drops a path that exists for a state only test
+installations had. Take c as well if a key named in a later enrolment
+request should be bound to the site's own record; it is larger work and can
+follow b without undoing it.
+
+**The builder's choice** with the refusal, that pledge starts with no key
+counted as its own rather than not starting, stands. It widens nothing: no
+key is offered, used or named to a site. Not starting would take away
+`pledge keys retire` and `pledge keys create`, which the remedy needs, and
+the person is told at each start until a key is made. With b the same
+choice holds for every missing file.
 
 ### What the principle's ADR already says that this does not change
 
@@ -181,3 +244,15 @@ Nothing was run; no macOS step was taken.
 - Whether the agent's sandbox on the Mac can write pledge's state directory:
   not looked at, as in the principle's ADR.
 - How often pledge starts on a Mac (Q1 c's cost): not measured.
+- Who still has a state from before `own-keys.json` (Q4): that the tags
+  `release-2026-12-01` and `mac-unsigned-release-2026-12-01` name `6e29efc`,
+  which has no `src/own_keys.rs`, was read in the guest's repository; where
+  those builds were installed was not looked at.
+- That a site's administrator, entering keys from a later enrolment request,
+  sees a key that differs from the one entered for that purpose (Q4, what
+  the gap reaches): not read.
+- That pledge holds a certificate of the site for every purpose of its four
+  keys (Q4 c): `broker-state.json` keeps certificates of the approval keys
+  (`src/broker_state.rs`, module text); the other purposes not read.
+- The refusal's message where pledge does not run from a terminal, and
+  macOS: not run, as the builder of `d644f27` reports.
