@@ -15,14 +15,11 @@ it in `pledge`, and a service in the city guest runs the city's mail. After
 the decision comes an MVP that completes exactly the mechanisms this use
 needs, end to end, on the first cut of [`mvp-install.md`](../mvp-install.md).
 
-**This is the second form of the draft.** The operator answered the first
-form's six questions on 2026-12-03. Q2, Q3, Q4 and Q5 are decided and stand
-below as decided, with what follows from them. Q1 and Q6 came back with
-questions of the operator's own, answered anew here: whether the service can
-be general (a catalogue of commands, the mail its first catalogue), where
-that catalogue lives, whether it calls gc's command line or the HTTP API of
-gc's supervisor, and whether a delegation should narrow parameters (for the
-mail: the recipients) instead of a list in the service's settings.
+**This is the third form of the draft.** The operator answered the first
+form's six questions and the second form's three on 2026-12-03 (below).
+What stays open are two points the decision on Q6 opens and the operator has
+not decided: how a narrowing is written and shown (Q7) and how large a
+pattern may be (Q8). Until they are decided the status stays `proposed`.
 
 What the city mail is (gc 1.5.1, read from `gc mail --help` and the help
 of each subcommand, and from the supervisor's `/openapi.json`, on
@@ -37,17 +34,15 @@ of each subcommand, and from the supervisor's `/openapi.json`, on
   `$GC_SESSION_ID`, `$GC_ALIAS` or `$GC_AGENT`, else `human`. `send --all`
   broadcasts; `--notify` asks for a wake of the recipient.
 - **gc's supervisor serves an HTTP API on `127.0.0.1:8372`** with the same
-  mail operations under `/v0/city/{cityName}/mail`: list, get, read,
-  mark-unread, archive, delete, send and reply. Its OpenAPI document
+  mail operations under `/v0/city/{cityName}/mail`. Its OpenAPI document
   declares no security scheme, and both send and reply take a `from` member
   in their body.
 - **Nothing in gc ties `human` to the operator.** Any process under the
   city's account can send as `human` with `--from human`; by the API's own
   description, so can any process on the guest that reaches its loopback
-  port. A mail from `human` is the operator's word to the city by
-  convention, not by any check. What this ADR adds is an approved path from
-  the Mac; it does not make `human` unforgeable inside the guest. That is
-  gc's to change, not procession's (a point for the mayor, below).
+  port. What this ADR adds is an approved path from the Mac; it does not
+  make `human` unforgeable inside the guest. That is gc's to change, not
+  procession's (a point for the mayor, below).
 
 What the approval system gives (`doc/approvals.md`): a call is approved by
 its person's own machine (R1), rated by the service on three scales (R4),
@@ -59,12 +54,14 @@ The highest automatic ceiling a person can set is `internal`, `recoverable`,
 `brief` (`doc/approvals.md`, section 3).
 
 What the shared service layer gives (`crates/p-act/src/service/`): a service
-is a value of the trait `Actions` with a name, a catalogue of `ToolSpec`
-(action, title, description, worst-case rating, `host_text`, the parameters
-and their positions), instructions, a rating per call and a perform step.
-`check_catalogue` refuses a listing `pact` would drop. `player` is built on
-it; probe has its own verb table in code (`crates/p-robe/src/table.rs`),
-from which its catalogue, dispatcher and sudo rule are derived.
+is a value of the trait `Actions` with a name, a catalogue of `ToolSpec`,
+instructions, a rating per call and a perform step. A tool may describe its
+parameters by position (`ParamSpec`: a name, a length, a pattern), and today
+**a position's pattern is description for the model only**, which neither
+`pact` nor the core checks; the service enforces its arguments in
+`Actions::arguments_ok` (`crates/p-act/src/service/catalogue.rs:28-32`).
+Probe's catalogue already carries a pattern derived from the same rule its
+code checks (`crates/p-robe/src/rules.rs:29-43`).
 
 What the first cut is (`doc/mvp-install.md`, sections 1 and 15): `page` on a
 broker guest, `player` and its service on a second guest, `pledge` and
@@ -72,31 +69,43 @@ broker guest, `player` and its service on a second guest, `pledge` and
 
 ### Decided by the operator on 2026-12-03
 
-- **Q2, b. Sending and replying as `human` are rated `recoverable`.** With
-  the default automatic ceiling pledge asks; a delegation whose automatic
-  ceiling the operator raises may send unasked.
+- **Q1a, 1. The catalogue lives in code**, as probe's does: each catalogue
+  is a module of the service's crate; settings switch compiled catalogues on
+  per host and fill site values only.
+- **Q1b, 1. The service runs `gc mail` by sudo, as the city's account, as an
+  argument vector**, never through the supervisor's HTTP API.
+- **Q2, b. Sending and replying as `human` are rated `recoverable`.**
 - **Q3, a. Reading is `internal`; marking read is `recoverable`.**
-- **Q4. pledge is safe inside the operator's own account**, which is
-  decided: `crates/p-ledge/SPEC.md` section 8 and the ADRs
+- **Q4. pledge is safe inside the operator's own account** in its Mac form
+  (`crates/p-ledge/SPEC.md` section 8; ADRs
   [`mac-process-split`](../../crates/p-ledge/adr/mac-process-split.md),
-  [`mac-key-handles-and-the-identity-on-the-same-mac`](../../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md)
-  and
-  [`mac-keys-after-first-unlock`](../../crates/p-ledge/adr/mac-keys-after-first-unlock.md):
-  Secure Enclave keys, two key holders and the dialog as programs of their
-  own, key handles in the keychain readable only by pledge's code signature.
-  The risk the first form named (an agent reads the approval keys and signs
-  its own approvals) holds for keys in files only, the transitional form. No
-  second macOS account, no pledge as root. The MVP runs pledge with the
-  signed Mac key holder and its dialog; its first step on the Mac is the
-  hand check
+  [`mac-key-handles-and-the-identity-on-the-same-mac`](../../crates/p-ledge/adr/mac-key-handles-and-the-identity-on-the-same-mac.md),
+  [`mac-keys-after-first-unlock`](../../crates/p-ledge/adr/mac-keys-after-first-unlock.md)).
+  No second macOS account, no pledge as root. The MVP's first step on the
+  Mac is the hand check
   [`first-approval-on-a-mac.md`](../../crates/p-ledge/doc/first-approval-on-a-mac.md).
 - **Q5, a. The city guest is a host of the c-it-work site**, with the first
   cut's broker.
+- **Q6, b, widened. A delegation narrows a parameter**, kept and checked by
+  pledge, **not only to exact values but by a pattern the person writes; the
+  same means stand in the catalogue for what a parameter may hold at all.**
+  The operator's reason: parameters are where an injection would come in, so
+  the means to narrow them must be open, not a fixed list. The operator's
+  conditions: a pattern always matches the whole value, never a part; the
+  engine has no backtracking (Rust's `regex` crate, which runs in linear
+  time), so no pattern can stall pledge or the service; a command still runs
+  as an argument vector, never through a shell.
+- **The key holder's parent process: a, widened.** The key holder accepts
+  only a parent on an allowlist of code signatures, by default pledge alone;
+  later pledge's Mac GUI can add to it. The list is guarded like the keys: a
+  change only through pledge with a presence check, never a file another
+  program of the operator's account can write. Its details are designed on
+  their own, not here. Q6 b rests on it (below).
 
 ## Decision
 
-Proposed, nothing decided: the options and a recommendation for each open
-question, then the questions to the operator.
+Proposed. The decisions above stand as decided; what follows from them is
+written out here, and Q7 and Q8 are open.
 
 ### The service
 
@@ -118,238 +127,217 @@ flowchart LR
   pledge -- "TLS" --> page
 ```
 
-The first form's option B stands as the shape: a service of its own on the
-shared layer, under an account of its own, that reaches the city's account
-only through one sudo rule to a runner. Probe (option A) and gc's remote
-interface without approval (option C) were not taken up by the operator and
-are not repeated. What is new is that the service is general.
+- **A general command service** on the shared layer, under an account of its
+  own, that reaches each catalogue's account only through one sudo rule to
+  its own runner (`<service> run <catalogue> <verb>`, nothing else). The mail
+  is its first catalogue.
+- **A catalogue is a module of the crate (Q1a):** its `ToolSpec` list with a
+  pattern per position, a function that builds the argument vector from
+  checked parameters, a rating function per call, a parser that turns the
+  command's output into the answer and checks it, and the account it runs
+  as. A rating is set where the command's code is reviewed and released; the
+  trust table of `doc/approvals.md` section 4 (a service is trusted to rate
+  honestly) keeps meaning the code. A new command is a change of the crate
+  and a release.
+- **The runner (Q1b)** runs `gc mail` by absolute path as an argument vector,
+  with `--city` fixed, `--json`, and an environment it builds itself (no
+  `GC_*` variable from outside). It parses gc's `--json` output, whose form
+  is gc's and can change with a gc release.
+- **One process or one per catalogue** is chosen when a second catalogue
+  comes to a host that already carries one. For the MVP only the mail is on,
+  so the two are the same. Taking over the service's account is then
+  sending six kinds of mail as `human`, no more.
+- **Probe stays what it is**: one host's diagnostics, run as root, also the
+  person's own way in by sudo. Whether its verbs later become a catalogue of
+  the general service is not proposed.
 
-#### Q1a. One general service, and where its catalogue lives
+### One means for parameters: a pattern that matches the whole value
 
-The service runs a catalogue of commands. A catalogue entry is what the
-operator names: the verb, the command line, the parameters, the rating, and
-the parser of the output. The mail is the first catalogue. Where the
-catalogue lives decides who sets the ratings.
+The operator's widening of Q6 puts the same means in two places: the
+catalogue says what a parameter may hold at all, and a delegation narrows
+it further for one agent. Both are checks, never description.
 
-**1. The catalogue in code, as probe has it (recommended).** Each catalogue
-is a module of the service's crate: its `ToolSpec` list, a function that
-builds the argument vector from checked parameters, a rating function per
-call, a parser that turns the command's output into the answer, and the
-account it runs as. Settings choose which compiled catalogues are on at a
-host and fill only site values (the city's path, the account's name).
+```mermaid
+flowchart TB
+  call["signed call: service, action, params"] --> pl["pledge"]
+  pl -- "1. delegation, service binding (existing)" --> n["2. the delegation's narrowing: each narrowed position matches"]
+  n -- "no" --> r1["refused: parameter-not-delegated (a verdict)"]
+  n -- "yes" --> c["3. ceilings, dialog or automatic"]
+  c --> s["the service"]
+  s -- "4. the catalogue's pattern per position, then arguments_ok" --> rate["rate, perform"]
+  rate --> argv["argument vector, no shell"]
+```
 
-- Protects: a rating is set where the command's code is reviewed and
-  released, as for probe and player; the trust table of `doc/approvals.md`
-  section 4 (a service is trusted to rate honestly) keeps meaning the code.
-  A parser is code that can check what it reads (the mail is addressed to
-  `human`, the reply's sender is `human`), which no file can express. A
-  rating can depend on the parameters, as probe rates concrete paths.
-- Costs: a new command is a change of the crate and a release. The crate
-  carries the general part (settings, catalogue selection, the runner's
-  sudo entry, the per-catalogue account) once; the first catalogue pays for
-  it.
+**The rules, the same in both places**, in one function of `p-act` that
+pledge and every service call:
 
-**2. The catalogue as a file that fundament rolls out.** A JSON file per
-host, root-owned, read at start: per verb an absolute program, an argument
-template, per parameter a pattern and a length, a fixed rating, `host_text`,
-and one of a few parsers built into the service (JSON passed through,
-lines, nothing).
+- **Whole value.** A pattern holds a value only if it matches all of it. The
+  pattern is first compiled on its own, so that it is one well-formed
+  expression, and then used as `\A(?:<pattern>)\z`. `\A` and `\z` do not
+  change under any flag the pattern sets (`(?m)` included), and a pattern
+  that compiles alone cannot close the group it is put in. A pattern that
+  does not compile is refused where it is given (at `agents start`, or as a
+  catalogue the service refuses at its start).
+- **Linear time.** The engine is the `regex` crate (already in the
+  workspace: `regex = "1"` in `crates/p-rover`, `crates/p-usher` and
+  `crates/p-roc`; 1.13.1 in `Cargo.lock`). It has no backreferences and no
+  look-around, and its search runs in time linear in the value's length.
+  A value is at most 512 bytes (`doc/approval-formats.md`, section 3). How
+  large a pattern and its compiled form may be is Q8.
+- **Argument vector.** A value that passes is still one element of the
+  command's argument vector, never text a shell reads. A pattern narrows
+  what reaches the command; it is not what keeps the command safe from its
+  arguments.
+- **Exact values beside patterns.** The operator's words ("not only to exact
+  values") keep exact values. A narrowing of one position is a list of exact
+  values and patterns; a value passes if it equals one of the exact values
+  or one of the patterns holds it. How the person writes and sees the two is
+  Q7.
 
-- Protects: a new command needs no release; the site's administrators add
-  one in the site repository.
-- Costs: **whoever writes the file sets the ratings.** A verb rated
-  `open`, `none`, `none` in the file runs unasked under every delegation for
-  that service; the service is trusted to rate honestly, and with a file
-  that trust moves from the code's review to the site repository's writers
-  and to root on the host. A rating is fixed per verb, never per parameter.
-  No parser can check the mail's own rules (addressee, sender); those would
-  need code anyway. The file and the sudo rule are both fundament's, so the
-  file cannot reach beyond the sudo rule, but it chooses the rating of
-  everything inside it. The file form needs its own schema, validation,
-  and a row in the threat table.
+### What changes, by party
 
-**3. Both.** Catalogues in code, plus a file form for commands that need
-no check of their own. Costs both; nothing in this use needs the file.
+**p-act** (`crates/p-act`):
 
-**One process or one per catalogue.** With option 1, one process per host
-carries the catalogues on at that host, each with its own run-as account and
-its own sudo rule (`<service> run <catalogue>`, nothing else). Taking over
-the service's account is then every catalogue of that host. One process per
-catalogue keeps them apart at the cost of an account, a port, a TLS pair and
-a key each. For the MVP only the mail catalogue is on, so the two are the
-same; the choice is made when a second catalogue comes to a host that
-already carries one.
+- The whole-value check above, as one function with the engine's bounds
+  (Q8).
+- **A position's pattern in the catalogue becomes a check.** The core checks
+  each position's pattern before it calls `arguments_ok` and before `rate`;
+  a value outside it is refused as `params-not-accepted`, as the core
+  refuses bad arguments today (`crates/p-act/src/service/core.rs:545-549`).
+  `arguments_ok` stays for what a pattern cannot say (an identifier that
+  must exist, a recipient that must be the sender). The doc text of
+  `ParamSpec` and `ToolSpec::param_pattern` that calls the pattern
+  description only changes with it. The listing gives the model the pattern
+  anchored, `^(?:<pattern>)$`, since a JSON Schema `pattern` matches a part;
+  for the model it stays description. Probe's pattern is already anchored
+  and is the class its own code checks, so probe's behaviour does not change.
+- **The service entry, version 2** (`doc/approval-formats.md`, section 13):
+  per action, the names of the positions a delegation may narrow, signed
+  with the entry. pledge needs them to turn `to` into a position. The
+  entry's reader refuses a member it does not know
+  (`crates/p-act/src/service_entry.rs:201`, `crates/p-act/src/object.rs:178`),
+  so the reader takes versions 1 and 2, and the broker, pledge and the
+  services take it with one release. The document's bound of 4 KiB
+  (`crates/p-act/src/service_entry.rs:25`) holds the mail's few names. The
+  call and the request do not change: parameters stay a list of strings.
+- **The reason `parameter-not-delegated`** in pledge's closed list
+  (`crates/p-act/src/exchange.rs:85`) and in the coarse outcome the agent
+  learns, as `refused/not-allowed` like `service-not-delegated`
+  (`crates/p-act/src/service/outcome.rs:141`). A reader that does not know
+  it reads `unknown`.
 
-**Where probe stands.** Probe is already a service with a catalogue in
-code. It stays what it is: one host's diagnostics, run as root, also the
-person's own way in by sudo. The general service runs under non-root
-accounts and is reached by agents only. Whether probe's verbs later become
-a catalogue of the general service is not proposed.
+**The broker** (`crates/p-age`): it reads and verifies entries with the same
+function, so it takes the version 2 reader with its next release. It does
+not learn the narrowing of a delegation, as it does not learn the service
+binding.
 
-#### Q1b. gc's command line or the supervisor's HTTP API
+**pledge** (`crates/p-ledge`):
 
-**1. The command line, by sudo, as the city's account (recommended).** The
-runner runs `gc mail` by absolute path, as an argument vector, with
-`--city` fixed, `--json`, and an environment it builds itself (no `GC_*`
-variable from outside).
+- **`agents start`** takes narrowings per service, action and position name,
+  only for a service pledge holds a good entry of whose version 2 names that
+  position as narrowable; a service named by URL alone (`--service
+  host/name=url`) takes none, since pledge has no signed names for it. It
+  refuses a pattern that does not compile or breaks Q8's bounds, before it
+  asks or issues anything. Its question lists each narrowing beside the
+  services and the ceilings, as Q7 settles.
+- **`delegations.json`** keeps the narrowings in the delegation's entry, by
+  position name, beside the ceilings and the services.
+- **The check**, after the service binding and before the ceilings (the
+  flowchart's step 2). The name is resolved against the entry pledge holds
+  for that host and service at the time of the request; a narrowed name the
+  entry no longer marks narrowable refuses the request, so a release of the
+  service that renames or moves a position cannot widen a delegation. A
+  request outside the narrowing is refused with `parameter-not-delegated`,
+  a verdict stored and answered again like `ceiling`, whatever its rating:
+  it never reaches the dialog. The record entry names the action and the
+  position, not the value. A position the delegation does not narrow is not
+  narrowed.
+- **Told once.** The first `parameter-not-delegated` under a delegation is
+  told to the person once, as `service-not-delegated` is: a holder that got
+  its bundle from pledge was told nothing about the narrowing, so unlike
+  `service-not-delegated` this refusal is also what a misled agent causes,
+  and the words say so.
+- **`agents list`** shows the narrowings.
+- **The request dialog does not change.** It shows the request whole; a
+  request outside the narrowing never reaches it.
+- `crates/p-ledge/SPEC.md` section 4 and `doc/approval-connections.md`
+  section 3.7 take the new reason.
 
-- Protects: the boundary is one sudo rule from the service's account to one
-  program, which procession controls and the site's sudo rule names. The
-  runner's checks (addressee, sender, no `--all`) stand between the
-  service's account and the store.
-- Costs: one process per call; the runner parses gc's `--json` output, whose
-  form is gc's and can change with a gc release.
+**pact**: nothing required. It passes the catalogue through
+([`pact-passes-the-service-catalogue-through`](pact-passes-the-service-catalogue-through.md)),
+anchored patterns included. It may later describe a delegation's narrowing
+to the model; that is description, never a check.
 
-**2. The HTTP API on `127.0.0.1:8372`.** The service calls the supervisor
-directly; no sudo rule, no runner process.
+**The service** (the mail catalogue): a pattern for each position, from
+gc's own grammar for an identifier and an address as the build reads it; the
+outer rules in code that a pattern cannot say: one recipient per send, no
+`--all`, the runner's checks below.
 
-- Protects: no second privilege on the host; gc's API is the documented
-  remote surface.
-- Costs: by its OpenAPI document the API declares no authentication and
-  takes `from` on send and reply. A service that uses it holds no privilege
-  that any other process on the guest lacks, so the service's account
-  stops being the boundary: whatever reaches the port reaches `human`
-  without procession. The runner's checks would sit in the service process
-  itself. Until gc authenticates its API, this option adds nothing to the
-  sudo boundary that option 1 does not already give, and option 1 does not
-  depend on the API's openness.
+**Reply.** The recipient of `reply` is the original sender, not a
+parameter, so no narrowing could hold it. `mail_reply` takes `to` as a
+parameter; the runner checks that it is the sender of the mail replied to
+and refuses otherwise. The recipient is then signed in the request, shown in
+the dialog, and narrowed like `send`'s.
 
-Either way, the open API is a fact on the guest today, and it is the
-mayor's to take to gc (below). It does not change what the service does.
+### What Q6 b rests on
 
-### Q6. A delegation that narrows parameters
+A narrowing, like the ceilings and the service binding, has the standing of
+pledge's own store and check on the person's machine. It holds for every
+approval pledge makes, asked or automatic. It does not hold for an approval
+made without pledge: the signed key holder answers whichever process starts
+it, so a program of the operator's account that starts it gets signatures of
+the keys that do not ask. **The key holder's allowlist of parents** (decided
+above, designed on its own) is what closes that path. Until it is built, an
+automatic `mail_send` rests on the agent's sandbox, not on pledge alone, and
+the operator does not raise the automatic ceiling for this service (step 9
+below). Whether the agent's sandbox lets it start the key holder program
+was not looked at.
 
-With Q2 decided as `recoverable`, a delegation whose automatic ceiling the
-operator raises sends mail as `human` unasked. What then bounds a misled
-agent is no longer the dialog but what the delegation and the service let
-through. The first form proposed a list of recipients in the service's
-settings. The operator asks whether the delegation should narrow parameters
-instead.
-
-**a. A list in the service's settings.** The service refuses a recipient
-not on it.
-
-- Protects: the service enforces it whatever pledge does, also against a
-  program that signs automatic approvals without pledge.
-- Costs: one list for every person and every delegation; a change is a
-  settings change by fundament and a restart. The person cannot narrow one
-  agent more than another.
-- Changes: the service only.
-
-**b. The delegation narrows parameters, kept and checked by pledge
-(recommended).** At `pledge agents start` the person names, per service and
-action, a parameter and the exact values it may take (for the mail:
-`mail_send` `to` is `gastown.mayor`). pledge keeps it in its entry of the
-delegation, beside the ceilings and the services, as
-[`a-delegation-is-for-the-services-it-was-issued-with`](a-delegation-is-for-the-services-it-was-issued-with.md)
-keeps the services. pledge refuses a request whose parameter is outside the
-narrowing, after the call verifies and before the ceilings are looked at,
-with a new reason `parameter-not-delegated`, a verdict stored and answered
-again like `ceiling`. A parameter the delegation does not narrow is not
-narrowed. Values are exact strings, no patterns, so the dialog can show
-them whole.
-
-- Protects: what passes unasked is what the person named for this agent,
-  for its lifetime. A raised automatic ceiling with `to` narrowed to the
-  mayor sends unasked to the mayor and asks for nothing else; it refuses
-  every other recipient.
-- Costs: it has the standing of the ceilings and the service binding:
-  pledge's own store and check on the person's machine. Whoever can sign
-  automatic approvals without pledge is not held by it (the key holder's
-  parent process, below).
-  A copied delegation key is held by it, since the copy still needs pledge's
-  approval.
-- Changes:
-  - **p-act.** A `ParamSpec` says whether its position may be narrowed.
-    pledge needs the names of a service's narrowable positions to turn
-    `to` into a position; the proposal is that the service entry
-    (`doc/approval-formats.md`, section 13) carries them per action, signed
-    with the entry. The entry's reader refuses a member it does not know
-    (`crates/p-act/src/service_entry.rs:201`, `crates/p-act/src/object.rs:178`),
-    so this is a version 2 of the entry's document, read by the broker and
-    by pledge, and sent by every service. The document's bound of 4 KiB
-    (`crates/p-act/src/service_entry.rs:25`) holds the mail's few names. The
-    call and the request do not change: parameters stay a list of strings.
-  - **The broker.** It reads and verifies entries with the same function
-    (section 13), so it takes the new reader with its release. It does not
-    learn the narrowing of a delegation, as it does not learn the service
-    binding.
-  - **pledge's dialog.** The question of `agents start` lists each narrowing
-    beside the services and the ceilings, and `pledge agents list` shows
-    it. The request dialog does not change: it shows the request whole, and
-    a request outside the narrowing never reaches it. The first refusal
-    `parameter-not-delegated` under a delegation is told to the person once,
-    as `service-not-delegated` is.
-  - **pact.** Nothing required. pact may later describe the narrowed values
-    to the model; that is description, never a check.
-  - **The service.** Nothing for the narrowing. It keeps its own outer
-    rules in code: one recipient per send, a well-formed address, no
-    `--all`.
-- **Reply.** The recipient of `reply` is the original sender, not a
-  parameter, so no narrowing could hold it. The proposal: `mail_reply` takes
-  `to` as a parameter, the service checks that it is the sender of the mail
-  replied to and refuses otherwise. The recipient is then signed in the
-  request, shown in the dialog, and narrowed like `send`'s.
-
-**c. The narrowing in the agent's certificate**, as a new extension the
-broker and the service check as well.
-
-- Protects: the service enforces it, as with a, and an administrator sees
-  at the broker what a delegation may reach.
-- Costs: a change of the agent's certificate and of three parties' checks
-  (`doc/approval-formats.md`, sections 3.1 and 7); the binding ADR already
-  names this as a later step for services. It can follow b without undoing
-  it.
-
-**Not a list in the settings beside b.** b with the service's outer rules in
-code gives what a gave for the mail and leaves the person the choice per
-agent. A site that wants a bound for every person can add a later.
+A copied delegation key is held by the narrowing, since the copy still needs
+pledge's approval.
 
 ### Rating of the mail catalogue
 
 The tool names follow `check_catalogue`: the action's words joined by `_`.
-Each value is the worst case. Q2 and Q3 decide the damage and the exposure;
-disruption is unchanged from the first form.
+Each value is the worst case. Q2 and Q3 decide the damage and the exposure.
 
-| Tool | Parameters | Exposure | Damage | Disruption | Result can carry others' text |
-|---|---|---|---|---|---|
-| `mail_inbox` | none | `internal` | `none` | `none` | yes |
-| `mail_peek` | id | `internal` | `none` | `none` | yes |
-| `mail_read` | id | `internal` | `recoverable` | `none` | yes |
-| `mail_mark_read` | id | `open` | `recoverable` | `none` | no |
-| `mail_send` | to, subject, body | `open` | `recoverable` | `brief` | no |
-| `mail_reply` | id, to, subject, body | `open` | `recoverable` | `brief` | no |
+| Tool | Parameters | Narrowable | Exposure | Damage | Disruption | Result can carry others' text |
+|---|---|---|---|---|---|---|
+| `mail_inbox` | none | none | `internal` | `none` | `none` | yes |
+| `mail_peek` | id | id | `internal` | `none` | `none` | yes |
+| `mail_read` | id | id | `internal` | `recoverable` | `none` | yes |
+| `mail_mark_read` | id | id | `open` | `recoverable` | `none` | no |
+| `mail_send` | to, subject, body | to, subject | `open` | `recoverable` | `brief` | no |
+| `mail_reply` | id, to, subject, body | id, to, subject | `open` | `recoverable` | `brief` | no |
 
+- A narrowing names a position, so `to`, `subject` and `id` are positions
+  with names. `body` is the trailing optional positions (one paragraph each,
+  joined by the service with a blank line) and is not narrowable.
 - Every tool is within the highest automatic ceiling a person can set
   (`internal`, `recoverable`, `brief`). With the default automatic ceiling
-  (`open`, `none`, `none`) every call is asked. A delegation whose
-  automatic ceiling is raised to the highest reads, marks, sends and
-  replies unasked, within its services and its narrowing (Q6).
+  (`open`, `none`, `none`) every call is asked.
 - **The mail's text in a result is text the service did not write.** City
   agents write it, and it reaches the Mac agent's model. A city agent led
   astray can write text that leads the Mac agent to propose a mail as
-  `human`. With an asked send the dialog bounds it (R9). With an automatic
-  send, the narrowing of Q6 bounds where it can go, and the record and the
+  `human`. With an asked send the dialog bounds it (R9); with an automatic
+  send the narrowing bounds where it can go, and the record and the
   service's log show it after the fact. The operator decided on 2026-11-30
   that the escaping of such text is enough for now, to be looked at again
   with the agent sandbox.
 - **Who may call.** The service performs only for one configured person,
   the operator's login, checked at perform where the caller is verified
-  (`a-service-rates-with-the-caller-and-again-before-perform`). It grants
-  nothing by groups, so it does not wait for R10 at the broker.
+  (`a-service-rates-with-the-caller-and-again-before-perform`).
 - **The size of a mail.** A parameter is one line of at most 512 bytes
   without control characters, the parameters of a call at most 2000
-  characters together (`doc/approval-formats.md`, sections 2 and 3). So
-  `body` is a list: each element one paragraph, the service joins them with
-  a blank line. A longer mail is refused, never cut.
-- **The runner's checks**, from the first form, unchanged: the mailbox is
-  always `human`; before `peek`, `read`, `mark-read` and `reply` the runner
-  checks that the message is addressed to `human`; `send` passes
-  `--from human`; after `reply` the runner reads the new message back and
-  reports `failed` if its sender is not `human`. New with Q6: `reply`
-  checks that `to` is the sender of the mail replied to.
+  characters together (`doc/approval-formats.md`, sections 2 and 3). A
+  longer mail is refused, never cut.
+- **The runner's checks**: the mailbox is always `human`; before `peek`,
+  `read`, `mark-read` and `reply` the runner checks that the message is
+  addressed to `human`; `send` passes `--from human`; `reply` checks that
+  `to` is the sender of the mail replied to; after `reply` the runner reads
+  the new message back and reports `failed` if its sender is not `human`.
 
-### The Mac after Q4
+### The Mac
 
 The MVP's Mac is the operator's own account with pledge in its Mac form:
 the signed key holders and dialog that `config.json` names, keys in the
@@ -357,35 +345,15 @@ Secure Enclave, handles in the keychain. The agent runs in the operator's
 sandbox, which normally gives it neither the operator's SSH keys nor the
 SSH agent socket.
 
-What stays open, as the operator named it, and what each means for this
-use:
-
 - **Programs identified by code signature are not built**
-  (`crates/p-ledge/SPEC.md`, section 11). pledge cannot tell which program
-  connects to its sockets by signature. On the SSH agent socket that means
-  pledge cannot offer the operator's guest login to the operator's `ssh`
-  and refuse it to an agent's.
-- **An agent calls the same `/usr/bin/ssh` as the operator.** Even with
-  identification by code signature, both are Apple's `ssh`; a rule per
-  program does not tell them apart. Today an agent on the Mac reaches the
+  (`crates/p-ledge/SPEC.md`, section 11), and an agent calls the same
+  `/usr/bin/ssh` as the operator. Today an agent on the Mac reaches the
   guest over SSH only through an exception the operator opened in its
-  sandbox for this work. The command service is what lets that exception go:
-  with it, the agent's only way to the city's mail is a call through pact.
-- **Whether the key holder refuses a parent process that is not pledge**
-  is the operator's open decision and is not decided here. It bears on this use: the signed key
-  holder answers whichever process starts it, so a program of the operator's
-  account that starts it gets signatures of the keys that do not ask, which
-  are automatic approvals that neither pledge's ceilings nor its service
-  binding nor the narrowing of Q6 ever saw. Whether the agent's sandbox lets
-  it start the key holder program was not looked at. As long as that question
-  is open, an automatic `mail_send` rests on the sandbox, not on pledge alone.
-
-How this changes the threat table of `doc/approvals.md` section 4: the row
-"Malware in the person's session" describes the file form ("with keys kept
-as blobs in files"). For the Mac form that row is what
-[`doc/keys-on-a-mac.md`](../../crates/p-ledge/doc/keys-on-a-mac.md) says,
-with the key holder's parent process as its open part. This draft changes neither
-document.
+  sandbox for this work. The command service is what lets that exception go.
+- **The key holder's parent** is decided (above); the threat table of
+  `doc/approvals.md` section 4 and
+  [`keys-on-a-mac.md`](../../crates/p-ledge/doc/keys-on-a-mac.md) take it
+  with the allowlist's own design. This draft changes neither document.
 
 ### What of the approval system comes first
 
@@ -396,10 +364,12 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 1 | calls, requests, approvals, ratings, deadlines, the record | yes | built |
 | 2 | the broker `page` | yes: the Mac and the guest are two machines | built; never run on a host |
 | 2 | keys in the Secure Enclave, presence check, the dialog window | yes (Q4) | the key holder and the dialog program are built; run once, signed by hand; not in a release's archive or package |
-| 2 | programs identified by code signature | no for the MVP; it is what lets pledge's SSH agent socket tell programs apart | not built |
+| 2 | the key holder's allowlist of parents | yes, before any automatic send | not built |
+| 2 | programs identified by code signature | no for the MVP | not built |
 | 3 | persons' certificates from the site CA, `pledge setup` from a site bundle | yes, as the first cut has them | built |
 | 3 | R10 at the broker, the group job, renewals | no: the service checks the person itself | not built |
 | 4 | the command (U6) | no | not built |
+| - | the catalogue's patterns as a check | yes | not built (description only) |
 | - | a delegation that narrows parameters (Q6 b) | yes, before any automatic send | not built |
 
 ### Scope of the MVP
@@ -410,40 +380,57 @@ delegations, service binding, service entries, key holder and dialog
 (`crates/p-ledge`), pact with `stdio` and `serve`
 (`crates/p-act/doc/pact.md`), the release scripts of `ci/package`.
 
-**Missing:** the general command service with the mail catalogue (Q1); the
-narrowing of parameters in pledge and its member in the service entry
-(Q6); a first run of everything section 15 of `mvp-install.md` lists as
-not verified that this path crosses; a role for the service in fundament.
-
 **Not needed for this use:** `player` and the p-layer guest, probe, R10,
-renewals, U6, a second macOS account. Programs identified by code
-signature and the key holder's parent process bear on it (above) but do not block the MVP when
-every send is asked.
+renewals, U6, a second macOS account, programs identified by code
+signature.
 
-**In order:**
+**In order.** Steps 1 and 2 are the first cut's own work and come first
+whatever is decided here. The pieces to build are 3, 4, 5, 7 and 8; the
+others are runs and hand checks.
 
-1. The operator decides Q1a, Q1b and Q6.
-2. The broker host of c-it-work runs: `mvp-install.md` sections 6, 8 and 9,
-   and the Mac's pledge connects to it (section 11). This is the first
-   cut's own work and comes first whatever is decided here.
-3. On the Mac: pledge with the signed key holder and dialog, run once as
+1. The broker host of c-it-work runs: `mvp-install.md` sections 6, 8 and 9,
+   and the Mac's pledge connects to it (section 11).
+2. On the Mac: pledge with the signed key holder and dialog, run once as
    `crates/p-ledge/doc/first-approval-on-a-mac.md` describes.
-4. The command service is built with the mail catalogue, the runner with
-   its checks, the setup step, a unit and an example settings file. Its
-   check is a run of the runner against a throwaway city with real
-   `gc mail`, not a stand-in.
-5. Roll-out on the city guest as a host of c-it-work (below), then the
-   service's check and its entry reaching pledge.
-6. The operator's hand check with the default automatic ceiling, each step
-   approved in the window: inbox, peek, read, mark read, send to the mayor,
-   reply; one call declined, one left to expire, one call from another
-   person's agent refused. After it the operator closes the SSH exception
-   in the agent's sandbox.
-7. The narrowing of Q6 in pledge and the service entry, then a second hand
-   check with a raised automatic ceiling: a send to the mayor passes
-   unasked, a send to another recipient is refused with
-   `parameter-not-delegated`, a reply to a sender outside the narrowing is
-   refused. Until step 7 the operator does not raise the ceiling for this
+3. **p-act: the whole-value pattern check, and the catalogue's patterns as a
+   check.** The one function (compile alone, `\A(?:...)\z`, the `regex`
+   crate, bounds as parameters until Q8 fixes them); the core checks each
+   position's pattern before `arguments_ok` and `rate`; the listing sends it
+   anchored; the doc text of `ParamSpec` changes. Check: a pattern that
+   matches a part of a value refuses it; a pattern that tries to close its
+   group does not compile; probe's tests pass unchanged.
+4. **The command service, a new crate, with the mail catalogue.** The
+   general part: settings as JSON (which catalogues are on, the city's path,
+   the run-as account), the runner entry `<service> run <catalogue> <verb>`,
+   the environment it builds, the setup step, a unit and an example settings
+   file. The mail catalogue: six tools with their patterns and ratings, the
+   argument vectors, the runner's checks, `reply`'s `to`, the parser of gc's
+   `--json`. Its check is a run of the runner against a throwaway city with
+   real `gc mail`, not a stand-in. Needs 3.
+5. **The fundament role at c-it-work** (fundament's repository, agreed
+   through the mayor; section "Roll-out" below). Needs 4 for the unit and the
+   settings' form.
+6. Roll-out on the city guest, the service's check, its entry reaching
+   pledge. Then the operator's hand check with the default automatic
+   ceiling, each step approved in the window: inbox, peek, read, mark read,
+   send to the mayor, reply; one call declined, one left to expire, one
+   call from another person's agent refused. After it the operator closes
+   the SSH exception in the agent's sandbox.
+7. **p-act and the broker: the service entry version 2 and the reason
+   `parameter-not-delegated`.** The reader of versions 1 and 2, the
+   narrowable names per action, the writer in the service layer, section 13
+   of `doc/approval-formats.md`, the closed list and the coarse outcome. The
+   broker takes it by rebuilding. Can be built beside 4.
+8. **pledge: the narrowing.** `agents start` and its question, the store,
+   the check after the service binding, the resolution by name, the told-once
+   refusal, `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs 3 and 7,
+   and Q7 and Q8.
+9. The key holder's allowlist of parents, designed and built on its own
+   (`crates/p-ledge`). Then a second hand check with a raised automatic
+   ceiling: a send to the mayor passes unasked, a send to another recipient
+   is refused with `parameter-not-delegated`, a reply to a sender outside
+   the narrowing is refused, a key holder started by another parent signs
+   nothing. Until this step the operator does not raise the ceiling for this
    service.
 
 ### Roll-out at c-it-work
@@ -457,10 +444,9 @@ the mayor:
   verify the entry (Q5).
 - A binding for the service on that host, with the required `groups`
   parameter (`doc/approvals.md`, section 10).
-- The service's account, the unit, the settings rendered as JSON (which
-  catalogues are on, the city's path, the run-as account), the TLS pair
-  from the site's CA through a `LoadCredential=` drop-in, the root timer for
-  the setup step, and one sudo rule from the service's account to the
+- The service's account, the unit, the settings rendered as JSON, the TLS
+  pair from the site's CA through a `LoadCredential=` drop-in, the root timer
+  for the setup step, and one sudo rule from the service's account to the
   city's account for `<service> run mail` and nothing else.
 - A reserved port for agents, proposed 8445 beside 8443 and 8444, open from
   the operator's Mac; outbound TLS from the guest to the broker host.
@@ -468,50 +454,64 @@ the mayor:
 
 ### Questions to the operator
 
-Each can be decided on its own.
+Each can be decided on its own. Both block step 8 only.
 
-**Q1a. Where does the general service's catalogue live?** Options: 1, in
-code, as probe has it, settings only switching catalogues on per host; 2, a
-JSON file fundament rolls out, whose writer sets the ratings; 3, both.
-Recommendation: 1. Consequence: 1, a new command is a release, the ratings
-stay reviewed code, the mail's checks (addressee, sender) are possible; 2,
-a new command needs no release, but whoever writes the site repository can
-make any command in the sudo rule run unasked, and the mail's checks need
-code anyway; 3, both costs. Blocks: step 4.
+**Q7. How does the person write a narrowing at `pledge agents start`, and
+how is it shown?** Options:
 
-**Q1b. Does the service call gc's command line or its HTTP API?** Options:
-1, `gc mail` by sudo as the city's account, as an argument vector; 2, the
-supervisor's API on `127.0.0.1:8372`, which by its OpenAPI document has no
-authentication and takes `from`. Recommendation: 1. Consequence: 1, one
-sudo rule is the boundary and the runner's checks stand at it; 2, no sudo
-rule, and the service holds nothing other processes on the guest lack.
-Blocks: step 4.
+1. Two forms, exact values and patterns, written apart and shown apart:
+   `--narrow mail_send.to=gastown.mayor` is an exact value;
+   `--narrow-pattern 'mail_send.to=gastown\.[a-z-]+'` a pattern in the
+   `regex` crate's syntax, shown as written with the words "the whole value
+   matches".
+2. Patterns only; an exact value is written as an escaped pattern
+   (`gastown\.mayor`).
+3. As 1, with patterns restricted to a subset of the syntax (literals,
+   classes, alternation, bounded repetition; no inline flags, no Unicode
+   classes).
 
-**Q6. Should a delegation narrow parameters?** Options: a, a list of
-recipients in the service's settings; b, the delegation names exact values
-per parameter, kept and checked by pledge, the narrowable positions carried
-in the service entry, `reply` given `to` as a parameter; c, the narrowing in
-the agent's certificate, checked by broker and service too.
-Recommendation: b. Consequence: a, one list for all, a change is a
-roll-out; b, per agent and visible at `agents start`, a version 2 of the
-service entry (broker, pledge and services take it together) and a new
-refusal in pledge, and it
-holds only where pledge makes the approval (the key holder's parent
-process); c, the strongest and
-a change of three parties' checks. Blocks: step 7, and with it every
-automatic send.
+Recommendation: 1. Consequence: 1, the common case (one recipient) needs no
+pattern and reads as itself, a pattern is visibly a pattern; 2, one form, but
+the person reads `gastown\.mayor` and a forgotten `\` widens the narrowing
+(`.` holds any character); 3, patterns are easier to read at issuing, at the
+cost of a parser of pledge's own beside the engine's and of the openness the
+operator asked for. Blocks: step 8.
+
+**Q8. How large may a delegation's pattern be?** Options:
+
+1. Bounds of pledge's own: the pattern's text at most 512 characters,
+   printable ASCII (as a catalogue's pattern today,
+   `crates/p-act/src/service/catalogue.rs:26`), its compiled form under the
+   engine's size limit set to 256 KiB, and at most 16 narrowings per
+   delegation.
+2. The engine's default limits only.
+3. As 1, without the ASCII rule: any text the common rules allow
+   (`doc/approval-formats.md`, section 2).
+
+Recommendation: 1. Consequence: 1, a pattern fits the question of `agents
+start` and `delegations.json` stays small; a value with a non-ASCII letter is
+narrowed by an escape (`\x{e4}`); the numbers are a proposal, not measured;
+2, no bound of procession's own on what pledge compiles and keeps per
+delegation (the engine's defaults were not read); 3, a pattern may hold
+letters that look alike in the dialog, which printable ASCII rules out.
+Blocks: step 8.
 
 ## Consequences
 
 - The workspace gains a general command service on the city guest, a
   crate, a fundament role, and one sudo rule per catalogue from the
-  service's account to the catalogue's account. Taking over the service's
-  account is sending six kinds of mail as `human`, no more, as long as the
-  mail is its only catalogue on that host.
+  service's account to the catalogue's account.
+- A position's pattern in every catalogue on the shared layer is now a check
+  by the core; a service whose pattern was written for a model and not for
+  the `regex` crate refuses at its start or refuses values it took before.
+  On `agent/main` only probe sets one, and probe's is anchored and the same
+  class its code checks.
 - With Q2 decided, a mail as `human` can go out unasked under a raised
   ceiling; it is recorded on the Mac under the call's identifier, and the
-  service's log carries the same identifier. Before step 7 the narrowing
-  does not exist, so the ceiling stays at its default for this service.
+  service's log carries the same identifier. Before step 9 the ceiling stays
+  at its default for this service.
+- The service entry gets a version 2; broker, pledge and services take its
+  reader together.
 - The first cut's broker and the Mac's key holder and dialog are on this
   MVP's path and get their first run with it, unless the first cut runs
   them first.
@@ -528,14 +528,19 @@ automatic send.
 
 ### Not verified
 
-- Every `gc mail` behaviour above is read from its help text, not run.
+- Every `gc mail` behaviour above is read from its help text, not run. gc's
+  grammar for a message identifier and an address, from which the mail
+  catalogue's patterns come, was not read.
 - The API's openness is read from `/openapi.json`; only `GET /health` and
-  `GET /` were requested. No mail was read or sent through it; whether a
-  middleware outside the OpenAPI document checks the caller (for example
-  the `X-GC-Request` header it lists) was not read; which other accounts
-  exist on the guest was not looked at.
+  `GET /` were requested. Whether a middleware outside the OpenAPI document
+  checks the caller was not read.
+- The `regex` crate's linear-time search is taken from its documentation as
+  the operator states it; its default size and nesting limits, and the
+  compile time of a pattern at Q8's bounds, were not read or measured.
+- That `\A(?:<pattern>)\z` after a separate compile admits no pattern that
+  escapes the group was reasoned, not tested.
 - Whether the agent's sandbox on the Mac lets it start pledge's key holder
-  program (the path of the open question on the key holder's parent).
+  program.
 - Whether the city guest on `seven` can reach the c-it-work broker host, or
   be reached from the Mac on a new port.
 - The size of the general service: not estimated beyond the first form's
