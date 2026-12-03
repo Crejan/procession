@@ -1,0 +1,22 @@
+[package]
+name = "p-lace-adapter"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "The adapter contract of place: its wire format, read and written by the core and by an adapter alike"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "p_lace_adapter"
+
+[dependencies]
+# A capability's settings and an action's parameters against a JSON Schema. No default features: no reference is ever
+# fetched over HTTP or from a file.
+jsonschema = { version = "=0.56.0", default-features = false }
+# The text rule, and a JSON reader that refuses a repeated key at every depth.
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
