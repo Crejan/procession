@@ -22,9 +22,15 @@ License: MIT OR Apache-2.0.
 Status: the crate exists. Phase 1 is built (the core, the import, the web UI
 with SSE, the local command line, tokens, `place busy`) and so is phase 2
 (host tokens, `place host sync`, `notice`, `claim` and `unclaim`, status
-sources in the API, on the command line and on the pages); the adapter
-contract and `dcv` (phase 3) and the MCP service (phase 4) are not built.
-The name is a working name.
+sources in the API, on the command line and on the pages). Of phase 3 the
+adapter contract of section 7 is built (its wire format in the crate
+`p-lace-adapter`, `describe`, status and drift, actions, events through the
+outbox, panels and forms, `place act`) and tested against a dummy adapter
+(`src/bin/place-dummy-adapter.rs`) and fixture adapters. The `dcv` adapter
+is not part of this crate: it lives in fundament, beside the role
+`dcv_server`. Nothing was run against a real DCV host: whether a desktop
+starts is tested at the integration. The MCP service (phase 4) is not
+built. The name is a working name.
 
 ## Scope
 
@@ -70,8 +76,9 @@ host ── place host sync / claim ────▶ ┘     └─ adapters (exe
   copy. The one path from the server to hosts is the `dcv` adapter's SSH
   to the seat helpers, and only on hosts with that capability.
 - One binary: `place serve` is the server, `place host ...` the host side,
-  `place adapter dcv` the adapter that ships with the crate, everything
-  else the command line.
+  everything else the command line. An adapter is a program of its own;
+  none ships with place (the `dcv` adapter lives in fundament, section
+  10).
 
 ## 2. Terms
 
@@ -491,9 +498,14 @@ The cost is a process per call (milliseconds), which the call rates here
 (events, a click, a status refresh) bear easily. The alternatives are in
 "Rejected alternatives".
 
-The adapter that ships with place (`dcv`, as `place adapter dcv`) uses
-this contract and nothing else: it is the contract's first test, and a
-site may replace it with its own program.
+The crate `p-lace-adapter` is the contract's wire format as code, shared by
+the core, by the dummy adapter the tests run against and by any adapter
+written in Rust; a program in another language reads and writes the same
+JSON. A binding of it for Python is decided and not built
+([`python-binding-of-p-ermit`](../../doc/adr/python-binding-of-p-ermit.md)).
+The first adapter for a real target, `dcv` (section 10), lives in
+fundament and uses this contract and nothing else; a site may replace it
+with its own program.
 
 ### 7.2 Calls
 
@@ -501,7 +513,7 @@ The configuration binds a capability to a command:
 
 ```toml
 [adapters.dcv]
-command = ["/usr/bin/place", "adapter", "dcv"]
+command = ["/usr/local/bin/dcv-adapter"]   # wherever the site installs it
 timeout = "60s"
 ```
 
@@ -525,6 +537,33 @@ caller as the reason); 2 the adapter cannot reach its target now (retry);
 anything else, a signal or the time limit: failed. Non-JSON output on
 exit 0 is a failure.
 
+Every key and string an adapter writes keeps the text rule of
+`p_ermit::text`. The answer writer of `p-lace-adapter` writes nothing when
+one breaks it: the adapter escapes text it did not write (a host's message,
+a session name) itself. The core is the second line and does not rely on
+that: a message, a status value or a text result that breaks the rule is
+shown escaped, a URL that breaks it or is not `http` or `https` fails the
+answer, and a `describe` that breaks it leaves the adapter broken.
+
+As built, where the table says no more:
+
+- `before` and `after` of an `event` are reservations as in `status`, or
+  `null` (`reserved` has no `before`, `released` no `after`). `reserved`
+  is also sent on `adopt`, `released` on every release, an expiry too.
+- An action's name is lower-case words `[a-z][a-z0-9-]*` separated by
+  single spaces; a status field's name may also hold `_`. At most 64
+  fields and 64 actions, names of 64 characters, titles of 100, a
+  `confirm` of 500. An input is at most 4 MiB.
+- The accounts of `reservation_logins` go to the caller's own reservation,
+  else to the one shared with the caller, else to the resource's only one,
+  at most 32 to a reservation. If there is no such one, the action has run
+  and ends `adapter-failed`.
+- Every `act` that reached the adapter is an event of the resource: the
+  capability, the action and how it ended, never parameters or result.
+- A page or a list waits at most 5 s for `status` calls and shows `unknown`
+  past that; the call goes on and a later read has its answer.
+- While an adapter is not described, a resource keeps its settings of that
+  capability as they are, and new or changed ones are refused.
 `describe` declares:
 
 ```json
@@ -560,7 +599,8 @@ before it calls `act`; the adapter checks again what it relies on. A
 never in an event, never over MCP. The UI opens a `url` or `secret-url`
 in a new window, or copies it.
 
-`describe` is read at start and on `SIGHUP`. An adapter whose `describe`
+`describe` is read at start and on `SIGHUP` (which reads the `[adapters]`
+tables of the settings again and nothing else). An adapter whose `describe`
 fails is shown as broken and its actions disappear; the rest of the
 server runs.
 
@@ -574,6 +614,17 @@ shows "needs attention" on the resource page with a retry button for
 administrators. The reservation itself is never rolled back because an
 adapter failed: the register says who holds the resource; the adapter's
 state says what it could do about it.
+
+As built: the order is strict per adapter and resource, so a row that needs
+attention holds back the later ones until an administrator of the resource
+has it tried again. Exit 1 on an event needs attention at once. The delays
+between tries grow from 5 s to 5 min; a try cut off by a stop of the server
+counts as none. A row is written for an adapter that wants the event or is
+not described then; one that turns out not to want it drops it unasked.
+Delivery is at least once: an adapter can get an event again (the server
+stopped between its answer and the row's removal), so its effect must bear
+repeating. An `act` and an `event` of one adapter and resource never run at
+once.
 
 `status` is called when a resource page is opened and for the list at most
 every `status_cache` seconds (default 15), at most `adapter_parallel`
@@ -590,6 +641,12 @@ shown, opened or copied by its kind. The same action is
 its result is secret, the MCP tool `place_<capability>_<action>`. Nothing
 in the core, the templates or the API names a capability other than
 `notice`.
+
+As built: the pages, the API and `place act`; the MCP tool is phase 4. A
+URL result is shown as text to copy with a link that opens it in a new
+window. The administration page lists to the server's administrators the
+adapters (a broken one with the reason and its standard error), the drift
+and the events that need attention.
 
 ## 8. `notice`: the host knows who holds it
 
@@ -768,6 +825,13 @@ holder may be about to repair it).
 
 ## 10. Adapter `dcv`: a desktop on a reserved workstation
 
+The `dcv` adapter lives in fundament, beside the role `dcv_server`, so that
+both halves of the seat protocol are in one repository; fundament's service
+type for place writes it into place's configuration (`[adapters.dcv]`).
+This section states what it is to declare and do against the contract of
+section 7. procession holds no DCV code and tests none, and nothing here was
+verified against a real DCV host.
+
 ### 10.1 The seat protocol, unchanged
 
 The host side is the seat protocol as it stands: the reservation record
@@ -777,8 +841,9 @@ and changes nothing: same helper command lines, same outputs, same metric
 names, same rule that a seat never expires. It reaches the helpers as the
 manager does today, over SSH as the manager's account with a sudo rule
 for the two server helpers (Kerberos or a restricted key, as the site has
-it), through the system's OpenSSH client (crate `openssh`, so the site's
-`ssh_config`, GSSAPI and known hosts apply). This is the one path from the
+it), through
+the system's OpenSSH client, so the site's `ssh_config`, GSSAPI and known
+hosts apply. This is the one path from the
 server to hosts, and only to hosts with the `dcv` capability. The paths
 and the account the protocol leaves to the site are the adapter's
 configuration, with no default that names anything.
@@ -854,7 +919,8 @@ JSON, `schema_version` in every body, one record type per object
 | `DELETE reservations/<rid>` | release |
 | `POST resources/<id>/adopt` | adopt (administrators) |
 | `PUT resources/<id>/note` | |
-| `POST resources/<id>/actions/<capability>/<action>` | an adapter action, generated from `describe` |
+| `POST resources/<id>/actions/<capability>/<action>` | an adapter action, generated from `describe`; the body is the parameters, the action's name percent-encoded |
+| `POST resources/<id>/outbox/<seq>/retry` | an event that needs attention is tried again (administrators) |
 | `GET adapters` | every adapter's `describe`, for clients that build their own forms |
 | `POST`/`PATCH`/`DELETE resources...` | virtual resources (source `ui`) |
 | `PUT import/<source>` | section 4; `?check=true` |
@@ -913,7 +979,6 @@ place import FILE [--check]
 place resource add|edit|retire ...          # source ui
 place token create|list|revoke ...
 place serve
-place adapter dcv <verb>                    # run by the server
 place host sync | claim | unclaim | notice [--desktop] | gate | busy [--fail-open] | install | uninstall
 ```
 
@@ -952,10 +1017,10 @@ status_cache = "15s"
 [links.workstation]
 dashboard = "https://grafana.example.org/d/node?var-host={{ id }}"
 
-[adapters.dcv]
-command = ["/usr/bin/place", "adapter", "dcv"]
+[adapters.dcv]                      # written by fundament's service type
+command = ["/usr/local/bin/dcv-adapter"]
 timeout = "60s"
-ssh_user = ""                       # the seat protocol's manager account
+ssh_user = ""                       # from here on the adapter's own keys: the seat protocol's manager account
 claim_helper = ""
 release_helper = ""
 reservation_metric = ""
@@ -1030,7 +1095,8 @@ pam_services = ["sshd", "gdm-password"]
   no login 401; socket identity from a real `UnixStream` pair; tokens by
   scope, a host token refused for another resource and for any other
   route.
-- Adapter contract, against fixture adapters written as shell scripts:
+- Adapter contract, against the dummy adapter and fixture adapters written
+  as shell scripts:
   each verb's input; exit codes 0, 1, 2, other; time limit kills the
   process group; oversized and non-JSON output; a broken `describe`;
   `requires` and parameter schema enforced before `act`; a `secret-url`
@@ -1043,9 +1109,8 @@ pam_services = ["sshd", "gdm-password"]
   stale, missing, warn and enforce); `sync` against a test server (ETag,
   server down, recovery logged once); `claim` takes the user from
   `SUDO_UID` only and refuses when the server is unreachable.
-- `dcv`: against a fake `ssh` on `PATH` that records argv and answers
-  like the helpers: exact argument lists, URL forms, release on every
-  release reason and hand-over, drift reported and adopted.
+- `dcv`: its tests are fundament's, where the adapter lives. Here the
+  contract is tested, against the dummy adapter and the fixtures.
 - MCP: tools generated from `describe`, secret actions absent; the rating
   rules of 6.1; release of another refused without the administrator
   group. The shared service side is p-act's to test.
@@ -1076,9 +1141,9 @@ pam_services = ["sshd", "gdm-password"]
 2. **Hosts.** Host tokens; `place host sync`, `notice` (warn, then
    enforce), `busy`, `claim` / `unclaim`; status sources.
 3. **The adapter contract and `dcv`.** `describe`, `status`, `act`,
-   events through the outbox, generic panels and forms; the `dcv`
-   adapter, drift and adopt; the dcv-manager table complete. Run beside
-   dcv-manager on a few workstations, then replace it.
+   events through the outbox, generic panels and forms, drift and adopt, a
+   dummy adapter; the `dcv` adapter, in fundament; the dcv-manager table
+   complete. Run beside dcv-manager on a few workstations, then replace it.
 4. **Agents.** The MCP service with tools generated from `describe`,
    once `probe serve` runs stage 1 and its service side is shared in
    `p-act`.
@@ -1097,4 +1162,15 @@ release (approval system, section 9).
 
 ## Open questions
 
-None at the moment.
+Found when the contract was built; none is decided.
+
+- An adapter has one `describe`, so an action's schema cannot hold choices
+  that differ by resource or caller (10.2: `session` from the resource's
+  `dcv.sessions`, `as` from the caller and `dcv.accounts`). With what is
+  built such a parameter can only be a string the adapter checks, shown as a
+  text field.
+- 10.2's action `adopt` has no way to ask the core to adopt. As built the
+  core's own page offers on drift to record the person as holder, and an
+  adapter declares no such action.
+- 7.3 names exit 2 and failures for an event and not exit 1. As built a
+  refused event needs attention at once.

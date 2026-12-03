@@ -2,7 +2,7 @@
 id: python-binding-of-p-ermit
 title: A Python binding of p-ermit for the adapters of place
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 # A Python binding of p-ermit for the adapters of place
 
@@ -222,6 +222,21 @@ value the adapter meant (a link, a login); (c) lets an adapter's answer
 carry control characters as far as the core. Section 7 of the SPEC should
 then say the same of the core's side. Blocked: the build of the binding
 and the text of section 7.
+
+### Decided by the operator
+
+On 2026-12-03, in their words: "Q1 a, Q2 a, Q3 a, Q4 a." The options and
+what each costs stand above.
+
+- Q1 (a): the adapter's side of the contract is a crate of its own,
+  `p-lace-adapter`, shared by place's core, the dummy adapter and the
+  binding; the binding's glue is `p-ermit-py`.
+- Q2 (a): abi3 from Python 3.12, x86_64 Linux and macOS arm64.
+- Q3 (a): the wheel is an asset of the release of its own, with its line in
+  `SHA256SUMS`.
+- Q4 (a): the answer writer raises and writes nothing for a string that
+  breaks the text rule; the adapter escapes outside text itself, and the
+  core's own escaping stays as a second line.
 
 ## Consequences
 

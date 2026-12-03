@@ -14,6 +14,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [p-age - specification](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
 | [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
 | [p-lace - specification](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
+| [p-lace-adapter](../../crates/p-lace-adapter/README.md) | - | `crates/p-lace-adapter/README.md` |
 | [p-layer](../../crates/p-layer/README.md) | - | `crates/p-layer/README.md` |
 | [p-layer - specification](../../crates/p-layer/SPEC.md) | - | `crates/p-layer/SPEC.md` |
 | [p-ledge - specification](../../crates/p-ledge/SPEC.md) | - | `crates/p-ledge/SPEC.md` |

@@ -12,6 +12,7 @@ of conventions, and the realtime tools one library.
 | `p-age` | `page` | The broker of the approval system: checks that a request may be asked, carries it to the person's machine and back, registers delegations | [`crates/p-age/SPEC.md`](crates/p-age/SPEC.md) |
 | `p-ermit` | - | Checks a settings file (regular, owned by root or the running user, not writable by group or others, size-limited) and reads who is on the other end of a Unix socket | [`crates/p-ermit/README.md`](crates/p-ermit/README.md) |
 | `p-lace` | `place` | Resources and who holds them: the register of things people reserve (core) | [`crates/p-lace/SPEC.md`](crates/p-lace/SPEC.md) |
+| `p-lace-adapter` | - | The adapter contract of place: its wire format, read and written by the core and by an adapter alike | [`crates/p-lace-adapter/README.md`](crates/p-lace-adapter/README.md) |
 | `p-layer` | `player` | A player for realtime hosts: shows the CPUs, threads, IRQs and kernel parameters of a host, and changes a person's own threads | [`crates/p-layer/SPEC.md`](crates/p-layer/SPEC.md) |
 | `p-ledge` | `pledge` | Holds a person's keys on their own machine: an SSH agent with a rule per program, and the person's end of the approval system | [`crates/p-ledge/SPEC.md`](crates/p-ledge/SPEC.md) |
 | `p-lumber` | `plumber` | A plumber for zero-copy IPC: lists iceoryx2 services, decodes their samples by pattern, measures rate, jitter and loss | [`crates/p-lumber/SPEC.md`](crates/p-lumber/SPEC.md) |
