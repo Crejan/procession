@@ -969,7 +969,9 @@ published source says the token is that of the process that last used the
 connecting socket when the holder asks, not of the one that connected, so
 that a program that arranges this with an `exec` is expected to be answered
 ([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md), "Who it answers");
-the operator's hand test there shows which it is.
+the operator's hand test there shows which it is. What would bind the holder
+to pledge instead is the draft
+`mac-holder-binds-each-request-to-pledge` (proposed).
 
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.

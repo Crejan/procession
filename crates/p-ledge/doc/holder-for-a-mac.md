@@ -133,20 +133,21 @@ closed without a byte, standard error says `the caller is not allowed:` and
 the reason, and the holder ends with status 2. The keychain is opened only
 after a caller passed. There is no list and no way to add a caller.
 
-**What the kernel's published source says against it.** The ADR takes the
-token to be that of the process at `connect`, and lists this as not
-verified. Apple's source of XNU, tag `xnu-12377.1.9`, reads otherwise:
-`LOCAL_PEERTOKEN` (`bsd/kern/uipc_usrreq.c`) gives the token, at the time of
-the question, of the process that last used the connecting socket, and that
-is whoever last connected, sent, received or polled on it
-(`so_update_last_owner_locked`, `bsd/kern/uipc_socket.c`). `exec` keeps a
-process id. If the Mac's kernel does the same, a program that has that
-process become pledge by `exec` and keeps the connection in another process
-is answered: the check then stops a program that starts the holder and goes
-on speaking to it itself, and not this one. Step 8d of the first signed run
-shows which it is; until it has, nothing here says that the holder answers
-pledge alone. The kernel of the macOS the owner runs was not read, and
-nothing was run.
+**What the kernel's published source says against it.** The decision was
+taken on the reading that the token is that of the process at `connect`.
+Apple's source of XNU, tag `xnu-12377.1.9`, reads otherwise (the ADR,
+"Corrections"): `LOCAL_PEERTOKEN` gives the token, at the time of the
+question, of whatever then runs under the process id that last connected,
+sent, received or polled on the connecting socket, and `exec` keeps that id.
+If the Mac's kernel does the same, the check refuses a program that connects
+and speaks as itself, and answers a program that has that process become
+pledge by `exec` while another process keeps the connection. Step 8d of the
+first signed run shows which it is; until it has, nothing here says that the
+holder answers pledge alone. What would bind the holder to pledge instead is
+asked in the draft
+[`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md)
+(proposed). The kernel of the macOS the owner runs was not read, and nothing
+was run.
 
 pledge's own check of the socket it made, that the listener is its own
 process (`LOCAL_PEERPID`, before the holder is started), agrees with the same
@@ -255,7 +256,7 @@ they come. At no step of this table does a prompt or a dialog come, but for
 | 8a | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as 3 |
 | 8b | `$D $H list` | the unsigned tool: `pledge-key-holder: the caller is not allowed:` and the reason (expected: `it is not signed as pledge of the holder's team: status` and a number), then `the holder closed the connection before the version reply` and `the holder ended (status 2)` |
 | 8c | `$S $H list` | the signed tool: `version 1, asks: true` and nothing else. **Stop** if 8b or 8c shows otherwise |
-| 8d | `$D --exec-after-connect $S $H list` | **the test**: the unsigned tool connects, becomes the signed one by `exec`, the signed one starts the holder, and the holder is to refuse: `the caller is not allowed:` and the reason (the ADR expects: the token names no running code), then the two lines of 8b. **Stop** and write down every line if it says `version 1`: the audit token does not hold against `exec`, and the check is not trusted. By the kernel's published source ("Who it answers", above) `version 1` is what to expect |
+| 8d | `$D --exec-after-connect $S $H list` | **the test**: the unsigned tool connects, becomes the signed one by `exec`, the signed one starts the holder, and the holder is to refuse: `the caller is not allowed:` and the reason (write it down as it comes), then the two lines of 8b. **Stop** and write down every line if it says `version 1`: the audit token does not hold against `exec`, and the check is not trusted. By the kernel's published source ("Who it answers", above) `version 1` is what to expect |
 | 8e | `codesign --force --options runtime --timestamp --identifier $CALLER_ID.other --sign $IDENTITY $S`, then `$S $H list` | the keychain's prompt as 3; then refused as 8b: the right team under another identifier is not pledge |
 | 8f | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S $H list` | as 8e, with the reason `it runs without the hardened runtime`: the right identifier without it is refused |
 | 8g | `pgrep -fl pledge-key-holder` | nothing: no holder is left |
