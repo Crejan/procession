@@ -186,6 +186,12 @@ handle from the keychain, the enclave signs at once, the record entry. What
 makes this safe is everything before the enclave: pledge's ceilings decide
 whether a call may be automatic at all, and only pledge can read the handle.
 
+That last part holds for the handle, not yet for the holder's answers: only
+the key holder can read the handle, and today the key holder answers any
+program of the account that starts it (attack 16). Decided on 2026-12-03,
+not built: it answers only pledge
+([`mac-holder-answers-only-an-allowed-caller`](../adr/mac-holder-answers-only-an-allowed-caller.md)).
+
 ### 3.4 Another program tries
 
 ```mermaid
@@ -258,6 +264,7 @@ the person's password.
 | 13 | The `ssh-keygen` child that issues a delegation leaks the delegation key | it never has the handle: pledge signs for it over a private socket, one signature, after the presence check | none |
 | 14 | An agent is misled and asks for something harmful | not the key mechanism: the dialog shows the call in the service's words, the rating decides whether it is asked, the record keeps it | what the person approves |
 | 15 | Another program deletes a key's item, or puts its own in its place: a handle, a description, or a whole key of its own making that the key holder can read | nothing against the delete: the keychain lets a program of the account delete an item it cannot read, and add one, without a prompt (seen 2026-12-01). Against what is put there: every item the key holder makes for a key carries a tag (HMAC-SHA-256) made with the key holder's own secret, over the key's description and, for the handle's item, the handle. The secret is in an item only the key holder can read, so no other program can make a good tag. The tag is checked at every list and again at every use. An item without a good tag is no key: a whole planted key is not listed and never used. A key of the key holder's own whose handle or description was replaced is listed as ended and signs nothing (decided by the operator on 2026-12-01; not yet seen on a Mac) | a delete still ends keys: new keys and a new enrolment. Deleting the secret ends every key at once. A program that puts a secret of its own making where the key holder has none yet, before the first key, or in the place of the key holder's (which ends every key the key holder had), knows that secret and can make items the key holder takes for its own: nothing in the keychain tells such a secret from the key holder's. What stands against that is in pledge, not in the keychain: pledge writes down the public half of every key when the key holder's `create` returns it (`own-keys.json` in pledge's directory; `../SPEC.md` section 2, "Which keys are pledge's"). An enrolment names exactly the keys made in that setup, a later one takes them from that file, and a key the key holder merely lists is shown as `not-own`, never used and never named to a site. The file is the person's own: against a program that also writes pledge's directory it does nothing |
+| 16 | Another program starts the key holder itself, or connects to one, and has the keys that do not ask sign | today nothing: the holder answers whichever process speaks to it (seen 2026-12-01, `holder-for-a-mac.md` step 14). Decided, not built: the holder answers only pledge, identified by the audit token of the process that connects, never by its parent, which an `exec` can make pledge ([`mac-holder-answers-only-an-allowed-caller`](../adr/mac-holder-answers-only-an-allowed-caller.md)). No other program can be added. A program that needs a key goes through pledge's sockets (12) | until built: every key that does not ask, without pledge's ceilings. Then: a fault in pledge itself (4) and the developer identity (6); whether the token holds against `exec` is shown only by the operator's hand test |
 
 Three things this design does not claim:
 

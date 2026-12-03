@@ -858,6 +858,19 @@ never a request, an argument of a client or a variable of the environment.
   pledge start a program of its own. Fixing the form in the build is not
   built.
 
+**Who the key holder answers.** Decided, not built (ADR
+`mac-holder-answers-only-an-allowed-caller`, accepted 2026-12-03): pledge
+starts every holder with a listening Unix socket that no path leads to as
+its standard input, and speaks over the one connection the holder accepts.
+The Mac holder serves that connection only if the process that made it,
+named by its audit token, is pledge: the holder's own uid, the holder's
+team and pledge's identifier (built into the holder), the hardened runtime,
+not ad-hoc signed, not debugged, none of the entitlements that let code in.
+Any other connection is closed without a byte and the holder ends with
+status 2, before the keychain. There is no list of other programs and no
+way to add one: another program reaches a key only through pledge's
+sockets. The holder in files takes the same transport and checks no caller.
+
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.
 

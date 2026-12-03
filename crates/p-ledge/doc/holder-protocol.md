@@ -35,6 +35,15 @@ lists as chosen on this page.
   passes through. They never carry a private key, a key handle or a
   signature (chosen here).
 - The command line that starts a holder is not part of this protocol.
+- **Decided, not built** (accepted
+  [`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md),
+  2026-12-03): pledge hands every holder a listening Unix socket that no
+  path leads to as its standard input, and requests and replies cross the
+  one connection the holder accepts. A holder on a Mac serves that
+  connection only if the process that made it is pledge, by its audit
+  token; any other it closes without a byte and ends. Sections 3 to 9 stay
+  as they are. Until it is built, the transport is the pipes above and a
+  holder answers any process that starts it.
 
 ## 3. Encoding
 

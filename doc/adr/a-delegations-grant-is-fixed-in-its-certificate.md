@@ -33,7 +33,7 @@ Today the grant has the standing of a file:
 
 The key holder's allowlist
 ([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md),
-proposed) closes the path around pledge: only pledge has the keys that do
+accepted 2026-12-03 as a check that answers only pledge, with no stored list) closes the path around pledge: only pledge has the keys that do
 not ask sign. It does not close the path **through** pledge: a program that
 writes `delegations.json` makes pledge itself sign more. The city mail draft
 ([`city-mail-as-a-procession-service`](city-mail-as-a-procession-service.md),
@@ -84,7 +84,7 @@ city mail draft adds the narrowings to it.
 |---|---|---|---|
 | a. **Nothing more.** A row in the attack table says what a written file gains | nothing | nothing against a program of the account | the table above. An automatic `mail_send` rests on the agent's sandbox not writing pledge's directory, which was not looked at |
 | b. **A digest of the grant in the agent's certificate.** At issuing pledge draws 32 random bytes (the salt), keeps them in the entry, and puts SHA-256 over a fixed word, the salt and the grant's canonical bytes into a new extension `grant@procession`. The certificate is signed by the delegation key as today. At every request pledge recomputes the digest from the stored entry and compares it with the extension of the certificate in the call's signature; a difference refuses the request `unavailable` and is told once | a format change: section 3.1 of `approval-formats.md` ("nothing else" admits one more extension), p-act's reader, the broker and every service by rebuilding, the canonical bytes written down; pledge writes and checks it; the issuing reader checks the extension is the digest of the grant the person chose. No new store, no key holder operation, no keychain item | a written grant is refused, not honoured: the grant changes only through a signature of a key that asks, enforced by the key hardware, and the broker checks that certificate against the key the site enrolled. It holds against a fault in how pledge writes the file too. The broker and the agent learn a digest, not the grant: the salt stays on the Mac | the fields outside the grant: a withdrawal removed before the broker stored it, the once-told warning, deletion. A program that reaches the asking key holder before the allowlist covers it can show a prompt of its own words for a certificate of its own grant (attack 2 of `keys-on-a-mac.md`): the person's attention, not pledge, stands then |
-| c. **A tag by the key holder**: the store, or each entry, tagged with HMAC-SHA-256 under the key holder's own secret, as the holder tags its key items ([`mac-holder-tags-its-own-keys`](../../crates/p-ledge/adr/mac-holder-tags-its-own-keys.md)) and as the allowlist's stored item would be | two operations in the holder protocol (tag, check), Swift in the holder, the fake, hand checks; nothing on Linux, where the holder is files | a written entry without a good tag is not used | rests on the allowlist (any caller of the holder can have a grant tagged) and on the holder's secret (attack 15: a secret planted before the first key tags anything). A tagged old file can be put back (rollback) |
+| c. **A tag by the key holder**: the store, or each entry, tagged with HMAC-SHA-256 under the key holder's own secret, as the holder tags its key items ([`mac-holder-tags-its-own-keys`](../../crates/p-ledge/adr/mac-holder-tags-its-own-keys.md)) | two operations in the holder protocol (tag, check), Swift in the holder, the fake, hand checks; nothing on Linux, where the holder is files | a written entry without a good tag is not used | rests on the allowlist (any caller of the holder can have a grant tagged) and on the holder's secret (attack 15: a secret planted before the first key tags anything). A tagged old file can be put back (rollback) |
 | d. **The store as a keychain item** whose access list names the holder or pledge | as c, plus the store moves out of the state directory | reading by another program | the keychain lets another program delete and add an item without a prompt (`keys-on-a-mac.md` attack 15, seen 2026-12-01), so a planted item needs the tag of c anyway: d is c with more cost |
 | e. **The broker keeps the grant**: pledge registers ceilings, services and narrowings with the delegation, and the broker refuses an automatic approval above the registered automatic ceiling, for a service not registered, or outside a narrowing | the register's format, the broker's check of an approval's mode, the pattern engine in the broker; it reverses the accepted ADR's "The broker and the services do not learn the binding" | a second party checks the grant, also against a fault in pledge | the broker learns what each delegation may do, narrowings included (recipients' names in a pattern). Without a broker (stage 1) nothing holds |
 
@@ -285,3 +285,13 @@ Nothing here was run, and no macOS step was taken:
   operator's answer to Q2;
 - whether a broker word kept in pledge's state (`broker_state`, read by the
   withdrawal check) can be written by another program; it was not read.
+
+## Corrections
+
+- 2026-12-03: under Context, the key holder's allowlist, "proposed", became
+  "accepted 2026-12-03 as a check that answers only pledge, with no stored
+  list". The operator decided that ADR the same day: the holder answers only
+  pledge, for good, and no list is stored or grows. Wherever this ADR says
+  "the allowlist", it means that check. The decision is unchanged.
+- 2026-12-03: under Q1, option c, "and as the allowlist's stored item would
+  be" was removed: there is no stored item. The decision is unchanged.

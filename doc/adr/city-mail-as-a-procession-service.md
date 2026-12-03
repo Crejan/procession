@@ -17,10 +17,10 @@ needs, end to end, on the first cut of [`mvp-install.md`](../mvp-install.md).
 
 **This is the fourth form of the draft.** The operator answered the first
 form's six questions, the second form's three and the third form's two (Q7,
-Q8) on 2026-12-03 (below). No question of this draft is open. The status
-stays `proposed` while the draft of the key holder's allowlist of parents
-([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md))
-is open. The grant's digest is decided
+Q8) on 2026-12-03 (below). No question of this draft is open. The draft it
+waited on, who the key holder answers, is decided and accepted
+([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md),
+2026-12-03): only pledge, for good. The grant's digest is decided
 ([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
 accepted 2026-12-03), with its principle: what pledge lets through is
 covered by a signature with the person's key, and a file alone widens
@@ -112,7 +112,13 @@ broker guest, `player` and its service on a second guest, `pledge` and
   later pledge's Mac GUI can add to it. The list is guarded like the keys: a
   change only through pledge with a presence check, never a file another
   program of the operator's account can write. Its details are designed on
-  their own, not here. Q6 b rests on it (below).
+  their own, not here. Q6 b rests on it (below). **Changed by the operator
+  the same day**, on that design: the holder checks the process that
+  connects, by its audit token, not its parent; it answers only pledge, for
+  good, with no stored list and no extension in a GUI; another program goes
+  through pledge's sockets
+  ([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md),
+  accepted).
 - **Q7, 1. Two forms, written apart and shown apart:** `--narrow` for one
   exact value, `--narrow-pattern` for a pattern (section "How a narrowing is
   written and shown").
@@ -399,7 +405,7 @@ pledge's own store and check on the person's machine. It holds for every
 approval pledge makes, asked or automatic. It does not hold for an approval
 made without pledge: the signed key holder answers whichever process starts
 it, so a program of the operator's account that starts it gets signatures of
-the keys that do not ask. **The key holder's allowlist of parents** (decided
+the keys that do not ask. **The key holder answering only pledge** (decided
 above, designed on its own) is what closes that path. Until it and the
 grant's digest (below) are built, an
 automatic `mail_send` rests on the agent's sandbox, not on pledge alone, and
@@ -410,15 +416,15 @@ was not looked at.
 A copied delegation key is held by the narrowing, since the copy still needs
 pledge's approval.
 
-The allowlist closes the path around pledge. The path through it, a program
+The key holder's check closes the path around pledge. The path through it, a program
 that writes `delegations.json` so that pledge itself signs more, is closed by
 the accepted
 [`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md):
 a digest of the grant, narrowings included, in the agent's certificate,
 which the person's delegation key signs at issuing. Its principle binds this
 draft: what pledge lets through is covered by a signature with the person's
-key, and a file alone widens nothing. The allowlist's draft is proposed;
-steps 8 and 9 wait on the operator's answer to it.
+key, and a file alone widens nothing. The key holder's check is decided
+and accepted; steps 8 and 9 no longer wait on an answer.
 
 ### Rating of the mail catalogue
 
@@ -561,10 +567,10 @@ SSH agent socket.
   `/usr/bin/ssh` as the operator. Today an agent on the Mac reaches the
   guest over SSH only through an exception the operator opened in its
   sandbox for this work. The command service is what lets that exception go.
-- **The key holder's parent** is decided (above); the threat table of
-  `doc/approvals.md` section 4 and
-  [`keys-on-a-mac.md`](../../crates/p-ledge/doc/keys-on-a-mac.md) take it
-  with the allowlist's own design. This draft changes neither document.
+- **Who the key holder answers** is decided (above);
+  [`keys-on-a-mac.md`](../../crates/p-ledge/doc/keys-on-a-mac.md) takes it
+  in its attack table (row 16). This draft changes neither that page nor
+  the threat table of `doc/approvals.md` section 4.
 
 ### What of the approval system comes first
 
@@ -575,7 +581,7 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 1 | calls, requests, approvals, ratings, deadlines, the record | yes | built |
 | 2 | the broker `page` | yes: the Mac and the guest are two machines | built; never run on a host |
 | 2 | keys in the Secure Enclave, presence check, the dialog window | yes (Q4) | the key holder and the dialog program are built; run once, signed by hand; not in a release's archive or package |
-| 2 | the key holder's allowlist of parents | yes, before any automatic send | not built |
+| 2 | the key holder answers only pledge, by the caller's audit token | yes, before any automatic send | not built |
 | 2 | programs identified by code signature | no for the MVP | not built |
 | 3 | persons' certificates from the site CA, `pledge setup` from a site bundle | yes, as the first cut has them | built |
 | 3 | R10 at the broker, the group job, renewals | no: the service checks the person itself | not built |
@@ -644,22 +650,22 @@ others are runs and hand checks.
    - **pledge: the grant's digest.** The salt and the extension at issuing,
      the check at each request, the told-once refusal `unavailable`, the mark
      in `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs the piece
-     before; it does not need the key holder's allowlist.
+     before; it does not need the key holder's check of its caller.
 8. **pledge: the narrowing.** `agents start` and its question, the store,
    the check after the service binding, the resolution by name, the told-once
    refusal, `agents list`, `crates/p-ledge/SPEC.md` section 4; the
-   narrowings go into the grant's bytes. Needs 3, 7 and the grant's digest,
-   and waits on the operator's answer on the key holder ("What still waits",
-   below).
-9. The key holder's allowlist of parents, designed and built on its own
-   (`crates/p-ledge`). Then a second hand check with a raised automatic
-   ceiling: a send to the mayor passes unasked, a send to another recipient
-   is refused with `parameter-not-delegated`, a reply to a sender outside
-   the narrowing is refused, a key holder started by another parent signs
-   nothing; then the entry's automatic ceiling or narrowing is edited in
+   narrowings go into the grant's bytes. Needs 3, 7 and the grant's digest.
+9. **The key holder answers only pledge** (`crates/p-ledge`, as
+   [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md)
+   decides), and the operator's hand test of it: a tool that connects and
+   becomes the signed one by `exec` is refused. Then a second hand check
+   with a raised automatic ceiling: a send to the mayor passes unasked, a
+   send to another recipient is refused with `parameter-not-delegated`, a
+   reply to a sender outside the narrowing is refused, a key holder started
+   by another program signs nothing; then the entry's automatic ceiling or narrowing is edited in
    `delegations.json` and pledge started again, and the next send is refused
    `unavailable` and pledge says once that the entry was changed. Until this step the operator does not raise the ceiling for this
-   service. Waits on the operator's answer on the key holder.
+   service.
 
 ### Roll-out at c-it-work
 
@@ -683,19 +689,20 @@ the mayor:
 ### What still waits
 
 Q7 and Q8 are decided (above); no question of this draft is open to the
-operator. The draft stays `proposed` while the draft it rests on is open:
+operator, and nothing it rests on is open:
 
-- **The key holder's allowlist of parents**,
-  [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md)
-  (proposed). The operator answers its questions on their own; its finding
-  on `delegations.json`, the path through pledge, is closed by the grant's
-  digest. Steps 8 and 9 wait on it.
+- **Who the key holder answers**,
+  [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md),
+  is accepted (2026-12-03): only pledge, by the audit token of the process
+  that connects. Its path through pledge, `delegations.json`, is closed by
+  the grant's digest. Step 9 builds it; step 8 does not wait on it.
 
 The grant's digest,
 [`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
 is accepted (2026-12-03); its two pieces under step 7 wait on no answer.
 
-Steps 3, 4 and 7 wait on nothing. Q7 and Q8 change none of them: Q7 is
+Steps 3, 4 and 7 wait on nothing; steps 8 and 9 wait on no answer, only on
+the pieces each names. Q7 and Q8 change none of them: Q7 is
 pledge's (step 8), and the bounds step 3 leaves as parameters are the
 engine's standard ones.
 
