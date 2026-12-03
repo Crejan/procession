@@ -230,9 +230,8 @@ impl<S: Store> Core<S> {
     }
 
     /// Run an adapter's action (SPEC 7.2, 7.4): check who may, what the parameters are and that they are among the
-    /// register's choices, then call the adapter,
-    /// then record that it ran (never its result) and the accounts it names. No transaction is open while it runs; an
-    /// event of the same resource waits for it.
+    /// register's choices, then call the adapter, then record that it ran (never its result) and the accounts it names.
+    /// No transaction is open while it runs; an event of the same resource waits for it.
     ///
     /// # Errors
     /// `unknown-resource` (also for an action the resource does not offer, and for a broken adapter); `not-allowed`;

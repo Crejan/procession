@@ -1,6 +1,6 @@
 //! An adapter with no target (SPEC 7): every verb, every kind of status field, of result and of `requires`, every
-//! source of choices and every event. The tests of the contract run against it; it also shows how an adapter in Rust is written with
-//! `p-lace-adapter`. It is not packaged.
+//! source of choices and every event. The tests of the contract run against it; it also shows how an adapter in Rust is
+//! written with `p-lace-adapter`. It is not packaged.
 //!
 //! Its settings in the configuration: `state_dir` (optional), a directory where it appends every call to `calls.log`
 //! and reads what to report: `<resource>.in_use` (the file is there), `<resource>.foreign` (a login seen on the
