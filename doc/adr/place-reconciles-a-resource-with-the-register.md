@@ -72,6 +72,25 @@ last applied state. Q3: A, events stays a filter." So:
   every change calls `reconcile`, one process and for `dcv` possibly one SSH
   per reserve.
 
+What follows from these answers without a further decision:
+
+- **A row that does not exist yet starts in step with the register as it
+  stood before the change that makes it.** This is the case of a capability
+  added to a resource that is already held, and of an adapter newly
+  configured. `applied` is then the open reservations before that change,
+  never `null`. It is the rule the migration below already applies to every
+  resource and adapter with nothing waiting, and it is what Q2 asks
+  `applied` for: telling a seat the register ended from one it never had.
+  With `null`, the first release the adapter asks for would find the
+  holder's seat named by neither state and leave it as drift, although the
+  register had it. Not chosen: `null` before the first change, as built.
+- **Every resource that differs is listed, retired ones included**, on the
+  administration page and by `state=differs`. A retired resource keeps its
+  open reservations until they are released (`crates/p-lace/SPEC.md`, 4),
+  and the release of its last holder is a change like any other; if that
+  differs, nobody holds the resource any more, so no other list would show
+  it.
+
 ### What the core holds
 
 In place of ordered event rows, one row per resource and adapter
@@ -136,8 +155,8 @@ to change, and a person decides it (adopt or stop).
 
 The verb `event` becomes `reconcile`. Its input: `resource` (with this
 capability's settings), `reservations` (the open ones now, as in `status`),
-`applied` (the open ones the last time the adapter was in step, `null`
-before the first). It is not told which changes came between: a handler
+`applied` (the open ones the last time the adapter was in step; for a row
+that did not exist yet, those before the change that made it). It is not told which changes came between: a handler
 that read them would depend on an order the core no longer keeps. `status`
 gets `applied` too, so that both answer the same question about the same
 two states.
@@ -170,10 +189,11 @@ reach the target now; anything else failed.
   last holder is not yet released.
 - **List**: a mark "differs" on the card, as drift has one; `state=differs`
   as a filter of `GET resources`.
-- **Administration page**: the resources that differ, in place of the
-  events that need attention.
+- **Administration page**: the resources that differ, retired ones
+  included, in place of the events that need attention.
 - **API**: the panel's `outbox` list becomes one object `sync` (`state`,
-  `since`, `tries`, `next_at`, `error`, `log` for administrators);
+  `since`, `tries`, `next_at`, `reason`, `error`, `log` for
+  administrators; `reason` is `null` unless the row `differs`);
   `POST resources/<id>/outbox/<seq>/retry` becomes
   `POST resources/<id>/adapters/<capability>/retry`.
 - **Command line**: `place show` prints the row as the page does.
@@ -233,6 +253,39 @@ their own desktop, as 10.2 says.
   test can make the target differ and match again.
 - The Python binding (`crates/p-ermit-py/SPEC.md`, section 3): a call has
   `applied` in place of `event`, `before` and `after`; nothing else.
+
+### Open: a reservation made and ended while a row is not in step
+
+A change the adapter does not ask for moves `applied` only while the row is
+`in-step`. So a reservation opened and closed while the row waits or
+differs, by changes of which the opening is not one the adapter asks for,
+is in neither state the next call carries. For `dcv`, which asks for
+releases only: Anna's release differs (or still waits); Ben reserves,
+starts his desktop and releases. The next `reconcile` gets
+`applied` = [Anna], `reservations` = []; Ben's seat is named by neither and
+is left as drift, with "adopt" offered for it.
+
+- **A, as Q2 reads:** `applied` stays the state of the last time in step.
+  Costs: a person stops each such seat; while a release differs for long
+  (a broken release helper), every holder after it who starts a desktop
+  and releases leaves one, and the page calls a seat the register had one
+  it never had. Protects: the literal meaning of `applied`.
+- **B, `applied` also gathers:** while a row is not `in-step`, every change
+  adds the reservations open after it to `applied` (by identifier, as they
+  stand after the change, so holder, sharees and reservation logins), and
+  so do changes that come while a try runs; an exit 0 sets it to what was
+  sent plus what came during the try. `applied` then means "what the
+  register held open since the adapter was last in step". Costs: the core
+  keeps what came during a try beside what it sent; `applied` grows by the
+  reservations made while a row differs, which ends at the next exit 0 or
+  match. Protects: Q2's purpose; guarantee 2 stays as written.
+
+Recommended: B. Q2 was chosen so that the adapter can tell a seat the
+register ended from one it never had; under A that fails exactly while a
+row differs, which is when people look at it. Not offered: making every
+change while a row is not in step one the adapter asks for; that helps
+only when the tries succeed, not when the row differs, and costs the calls
+Q3 declined.
 
 ## Consequences
 
