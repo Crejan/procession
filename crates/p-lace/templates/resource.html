@@ -37,9 +37,12 @@
 </dl>
 {% endif %}
 {% for a in p.actions %}
+{% if let Some(n) = a.nothing_for %}
+<p class="muted">{{ a.title }}: there is nothing to choose for {{ n }}.</p>
+{% else %}
 <form class="inline" hx-post="{{ a.url }}" hx-swap="none" data-act data-after="result"{% if let Some(c) = a.confirm %} hx-confirm="{{ c }}"{% endif %}>
 {% for f in a.params %}
-{% if f.widget == "choice" %}<label>{{ f.name }}<select name="{{ f.name }}" data-type="json">{% if !f.required %}<option value=""></option>{% endif %}{% for o in f.choices %}<option value="{{ o.0 }}">{{ o.1 }}</option>{% endfor %}</select></label>
+{% if f.widget == "choice" %}<label>{{ f.name }}<select name="{{ f.name }}" data-type="json"{% if f.required %} required{% endif %}>{% if !f.required %}<option value=""></option>{% endif %}{% for o in f.choices %}<option value="{{ o.0 }}">{{ o.1 }}</option>{% endfor %}</select></label>
 {% elif f.widget == "bool" %}<label>{{ f.name }}<input type="checkbox" name="{{ f.name }}" data-type="bool"></label>
 {% elif f.widget == "int" %}<label>{{ f.name }}<input type="number" step="1" name="{{ f.name }}" data-type="int"{% if f.required %} required{% endif %}></label>
 {% elif f.widget == "number" %}<label>{{ f.name }}<input type="number" step="any" name="{{ f.name }}" data-type="number"{% if f.required %} required{% endif %}></label>
@@ -50,6 +53,7 @@
 {% endfor %}
 <button type="submit">{{ a.title }}</button>
 </form>
+{% endif %}
 {% endfor %}
 {% for d in p.outbox %}
 <p class="{% if d.attention %}error{% else %}muted{% endif %}">{% if d.attention %}Needs attention: {% else %}Not yet delivered: {% endif %}{{ d.event }}{% if d.tries > 0 %}, {{ d.tries }} tries, {{ d.error }}{% endif %}{% if let Some(u) = d.retry %} <button type="button" hx-post="{{ u }}" hx-swap="none" data-act>Try again</button>{% endif %}</p>

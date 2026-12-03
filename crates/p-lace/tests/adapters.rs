@@ -99,9 +99,18 @@ impl World {
     }
 
     fn dummy() -> World {
+        World::dummy_with(json!({"label": "bench"}))
+    }
+
+    fn dummy_with(settings: Value) -> World {
         let dir = private_dir();
         let config = adapter(&[DUMMY], "20s", json!({"state_dir": dir.path()}));
-        World::new(dir, [("dummy".to_owned(), config)].into(), 2, json!({"dummy": {"label": "bench"}}))
+        World::new(dir, [("dummy".to_owned(), config)].into(), 2, json!({ "dummy": settings }))
+    }
+
+    /// The dummy with accounts and sessions to choose from.
+    fn choosing() -> World {
+        World::dummy_with(json!({"label": "bench", "accounts": ["shared01"], "sessions": ["main", "second"]}))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -191,6 +200,107 @@ fn requires_and_the_parameter_schema_are_enforced_before_act() {
     w.core.act(&bob(), "ws01", "dummy", "ping", &none, t(4)).unwrap();
     assert_eq!(code(w.core.act(&bob(), "ws01", "dummy", "open", &none, t(4))), Code::NotAllowed);
     w.core.act(&boss(), "ws01", "dummy", "reset", &none, t(5)).unwrap();
+}
+
+#[test]
+fn a_value_outside_the_registers_choices_is_refused_before_the_adapter_runs() {
+    let w = World::choosing();
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    w.core.share(&alice(), r.id, &["bob".to_owned()], t(2)).unwrap();
+    let start = |who: Actor, params: Value| w.core.act(&who, "ws01", "dummy", "start", &params, t(3));
+    for (who, params) in [
+        (alice(), json!({"as": "mallory"})),
+        // A sharee is not the holder.
+        (bob(), json!({"as": "bob"})),
+        (alice(), json!({"as": "alice", "session": "third"})),
+        (bob(), json!({"as": "alice", "by": "alice"})),
+    ] {
+        assert_eq!(code(start(who, params.clone())), Code::Invalid, "{params}");
+    }
+    assert!(w.called("act").is_empty(), "a value that is no choice reached the adapter");
+    start(alice(), json!({"as": "alice", "session": "second", "by": "alice"})).unwrap();
+    start(bob(), json!({"as": "alice", "by": "bob"})).unwrap();
+    // An administrator's action concerns the one reservation there is; with none, there is no holder to choose.
+    start(boss(), json!({"as": "alice"})).unwrap();
+    w.core.release(&alice(), r.id, t(4)).unwrap();
+    assert_eq!(code(w.core.act(&boss(), "ws01", "dummy", "start", &json!({"as": "alice"}), t(5))), Code::Invalid);
+    w.core.act(&boss(), "ws01", "dummy", "start", &json!({"as": "shared01"}), t(5)).unwrap();
+    assert_eq!(w.called("act").len(), 4);
+}
+
+/// The exit code of the dummy handed `input` as an `act`, with no core in front of it.
+fn dummy_acts(input: &Value) -> (Option<i32>, String) {
+    let mut child = std::process::Command::new(DUMMY)
+        .arg("act")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn the_dummy_adapter_resolves_the_choices_the_core_does() {
+    let w = World::choosing();
+    let carol = || who("carol", &["site-admins"]);
+    // Two places, so that whose reservation an action concerns differs by caller.
+    let mut two = def("ws02", json!({"dummy": w.core.resource("ws01").unwrap().def.capabilities["dummy"]}));
+    two.capacity = 2;
+    w.core.create_resource(&boss(), two, t(0)).unwrap();
+    let r = w.core.reserve(&alice(), "ws02", "", None, t(1)).unwrap();
+    w.core.reserve(&boss(), "ws02", "", None, t(1)).unwrap();
+    w.core.share(&alice(), r.id, &["bob".to_owned()], t(2)).unwrap();
+    for (caller, holder) in [(alice(), Some("alice")), (bob(), Some("alice")), (boss(), Some("boss")), (carol(), None)]
+    {
+        let view = w.core.view("ws02", t(3)).unwrap();
+        let panels = w.core.panels(&caller, &[view], Duration::from_secs(20)).unwrap();
+        let offered = &panels[0][0].actions.iter().find(|a| a.name == "start").unwrap().choices;
+        let accounts: Vec<&str> = holder.into_iter().chain(["shared01"]).collect();
+        assert_eq!(offered["as"], accounts, "{}", caller.login);
+        assert_eq!(
+            (&offered["session"], &offered["by"]),
+            (&vec!["main".into(), "second".into()], &vec![caller.login.clone()])
+        );
+        w.core.act(&caller, "ws02", "dummy", "start", &json!({"as": "shared01"}), t(3)).unwrap();
+        let sent = w.called("act").pop().unwrap();
+        for (name, values) in offered {
+            for value in ["alice", "bob", "boss", "carol", "shared01", "main", "second", "third"] {
+                let mut input = sent.clone();
+                input["params"] = json!({"as": "shared01"});
+                input["params"][name] = json!(value);
+                let (exit, out) = dummy_acts(&input);
+                let offers = values.iter().any(|v| v == value);
+                assert_eq!(exit, Some(i32::from(!offers)), "{} {name}={value}: {out}", caller.login);
+                assert!(offers || out.contains("(choices)"), "{out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_describe_whose_choices_cannot_be_resolved_is_refused() {
+    let read = |name: &str, source: Value| {
+        let describe = json!({"schema_version": 1, "capability": "x", "settings": {"type": "object"}, "actions": [
+            {"name": "go", "title": "Go", "requires": "holder", "result": "none",
+             "params": {"type": "object", "properties": {"as": {"type": "string"}, "n": {"type": "integer"}}},
+             "choices": {name: [source]},
+             "rating": {"exposure": "internal", "damage": "none", "disruption": "none"}}]});
+        p_lace_adapter::read_describe(describe.to_string().as_bytes(), "x").map(drop)
+    };
+    read("as", json!({"from": "settings", "pointer": "/a~1b/0"})).unwrap();
+    for (name, source) in [
+        ("n", json!({"from": "holder"})),
+        ("who", json!({"from": "holder"})),
+        ("as", json!({"from": "anyone"})),
+        ("as", json!({"from": "holder", "pointer": "/accounts"})),
+        ("as", json!({"from": "settings"})),
+        ("as", json!({"from": "settings", "pointer": "accounts"})),
+        ("as", json!({"from": "settings", "pointer": "/a~2"})),
+    ] {
+        assert!(read(name, source.clone()).is_err(), "{name}: {source}");
+    }
 }
 
 #[derive(Clone, Default)]
@@ -416,6 +526,10 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
         Box::new(|| t(10)),
     ));
     let api = "/api/v1/resources/ws01";
+    // Nobody holds it and its settings name no account: a required parameter has no choice, and the action no button.
+    let (_, free) = send(&state, "boss", "site-admins", "GET", "/resources/ws01", None).await;
+    assert!(free.contains("Start: there is nothing to choose for as."), "{free}");
+    assert!(!free.contains("actions/dummy/start"), "{free}");
     let (status, body) = send(&state, "alice", "users", "POST", &format!("{api}/reservations"), Some(json!({}))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
@@ -425,6 +539,7 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
         "Drift: mallory holds it",
         &format!("hx-post=\"{api}/actions/dummy/share%20account\""),
         "<option value=\"&#34;shared01&#34;\">shared01</option>",
+        "<select name=\"as\" data-type=\"json\" required><option value=\"&#34;alice&#34;\">alice</option></select>",
         "hx-confirm=\"Make a new link?\"",
         "Not yet delivered: reserved",
         "<pre id=\"secret\">",
@@ -432,6 +547,7 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
         assert!(page.contains(expected), "{expected} is not on the page:\n{page}");
     }
     assert!(!page.contains("actions/dummy/reset"), "an action of administrators is offered to a holder");
+    assert!(!page.contains("name=\"session\""), "a parameter without a choice has an input:\n{page}");
 
     // The form's address and body are what the API takes.
     let path = format!("{api}/actions/dummy/share%20account");

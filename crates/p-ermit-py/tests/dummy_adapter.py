@@ -23,7 +23,10 @@ def action(name, title, requires, result, params=NOTHING, rating=RATING, **more)
 DESCRIPTION = {
     "schema_version": 1,
     "capability": "dummy",
-    "settings": {"type": "object", "properties": {"label": {"type": "string", "minLength": 1}},
+    "settings": {"type": "object",
+                 "properties": {"label": {"type": "string", "minLength": 1},
+                                "accounts": {"type": "array", "items": {"type": "string"}},
+                                "sessions": {"type": "array", "items": {"type": "string"}}},
                  "required": ["label"], "additionalProperties": False},
     "status": [
         {"name": "ready", "title": "Ready", "type": "bool"},
@@ -46,6 +49,13 @@ DESCRIPTION = {
         action("share account", "Use a shared account", "reserve-group", "none",
                {"type": "object", "properties": {"as": {"enum": ["shared01", "shared02"]}},
                 "required": ["as"], "additionalProperties": False}),
+        action("start", "Start", "holder-or-sharee", "none",
+               {"type": "object",
+                "properties": {"as": {"type": "string"}, "session": {"type": "string"}, "by": {"type": "string"}},
+                "required": ["as"], "additionalProperties": False},
+               choices={"as": [{"from": "holder"}, {"from": "settings", "pointer": "/accounts"}],
+                        "session": [{"from": "settings", "pointer": "/sessions"}],
+                        "by": [{"from": "caller"}]}),
     ],
     "events": ["reserved", "released", "handed-over"],
 }
@@ -79,7 +89,7 @@ def status(call):
 def act(call):
     # The core has checked; an adapter checks again what it relies on.
     try:
-        adapter.check_params(DESCRIPTION, call.action, call.params)
+        adapter.check_params(DESCRIPTION, call)
     except p_ermit.Error as e:
         adapter.refuse(text.escape(str(e)).text)
     where = call.resource["id"]
@@ -90,7 +100,7 @@ def act(call):
     if call.action == "link":
         # No secret: there is nothing it opens.
         adapter.answer({"result": f"https://dummy.invalid/link/{where}#not-a-real-token"})
-    if call.action == "reset":
+    if call.action in ("reset", "start"):
         adapter.answer({"result": None})
     if call.action == "share account":
         adapter.answer({"result": None, "reservation_logins": [call.params["as"]]})

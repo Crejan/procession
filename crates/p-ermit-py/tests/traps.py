@@ -82,10 +82,20 @@ def parameters():
                 "actions": [{"name": "go", "title": "Go", "requires": "holder", "params": schema,
                              "result": "none", "rating": rating}]}
     check = p_ermit.adapter.check_params
-    check(describe, "go", {"n": 1})
-    refused(check, describe, "go", {"n": "SECRET"}, naming="params/n")
-    refused(check, describe, "go", {"m": 1}, naming="additionalProperties")
-    refused(check, describe, "stop", {}, naming="action")
+
+    def call(params, action="go"):
+        resource = {"id": "ws01", "kind": "k", "name": "ws01", "labels": {}, "attributes": {}, "settings": {}}
+        caller = {"login": "alice", "name": "", "mail": "", "groups": []}
+        raw = stdlib_json.dumps({"schema_version": 1, "config": {}, "resource": resource, "reservations": [],
+                                 "action": action, "params": params, "caller": caller})
+        return p_ermit.adapter.read_call(["adapter", "act"], io.BytesIO(raw.encode()))
+
+    check(describe, call({"n": 1}))
+    refused(check, describe, call({"n": "SECRET"}), naming="params/n")
+    refused(check, describe, call({"m": 1}), naming="additionalProperties")
+    refused(check, describe, call({}, "stop"), naming="action")
+    described = p_ermit.adapter.read_call(["adapter", "describe"], io.BytesIO(b'{"schema_version": 1, "config": {}}'))
+    refused(check, describe, described, naming="no act")
 
 
 def answers():

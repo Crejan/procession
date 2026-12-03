@@ -8,6 +8,8 @@
 //! askama's HTML escaping when the page is written: the two rules of the CLI and of HTML, one after the other. Link
 //! URLs are `http(s)` (checked by `links`) and carry `rel="noopener noreferrer"`.
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::http::StatusCode;
 use jiff::Timestamp;
@@ -205,6 +207,8 @@ struct ActionV {
     title: String,
     confirm: Option<String>,
     params: Vec<ParamV>,
+    /// A required parameter the register gives no choice for: the action is shown without a button.
+    nothing_for: Option<String>,
 }
 
 struct DeliveryV {
@@ -226,21 +230,29 @@ struct PanelV {
     outbox: Vec<DeliveryV>,
 }
 
-/// The inputs a schema's properties make (SPEC 7.2): enums become choices; what is no single value is typed as JSON.
-fn params_of(schema: &Value) -> Vec<ParamV> {
-    let required: Vec<&str> =
-        schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+fn required_of(schema: &Value) -> Vec<&str> {
+    schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+}
+
+/// A value of a choice: as JSON, which the form sends, and as shown.
+fn choice(v: &Value) -> (String, String) {
+    (v.to_string(), shown(v.as_str().map_or_else(|| v.to_string(), str::to_owned).as_str(), 200))
+}
+
+/// The inputs a schema's properties make (SPEC 7.2): the register's choices (`register`) and enums become choices;
+/// what is no single value is typed as JSON. A parameter the register gives no choice for has no input.
+fn params_of(schema: &Value, register: &BTreeMap<String, Vec<String>>) -> Vec<ParamV> {
+    let required = required_of(schema);
     let mut params: Vec<ParamV> = schema["properties"]
         .as_object()
         .into_iter()
         .flatten()
+        .filter(|(name, _)| register.get(*name).is_none_or(|values| !values.is_empty()))
         .map(|(name, p)| {
-            let choices: Vec<(String, String)> = p["enum"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| (v.to_string(), shown(v.as_str().map_or_else(|| v.to_string(), str::to_owned).as_str(), 200)))
-                .collect();
+            let choices: Vec<(String, String)> = match register.get(name) {
+                Some(values) => values.iter().map(|v| choice(&Value::from(v.as_str()))).collect(),
+                None => p["enum"].as_array().into_iter().flatten().map(choice).collect(),
+            };
             let widget = match (choices.is_empty(), p["type"].as_str(), p["format"].as_str()) {
                 (false, ..) => "choice",
                 (_, Some("boolean"), _) => "bool",
@@ -287,7 +299,11 @@ fn panel_v(p: &AdapterPanel, api: &str, admin_here: bool, place_free: bool) -> P
                 url: format!("{api}/actions/{}/{}", enc(&p.capability), enc(&a.name)),
                 title: shown(&a.title, 100),
                 confirm: a.confirm.as_deref().map(|c| shown(c, 500)),
-                params: params_of(&a.params),
+                params: params_of(&a.params, &a.choices),
+                nothing_for: required_of(&a.params)
+                    .into_iter()
+                    .find(|n| a.choices.get(*n).is_some_and(Vec::is_empty))
+                    .map(|n| shown(n, 64)),
             })
             .collect(),
         outbox: p

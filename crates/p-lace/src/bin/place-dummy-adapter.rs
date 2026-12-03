@@ -1,5 +1,5 @@
-//! An adapter with no target (SPEC 7): every verb, every kind of status field, of result and of `requires`, and every
-//! event. The tests of the contract run against it; it also shows how an adapter in Rust is written with
+//! An adapter with no target (SPEC 7): every verb, every kind of status field, of result and of `requires`, every
+//! source of choices and every event. The tests of the contract run against it; it also shows how an adapter in Rust is written with
 //! `p-lace-adapter`. It is not packaged.
 //!
 //! Its settings in the configuration: `state_dir` (optional), a directory where it appends every call to `calls.log`
@@ -19,7 +19,10 @@ fn description() -> Result<Describe, serde_json::Error> {
     serde_json::from_value(json!({
         "schema_version": 1,
         "capability": "dummy",
-        "settings": {"type": "object", "properties": {"label": {"type": "string", "minLength": 1}},
+        "settings": {"type": "object",
+                     "properties": {"label": {"type": "string", "minLength": 1},
+                                    "accounts": {"type": "array", "items": {"type": "string"}},
+                                    "sessions": {"type": "array", "items": {"type": "string"}}},
                      "required": ["label"], "additionalProperties": false},
         "status": [
             {"name": "ready", "title": "Ready", "type": "bool"},
@@ -43,6 +46,15 @@ fn description() -> Result<Describe, serde_json::Error> {
             {"name": "share account", "title": "Use a shared account", "requires": "reserve-group",
              "params": {"type": "object", "properties": {"as": {"enum": ["shared01", "shared02"]}},
                         "required": ["as"], "additionalProperties": false},
+             "result": "none", "rating": rating},
+            {"name": "start", "title": "Start", "requires": "holder-or-sharee",
+             "params": {"type": "object",
+                        "properties": {"as": {"type": "string"}, "session": {"type": "string"},
+                                       "by": {"type": "string"}},
+                        "required": ["as"], "additionalProperties": false},
+             "choices": {"as": [{"from": "holder"}, {"from": "settings", "pointer": "/accounts"}],
+                         "session": [{"from": "settings", "pointer": "/sessions"}],
+                         "by": [{"from": "caller"}]},
              "result": "none", "rating": rating}
         ],
         "events": ["reserved", "released", "handed-over"]
@@ -89,9 +101,9 @@ fn status(state: &State, resource: &Resource, reservations: &[Reservation]) -> A
     Answer::status(fields, in_use, foreign.as_deref().filter(|f| !f.is_empty()))
 }
 
-fn act(description: &Describe, resource: &Resource, action: &str, params: &Value) -> Answer {
+fn act(description: &Describe, call: &Call, resource: &Resource, action: &str, params: &Value) -> Answer {
     // The core has checked; an adapter checks again what it relies on.
-    if let Err(w) = description.check_params(action, params) {
+    if let Err(w) = description.check_params(call) {
         return Answer::refused(&clean(&w.to_string()));
     }
     match action {
@@ -99,7 +111,7 @@ fn act(description: &Describe, resource: &Resource, action: &str, params: &Value
         "open" => Answer::acted(json!(format!("https://dummy.invalid/open/{}", resource.id)), &[]),
         // No secret: there is nothing it opens.
         "link" => Answer::acted(json!(format!("https://dummy.invalid/link/{}#not-a-real-token", resource.id)), &[]),
-        "reset" => Answer::acted(Value::Null, &[]),
+        "reset" | "start" => Answer::acted(Value::Null, &[]),
         "share account" => Answer::acted(Value::Null, &[params["as"].as_str().unwrap_or_default()]),
         _ => Answer::refused("no such action"),
     }
@@ -113,7 +125,7 @@ fn answer(call: &Call, state: &State) -> Answer {
     match call {
         Call::Describe { .. } => Answer::describe(&description),
         Call::Status { resource, reservations, .. } => status(state, resource, reservations),
-        Call::Act { resource, action, params, .. } => act(&description, resource, action, params),
+        Call::Act { resource, action, params, .. } => act(&description, call, resource, action, params),
         Call::Event { .. } => match state.read("event.exit").as_deref() {
             None => Answer::handled(),
             Some("1") => Answer::refused("the dummy refuses the event"),

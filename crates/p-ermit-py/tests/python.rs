@@ -7,10 +7,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use p_lace::adapters::{Adapters, Outcome, Ran};
 use p_lace::config::AdapterConfig;
+use p_lace::model::{Actor, ResourceDef, Surface};
+use p_lace::{Core, MemStore, Policy};
 use p_lace_adapter::{Call, EventName, read_act, read_event, read_status};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -59,6 +63,17 @@ impl Python {
     fn state(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
+
+    /// The core's runner with the Python dummy adapter, described.
+    fn adapters(&self) -> Adapters {
+        let config: AdapterConfig = serde_json::from_value(json!({
+            "command": self.command("dummy_adapter.py"), "timeout": "30s", "state_dir": self.dir.path(),
+        }))
+        .unwrap();
+        let adapters = Adapters::new(&BTreeMap::from([("dummy".to_owned(), config)]), 2, 1, Duration::ZERO);
+        adapters.describe_all(Duration::from_secs(60));
+        adapters
+    }
 }
 
 fn done(ran: Ran) -> Vec<u8> {
@@ -71,12 +86,7 @@ fn done(ran: Ran) -> Vec<u8> {
 #[test]
 fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
     let Some(python) = Python::new() else { return };
-    let config: AdapterConfig = serde_json::from_value(json!({
-        "command": python.command("dummy_adapter.py"), "timeout": "30s", "state_dir": python.dir.path(),
-    }))
-    .unwrap();
-    let adapters = Adapters::new(&BTreeMap::from([("dummy".to_owned(), config)]), 2, 1, Duration::ZERO);
-    adapters.describe_all(Duration::from_secs(60));
+    let adapters = python.adapters();
     let described = adapters.described("dummy").unwrap_or_else(|| panic!("{:?}", adapters.known("dummy")));
     let describe = &described.describe;
 
@@ -161,6 +171,80 @@ fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
     let ran = event();
     assert_eq!(ran.outcome, Outcome::Failed("exit code 1 without a message".to_owned()), "{ran:?}");
     assert!(ran.stderr.contains("the dummy fails"), "{ran:?}");
+}
+
+#[test]
+fn the_binding_resolves_the_choices_the_core_does() {
+    let Some(python) = Python::new() else { return };
+    let adapters = Arc::new(python.adapters());
+    let policy = Policy { admin_groups: vec!["site-admins".into()], ..Policy::default() };
+    let core = Core::new(MemStore::default(), policy).with_adapters(adapters.clone());
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    let actor = |login: &str, group: &str| Actor::new(login, &[group], Surface::Web);
+    let (alice, boss) = (actor("alice", "users"), actor("boss", "site-admins"));
+    let settings = json!({"label": "bench", "accounts": ["shared01"], "sessions": ["main", "second"]});
+    // Two places, so that whose reservation an action concerns differs by caller.
+    let def: ResourceDef = serde_json::from_value(json!({
+        "id": "ws01", "kind": "workstation", "capacity": 2, "reserve_groups": ["users"],
+        "capabilities": {"dummy": settings},
+    }))
+    .unwrap();
+    for a in [&alice, &actor("bob", "users"), &boss] {
+        core.see(&a.login, "", "", &a.groups, Surface::Web, now).unwrap();
+    }
+    core.create_resource(&boss, def, now).unwrap();
+    let shared = core.reserve(&alice, "ws01", "", None, now).unwrap();
+    core.reserve(&boss, "ws01", "", None, now).unwrap();
+    core.share(&alice, shared.id, &["bob".to_owned()], now).unwrap();
+
+    // The same register as a call carries it.
+    let resource: p_lace_adapter::Resource = serde_json::from_value(json!({
+        "id": "ws01", "kind": "workstation", "name": "ws01", "labels": {}, "attributes": {}, "settings": settings,
+    }))
+    .unwrap();
+    let reservations: Vec<p_lace_adapter::Reservation> = [("alice", vec!["bob"]), ("boss", vec![])]
+        .map(|(holder, sharees)| {
+            let sharees: Vec<Value> = sharees.iter().map(|l| json!({"login": l, "mail": ""})).collect();
+            serde_json::from_value(json!({
+                "id": holder, "holder": holder, "holder_name": "", "holder_mail": "", "purpose": "", "until": null,
+                "since": now, "shared_with": sharees, "logins": [],
+            }))
+            .unwrap()
+        })
+        .into();
+    for caller in [alice.clone(), actor("bob", "users"), boss.clone(), actor("carol", "site-admins")] {
+        let panels = core.panels(&caller, &[core.view("ws01", now).unwrap()], Duration::from_secs(30)).unwrap();
+        let offered = &panels[0][0].actions.iter().find(|a| a.name == "start").unwrap().choices;
+        assert_eq!(offered.len(), 3);
+        for (name, values) in offered {
+            for value in ["alice", "bob", "boss", "carol", "shared01", "main", "second", "third"] {
+                let mut params = json!({"as": "shared01"});
+                params[name] = json!(value);
+                // No core in front: what is refused, the binding refused.
+                let ran = adapters.call(
+                    "dummy",
+                    |config| Call::Act {
+                        config,
+                        resource: resource.clone(),
+                        reservations: reservations.clone(),
+                        action: "start".to_owned(),
+                        params,
+                        caller: serde_json::from_value(
+                            json!({"login": caller.login, "name": "", "mail": "", "groups": []}),
+                        )
+                        .unwrap(),
+                    },
+                    true,
+                );
+                if values.iter().any(|v| v == value) {
+                    done(ran);
+                } else {
+                    let Outcome::Refused(why) = ran.outcome else { panic!("{} {name}={value} is taken", caller.login) };
+                    assert!(why.contains("(choices)"), "{why}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! changes an adapter asked to learn of; the panel a surface shows for a capability; the check of a capability's
 //! settings. An adapter reacts and acts; it decides nothing, and its failure never undoes a reservation.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBuilder};
@@ -52,6 +53,10 @@ pub struct PanelAction {
     pub title: String,
     /// The JSON Schema of its parameters.
     pub params: Value,
+    /// For each parameter whose choices come from the register, the values it may take on this resource for this
+    /// viewer; an empty list: it cannot be given.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: BTreeMap<String, Vec<String>>,
     /// What it answers.
     pub result: ResultKind,
     /// Asked before it runs.
@@ -173,25 +178,15 @@ fn failed(message: String) -> Error {
     Error::Adapter { refused: false, message }
 }
 
-/// The reservation an `act` answer's accounts belong to: the caller's own; else the one shared with the caller, if it
-/// is one; else the resource's one reservation.
-// ASSUMED (SPEC 7.2 names `reservation_logins` and not the reservation).
-fn meant<'a>(open: &'a [Reservation], caller: &str) -> Option<&'a Reservation> {
-    let only = |mut found: Vec<&'a Reservation>| if found.len() == 1 { found.pop() } else { None };
-    open.iter()
-        .find(|r| r.holder == caller)
-        .or_else(|| only(open.iter().filter(|r| r.shared_with.iter().any(|s| s == caller)).collect()))
-        .or_else(|| only(open.iter().collect()))
-}
-
+/// The accounts of an `act` answer, on the reservation the action concerned when it was called (`was`).
 fn record_accounts(
     tx: &mut dyn Tx,
-    snapshot: &[Reservation],
-    caller: &str,
+    was: Option<&Reservation>,
     accounts: &[String],
     now: Timestamp,
 ) -> Result<std::result::Result<uuid::Uuid, &'static str>> {
-    let Some(was) = meant(snapshot, caller) else { return Ok(Err("no one reservation they belong to")) };
+    // ASSUMED (SPEC 7.2 names `reservation_logins` and not the reservation): `concerned` says which.
+    let Some(was) = was else { return Ok(Err("no one reservation they belong to")) };
     let Some(mut r) = tx.reservation(was.id)?.filter(|r| r.holder == was.holder && r.until.is_none_or(|u| u > now))
     else {
         return Ok(Err("the reservation has ended"));
@@ -234,7 +229,8 @@ impl<S: Store> Core<S> {
             }
     }
 
-    /// Run an adapter's action (SPEC 7.2, 7.4): check who may and what the parameters are, then call the adapter,
+    /// Run an adapter's action (SPEC 7.2, 7.4): check who may, what the parameters are and that they are among the
+    /// register's choices, then call the adapter,
     /// then record that it ran (never its result) and the accounts it names. No transaction is open while it runs; an
     /// event of the same resource waits for it.
     ///
@@ -262,7 +258,10 @@ impl<S: Store> Core<S> {
         let described = offered()?;
         let declared = described.describe.action(action).ok_or_else(no_such_action)?;
         let _turn = self.adapters().turn(capability, resource);
-        let (wired, open, wired_open, caller) = self.store.transaction(|tx| {
+        let unfit = |why: &'static str| {
+            move |w: contract::Wrong| Error::RefusedAt { at: w.member, refusal: Refusal::invalid("params", why) }
+        };
+        let (wired, concerned, wired_open, caller) = self.store.transaction(|tx| {
             let res = resource_of(tx, resource)?;
             if !res.def.capabilities.contains_key(capability) {
                 return Err(no_such_action());
@@ -271,7 +270,15 @@ impl<S: Store> Core<S> {
             if !self.may_run(actor, &res, &open, declared.requires) {
                 return Err(Refusal::not_allowed("this action is not for you").into());
             }
+            let wired = wire_resource(&res, capability);
             let wired_open = open.iter().map(|r| wire_reservation(tx, r)).collect::<Result<Vec<_>>>()?;
+            described.schemas.check_params(action, params).map_err(unfit("do not fit the action's schema"))?;
+            declared
+                .check_choices(&wired, &wired_open, &actor.login, params)
+                .map_err(unfit("are not among the choices the register gives"))?;
+            let concerned = contract::concerned(&wired_open, &actor.login)
+                .and_then(|c| open.iter().find(|r| r.id.to_string() == c.id))
+                .cloned();
             let person = tx.person(&actor.login)?;
             let caller = contract::Caller {
                 login: actor.login.clone(),
@@ -279,11 +286,7 @@ impl<S: Store> Core<S> {
                 mail: person.map(|p| p.mail).unwrap_or_default(),
                 groups: actor.groups.clone(),
             };
-            Ok((wire_resource(&res, capability), open, wired_open, caller))
-        })?;
-        described.schemas.check_params(action, params).map_err(|w| Error::RefusedAt {
-            at: w.member,
-            refusal: Refusal::invalid("params", "do not fit the action's schema"),
+            Ok((wired, concerned, wired_open, caller))
         })?;
         let secret = declared.result == ResultKind::SecretUrl;
         let ran = self.adapters().call(
@@ -317,7 +320,7 @@ impl<S: Store> Core<S> {
             if let Ok(a) = &answer
                 && !a.reservation_logins.is_empty()
             {
-                match record_accounts(tx, &open, &actor.login, &a.reservation_logins, now)? {
+                match record_accounts(tx, concerned.as_ref(), &a.reservation_logins, now)? {
                     Ok(id) => event = event.rsv(id),
                     Err(why) => unrecorded = Some(why),
                 }
@@ -493,23 +496,29 @@ impl<S: Store> Core<S> {
         if views.iter().all(|v| capabilities(v).is_empty()) {
             return Ok(views.iter().map(|_| Vec::new()).collect());
         }
-        let (asked, outbox) = self.store.transaction(|tx| {
+        let (asked, held, outbox) = self.store.transaction(|tx| {
             let mut asked = Vec::new();
+            let mut held = Vec::new();
             for v in views {
+                let reservations =
+                    v.held.iter().map(|h| wire_reservation(tx, &h.reservation)).collect::<Result<Vec<_>>>()?;
                 for c in capabilities(v) {
-                    let reservations =
-                        v.held.iter().map(|h| wire_reservation(tx, &h.reservation)).collect::<Result<Vec<_>>>()?;
-                    let call =
-                        Call::Status { config: Map::new(), resource: wire_resource(&v.resource, &c), reservations };
+                    let call = Call::Status {
+                        config: Map::new(),
+                        resource: wire_resource(&v.resource, &c),
+                        reservations: reservations.clone(),
+                    };
                     asked.push((v.resource.def.id.clone(), c, call));
                 }
+                held.push(reservations);
             }
-            Ok((asked, tx.deliveries(None)?))
+            Ok((asked, held, tx.deliveries(None)?))
         })?;
         let mut answers = self.adapters().status(asked, wait).into_iter();
         Ok(views
             .iter()
-            .map(|v| {
+            .zip(held)
+            .map(|(v, wired_open)| {
                 let open: Vec<Reservation> = v.held.iter().map(|h| h.reservation.clone()).collect();
                 let admin = self.is_admin(actor, &v.resource);
                 capabilities(v)
@@ -531,6 +540,7 @@ impl<S: Store> Core<S> {
                                 value: status.as_ref().and_then(|s| s.fields.get(&f.name).cloned()),
                             })
                             .collect();
+                        let wired = wire_resource(&v.resource, &capability);
                         let actions = declared
                             .iter()
                             .flat_map(|d| &d.actions)
@@ -539,6 +549,7 @@ impl<S: Store> Core<S> {
                                 name: a.name.clone(),
                                 title: a.title.clone(),
                                 params: a.params.clone(),
+                                choices: a.resolve_choices(&wired, &wired_open, &actor.login),
                                 result: a.result,
                                 confirm: a.confirm.clone(),
                             })

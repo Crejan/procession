@@ -10,18 +10,30 @@ use crate::convert::{from_python, to_python};
 use crate::{Error, json, refusal};
 
 /// A call as the contract's input object says it; a member that the verb has not is `None`.
-#[pyclass(frozen, get_all, module = "p_ermit.adapter")]
+#[pyclass(frozen, module = "p_ermit.adapter")]
 struct Call {
+    #[pyo3(get)]
     verb: &'static str,
+    #[pyo3(get)]
     config: Py<PyAny>,
+    #[pyo3(get)]
     resource: Py<PyAny>,
+    #[pyo3(get)]
     reservations: Py<PyAny>,
+    #[pyo3(get)]
     action: Py<PyAny>,
+    #[pyo3(get)]
     params: Py<PyAny>,
+    #[pyo3(get)]
     caller: Py<PyAny>,
+    #[pyo3(get)]
     event: Py<PyAny>,
+    #[pyo3(get)]
     before: Py<PyAny>,
+    #[pyo3(get)]
     after: Py<PyAny>,
+    /// As it was read, which is what [`check_params`] checks: what a script does to the members above is not in it.
+    read: p_lace_adapter::Call,
 }
 
 /// Standard input to its end, or one byte more than a call may have.
@@ -61,15 +73,17 @@ fn read_call(py: Python<'_>, argv: Vec<String>, stdin: &Bound<'_, PyAny>) -> PyR
         event: member("event")?,
         before: member("before")?,
         after: member("after")?,
+        read: call,
     })
 }
 
-/// Raises unless `params` fit the schema of `action` in `describe`, by the validator the core uses.
+/// Raises unless the parameters of the `act` `call` fit the schema of its action in `describe` and are among that
+/// action's choices, by the validator and the resolver the core uses.
 #[pyfunction]
-fn check_params(describe: &Bound<'_, PyAny>, action: &str, params: &Bound<'_, PyAny>) -> PyResult<()> {
+fn check_params(describe: &Bound<'_, PyAny>, call: &Bound<'_, Call>) -> PyResult<()> {
     let describe: Describe = serde_json::from_value(from_python(describe)?)
         .map_err(|_| Error::new_err("the description is not of the contract's form"))?;
-    describe.check_params(action, &from_python(params)?).map_err(refusal)
+    describe.check_params(&call.get().read).map_err(refusal)
 }
 
 /// Write the answer and raise `SystemExit` with its code; or raise `p_ermit.Error` with nothing written.

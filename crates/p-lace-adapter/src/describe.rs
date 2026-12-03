@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{EventName, SCHEMA_VERSION, Schema, SchemaError, Wrong};
+use crate::choices::is_pointer;
+use crate::{Call, ChoiceSource, EventName, SCHEMA_VERSION, Schema, SchemaError, Wrong};
 
 // ASSUMED (SPEC 7 names no limit): bounds of what a description may hold.
 const MAX_ENTRIES: usize = 64;
@@ -109,6 +110,10 @@ pub struct Action {
     /// The parameters in the order a flat list of strings carries them; without it the action is not offered over MCP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params_order: Option<Vec<String>>,
+    /// For a parameter of type `string`, the sources of its choices: their values are the only ones it may take
+    /// ([`Action::resolve_choices`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: BTreeMap<String, Vec<ChoiceSource>>,
 }
 
 /// An adapter's description.
@@ -218,6 +223,7 @@ impl Describe {
                 return Err(Wrong::new(format!("actions[{i}].params"), "breaks the text rule"));
             }
             let schema = Schema::compile(&a.params).map_err(broken(format!("actions[{i}].params")))?;
+            check_sources(a, i)?;
             params.insert(a.name.clone(), schema);
         }
         Ok(Schemas { settings, params })
@@ -229,15 +235,42 @@ impl Describe {
         self.actions.iter().find(|a| a.name == name)
     }
 
-    /// An adapter's second check of an action's parameters, with the validator the core used.
+    /// An adapter's second check of the parameters of an `act`: against the action's schema, with the validator the
+    /// core used, and against its choices, with the resolver the core used.
     ///
     /// # Errors
-    /// No such action, a schema that cannot be used, or parameters that do not fit.
-    pub fn check_params(&self, action: &str, params: &Value) -> Result<(), Wrong> {
+    /// Not an `act`, no such action, a schema that cannot be used, or parameters that do not fit or are no choice.
+    pub fn check_params(&self, call: &Call) -> Result<(), Wrong> {
+        let Call::Act { resource, reservations, action, params, caller, .. } = call else {
+            return Err(Wrong::new("call", "is no act"));
+        };
         let a = self.action(action).ok_or(Wrong::new("action", "is none of the description"))?;
         let schema = Schema::compile(&a.params).map_err(|_| Wrong::new("params", "schema is not usable"))?;
-        check_object(&schema, params)
+        check_object(&schema, params)?;
+        a.check_choices(resource, reservations, &caller.login, params)
     }
+}
+
+/// The `choices` of the action `a`, the `i`th: each names a property of type `string`, and each pointer is one.
+fn check_sources(a: &Action, i: usize) -> Result<(), Wrong> {
+    let wrong = |why| Err(Wrong::new(format!("actions[{i}].choices"), why));
+    for (name, sources) in &a.choices {
+        let kind = a.params.get("properties").and_then(|p| p.get(name)).and_then(|p| p.get("type"));
+        if kind.and_then(Value::as_str) != Some("string") {
+            return wrong("names a parameter that is not a property of type string");
+        }
+        if sources.len() > MAX_ENTRIES {
+            return wrong("has too many sources");
+        }
+        for s in sources {
+            if let ChoiceSource::Settings { pointer } = s
+                && (!is_pointer(pointer) || p_ermit::text::check(pointer).is_err())
+            {
+                return wrong("has a pointer that is not a JSON pointer, or breaks the text rule");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_object(schema: &Schema, params: &Value) -> Result<(), Wrong> {

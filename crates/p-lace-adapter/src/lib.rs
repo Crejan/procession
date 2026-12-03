@@ -14,12 +14,14 @@ use std::fmt;
 
 mod answer;
 mod call;
+mod choices;
 mod describe;
 mod reply;
 mod schema;
 
 pub use answer::{Answer, AnswerError};
 pub use call::{Call, CallError, Caller, EventName, Reservation, Resource, Sharee, Verb, read_call};
+pub use choices::{ChoiceSource, concerned};
 pub use describe::{Action, Describe, FieldType, Rating, Requires, ResultKind, Schemas, StatusField, read_describe};
 pub use reply::{ActReply, StatusReply, clean, read_act, read_event, read_message, read_status};
 pub use schema::{Schema, SchemaError, params_from_strings};
