@@ -426,8 +426,8 @@ fn a_value_outside_its_catalogue_pattern_reaches_no_rule_of_the_service() {
     look.param_pattern = None;
     look.max_params = 2;
     look.positions = vec![
-        ParamSpec { name: "what".into(), max_len: 8, pattern: Some("x|ab".into()) },
-        ParamSpec { name: "how".into(), max_len: 8, pattern: Some("cd".into()) },
+        ParamSpec { name: "what".into(), max_len: 8, pattern: Some("x|ab".into()), narrowable: false },
+        ParamSpec { name: "how".into(), max_len: 8, pattern: Some("cd".into()), narrowable: false },
     ];
     for params in [&["abz"][..], &["zab"], &["cd"], &["ab", "ab"], &["ab", "cdz"]] {
         let (outcome, line) = rig.handle(&rig.call("look", params, "demo"));
@@ -847,8 +847,8 @@ fn positional() -> ToolSpec {
         param_max_len: 64,
         param_pattern: None,
         positions: vec![
-            ParamSpec { name: "pid".into(), max_len: 10, pattern: Some("^[0-9]+$".into()) },
-            ParamSpec { name: "user".into(), max_len: 32, pattern: None },
+            ParamSpec { name: "pid".into(), max_len: 10, pattern: Some("^[0-9]+$".into()), narrowable: false },
+            ParamSpec { name: "user".into(), max_len: 32, pattern: None, narrowable: false },
         ],
         min_params: 1,
     }
@@ -884,7 +884,7 @@ fn a_tool_without_positions_has_the_listing_it_always_had_and_one_with_has_prefi
 
 #[test]
 fn every_rule_of_positions_is_checked_when_the_catalogue_is_checked() {
-    let position = |name: &str| ParamSpec { name: name.into(), max_len: 8, pattern: None };
+    let position = |name: &str| ParamSpec { name: name.into(), max_len: 8, pattern: None, narrowable: false };
     let with = |change: &dyn Fn(&mut ToolSpec)| {
         let mut tool = positional();
         change(&mut tool);

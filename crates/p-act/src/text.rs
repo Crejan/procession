@@ -20,13 +20,15 @@ pub fn is_host_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The longest a tool's name is, in characters (what a model's client takes), and so the longest action a catalogue or
+/// a service entry's `narrowable` has.
+pub const MAX_TOOL_NAME_CHARS: usize = 64;
+
 /// The longest a position's name is, in characters.
-#[cfg(any(feature = "service", feature = "pact"))]
 pub const MAX_POSITION_NAME_CHARS: usize = 32;
 
 /// Whether `name` is a name for a position of a tool's parameters (`ToolSpec::positions`, `prefixItems` in a listing):
 /// `[a-z][a-z0-9_]{0,31}`.
-#[cfg(any(feature = "service", feature = "pact"))]
 #[must_use]
 pub fn is_position_name(name: &str) -> bool {
     let mut bytes = name.bytes();

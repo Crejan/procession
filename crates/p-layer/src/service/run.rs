@@ -51,7 +51,8 @@ pub fn build(settings: &Settings, log: Box<dyn Fn(&str) + Send + Sync>) -> Resul
 /// The settings break a rule.
 pub fn entrant(settings: &Settings) -> Result<Option<Entrant>, String> {
     let Some(entry) = settings.entry_settings()? else { return Ok(None) };
-    Ok(Some(Entrant::new(entry, &settings.shared()?, SERVICE_NAME)))
+    let actions = PlayerActions::new(settings.daemon_socket.clone());
+    Ok(Some(Entrant::new(entry, &settings.shared()?, SERVICE_NAME, actions.catalogue())))
 }
 
 /// What enters the service in the broker's list, not yet started, if the settings name an entry.

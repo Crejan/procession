@@ -21,7 +21,8 @@ use p_act::sign::{
     certificate_issuer, sign_broker, sign_connection, verify_agent_certificate, verify_broker, verify_connection,
 };
 use p_act::{
-    Call, CallContent, CallId, Clearance, Document, EntryFault, HostTrust, Request, ServiceEntry, ServiceId, Timestamp,
+    Call, CallContent, CallId, Clearance, Document, EntryFault, HostTrust, Narrowable, Request, ServiceEntry,
+    ServiceId, Timestamp,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2269,7 +2270,8 @@ impl Entering {
 
     fn entry_with(&self, signer: &Signer, at: i64, host_cert: &str) -> Result<ServiceEntry, SignError> {
         let service = ServiceId { host: "a.example".into(), name: "probe".into() };
-        ServiceEntry::compose(signer, &service, ENTRY_URL, Timestamp::from_unix(at).unwrap(), host_cert)
+        let at = Timestamp::from_unix(at).unwrap();
+        ServiceEntry::compose(signer, &service, ENTRY_URL, at, host_cert, &Narrowable::new())
     }
 
     fn entry(&self, at: i64) -> ServiceEntry {
@@ -2301,6 +2303,51 @@ fn an_entry_verifies_under_the_sites_ssh_ca_and_under_the_hosts_key_and_survives
     assert_eq!(t.codes(&entry), ["good", "good"]);
     let read = ServiceEntry::parse_unverified(&entry.envelope()).unwrap();
     assert_eq!(read, entry);
+}
+
+#[test]
+fn an_entry_carries_what_may_be_narrowed_and_is_refused_where_a_name_would_not_give_one_place() {
+    let t = entering();
+    let host_cert = t.host_cert();
+    let service = ServiceId { host: "a.example".into(), name: "probe".into() };
+    let places = |all: &[(&str, usize)]| all.iter().map(|&(name, place)| (name.to_owned(), place)).collect();
+    let narrowable = Narrowable::from([
+        ("mail reply".to_owned(), places(&[("id", 0), ("to", 1), ("subject", 63)])),
+        ("mail send".to_owned(), places(&[("to", 0)])),
+    ]);
+    let at = Timestamp::from_unix(ENTRY_AT).unwrap();
+    let entry = ServiceEntry::compose(&t.h.service, &service, ENTRY_URL, at, &host_cert, &narrowable).unwrap();
+    assert_eq!(t.codes(&entry), ["good", "good"]);
+    assert_eq!(ServiceEntry::parse_unverified(&entry.envelope()).unwrap().narrowable, narrowable);
+
+    // Read only: the signature is not looked at.
+    let read = |member: &str| {
+        let plain = String::from_utf8(t.entry(ENTRY_AT).doc).unwrap();
+        let doc = format!(r#"{},"narrowable":{member}}}"#, plain.strip_suffix('}').unwrap());
+        ServiceEntry::from_parts(doc.into_bytes(), entry.doc_sig.clone(), host_cert.clone())
+    };
+    let action = |len: usize| read(&format!(r#"{{"{}":{{"to":0}}}}"#, "a".repeat(len)));
+    assert!(action(64).is_ok() && action(65).is_err(), "the bound of a tool's name");
+    for bad in [
+        "null",
+        "[]",
+        "{}",
+        r#"{"mail send":{}}"#,
+        r#"{"mail send":null}"#,
+        r#"{"mail_send":{"to":0}}"#,
+        r#"{"":{"to":0}}"#,
+        r#"{"mail send":{"To":0}}"#,
+        r#"{"mail send":{"to.x":0}}"#,
+        r#"{"mail send":{"to":64}}"#,
+        r#"{"mail send":{"to":-1}}"#,
+        r#"{"mail send":{"to":1.0}}"#,
+        r#"{"mail send":{"to":"0"}}"#,
+        r#"{"mail send":{"to":0,"subject":0}}"#,
+        r#"{"mail send":{"to":0,"to":1}}"#,
+        r#"{"mail send":{"to":0},"mail send":{"subject":1}}"#,
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]

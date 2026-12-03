@@ -2,12 +2,15 @@
 //! ([`ServiceEntry::compose`]), the broker and pledge read it and **verify** it ([`ServiceEntry::verify`]). An entry that
 //! was only read is a claim of whoever sent it.
 
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
+use serde_json::value::RawValue;
 use thiserror::Error;
 
-use crate::call::ServiceId;
+use crate::call::{MAX_PARAMS, ServiceId};
 use crate::error::ParseError;
 use crate::hash::DocumentHash;
 use crate::limits::CLOCK_TOLERANCE_SECONDS;
@@ -25,6 +28,10 @@ use crate::url_rule::{check_url, is_dns_name};
 const MAX_DOC_BYTES: usize = 4 * 1024;
 const MAX_ENTRY_BYTES: usize = 16 * 1024;
 const HOST_CERTIFICATE: u32 = 2;
+
+/// The positions of a service's parameters a delegation may narrow: per action (the call's words), from a position's
+/// name to its place in the call's `params`. Empty for a service that has none; no action in it is empty.
+pub type Narrowable = BTreeMap<String, BTreeMap<String, usize>>;
 
 /// An entry as it was received. Nothing in it is verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +54,8 @@ pub struct ServiceEntry {
     pub url: String,
     /// When the service made the entry.
     pub at: Timestamp,
+    /// What a delegation may narrow, by name.
+    pub narrowable: Narrowable,
 }
 
 /// What a verifier trusts for the host's key.
@@ -115,6 +124,45 @@ impl EntryFault {
     }
 }
 
+/// The member `narrowable` (section 13): no empty object at either level, and no two names of an action at one place.
+/// A member that is there is never empty: a service with nothing to narrow leaves it out.
+fn read_narrowable(object: Object) -> Result<Narrowable, ParseError> {
+    let refused = ParseError::MalformedNarrowable;
+    let mut all = Narrowable::new();
+    for (action, positions) in object.into_members() {
+        if !text::is_action(&action) || action.len() > text::MAX_TOOL_NAME_CHARS {
+            return Err(refused("has a key that is not an action of at most 64 characters"));
+        }
+        let mut places = BTreeMap::new();
+        for (name, place) in read_object(&positions)?.into_members() {
+            if !text::is_position_name(&name) {
+                return Err(refused("has a position name that is not [a-z][a-z0-9_]{0,31}"));
+            }
+            let place = serde_json::from_str::<usize>(place.get()).ok().filter(|place| *place < MAX_PARAMS);
+            let Some(place) = place else { return Err(refused("has a place that is not an integer from 0 to 63")) };
+            if places.values().any(|taken| *taken == place) {
+                return Err(refused("has two names of one action at one place"));
+            }
+            places.insert(name, place);
+        }
+        if places.is_empty() {
+            return Err(refused("has an action without a position"));
+        }
+        all.insert(action, places);
+    }
+    if all.is_empty() {
+        return Err(refused("is empty"));
+    }
+    Ok(all)
+}
+
+fn read_object(raw: &RawValue) -> Result<Object, ParseError> {
+    Object::parse(raw.get(), "narrowable.").map_err(|e| match e {
+        ParseError::NotJson(_) => ParseError::MalformedNarrowable("has an action whose value is not an object"),
+        other => other,
+    })
+}
+
 /// `https` and a DNS name: an entry is read on other machines, so never loopback.
 #[must_use]
 pub fn is_service_url(url: &str) -> bool {
@@ -133,6 +181,8 @@ struct DocWire<'a> {
     name: &'a str,
     url: &'a str,
     at: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    narrowable: &'a Narrowable,
 }
 
 #[derive(Serialize)]
@@ -149,15 +199,18 @@ fn envelope(doc: &[u8], doc_sig: &str, host_cert: &str) -> Vec<u8> {
 
 impl ServiceEntry {
     /// Write and sign a new entry with the service's key, certified by its host's key. The document's bytes are produced
-    /// here, once; what was written is read back with the reader's rules. `host_cert_line` is `<type> <base64>`.
+    /// here, once; what was written is read back with the reader's rules. `host_cert_line` is `<type> <base64>`. An
+    /// empty `narrowable` leaves the member out.
     pub fn compose(
         signer: &(impl SshsigSigner + ?Sized),
         service: &ServiceId,
         url: &str,
         at: Timestamp,
         host_cert_line: &str,
+        narrowable: &Narrowable,
     ) -> Result<ServiceEntry, SignError> {
-        let wire = DocWire { v: 1, kind: "service", host: &service.host, name: &service.name, url, at: at.to_string() };
+        let (host, name, at) = (&service.host, &service.name, at.to_string());
+        let wire = DocWire { v: 1, kind: "service", host, name, url, at, narrowable };
         let doc = serde_json::to_vec(&wire).map_err(|e| ParseError::NotJson(e.to_string()))?;
         let sig = sign_service_entry(signer, &doc)?;
         ServiceEntry::from_parts(doc, sig, host_cert_line.to_owned())
@@ -198,6 +251,8 @@ impl ServiceEntry {
         let name = d.take_string("name")?;
         let url = d.take_string("url")?;
         let at = d.take_string("at")?.parse()?;
+        let narrowable = d.take_optional_object("narrowable", "narrowable.")?.map(read_narrowable).transpose()?;
+        let narrowable = narrowable.unwrap_or_default();
         d.finish()?;
         if !text::is_host_name(&host) {
             return Err(ParseError::MalformedHost(host).into());
@@ -209,7 +264,18 @@ impl ServiceEntry {
             return Err(ParseError::MalformedUrl.into());
         }
         let service = ServiceId { host, name };
-        Ok(ServiceEntry { doc, doc_sig, service_cert, host_cert_line, host_cert, host_key, service, url, at })
+        Ok(ServiceEntry {
+            doc,
+            doc_sig,
+            service_cert,
+            host_cert_line,
+            host_cert,
+            host_key,
+            service,
+            url,
+            at,
+            narrowable,
+        })
     }
 
     /// The entry as one line without a line feed; [`ServiceEntry::parse_unverified`] reads the same entry of it.

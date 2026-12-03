@@ -335,7 +335,8 @@ async fn a_service_enters_itself_at_the_real_broker_which_carries_the_entry_to_a
         Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn p_act::broker_tls::Wire>));
     let link = BrokerLink::with_connector(broker, connector, Timing::default()).expect("link");
     let entry = EntrySettings::configured(Some("https://a.home.example:8444/mcp"), Some(&host_cert)).unwrap().unwrap();
-    let mut sender = EntrySender::new(Entrant::new(entry, &settings, "probe"), link, &used, Box::new(|_: &str| ()));
+    let mut sender =
+        EntrySender::new(Entrant::new(entry, &settings, "probe", &[]), link, &used, Box::new(|_: &str| ()));
     let now = Timestamp::from_unix(w.clock.unix()).unwrap();
     tokio::task::spawn_blocking(move || sender.step(now)).await.unwrap();
 

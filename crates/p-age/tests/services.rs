@@ -60,7 +60,15 @@ impl Entries {
         let service = ServiceId { host: "a.example".into(), name: name.into() };
         let at = Timestamp::from_unix(w.clock.unix() + plus).unwrap();
         let signer = Signer::certified(key).unwrap();
-        ServiceEntry::compose(&signer, &service, "https://a.home.example:8444/mcp", at, &self.host_cert).unwrap()
+        ServiceEntry::compose(
+            &signer,
+            &service,
+            "https://a.home.example:8444/mcp",
+            at,
+            &self.host_cert,
+            &Default::default(),
+        )
+        .unwrap()
     }
 
     /// The entry of the world's service.

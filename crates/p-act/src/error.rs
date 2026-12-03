@@ -48,6 +48,8 @@ pub enum ParseError {
     MalformedServiceName(String),
     #[error("a service's url is not https with a DNS name")]
     MalformedUrl,
+    #[error("member `narrowable` {0}")]
+    MalformedNarrowable(&'static str),
     #[error("an action is not lower-case words separated by single spaces")]
     MalformedAction(String),
     #[error("more than {limit} parameters")]

@@ -89,7 +89,7 @@ pub fn is_change(action: &str) -> bool {
 }
 
 fn position(name: &str, max_len: usize, pattern: Option<&str>) -> ParamSpec {
-    ParamSpec { name: name.into(), max_len, pattern: pattern.map(str::to_owned) }
+    ParamSpec { name: name.into(), max_len, pattern: pattern.map(str::to_owned), narrowable: false }
 }
 
 /// The three tools' listings.

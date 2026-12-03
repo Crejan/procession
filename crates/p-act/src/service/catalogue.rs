@@ -15,11 +15,12 @@
 //! parameter must be matched as a whole by the pattern of its position, or by the tool's pattern for all parameters. The
 //! lengths and counts of a listing stay description. What a model's client is told of a pattern is description too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
+use crate::Narrowable;
 use crate::limits::{MAX_CLAIM_CHARS, MAX_PARAM_BYTES, MAX_PARAMS};
 use crate::pattern::{Bounds, WholeValue};
 use crate::rating::{Damage, Rating};
@@ -28,8 +29,6 @@ use crate::rating::{Damage, Rating};
 pub const MAX_DESCRIPTION_CHARS: usize = 600;
 /// The longest a tool's title is, in characters.
 pub const MAX_TITLE_CHARS: usize = 100;
-/// The longest a tool's name is, in characters (what a model's client takes).
-pub const MAX_TOOL_NAME_CHARS: usize = 64;
 /// The longest a pattern in a listing is, in characters (`pact` drops a tool with a longer one).
 pub const MAX_PATTERN_CHARS: usize = 512;
 /// The longest a position's pattern is, in characters: its listing form ([`anchored`]) adds six.
@@ -52,9 +51,12 @@ pub struct ParamSpec {
     /// What the whole parameter matches, in the `regex` crate's syntax; printable ASCII, at most
     /// [`MAX_POSITION_PATTERN_CHARS`] characters. The model's client is told it anchored, as `^(?:<pattern>)$`.
     pub pattern: Option<String>,
+    /// Whether a delegation may narrow this position: the service's entry in the broker's list then names it with its
+    /// place ([`narrowable`]). The core narrows nothing.
+    pub narrowable: bool,
 }
 
-pub use crate::text::{MAX_POSITION_NAME_CHARS, is_position_name};
+pub use crate::text::{MAX_POSITION_NAME_CHARS, MAX_TOOL_NAME_CHARS, is_position_name};
 
 /// What a catalogue's pattern must be: printable ASCII of at most `max` characters that compiles within the engine's
 /// standard limits.
@@ -299,6 +301,17 @@ pub fn check_catalogue(tools: &[ToolSpec]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The member `narrowable` of the service's entry for `tools`: empty if no position of any tool is narrowable. `tools`
+/// has passed [`check_catalogue`].
+#[must_use]
+pub fn narrowable(tools: &[ToolSpec]) -> Narrowable {
+    let places = |tool: &ToolSpec| {
+        let positions = tool.positions.iter().enumerate().filter(|(_, p)| p.narrowable);
+        positions.map(|(place, p)| (p.name.clone(), place)).collect::<BTreeMap<_, _>>()
+    };
+    tools.iter().map(|tool| (tool.action.clone(), places(tool))).filter(|(_, places)| !places.is_empty()).collect()
 }
 
 /// The `tools` of a `tools/list` result for `tools`.

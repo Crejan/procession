@@ -18,10 +18,11 @@ use crate::broker::{EntryAnswer, EntryMessage, NotKeptReason};
 use crate::exchange::ErrorCode;
 use crate::object::{Object, check_bytes};
 use crate::service::broker_link::BrokerLink;
+use crate::service::catalogue::{ToolSpec, narrowable};
 use crate::service::settings::{Settings, SettingsError, certificate_path, refused};
 use crate::service_entry::{EntryFault, HostTrust, ServiceEntry, is_service_url};
 use crate::sign::{SignError, Signer};
-use crate::{ServiceId, Timestamp};
+use crate::{Narrowable, ServiceId, Timestamp};
 
 /// The members of a service's file for its entry, both or neither: the URL agents reach the service at, and the path of
 /// the host's SSH host certificate. A service whose file has them tests that it has these.
@@ -79,16 +80,19 @@ pub struct Entrant {
     settings: EntrySettings,
     service: ServiceId,
     service_key: PathBuf,
+    narrowable: Narrowable,
 }
 
 impl Entrant {
-    /// The service `name`, set up as `service` says.
+    /// The service `name`, set up as `service` says, with the catalogue `tools` ([`crate::service::Actions::catalogue`],
+    /// checked): the entry names the positions of it a delegation may narrow.
     #[must_use]
-    pub fn new(settings: EntrySettings, service: &Settings, name: &str) -> Entrant {
+    pub fn new(settings: EntrySettings, service: &Settings, name: &str, tools: &[ToolSpec]) -> Entrant {
         Entrant {
             settings,
             service: ServiceId { host: service.host().to_owned(), name: name.to_owned() },
             service_key: service.service_key().to_path_buf(),
+            narrowable: narrowable(tools),
         }
     }
 
@@ -109,13 +113,15 @@ impl Entrant {
     /// certifies in place of the one the broker has.
     fn make(&self, certificates: &Certificates, now: Timestamp) -> Result<ServiceEntry, String> {
         let signer = Signer::certified(&self.service_key).map_err(|e| e.to_string())?;
-        let entry = ServiceEntry::compose(&signer, &self.service, &self.settings.url, now, &certificates.host)
-            .map_err(|e| match e {
+        let (url, host_cert) = (&self.settings.url, &certificates.host);
+        let entry = ServiceEntry::compose(&signer, &self.service, url, now, host_cert, &self.narrowable).map_err(
+            |e| match e {
                 SignError::NotHostCertificate | SignError::NotCertified | SignError::MalformedCertificateLine => {
                     format!("host_cert: {e}")
                 }
                 other => other.to_string(),
-            })?;
+            },
+        )?;
         match entry.verify(HostTrust::HostKey(&entry.host_key), None, now) {
             Ok(()) => Ok(entry),
             Err(fault @ EntryFault::Signature(_)) if !fault.is_the_verifiers() => Err(
@@ -341,8 +347,9 @@ impl EntrySender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rating::{Damage, Disruption, Exposure, Rating};
     use crate::service::broker_testkit::{Conn, Got, ScriptedBroker};
-    use crate::service::{Approver, BrokerParts, Timing};
+    use crate::service::{Approver, BrokerParts, ParamSpec, Timing};
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
 
@@ -401,9 +408,13 @@ mod tests {
         }
 
         fn entrant(&self) -> Entrant {
+            self.entrant_of(&[])
+        }
+
+        fn entrant_of(&self, tools: &[ToolSpec]) -> Entrant {
             let url = Some("https://a.home.example:8444/mcp");
             let settings = EntrySettings::configured(url, Some(&self.path("host-cert.pub"))).unwrap().unwrap();
-            Entrant::new(settings, &self.settings, "probe")
+            Entrant::new(settings, &self.settings, "probe", tools)
         }
 
         fn sender(&self, connector: Connector) -> EntrySender {
@@ -478,6 +489,46 @@ mod tests {
         let entry = EntryMessage::parse(broker.lines(2)[0].as_bytes()).unwrap().entry().unwrap();
         assert_eq!(entry.service.principal(), "probe@a.example");
         assert!(!entry.host_cert_line.contains(" h"), "without the comment of the file");
+    }
+
+    /// A tool whose parameters are the positions `positions`, each with whether a delegation may narrow it.
+    fn tool(action: &str, positions: &[(&str, bool)]) -> ToolSpec {
+        let position = |&(name, narrowable): &(&str, bool)| ParamSpec {
+            name: name.into(),
+            max_len: 64,
+            pattern: None,
+            narrowable,
+        };
+        ToolSpec {
+            action: action.into(),
+            title: action.into(),
+            description: "does it".into(),
+            rating: Rating { exposure: Exposure::Open, damage: Damage::None, disruption: Disruption::None },
+            host_text: false,
+            max_params: positions.len(),
+            param_max_len: 64,
+            param_pattern: None,
+            positions: positions.iter().map(position).collect(),
+            min_params: 0,
+        }
+    }
+
+    #[test]
+    fn the_entry_names_each_narrowable_position_of_the_catalogue_with_its_place_in_the_call() {
+        let bench = Bench::new(ScriptedBroker::start(keeping).root_pem());
+        let tools = [
+            tool("mail inbox", &[]),
+            tool("mail reply", &[("id", true), ("to", true), ("subject", false), ("body", false)]),
+            tool("mail send", &[("note", false), ("to", true)]),
+            tool("mail peek", &[("id", false)]),
+        ];
+        crate::service::catalogue::check_catalogue(&tools).unwrap();
+        let made = |entrant: Entrant| entrant.make(&entrant.certificates().unwrap(), at(0)).unwrap();
+        let doc = String::from_utf8(made(bench.entrant_of(&tools)).doc).unwrap();
+        assert!(doc.ends_with(r#"Z","narrowable":{"mail reply":{"id":0,"to":1},"mail send":{"to":1}}}"#), "{doc}");
+        // Nothing to narrow: no member, so a reader from before it takes the entry.
+        let doc = String::from_utf8(made(bench.entrant_of(&tools[3..])).doc).unwrap();
+        assert!(doc.ends_with(r#"Z"}"#) && !doc.contains("narrowable"), "{doc}");
     }
 
     #[test]

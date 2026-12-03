@@ -123,7 +123,8 @@ pub(crate) fn made(lab: &Lab, made: &Made<'_>) -> ServiceEntry {
     let service = ServiceId { host: made.host.into(), name: made.name.into() };
     let at = Timestamp::from_unix(now() + made.plus).expect("time");
     let signer = Signer::certified(file(lab, made.signer)).expect("signer");
-    ServiceEntry::compose(&signer, &service, URL, at, &certificate(lab, made, true)).expect("entry")
+    ServiceEntry::compose(&signer, &service, URL, at, &certificate(lab, made, true), &Default::default())
+        .expect("entry")
 }
 
 fn entry(w: &W, made: &Made<'_>) -> ServiceEntry {

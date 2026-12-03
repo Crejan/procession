@@ -174,6 +174,11 @@ impl Object {
         if v.as_u64() == Some(1) { Ok(()) } else { Err(ParseError::UnsupportedVersion(v.to_string())) }
     }
 
+    /// Every member that has not been taken, for an object whose names are data: they are the caller's to check.
+    pub(crate) fn into_members(self) -> Vec<(String, Box<RawValue>)> {
+        self.members
+    }
+
     /// Whatever has not been taken is unknown.
     pub(crate) fn finish(self) -> Result<(), ParseError> {
         match self.members.into_iter().next() {
