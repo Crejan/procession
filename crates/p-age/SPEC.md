@@ -18,9 +18,10 @@ clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
 (`block`, `unblock`, `withdraw`, `status`, `init`, `serve`) over `admin.sock`,
 and `check`;
 blocking a person, a key or a delegation; the certificates the broker carries
-and its own certificate; the list of services. Not built: check 4 (R10; the
-membership is read, the rule is stage 3), `page load` and the other verbs, `page-sync`, the age of
-`directory.json`, and renewals. The name is a working name.
+and its own certificate; the list of services; of stage 3, a changed
+`directory.json` taken while the broker runs, and its age. Not built: check 4 (R10; the
+membership is read, the rule is stage 3), `page load` and the other verbs, `page-sync`,
+`page directory extend` and `resume`, and renewals. The name is a working name.
 
 ## What it is for
 
@@ -106,7 +107,9 @@ default) and refuses further ones. Either way it
 waits until the request's deadline, and no longer. An approval that comes back gets the broker's clearance (a
 signature over the same request, with the time) and both go to the service.
 A refusal or a decline goes back as it is. At the deadline the broker
-forgets the request.
+forgets the request. **No clearance is given for a person who is not enabled
+at that moment** (`directory.json` can change while a request waits): the answer
+is `refused` `person`, logged `refused:person`.
 
 **A clearance that cannot be signed.** When `ssh-keygen` fails to sign a
 clearance, the approval stays held and nothing is said to the service. The
@@ -215,7 +218,7 @@ print this table:
 | 2 | usage |
 | 3 | no broker answers |
 | 4 | in force but NOT stored (block, withdraw) |
-| 5 | the broker is degraded: the register cannot be stored, or there is no valid `directory.json` (`status` only; nothing else returns it) |
+| 5 | the broker is degraded: the register cannot be stored, or there is no valid `directory.json`, or it is past `directory_max_age_seconds` (`status` only; nothing else returns it) |
 | 6 | an enabled person has no valid certificate for a purpose (`status` only) |
 | 7 | the broker has no valid certificate of its own and issues no clearances (`status` only) |
 
@@ -259,8 +262,9 @@ it certifies the key the broker holds (the broker reads `<broker_key>-cert.pub`,
 checks it with `p_act::sign::check_broker_certificate` and compares its key with
 `<broker_key>.pub`; the time it judges itself, so that "not yet valid" and
 "ended" are told apart). A broker without a
-valid one, and a broker with **no usable directory data** (stage 2: no valid
-`directory.json` at start), are **not ready** and vouch for nothing; the two are
+valid one, and a broker with **no usable directory data** (no valid
+`directory.json`, or the one it holds is past its age, "While the broker runs"
+below), are **not ready** and vouch for nothing; the two are
 the same state to a pledge, and the message says which (`reason`):
 - an approval that comes back is answered to the service `refused` with the
   reason `not-ready`, with no clearance; the broker logs `approval-lost:not-ready`
@@ -272,12 +276,10 @@ the same state to a pledge, and the message says which (`reason`):
   restricts is served (`withdraw` is taken and answered as always; a registration
   is answered `not-registered` with `unavailable`); requests wait; when the
   data is good again the broker sends the standing and what waited, without a
-  new sign-in (for the directory, in stage 2, that is after a restart);
-- a pledge already connected when the certificate ends is told `not-ready` once,
-  at the end (the sweep sees it, every second), and the same holds from then. The
-  same is built for the directory, but in stage 2 the directory data does not
-  change while the broker runs, so it is never exercised; the age that would end
-  it is stage 3;
+  new sign-in;
+- a pledge already connected when the certificate ends, or the directory data
+  ages out, is told `not-ready` once (the sweep sees it, every second), and the
+  same holds from then;
 - **if both hold at once the reason is `certificate`**: without its certificate
   the broker could not sign a standing anyway.
 `not-ready` is a code of its own; `busy` keeps its one meaning (too many open).
@@ -401,7 +403,7 @@ person who is blocked and connected gets the standing with `blocked: true`
 and stays connected, so that the block arrives signed; their next sign-in is
 refused `blocked`.
 
-**From the site**, in two files (`page load`, "What `page load` reads"): the site
+**From the site**, in two files ("What `page load` reads"): the site
 file (persons = name and approval keys, hosts with their keys, the groups the
 site names; service bindings with the groups they name are stage 3, not built)
 and `directory.json` beside it (who is active, who is
@@ -504,8 +506,9 @@ agent's public key (`doc/approval-formats.md`, section 3.1).
 1. The register, the two connections, passing a request through, checks 0 to 3,
    the administrator's verbs and blocking (a person, a key, a delegation), with
    persons and hosts from two files. **Built**: stage 2 of `doc/approvals.md`.
-2. `page load` from the site project, check 4 (R10), `page-sync` and the age of
-   `directory.json`. Stage 3.
+2. `page load` from the site project, check 4 (R10), `page-sync`,
+   `page directory extend` and `resume`. Stage 3. Built of it: the reread of
+   `directory.json` and its age.
 3. Renewed certificates and group names to the pledges.
 
 ## What `page load` reads
@@ -579,14 +582,15 @@ person or a group from the site file must not be held back until a fitting
   prints, beside `directory: source S, as of T`, the counts and (escaped, the
   first ten) the names of the three kinds: `names not in the site file`,
   `groups not in the site file`, `groups of the site file without members key`;
-  the audit log gets one line, `directory-sets:names=N,groups=N,empty=N`, **when
-  the view is made at start** and these sets are not all empty (on standard
-  error when `log` is `stderr`; there is no line of its own there). A line when the sets *change* comes with `page load` (not
-  built). **The exit code is unchanged by them.**
+  the audit log gets one line, `directory-sets:names=N,groups=N,empty=N`, when
+  the view made at start has sets that are not all empty, and when a view taken
+  later has sets that differ from the held one's (on standard error when `log`
+  is `stderr`; there is no line of its own there). **The exit code is unchanged
+  by them.**
 - **At start:** the site file is required (missing or refused, there is no
   broker). `directory.json` is not: without a valid one (missing, or refused on
-  its own faults) the broker is in **the same state as a directory that is too
-  old** (`directory-stale`, whose age setting is stage 3) and looks the same:
+  its own faults) the broker is in **the same state as with a directory that is
+  too old** (`directory-stale`) and looks the same:
   nobody is active, so **no standing and no clearance** is issued to anyone: a
   pledge that signs in is let in without a standing and told `not-ready` with the
   reason `directory` (above); a request that needs a clearance is `refused`
@@ -600,17 +604,59 @@ person or a group from the site file must not be held back until a fitting
   conditions, each with a line of its own. Why start rather than refuse: that
   only restricts, and a broker that cannot start because an outside system's
   file is late is a worse failure for the persons waiting than one that refuses
-  everyone and says why. **A valid file that arrives later is taken without a
-  restart once `page load` exists; until then, restart the broker.**
+  everyone and says why.
 
-**Stage 2** reads both files by hand: `directory.json` with `source: model`,
-beside the site file (no member in the configuration names it). **Without the
-setting `directory_max_age_seconds` the file does not age**: that is the whole
-freshness rule of stage 2, and the setting is not built. Stage 3 only, not
-built: `page-sync`, the age setting and the reason `directory-stale`,
-`page directory extend` and `resume`, and the register's `directory_hold`.
+`directory.json` is beside the site file; no member of the configuration names
+it.
 
-`page status` shows `directory: source S, as of T` (or `directory: none`).
+### While the broker runs
+
+**A changed `directory.json` is taken without a restart and without a verb**;
+its writer gets no right on the broker, it writes a file by rename. The sweep
+looks at the file once a minute and reads it when its device, inode, size or
+modification time differ from the last look (a change of owner or mode alone is
+not seen). It is checked on its own, as at start.
+
+- **Valid:** the view is made anew from the site file the broker holds and
+  replaces the held one in one step. The log has `directory-loaded:as_of=T`.
+- **Refused, missing or unreadable:** the held view stands and goes on ageing;
+  one line on standard error says why, once for each change of the file. With no
+  directory held, `page status` gives the latest reason.
+- **The site file is not read again**: a change there needs a restart.
+
+**What a new view changes.** Requests that wait and answers that are held stay.
+A connected pledge whose person's groups changed is sent a new standing. One
+whose person is no longer in `active` is closed with `error` `signin`, and its
+next sign-in is refused; requests waiting for that person are held to their
+deadline and new ones are refused `person`. No clearance is given for a person
+not enabled at that moment (above), and a registration still on its way from
+such a connection is not taken.
+
+**The age.** `directory_max_age_seconds`, an optional member of the
+configuration file, from 60 to 31536000 (`page check` and `page serve` refuse
+another value). The broker has no default; the value is the site's. Without it
+the file does not age. The age is now minus the held file's `as_of` (0 for one
+a little ahead). **Past the setting** the broker has no usable directory data:
+the state of check 2a with the reason `directory`, toward services
+`directory-stale`, as with no file: a pledge that signs in needs only the row
+and key of the site file, and none is closed for not being in `active`. It is
+judged at each use, so it begins on the second the file ages out; the sweep
+tells connected pledges once. It ends when a valid file young enough is taken:
+the standing and what waited are sent without a new sign-in. A valid file is
+taken even if its `as_of` is earlier than the held one's, and ages from its own.
+An older release refuses a configuration that has the member.
+
+**`page status`** shows `directory: source S, as of T` (or `directory: none`),
+and under it, whenever a `directory.json` is held, `directory age seconds: N
+(directory_max_age_seconds: M)`, with `not set` for M without the setting.
+Past the setting it has the condition line `directory-stale` with `as_of`, the
+age and the setting, and exits 5; in `--format json` its `detail` is
+`as_of=T,age_seconds=N,directory_max_age_seconds=M`. The age below the setting
+is in the text form only: `--format json` lists conditions.
+
+**Not built** (stage 3): `page-sync`, `page directory extend` and `resume`, and
+the register's `directory_hold`. Stopping someone at once is `page block`; the
+age is a bound on a failing writer.
 
 **The file forms freeze with stage 3.** Until then the site file read today is
 the stage-2 stand-in, and differs from the stage-3 form of the site project's
@@ -620,8 +666,9 @@ view:
    of `{name, key}`, not a mapping by name.
 2. `groups` is a list of names (the groups the site names), not a mapping with
    descriptions.
-3. No `services` (check 4 is stage 3), no `ca`, no `settings`: the one setting,
-   `waiting_per_agent`, is in the configuration file, and the CA is `site_ca`.
+3. No `services` (check 4 is stage 3), no `ca`, no `settings`: the settings
+   `waiting_per_agent` and `directory_max_age_seconds` are in the configuration
+   file, and the CA is `site_ca`.
 4. A person's `keys` are required: the four, each `{key, verified_on?}`, four
    different keys, none another person's or a host's, each Ed25519 or ECDSA
    P-256.

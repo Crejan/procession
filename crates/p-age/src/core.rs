@@ -32,7 +32,7 @@ use crate::perm::{self, PermError};
 use crate::register::{Actor, Mark, Registration};
 use crate::register::{Register, Snapshot, Stopped};
 use crate::services::{self, Listed, Services};
-use crate::site::Site;
+use crate::site::{DirectoryWatch, Mismatch, Site};
 use crate::util::{shown, shown_error};
 
 /// What the broker sends to a service on its connection.
@@ -214,6 +214,25 @@ pub struct Status {
     pub directory_sets: crate::site::Mismatch,
     /// Why there is no `directory.json` in the view (missing or refused on its own), if that is so.
     pub directory_problem: Option<String>,
+    /// How old the `directory.json` of the view is, if there is one.
+    pub directory_age: Option<DirectoryAge>,
+}
+
+/// The age of the held `directory.json`, and the bound on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryAge {
+    /// Now minus its `as_of`.
+    pub seconds: u64,
+    /// The setting `directory_max_age_seconds`; without it the file does not age.
+    pub max_seconds: Option<u64>,
+}
+
+impl DirectoryAge {
+    /// Past the setting: the broker has no usable directory data.
+    #[must_use]
+    pub fn stale(&self) -> bool {
+        self.max_seconds.is_some_and(|max| self.seconds > max)
+    }
 }
 
 /// What `page status` says of the broker's own certificate.
@@ -247,11 +266,13 @@ pub struct CertificateStatus {
 pub struct Settings {
     /// How many requests of one agent may wait; further ones are refused (five by default).
     pub waiting_per_agent: usize,
+    /// How old `directory.json` may be, from its `as_of`, in seconds. `None` (the default): it does not age.
+    pub directory_max_age_seconds: Option<u64>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { waiting_per_agent: 5 }
+        Settings { waiting_per_agent: 5, directory_max_age_seconds: None }
     }
 }
 
@@ -407,6 +428,8 @@ pub struct Core {
     client_release: Option<ClientRelease>,
     /// The certificates the broker carries to pledge, if that input is configured.
     certs: Option<CertState>,
+    /// `directory.json`, looked at again while the broker runs (`None`: the view stays as it was made).
+    directory: Option<DirectoryState>,
     /// The group whose members may use `admin.sock` besides root (`administrators_group`), if one is configured.
     administrators: Option<AdminGroup>,
     /// The broker's own certificate, checked at start and once a minute. There is no mode in which it is not.
@@ -427,6 +450,12 @@ struct CertState {
     last_check: SystemTime,
 }
 
+/// The watched `directory.json` and when it was last looked at.
+struct DirectoryState {
+    watch: DirectoryWatch,
+    last_look: SystemTime,
+}
+
 /// What a broker needs to know to vouch for itself: the site CA's key, and the time it starts.
 #[derive(Debug, Clone)]
 pub struct Trust {
@@ -436,6 +465,8 @@ pub struct Trust {
 
 /// The certificates are looked at again this often.
 const CERTIFICATES_EVERY: Duration = Duration::from_secs(60);
+/// `directory.json` is looked at again this often.
+const DIRECTORY_EVERY: Duration = Duration::from_secs(60);
 
 impl Core {
     pub fn new(
@@ -466,6 +497,7 @@ impl Core {
             services_path: None,
             client_release: None,
             certs: None,
+            directory: None,
             administrators: None,
             broker_cert,
         };
@@ -473,32 +505,119 @@ impl Core {
         core
     }
 
-    /// What the two input files say that the other does not know, and why there is no `directory.json` if there is
-    /// none: one line on standard error and one in the audit log, when the view is made (a later reload that changes
-    /// the sets writes one again; `page load` is not built). Nothing here refuses anything.
+    /// Why there is no `directory.json` if there is none (a line on standard error), and what the two input files say
+    /// that the other does not know (a line in the audit log), for the view made at start. Nothing here refuses
+    /// anything.
     fn report_directory(&mut self, now: SystemTime) {
         if let Some(problem) = self.site.directory_problem() {
             eprintln!("page: nobody is active: {problem}");
         }
-        let m = self.site.mismatch().clone();
-        if !m.is_empty() {
-            let result = format!(
-                "directory-sets:names={},groups={},empty={}",
-                m.names_not_in_site.len(),
-                m.groups_not_in_site.len(),
-                m.groups_without_members.len()
-            );
-            self.log.write(&LogEntry {
-                at: stamp(now),
-                host: "-".to_owned(),
-                service: "-".to_owned(),
-                person: None,
-                request: None,
-                delegation: None,
-                entry: None,
-                result,
-            });
+        if !self.site.mismatch().is_empty() {
+            self.log_sets(now);
         }
+    }
+
+    /// An entry about the broker's own view: no host, person or request.
+    fn log_view(&mut self, now: SystemTime, result: String) {
+        self.log.write(&LogEntry {
+            at: stamp(now),
+            host: "-".to_owned(),
+            service: "-".to_owned(),
+            person: None,
+            request: None,
+            delegation: None,
+            entry: None,
+            result,
+        });
+    }
+
+    fn log_sets(&mut self, now: SystemTime) {
+        let Mismatch { names_not_in_site, groups_not_in_site, groups_without_members } = self.site.mismatch();
+        let result = format!(
+            "directory-sets:names={},groups={},empty={}",
+            names_not_in_site.len(),
+            groups_not_in_site.len(),
+            groups_without_members.len()
+        );
+        self.log_view(now, result);
+    }
+
+    /// Watch `directory.json` from `now` on: the sweep looks at it once a minute and takes a changed, valid one.
+    #[must_use]
+    pub fn with_directory_watch(mut self, watch: DirectoryWatch, now: SystemTime) -> Core {
+        self.directory = Some(DirectoryState { watch, last_look: now });
+        self
+    }
+
+    /// Look at `directory.json` if it is time to. A file that is not taken leaves the held view standing.
+    fn reload_directory(&mut self, now: SystemTime) -> Vec<Effect> {
+        let Some(state) = self.directory.as_mut() else { return Vec::new() };
+        if now < state.last_look + DIRECTORY_EVERY {
+            return Vec::new();
+        }
+        state.last_look = now;
+        match state.watch.look(now) {
+            None => Vec::new(),
+            Some(Ok(view)) => self.take_view(view, now),
+            Some(Err(why)) => {
+                if self.site.directory().is_some() {
+                    eprintln!("page: the changed directory.json is not taken, the one held stands: {why}");
+                } else {
+                    eprintln!("page: nobody is active: {why}");
+                    Arc::make_mut(&mut self.site).set_directory_problem(why);
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// A view made from a `directory.json` that arrived while the broker runs replaces the held one. Requests and
+    /// held answers stay. A connected pledge whose person may no longer sign in is closed; one whose groups changed
+    /// is sent a new standing. What follows from a change of readiness is [`Core::track_readiness`]'s.
+    fn take_view(&mut self, view: Site, now: SystemTime) -> Vec<Effect> {
+        let old = std::mem::replace(&mut self.site, Arc::new(view));
+        if let Some(as_of) = self.site.directory().map(|d| d.as_of.clone()) {
+            self.log_view(now, format!("directory-loaded:as_of={as_of}"));
+        }
+        if old.mismatch() != self.site.mismatch() {
+            self.log_sets(now);
+        }
+        let inactive: Vec<String> = self.links.keys().filter(|p| self.inactive(p, now)).cloned().collect();
+        let mut fx = Vec::new();
+        for link in inactive.iter().filter_map(|p| self.links.remove(p)).collect::<Vec<_>>() {
+            fx.extend(closed_for_signin(link.conn));
+        }
+        let groups = |site: &Site, p: &str| site.person(p).map(|p| p.groups.clone());
+        let changed: Vec<String> = self
+            .links
+            .iter()
+            .filter(|(p, l)| l.vouched && groups(&old, p) != groups(&self.site, p))
+            .map(|(p, _)| p.clone())
+            .collect();
+        fx.extend(changed.iter().filter_map(|p| self.standing(p, now).ok()));
+        fx
+    }
+
+    /// The age of the held `directory.json` at `now`, if there is one.
+    fn directory_age(&self, now: SystemTime) -> Option<DirectoryAge> {
+        let max_seconds = self.settings.directory_max_age_seconds;
+        self.site.directory_age(now).map(|seconds| DirectoryAge { seconds, max_seconds })
+    }
+
+    /// Whether the broker has directory data it may decide from at `now`: a valid file, not past the setting. Judged
+    /// at each use.
+    fn directory_usable(&self, now: SystemTime) -> bool {
+        self.directory_age(now).is_some_and(|age| !age.stale())
+    }
+
+    fn enabled(&self, person: &str) -> bool {
+        self.site.person(person).is_some_and(|p| p.enabled)
+    }
+
+    /// The directory data is usable and does not have this person as active: no sign-in. (Without usable data nobody
+    /// is known to be active or not, and a pledge is let in without a standing.)
+    fn inactive(&self, person: &str, now: SystemTime) -> bool {
+        self.directory_usable(now) && !self.enabled(person)
     }
 
     /// Why the broker cannot vouch for anything at `now`, if it cannot: no valid certificate of its own, or no usable
@@ -507,7 +626,7 @@ impl Core {
     fn not_ready(&self, now: SystemTime) -> Option<NotReadyReason> {
         if !self.may_sign(now) {
             Some(NotReadyReason::Certificate)
-        } else if self.site.directory().is_none() {
+        } else if !self.directory_usable(now) {
             Some(NotReadyReason::Directory)
         } else {
             None
@@ -889,7 +1008,7 @@ impl Core {
         if let Some(reason) = self.not_ready(now) {
             return deny(self, Some(person), reason_for_service(reason));
         }
-        if !self.site.person(&person).is_some_and(|p| p.enabled) {
+        if !self.enabled(&person) {
             return deny(self, Some(person), BrokerReason::Person);
         }
         if self.waiting_of(&fingerprint) >= self.settings.waiting_per_agent {
@@ -995,6 +1114,10 @@ impl Core {
     /// A pledge signed in: it is told it is ready, then the standing, then every service's entry, then every request that
     /// waited.
     pub fn pledge_signed_in(&mut self, person: &str, conn: ConnId, nonce: &Secret32, now: SystemTime) -> Vec<Effect> {
+        // The view may have changed since the sign-in was checked.
+        if self.inactive(person, now) {
+            return closed_for_signin(conn);
+        }
         let mut fx = Vec::new();
         let not_ready = self.not_ready(now);
         let vouch = not_ready.is_none();
@@ -1171,7 +1294,7 @@ impl Core {
         if let Some(reason) = self.not_ready(now) {
             return Err(reason_for_service(reason));
         }
-        if !self.site.person(&h.person).is_some_and(|p| p.enabled) {
+        if !self.enabled(&h.person) {
             return Err(BrokerReason::Person);
         }
         Ok(())
@@ -1206,6 +1329,16 @@ impl Core {
                 }
                 if let Some(reason) = self.not_ready(now) {
                     return self.approval_lost(hash, person, reason, now);
+                }
+                // No clearance for a person who is not active at this moment: the view may have changed since the
+                // request was put to them.
+                if !self.enabled(person) {
+                    return self.finish(
+                        hash,
+                        Outcome::Refused(Refused::Broker(BrokerReason::Person)),
+                        "refused:person",
+                        now,
+                    );
                 }
                 self.sign_and_deliver(hash, approved.approval(), Some("approval-returned"), now)
             }
@@ -1286,7 +1419,18 @@ impl Core {
         self.register.knows_delegation(fingerprint)
     }
 
-    /// Whether a pledge may sign in as this person: not if the person or the connection key is blocked.
+    /// Why a pledge whose signature verified may not sign in as this person at `now`, if it may not: `signin` for a
+    /// person who is not active, `blocked`.
+    #[must_use]
+    pub fn signin_refusal(&self, person: &str, now: SystemTime) -> Option<ErrorCode> {
+        if self.inactive(person, now) {
+            Some(ErrorCode::Signin)
+        } else {
+            self.signin_blocked(person).then_some(ErrorCode::Blocked)
+        }
+    }
+
+    /// Whether the person or the connection key is blocked.
     #[must_use]
     pub fn signin_blocked(&self, person: &str) -> bool {
         self.register.is_blocked(person)
@@ -1313,7 +1457,8 @@ impl Core {
         let no = |why| reply(PledgeOut::NotRegistered(fp.clone(), why));
         // Registering permits: nothing that permits is served while the broker is not ready, for either reason. (p-act's
         // `NotRegisteredReason` has no `directory-stale`: `unavailable` is what is said.)
-        if self.not_ready(now).is_some() {
+        // The second: a message that was on its way when a new view closed the connection.
+        if self.not_ready(now).is_some() || !self.enabled(person) {
             return no(NotRegisteredReason::Unavailable);
         }
         if agent.person != person {
@@ -1507,6 +1652,7 @@ impl Core {
             directory: self.site.directory().cloned(),
             directory_sets: self.site.mismatch().clone(),
             directory_problem: self.site.directory_problem().map(str::to_owned),
+            directory_age: self.directory_age(now),
             broker_certificate: {
                 let secs = u64::try_from(unix(now)).unwrap_or(0);
                 let path = self.crypto.broker_certificate_file().display().to_string();
@@ -1545,6 +1691,7 @@ impl Core {
             }
         }
         self.recheck_broker_certificate(now);
+        fx.extend(self.reload_directory(now));
         fx.extend(self.track_readiness(now));
         let unsigned: Vec<_> = self.held.iter().filter_map(|(k, h)| Some((*k, h.unsigned.clone()?))).collect();
         for (hash, u) in unsigned {
@@ -1579,6 +1726,11 @@ impl HeldInfo {
     fn of(h: &Held, hash: DocumentHash) -> HeldInfo {
         HeldInfo { host: h.host.clone(), service: h.service.clone(), person: Some(h.person.clone()), hash }
     }
+}
+
+/// The end of a pledge's connection whose person may not sign in.
+fn closed_for_signin(conn: ConnId) -> Vec<Effect> {
+    vec![Effect::Pledge(conn, PledgeOut::Error(ErrorCode::Signin)), Effect::Pledge(conn, PledgeOut::Close)]
 }
 
 fn refused_to_service(conn: ConnId, hash: DocumentHash, reason: BrokerReason) -> Vec<Effect> {
@@ -1725,7 +1877,7 @@ mod tests {
         register.register("SHA256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", "eva", until, Registration::default());
         let core = Core::new(
             site(),
-            Settings { waiting_per_agent: max_waiting },
+            Settings { waiting_per_agent: max_waiting, ..Settings::default() },
             register,
             None,
             Arc::new(Fake::default()),
@@ -1859,6 +2011,21 @@ mod tests {
         let v = vetted("eva", "SHA256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", 4, 120);
         assert_eq!(refusal_of(&f.core.submit(SVC, v, now(0))), Some(BrokerReason::Person));
         assert_eq!(f.core.held_count(), 0);
+    }
+
+    #[test]
+    fn no_clearance_is_given_for_a_person_not_active_at_the_moment_of_the_approval() {
+        let mut f = fixture(5);
+        sign_in(&mut f.core, "jan", PLEDGE);
+        let v = vetted("jan", AGENT_A, 1, 120);
+        let hash = v.submit.hash();
+        f.core.submit(SVC, v, now(0));
+        // a view without jan arrives while the approval is on its way
+        let directory = r#"{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["eva"],"members":{}}"#;
+        f.core.site = Arc::new(Site::from_texts(&site_json(), directory, std::time::SystemTime::now()).unwrap());
+        let fx = f.core.pledge_answer("jan", answer(hash, approved()), now(1));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::Person));
+        assert_eq!(f.log.entries().last().map(|e| e.result.clone()).as_deref(), Some("refused:person"));
     }
 
     #[test]

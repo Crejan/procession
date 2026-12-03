@@ -155,17 +155,15 @@ and the name in a TLS certificate are separate and may differ.
   is a line on standard error, in the journal). So `active` holds only
   persons of the site file. Without a valid `directory.json` the broker
   starts, admits nobody, and `page status` exits 5.
-- `as_of` never ages the file. `Directory::from_file` in
-  `crates/p-age/src/site.rs` refuses the file only if `as_of` is not a UTC
-  time to the second or lies more than 60 seconds ahead of the broker's
-  clock; no setting for a greatest age exists in the code. The file is
-  read once at start (`Site::load`), nothing reads it again, and `as_of`
-  is only shown by `page status`. So a value that stays while the content
-  stays is taken, an `as_of` weeks old needs nothing, and a changed file
-  needs a restart. An `as_of` more than 60 seconds ahead makes the file
-  refused, not the start: the broker then runs as without a directory
-  (nobody admitted, `page status` exits 5). The time a roll-out writes
-  must therefore not be ahead of the guest's clock.
+- The running broker takes a changed file within about a minute
+  (`crates/p-age/SPEC.md`, "While the broker runs"). `as_of` ages the file
+  only where the configuration has `directory_max_age_seconds`; the
+  configuration of this cut has none, so a value that stays while the
+  content stays is taken, and an `as_of` weeks old needs nothing. An
+  `as_of` more than 60 seconds ahead of the broker's clock makes the file
+  refused, not the start: a broker that starts with it runs as without a
+  directory (nobody admitted, `page status` exits 5). The time a roll-out
+  writes must therefore not be ahead of the guest's clock.
 
 ### The p-layer guest
 
@@ -1746,7 +1744,8 @@ root-owned key at 0600 could not be read by it.
    The directory line has three forms: `directory: source <source>, as of
    <as_of>` when a `directory.json` is loaded; `directory: none (<why>)` or
    `directory: none` when not. The roll-out's last assert matches the first
-   form.
+   form. With a directory loaded a line `directory age seconds: N
+   (directory_max_age_seconds: not set)` follows it.
 
 After the first start `ls -ld /var/lib/page` shows `drwx--x---` with the
 group `page-admins`, and `admin.sock` in it `srw-rw----`.
@@ -1797,9 +1796,9 @@ made 0700 before anything is bound). The refusal was measured once with
 the same call and another group.
 
 What needs a restart (`systemctl restart page.service`): a changed
-settings file, site file or `directory.json`, a renewed TLS pair. What
-does not: a certificate added to or removed from `/etc/page/certificates`
-(read again within a minute).
+settings file or site file, a renewed TLS pair. What does not: a changed
+`directory.json`, and a certificate added to or removed from
+`/etc/page/certificates` (each read again within about a minute).
 
 ### The hosts list and the order of a first roll-out
 
@@ -2102,7 +2101,8 @@ have a `check` verb; the names of section 2, the ports 8443 and 8444 and
 `/usr/local/bin` are accepted; the archive reaches the roll-out as a path
 on the controller or an https address with its sha256; a changed settings
 file, site file,
-`directory.json` or TLS pair needs a restart, which the roll-out does;
+`directory.json` or TLS pair needs a restart, which the roll-out does (the
+broker since takes a changed `directory.json` by itself);
 the unit stops the broker with SIGINT, the one signal it ends in order on;
 the state directory is made by the installer and named by no line of the
 unit, so that a restart finds it as the broker left it; the log goes to

@@ -83,6 +83,16 @@ fn a_setting_can_be_changed_and_an_unknown_one_is_refused() {
 }
 
 /// A public key line that differs with `n`.
+#[test]
+fn a_directory_age_bound_outside_a_minute_to_a_year_is_refused() {
+    let dir = private_dir();
+    for (value, taken) in [(59, false), (60, true), (31_536_000, true), (31_536_001, false)] {
+        let text = config_text(dir.path(), &format!(r#","directory_max_age_seconds":{value}"#));
+        let read = p_age::config::Config::read(&write(dir.path(), "page.json", &text));
+        assert_eq!(read.is_ok(), taken, "{value}: {:?}", read.err());
+    }
+}
+
 fn key_line(n: u8) -> String {
     use base64::Engine as _;
     let mut blob = Vec::new();
@@ -529,6 +539,7 @@ fn status_of(view: &p_age::site::Site) -> p_age::core::Status {
         administrators: None,
         directory: view.directory().cloned(),
         directory_problem: None,
+        directory_age: None,
         directory_sets: view.mismatch().clone(),
         broker_uid: 501,
         keygen_unusable: None,

@@ -177,6 +177,7 @@ fn base_status() -> p_age::core::Status {
         administrators: None,
         directory: Some(p_age::site::DirectoryInfo { source: "model".into(), as_of: "2026-11-19T10:00:00Z".into() }),
         directory_problem: None,
+        directory_age: None,
         directory_sets: Default::default(),
         broker_uid: 501,
         keygen_unusable: None,

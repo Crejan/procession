@@ -179,6 +179,8 @@ pub struct Broker {
     core: Mutex<Core>,
     outs: Mutex<HashMap<ConnId, mpsc::UnboundedSender<Out>>>,
     crypto: Arc<dyn Crypto>,
+    /// The view at start. The connections read from it only what the site file says (hosts, persons' keys), which
+    /// does not change while the broker runs; what `directory.json` says is the core's to judge, where it changes.
     site: Arc<Site>,
     clock: Arc<dyn Clock>,
     timeouts: Timeouts,
@@ -714,9 +716,8 @@ where
         if !doc.is_for(&nonce, &binding) {
             return None;
         }
-        // The person must be enabled (the site file's row and `active`); with no usable directory nobody is, and the
-        // sign-in needs only the row and the key: the pledge is let in without a standing (see `not_ready`).
-        let person = broker.site.person(doc.person()).filter(|p| p.enabled || broker.site.directory().is_none())?;
+        // The site file's row and key. Whether the person is active is asked of the core once the signature verified.
+        let person = broker.site.person(doc.person())?;
         // A person without keys cannot sign in.
         let key = person.connection_key()?.clone();
         let (crypto, sig) = (Arc::clone(&broker.crypto), signed.sig);
@@ -730,8 +731,9 @@ where
         return None;
     };
     let p = person.clone();
-    if broker.with_core(move |c, _| (c.signin_blocked(&p), Vec::new())).await.unwrap_or(true) {
-        send_pledge_error(wr, ErrorCode::Blocked).await;
+    let refusal = broker.with_core(move |c, now| (c.signin_refusal(&p, now), Vec::new())).await;
+    if let Some(code) = refusal.unwrap_or(Some(ErrorCode::Blocked)) {
+        send_pledge_error(wr, code).await;
         return None;
     }
     Some(person)

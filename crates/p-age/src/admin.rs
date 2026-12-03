@@ -23,7 +23,7 @@ use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::core::{BrokerCertificateStatus, CertificateStatus, Status, Stored};
+use crate::core::{BrokerCertificateStatus, CertificateStatus, DirectoryAge, Status, Stored};
 use crate::net::{Broker, Lines};
 use crate::services::Listed;
 use crate::site::valid_name;
@@ -236,6 +236,10 @@ struct ReplyWire {
     directory_as_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory_problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_max_age_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     directory_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -283,6 +287,8 @@ impl Reply {
                 w.directory_source = s.directory.as_ref().map(|d| d.source.clone());
                 w.directory_as_of = s.directory.as_ref().map(|d| d.as_of.clone());
                 w.directory_problem = s.directory_problem.clone();
+                w.directory_age_seconds = s.directory_age.map(|a| a.seconds);
+                w.directory_max_age_seconds = s.directory_age.and_then(|a| a.max_seconds);
                 w.directory_names = s.directory_sets.names_not_in_site.clone();
                 w.directory_groups = s.directory_sets.groups_not_in_site.clone();
                 w.directory_empty = s.directory_sets.groups_without_members.clone();
@@ -357,6 +363,11 @@ impl Reply {
                     keygen_unusable: w.keygen_unusable,
                     broker_uid: w.broker_uid?,
                     directory_problem: w.directory_problem,
+                    directory_age: match (w.directory_age_seconds, w.directory_max_age_seconds) {
+                        (Some(seconds), max_seconds) => Some(DirectoryAge { seconds, max_seconds }),
+                        (None, None) => None,
+                        (None, Some(_)) => return None,
+                    },
                     directory_sets: crate::site::Mismatch {
                         names_not_in_site: w.directory_names,
                         groups_not_in_site: w.directory_groups,
@@ -766,7 +777,7 @@ pub fn socket_path(state_dir: &Path) -> PathBuf {
 }
 
 /// The exit codes of the verbs, one meaning each (`SPEC.md`).
-pub const EXIT_TABLE: &str = "exit codes:\n  0  done (and stored, where something is stored)\n  1  refused\n  2  usage\n  3  no broker answers\n  4  in force but NOT stored (block, withdraw)\n  5  the broker is degraded: the register cannot be stored, or there is no valid directory.json (`status` only)\n  6  an enabled person has no valid certificate for a purpose (`status` only)\n  7  the broker has no valid certificate of its own: it issues no clearances (`status` only)\nThe exit code of `status` is the gravest condition that holds, in the order 7, 5, 6; its lines are the complete list\nof the conditions that hold (`status --format json` gives the same list as an array).";
+pub const EXIT_TABLE: &str = "exit codes:\n  0  done (and stored, where something is stored)\n  1  refused\n  2  usage\n  3  no broker answers\n  4  in force but NOT stored (block, withdraw)\n  5  the broker is degraded: the register cannot be stored, or there is no valid directory.json, or it is too old (`status` only)\n  6  an enabled person has no valid certificate for a purpose (`status` only)\n  7  the broker has no valid certificate of its own: it issues no clearances (`status` only)\nThe exit code of `status` is the gravest condition that holds, in the order 7, 5, 6; its lines are the complete list\nof the conditions that hold (`status --format json` gives the same list as an array).";
 
 /// Done.
 pub const EXIT_DONE: u8 = 0;
@@ -843,6 +854,11 @@ pub fn render(command: &Command, reply: &Reply) -> (String, u8) {
                     None => "directory: none\n".to_owned(),
                 },
             });
+            // The age on a line of its own, in whole seconds, for a collector to read.
+            if let Some(age) = s.directory_age {
+                let max = age.max_seconds.map_or_else(|| "not set".to_owned(), |m| m.to_string());
+                out.push_str(&format!("directory age seconds: {} (directory_max_age_seconds: {max})\n", age.seconds));
+            }
             // What the two files say that the other does not know: ignored or empty, never refused; shown so that a
             // writer's fault is not hidden by the tolerance. Names are escaped and clipped.
             for (count_text, names) in [
@@ -923,8 +939,21 @@ pub fn conditions(s: &Status) -> Vec<Condition> {
             text: format!("the broker is degraded ({why}): the register cannot be stored; going on from memory"),
         });
     }
-    // No valid directory.json: nobody is active, so no sign-in and no clearance, as for a directory that is too old
-    // (`directory-stale`). The same degraded state, the same code 5, and a line of its own that says why.
+    // A directory.json past `directory_max_age_seconds` (`directory-stale`), or no valid one at all
+    // (`directory-none`): no standing and no clearance for anyone. The same degraded state, the same code 5, and a
+    // line of its own that says which.
+    if let (Some(d), Some(age)) = (&s.directory, s.directory_age)
+        && let Some(max) = age.max_seconds
+        && age.stale()
+    {
+        let (as_of, seconds) = (crate::util::shown(&d.as_of), age.seconds);
+        list.push(Condition {
+            code: EXIT_DEGRADED,
+            name: "directory-stale",
+            detail: format!("as_of={as_of},age_seconds={seconds},directory_max_age_seconds={max}"),
+            text: format!("directory.json is too old (as of {as_of}, {seconds} s old, directory_max_age_seconds {max}): no standing and no clearance for anyone; blocks and withdrawals work"),
+        });
+    }
     if s.directory.is_none() {
         let why = s.directory_problem.clone().unwrap_or_else(|| "directory.json is not in the view".to_owned());
         list.push(Condition {

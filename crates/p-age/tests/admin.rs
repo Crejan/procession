@@ -411,6 +411,7 @@ fn commands_and_answers_are_read_as_strictly_as_everything_else() {
     let status = p_age::core::Status {
         broker_uid: 501,
         directory_problem: None,
+        directory_age: None,
         directory_sets: p_age::site::Mismatch {
             names_not_in_site: vec!["stranger".into()],
             groups_not_in_site: vec![],
@@ -496,7 +497,7 @@ async fn each_verbs_help_and_its_usage_say_what_the_exit_codes_mean() {
             "2  usage",
             "3  no broker answers",
             "4  in force but NOT stored (block, withdraw)",
-            "5  the broker is degraded: the register cannot be stored, or there is no valid directory.json (`status` only)",
+            "5  the broker is degraded: the register cannot be stored, or there is no valid directory.json, or it is too old (`status` only)",
         ] {
             assert!(out.contains(line), "{verb}: {out}");
         }

@@ -14,9 +14,9 @@ use thiserror::Error;
 use crate::core::{Core, Settings, Trust};
 use crate::crypto::SshCrypto;
 use crate::log::{FileLog, LogSink, MemoryLog, StderrLog};
-use crate::net::{Broker, SystemClock, Timeouts};
+use crate::net::{Broker, Clock, SystemClock, Timeouts};
 use crate::services::Services;
-use crate::site::Site;
+use crate::site::{DirectoryWatch, Site};
 
 /// Why the configuration could not be used.
 #[derive(Debug, Error)]
@@ -33,6 +33,8 @@ pub enum ConfigError {
     Administrators(#[from] crate::admin::GroupError),
     #[error("`listen` names no address")]
     NoAddress,
+    #[error("`directory_max_age_seconds` must be from {min} to {max}", min = DIRECTORY_MAX_AGE.start(), max = DIRECTORY_MAX_AGE.end())]
+    DirectoryMaxAge,
     #[error("`client_release`: {0}")]
     ClientRelease(p_act::ParseError),
     #[error("the site CA key {path}: {}", crate::util::shown(why))]
@@ -43,6 +45,10 @@ pub enum ConfigError {
 
 /// The value of `log` that sends the entries to standard error, not to a file.
 pub const LOG_TO_STDERR: &str = "stderr";
+
+/// What `directory_max_age_seconds` may be: below a minute a file could age out before the sweep has looked at its
+/// successor; a year bounds the arithmetic.
+const DIRECTORY_MAX_AGE: std::ops::RangeInclusive<u64> = 60..=31_536_000;
 
 fn five() -> usize {
     5
@@ -106,6 +112,10 @@ pub struct Config {
     /// How many requests of one agent may wait (five by default).
     #[serde(default = "five")]
     pub waiting_per_agent: usize,
+    /// How old `directory.json` may be, from its `as_of`, in seconds (60 to 31536000); past it the broker has no
+    /// usable directory data. Absent: the file does not age. The value is the site's; there is no default.
+    #[serde(default)]
+    pub directory_max_age_seconds: Option<u64>,
     /// Connections in total, and from one address.
     #[serde(default = "max_connections")]
     pub max_connections: usize,
@@ -121,6 +131,9 @@ impl Config {
         if config.listen.is_empty() {
             return Err(ConfigError::NoAddress);
         }
+        if config.directory_max_age_seconds.is_some_and(|s| !DIRECTORY_MAX_AGE.contains(&s)) {
+            return Err(ConfigError::DirectoryMaxAge);
+        }
         config.release()?;
         Ok(config)
     }
@@ -132,20 +145,26 @@ impl Config {
 
     /// The broker this configuration describes, not yet listening.
     pub fn build(&self) -> Result<Arc<Broker>, ConfigError> {
-        self.assemble(true)
+        self.assemble(true, Arc::new(SystemClock))
+    }
+
+    /// As [`Config::build`], on a clock of the caller's (a test's).
+    pub fn build_on(&self, clock: Arc<dyn Clock>) -> Result<Arc<Broker>, ConfigError> {
+        self.assemble(true, clock)
     }
 
     /// As [`Config::build`], with the same refusals in the same order, but nothing made, written or changed: a
     /// missing state directory is not made (the register is missing then), the log is not made and nothing is
     /// written to it. `page check`.
     pub fn check(&self) -> Result<Arc<Broker>, ConfigError> {
-        self.assemble(false)
+        self.assemble(false, Arc::new(SystemClock))
     }
 
-    fn assemble(&self, effects: bool) -> Result<Arc<Broker>, ConfigError> {
+    fn assemble(&self, effects: bool, clock: Arc<dyn Clock>) -> Result<Arc<Broker>, ConfigError> {
         let group = self.administrators_group.as_deref().map(crate::admin::resolve_group).transpose()?;
-        let now = std::time::SystemTime::now();
-        let site = Arc::new(Site::load(&self.site, &Site::directory_path(&self.site), now)?);
+        let now = clock.now();
+        let (watch, view) = DirectoryWatch::start(&self.site, &Site::directory_path(&self.site), now)?;
+        let site = Arc::new(view);
         let register_path = self.state_dir.join("register.json");
         let gid = group.as_ref().map(|g| g.gid);
         let register = if effects {
@@ -173,7 +192,10 @@ impl Config {
         let site_ca = p_act::sign::PublicKey::parse(text.trim_end()).map_err(|e| sa(e.to_string()))?;
         let core = Core::new(
             Arc::clone(&site),
-            Settings { waiting_per_agent: self.waiting_per_agent },
+            Settings {
+                waiting_per_agent: self.waiting_per_agent,
+                directory_max_age_seconds: self.directory_max_age_seconds,
+            },
             register,
             Some(self.state_dir.join("register.json")),
             crypto.clone(),
@@ -183,13 +205,14 @@ impl Config {
         let core = core
             .with_administrators(group)
             .with_services(services, effects.then_some(services_path), now)
-            .with_client_release(self.release()?);
+            .with_client_release(self.release()?)
+            .with_directory_watch(watch, now);
         let core = match &self.certificates {
             Some(directory) => {
                 core.with_certificates(crate::certs::CertificateInput { site_ca, directory: directory.clone() }, now)
             }
             None => core,
         };
-        Ok(Broker::new(core, crypto, site, Arc::new(SystemClock), Timeouts::default(), 8))
+        Ok(Broker::new(core, crypto, site, clock, Timeouts::default(), 8))
     }
 }

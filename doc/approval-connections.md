@@ -246,7 +246,7 @@ whatever the broker's state.
 | `too-many-waiting` | the agent already has as many requests waiting as the site allows |
 | `busy` | the broker's own limits (section 4): too many open, try again soon. It has this one meaning |
 | `not-ready` | check 2a: the broker is up and cannot vouch for anything, because it has no valid certificate of its own (`crates/p-age/SPEC.md`). Also said when both this and `directory-stale` hold. One rule toward a service, the same for both codes: (i) a new `submit` passes checks 0, 1 and 2 and is then refused with the code; it is not held. (ii) A request already held when the state begins stays held to its deadline. (iii) An approval that comes back during the state is refused with that same code, there is no clearance, and the broker logs `approval-lost:<code>`. A service that hears the code does not send the same request again in a loop; it tells the agent `unavailable` and logs the exact code |
-| `directory-stale` | check 2a: the broker has no valid directory data: who is active and who is in which group is not known to it (in stage 2: no valid `directory.json` beside the site file; from stage 3 also: the file is older than the site allows). Nobody is cleared; blocks and withdrawals still work. Toward a service the rule is that of `not-ready`, (i) to (iii), with this code. A pledge is not refused for it: it is let in and told `not-ready` with the reason `directory` (section 5) |
+| `directory-stale` | check 2a: the broker has no valid directory data: who is active and who is in which group is not known to it (no valid `directory.json` beside the site file, or the one the broker holds is older than its setting `directory_max_age_seconds` allows). Nobody is cleared; blocks and withdrawals still work. Toward a service the rule is that of `not-ready`, (i) to (iii), with this code. A pledge is not refused for it: it is let in and told `not-ready` with the reason `directory` (section 5) |
 
 **pledge's answer is final until the call's deadline.** pledge keeps its answers
 on disk, and the same bytes submitted again get **the same answer again** from
@@ -575,6 +575,10 @@ key. A blocked approval key does not stop a sign-in: it appears in
 standing with `blocked: true` and stays connected, so that the block arrives
 signed; the next sign-in is refused. A connection whose own key becomes
 blocked is closed with `error` `blocked` at once.
+
+**A person who stops being active.** `directory.json` can change while the
+broker runs. A connection whose person it no longer has in `active` is closed
+with `error` `signin`, and the next sign-in is refused with it.
 
 **A broker that cannot vouch still lets a pledge in.** While the broker has no
 valid certificate of its own, or no usable directory data (who is active and

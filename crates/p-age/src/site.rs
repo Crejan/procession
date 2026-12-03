@@ -4,7 +4,8 @@
 //! rule of it.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use p_act::broker::{Standing, StandingContent};
 use p_act::sign::{PublicKey, SignError};
@@ -106,7 +107,7 @@ struct DirectoryFile {
     v: u32,
     /// `model`, `freeipa` or `hosted-ldap`. Shown by `page status`; decides nothing.
     source: String,
-    /// When the writer made it, UTC to the second. Shown; stage 2 does not age the file.
+    /// When the writer made it, UTC to the second. The file ages from it (`directory_max_age_seconds`).
     as_of: String,
     active: Vec<String>,
     /// group -> names. A key repeated is refused by the reader (`p_act::settings`, which uses `p_ermit::json`).
@@ -185,6 +186,8 @@ struct PersonKeysRow(PersonKeys);
 #[derive(Debug, Clone)]
 pub struct Directory {
     info: DirectoryInfo,
+    /// `as_of` in seconds since the epoch.
+    made: i64,
     active: std::collections::BTreeSet<String>,
     members: BTreeMap<String, Vec<String>>,
 }
@@ -198,6 +201,8 @@ pub struct Site {
     /// persons (so a group `directory.json` does not know is empty).
     members: Option<BTreeMap<String, Vec<String>>>,
     directory: Option<DirectoryInfo>,
+    /// The `as_of` of `directory`, in seconds since the epoch.
+    made: i64,
     mismatch: Mismatch,
     /// Why there is no `directory.json` in this view (missing, or refused on its own), if that is so.
     directory_problem: Option<String>,
@@ -367,8 +372,7 @@ impl Directory {
             return Err(DirectoryError::Source(d.source));
         }
         let as_of: p_act::Timestamp = d.as_of.parse().map_err(|_| DirectoryError::AsOf(d.as_of.clone()))?;
-        let now_secs = i64::try_from(now.duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs())).unwrap_or(0);
-        if as_of.unix() - now_secs > 60 {
+        if as_of.unix() - seconds(now) > 60 {
             return Err(DirectoryError::AsOfAhead);
         }
         let mut active = std::collections::BTreeSet::new();
@@ -401,7 +405,73 @@ impl Directory {
             logins.sort_unstable();
             members.insert(group, logins);
         }
-        Ok(Directory { info: DirectoryInfo { source: d.source, as_of: d.as_of }, active, members })
+        let info = DirectoryInfo { source: d.source, as_of: d.as_of };
+        Ok(Directory { info, made: as_of.unix(), active, members })
+    }
+}
+
+fn seconds(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// What a look at `directory.json` compares: device, inode, size and modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileMark(u64, u64, u64, i64, i64);
+
+impl FileMark {
+    /// `None`: there is nothing that can be looked at.
+    fn of(path: &Path) -> Option<FileMark> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(FileMark(m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec()))
+    }
+}
+
+/// `directory.json` as a running broker watches it: the site file the broker holds (not read again), where the
+/// directory file is, and what was last looked at.
+#[derive(Debug)]
+pub struct DirectoryWatch {
+    base: SiteBase,
+    path: PathBuf,
+    seen: Option<FileMark>,
+}
+
+impl DirectoryWatch {
+    /// The view at start, as [`Site::load`] gives it, and the watch that goes on from it.
+    pub fn start(
+        site: &Path,
+        directory: &Path,
+        now: std::time::SystemTime,
+    ) -> Result<(DirectoryWatch, Site), SiteError> {
+        let base = SiteBase::read(site)?;
+        // Looked at before it is read: a file replaced in between is read again at the next look.
+        let watch = DirectoryWatch { base, path: directory.to_owned(), seen: FileMark::of(directory) };
+        let view = watch.read(now).unwrap_or_else(|why| {
+            let mut view = Site::combine(&watch.base, None);
+            view.set_directory_problem(why);
+            view
+        });
+        Ok((watch, view))
+    }
+
+    /// Look at the file. `None`: it is what was looked at last. Otherwise it is read and checked on its own, as at
+    /// start: the view it gives with the held site file, or why it is not taken (said once per change of the file).
+    pub fn look(&mut self, now: std::time::SystemTime) -> Option<Result<Site, String>> {
+        let mark = FileMark::of(&self.path);
+        if mark == self.seen {
+            return None;
+        }
+        self.seen = mark;
+        Some(self.read(now))
+    }
+
+    fn read(&self, now: std::time::SystemTime) -> Result<Site, String> {
+        // Opening a pipe would wait for a writer, and the running broker reads with its lock held.
+        let read = if std::fs::metadata(&self.path).is_ok_and(|m| !m.is_file()) {
+            Err(p_act::settings::SettingsError::NotARegularFile(self.path.display().to_string()).into())
+        } else {
+            Directory::read(&self.path, now)
+        };
+        read.map(|d| Site::combine(&self.base, Some(&d))).map_err(|e| shown(&format!("directory.json: {e}")))
     }
 }
 
@@ -416,15 +486,7 @@ impl Site {
     /// not: without a valid one nobody is active, the broker starts, and `page status` says why. That only restricts:
     /// no sign-in and no clearance for anyone until a good file arrives.
     pub fn load(site: &Path, directory: &Path, now: std::time::SystemTime) -> Result<Site, SiteError> {
-        let base = SiteBase::read(site)?;
-        Ok(match Directory::read(directory, now) {
-            Ok(d) => Site::combine(&base, Some(&d)),
-            Err(e) => {
-                let mut view = Site::combine(&base, None);
-                view.directory_problem = Some(shown(&format!("directory.json: {e}")));
-                view
-            }
-        })
+        DirectoryWatch::start(site, directory, now).map(|(_, view)| view)
     }
 
     /// Both files from their texts, each refused on its own faults (tests, and the checks of `page load`).
@@ -484,6 +546,7 @@ impl Site {
             hosts: base.hosts.clone(),
             members: Some(members),
             directory: directory.map(|d| d.info.clone()),
+            made: directory.map_or(0, |d| d.made),
             mismatch,
             directory_problem: None,
         }
@@ -493,6 +556,18 @@ impl Site {
     #[must_use]
     pub fn directory(&self) -> Option<&DirectoryInfo> {
         self.directory.as_ref()
+    }
+
+    /// How old the `directory.json` of this view is at `now`, in whole seconds from its `as_of` (0 for one a little
+    /// ahead of the clock), if there is one.
+    #[must_use]
+    pub fn directory_age(&self, now: std::time::SystemTime) -> Option<u64> {
+        self.directory.as_ref().map(|_| u64::try_from(seconds(now).saturating_sub(self.made)).unwrap_or(0))
+    }
+
+    /// Say why a view without `directory.json` has none, when a later file was not taken either.
+    pub(crate) fn set_directory_problem(&mut self, why: String) {
+        self.directory_problem = Some(why);
     }
 
     /// What the two files say that the other does not know.
