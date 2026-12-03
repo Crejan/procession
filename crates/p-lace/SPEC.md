@@ -533,9 +533,10 @@ attention" view.
 | `event` | `event` (`reserved`, `released`, `handed-over`), `resource`, the reservation before and after | `{}` |
 
 Exit codes: 0 done; 1 refused (stdout `{"message": ...}`, shown to the
-caller as the reason); 2 the adapter cannot reach its target now (retry);
-anything else, a signal or the time limit: failed. Non-JSON output on
-exit 0 is a failure.
+caller as the reason); exit 1 without it is a failure; 2 the adapter cannot
+reach its target now (retry); anything else, a signal or the time limit:
+failed. Non-JSON output on exit 0 is a failure
+([`a-crash-of-an-adapter-is-a-failure-not-a-refusal`](../../doc/adr/a-crash-of-an-adapter-is-a-failure-not-a-refusal.md)).
 
 Every key and string an adapter writes keeps the text rule of
 `p_ermit::text`. The answer writer of `p-lace-adapter` writes nothing when
@@ -617,7 +618,8 @@ state says what it could do about it.
 
 As built: the order is strict per adapter and resource, so a row that needs
 attention holds back the later ones until an administrator of the resource
-has it tried again. Exit 1 on an event needs attention at once. The delays
+has it tried again. A refusal of an event (exit 1 with its message) needs
+attention at once. The delays
 between tries grow from 5 s to 5 min; a try cut off by a stop of the server
 counts as none. A row is written for an adapter that wants the event or is
 not described then; one that turns out not to want it drops it unasked.

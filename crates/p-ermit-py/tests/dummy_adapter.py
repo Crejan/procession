@@ -7,7 +7,6 @@ is there), `<resource>.foreign` (a login seen on the target), `event.exit` (the 
 
 import pathlib
 import sys
-import traceback
 
 import p_ermit
 from p_ermit import adapter, text
@@ -117,9 +116,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        # An exception nobody catches ends Python with code 1, which the contract reads as "refused".
-        traceback.print_exc()
-        sys.exit(3)
+    main()

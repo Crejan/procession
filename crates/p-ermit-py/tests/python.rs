@@ -156,9 +156,11 @@ fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
         std::fs::write(python.state("event.exit"), ending).unwrap();
         assert_eq!(event().outcome, expected);
     }
+    // An exception nobody catches: Python's code 1 without a message is a failure.
     std::fs::write(python.state("event.exit"), "3").unwrap();
     let ran = event();
-    assert!(matches!(ran.outcome, Outcome::Failed(_)) && ran.stderr.contains("the dummy fails"), "{ran:?}");
+    assert_eq!(ran.outcome, Outcome::Failed("exit code 1 without a message".to_owned()), "{ran:?}");
+    assert!(ran.stderr.contains("the dummy fails"), "{ran:?}");
 }
 
 #[test]

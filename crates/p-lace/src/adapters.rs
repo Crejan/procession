@@ -592,9 +592,11 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
         Ok(_) if too_much => Outcome::Failed("more than 1 MiB on standard output".to_owned()),
         Ok(status) => match status.code().and_then(|c| u8::try_from(c).ok()) {
             Some(EXIT_DONE) => Outcome::Done(stdout),
-            Some(EXIT_REFUSED) => {
-                Outcome::Refused(read_message(&stdout).unwrap_or_else(|| "no reason given".to_owned()))
-            }
+            // A crash ends many programs with 1: only an answer that says why is a refusal.
+            Some(EXIT_REFUSED) => read_message(&stdout).map_or_else(
+                || Outcome::Failed(format!("exit code {EXIT_REFUSED} without a message")),
+                Outcome::Refused,
+            ),
             Some(EXIT_UNREACHABLE) => {
                 Outcome::Unreachable(read_message(&stdout).unwrap_or_else(|| "no reason given".to_owned()))
             }

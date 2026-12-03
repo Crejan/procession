@@ -65,10 +65,8 @@ The end of the process is Python's: `SystemExit` runs `finally` blocks, and an
 adapter does not catch it. An adapter that prints to standard output spoils its
 answer.
 
-**An exception nobody catches ends Python with code 1, which the contract reads
-as "refused".** The package changes nothing of that: an adapter catches what it
-did not expect and ends with another code, as the dummy adapter does
-(`tests/dummy_adapter.py`).
+An exception nobody catches ends Python with code 1 and no answer on standard
+output, which the contract reads as a failure, not as a refusal.
 
 ## 6. Not offered
 

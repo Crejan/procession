@@ -29,7 +29,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Exit code: done.
 pub const EXIT_DONE: u8 = 0;
-/// Exit code: refused; standard output is `{"message": ...}`, shown to the caller as the reason.
+/// Exit code: refused; standard output is `{"message": ...}`, shown to the caller as the reason. Without it the core
+/// reads a failure.
 pub const EXIT_REFUSED: u8 = 1;
 /// Exit code: the adapter cannot reach its target now; to be tried again.
 pub const EXIT_UNREACHABLE: u8 = 2;

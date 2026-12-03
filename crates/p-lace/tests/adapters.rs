@@ -275,6 +275,48 @@ fn exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says() {
 }
 
 #[test]
+fn exit_1_is_a_refusal_only_with_a_message_and_else_a_failure_that_is_retried() {
+    let dir = private_dir();
+    let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();
+    let w = World::new(dir, config, 2, json!({"fixture": {}}));
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let refusal = r#"echo '{"schema_version":1,"message":"the desk is locked"}'; exit 1"#;
+    let act = |script: &str| {
+        std::fs::write(w.path("act.sh"), script).unwrap();
+        let end = match w.core.act(&alice(), "ws01", "fixture", "go", &json!({}), t(2)) {
+            Err(e @ Error::Adapter { .. }) => (e.code().unwrap(), e.to_string()),
+            other => panic!("{other:?}"),
+        };
+        let history = w.core.history("ws01").unwrap();
+        let recorded = history.iter().rfind(|e| e.kind == EventKind::Acted).unwrap().detail.clone().unwrap();
+        (end.0, end.1, recorded)
+    };
+    // Nothing on standard output (a shell's `set -e`), text that is no answer, an answer without a message.
+    for script in ["set -e\nfalse", "echo boom; exit 1", r#"echo '{"schema_version":1}'; exit 1"#] {
+        let (code, why, recorded) = act(script);
+        assert_eq!(code, Code::AdapterFailed, "{script}: {why}");
+        assert!(why.contains("exit code 1 without a message"), "{script}: {why}");
+        assert_eq!(recorded, "fixture go: failed", "{script}");
+    }
+    let (code, why, recorded) = act(refusal);
+    assert_eq!((code, recorded.as_str()), (Code::AdapterRefused, "fixture go: refused"), "{why}");
+    assert!(why.contains("the desk is locked"), "{why}");
+
+    // An event: tried again as any failure is, and needing attention only when the tries run out.
+    std::fs::write(w.path("act.sh"), "exit 1").unwrap();
+    w.core.release(&alice(), r.id, t(3)).unwrap();
+    assert_eq!(w.round(t(4)), [Delivered::Later]);
+    assert_eq!(w.outbox()[0].error, "failed: exit code 1 without a message");
+    let later = t(4) + SignedDuration::from_hours(1);
+    assert_eq!(w.round(later), [Delivered::Attention]);
+    // With a message it needs attention at once, from the first try.
+    std::fs::write(w.path("act.sh"), refusal).unwrap();
+    w.core.retry_delivery(&boss(), "ws01", w.outbox()[0].seq, later).unwrap();
+    assert_eq!(w.round(later), [Delivered::Attention]);
+    assert_eq!(w.outbox()[0].error, "refused: the desk is locked");
+}
+
+#[test]
 fn a_secret_url_goes_to_the_caller_and_nowhere_else() {
     let dir = private_dir();
     let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();

@@ -8,7 +8,7 @@ a binding: [`python-binding-of-p-ermit`](../../doc/adr/python-binding-of-p-ermit
 An adapter written with it:
 
 ```python
-import sys, traceback
+import sys
 from p_ermit import adapter
 
 def main():
@@ -18,11 +18,7 @@ def main():
         ...
     adapter.refuse("not built")
 
-try:
-    main()
-except Exception:
-    traceback.print_exc()
-    sys.exit(3)
+main()
 ```
 
 [`tests/dummy_adapter.py`](tests/dummy_adapter.py) is a whole one.
