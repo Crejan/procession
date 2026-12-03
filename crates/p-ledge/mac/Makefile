@@ -8,6 +8,9 @@
 #   make dialog                build/pledge-dialog, the window that shows a request
 #   make dialog-scripted       build/pledge-dialog-scripted, without a window, answered by a script, for the tests
 #   make dialog-drive          build/pledge-dialog-drive, which speaks to a dialog program by hand
+#   make spike TEAM_ID=... SPIKE_ID=...
+#                              build/xpc-spike-listen and build/xpc-spike-send, the launch agent's property list and
+#                              get-task-allow.plist: the spike of the holder over XPC (spike/)
 #   make test                  the tests; they start neither program, no window and nothing of the keychain
 #   make clean                 removes build/
 #
@@ -19,6 +22,9 @@ SWIFTFLAGS ?=
 TEAM_ID ?=
 # pledge's code signing identifier: the holder answers no other program. There is no default.
 CALLER_ID ?=
+# An identifier for one run of the spike, in reverse-DNS form: the sender is signed under it, the listener under
+# SPIKE_ID.listener. There is no default.
+SPIKE_ID ?=
 
 B = build
 # The calls that make an access list have been deprecated since macOS 10.10; every other warning is an error.
@@ -47,7 +53,14 @@ DIALOG_TESTS = $(CURDIR)/tests/Harness.swift $(wildcard $(CURDIR)/tests/dialog/*
 
 DIALOG = $(B)/pledge-dialog
 
-.PHONY: all program fake drive dialog dialog-scripted dialog-drive test clean FORCE
+# The spike. It takes the requirement's text from the holder's sources, so that what it shows holds of that text.
+SPIKE = $(CURDIR)/spike
+SPIKE_SHARED = $(SRC)/BuildSignature.swift $(SRC)/Caller.swift $(SPIKE)/Shared.swift
+SPIKE_BUILD = $(SPIKE_SHARED) $(B)/SpikeBuild.swift
+SPIKE_SERVICE = $(SPIKE_ID).listener
+SPIKE_PLIST = $(B)/$(SPIKE_SERVICE).plist
+
+.PHONY: all program fake drive dialog dialog-scripted dialog-drive spike test clean FORCE
 
 all: program fake drive dialog dialog-scripted dialog-drive
 
@@ -106,6 +119,28 @@ $(DIALOG)-drive: $(DIALOG_CODEC) $(DIALOG_DRIVE) Makefile
 $(B)/dialog-tests: $(DIALOG_CODEC) $(DIALOG_TESTS) Makefile
 	@mkdir -p $(B)
 	$(SWIFTC) -Onone $(FLAGS) $(DIALOG_CODEC) $(DIALOG_TESTS) -o $@
+
+# Written again only when the team or the identifier is another one.
+$(B)/SpikeBuild.swift: FORCE
+	@printf '%s\n' '$(TEAM_ID)' | LC_ALL=C grep -qx '[A-Z0-9]\{10\}' || { echo 'TEAM_ID is required: ten capital letters or digits'; exit 1; }
+	@case '$(SPIKE_ID)' in *[!A-Za-z0-9.-]*) echo 'SPIKE_ID is letters, digits, dots and hyphens'; exit 1 ;; *[A-Za-z]*) ;; *) echo 'SPIKE_ID is required'; exit 1 ;; esac
+	@mkdir -p $(B)
+	@printf 'let spikeTeam = "%s"\nlet spikeIdentifier = "%s"\n' '$(TEAM_ID)' '$(SPIKE_ID)' > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
+$(B)/xpc-spike-listen: $(SPIKE_BUILD) $(SPIKE)/listen/main.swift $(SPIKE)/Xpc.h Makefile
+	$(SWIFTC) -O $(FLAGS) -import-objc-header $(SPIKE)/Xpc.h $(SPIKE_BUILD) $(SPIKE)/listen/main.swift -o $@
+
+$(B)/xpc-spike-send: $(SPIKE_BUILD) $(SPIKE)/send/main.swift $(SPIKE)/Xpc.h Makefile
+	$(SWIFTC) -O $(FLAGS) -import-objc-header $(SPIKE)/Xpc.h $(SPIKE_BUILD) $(SPIKE)/send/main.swift -o $@
+
+# launchd takes no property list that its group or others can write.
+spike: $(B)/xpc-spike-listen $(B)/xpc-spike-send
+	@sed -e 's|@SERVICE@|$(SPIKE_SERVICE)|g' -e 's|@PROGRAM@|$(CURDIR)/$(B)/xpc-spike-listen|g' \
+		-e 's|@LOG@|$(CURDIR)/$(B)/spike.log|g' $(SPIKE)/listener.plist.in > $(SPIKE_PLIST)
+	@cp $(SPIKE)/get-task-allow.plist $(B)/get-task-allow.plist
+	@chmod 644 $(SPIKE_PLIST) $(B)/get-task-allow.plist
+	@echo 'wrote $(SPIKE_PLIST) and $(B)/get-task-allow.plist'
 
 test: $(B)/holder-tests $(PROGRAM)-no-team fake $(B)/dialog-tests dialog dialog-scripted
 	$(B)/holder-tests
