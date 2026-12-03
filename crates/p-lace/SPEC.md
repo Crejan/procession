@@ -416,7 +416,10 @@ named `place_<capability>_<action>`; the mapping is spaces to `_` only, so
 `-` stays (`place_dcv_connect-new`). An action whose words are not valid
 action words (`[a-z][a-z0-9-]*`), or whose tool name is the same as
 another's, is not offered, and place logs it. Its rating is the one the
-action declares. An action whose result is `secret-url` is not offered as
+action declares. A parameter with choices from the register (7.2) is
+offered as a string whose description says that the values come from the
+resource; `rate` and `perform` refuse another value, which they see from
+the register alone. An action whose result is `secret-url` is not offered as
 a tool: a connect link is a bearer secret and does not belong in a
 model's context. The parameters of a call are a list of strings,
 `resource` first. An adapter action's parameters are offered over MCP
@@ -591,14 +594,63 @@ As built, where the table says no more:
   text the UI shows before running it), and optionally `params_order`:
   the names of the parameters, in the order a flat list of strings
   carries them, never the member order of the JSON object. An action
-  without it is not offered over MCP.
+  without it is not offered over MCP. Optionally `choices` (below).
 - `events`: which events the adapter wants.
 
-The core checks `requires` and validates `params` against the schema
-before it calls `act`; the adapter checks again what it relies on. A
+The core checks `requires` and validates `params` against the schema and
+the choices before it calls `act`; the adapter checks again what it
+relies on. A
 `secret-url` result goes to the caller only: never stored, never logged,
 never in an event, never over MCP. The UI opens a `url` or `secret-url`
 in a new window, or copies it.
+
+**Choices from the register**
+([`an-actions-choices-come-from-the-register`](../../doc/adr/an-actions-choices-come-from-the-register.md)).
+One `describe` holds one schema for every resource and caller. An action
+may therefore name in `choices`, for a parameter of type `string`, the
+sources whose values, joined in order and without repeats, are the only
+values the parameter may take:
+
+```json
+{"name": "start", "title": "Start desktop", "requires": "holder-or-sharee",
+ "params": {"type": "object",
+            "properties": {"session": {"type": "string"}, "as": {"type": "string"}},
+            "required": ["as"]},
+ "choices": {"session": [{"from": "settings", "pointer": "/sessions"}],
+             "as": [{"from": "holder"}, {"from": "settings", "pointer": "/accounts"}]},
+ "result": "none", "params_order": ["as", "session"],
+ "rating": {"exposure": "internal", "damage": "recoverable", "disruption": "brief"}}
+```
+
+| `from` | Values |
+|---|---|
+| `settings` | the array of strings at the JSON pointer `pointer` in the resource's settings of this capability; nothing if it is absent or not an array of strings |
+| `holder` | the login of the holder of the reservation the action concerns |
+| `caller` | the caller's login |
+
+The reservation an action concerns is the one the accounts of
+`reservation_logins` go to: the caller's own, else the one shared with
+the caller, else the resource's only one; with none, `holder` gives
+nothing.
+
+- A `describe` is refused (the adapter shown as broken) if `choices` names
+  a parameter that is not a property of type `string`, a source that is
+  not in the table or has a member it does not take, a pointer that is not
+  a JSON pointer or breaks the text rule, or more than 64 sources for one
+  parameter.
+- The core resolves the choices when it builds a panel for a viewer and
+  again before it calls `act`, in the transaction that checks `requires`
+  and reads what the adapter is sent. A value outside them is refused as
+  `invalid` before the adapter runs, as a value that breaks the schema is;
+  the schema holds beside them.
+- With no choice left the parameter cannot be given: if it is required,
+  the action is shown without a button and refused when called.
+- The settings schema an adapter declares should make a pointed-to array
+  an array of strings, so that an import with something else is refused
+  and not seen first as an empty choice.
+- The adapter's second check, `check_params` of `p-lace-adapter` and of
+  the Python package, takes the call and runs the same resolver on its
+  resource, reservations and caller.
 
 `describe` is read at start and on `SIGHUP` (which reads the `[adapters]`
 tables of the settings again and nothing else). An adapter whose `describe`
@@ -637,8 +689,14 @@ calls at once (default 8).
 For each capability of a resource, the resource page shows a panel: the
 status fields with their titles and types, and one button per action the
 viewer may run (by `requires`); an action with parameters opens a form
-built from its schema; a `confirm` text is asked first; the result is
-shown, opened or copied by its kind. The same action is
+built from its schema, in which a parameter with choices from the
+register (7.2) is a choice, as an `enum` is, and one that has none has no
+input, or leaves the action without a button where it is required; a
+`confirm` text is asked first; the result is shown, opened or copied by
+its kind. A panel of the API gives the choices per parameter in the
+action's `choices`. Over MCP such a parameter stays a string, the tool's
+description says that its values come from the resource, and `rate` and
+`perform` check them (6.1). The same action is
 `POST /api/v1/resources/<id>/actions/<capability>/<action>` and, unless
 its result is secret, the MCP tool `place_<capability>_<action>`. Nothing
 in the core, the templates or the API names a capability other than
@@ -858,7 +916,7 @@ truth for who holds the workstation.
 
 | Action | requires | params | result | Does |
 |---|---|---|---|---|
-| `start` | `holder-or-sharee` | `session` (enum from the resource's `dcv.sessions`), `as` (enum: the holder's login and `dcv.accounts`) | `none` | `ssh <manager>@<host> sudo -n <claim_helper> --user <login> --duration <token_ttl> --email <mail> --name <name> [--shared-with <mails>] [--session <s>]`; returns `reservation_logins` = `[as]` when `as` is a shared account |
+| `start` | `holder-or-sharee` | `session` (string; choices: the settings at `/sessions`, that is `dcv.sessions`), `as` (string, required; choices: the holder, the settings at `/accounts`) | `none` | `ssh <manager>@<host> sudo -n <claim_helper> --user <login> --duration <token_ttl> --email <mail> --name <name> [--shared-with <mails>] [--session <s>]`; returns `reservation_logins` = `[as]` when `as` is a shared account |
 | `connect` | `holder-or-sharee` | none | `secret-url` | the same claim again (the protocol mints a fresh token and keeps the session); the URL built from the helper's `host` and `token` as the protocol states (`#console` in the fragment) |
 | `stop` | `holder` | none | `none` | `sudo -n <release_helper>`: the desktop ends, the reservation stays; `confirm` says unsaved work is lost |
 | `adopt` | `admin` | none | `none` | shown only on drift; asks the core to adopt (10.3) |
@@ -1107,7 +1165,9 @@ pam_services = ["sshd", "gdm-password"]
   route.
 - Adapter contract, against the dummy adapter and fixture adapters written
   as shell scripts:
-  each verb's input; exit codes 0, 1, 2, other; time limit kills the
+  each verb's input; a value outside the register's choices refused before
+  `act`, and the dummy adapters taking what the core offers; exit codes 0,
+  1, 2, other; time limit kills the
   process group; oversized and non-JSON output; a broken `describe`;
   `requires` and parameter schema enforced before `act`; a `secret-url`
   in no event, log line or MCP tool list; outbox order and retry; the UI
@@ -1174,15 +1234,6 @@ release (approval system, section 9).
 
 Found when the contract was built; none is decided. Each has proposed text.
 
-- An adapter has one `describe`, so an action's schema cannot hold choices
-  that differ by resource or caller (10.2: `session` from the resource's
-  `dcv.sessions`, `as` from the caller and `dcv.accounts`). With what is
-  built such a parameter can only be a string the adapter checks, shown as a
-  text field. Proposed: an action names, per string parameter, the sources
-  of its choices (the resource's settings at a JSON pointer, the holder, the
-  caller), and the core fills and checks them from the register
-  ([`an-actions-choices-come-from-the-register`](../../doc/adr/an-actions-choices-come-from-the-register.md),
-  status proposed).
 - 10.2's action `adopt` has no way to ask the core to adopt. As built the
   core's own page offers on drift to record the person as holder, and an
   adapter declares no such action. Proposed, as 3.3 and 10.3 already have

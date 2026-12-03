@@ -14,7 +14,7 @@ from p_ermit import adapter
 def main():
     call = adapter.read_call(sys.argv, sys.stdin)
     if call.verb == "act":
-        adapter.check_params(DESCRIPTION, call.action, call.params)
+        adapter.check_params(DESCRIPTION, call)
         ...
     adapter.refuse("not built")
 

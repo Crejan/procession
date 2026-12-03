@@ -3,8 +3,9 @@
 The adapter contract of `place`
 ([`crates/p-lace/SPEC.md`, section 7](../p-lace/SPEC.md#7-the-adapter-contract))
 as a library: the wire format of the four verbs, `describe` read and checked,
-an action's parameters against its JSON Schema, and the answer written by the
-text rule. The core of place, its dummy adapter and any other program in Rust
+an action's parameters against its JSON Schema and its choices from the
+register (`Describe::check_params` takes the call), and the answer written by
+the text rule. The core of place, its dummy adapter and any other program in Rust
 read and write the contract with this one crate. It starts no process and holds
 no server code.
 

@@ -2,7 +2,7 @@
 id: an-actions-choices-come-from-the-register
 title: An adapter action names where a parameter's choices come from, and the core fills them per resource and caller from the register
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # An adapter action names where a parameter's choices come from, and the core fills them per resource and caller from the register
@@ -52,7 +52,8 @@ target-side list can come later as C, beside B, if an adapter needs one.
 
 ## Decision
 
-Proposed: option B.
+Decided by the operator on 2026-12-03, option B ("Q1: B, the choices come
+from the register").
 
 An action may carry `choices`: for a parameter of type `string`, the list
 of sources whose values, joined in order and without repeats, are the only
