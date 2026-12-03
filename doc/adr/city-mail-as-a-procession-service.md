@@ -27,7 +27,10 @@ What waits on them is under "What still waits" below. The entry's
 narrowable positions (step 7) and the listing's anchoring of every catalogue
 pattern (step 3) are written out in this form after the builders' questions.
 They follow from `doc/approval-formats.md` and the decisions below, and they
-add no decision.
+add no decision. What gc 1.5.1 hands to bd, what the catalogue's patterns
+hold against it, what sudo's log shows of a mail and the runner's own checks
+are written in after the builder of step 4 measured them on a throwaway
+city; they add no decision either.
 
 What the city mail is (gc 1.5.1, read from `gc mail --help` and the help
 of each subcommand, and from the supervisor's `/openapi.json`, on
@@ -452,6 +455,93 @@ Each value is the worst case. Q2 and Q3 decide the damage and the exposure.
   addressed to `human`; `send` passes `--from human`; `reply` checks that
   `to` is the sender of the mail replied to; after `reply` the runner reads
   the new message back and reports `failed` if its sender is not `human`.
+  The runner refuses to run as root or as another account than the
+  catalogue's, and holds every parameter to the catalogue itself (number,
+  length, pattern, no control or bidirectional character) without relying on
+  the service. It starts gc with no standard input and with `HOME`, `PATH`
+  and `GC_DISABLE_USAGE_METRICS=1` only; `HOME` is a site value of the
+  catalogue (`catalogues.mail.home`), since gc needs it.
+- **What a write answers.** `mail_send` and `mail_reply` answer with the new
+  message's identifier only. The catalogue has the six tools above and no
+  status verb.
+
+### What gc 1.5.1 hands to bd, and what the patterns hold
+
+Measured by the builder of step 4 on a throwaway city with gc 1.5.1 and a bd
+store, never the workspace's city, on 2026-12-03:
+
+- gc hands a mail's subject to `bd create` as a word of its own, and bd reads
+  a subject that begins with `-` as a flag: `--title=...` replaced the title;
+  `--priority=0`, `-p0`, `--help`, `-`, `--` and `-x y` made the command fail.
+  A subject `a subject --priority=0` arrived as written, so the subject is one
+  word, not text a shell splits.
+- gc hands the body to bd as an option's value: a body `--priority=0`,
+  `--notify` or `@/etc/hostname` arrived as written. A body that is `-` alone
+  is read by bd as standard input.
+- gc takes a subject and a body only as arguments (`-s`, `-m`, or the
+  positional `<body>` of `send`; `gc mail send --help` and `gc mail reply
+  --help`), never from a file or standard input.
+
+What holds:
+
+- **Between the runner and gc no pattern is needed.** Every value is bound
+  to its option (`--to=`, `--subject=`, `--message=`) or stands after `--`,
+  so gc's own parsing reads no value as a flag.
+- **The subject's pattern, `[^\s-].*`, keeps the command safe; it does not
+  only narrow it.** It refuses a subject that begins with `-` or with white
+  space (`\s` of the `regex` crate is Unicode's White_Space). The subject is
+  the one position where a pattern carries the command's safety, the
+  exception to the rule "Argument vector" above, and the catalogue's code and
+  `SPEC.md` say so.
+- **A paragraph's pattern, `.*[^\s-].*`,** refuses a paragraph of white space
+  and `-` only. Each paragraph is a line, so the body as a whole is never `-`
+  alone; the runner starts gc with no standard input as well.
+- **The identifier and the address** begin with a letter or digit by their
+  patterns, so neither is read as a flag wherever gc puts it. Whether gc
+  hands them to bd as words of their own was not measured and does not
+  change this.
+- **A narrowing cannot widen it.** pledge checks a delegation's narrowing
+  first, and the core checks the catalogue's pattern after it, whatever the
+  narrowing admits.
+
+What no pattern closes:
+
+- **A release of gc.** The bound is fitted to how gc 1.5.1 calls bd. A gc that
+  hands the body, or another value, to bd as a word of its own would let a
+  value that begins with `-` be read as a flag; the paragraph's pattern admits
+  a leading `-` on purpose (a list item). The service's city check, which runs
+  the runner against real `gc mail`, is what shows it, and it runs again with
+  a new gc before the service uses it.
+- **gc's resolution of an address.** gc resolves `to` when it sends and may
+  deliver under the recipient's canonical name. A pattern or a narrowing holds
+  the address as written, not whom gc resolves it to; who stands behind an
+  alias is the city's configuration.
+
+### What sudo's log shows of a mail
+
+sudo logs the command line, the runner's parameters included, so the subject
+and body of each mail sent or replied stand in the guest's sudo log, under
+the service's account. The process list shows them to every local account
+while the runner and gc run, and gc's call of bd shows them again.
+
+This is a consequence of Q1b 1, recorded, not a reason to pass subject and
+body another way:
+
+- The process list cannot be closed by the service: gc takes subject and body
+  only as arguments and hands them to bd as arguments. Passing the parameters
+  to the runner on standard input would take them out of sudo's log only.
+- Those who read them there learn nothing they cannot read already: every
+  agent of the city reads the store, root reads both, and by its own
+  description the supervisor's API serves the mail to any process on the
+  guest (Context).
+- The project keeps sudo's log of an approved run on purpose: probe refuses
+  `run command` because the detour would hide the command from that log
+  (`crates/p-robe/SPEC.md`). Here it is the guest's record of what went out
+  as `human`, beside the service's log.
+
+What it leaves open: the log keeps a mail's text as long as the site keeps
+its auth log, and the text reaches any host the site forwards that log to.
+The fundament role (step 5) says whether c-it-work forwards it.
 
 ### The Mac
 
@@ -519,7 +609,7 @@ others are runs and hand checks.
    of its listing change, by the anchoring.
 4. **The command service, a new crate, with the mail catalogue.** The
    general part: settings as JSON (which catalogues are on, the city's path,
-   the run-as account), the runner entry `<service> run <catalogue> <verb>`,
+   the run-as account and its home), the runner entry `<service> run <catalogue> <verb>`,
    the environment it builds, the setup step, a unit and an example settings
    file. The mail catalogue: six tools with their patterns and ratings, the
    argument vectors, the runner's checks, `reply`'s `to`, the parser of gc's
@@ -610,6 +700,11 @@ engine's standard ones.
 - The service entry gets an optional member `narrowable` at `v` 1; broker,
   pledge and the command service take its reader together, and an entry
   without it is unchanged.
+- The service's safety from bd's flags rests on how gc calls bd; a gc
+  upgrade on the city guest is followed by the service's city check against
+  the new gc.
+- A mail's subject and body stand in the guest's sudo log and, while it
+  runs, in its process list.
 - The first cut's broker and the Mac's key holder and dialog are on this
   MVP's path and get their first run with it, unless the first cut runs
   them first.
@@ -623,6 +718,10 @@ engine's standard ones.
   `human` needs a change in gc; until then the operator's approval record
   and the service's log, both under the call's identifier, tell an approved
   mail from another after the fact.
+- gc 1.5.1 hands a subject to `bd create` as a word of its own, so a subject
+  that begins with `-` is read by bd as a flag for every agent of the city
+  that runs `gc mail send -s` or `gc mail reply -s`, not only for this
+  service. That is gc's to change.
 
 ### Not verified
 
@@ -647,5 +746,11 @@ engine's standard ones.
 - That no reader of the service entry runs outside this workspace, on which
   keeping `v` at 1 rests, is taken from "Nothing of it has run on a host"
   above; no host was looked at.
+- That gc calls bd without a shell: gc's source was not read, and no subject
+  with `'`, `$(` or a backquote was sent. A subject with spaces arrived as
+  one word.
+- Whether gc trims a subject's leading white space; the pattern refuses it
+  either way.
+- Whether c-it-work forwards the auth log off the host.
 - Whether p-layer's patterns compile under the `regex` crate, and whether a
   document over 4 KiB stops a service at its start, were not checked.
