@@ -13,6 +13,8 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [pact, the agent's signer](../../crates/p-act/doc/pact.md) | Explanation | `crates/p-act/doc/pact.md` |
 | [p-age - specification](../../crates/p-age/SPEC.md) | - | `crates/p-age/SPEC.md` |
 | [p-ermit](../../crates/p-ermit/README.md) | - | `crates/p-ermit/README.md` |
+| [p-ermit-py](../../crates/p-ermit-py/README.md) | - | `crates/p-ermit-py/README.md` |
+| [p-ermit-py - specification](../../crates/p-ermit-py/SPEC.md) | - | `crates/p-ermit-py/SPEC.md` |
 | [p-lace - specification](../../crates/p-lace/SPEC.md) | - | `crates/p-lace/SPEC.md` |
 | [p-lace-adapter](../../crates/p-lace-adapter/README.md) | - | `crates/p-lace-adapter/README.md` |
 | [p-layer](../../crates/p-layer/README.md) | - | `crates/p-layer/README.md` |

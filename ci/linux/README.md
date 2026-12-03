@@ -271,6 +271,7 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 |---|---|
 | `PACT_REQUIRE_TCP=1` | `crates/p-act/src/pact/http.rs`: binding a TCP port (the http and https tests). `crates/p-act/tests/pact_cli.rs`: binding a Unix socket (`pact serve`). `crates/p-ermit/src/peer.rs`: binding a Unix socket (the kernel's list of a peer's groups, SO_PEERGROUPS) |
 | `P_ERMIT_REQUIRE_PTY=1` | `crates/p-ermit/src/pty.rs`: opening a pseudo-terminal (and every test of another crate that goes through it) |
+| `P_ERMIT_REQUIRE_PYTHON=1` | `crates/p-ermit-py/tests/python.rs`: a `python3` of 3.12 or later (in the image: Debian's `python3`) |
 | `PLEDGE_REQUIRE_SSHD=1` | `crates/p-ledge/tests/real_programs.rs`: the login with the real `ssh` through pledge to a local `sshd`. Needs a TCP port, `/usr/sbin/sshd` (hence `openssh-server` in the image; it is never started as a service) and `$USER` |
 | `PRESERVE_TESTS_STRICT=1` | `crates/p-reserve/tests/repo.rs`: file names that are not UTF-8. `crates/p-reserve-core/tests/engine.rs`: the `restic` binary, and file names that are not UTF-8. Both behind the engine's features, in the step `reserve-engine` |
 | `PLACE_TESTS_STRICT=1` | `crates/p-lace/tests/identity.rs`: peer credentials (SO_PEERCRED) are supported, and the running uid has an account |
@@ -279,8 +280,8 @@ Set in `inside/common.sh` (`STRICT_ENV`), for the three test runs, the guard, `p
 
 **There is no one variable for all crates.** Each crate reads its own, and only its own: p-lace reads `PLACE_TESTS_STRICT`
 and nothing else (not `PACT_REQUIRE_TCP`, although some of its skips are about binding a socket); p-act and p-ermit's
-socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
-p-reserve-core `PRESERVE_TESTS_STRICT`; p-layer `PLAYER_TESTS_STRICT`; p-usher `PUSHER_TESTS_STRICT`. The semantics differ too: the two `REQUIRE` variables of p-act and p-ermit count
+socket tests read `PACT_REQUIRE_TCP`; p-ermit's pty tests `P_ERMIT_REQUIRE_PTY`; p-ermit-py `P_ERMIT_REQUIRE_PYTHON`; p-ledge `PLEDGE_REQUIRE_SSHD`; p-reserve and
+p-reserve-core `PRESERVE_TESTS_STRICT`; p-layer `PLAYER_TESTS_STRICT`; p-usher `PUSHER_TESTS_STRICT`. The semantics differ too: the `REQUIRE` variables of p-act, p-ermit and p-ermit-py count
 empty and `0` as not set, the others count any value as set. The test steps set every variable of `STRICT_ENV` to `1` for
 the whole workspace run, so every crate that has a strict mode runs in it. A variable added in a crate would not be set here
 until it is added to `STRICT_ENV` (`inside/common.sh`): the list is kept by hand, checked against

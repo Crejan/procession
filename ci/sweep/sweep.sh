@@ -76,8 +76,10 @@ p-reserve-core|--features engine-rustic
 p-reserve|--features engine-rustic"
 
 # Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
-# PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE).
+# PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE). P_ERMIT_REQUIRE_PYTHON is set on Linux only: the Mac's own
+# python3 may be older than 3.12.
 strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
+[ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1"
 umask 022
 
 # p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.
@@ -151,7 +153,7 @@ else
       *.md) docs="$docs $f" ;;
       crates/*/*) c=${f#crates/}; c=${c%%/*}
         case " $changed " in *" $c "*) ;; *) changed="$changed $c" ;; esac ;;
-      ci/*|Cargo.toml|Cargo.lock|rustfmt.toml) infra="$infra $f" ;;
+      ci/*|.cargo/*|Cargo.toml|Cargo.lock|rustfmt.toml) infra="$infra $f" ;;
       *) docs="$docs $f" ;;
     esac
   done

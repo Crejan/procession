@@ -1,0 +1,6 @@
+# For crates/p-ermit-py, the one crate with PyO3: it is an extension module, which links no libpython (the interpreter
+# that loads it has the symbols), and its build asks no interpreter, so it is the same with and without one. Needed by
+# every cargo call over the workspace, so it is here and not in maturin's settings.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"
+PYO3_NO_PYTHON = "1"

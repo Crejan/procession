@@ -501,8 +501,8 @@ The cost is a process per call (milliseconds), which the call rates here
 The crate `p-lace-adapter` is the contract's wire format as code, shared by
 the core, by the dummy adapter the tests run against and by any adapter
 written in Rust; a program in another language reads and writes the same
-JSON. A binding of it for Python is decided and not built
-([`python-binding-of-p-ermit`](../../doc/adr/python-binding-of-p-ermit.md)).
+JSON, or uses the crate through the Python package of
+[`crates/p-ermit-py/SPEC.md`](../p-ermit-py/SPEC.md).
 The first adapter for a real target, `dcv` (section 10), lives in
 fundament and uses this contract and nothing else; a site may replace it
 with its own program.

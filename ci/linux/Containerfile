@@ -30,12 +30,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   restic                     p-reserve-core's engine tests (feature engine-rustic; not in the default run, see README.md)
 #   nodejs                     p-lace's tests: `node --check` on the page scripts (tests/ui.rs) and assets/app.js run by node
 #                              against stand-ins for the browser (tests/app_js.rs). Debian's package; no npm, nothing fetched by it.
+#   python3 python3-venv       p-ermit-py's tests load the built module (P_ERMIT_REQUIRE_PYTHON); the release's wheel is built
+#                              by a maturin installed into a venv (ci/package/wheel.sh)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git \
       openssh-client openssh-server openssl \
       sudo util-linux bsdutils procps passwd login hostname \
-      rsyslog restic nodejs \
+      rsyslog restic nodejs python3 python3-venv \
  && rm -rf /var/lib/apt/lists/*
 
 # Rust, one named version, for every account: rustup and the toolchain under /opt/rust (root's, readable by all).

@@ -1,0 +1,17 @@
+# The wheel of the Python package `p_ermit`, built by ci/package/wheel.sh with the maturin of ci/package/maturin.txt.
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "p-ermit"
+# A release's wheel has this version and `+g<commit, 12 characters>`: ci/package/wheel.sh writes it into its own copy.
+version = "0.1.0"
+description = "The checks of p-ermit and the adapter's side of place's adapter contract"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+
+[tool.maturin]
+module-name = "p_ermit"
+strip = true

@@ -1,0 +1,37 @@
+[package]
+name = "p-ermit-py"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "The Python package p_ermit: the checks of p-ermit and the adapter's side of place's adapter contract"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+publish = false
+
+[lib]
+# Not `p_ermit`: that is the Rust name of p-ermit. The Python module is `p_ermit` all the same.
+name = "p_ermit_py"
+# An extension module links no libpython, so no test binary of the library can be linked: the tests are Python programs
+# that load the built module (tests/python.rs). `rlib` is only there so that cargo builds the library, and with it the
+# module, before those tests; nothing links it.
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
+p-lace-adapter = { path = "../p-lace-adapter", version = "0.0.0" }
+# The stable ABI of Python 3.12: one build for every later Python.
+pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }
+serde = "1"
+# `float_roundtrip`: a number is read as the double nearest to what is written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[dev-dependencies]
+# The core's own runner of adapters: the tests let it run the Python dummy adapter.
+p-lace = { path = "../p-lace" }
+serde_json = "1"
+tempfile = "3"

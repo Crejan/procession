@@ -1,0 +1,171 @@
+//! The Python package, loaded by a Python 3.12 or later from the module cargo built: the core of place runs the Python
+//! dummy adapter (`dummy_adapter.py`) through every verb, and `traps.py` asks for what must be refused.
+//!
+//! The interpreter is `python3`, or what `P_ERMIT_PYTHON` names. Without a fitting one the tests print SKIPPED and
+//! pass, unless `P_ERMIT_REQUIRE_PYTHON` is set (empty and `0` are not).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use p_lace::adapters::{Adapters, Outcome, Ran};
+use p_lace::config::AdapterConfig;
+use p_lace_adapter::{Call, EventName, read_act, read_event, read_status};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct Python {
+    interpreter: String,
+    /// Holds the built module as `p_ermit.abi3.so`, and what a test writes.
+    dir: TempDir,
+}
+
+impl Python {
+    fn new() -> Option<Python> {
+        let interpreter = std::env::var("P_ERMIT_PYTHON").unwrap_or_else(|_| "python3".to_owned());
+        let fits = Command::new(&interpreter)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 12))"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !fits {
+            let required = std::env::var("P_ERMIT_REQUIRE_PYTHON").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "{interpreter} is no Python 3.12 or later");
+            eprintln!("SKIPPED: {interpreter} is no Python 3.12 or later");
+            return None;
+        }
+        // cargo builds the library before its tests, into the directory this test program lies in; the copy one level up
+        // is refreshed by `cargo build` only.
+        let deps = std::env::current_exe().unwrap().parent().unwrap().to_owned();
+        let built = deps.join(format!("{}p_ermit_py{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(&built, dir.path().join("p_ermit.abi3.so"))
+            .unwrap_or_else(|e| panic!("{}: {e}", built.display()));
+        Some(Python { interpreter, dir })
+    }
+
+    /// The command that runs a script of this directory with the module on the path.
+    fn command(&self, script: &str) -> Vec<String> {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(script);
+        vec![
+            "/usr/bin/env".to_owned(),
+            format!("PYTHONPATH={}", self.dir.path().display()),
+            self.interpreter.clone(),
+            "-B".to_owned(),
+            script.to_str().unwrap().to_owned(),
+        ]
+    }
+
+    fn state(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+}
+
+fn done(ran: Ran) -> Vec<u8> {
+    match ran.outcome {
+        Outcome::Done(stdout) => stdout,
+        other => panic!("{other:?}: {}", ran.stderr),
+    }
+}
+
+#[test]
+fn the_core_runs_the_python_dummy_adapter_through_the_contract() {
+    let Some(python) = Python::new() else { return };
+    let config: AdapterConfig = serde_json::from_value(json!({
+        "command": python.command("dummy_adapter.py"), "timeout": "30s", "state_dir": python.dir.path(),
+    }))
+    .unwrap();
+    let adapters = Adapters::new(&BTreeMap::from([("dummy".to_owned(), config)]), 2, 1, Duration::ZERO);
+    adapters.describe_all(Duration::from_secs(60));
+    let described = adapters.described("dummy").unwrap_or_else(|| panic!("{:?}", adapters.known("dummy")));
+    let describe = &described.describe;
+
+    let resource: p_lace_adapter::Resource = serde_json::from_value(json!({
+        "id": "ws01", "kind": "workstation", "name": "ws01", "labels": {}, "attributes": {},
+        "settings": {"label": "bench\u{202e}"},
+    }))
+    .unwrap();
+    let reservation: p_lace_adapter::Reservation = serde_json::from_value(json!({
+        "id": "r1", "holder": "alice", "holder_name": "", "holder_mail": "", "purpose": "", "until": null,
+        "since": "2027-01-15T08:00:00Z", "shared_with": [], "logins": [],
+    }))
+    .unwrap();
+
+    std::fs::write(python.state("ws01.in_use"), "").unwrap();
+    std::fs::write(python.state("ws01.foreign"), "mallory\u{1b}").unwrap();
+    let ran = adapters.call(
+        "dummy",
+        |config| Call::Status { config, resource: resource.clone(), reservations: vec![reservation.clone()] },
+        true,
+    );
+    let status = read_status(&done(ran), describe).unwrap();
+    assert!(status.in_use);
+    assert_eq!(status.foreign_holder.as_deref(), Some("mallory\\u{1b}"));
+    let shown = |name: &str| status.fields.get(name).map(String::as_str);
+    assert_eq!(shown("message"), Some("bench\\u{202e}"));
+    assert_eq!((shown("count"), shown("since")), (Some("1"), Some("2027-01-15T08:00:00Z")));
+
+    let act = |action: &str, params: Value| {
+        adapters.call(
+            "dummy",
+            |config| Call::Act {
+                config,
+                resource: resource.clone(),
+                reservations: vec![reservation.clone()],
+                action: action.to_owned(),
+                params,
+                caller: serde_json::from_value(json!({"login": "alice", "name": "", "mail": "", "groups": []}))
+                    .unwrap(),
+            },
+            true,
+        )
+    };
+    for (action, params, result, logins) in [
+        ("ping", json!({"note": "hi"}), Some("pong hi"), vec![]),
+        ("open", json!({}), Some("https://dummy.invalid/open/ws01"), vec![]),
+        ("link", json!({}), Some("https://dummy.invalid/link/ws01#not-a-real-token"), vec![]),
+        ("reset", json!({}), None, vec![]),
+        ("share account", json!({"as": "shared01"}), None, vec!["shared01"]),
+    ] {
+        let reply = read_act(&done(act(action, params)), describe.action(action).unwrap()).unwrap();
+        assert_eq!(reply.result.as_deref(), result, "{action}");
+        assert_eq!(reply.reservation_logins, logins, "{action}");
+    }
+    // The adapter's own second check, behind the core's.
+    let Outcome::Refused(why) = act("ping", json!({"note": 7})).outcome else { panic!("not refused") };
+    assert!(why.contains("params/note"), "{why}");
+
+    let event = || {
+        adapters.call(
+            "dummy",
+            |config| Call::Event {
+                config,
+                event: EventName::Released,
+                resource: resource.clone(),
+                before: Some(reservation.clone()),
+                after: None,
+            },
+            true,
+        )
+    };
+    read_event(&done(event())).unwrap();
+    for (ending, expected) in [
+        ("1", Outcome::Refused("the dummy refuses the event released".to_owned())),
+        ("2", Outcome::Unreachable("the dummy is away".to_owned())),
+    ] {
+        std::fs::write(python.state("event.exit"), ending).unwrap();
+        assert_eq!(event().outcome, expected);
+    }
+    std::fs::write(python.state("event.exit"), "3").unwrap();
+    let ran = event();
+    assert!(matches!(ran.outcome, Outcome::Failed(_)) && ran.stderr.contains("the dummy fails"), "{ran:?}");
+}
+
+#[test]
+fn what_breaks_a_rule_is_refused_and_a_refused_answer_writes_nothing() {
+    let Some(python) = Python::new() else { return };
+    let command = python.command("traps.py");
+    let out = Command::new(&command[0]).args(&command[1..]).arg(python.dir.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+}
