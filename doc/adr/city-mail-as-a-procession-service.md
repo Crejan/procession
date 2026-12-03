@@ -23,7 +23,11 @@ holder's allowlist of parents
 ([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md))
 and the grant's digest
 ([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)).
-What waits on them is under "What still waits" below.
+What waits on them is under "What still waits" below. The entry's
+narrowable positions (step 7) and the listing's anchoring of every catalogue
+pattern (step 3) are written out in this form after the builders' questions.
+They follow from `doc/approval-formats.md` and the decisions below, and they
+add no decision.
 
 What the city mail is (gc 1.5.1, read from `gc mail --help` and the help
 of each subcommand, and from the supervisor's `/openapi.json`, on
@@ -278,19 +282,49 @@ when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
   `arguments_ok` stays for what a pattern cannot say (an identifier that
   must exist, a recipient that must be the sender). The doc text of
   `ParamSpec` and `ToolSpec::param_pattern` that calls the pattern
-  description only changes with it. The listing gives the model the pattern
-  anchored, `^(?:<pattern>)$`, since a JSON Schema `pattern` matches a part;
-  for the model it stays description. Probe's pattern is already anchored
-  and is the class its own code checks, so probe's behaviour does not change.
-- **The service entry, version 2** (`doc/approval-formats.md`, section 13):
-  per action, the names of the positions a delegation may narrow, signed
-  with the entry. pledge needs them to turn `to` into a position. The
-  entry's reader refuses a member it does not know
-  (`crates/p-act/src/service_entry.rs:201`, `crates/p-act/src/object.rs:178`),
-  so the reader takes versions 1 and 2, and the broker, pledge and the
-  services take it with one release. The document's bound of 4 KiB
-  (`crates/p-act/src/service_entry.rs:25`) holds the mail's few names. The
-  call and the request do not change: parameters stay a list of strings.
+  description only changes with it. The listing gives the model every
+  catalogue pattern anchored, `^(?:<pattern>)$`, a position's pattern and
+  `ToolSpec::param_pattern` alike, since a JSON Schema `pattern` matches a
+  part; for the model it stays description. Probe's pattern is already
+  anchored and is the class its own code checks, so probe's behaviour does
+  not change; the two golden files of its listing
+  (`crates/p-robe/tests/golden/tools-list.txt`,
+  `tools-list.test-verbs.txt`) take the anchored form.
+- **The service entry's narrowable positions** (`doc/approval-formats.md`,
+  section 13): an optional member `narrowable`, per action the names of the
+  positions a delegation may narrow and the place each name gives, signed
+  with the entry. pledge needs them to turn `to` into a position. **The
+  entry stays at `v` 1, in `service-v1@procession`**: it is a form of stage
+  3, which is not declared done, and until then a change keeps `v` at 1
+  (`doc/approval-formats.md`, section 1, "The freeze"). The member is
+  written only by a service that has a narrowable position and is never
+  empty, so every other service's entry stays byte for byte as it is and a
+  broker of today reads it. A reader of today refuses an entry that carries
+  the member, since it refuses a member it does not know
+  (`crates/p-act/src/service_entry.rs:201`, `crates/p-act/src/object.rs:178`):
+  the broker, pledge and the command service take the reader with one
+  release. Keys and bounds:
+  - **Shape**: `{"mail send":{"to":0,"subject":1}}`, an object from the
+    action to an object from a position's name to its place. The formats
+    use no `null` (an absent member is left out, sections 10 and 12), and
+    the rule against a repeated member already makes the names of an
+    action unique; the reader adds that no two names give one place.
+  - **The action's key** is the action as a call names it (`mail send`),
+    not the tool's name: the call, pledge's check and the grant's digest
+    (if decided) all speak the action's words. `--narrow mail_send.to=...`
+    reaches the key by reading `_` as a space, which is exact, since an
+    action word holds no `_` (section 3) and neither a tool's nor a
+    position's name holds a `.`.
+  - **Bounds**: an action of the action grammar and at most 64 characters,
+    the tool name's bound (`crates/p-act/src/service/catalogue.rs:24`); a
+    name of the position-name grammar `[a-z][a-z0-9_]{0,31}`
+    (`crates/p-act/src/text.rs:28-36`); a place an integer from 0 to 63;
+    no empty object at either level. The document's bound of 4 KiB
+    (`crates/p-act/src/service_entry.rs:25`) stays and holds the mail's few
+    names. The writer takes names and places from the catalogue's
+    `ParamSpec`.
+  - The call and the request do not change: parameters stay a list of
+    strings.
 - **The reason `parameter-not-delegated`** in pledge's closed list
   (`crates/p-act/src/exchange.rs:85`) and in the coarse outcome the agent
   learns, as `refused/not-allowed` like `service-not-delegated`
@@ -298,15 +332,15 @@ when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
   it reads `unknown`.
 
 **The broker** (`crates/p-age`): it reads and verifies entries with the same
-function, so it takes the version 2 reader with its next release. It does
+function, so it takes the reader of `narrowable` with its next release. It does
 not learn the narrowing of a delegation, as it does not learn the service
 binding.
 
 **pledge** (`crates/p-ledge`):
 
 - **`agents start`** takes narrowings per service, action and position name,
-  only for a service pledge holds a good entry of whose version 2 names that
-  position as narrowable; a service named by URL alone (`--service
+  only for a service pledge holds a good entry of whose `narrowable` names
+  that position; a service named by URL alone (`--service
   host/name=url`) takes none, since pledge has no signed names for it. It
   refuses a pattern that does not compile under the engine's standard limits
   (Q8), before it asks or issues anything. Its question lists each narrowing
@@ -475,10 +509,12 @@ others are runs and hand checks.
 3. **p-act: the whole-value pattern check, and the catalogue's patterns as a
    check.** The one function (compile alone, `\A(?:...)\z`, the `regex`
    crate, bounds as parameters until Q8 fixes them); the core checks each
-   position's pattern before `arguments_ok` and `rate`; the listing sends it
-   anchored; the doc text of `ParamSpec` changes. Check: a pattern that
-   matches a part of a value refuses it; a pattern that tries to close its
-   group does not compile; probe's tests pass unchanged.
+   position's pattern before `arguments_ok` and `rate`; the listing sends
+   every catalogue pattern anchored, `param_pattern` included; the doc text
+   of `ParamSpec` changes. Check: a pattern that matches a part of a value
+   refuses it; a pattern that tries to close its group does not compile;
+   probe's checks of values pass unchanged, and only the two golden files
+   of its listing change, by the anchoring.
 4. **The command service, a new crate, with the mail catalogue.** The
    general part: settings as JSON (which catalogues are on, the city's path,
    the run-as account), the runner entry `<service> run <catalogue> <verb>`,
@@ -496,9 +532,9 @@ others are runs and hand checks.
    send to the mayor, reply; one call declined, one left to expire, one
    call from another person's agent refused. After it the operator closes
    the SSH exception in the agent's sandbox.
-7. **p-act and the broker: the service entry version 2 and the reason
-   `parameter-not-delegated`.** The reader of versions 1 and 2, the
-   narrowable names per action, the writer in the service layer, section 13
+7. **p-act and the broker: the service entry's member `narrowable` and the
+   reason `parameter-not-delegated`.** The reader with and without the
+   member, the writer in the service layer, section 13
    of `doc/approval-formats.md`, the closed list and the coarse outcome. The
    broker takes it by rebuilding. Can be built beside 4.
 8. **pledge: the narrowing.** `agents start` and its question, the store,
@@ -561,14 +597,17 @@ engine's standard ones.
 - A position's pattern in every catalogue on the shared layer is now a check
   by the core; a service whose pattern was written for a model and not for
   the `regex` crate refuses at its start or refuses values it took before.
-  On `agent/main` only probe sets one, and probe's is anchored and the same
-  class its code checks.
+  On `agent/main` probe sets a `param_pattern`, and p-layer's service sets
+  position patterns (its change tools, `crates/p-layer/src/service/change.rs`)
+  and a `param_pattern` (its threads, `crates/p-layer/src/service/mod.rs`);
+  each is anchored, and probe's is the same class its code checks.
 - With Q2 decided, a mail as `human` can go out unasked under a raised
   ceiling; it is recorded on the Mac under the call's identifier, and the
   service's log carries the same identifier. Before step 9 the ceiling stays
   at its default for this service.
-- The service entry gets a version 2; broker, pledge and services take its
-  reader together.
+- The service entry gets an optional member `narrowable` at `v` 1; broker,
+  pledge and the command service take its reader together, and an entry
+  without it is unchanged.
 - The first cut's broker and the Mac's key holder and dialog are on this
   MVP's path and get their first run with it, unless the first cut runs
   them first.
@@ -603,3 +642,8 @@ engine's standard ones.
   be reached from the Mac on a new port.
 - The size of the general service: not estimated beyond the first form's
   comparison with `player`'s service part.
+- That no reader of the service entry runs outside this workspace, on which
+  keeping `v` at 1 rests, is taken from "Nothing of it has run on a host"
+  above; no host was looked at.
+- Whether p-layer's patterns compile under the `regex` crate, and whether a
+  document over 4 KiB stops a service at its start, were not checked.

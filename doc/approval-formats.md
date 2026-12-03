@@ -650,11 +650,37 @@ host certificate, as `<type> <base64>` without a comment. The document:
 | `name` | string | the service's name (section 3) |
 | `url` | string | where an agent reaches it: `https`, with a DNS name; never loopback, never an IP address. No credentials, no fragment |
 | `at` | string | when the service made the entry |
+| `narrowable` | object, optional | per action, the positions of its parameters a delegation may narrow, by name. **Proposed, not built** (below) |
 
 - **The service's certificate is not a member.** It is inside the signature,
   as in every signature by a certified key (section 1).
 - `service-v1@procession` is not `request-v1@procession`, although one key
   signs in both: an entry never verifies as a request.
+
+**The narrowable positions. Proposed** by the draft
+[`city-mail-as-a-procession-service`](adr/city-mail-as-a-procession-service.md),
+not built. pledge turns the name a person writes in a narrowing into a place
+in the call's `params` by it.
+
+```json
+{"v":1,"type":"service","host":"city.example","name":"command","url":"https://city.example:8445/","at":"2026-12-03T15:04:05Z","narrowable":{"mail send":{"to":0,"subject":1},"mail reply":{"id":0,"to":1,"subject":2}}}
+```
+
+- `narrowable` is an object from an action to an object from a position's
+  name to its place. The action is in the call's words (section 3), never
+  the tool's name. It is at most 64 characters, the bound of the tool's
+  name the catalogue derives from it. A name is
+  `[a-z][a-z0-9_]{0,31}`, the catalogue's position name. A place is an
+  integer from 0 to 63.
+- Within one action no two names give one place. Neither object is
+  empty: a service with no narrowable position leaves the member out,
+  never writes it empty or `null`. So an entry without it is byte for byte
+  what it was before the member existed.
+- The entry stays at `v` 1 in `service-v1@procession`: the service entry is
+  a form of stage 3, which is not frozen (section 1, "The freeze"). A
+  reader without the member refuses an entry that has it (unknown member),
+  so the broker, pledge and the service that writes it take the reader
+  with one release.
 
 **When an entry is good.** All of these, and an entry that fails one is not
 used. They are one function (`ServiceEntry::verify`), with one of two kinds of

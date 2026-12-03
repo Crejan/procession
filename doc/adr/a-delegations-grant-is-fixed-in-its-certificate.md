@@ -186,9 +186,9 @@ ceiling for the service, as that draft already says for the allowlist.
 
 ### For the order of the MVP's steps
 
-- **Step 7** (p-act and the broker: service entry version 2) takes the
-  certificate's change as well: the extension in section 3.1, the canonical
-  bytes, p-act's reader. The broker and every service take it by
+- **Step 7** (p-act and the broker: the service entry's narrowable
+  positions) takes the certificate's change as well: the extension in
+  section 3.1, the canonical bytes, p-act's reader. The broker and every service take it by
   rebuilding, before any pledge issues such a certificate: a pledge of this
   version breaks a broker or service of the version before.
 - **Step 8** (pledge: the narrowing) writes the salt and the extension at
