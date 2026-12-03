@@ -2,7 +2,7 @@
 id: the-broker-rereads-directory-json-and-refuses-it-past-its-age
 title: The broker rereads directory.json once a minute and refuses it past directory_max_age_seconds; extend, resume and the hold come later
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # The broker rereads directory.json once a minute and refuses it past directory_max_age_seconds; extend, resume and the hold come later
@@ -154,9 +154,18 @@ and an administrator's verb with its record of who extended. The first cut
 without them is safe only if the value of the setting leaves time to repair
 a failed sync before every approval of the site stops (below).
 
-### 5. The value the site sets (fundament's, for its model)
+### 5. The value the site sets: 259200, three days (fundament's, for its model)
 
-Two values have been proposed:
+Decided by the operator on 2026-12-03, with the acceptance of this decision:
+`directory_max_age_seconds` is **259200**, three days, which is neither of the
+two values proposed below. The broker still has no default; fundament renders
+the value. Monitoring uses its general means and nothing of its own: the sync
+is a job of the model, so its last run and last success are watched and the
+general job alert covers a sync that stops; the age of the file as the broker
+sees it (`page status`) comes from a collector the service type registers, with
+an alert well before the limit.
+
+The two values that were proposed:
 
 | | (a) 86400, one day (the fundament note) | (b) 900, three sync intervals (the builder of the sync job) |
 |---|---|---|
@@ -165,12 +174,14 @@ Two values have been proposed:
 | extend, resume, hold | may follow later | needed in the same cut, or an administrator's only way out is a configuration change and a restart, which drops what waits |
 | what it protects | the site's work during an outage of an outside system | the bound on a removal that missed `page block` |
 
-Recommended: **(a), 86400**, with extend as the next cut. While the sync
-works, a removal reaches the broker within 300 seconds plus at most 60; the
-age rule only bounds a failing sync, which the age monitor shows after 600
-seconds; and a leaver is stopped at once by `page block` in any case. (b)
-makes every outage of an outside system an outage of every approval, and
-pulls a register change into the first cut.
+The draft recommended (a) with extend as the next cut: while the sync works, a
+removal reaches the broker within 300 seconds plus at most 60; the age rule only
+bounds a failing sync; and a leaver is stopped at once by `page block` in any
+case. (b) would make every outage of an outside system an outage of every
+approval, and would pull a register change into the first cut. With three days,
+extend, resume and the hold may follow later, as with (a); a person disabled in
+the directory while the sync fails can approve for up to three days unless
+blocked.
 
 ## Consequences
 
@@ -185,6 +196,3 @@ pulls a register change into the first cut.
 - `SPEC.md` gets, with the build: the reread, the clearance rule at the
   moment of the approval, the closed link, the setting and its bounds, the
   status line; "Not built" keeps extend, resume and `directory_hold`.
-- Not verified for this draft: nothing was built or run. That every place
-  which reads the view takes it through one replaceable value was read from
-  `src/core.rs` and `src/net.rs` (`site: Arc<Site>` in both), not tried.
