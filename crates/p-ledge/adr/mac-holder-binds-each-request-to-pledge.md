@@ -63,8 +63,9 @@ and
 [`mac-key-handles-and-the-identity-on-the-same-mac`](mac-key-handles-and-the-identity-on-the-same-mac.md),
 whose way A (the file-based login keychain with an access list) is what Q2 b
 replaces. Everything of either that stays is stated again below, so that
-once this draft is accepted neither need be read. What it leaves to the
-operator is one question, Q1.
+once this draft is accepted neither need be read. The operator answered its
+one question, Q1, on 2026-12-03 with a rule: which of two options holds
+depends on what the spike's notarized step shows (Q1 below).
 
 There is no state between the two: the holder that lands is the bundled
 `launchd` service with the data protection keychain, and it moves every item
@@ -104,7 +105,7 @@ run (see "Not verified"); the spike below is what shows it:
   other programs only as its children (`std::process::Command`), never
   replaces itself by `exec`, and hands no right on; code that runs inside
   pledge is attack 4 of [`../doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md)
-  and, without the hardened runtime, Q1. So a connection whose first message
+  and, without the hardened runtime, the subject of Q1. So a connection whose first message
   came from pledge carries only pledge's messages, and one whose first
   message did not is cancelled by the holder. This holds as long as pledge
   never replaces itself by `exec` while it holds a connection to the holder.
@@ -311,8 +312,14 @@ refuses a connection whose `xpc_connection_get_euid` is not its own, as a
 second check beside XPC's. A uid does not change by `exec` of a program
 that is not set-uid, so this check does not need the message's token.
 
-What the requirement language has no term for, as the designer knows it, is
-the hardened runtime. Whether pledge runs with it is Q1.
+The requirement language has no term for the hardened runtime: on the
+operator's Mac (macOS 27.2) `csreq` refuses a requirement with `runtime` and
+compiles one with `notarized`. Whether the requirement gains `and
+notarized`, which by Apple's rules for notarization holds only of code
+signed with the hardened runtime, is Q1; the spike's notarized step decides
+it. Under c with notarized the line `and notarized` follows the
+`identifier` line; the three entitlement lines stay, since the notary
+service accepts the two exceptions of the hardened runtime among them.
 
 ### Q1. pledge's hardened runtime
 
@@ -320,22 +327,82 @@ Without the hardened runtime, `DYLD_INSERT_LIBRARIES` and libraries of
 another team load into pledge: a program of the account that starts such a
 pledge runs its own code inside a process that satisfies the requirement.
 That needs a pledge signed by the team, under pledge's identifier, without
-the hardened runtime. The release signs pledge with it (notarization needs
-it), and a hand check signs its tool under an identifier of its own run, so
-such a pledge exists only if the team's identity signs one (attack 6 of
+the hardened runtime. The release signs pledge with it, and a hand check
+signs its tool under an identifier of its own run, so such a pledge exists
+only if the team's identity signs one (attack 6 of
 [`../doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md): the identity signs
 whatever is pledge).
 
+**The operator's answer**, on 2026-12-03, 22:26 UTC, verbatim:
+
+> Q1: check the notarized term first. On my Mac (macOS 27.2) csreq compiles
+> a requirement with notarized and refuses one with runtime. Apple notarizes
+> code only with the hardened runtime (and without get-task-allow), and
+> ci/package/sign-mac.sh already notarizes and staples every release. So a
+> requirement of Developer ID, team, identifier and notarized may demand the
+> hardened runtime the way Apple intends it. Not known: whether the peer
+> requirement of XPC evaluates notarized against a running process; whether
+> it holds without network (a bare executable cannot be stapled, only its
+> package); what it costs for a test build of pledge. The designer adds a
+> step for it to the spike before I run it: a sender signed with the
+> hardened runtime and notarized passes, the same sender signed but not
+> notarized is refused, and, if it can be done, the notarized one offline.
+> If notarized carries: c with notarized. If not: a.
+
+Option b of the earlier form (the holder reads the message's audit token
+through an interface that is not public) is no longer one of the two.
+
+**Why `notarized` can stand for the hardened runtime.** Read on Apple's
+pages on 2026-12-03, from the guest: "Resolving common notarization issues"
+says that the notary service refuses an executable without the hardened
+runtime ("The executable does not have the hardened runtime enabled."), one
+with `com.apple.security.get-task-allow`, one without a secure timestamp and
+one not signed with a Developer ID certificate. "Customizing the
+notarization workflow" says that the service makes a ticket for the file
+submitted and for each file nested in it; that tickets are made for
+standalone binaries but cannot be stapled to them, only to an app, a
+bundle, a disk image or a flat installer package; that Gatekeeper finds an
+unstapled ticket online, and a stapled one without the network; and that
+it asks for at most 75 submissions a day. As the designer knows the format,
+not read there: a ticket names code by its code directory hash (cdhash), and
+the code directory holds the signature's flags, the hardened runtime's
+among them, so a pledge the team signs again without the hardened runtime
+has a cdhash no ticket names. Step N6 shows that.
+
+`ci/package/sign-mac.sh` signs pledge with the hardened runtime and already
+refuses a pledge without it (its step 4 reads `flags=0x10000(runtime)` back);
+it notarizes and staples the package, not pledge: the installed pledge is a
+bare executable with no ticket stapled to it. That is the case of the
+spike's notarized sender, which is notarized in a ZIP archive and cannot be
+stapled either. Whether installing a stapled package leaves the tickets of
+the programs in it on the Mac, the step does not show.
+
+**What the decision hangs on.** The step is "The notarized step" of the
+spike, below. The designer reads "notarized carries" as: the term is taken,
+holds of the running sender, binds the hardened runtime, and holds without
+the network once the Mac has checked the ticket with it; without that last
+point pledge would stop on every Mac that is offline when pledge starts.
+
+| What the step shows | Q1 |
+|---|---|
+| N2: the sender never notarized is refused; N5: both notarized senders pass; N6: the notarized sender signed again without the hardened runtime is refused; N7: it passes with the network off | **c with notarized** |
+| N2: the listener says `the requirement is not taken` | **a**: libxpc does not take the term |
+| N2 or N6 says `passed` | **a**: the term does not hold there what it says |
+| N5 refuses a notarized sender (N3 said `Accepted`) | **a**: XPC's check does not find the ticket of a running process |
+| N7 refuses, or gives no answer within its time | **a**: every check needs the network |
+| N3 not `Accepted`, N5 passes one sender and refuses the other, or anything a step does not name | **back to the designer** |
+
+N4 (the never checked sender, the network off) decides nothing; it says
+whether a pledge new on the Mac, after every update, needs the network for
+its first connection to the holder. The run writes it down.
+
 | Option | What it costs | What it protects | What it leaves open |
 |---|---|---|---|
-| a. **The requirement as above; the hardened runtime is a property of how pledge is signed**: the package's signing step refuses a pledge without it, and the holder's page says that the holder does not check it | one check in the package's signing step | every program of the account but a pledge the team signed without the hardened runtime | a pledge under the release identifier, signed by the team without the hardened runtime, lets code into it. Step 9 of the hand test shows the tool without it answered, as the known limit |
-| b. As a, and the holder reads the message's audit token itself (`xpc_dictionary_get_audit_token`, not a public interface) and checks the dynamic status as the socket build does | the check built now in `mac/src/real/CallerSignature.swift` stays, fed from the message; a private interface that a macOS update may change or take away | as a, and also such a pledge | the use of a private interface: if it goes, the holder must refuse every caller until it is replaced |
-| c. As a, and the holder takes a lightweight code requirement in place of the string, if one can require the hardened runtime | not known whether one can; the spike would have to show it first | as b, through a public interface | unknown until the spike; if none can, a or b |
+| **c with notarized**: the holder's requirement gains `and notarized` | every build that is to pass the holder's check is notarized before it is run: per build one submission, the minutes N3 measures, the network, and the notary profile in that Mac's keychain; so the hand test's tool and the pledge of the first approval on a Mac as well. Apple asks for at most 75 submissions a day. Under N4's second outcome, a new pledge's first connection needs the network | every program of the account, also a pledge the team signed without the hardened runtime | a pledge the team signs with the hardened runtime and has notarized: attack 6 as it stands. Apple's ticket lookup stands in the path of pledge's start where the Mac has not kept the ticket |
+| **a**: the requirement as above; the hardened runtime is a property of how pledge is signed, and the holder's page says that the holder does not check it | nothing to build: `sign-mac.sh` step 4 already refuses a pledge without it | every program of the account but a pledge the team signed without the hardened runtime | that pledge lets code in. Step H of the hand test shows it answered, as the known limit |
 
-**Recommendation: a.** The hardened runtime of pledge is a signing act of
-the same identity the requirement trusts anyway; b buys a check against
-that identity's own mistake with a private interface, and c is not known to
-exist.
+No recommendation of the designer's stands beside the operator's rule; the
+step's lines decide between the two.
 
 ### The holder as a launchd service
 
@@ -534,10 +601,19 @@ profile", with the team and `$HOLDER_ID` in their values.
 | E | `launchctl kickstart $AGENT; launchctl kill SIGSTOP $AGENT; $D --exec-after-send $S list & sleep 3; launchctl kill SIGCONT $AGENT; wait; sleep 1; tail -n 3 $LOG` | **the test** (step 7 of the earlier hand test). The holder is started and stopped; the unsigned tool sends its request and becomes the signed tool by `exec`, which waits 10 seconds; only then the holder goes on and reads the request, while the process that sent it runs the signed tool. On the terminal: a job number, `sent as the unsigned tool; becoming the signed one by exec`, `waiting 10 s, sending nothing`, and the job's `done` line. In the log: `the caller is not allowed: it does not satisfy pledge's requirement`, and no `serving` line after the one of D. **Stop** and write down every line if the log says `serving a caller that passed as pledge`: XPC does not check the message by the token it was sent with, and the check is not trusted. If the log shows neither line, only `a connection ended before its first message`, the request did not survive the `exec`: write it down; the step then shows nothing either way, and the spike's step 5 is what stands |
 | F | `codesign --force --options runtime --timestamp --identifier $CALLER_ID.other --sign $IDENTITY $S`, then `$S list` | the keychain's prompt as B; then as C: the right team under another identifier is not pledge |
 | G | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $S`, then `$S list` | as F: pledge's identifier with `get-task-allow` is refused |
-| H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | under Q1 a: `version 1, asks: true`, the known limit (a pledge signed without the hardened runtime is answered); write it down. Under Q1 b: as C |
+| H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | under Q1 a: `version 1, asks: true`, the known limit (a pledge signed without the hardened runtime is answered); write it down. Under Q1 c with notarized: as C |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
 | J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the prompt as B; then either the tool refuses the holder, `the key holder does not satisfy its requirement` (pledge's side of the check), or the system does not start a bundle whose identifier is not its profile's, and the tool says `the holder closed the connection before the version reply` with nothing new in `$LOG`. Both mean pledge does not take it; write down which. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and `launchctl kill SIGTERM $AGENT` |
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
+
+**Under Q1 c with notarized** the signed tool passes only once it is
+notarized: after B, `$S` is notarized as the spike's step N3 does it, alone
+in its ZIP archive, and its `ticketContents` names the CDHash `codesign
+--display --verbose=4 $S` shows. Step I signs it again as B did, which
+keeps that CDHash and with it the ticket. F, G and H are refused as C: each
+signs `$S` into a cdhash no ticket names, and F and G are refused for their
+own reason as well. The pledge of the first approval on a Mac is notarized
+the same way after it is signed and before its run.
 
 Steps C to J make no key and need none: a refused caller never reaches the
 keychain. The steps of the first signed run after this section stay as they
@@ -592,8 +668,8 @@ SPIKE=gui/$(id -u)/$SPIKE_ID.listener
 SLOG=$PWD/build/spike.log
 ```
 
-The `make` line prints two `swiftc` lines and `wrote build/` with the
-property list's name and `get-task-allow.plist`.
+The `make` line prints four `swiftc` lines and `wrote build/` with the
+names of both property lists and `get-task-allow.plist`.
 
 | | Command | What to see |
 |---|---|---|
@@ -603,7 +679,7 @@ property list's name and `get-task-allow.plist`.
 | 4 | `$C hello` | `the listener closed the connection`. `tail -n 1 $SLOG`: `refused: requirement` |
 | 5 | `launchctl kickstart $SPIKE; launchctl kill SIGSTOP $SPIKE; $C --exec-after-send $CS hello & sleep 3; launchctl kill SIGCONT $SPIKE; wait; sleep 1; tail -n 2 $SLOG` | **the property c rests on.** On the terminal: a job number, `sent as the unsigned tool; becoming the signed one by exec`, `waiting 10 s, sending nothing`, the job's `done` line. In the log: `refused: requirement`. **Stop** if it says `passed`: XPC takes the sender from the process id when the message is delivered, not from the token it was sent with, c does not close the exec finding as read, and nothing more is built before the designer has read the lines. If it says only `ended before a message`, write it down and go on: the request did not survive the `exec`, which shows nothing either way, and the designer says what to try next |
 | 6 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $CS`, then `$CS hello`, then sign `$CS` again as in step 1 | the prompt as 1; then as 4: the requirement's `entitlement` term refuses the entitlement. If it says `answered`, write it down: the language or XPC does not take the term, and the requirement loses it |
-| 7 | `codesign --force --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CS`, then `$CS hello`, then sign `$CS` again as in step 1 | **to see**, for Q1: `answered: hello` is what the designer expects (no term for the hardened runtime); write down which |
+| 7 | `codesign --force --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CS`, then `$CS hello`, then sign `$CS` again as in step 1 | **to see**: `answered: hello` is what the designer expects (the requirement without `notarized` has no term for the hardened runtime); write down which. The notarized step decides Q1 |
 | 8 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID.other --sign $IDENTITY $L`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS hello`, then sign `$L` again as in step 1 and `launchctl kill SIGTERM $SPIKE` | the sender refuses the answer: `the listener does not satisfy its requirement`. New in `$SLOG`: the listener's start and `passed`. XPC checks what a side receives, so the listener under another identifier still gets the signed sender's message and answers it; the sender drops the answer |
 | 9 | `$CS prompt`, touch | the system's prompt for Touch ID with the words `xpc spike: a prompt from a launch agent`; then `answered: done`. **To see**: no prompt and an error means a launch agent cannot ask for presence: **Stop** after the undo; the designer reads the lines |
 | 10 | `$CS keychain` | `answered: read back, deleted`; no dialog. **To see**, as 9 |
@@ -616,12 +692,102 @@ What a step shows in `$SLOG` is the lines new since the step began. A
 step 4's `refused: requirement`. The operator's run marks the log before each
 step and prints only what is new.
 
-What a run leaves when it stops early: the listener's job, until
-`launchctl bootout $SPIKE` (no output, or `No such process` if it is gone
-already); a stopped listener, which the bootout ends as well; and the
-spike's keychain item if step 10 stopped between its add and its delete,
-which `security delete-generic-password -s xpc-spike -a probe` removes. Run
-those three, then `make clean`, before a next try.
+What a run leaves when it stops early: the listener's jobs, until
+`launchctl bootout $SPIKE` and `launchctl bootout $NSPIKE` (no output, or
+`No such process` if one is gone already); a stopped listener, which the
+bootout ends as well; and the spike's keychain item if step 10 stopped
+between its add and its delete, which `security delete-generic-password -s
+xpc-spike -a probe` removes. Run those, then `make clean`, before a next
+try. `spike/run.sh --undo` does all of it.
+
+#### The notarized step, for Q1
+
+It runs between the spike's steps 10 and 11, in the same visit, and
+decides Q1 by the table there. It adds to the spike a second job of the
+same listener, `$SPIKE_ID.notarized`, which requires of a sender what the
+spike's listener requires and `notarized` as well, and three builds of the
+sender that differ only in one word they print, so that each has a cdhash
+of its own: `$CS` (the spike's signed sender), `$CU` (never notarized) and
+`$CO` (notarized and checked first with the network off). A sender signed
+again unchanged keeps its cdhash, and with it its ticket; that is why the
+step needs builds of their own and not copies.
+
+**Notarizing a bare sender.** As `ci/package/sign-mac.sh` step 7 does for
+the package, with the same notary profile: `xcrun notarytool submit FILE
+--keychain-profile PROFILE --wait`. The profile is the operator's, made once
+in the login keychain with `xcrun notarytool store-credentials` and an
+app-specific password from account.apple.com, as
+[`../../../doc/mvp-install.md`](../../../doc/mvp-install.md) section 2 says;
+`sign-mac.sh` takes its name as `--profile`. A bare executable is submitted
+in a ZIP archive made with `ditto -c -k --keepParent`, the form Apple's
+page shows; the service makes a ticket for each program in it. Nothing is
+stapled: a standalone binary cannot be. No step prints the password or
+reads the keychain item; `notarytool` reads it itself.
+
+Beside the spike's values:
+
+```sh
+NOTARY=...      # the name of the notary profile, the one sign-mac.sh takes as --profile
+N=$SPIKE_ID.notarized
+NSPIKE=gui/$(id -u)/$N
+CU=$PWD/build/xpc-spike-send-unnotarized
+CO=$PWD/build/xpc-spike-send-offline
+CR=$PWD/build/xpc-spike-send-no-runtime
+ON='curl -sS -m 5 -o /dev/null https://www.apple.com'
+```
+
+`$ON` prints nothing while the network is up and an error while it is off.
+"The network off" means Wi-Fi off in Control Centre and any network cable
+out; "on" undoes that, and the step waits until `$ON` prints nothing.
+
+| | Command | What to see |
+|---|---|---|
+| N1 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CU`, the same for `$CO`, then for each of `$CS`, `$CU`, `$CO`: `codesign --display --verbose=4 FILE 2>&1 \| grep -e '^CDHash=' -e '^CodeDirectory'` | twice the prompt as 1 and `replacing existing signature`; then for each of the three a `CodeDirectory` line with `flags=0x10000(runtime)` and a `CDHash=` line; the three CDHash values differ. **Back to the designer** if two are the same |
+| N2 | `launchctl bootstrap gui/$(id -u) $PWD/build/$N.plist; mark; $CU --notarized hello; $CU build; new` | no output from the bootstrap; `the listener closed the connection`; `the unnotarized build`; in the log `started as $N`, `requires: ` with the requirement, `notarized` in it, and `refused: requirement`. **Q1 a** if the log says `the requirement is not taken` or `passed` |
+| N3 | `mkdir $PWD/build/notarize; cp $CS $CO $PWD/build/notarize/; ditto -c -k --keepParent $PWD/build/notarize $PWD/build/notarize.zip; xcrun notarytool submit $PWD/build/notarize.zip --keychain-profile "$NOTARY" --wait`, then `xcrun notarytool log ID --keychain-profile "$NOTARY" $PWD/build/notary-log.json` with the `id:` the submission printed, and the `cdhash` values of that file's `ticketContents` | `notarytool`'s progress lines, an `id:`, and at the end `status: Accepted`; write down how many seconds it took: that is Q1's cost per test build. The log's `ticketContents` names both files, each with the CDHash N1 showed for it. **Back to the designer** at any other status or cdhash: undo, then send the log's `issues` |
+| N4 | the network off; `$ON`; then `mark; $CO --notarized hello; new` | an error from `curl`; then **to see**: `answered: hello` and `passed` (the Mac takes a ticket it never checked without the network), or `the listener closed the connection` and `refused: requirement`, or `no answer within 15 s` (a new pledge needs the network for its first connection). Write down which and how long it took. Leave the network off |
+| N5 | the network on; `$ON` until it prints nothing; then `mark; time $CS --notarized hello; time $CO --notarized hello; new`, then `codesign --verify --verbose=2 -R='=notarized' $CS` | twice `answered: hello` with its time, and twice `passed` in the log. **Q1 a** if both are refused; **back to the designer** if one passes and the other is refused (a refusal of N4 is then kept). Then what `codesign` says, **to see**: whether a check outside XPC finds the ticket; write it down |
+| N6 | `cp $CS $CR; codesign --force --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CR; codesign --display --verbose=4 $CR 2>&1 \| grep -e '^CDHash=' -e '^CodeDirectory'; mark; $CR --notarized hello; new` | the prompt as 1 and `replacing existing signature`; a `CodeDirectory` line with `flags=0x0(none)` and a CDHash that is not `$CS`'s; `the listener closed the connection` and `refused: requirement`: the notarized sender signed again without the hardened runtime is refused, the case Q1 is about. **Q1 a** if it says `passed` |
+| N7 | the network off; `$ON`; then `mark; $CS --notarized hello; new`; then the network on and `$ON` until it prints nothing | an error from `curl`; then `answered: hello` and `passed`: the Mac kept the ticket N5 checked. **Q1 a** at `the listener closed the connection`, `refused: requirement` or `no answer within 15 s`. With N2, N5 and N6 as they say: **Q1 c with notarized** |
+| N8 | `launchctl bootout $NSPIKE` | no output |
+
+What the step costs, besides N3's minutes: two builds of the sender more in
+`make spike` and three prompts of the keychain (N1 twice, N6). The tickets
+stay with Apple; they name only the cdhashes of these builds, and there is
+nothing to undo for them. If the step stops early, the spike's undo below
+gains `launchctl bootout $NSPIKE` (no output, or `No such process`).
+
+#### What a builder changes in the spike for it
+
+One piece of work in `crates/p-ledge/mac`, Swift, the Makefile and the
+script below; the builder has no Mac and compiles nothing. It touches the
+files the experiment's piece changes, and starts after that piece landed.
+
+- **`spike/Shared.swift`**: `spikeNotarizedService`, `"\(spikeIdentifier).notarized"`.
+- **The listener** takes a second argument, the word `notarized`: it then
+  sets `senderRequirement` with ` and notarized` appended on every
+  connection. Any other second argument, or a third, ends it with status 2
+  before it registers anything. After `started as <name>` it writes
+  `requires: ` and the requirement it sets, in both forms.
+- **The sender** takes `--notarized` before a verb (not with `wait` or
+  `--exec-after-send`): it then connects to `spikeNotarizedService`, with
+  the same requirement on the listener. A new verb `build` sends nothing and
+  prints `the first build`, `the unnotarized build` or `the offline build`,
+  chosen at compile time by `#if SPIKE_UNNOTARIZED` and `#if
+  SPIKE_OFFLINE`, so that the three builds differ in their bytes. The usage
+  line names both.
+- **The Makefile**: `make spike` builds as well
+  `build/xpc-spike-send-unnotarized` (`-D SPIKE_UNNOTARIZED`) and
+  `build/xpc-spike-send-offline` (`-D SPIKE_OFFLINE`), and writes
+  `build/$SPIKE_ID.notarized.plist`: the spike's property list with label and
+  Mach service `$SPIKE_ID.notarized`, `notarized` as the program's second
+  argument and the same log. The `make` line then prints four `swiftc`
+  lines and a `wrote` line that names both property lists.
+- **`spike/run.sh`**, the run as one script, as "The run as one script"
+  below says.
+- **The text**: the spike's steps, the notarized step and the experiment's
+  steps are what the script does; the builder keeps them true to what is
+  built and changes nothing of what they show.
 
 ### The experiment on the Mac: the bundle, its profile and the data protection keychain
 
@@ -806,7 +972,7 @@ mark() { M=$(wc -l < $SLOG); }
 new() { tail -n +$((M + 1)) $SLOG; }
 ```
 
-The `make` line prints `rm -rf build`, two `swiftc` lines (the compiler may
+The `make` line prints `rm -rf build`, four `swiftc` lines (the compiler may
 warn there of the deprecated keychain calls), the spike's `wrote` line and the
 `wrote` line of `spike-bundle`. `mark` notes where the listener's log ends;
 `new` prints what the listener wrote since.
@@ -851,6 +1017,84 @@ keychain is not tried here: on the operator's own account it would put back
 every password of that account. If it is ever measured, then in a macOS user
 account made only for it (the seal draft, Q5 a).
 
+### The run as one script
+
+The spike's steps 1 to 13 with the notarized step N1 to N8 between 10 and
+11, and the experiment's E1 to E13, fit one script. The operator runs it
+instead of typing the tables; the tables are what it does and what it
+compares with. Its record is the hand check's record.
+
+```sh
+cd crates/p-ledge/mac
+TEAM=...        # the ten characters in parentheses at the end of the identity's name
+SPIKE_ID=...    # the value of step 1 of the account, without .listener
+NOTARY=...      # the name of the notary profile, the one sign-mac.sh takes as --profile
+PROFILE=...     # the full path of the downloaded profile; empty (PROFILE=) while the App ID and profile are not made
+sh spike/run.sh --team "$TEAM" --spike-id "$SPIKE_ID" --notary-profile "$NOTARY" --profile "$PROFILE"
+```
+
+Its usage line names two more forms: `--experiment-only` (E1 to E13 alone,
+for a later visit once the profile is made) and `--undo` (the undo alone,
+for what an interrupted run left; it says what it removed).
+
+**Before anything** it checks, and stops with what to do if one fails: a
+Mac, not root, not over `ssh` (`SSH_CONNECTION` set), the GUI session's
+domain there (`launchctl print gui/$(id -u)`), the checkout clean (`git
+status --porcelain` prints nothing: the record is for a commit), `make`,
+`swiftc` and `xcrun notarytool` present, the network up, exactly one
+Developer ID Application identity of the team (as `sign-mac.sh` step 3
+finds it, so that no hash is typed), the profile file readable if one is
+named, and nothing of an earlier run left: no job `$SPIKE` or `$NSPIKE`, no
+process `xpc-spike`, no item of the spike in either keychain. Something left
+stops it with the `--undo` line to run.
+
+**The record** goes into a new directory outside the checkout,
+`$HOME/procession-archives/hand-checks/xpc-spike-<UTC time>/`, which `make
+clean` does not touch: `record.txt`, everything the terminal shows, and
+copies of `notary-log.json` and `profile.plist`. Its head: the date and time
+in UTC, `git rev-parse HEAD`, `sw_vers`, `uname -m`, the team, `SPIKE_ID`,
+the identity's name and hash, the notary profile's name, the profile's path
+and SHA-256. Then for each step a line `== <step>. <what it shows>`, each
+command as `+ <command>` before it runs, its output and its exit status as
+they come, the listener's log lines new since the step began (the `mark`
+and `new` of the experiment, for every step of the spike as well), the
+step's seconds, and one verdict: `as expected`, `to see: <the lines>`, `Q1:
+a (<step>)`, or `BACK TO THE DESIGNER: <step>, <what differed>`. It judges by
+the markers the tables name: the sender's `answered:` line and its other
+words, the new log lines, the exit statuses, `codesign`'s words and the
+CDHash values. Whatever a step does not name is `BACK TO THE DESIGNER`.
+
+**At a `BACK TO THE DESIGNER` or a Stop**, and at an interrupt, it runs the
+undo (the spike's and the experiment's, with `$NSPIKE`'s bootout), writes
+`NOT DONE: <the steps not run>` and ends with status 1. A `Q1: a` ends the
+notarized step only; the run goes on with step 11. **At the end** it runs
+steps 11 to 13 and E13, then one line per step with its verdict, then
+`Q1: c with notarized` or `Q1: a` by the table of Q1, then `experiment: go
+on`, `experiment: back to the designer` or `experiment: not run (no
+profile)`, and the record's path, and ends with status 0.
+
+**What it cannot do alone**, and so says and waits for:
+
+- **The keychain's prompt** before `codesign` uses the identity's key: about
+  fourteen times in a whole run (spike 1, 6, 7, 8; N1, N6; E2, E3, E9, E12).
+  Before each it prints `the keychain asks for its password for codesign
+  now: Allow, never Always Allow`; `codesign` waits for the answer.
+- **The touch** for steps 9 and E11: it prints `touch the sensor or type the
+  login password now; the prompt closes after 45 s` before it sends.
+- **The network** for N4 and N7: it prints `turn the network off now (Wi-Fi
+  off in Control Centre, any cable out), then press return`, reads the
+  return from `/dev/tty`, and checks with `$ON`; while the network still
+  answers it asks again, and after the third time it stops. Back on the
+  same way, and it waits up to 60 seconds for `$ON` to print nothing.
+- **The account's steps** (App ID and profile) are made beforehand in a
+  browser; the script takes the profile's path.
+
+It never answers a prompt, prints a secret, passes a password, or touches a
+keychain item that is not the spike's. Step 5's sender is the one job it
+puts in the background; it waits for it at most 30 seconds, then ends it
+and stops. The operator's mail on hand tests as scripts had not reached the
+designer when this was written; what it says goes before this section.
+
 ## Consequences
 
 ### Of what is landed, what is kept and what goes
@@ -880,8 +1124,7 @@ The holder's side (procession `3ea5b9f` and the keychain as built):
   its judgement (`mac/src/Caller.swift`) and their tests
   (`mac/tests/CallerTests.swift`), the fake's stand-in for them
   (`mac/src/fake/FakeCaller.swift`), and the test tool's
-  `--exec-after-connect`. Under Q1 b, the reading and the judgement stay,
-  fed from the message's token.
+  `--exec-after-connect`.
 - **Changes in the real holder**: `mac/src/real/LoginKeychain.swift` keeps
   its items in the data protection keychain under the group, with no access
   list; the file-based keychain is opened only by the move.
@@ -893,12 +1136,17 @@ the one before it unless it says otherwise.
 
 1. **The spike** (`mac/spike/`, `make spike`), as above. Built: procession
    `d5c1962`.
-2. **The operator runs the spike** and records it. If step 5 says `passed`,
-   or 9 or 10 fail, nothing below is built: the designer reads the lines
-   first.
+2. **The operator runs the spike** with its notarized step, by
+   `spike/run.sh`, and the script's record is the record. If step 5 says
+   `passed`, or 9 or 10 fail, nothing below is built: the designer reads the
+   lines first. The record's `Q1:` line says which of a and c with notarized
+   pieces 5 and 8 build. Waits on 3 and 3a.
 3. **The experiment's additions to the spike**, as "What a builder builds for
    it" says. Swift and the Makefile. Built in `mac/spike/`; not compiled or
    run.
+3a. **The notarized step's additions and the script**, as "What a builder
+   changes in the spike for it" and "The run as one script" say. Waits on
+   3: both change the same files.
 4. **The operator makes the App ID and the profile, and runs the
    experiment**, and records it. Can be the same visit as 2. If a step sends
    it back, nothing of 5 is built until the designer has read the lines.
@@ -917,7 +1165,8 @@ the one before it unless it says otherwise.
    the holder answers", the bundle's signing in its steps 3, 5 and 8, its
    sections "Another program" and "A planted key" for the group (another
    program is now refused the delete and the plant), and a step for the move.
-   Under Q1 b the message's token check as well. Waits on 2 and 4.
+   Under Q1 c with notarized, `and notarized` in the requirement. Waits on
+   2 and 4.
 6. **pledge under c** (`crates/p-ledge`): `key_holder_service`, the libxpc
    module, pledge's own team, the requirement on the holder, the start as a
    connection, the end, the words for a missing service;
@@ -930,7 +1179,8 @@ the one before it unless it says otherwise.
    `mac/build/` and boots them out at its end; the holder identifier is the
    one fixed for hand checks, with its profile. With 5 and 6.
 8. **The operator's hand test**: the first signed run with the section
-   above, then the first approval on a Mac, on the commit that lands 5 to 7.
+   above, then the first approval on a Mac, on the commit that lands 5 to 7;
+   under Q1 c with notarized, with the tool and pledge notarized first.
    Beforehand, in the account, the App ID and the Developer ID profile for
    `$CALLER_ID.holder`, as steps 2 and 3 of the experiment's account steps
    with that bundle identifier and the name `pledge holder hand checks`.
@@ -941,8 +1191,9 @@ the one before it unless it says otherwise.
    profile's path and refuses a holder bundle whose entitlements or profile
    are not the release's; the two property lists in `/Library/LaunchAgents/`
    naming the program in the bundle, their bootstrap and removal;
-   `key_holder_service` in the person's `config.json`; under Q1 a the
-   signing step's refusal of a pledge without the hardened runtime. The
+   `key_holder_service` in the person's `config.json`. The signing step's
+   refusal of a pledge without the hardened runtime is built already (its
+   step 4), and under either answer to Q1 it stays. The
    profile's expiry (experiment E1) bounds how long a release's holder can
    be signed again with it; what happens to an installed holder when its
    profile has expired is not known (below).
@@ -964,7 +1215,9 @@ the one before it unless it says otherwise.
   were sent with"; attack 15, the delete and the plant refused to another
   program by the group (with the experiment's E7 and E8 as what shows it),
   what is left being attack 6; attack 16 names XPC as what stands, and under
-  Q1 a the limit of step H; attack 6 gains the holder's profile (below).
+  Q1 a the limit of step H, under Q1 c with notarized the ticket as what
+  binds the hardened runtime and, if N4 refused, the network a new pledge
+  needs once; attack 6 gains the holder's profile (below).
 - **`../SPEC.md` section 8**: `key_holder_service`, the bundle, the check
   built, and shown once step 8 is recorded.
 - **`../../../doc/approvals.md` section 4** is checked against
@@ -1028,7 +1281,23 @@ and headers as the designer knows them, not from source and not on a Mac:
 - that a message survives its sender's `exec` long enough for that to be
   tested at all (spike step 5's third outcome);
 - that the requirement language's `entitlement` term works there (step 6),
-  and that it has no term for the hardened runtime (step 7, Q1);
+  and that it has no term for the hardened runtime (step 7); `csreq`'s
+  refusal of `runtime` and its compiling of `notarized` were seen on the
+  operator's Mac, macOS 27.2, on 2026-12-03;
+- everything the notarized step shows (N1 to N7): that libxpc takes
+  `notarized` in a peer requirement and evaluates it against the running
+  sender; that a ticket names a cdhash and the cdhash covers the hardened
+  runtime's flag (N6); whether the Mac keeps a checked ticket without the
+  network (N7) or takes one it never checked (N4); how long a submission
+  takes (N3); that a ticket made from a package's submission does for the
+  installed pledge what one from a ZIP archive does for the bare sender (not
+  shown by any step; the package's hand test shows it); the exact progress
+  lines of `notarytool` and the form of its log's `ticketContents`, as the
+  designer knows them. What Apple's pages say of notarization was read from
+  the guest on 2026-12-03, in the evening, once `developer.apple.com`
+  resolved again: "Customizing the notarization workflow" and "Resolving
+  common notarization issues"; TN3127 on code signing requirements was read
+  as well and says nothing of `notarized`;
 - that a launch agent of the GUI session can ask for user presence and use
   the file-based login keychain with an access list naming it, as the holder
   does as a child of pledge today (steps 9 and 10);
