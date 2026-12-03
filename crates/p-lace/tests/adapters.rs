@@ -104,9 +104,13 @@ impl World {
     }
 
     fn dummy_with(settings: Value) -> World {
+        World::dummy_retrying(settings, 2)
+    }
+
+    fn dummy_retrying(settings: Value, retries: u32) -> World {
         let dir = private_dir();
         let config = adapter(&[DUMMY], "20s", json!({"state_dir": dir.path()}));
-        World::new(dir, [("dummy".to_owned(), config)].into(), 2, json!({ "dummy": settings }))
+        World::new(dir, [("dummy".to_owned(), config)].into(), retries, json!({ "dummy": settings }))
     }
 
     /// The dummy with accounts and sessions to choose from.
@@ -524,7 +528,7 @@ fn a_refused_try_whose_target_matches_closes_by_itself() {
 
 #[test]
 fn a_mismatch_neither_holds_back_nor_is_closed_by_hand() {
-    let w = World::dummy();
+    let w = World::dummy_retrying(json!({"label": "bench"}), 5);
     w.set("reconcile.exit", Some("1"));
     w.set("ws01.differs", Some("seat still held by mallory"));
     let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
