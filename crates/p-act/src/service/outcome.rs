@@ -79,6 +79,7 @@ pub fn pledge(reason: PledgeReason) -> Outcome {
         | P::DelegationEnded
         | P::DelegationWithdrawn
         | P::ServiceNotDelegated
+        | P::ParameterNotDelegated
         | P::Blocked
         | P::Unknown => Outcome::Refused(Why::NotAllowed),
         P::Malformed | P::DeadlinePast | P::DeadlineTooFar | P::CallUsed | P::NotShowable => {
@@ -139,6 +140,7 @@ mod tests {
             ("delegation-ended", "refused/not-allowed"),
             ("delegation-withdrawn", "refused/not-allowed"),
             ("service-not-delegated", "refused/not-allowed"),
+            ("parameter-not-delegated", "refused/not-allowed"),
             ("deadline-past", "refused/invalid"),
             ("deadline-too-far", "refused/invalid"),
             ("call-used", "refused/invalid"),

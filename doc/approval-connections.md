@@ -254,7 +254,7 @@ that store, not a new decision:
 
 | Stored, and answered again | Not stored; the same bytes may be submitted again |
 |---|---|
-| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-not-delegated`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`, `presence-failed` (the presence check could not be completed; only where a key enforces it). It says nothing about the request, only about now |
+| `approved` (the same approval bytes: a signature made in hardware cannot be made again), `declined`, and `refused` for a **verdict**: `unknown-delegation`, `delegation-ended`, `delegation-withdrawn`, `service-not-delegated`, `parameter-not-delegated`, `service-mismatch`, `not-showable`, `ceiling`, `malformed`, `deadline-too-far` | `refused` for a **passing condition**: `limit`, `muted`, `unavailable`, `blocked`, `presence-failed` (the presence check could not be completed; only where a key enforces it). It says nothing about the request, only about now |
 
 - Two more kinds complete the lists. **Recomputed**, not stored, and the
   same again without a store: `deadline-past` (the clock gives it) and
@@ -269,6 +269,11 @@ that store, not a new decision:
   `service-not-delegated` is a call under a delegation this pledge does
   answer for, naming a service that delegation was not issued for
   (`approvals.md`, R8).
+  `parameter-not-delegated` is a call under a delegation that narrows a
+  parameter, with a value outside the narrowing
+  ([`adr/city-mail-as-a-procession-service.md`](adr/city-mail-as-a-procession-service.md),
+  proposed). The code is in the closed list; pledge does not narrow yet and
+  so does not say it.
   `unavailable` also covers pledge's own stored data being unusable; that is
   pledge's fault, not the caller's, and it writes an event to the record.
 - The store lives to the call's deadline, not past it, and at most 11

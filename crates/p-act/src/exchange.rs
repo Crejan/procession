@@ -81,13 +81,15 @@ closed_code! {
 }
 
 closed_code! {
-    /// pledge's reasons for a refusal (`crates/p-ledge/SPEC.md` section 4, `blocked` and `presence-failed`).
+    /// pledge's reasons for a refusal (`crates/p-ledge/SPEC.md` section 4, `blocked`, `presence-failed` and
+    /// `parameter-not-delegated`).
     PledgeReason {
         Malformed => "malformed",
         UnknownDelegation => "unknown-delegation",
         DelegationEnded => "delegation-ended",
         DelegationWithdrawn => "delegation-withdrawn",
         ServiceNotDelegated => "service-not-delegated",
+        ParameterNotDelegated => "parameter-not-delegated",
         DeadlinePast => "deadline-past",
         DeadlineTooFar => "deadline-too-far",
         CallUsed => "call-used",
@@ -1023,7 +1025,7 @@ mod tests {
         for w in &all {
             assert!(fits(w), "{w}");
         }
-        assert_eq!(PledgeReason::ALL.len(), 16);
+        assert_eq!(PledgeReason::ALL.len(), 17);
         assert_eq!(BrokerReason::ALL.len(), 9);
         assert_eq!(ErrorCode::ALL.len(), 10);
         for c in PledgeReason::ALL {
