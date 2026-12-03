@@ -109,10 +109,8 @@ in the namespace `connection-v1@procession`.
 - **A state from the builds `release-2026-12-01` and
   `mac-unsigned-release-2026-12-01`, or older,** has no such file, so its keys
   do not count: they are withdrawn and new ones made, as above. Where its
-  `config.json` names a broker, `pledge serve` does not start without a
-  connection key that counts (section 7), here as after any loss of the file:
-  the person takes the member `broker` out of `config.json` first. `pledge
-  setup` writes it again; after `pledge keys create` the person puts it back.
+  `config.json` names a broker, `pledge serve` starts without the link to it,
+  here as after any loss of the file (section 7).
 - **A key that ended** (the key holder no longer signs with it) is listed as
   `ended`, offered to nobody and never handed to a holder again: a request
   that needs it is refused `unavailable` before anyone is asked.
@@ -491,11 +489,11 @@ A request passed on needs no such signature: it carries the service's.
 host:port, `server_name`, `tls_root` a PEM, `site_ca` a public key line that is not
 the key material of the TLS root; and, both optional and written by `pledge setup`,
 `ssh_ca`, the site's SSH CA, a third key that is neither of the two, without which no
-service entry is used, and `site`, the site's name). With it `pledge serve` needs a `person` and a
-`connection` key and keeps one TLS 1.3 connection to the broker on a thread of its
-own, signing in with that key over what both ends export from the connection; it
-reconnects after 1 s, doubling to 60 s with jitter. What it does with the broker's
-word:
+service entry is used, and `site`, the site's name). With it `pledge serve` needs a `person`.
+Where a `connection` key counts (where none does: section 7) it keeps one TLS 1.3
+connection to the broker on a thread of its own, signing in with that key over what
+both ends export from the connection; it reconnects after 1 s, doubling to 60 s with
+jitter. What it does with the broker's word:
 
 - A `standing` counts only if it verifies as `broker` against `site_ca`, is for
   this person and this connection, and is newer than the last one. `blocked`,
@@ -830,8 +828,14 @@ reply is lost.
 From point 6 on pledge undoes nothing: it deletes no key by itself. After an
 unfinished setup a second one makes nothing and says which keys there are
 (`already-exists`); they are retired with `pledge keys retire`, while
-`pledge serve` runs, and the setup run again. (Where `config.json` names the
-broker already, `pledge serve` does not start without a connection key.) After
+`pledge serve` runs, and the setup run again. (Where `config.json` names a
+broker and no connection key counts, `pledge serve` starts all the same, without
+the link to the broker: it records that at each such start
+(`broker-link-not-started`) and says on its terminal what to do. To pledge it is
+then a broker that cannot be reached. A setup starts the link on the running
+serve, point 10; a key that `pledge keys create connection` makes is used from
+the next start. A broker without a `person`, or a `broker` member pledge cannot
+use, still stops the start.) After
 9, also if the reply was lost, the same command answers the same bundle again
 with the keys that were made. If the request cannot be written into its file
 after all, the command prints it: it holds public keys and a tag.

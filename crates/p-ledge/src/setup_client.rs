@@ -63,7 +63,7 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
             "the four keys are there, but `broker` in config.json has no `site` or no `ssh_ca`. Nothing was made, nothing was written. Ask the administrator for both, stop pledge serve, put them into config.json, start pledge serve, run the command again"
         }
         "key-ended" => {
-            "one of the four keys has ended or is blocked by the broker (`pledge status` shows which) and is not named again. Nothing was made. To begin anew, retire each of the four (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped"
+            "one of the four keys has ended or is blocked by the broker (`pledge status` shows which) and is not named again. Nothing was made. To begin anew, retire each of the four (`pledge keys retire FINGERPRINT`) and run the command again"
         }
         "changed" => {
             "the keys changed while the question was open: they are not those the person was asked about. Nothing was made. Look at them with `pledge status`, then run the command again"
@@ -94,7 +94,7 @@ fn already_exists(control: &mut Client) -> Failure {
         eprintln!("pledge: there is a key already: {}", outside::bounded(key, 100));
     }
     Failure::Refused(
-        "there are keys already, and this pledge is not one that is set up (one key of each of the four purposes, and config.json with the person and the broker). setup replaces no key. Nothing was made. To begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again before pledge serve is stopped".into(),
+        "there are keys already, and this pledge is not one that is set up (one key of each of the four purposes, and config.json with the person and the broker). setup replaces no key. Nothing was made. To begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again".into(),
     )
 }
 

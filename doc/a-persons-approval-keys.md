@@ -206,16 +206,16 @@ State is under the state directory: on macOS
 keys are in `keys/`.
 
 **The keys come before the `broker` member.** With a `broker` member in
-`config.json` and no key of the purpose `connection`, `pledge serve` refuses to
-start:
+`config.json` and no key of the purpose `connection`, `pledge serve` runs without
+the link to the broker and says so:
 
 ```
-a broker is configured but there is no connection key: run `pledge keys create connection` and give its public part to an administrator
+pledge: a broker is configured and no connection key counts: pledge runs without the link to the broker, and starts no agent. Run `pledge keys create connection`, give its public part to an administrator and start pledge serve again. Where none of the four purposes has a key, `pledge setup` makes them and connects without a new start
 ```
 
 (`start_broker_link` in `crates/p-ledge/src/serve.rs`.) With a `broker` member
-and no `person` it refuses too: ``a broker is configured but no person is: set `person` in config.json``.
-So the keys are made with a `config.json` that has no `broker` member yet, or
+and no `person` it refuses to start: ``a broker is configured but no person is: set `person` in config.json``.
+This page makes the keys with a `config.json` that has no `broker` member yet, or
 none at all; section 5 is written after the keys.
 
 Start pledge in one terminal and leave it open:
@@ -268,9 +268,8 @@ A state left by the builds `release-2026-12-01` and
 its keys are over: withdraw each with `pledge keys retire`, make new ones
 (`pledge setup`, or the commands above), and have the administrator enter the
 new ones and block the old. If `config.json` names a broker, `pledge serve`
-does not start until the member `broker` is taken out of it. `pledge setup`
-writes the member again; whoever makes the keys with `pledge keys create` puts
-it back by hand and starts pledge again.
+runs without the link to it: `pledge setup` connects on the running pledge;
+whoever makes the keys with `pledge keys create` starts pledge again afterwards.
 
 Where `config.json` names a key holder (section 5, "On a Mac"), there is no
 `keys/` directory: the keys are made and kept by the key holder, the presence

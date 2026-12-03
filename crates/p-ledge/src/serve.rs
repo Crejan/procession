@@ -203,11 +203,16 @@ pub fn run(config: Config) -> Result<()> {
         agent_socket,
         form,
     })?);
-    if let Some(broker) = settings.broker.as_ref() {
-        start_broker_link(&shared, broker)?;
-    }
+    let unlinked = match settings.broker.as_ref() {
+        Some(broker) => !start_broker_link(&shared, broker)?,
+        None => false,
+    };
     shared.settle_lost();
     shared.event("started", json!({"form": form, "version": env!("CARGO_PKG_VERSION")}));
+    if unlinked {
+        shared.event("broker-link-not-started", json!({"why": "no connection key counts"}));
+        eprintln!("{NO_CONNECTION_KEY}");
+    }
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
         let mut last = for_trim.now().unix();
@@ -236,17 +241,27 @@ pub fn run(config: Config) -> Result<()> {
     Ok(())
 }
 
-/// Starts the connection to the broker, in stage 2 (a `broker` member in `config.json`).
-fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) -> Result<()> {
+/// What is printed at start with a broker configured and no connection key that counts.
+const NO_CONNECTION_KEY: &str = "pledge: a broker is configured and no connection key counts: pledge runs without \
+the link to the broker, and starts no agent. Run `pledge keys create connection`, give its public part to an \
+administrator and start pledge serve again. Where none of the four purposes has a key, `pledge setup` makes them and \
+connects without a new start";
+
+/// Starts the connection to the broker, in stage 2 (a `broker` member in `config.json`). `false`: no connection key
+/// counts and none is started. pledge runs all the same, since every command that makes or retires a key, and setup,
+/// need it running.
+fn start_broker_link(shared: &Arc<Shared>, broker: &crate::config::BrokerEntry) -> Result<bool> {
     let person =
         shared.approvals.config().person.clone().ok_or_else(|| {
             Error::Refused("a broker is configured but no person is: set `person` in config.json".into())
         })?;
+    // A block that cannot be used is a fault of the configuration, with a key or without one.
+    let plan = LinkPlan::new(broker)?;
     if shared.key_with_purpose("connection").is_none() {
-        return Err(Error::Refused("a broker is configured but there is no connection key: run `pledge keys create connection` and give its public part to an administrator".into()));
+        return Ok(false);
     }
-    start_link(shared, person, LinkPlan::new(broker)?);
-    Ok(())
+    start_link(shared, person, plan);
+    Ok(true)
 }
 
 /// What the connection to a broker needs, read: whatever a `broker` block can be refused for is refused here, before

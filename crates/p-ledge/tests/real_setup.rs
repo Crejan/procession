@@ -43,7 +43,10 @@ struct Desk {
 
 impl Desk {
     fn new(name: &str) -> Self {
-        let server = Server::start(name, None);
+        Self::on(Server::start(name, None))
+    }
+
+    fn on(server: Server) -> Self {
         let bundle_file = server._dir.join("kim-harbor.pledge");
         fs::write(&bundle_file, bundle()).expect("bundle");
         for dir in ["home", "bin"] {
@@ -105,6 +108,43 @@ impl Desk {
             assert!(!line.contains("set up pledge"), "{line}");
         }
     }
+}
+
+/// `config.json` as it names the person and the broker of [`bundle`].
+fn configured() -> Vec<u8> {
+    let envelope: Value = serde_json::from_slice(&bundle()).expect("json");
+    let doc = STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64");
+    let doc: Value = serde_json::from_slice(&doc).expect("json");
+    let broker = json!({
+        "address": doc["broker"]["address"], "server_name": doc["broker"]["server_name"], "site": doc["site"],
+        "tls_root": doc["tls_root"], "site_ca": doc["approvals_ca"], "ssh_ca": doc["ssh_ca"],
+    });
+    json!({"person": doc["person"], "broker": broker}).to_string().into_bytes()
+}
+
+#[test]
+fn pledge_serves_without_the_broker_link_when_no_connection_key_counts() {
+    // `start_with` fails unless all three sockets are bound.
+    let mut desk = Desk::on(Server::start_with("no-connection-key", None, |state, _| {
+        let config = state.join("config.json");
+        fs::write(&config, configured()).expect("config.json");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod");
+    }));
+    desk.written_until("pledge: a broker is configured and no connection key counts");
+    let recorded = desk.server.history().iter().filter(|e| e["event"] == "broker-link-not-started").count();
+    assert_eq!(recorded, 1);
+    let control = desk.server.sockets.join("control.sock");
+    let call = |command: &str, args: Value| Client::connect(&control).expect("connects").call(command, args);
+    // A broker that cannot be reached: never a delegation of pledge's own.
+    let refused = call("agents.start", json!({}));
+    assert!(matches!(&refused, Err(ClientError::Refused(why)) if why == "broker-unavailable"), "{refused:?}");
+    // The remedies need a running serve: a key is made and retired, and setup starts the link without a new start.
+    desk.server.answer("y\ny\ny\n");
+    let key = call("keys.create", json!({"purpose": "connection"})).expect("made");
+    call("keys.retire", json!({"fingerprint": key["fingerprint"]})).expect("retired");
+    let bundle = STANDARD.encode(fs::read(&desk.bundle).expect("bundle"));
+    call("setup", json!({"bundle": bundle, "code": CODE})).expect("set up");
+    desk.written_until("pledge: cannot reach the broker");
 }
 
 #[test]
