@@ -24,8 +24,8 @@ with SSE, the local command line, tokens, `place busy`) and so is phase 2
 (host tokens, `place host sync`, `notice`, `claim` and `unclaim`, status
 sources in the API, on the command line and on the pages). Of phase 3 the
 adapter contract of section 7 is built (its wire format in the crate
-`p-lace-adapter`, `describe`, status and drift, actions, events through the
-outbox, panels and forms, `place act`) and tested against a dummy adapter
+`p-lace-adapter`, `describe`, status and drift, actions, reconciling with the
+register, panels and forms, `place act`) and tested against a dummy adapter
 (`src/bin/place-dummy-adapter.rs`) and fixture adapters. The `dcv` adapter
 is not part of this crate: it lives in fundament, beside the role
 `dcv_server`. Nothing was run against a real DCV host: whether a desktop
@@ -54,7 +54,7 @@ built. The name is a working name.
 ```
 browser ──▶ auth proxy ──(headers)──▶ ┐
 script  ──(token)───────────────────▶ ├─ place serve ── SQLite (the register)
-CLI on the server ──(Unix socket)───▶ │     ├─ core: resources, reservations, history, outbox
+CLI on the server ──(Unix socket)───▶ │     ├─ core: resources, reservations, history
 agent ──(MCP, signed call)──────────▶ │     ├─ notice: read model per host
                                       │     ├─ status sources ──▶ Prometheus
 host ── place host sync / claim ────▶ ┘     └─ adapters (exec, JSON in/out)
@@ -66,8 +66,9 @@ host ── place host sync / claim ────▶ ┘     └─ adapters (exe
 - **The core decides, once.** Who holds a resource, whether a reservation
   may be made, extended, shared, handed over or released: one function each,
   one transaction each. Front ends, hosts and adapters never decide this.
-- **Adapters react and act; they do not hold.** An adapter learns of a
-  change through the core's outbox and acts by its own means; it offers
+- **Adapters react and act; they do not hold.** After a change an adapter
+  asked to learn of, the core has it make its target as the register says,
+  by its own means; it offers
   actions and status that the core and the UI show without understanding
   them. Its failure never undoes or blocks a reservation; it is shown
   beside it.
@@ -160,7 +161,8 @@ Every change appends an **event** (append-only table): what, resource,
 reservation, by whom, through which surface (web, api, cli, host, mcp with
 the call's identifier, server for `ended`), when, and the reason for a
 release (`holder`, `admin`, `ended`). The history of a resource is its
-events, including adapter actions (never their secret results).
+events, including adapter actions (never their secret results) and where a
+target's mismatch with the register begins and ends (7.3).
 
 ### 3.4 Link templates
 
@@ -498,7 +500,7 @@ stdin, the exit code decides). It is chosen because of:
   configuration, not a release of place.
 
 The cost is a process per call (milliseconds), which the call rates here
-(events, a click, a status refresh) bear easily. The alternatives are in
+(changes, a click, a status refresh) bear easily. The alternatives are in
 "Rejected alternatives".
 
 The crate `p-lace-adapter` is the contract's wire format as code, shared by
@@ -525,35 +527,47 @@ JSON object to stdin; every object in and out has `schema_version`, and
 every input carries `config`: the other keys of the adapter's
 configuration table. Process handling with `tokio::process` (own process
 group, killed with the group at the time limit, `kill_on_drop`); stdout
-limited to 1 MiB, stderr kept (64 KiB) for the log and the "needs
-attention" view.
+limited to 1 MiB, stderr kept (64 KiB) for the log and for a row that waits
+or differs (7.3).
 
 | Verb | stdin | stdout |
 |---|---|---|
 | `describe` | `{}` | the adapter's description (below) |
-| `status` | `resource` (with this capability's settings), its open `reservations` | `{"fields": {...}, "in_use": bool, "foreign_holder": login or null}` |
+| `status` | `resource` (with this capability's settings), its open `reservations`, `applied` | `{"fields": {...}, "in_use": bool, "foreign_holder": login or null, "differs": text or null}` |
 | `act` | `resource`, `reservations`, `action`, `params`, `caller` (login, name, mail, groups) | `{"result": ...}` per the action's `result` kind, optional `reservation_logins` |
-| `event` | `event` (`reserved`, `released`, `handed-over`), `resource`, the reservation before and after | `{}` |
+| `reconcile` | `resource`, its open `reservations`, `applied` | `{}` |
+
+`reservations` are the open ones now. `applied` are the open reservations,
+in the same form, the last time the adapter was in step with the register,
+`null` before the first. `reconcile` is not told which changes came between.
+
+A `status` answer always has `differs`: `null` when the target is as the
+call's `reservations` ask, as far as this adapter is concerned, else a text
+saying how ("seat still held by anna, who released ws07"), at most 500
+characters of which are kept. Drift stays `foreign_holder` (10.3), not
+`differs`: what neither `reservations` nor `applied` names on the target is
+not the adapter's to change, and a person decides it (adopt or stop).
 
 Exit codes: 0 done; 1 refused (stdout `{"message": ...}`, shown to the
 caller as the reason); exit 1 without it is a failure; 2 the adapter cannot
 reach its target now (retry); anything else, a signal or the time limit:
-failed. Non-JSON output on exit 0 is a failure
+failed. On `reconcile`, 0 says the target is as `reservations` ask, as far
+as the adapter may make it, and 1 that it will not make it so. Non-JSON
+output on exit 0 is a failure
 ([`a-crash-of-an-adapter-is-a-failure-not-a-refusal`](../../doc/adr/a-crash-of-an-adapter-is-a-failure-not-a-refusal.md)).
 
 Every key and string an adapter writes keeps the text rule of
 `p_ermit::text`. The answer writer of `p-lace-adapter` writes nothing when
 one breaks it: the adapter escapes text it did not write (a host's message,
 a session name) itself. The core is the second line and does not rely on
-that: a message, a status value or a text result that breaks the rule is
-shown escaped, a URL that breaks it or is not `http` or `https` fails the
+that: a message, a status value, a `differs` or a text result that breaks the
+rule is shown escaped, a URL that breaks it or is not `http` or `https` fails the
 answer, and a `describe` that breaks it leaves the adapter broken.
 
 As built, where the table says no more:
 
-- `before` and `after` of an `event` are reservations as in `status`, or
-  `null` (`reserved` has no `before`, `released` no `after`). `reserved`
-  is also sent on `adopt`, `released` on every release, an expiry too.
+- `applied` is sent as it was stored: a person's name or mail in it is of
+  that time.
 - An action's name is lower-case words `[a-z][a-z0-9-]*` separated by
   single spaces; a status field's name may also hold `_`. At most 64
   fields and 64 actions, names of 64 characters, titles of 100, a
@@ -595,7 +609,9 @@ As built, where the table says no more:
   the names of the parameters, in the order a flat list of strings
   carries them, never the member order of the JSON object. An action
   without it is not offered over MCP. Optionally `choices` (below).
-- `events`: which events the adapter wants.
+- `events`: the changes after which the adapter asks to be reconciled:
+  `reserved` (also `adopt`), `released` (every release, an expiry too),
+  `handed-over`.
 
 The core checks `requires` and validates `params` against the schema and
 the choices before it calls `act`; the adapter checks again what it
@@ -657,32 +673,93 @@ tables of the settings again and nothing else). An adapter whose `describe`
 fails is shown as broken and its actions disappear; the rest of the
 server runs.
 
-### 7.3 Events and the outbox
+### 7.3 Reconciling with the register
 
-A change an adapter wants writes, in the same transaction as the change,
-one outbox row per adapter. A worker per adapter takes rows in order per
-resource, calls `event`, and marks them done, or retries exit 2 and
-failures with backoff (`backon`) up to `adapter_retries` (default 5), then
-shows "needs attention" on the resource page with a retry button for
-administrators. The reservation itself is never rolled back because an
-adapter failed: the register says who holds the resource; the adapter's
-state says what it could do about it.
+The register is the one truth: a reservation is never rolled back or held
+up because an adapter failed. What an adapter could do about it stands
+beside it, in one row per resource and adapter
+([`place-reconciles-a-resource-with-the-register`](../../doc/adr/place-reconciles-a-resource-with-the-register.md),
+status proposed):
 
-As built: the order is strict per adapter and resource, so a row that needs
-attention holds back the later ones until an administrator of the resource
-has it tried again. A refusal of an event (exit 1 with its message) needs
-attention at once. The delays
-between tries grow from 5 s to 5 min; a try cut off by a stop of the server
-counts as none. A row is written for an adapter that wants the event or is
-not described then; one that turns out not to want it drops it unasked.
-Delivery is at least once: an adapter can get an event again (the server
-stopped between its answer and the row's removal), so its effect must bear
-repeating. An `act` and an `event` of one adapter and resource never run at
-once.
+| Member | Meaning |
+|---|---|
+| `resource`, `adapter` | the key; one row, never more |
+| `applied` | the open reservations the last time the adapter was in step, as a call sends them |
+| `generation`, `wanted` | `generation` counts the changes the adapter asked for; `wanted` is the one it was last in step with |
+| `state` | `in-step`, `pending` (a change waits), `differs` (the target was found not as the register asks) |
+| `since` | when the row left `in-step` |
+| `tries`, `next_at` | backoff from 5 s to 5 min, up to `adapter_retries` (default 5) |
+| `reason`, `error`, `log` | how the target differs; how the last try ended; the adapter's standard error of it, for administrators only |
+
+A change the adapter asks for (`events`, 7.2) raises `generation`, makes the
+row `pending` (one that `differs` stays so), due at once with `tries` 0, in
+the transaction of the change, so nothing is lost while the server stops or
+an adapter is broken. Every other change of the reservations (one it does
+not ask for, an end moved, sharees, accounts an action records) moves
+`applied` while the row is `in-step` and calls nothing. Nothing is ordered
+and nothing is held back: the next try sends the register of that moment.
+
+A worker tries the rows that are due:
+
+1. It reads the open reservations and the row's `generation` in one
+   transaction and calls `reconcile` with them and `applied`.
+2. Exit 0: `applied` is what the register holds, and the row is `in-step`.
+   If a change the adapter asks for came meanwhile, `applied` is what was
+   sent and the row stays `pending`, due at once.
+3. Exit 2 or a failure (7.2) while tries are left: tried again after the
+   next delay.
+4. A refusal, or the last try: `status` is called with the same two states.
+   If its `differs` is `null`, the row closes as in 2. If it is a text, or
+   `status` gives no answer, the row `differs`, with that text or how
+   `status` failed as `reason`, and is tried every 5 minutes without end,
+   each time `reconcile` and, unless that ends with 0, `status`.
+
+A change the adapter asks for makes a row that `differs` due at once, with
+all its tries and the delays from the first. An administrator of the
+resource may have a `pending` or `differs` row tried at once ("Try now").
+Nobody closes a row by hand: it closes when the target is as the register
+asks.
+
+The history records `differs` when a row begins to differ (the adapter, the
+reason, the call's error; once per mismatch) and `matches` when a row closes
+through `status` ("found by status" and the call's error) or when one that
+differed closes by exit 0 ("by the adapter"). The kind `needs-attention`
+is no longer written; recorded events of it stay.
+
+A call can reach an adapter twice (the server stopped between its answer and
+the row's write). An `act` and a `reconcile` of one adapter and resource
+never run at once. A try cut off by a stop of the server counts as none.
+When the adapter leaves the configuration or the resource loses the
+capability, the row is removed and nothing is recorded.
+
+As built:
+
+- A row is made at the first change of a resource's reservations. If the
+  adapter asks for that change, its first `reconcile` has `applied` `null`.
+  So a capability added to a resource that is already held starts without
+  knowing the holder if the first change it sees is one it asks for.
+- A change while the adapter is not described counts as one it asks for. An
+  adapter that turns out to ask for none is not called.
+- A database of the version with an outbox is migrated: a resource and
+  adapter with rows waiting becomes one `pending` row whose `applied` is the
+  reservation before the oldest of them; every other becomes an `in-step`
+  row whose `applied` is its open reservations.
+
+What an adapter author guarantees:
+
+1. `reconcile` makes the target as `reservations` ask from whatever it finds
+   there. It relies on no earlier call having reached it and on no order of
+   changes.
+2. It changes only what `reservations` or `applied` names. What neither
+   names it leaves and reports as `foreign_holder`.
+3. The same call twice leaves the target as once.
+4. It ends with 0 only when the target is as asked, as far as it may make it.
+5. `status` answers `differs` against the same two states: `null` exactly
+   when a `reconcile` with them would have nothing to do.
 
 `status` is called when a resource page is opened and for the list at most
 every `status_cache` seconds (default 15), at most `adapter_parallel`
-calls at once (default 8).
+calls at once (default 8); in step 4 it is called at once, past that cache.
 
 ### 7.4 What the UI, the API and MCP make of it
 
@@ -706,7 +783,16 @@ As built: the pages, the API and `place act`; the MCP tool is phase 4. A
 URL result is shown as text to copy with a link that opens it in a new
 window. The administration page lists to the server's administrators the
 adapters (a broken one with the reason and its standard error), the drift
-and the events that need attention.
+and the resources that differ.
+
+A panel shows everyone who sees the resource where the capability stands
+(7.3): `pending` as "Not yet in step since ...", with the tries and the last
+error; `differs` as "Differs from the register since ...: <reason>", with the
+error of the last call and the time of the next try. Administrators of the
+resource also see the standard error of that try and have "Try now". The
+list marks a card that differs. In the API a panel has this as `sync`
+(`state`, `since`, `tries`, `next_at`, `reason`, `error`, and `log` for
+administrators); `place show` prints it.
 
 ## 8. `notice`: the host knows who holds it
 
@@ -927,10 +1013,15 @@ record names). `in_use` is `desktop`. Status is read from the protocol's
 metrics in Prometheus (metric names in the configuration), never by a
 shell on the host.
 
-Events: `released` (any reason) and `handed-over` run the release helper,
-so the seat follows the reservation. A hand-over of a resource with a
-running desktop ends the old holder's desktop (the UI's confirmation says
-so when `in_use`), and the new holder starts their own.
+It asks for `released` and `handed-over` (`events`). Its `reconcile` reads
+the two states (7.2): a seat held by a login that `applied` names and
+`reservations` do not (as holder, sharee or reservation login) is released
+with the release helper; a seat held by a login of `reservations` is left; a
+seat held by a login neither names is drift and left (10.3). So the seat
+follows the reservation: a hand-over of a resource with a running desktop
+ends the old holder's desktop (the UI's confirmation says so when `in_use`),
+and the new holder starts their own. Its `status` answers `differs` against
+the same two states.
 
 - The desktop choice is `dcv.sessions` from the import: the provisioning
   model knows which desktops it installs. dcv-manager ran a shell loop
@@ -970,7 +1061,7 @@ JSON, `schema_version` in every body, one record type per object
 
 | Method, path | What |
 |---|---|
-| `GET resources` | list, filters `kind`, `label`, `state` (`free`, `held`, `mine`, `retired`, `drift`) |
+| `GET resources` | list, filters `kind`, `label`, `state` (`free`, `held`, `mine`, `retired`, `drift`, `differs`) |
 | `GET resources/<id>` | resource, open reservations, status, each adapter's status |
 | `GET resources/<id>/history` | events, paged |
 | `GET resources/<id>/notice`, `.../busy` | section 8 |
@@ -980,7 +1071,7 @@ JSON, `schema_version` in every body, one record type per object
 | `POST resources/<id>/adopt` | adopt (administrators) |
 | `PUT resources/<id>/note` | |
 | `POST resources/<id>/actions/<capability>/<action>` | an adapter action, generated from `describe`; the body is the parameters, the action's name percent-encoded |
-| `POST resources/<id>/outbox/<seq>/retry` | an event that needs attention is tried again (administrators) |
+| `POST resources/<id>/adapters/<capability>/retry` | a row that waits or differs is tried at once (administrators, 7.3) |
 | `GET adapters` | every adapter's `describe`, for clients that build their own forms |
 | `POST`/`PATCH`/`DELETE resources...` | virtual resources (source `ui`) |
 | `PUT import/<source>` | section 4; `?check=true` |
@@ -1019,11 +1110,11 @@ If p-layer settles its template question (its SPEC, open decisions) the
 other way, place follows p-layer.
 
 - **List**: cards per resource: name, kind, status, holder(s), purpose,
-  since/until, note, links, a drift mark; filters; "mine" first.
+  since/until, note, links, a drift mark, a mark `differs`; filters; "mine" first.
 - **Resource**: attributes, links, status facts, reservations with their
   actions (reserve with purpose and optional end, extend, share, hand
-  over, release); a panel per capability (7.4); adapter state (pending,
-  failed, needs attention); history.
+  over, release); a panel per capability (7.4); where each
+  adapter stands (7.4); history.
 - **Administration**: imports, adapters (`describe`, broken ones),
   tokens, virtual resources, drift, release of others' reservations (with
   a confirmation that names the holder).
@@ -1140,7 +1231,7 @@ pam_services = ["sshd", "gdm-password"]
 | connect (re-claim, connect URL) | `connect` | dcv |
 | share by link | `connect`, copied | dcv |
 | share with persons (`shared_with`) | sharees | core; passed on by dcv |
-| release by the owner | release; seat released on the event | core, dcv |
+| release by the owner | release; seat released by the reconcile that follows | core, dcv |
 | kick in debug mode, no server-side role | release of another's, administrators only, recorded | core |
 | release of an unowned shared-account seat | drift: adopt or stop, administrators | dcv, core |
 | per-host description, 200 chars | `note` | core |
@@ -1170,7 +1261,9 @@ pam_services = ["sshd", "gdm-password"]
   1, 2, other; time limit kills the
   process group; oversized and non-JSON output; a broken `describe`;
   `requires` and parameter schema enforced before `act`; a `secret-url`
-  in no event, log line or MCP tool list; outbox order and retry; the UI
+  in no event, log line or MCP tool list; reconciling (a later state replaces an
+  earlier one that has not gone through, a refused try whose target matches
+  closes, a mismatch neither holds back nor is closed by hand); the UI
   panel and form rendered from a fixture `describe`.
 - Link templates: a label with `&`, `#`, quotes stays inside its
   parameter; a non-http result dropped.
@@ -1211,7 +1304,7 @@ pam_services = ["sshd", "gdm-password"]
 2. **Hosts.** Host tokens; `place host sync`, `notice` (warn, then
    enforce), `busy`, `claim` / `unclaim`; status sources.
 3. **The adapter contract and `dcv`.** `describe`, `status`, `act`,
-   events through the outbox, generic panels and forms, drift and adopt, a
+   reconciling with the register, generic panels and forms, drift and adopt, a
    dummy adapter; the `dcv` adapter, in fundament; the dcv-manager table
    complete. Run beside dcv-manager on a few workstations, then replace it.
 4. **Agents.** The MCP service with tools generated from `describe`,
@@ -1240,10 +1333,3 @@ Found when the contract was built; none is decided. Each has proposed text.
   it: adopt is the core's operation, offered on drift from `foreign_holder`;
   the row `adopt` of the table in 10.2 goes, and the dcv adapter declares
   three actions. The contract does not change.
-- 7.3 names exit 2 and failures for an event and not exit 1. As built a
-  refused event needs attention at once and holds back the later rows.
-  Proposed: place reconciles each resource with the register in place of a
-  queue of events; after a refusal or the last try it asks `status`, closes
-  what already matches and shows what differs
-  ([`place-reconciles-a-resource-with-the-register`](../../doc/adr/place-reconciles-a-resource-with-the-register.md),
-  status proposed).

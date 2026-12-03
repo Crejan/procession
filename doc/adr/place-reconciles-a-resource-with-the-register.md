@@ -40,7 +40,9 @@ of a queue of events, as fundament converge does.
 
 Every adapter already offers `status` (7.2). This draft states what follows
 from the direction for the core, the contract, the dummy adapters and the
-Python binding, and asks what the direction leaves open.
+Python binding, and what the direction left open as the operator answered it.
+The section numbers and the code named in this Context are those of place
+before the change.
 
 What stays from 7.3: the register is the one truth; a reservation is never
 rolled back or held up because an adapter failed. The mark is written in
@@ -50,8 +52,25 @@ an `act` of one adapter and resource never run at once.
 
 ## Decision
 
-Proposed. Where a point depends on a question below, the recommended
-answer is written in and the question named.
+Proposed. The operator answered the three points the direction left open on
+2026-12-03: "Q1: A, status reports differs. Q2: A, every call carries the
+last applied state. Q3: A, events stays a filter." So:
+
+- **How the core learns that the target matches (Q1):** a required member
+  `differs` in every `status` answer. The adapter alone knows its target, and
+  the reason is in its own words. Not chosen: deriving it from
+  `foreign_holder`, by which an adapter whose target differs in another way
+  could not say so, and a seat Anna still holds after her release would read
+  as drift with an "adopt" for her.
+- **What a call carries (Q2):** beside the register's state, the last state
+  the adapter was in step with, `applied`. By it the adapter tells a seat the
+  register ended from one the register never had (10.3). Not chosen: the
+  register's state alone, by which making it true would end a drifted seat
+  unasked.
+- **Which changes call an adapter (Q3):** those it asks for; `events` stays a
+  filter, and another change moves `applied` while nothing waits. Not chosen:
+  every change calls `reconcile`, one process and for `dcv` possibly one SSH
+  per reserve.
 
 ### What the core holds
 
@@ -61,14 +80,14 @@ capability (a table of its own; the outbox table goes):
 | Member | Meaning |
 |---|---|
 | `resource`, `adapter` | the key; one row, never more |
-| `applied` | the open reservations of the resource the last time the adapter was in step with the register, as the call sends them (Q2) |
+| `applied` | the open reservations of the resource the last time the adapter was in step with the register, as the call sends them |
 | `generation`, `wanted` | `generation` counts the changes of the resource the adapter wants; `wanted` is the generation the adapter was last in step with. The row is in step when they are equal |
 | `state` | `in-step`, `pending` (a change waits), `differs` (the core found the target not as the register asks) |
 | `since` | when the row left `in-step` |
 | `tries`, `next_at` | as built: backoff from 5 s to 5 min, up to `adapter_retries` (default 5) |
 | `error`, `log` | how the last try ended; the adapter's standard error of that try, for administrators only |
 
-- A change the adapter wants (its `events`, Q3) raises `generation`, sets
+- A change the adapter wants (its `events`) raises `generation`, sets
   `pending` (unless the row `differs`, which it keeps) and `next_at` to
   now, and sets `tries` to 0, in the transaction of the change. A change it
   does not want, while the row is `in-step`, sets `applied` to the new
@@ -90,7 +109,7 @@ capability (a table of its own; the outbox table goes):
    tried again with backoff while tries are left.
 4. **A refusal, or the tries have run out.** The core calls `status` with
    the same reservations and `applied`.
-   - **It matches** (Q1): the core closes the row as in 2 and records
+   - **It matches**: the core closes the row as in 2 and records
      `Matches` in the history with "found by status" and the call's error.
    - **It differs, or `status` gives no answer** (fails, refuses, times
      out): the row is `differs`, with the reason from `status`, else
@@ -111,7 +130,7 @@ when it is not, saying how ("seat still held by anna, who released ws07").
 The text keeps the text rule of 7.2 and is shown escaped where it breaks
 it. Drift stays `foreign_holder` (10.3), not `differs`: something on the
 target that neither `reservations` nor `applied` names is not the adapter's
-to change, and a person decides it (adopt or stop). (Q1)
+to change, and a person decides it (adopt or stop).
 
 ### What the adapter is sent
 
@@ -121,7 +140,7 @@ capability's settings), `reservations` (the open ones now, as in `status`),
 before the first). It is not told which changes came between: a handler
 that read them would depend on an order the core no longer keeps. `status`
 gets `applied` too, so that both answer the same question about the same
-two states. (Q2)
+two states.
 
 The answer to `reconcile` is `{}`, as the answer to `event` is today.
 Exit codes keep their meaning: 0 the target is as `reservations` asks, as
@@ -205,7 +224,7 @@ their own desktop, as 10.2 says.
 - `p-lace-adapter`: `Verb::Event` and `Call::Event` become `reconcile`
   with `reservations` and `applied`; `Call::Status` gains `applied`;
   `StatusReply` gains `differs`; `read_event` becomes `read_reconcile`.
-  `describe` keeps `events` (Q3). `schema_version` stays 1: no adapter
+  `describe` keeps `events`. `schema_version` stays 1: no adapter
   outside this repository handles events yet (fundament's `agent/main` was
   searched for an event handler of place on 2026-12-03 and none was found).
 - `place-dummy-adapter` and `crates/p-ermit-py/tests/dummy_adapter.py`:
@@ -214,41 +233,6 @@ their own desktop, as 10.2 says.
   test can make the target differ and match again.
 - The Python binding (`crates/p-ermit-py/SPEC.md`, section 3): a call has
   `applied` in place of `event`, `before` and `after`; nothing else.
-
-### Questions to the operator
-
-**Q1. How does the core learn that the target matches the register?**
-
-| Option | What it costs | What it protects |
-|---|---|---|
-| **A. A member `differs` in the `status` answer** (recommended) | one required member in every `status` answer; every adapter states how its target differs | the adapter, which alone knows its target, says what matches; the reason is the adapter's own words |
-| **B. Derived: it matches when `foreign_holder` is `null`** | nothing in the contract | nothing beyond drift: an adapter whose target differs in another way (a share not applied) cannot say so; and for `dcv` a seat Anna still holds after her release reads as drift, with an "adopt" for Anna, who has just released |
-
-Recommendation A. Consequence: with A every adapter must answer `differs`;
-with B the direction's step 2 holds only for adapters whose one mismatch is
-a foreign holder. Blocked: the build of the core and the event handling of
-the `dcv` adapter in fundament.
-
-**Q2. Does a call carry, beside the register's state, the last state the
-adapter was in step with?**
-
-| Option | What it costs | What it protects |
-|---|---|---|
-| **A. Yes, `applied`** (recommended) | one stored state per resource and adapter, and one member in `reconcile` and `status` | 10.3: the adapter tells a seat the register ended (in `applied`, not in `reservations`: release it) from a seat the register never had (in neither: drift, a person adopts or stops it) |
-| **B. No, only `reservations`** | nothing stored | nothing of 10.3: making "the register is true" means releasing every seat the register does not name, so a drifted seat (an old seat helper's claim, or one made while the server was down) is ended unasked at the next change, with its unsaved work, and adopt is offered only until then |
-
-Recommendation A. Consequence: with B, 10.3's "nothing happens to a
-drifted seat by itself" goes. Blocked: as Q1.
-
-**Q3. Does a change the adapter did not ask for (its `events`) call it?**
-
-| Option | What it costs | What it protects |
-|---|---|---|
-| **A. No; `events` stays a filter, and such a change moves `applied` while nothing waits** (recommended) | the rule that `applied` moves without a call | fewer calls: `dcv` is not run (no SSH) on a plain reserve |
-| **B. Yes; `events` goes, every change calls `reconcile`** | one process and, for `dcv`, possibly one SSH per reserve on a `dcv` workstation | a simpler rule: `applied` is always what the adapter confirmed |
-
-Recommendation A. Consequence: with B `describe` loses `events`.
-Blocked: the build of the core only.
 
 ## Consequences
 
@@ -260,10 +244,10 @@ Blocked: the build of the core only.
   the resource, and tried every 5 minutes until it is.
 - An adapter author writes one handler that makes a state true, not a
   handler per event.
-- If this is accepted, the sentence "on `event` the row is retried with
-  backoff and then needs attention" of the accepted
+- The sentence "on `event` the row is retried with backoff and then needs
+  attention" of the accepted
   [`a-crash-of-an-adapter-is-a-failure-not-a-refusal`](a-crash-of-an-adapter-is-a-failure-not-a-refusal.md)
-  is no longer true and gets an entry under `## Corrections` there; its
+  is no longer true and has an entry under `## Corrections` there; its
   decision (exit 1 without a message is a failure) stands and applies to
   `reconcile` unchanged.
 

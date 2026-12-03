@@ -84,3 +84,14 @@ without a message as a failure, in every language").
 - Whether the `dcv` adapter, which lives in fundament, ever exits 1
   without a reason: not looked at.
 - Nothing was run.
+
+## Corrections
+
+- 2026-12-03: under Decision, "on `event` the row is retried with backoff and
+  then needs attention" no longer holds. The verb `event` and its ordered
+  rows are replaced by `reconcile`: a failed call is retried with backoff,
+  and after the last try `status` decides whether the target matches the
+  register
+  ([`place-reconciles-a-resource-with-the-register`](place-reconciles-a-resource-with-the-register.md)).
+  The decision is unchanged and holds for `reconcile`: exit 1 without a
+  message is a failure.
