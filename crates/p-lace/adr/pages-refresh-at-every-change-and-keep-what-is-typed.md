@@ -2,7 +2,8 @@
 id: pages-refresh-at-every-change-and-keep-what-is-typed
 title: The pages use htmx with place's own JSON extension, refresh at every change, and keep what the person has typed
 date: 2026-11-30
-status: accepted
+status: superseded
+superseded-by: pages-refresh-at-every-change-and-keep-the-focus
 supersedes: pages-on-htmx-with-an-own-json-extension
 ---
 # The pages use htmx with place's own JSON extension, refresh at every change, and keep what the person has typed

@@ -2,7 +2,7 @@
 id: pages-refresh-at-every-change-and-keep-the-focus
 title: The pages refresh at every change and keep what is typed and the focus, on a field, a button or a link
 date: 2026-12-03
-status: proposed
+status: accepted
 supersedes: pages-refresh-at-every-change-and-keep-what-is-typed
 ---
 # The pages refresh at every change and keep what is typed and the focus, on a field, a button or a link
@@ -74,7 +74,8 @@ Decided by the owner on 2026-12-01 (restated):
   typed into a field after that, while the answer is on its way, is unsent
   content.
 
-Proposed (option A):
+Decided by the owner on 2026-12-03, option A ("a button or link keeps the
+focus on an exact match"):
 
 - **A button is the same button** when it makes the same request (its
   form's request, or its own: method and address), with the same
