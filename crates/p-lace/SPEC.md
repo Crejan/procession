@@ -91,7 +91,7 @@ host ── place host sync / claim ────▶ ┘     └─ adapters (exe
 | holder | the person a reservation belongs to |
 | sharee | a person the holder lets use the resource beside them; a sharee holds nothing |
 | hand-over | the holder makes another person the holder of the same reservation |
-| release | the end of a reservation: by the holder, by an administrator, by its end time, or because its resource was retired |
+| release | the end of a reservation: by the holder, by an administrator, or by its end time; retiring its resource ends none (section 4) |
 | administrator | a person in a group of the resource's `admin_groups` or of the server's `admin_groups` |
 | capability | a name a resource lists, with settings: `notice` (built in) or the name of an adapter (`dcv`) |
 | adapter | the executable the configuration binds to a capability, called by the core under the contract of section 7 |
@@ -159,8 +159,8 @@ for open reservations is the second line.
 Every change appends an **event** (append-only table): what, resource,
 reservation, by whom, through which surface (web, api, cli, host, mcp with
 the call's identifier, server for `ended`), when, and the reason for a
-release (`holder`, `admin`, `ended`, `retired`). The history of a resource
-is its events, including adapter actions (never their secret results).
+release (`holder`, `admin`, `ended`). The history of a resource is its
+events, including adapter actions (never their secret results).
 
 ### 3.4 Link templates
 
@@ -947,6 +947,10 @@ on the page and the server does not: the unsent content of every field, the
 focus and the cursor, a secret that is shown once and the line of the last
 refusal
 ([`pages-refresh-at-every-change-and-keep-what-is-typed`](adr/pages-refresh-at-every-change-and-keep-what-is-typed.md)).
+An action's answer that comes after a refresh has replaced its form is
+shown on the new content. A refresh that fails (refused, no answer, an
+answer that is not the page) leaves the content as it is and says above it
+that it may be out of date, until a refresh succeeds.
 If p-layer settles its template question (its SPEC, open decisions) the
 other way, place follows p-layer.
 
