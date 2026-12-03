@@ -15,11 +15,15 @@ it in `pledge`, and a service in the city guest runs the city's mail. After
 the decision comes an MVP that completes exactly the mechanisms this use
 needs, end to end, on the first cut of [`mvp-install.md`](../mvp-install.md).
 
-**This is the third form of the draft.** The operator answered the first
-form's six questions and the second form's three on 2026-12-03 (below).
-What stays open are two points the decision on Q6 opens and the operator has
-not decided: how a narrowing is written and shown (Q7) and how large a
-pattern may be (Q8). Until they are decided the status stays `proposed`.
+**This is the fourth form of the draft.** The operator answered the first
+form's six questions, the second form's three and the third form's two (Q7,
+Q8) on 2026-12-03 (below). No question of this draft is open. The status
+stays `proposed` while two drafts this one rests on are open: the key
+holder's allowlist of parents
+([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md))
+and the grant's digest
+([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)).
+What waits on them is under "What still waits" below.
 
 What the city mail is (gc 1.5.1, read from `gc mail --help` and the help
 of each subcommand, and from the supervisor's `/openapi.json`, on
@@ -101,11 +105,17 @@ broker guest, `player` and its service on a second guest, `pledge` and
   change only through pledge with a presence check, never a file another
   program of the operator's account can write. Its details are designed on
   their own, not here. Q6 b rests on it (below).
+- **Q7, 1. Two forms, written apart and shown apart:** `--narrow` for one
+  exact value, `--narrow-pattern` for a pattern (section "How a narrowing is
+  written and shown").
+- **Q8, 2. A delegation's pattern is bounded only by the engine's standard
+  limits**, with no bound of procession's own (section "How large a
+  delegation's pattern may be").
 
 ## Decision
 
 Proposed. The decisions above stand as decided; what follows from them is
-written out here, and Q7 and Q8 are open.
+written out here. What still waits is named at the end of this section.
 
 ### The service
 
@@ -182,8 +192,9 @@ pledge and every service call:
   workspace: `regex = "1"` in `crates/p-rover`, `crates/p-usher` and
   `crates/p-roc`; 1.13.1 in `Cargo.lock`). It has no backreferences and no
   look-around, and its search runs in time linear in the value's length.
-  A value is at most 512 bytes (`doc/approval-formats.md`, section 3). How
-  large a pattern and its compiled form may be is Q8.
+  A value is at most 512 bytes (`doc/approval-formats.md`, section 3). A
+  delegation's pattern is bounded by the engine's standard limits only (Q8,
+  below).
 - **Argument vector.** A value that passes is still one element of the
   command's argument vector, never text a shell reads. A pattern narrows
   what reaches the command; it is not what keeps the command safe from its
@@ -191,8 +202,68 @@ pledge and every service call:
 - **Exact values beside patterns.** The operator's words ("not only to exact
   values") keep exact values. A narrowing of one position is a list of exact
   values and patterns; a value passes if it equals one of the exact values
-  or one of the patterns holds it. How the person writes and sees the two is
-  Q7.
+  or one of the patterns holds it. The person writes and sees the two apart
+  (Q7, below).
+
+### How a narrowing is written and shown (Q7, 1)
+
+- **Written.** At `pledge agents start`, `--narrow <tool>.<position>=<value>`
+  gives one exact value: a value passes if it is equal to it, byte for byte.
+  `--narrow-pattern '<tool>.<position>=<pattern>'` gives a pattern in the
+  `regex` crate's syntax, held to the whole value as above. Either may be
+  given more than once for one position; the position's narrowing is then
+  all of them, and a value passes if one of them holds it.
+  `--narrow mail_send.to=gastown.mayor` lets the mayor through and no one
+  else; `--narrow-pattern 'mail_send.to=gastown\.[a-z-]+'` any address of
+  that form. Where a delegation is for more than one service, a narrowing
+  also names its service as `--service` does; the spelling of that is step
+  8's and does not change the two forms.
+- **Shown.** pledge's question at `agents start` and `agents list` show each
+  narrowing by service, tool and position: an exact value as itself, a
+  pattern as written with the words "the whole value matches". Neither is
+  escaped or rewritten for display.
+- **Kept apart.** The store keeps each entry with its form, exact or
+  pattern, and so does the grant's canonical form if the digest is decided,
+  so that an exact value is never compiled as a pattern (where `.` would
+  hold any character).
+
+### How large a delegation's pattern may be (Q8, 2)
+
+The engine's standard limits are those `regex::RegexBuilder::new` applies
+when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
+`regex-automata` 0.4.18, `regex-syntax` 0.8.11), read from their sources on
+2026-12-03:
+
+| Limit | Standard value | Source | A pattern past it |
+|---|---|---|---|
+| Compiled size (`size_limit`): the Thompson NFA, counted repetitions expanded | 10 MiB (`10 * (1 << 20)` bytes) | `regex-1.13.1/src/builders.rs:53` | does not compile |
+| Nesting depth of the syntax tree (`nest_limit`) | 250 | `regex-automata-0.4.18/src/util/syntax.rs:173` | does not compile |
+| Cache of the lazy DFA (`dfa_size_limit`) | 2 MiB (`2 * (1 << 20)` bytes) | `regex-1.13.1/src/builders.rs:54` | compiles; the cache bounds memory during a search and refuses nothing |
+| Length of the pattern's text | none | `regex-1.13.1/src/lib.rs`, section "Untrusted patterns" | not applicable |
+
+- The one function of `p-act` compiles the pattern alone and wrapped in
+  `\A(?:...)\z`, both with these limits and no other. The wrapping adds a
+  group, so a pattern just under the nesting limit alone can be refused
+  wrapped (reasoned, not tested); either refusal refuses the pattern where
+  it is given.
+- A check is one search of a value of at most 512 bytes. Its worst case is
+  `O(m * n)`, `m` the compiled size (at most 10 MiB) and `n` the value's
+  length; a compile is worst case `O(m)` (`regex-1.13.1/src/lib.rs`, sections
+  "Untrusted patterns" and "Untrusted haystacks"). No pattern makes the
+  engine backtrack; a pattern near the size limit can make a compile and a
+  search slow, which was not measured.
+- **No bound of procession's own**: not on the length of a pattern's text,
+  not on its characters (non-ASCII letters included), not on the number of
+  narrowings of a delegation. `delegations.json` is read whole, without a
+  bound on its size (`crates/p-ledge/src/delegations.rs:205-214`). pledge
+  keeps and shows a pattern as the person wrote it.
+- A catalogue's pattern keeps its own bound of 512 characters
+  (`MAX_PATTERN_CHARS`, `crates/p-act/src/service/catalogue.rs:26`); Q8 is
+  about a delegation's pattern and leaves it as it is.
+- What Q8 2 leaves open: a pattern can hold letters that look alike in
+  pledge's question. The person writes the pattern, so this misleads a
+  person who gives a pattern they did not read, such as one an agent
+  proposed.
 
 ### What changes, by party
 
@@ -237,11 +308,13 @@ binding.
   only for a service pledge holds a good entry of whose version 2 names that
   position as narrowable; a service named by URL alone (`--service
   host/name=url`) takes none, since pledge has no signed names for it. It
-  refuses a pattern that does not compile or breaks Q8's bounds, before it
-  asks or issues anything. Its question lists each narrowing beside the
-  services and the ceilings, as Q7 settles.
+  refuses a pattern that does not compile under the engine's standard limits
+  (Q8), before it asks or issues anything. Its question lists each narrowing
+  beside the services and the ceilings, in the two forms of Q7.
 - **`delegations.json`** keeps the narrowings in the delegation's entry, by
-  position name, beside the ceilings and the services.
+  position name and with their form, beside the ceilings and the services.
+  Where a narrowing is held may change with the operator's answer on the key
+  holder (below).
 - **The check**, after the service binding and before the ceilings (the
   flowchart's step 2). The name is resolved against the entry pledge holds
   for that host and service at the time of the request; a narrowed name the
@@ -295,6 +368,13 @@ was not looked at.
 
 A copied delegation key is held by the narrowing, since the copy still needs
 pledge's approval.
+
+The allowlist closes the path around pledge. The path through it, a program
+that writes `delegations.json` so that pledge itself signs more, is what the
+draft
+[`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)
+proposes to close by a digest of the grant, narrowings included, in the
+agent's certificate. Both drafts are proposed; step 8 waits on them.
 
 ### Rating of the mail catalogue
 
@@ -424,14 +504,15 @@ others are runs and hand checks.
 8. **pledge: the narrowing.** `agents start` and its question, the store,
    the check after the service binding, the resolution by name, the told-once
    refusal, `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs 3 and 7,
-   and Q7 and Q8.
+   and waits on the operator's answer on the key holder and on the grant's
+   digest ("What still waits", below).
 9. The key holder's allowlist of parents, designed and built on its own
    (`crates/p-ledge`). Then a second hand check with a raised automatic
    ceiling: a send to the mayor passes unasked, a send to another recipient
    is refused with `parameter-not-delegated`, a reply to a sender outside
    the narrowing is refused, a key holder started by another parent signs
    nothing. Until this step the operator does not raise the ceiling for this
-   service.
+   service. Waits on the operator's answer on the key holder.
 
 ### Roll-out at c-it-work
 
@@ -452,49 +533,25 @@ the mayor:
   the operator's Mac; outbound TLS from the guest to the broker host.
 - The operator's person row with the four keys, as the first cut has it.
 
-### Questions to the operator
+### What still waits
 
-Each can be decided on its own. Both block step 8 only.
+Q7 and Q8 are decided (above); no question of this draft is open to the
+operator. The draft stays `proposed` while two drafts it rests on are open:
 
-**Q7. How does the person write a narrowing at `pledge agents start`, and
-how is it shown?** Options:
+- **The key holder's allowlist of parents**,
+  [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md)
+  (proposed). The operator answers its questions on their own; its finding
+  on `delegations.json` may decide where a narrowing is held. Steps 8 and 9
+  wait on it.
+- **The grant's digest**,
+  [`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)
+  (proposed): whether the grant, narrowings included, is fixed by a digest
+  in the agent's certificate. Step 8 waits on it, since it changes what
+  pledge writes at issuing and checks at a request.
 
-1. Two forms, exact values and patterns, written apart and shown apart:
-   `--narrow mail_send.to=gastown.mayor` is an exact value;
-   `--narrow-pattern 'mail_send.to=gastown\.[a-z-]+'` a pattern in the
-   `regex` crate's syntax, shown as written with the words "the whole value
-   matches".
-2. Patterns only; an exact value is written as an escaped pattern
-   (`gastown\.mayor`).
-3. As 1, with patterns restricted to a subset of the syntax (literals,
-   classes, alternation, bounded repetition; no inline flags, no Unicode
-   classes).
-
-Recommendation: 1. Consequence: 1, the common case (one recipient) needs no
-pattern and reads as itself, a pattern is visibly a pattern; 2, one form, but
-the person reads `gastown\.mayor` and a forgotten `\` widens the narrowing
-(`.` holds any character); 3, patterns are easier to read at issuing, at the
-cost of a parser of pledge's own beside the engine's and of the openness the
-operator asked for. Blocks: step 8.
-
-**Q8. How large may a delegation's pattern be?** Options:
-
-1. Bounds of pledge's own: the pattern's text at most 512 characters,
-   printable ASCII (as a catalogue's pattern today,
-   `crates/p-act/src/service/catalogue.rs:26`), its compiled form under the
-   engine's size limit set to 256 KiB, and at most 16 narrowings per
-   delegation.
-2. The engine's default limits only.
-3. As 1, without the ASCII rule: any text the common rules allow
-   (`doc/approval-formats.md`, section 2).
-
-Recommendation: 1. Consequence: 1, a pattern fits the question of `agents
-start` and `delegations.json` stays small; a value with a non-ASCII letter is
-narrowed by an escape (`\x{e4}`); the numbers are a proposal, not measured;
-2, no bound of procession's own on what pledge compiles and keeps per
-delegation (the engine's defaults were not read); 3, a pattern may hold
-letters that look alike in the dialog, which printable ASCII rules out.
-Blocks: step 8.
+Steps 3, 4 and 7 wait on neither. Q7 and Q8 change none of them: Q7 is
+pledge's (step 8), and the bounds step 3 leaves as parameters are the
+engine's standard ones.
 
 ## Consequences
 
@@ -534,9 +591,10 @@ Blocks: step 8.
 - The API's openness is read from `/openapi.json`; only `GET /health` and
   `GET /` were requested. Whether a middleware outside the OpenAPI document
   checks the caller was not read.
-- The `regex` crate's linear-time search is taken from its documentation as
-  the operator states it; its default size and nesting limits, and the
-  compile time of a pattern at Q8's bounds, were not read or measured.
+- The `regex` crate's standard limits are read from its sources (section
+  "How large a delegation's pattern may be"); its linear-time search is
+  taken from its documentation. The compile time, memory and search time of
+  a pattern near the 10 MiB size limit were not measured.
 - That `\A(?:<pattern>)\z` after a separate compile admits no pattern that
   escapes the group was reasoned, not tested.
 - Whether the agent's sandbox on the Mac lets it start pledge's key holder
