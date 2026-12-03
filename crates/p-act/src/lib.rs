@@ -16,6 +16,7 @@
 //! - [`DocumentHash`]: `sha256:<hex>` of a document's bytes.
 //! - [`service`] (feature `service`): the core every service shares, given what is the service's own by the trait
 //!   `service::Actions`.
+//! - [`pattern`] (feature `pattern`, part of `service`): a pattern that holds a parameter only as a whole.
 //! - [`peer`] and [`settings`]: who is on the other end of a Unix socket, and the checks on a settings file; the crate
 //!   `p-ermit`, re-exported (they need nothing of the feature `formats`).
 
@@ -53,6 +54,9 @@ pub mod exchange;
 pub mod limits;
 #[cfg(feature = "pact")]
 pub mod pact;
+// In the tests of any feature set: the landing check tests this crate with its default features.
+#[cfg(any(feature = "pattern", test))]
+pub mod pattern;
 /// The service side: the core every service shares (feature `service`; blocking).
 #[cfg(feature = "service")]
 pub mod service;

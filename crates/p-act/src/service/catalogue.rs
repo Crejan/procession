@@ -9,11 +9,19 @@
 //! `params` and `claim` (`wait_seconds` is `pact`'s), and `_meta` with the required boolean `procession/host_text` (and the
 //! exact rating, for clients). `pact` adds its own sentence to the description of a tool marked `host_text`; a description
 //! must not hold it. A tool may describe its parameters by position ([`ToolSpec::positions`]): `prefixItems` with a `title`,
-//! a `maxLength` and a `pattern` for each place, **for the model only**; a tool that does not has the listing it always had.
+//! a `maxLength` and a `pattern` for each place; a tool that does not has the listing it always had.
+//!
+//! **A pattern is a check of the core** ([`crate::pattern`]): before any rule of the service's own sees a call, each
+//! parameter must be matched as a whole by the pattern of its position, or by the tool's pattern for all parameters. The
+//! lengths and counts of a listing stay description. What a model's client is told of a pattern is description too.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
 use crate::limits::{MAX_CLAIM_CHARS, MAX_PARAM_BYTES, MAX_PARAMS};
+use crate::pattern::{Bounds, WholeValue};
 use crate::rating::{Damage, Rating};
 
 /// The longest a tool's description is, in characters.
@@ -22,29 +30,75 @@ pub const MAX_DESCRIPTION_CHARS: usize = 600;
 pub const MAX_TITLE_CHARS: usize = 100;
 /// The longest a tool's name is, in characters (what a model's client takes).
 pub const MAX_TOOL_NAME_CHARS: usize = 64;
-/// The longest a pattern for the parameters is, in characters.
+/// The longest a pattern in a listing is, in characters (`pact` drops a tool with a longer one).
 pub const MAX_PATTERN_CHARS: usize = 512;
+/// The longest a position's pattern is, in characters: its listing form ([`anchored`]) adds six.
+pub const MAX_POSITION_PATTERN_CHARS: usize = MAX_PATTERN_CHARS - 6;
 
-/// One position of a tool's parameters, described **for the model only**: what the listing says of the parameter at this place
-/// in the list. `pact` shows it to a model's client as `prefixItems` (the name as the entry's `title`); the call stays a list of
-/// strings, the dialog shows the strings, and the service enforces everything itself (`Actions::arguments_ok`). **A position's
-/// length and pattern, and a tool's `min_params`, in a listing are description and not a check that anyone may rely on**:
-/// neither `pact` nor a client is trusted to apply them, and the service must not assume they were.
+/// One position of a tool's parameters: what the listing says of the parameter at this place in the list, and the pattern
+/// the core holds it to. `pact` shows it to a model's client as `prefixItems` (the name as the entry's `title`); the call
+/// stays a list of strings and the dialog shows the strings.
+///
+/// **The pattern is a check**: the core refuses a call whose parameter at this place it does not match as a whole, before
+/// `Actions::arguments_ok` and `Actions::rate`. A service that takes an empty string for "not given" needs a pattern that
+/// matches it. **The length, and a tool's `min_params`, are description and not a check that anyone may rely on**:
+/// neither `pact` nor a client is trusted to apply them, nor does the core; they are `Actions::arguments_ok`'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamSpec {
     /// What the model calls this parameter: `[a-z][a-z0-9_]{0,31}`, and no two positions of a tool the same.
     pub name: String,
     /// How long it is at most, in bytes (1 to [`MAX_PARAM_BYTES`]).
     pub max_len: usize,
-    /// A pattern it matches, as data for the model's client; printable ASCII, at most [`MAX_PATTERN_CHARS`] characters.
+    /// What the whole parameter matches, in the `regex` crate's syntax; printable ASCII, at most
+    /// [`MAX_POSITION_PATTERN_CHARS`] characters. The model's client is told it anchored, as `^(?:<pattern>)$`.
     pub pattern: Option<String>,
 }
 
 pub use crate::text::{MAX_POSITION_NAME_CHARS, is_position_name};
 
-/// Printable ASCII of at most [`MAX_PATTERN_CHARS`] characters: what a pattern in a listing may be.
-fn pattern_ok(pattern: &str) -> bool {
-    pattern.chars().count() <= MAX_PATTERN_CHARS && pattern.bytes().all(|b| (b' '..0x7f).contains(&b))
+/// What a catalogue's pattern must be: printable ASCII of at most `max` characters that compiles within the engine's
+/// standard limits.
+fn check_pattern(pattern: &str, max: usize) -> Result<(), String> {
+    if pattern.chars().count() > max || !pattern.bytes().all(|b| (b' '..0x7f).contains(&b)) {
+        return Err(format!("is not printable ASCII of at most {max} characters"));
+    }
+    WholeValue::compile(pattern, Bounds::ENGINE).map(drop).map_err(|why| format!("is refused by the engine: {why}"))
+}
+
+/// A position's pattern as the listing says it: a JSON Schema `pattern` matches a part of a string unless it is anchored.
+fn anchored(pattern: &str) -> String {
+    format!("^(?:{pattern})$")
+}
+
+/// The catalogue's patterns, compiled once each: a call is held to them before it has a slot, for a caller nobody has
+/// verified.
+#[derive(Debug, Default)]
+pub(super) struct Patterns(Mutex<HashMap<String, Arc<WholeValue>>>);
+
+impl Patterns {
+    /// Whether every parameter of `params` is matched as a whole by its pattern of `tool`, if it has one.
+    ///
+    /// # Errors
+    /// A pattern of the tool does not compile (a catalogue that was never checked).
+    pub(super) fn hold(&self, tool: &ToolSpec, params: &[String]) -> Result<bool, String> {
+        for (index, param) in params.iter().enumerate() {
+            let Some(pattern) = tool.pattern_at(index) else { continue };
+            if !self.compiled(pattern)?.holds(param) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn compiled(&self, pattern: &str) -> Result<Arc<WholeValue>, String> {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(whole) = known.get(pattern) {
+            return Ok(Arc::clone(whole));
+        }
+        let whole = Arc::new(WholeValue::compile(pattern, Bounds::ENGINE)?);
+        known.insert(pattern.to_owned(), Arc::clone(&whole));
+        Ok(whole)
+    }
 }
 
 /// One action of a service, and what an agent and a person are told of it.
@@ -66,14 +120,14 @@ pub struct ToolSpec {
     pub max_params: usize,
     /// How long a parameter is at most, in bytes (at most [`MAX_PARAM_BYTES`]).
     pub param_max_len: usize,
-    /// A pattern every parameter matches, as data for the model's client; printable ASCII, at most
-    /// [`MAX_PATTERN_CHARS`] characters. The service enforces it itself (`Actions::arguments_ok`).
+    /// What every parameter matches as a whole, in the `regex` crate's syntax; printable ASCII, at most
+    /// [`MAX_PATTERN_CHARS`] characters. A check of the core, like [`ParamSpec::pattern`]; listed as written.
     pub param_pattern: Option<String>,
     /// The parameters described by position, for the model: empty for a tool that does not (the listing is then exactly what
     /// it was before positions existed). With positions, `max_params` is their number, `param_pattern` is `None` (each
     /// position has its own), `param_max_len` is not used, and the listing says `prefixItems` and `items: false`.
-    /// Description only: see [`ParamSpec`]. A parameter that is optional **in the middle** is the service's own convention
-    /// (an empty string), not the schema's.
+    /// Of a position only the pattern is a check: see [`ParamSpec`]. A parameter that is optional **in the middle** is the
+    /// service's own convention (an empty string), not the schema's.
     pub positions: Vec<ParamSpec>,
     /// With positions: how many leading positions a call must give (`minItems`); the rest are optional and trailing. At most
     /// `positions.len()`; 0 for a tool without positions. Too few is the service's to refuse (`arguments_ok`).
@@ -115,10 +169,8 @@ impl ToolSpec {
         if self.param_max_len == 0 || self.param_max_len > MAX_PARAM_BYTES {
             return Err(what("the parameter length is not between 1 and 512 bytes"));
         }
-        if let Some(pattern) = &self.param_pattern
-            && !pattern_ok(pattern)
-        {
-            return Err(what("the pattern is not printable ASCII of at most 512 characters"));
+        if let Some(pattern) = &self.param_pattern {
+            check_pattern(pattern, MAX_PATTERN_CHARS).map_err(|why| what(&format!("the pattern {why}")))?;
         }
         self.check_positions().map_err(|why| what(&why))
     }
@@ -146,13 +198,22 @@ impl ToolSpec {
             if position.max_len == 0 || position.max_len > MAX_PARAM_BYTES {
                 return Err(format!("position {i} has a length that is not between 1 and 512 bytes"));
             }
-            if position.pattern.as_deref().is_some_and(|p| !pattern_ok(p)) {
-                return Err(format!(
-                    "position {i} has a pattern that is not printable ASCII of at most 512 characters"
-                ));
+            if let Some(pattern) = &position.pattern {
+                check_pattern(pattern, MAX_POSITION_PATTERN_CHARS)
+                    .map_err(|why| format!("the pattern of position {i} {why}"))?;
             }
         }
         Ok(())
+    }
+
+    /// The pattern the parameter at `index` is held to: its position's, or the one for all parameters. A parameter past
+    /// the positions has none (their number is `arguments_ok`'s).
+    fn pattern_at(&self, index: usize) -> Option<&str> {
+        if self.positions.is_empty() {
+            self.param_pattern.as_deref()
+        } else {
+            self.positions.get(index)?.pattern.as_deref()
+        }
     }
 
     /// This tool as an entry of `tools/list` (what `pact` reads; the member order is the writer's to choose).
@@ -172,7 +233,7 @@ impl ToolSpec {
                 .map(|p| {
                     let mut entry = json!({"type": "string", "title": p.name, "maxLength": p.max_len});
                     if let Some(pattern) = &p.pattern {
-                        entry["pattern"] = json!(pattern);
+                        entry["pattern"] = json!(anchored(pattern));
                     }
                     entry
                 })

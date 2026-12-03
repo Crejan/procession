@@ -42,6 +42,8 @@ fn key(dir: &Path, name: &str) -> PathBuf {
 /// takes a parameter, `look` (rated by the parameter: `x` is harmless, anything else is the top of a scale).
 pub(crate) struct Demo {
     performed: Mutex<Vec<String>>,
+    /// The parameters `arguments_ok` was asked about.
+    judged: Mutex<Vec<String>>,
     /// Who each rated call was for, as `person:groups`.
     rated_for: Mutex<Vec<String>>,
     /// How many times each `look` parameter was rated: what rates differently the second time (below).
@@ -67,6 +69,7 @@ impl Demo {
         };
         Demo {
             performed: Mutex::new(Vec::new()),
+            judged: Mutex::new(Vec::new()),
             rated_for: Mutex::new(Vec::new()),
             rated_times: Mutex::new(std::collections::HashMap::new()),
             gate: (Mutex::new(false), std::sync::Condvar::new()),
@@ -89,6 +92,7 @@ impl Actions for Demo {
     }
 
     fn arguments_ok(&self, action: &str, params: &[String]) -> bool {
+        self.judged.lock().unwrap().push(params.join(" "));
         // `look` takes lower-case words; `do it` takes none, whatever they are.
         action == "look" && params.len() <= 2 && params.iter().all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
             || action == "do it" && params.is_empty()
@@ -415,6 +419,34 @@ fn what_the_service_refuses_before_anybody_is_asked_is_refused_as_invalid_with_i
 }
 
 #[test]
+fn a_value_outside_its_catalogue_pattern_reaches_no_rule_of_the_service() {
+    let mut rig = Rig::new(|_| Plan::Decline);
+    // `arguments_ok` takes any lower-case words; the catalogue's patterns take less, and are not anchored.
+    let look = &mut rig.service.actions.tools[1];
+    look.param_pattern = None;
+    look.max_params = 2;
+    look.positions = vec![
+        ParamSpec { name: "what".into(), max_len: 8, pattern: Some("x|ab".into()) },
+        ParamSpec { name: "how".into(), max_len: 8, pattern: Some("cd".into()) },
+    ];
+    for params in [&["abz"][..], &["zab"], &["cd"], &["ab", "ab"], &["ab", "cdz"]] {
+        let (outcome, line) = rig.handle(&rig.call("look", params, "demo"));
+        assert_eq!(outcome, Outcome::Refused(Why::Invalid), "{params:?}");
+        assert!(line.contains(&format!("exact={}", crate::service::audit::quote("params-not-accepted"))), "{line}");
+    }
+    assert!(rig.service.actions.judged.lock().unwrap().is_empty(), "arguments_ok saw none");
+    assert!(rig.service.actions.rated_for.lock().unwrap().is_empty(), "rate saw none");
+    assert!(rig.pledge.submitted.lock().unwrap().is_empty(), "nobody was asked");
+    assert_eq!(rig.handle(&rig.call("look", &["ab", "cd"], "demo")).0, Outcome::Declined);
+    // One pattern for all parameters holds each of them.
+    let look = &mut rig.service.actions.tools[1];
+    look.positions.clear();
+    look.param_pattern = Some("ab".into());
+    assert_eq!(rig.handle(&rig.call("look", &["ab", "abz"], "demo")).0, Outcome::Refused(Why::Invalid));
+    assert_eq!(rig.handle(&rig.call("look", &["ab", "ab"], "demo")).0, Outcome::Declined);
+}
+
+#[test]
 fn a_services_own_refusal_is_refused_with_the_class_it_gave_and_its_exact_code_and_nobody_is_asked() {
     let rig = Rig::new(|_| Plan::Close);
     for (call, class, exact) in [
@@ -532,6 +564,7 @@ fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
         ("a parameter length over 512", &|t| t.param_max_len = 513),
         ("a pattern that is not printable ASCII", &|t| t.param_pattern = Some("\u{e9}".into())),
         ("a pattern over 512", &|t| t.param_pattern = Some("a".repeat(513))),
+        ("a pattern the engine refuses", &|t| t.param_pattern = Some("a)|(?:b".into())),
     ] {
         let e = with(change).unwrap_err();
         assert!(e.starts_with("the tool `"), "{what}: {e}");
@@ -597,6 +630,12 @@ fn opening_settings_names_the_path_that_cannot_be_read_and_never_half_builds_a_s
     let open =
         |parts: LocalParts| Service::open(&Settings::local(parts).unwrap(), Demo::new(), Box::new(|_| ())).map(|_| ());
     assert!(open(good(pki.dir.path().join("used-a"))).is_ok());
+    // A catalogue with a pattern the engine refuses is a service that does not start.
+    let mut broken = Demo::new();
+    broken.tools[1].param_pattern = Some("(".into());
+    let settings = Settings::local(good(pki.dir.path().join("used-e"))).unwrap();
+    let error = Service::open(&settings, broken, Box::new(|_| ())).map(|_| ()).unwrap_err();
+    assert!(error.contains("`look`") && error.contains("refused by the engine"), "{error}");
     let missing = pki.dir.path().join("no-such-key");
     for (what, parts) in [
         ("service key", LocalParts { service_key: missing.clone(), ..good(pki.dir.path().join("used-b")) }),
@@ -829,7 +868,7 @@ fn a_tool_without_positions_has_the_listing_it_always_had_and_one_with_has_prefi
         serde_json::json!({
             "type": "array",
             "prefixItems": [
-                {"type": "string", "title": "pid", "maxLength": 10, "pattern": "^[0-9]+$"},
+                {"type": "string", "title": "pid", "maxLength": 10, "pattern": "^(?:^[0-9]+$)$"},
                 {"type": "string", "title": "user", "maxLength": 32},
             ],
             "items": false,
@@ -871,7 +910,8 @@ fn every_rule_of_positions_is_checked_when_the_catalogue_is_checked() {
         ("a length of 0", with(&|t| t.positions[0].max_len = 0)),
         ("a length over 512", with(&|t| t.positions[0].max_len = 513)),
         ("a pattern that is not ASCII", with(&|t| t.positions[0].pattern = Some("\u{e9}".into()))),
-        ("a pattern over 512", with(&|t| t.positions[0].pattern = Some("a".repeat(513)))),
+        ("a pattern over 506", with(&|t| t.positions[0].pattern = Some("a".repeat(507)))),
+        ("a pattern the engine refuses", with(&|t| t.positions[0].pattern = Some("(".into()))),
         (
             "more positions than a call has parameters",
             with(&|t| {
@@ -888,6 +928,12 @@ fn every_rule_of_positions_is_checked_when_the_catalogue_is_checked() {
     none.max_params = 2;
     none.min_params = 0;
     assert!(none.check().is_ok(), "no positions and no minimum is a tool as before");
+    // The longest position pattern is listed, anchored, at the longest `pact` takes.
+    let mut longest = positional();
+    longest.positions[0].pattern = Some("a".repeat(506));
+    assert!(longest.check().is_ok());
+    let listed = longest.listing_entry()["inputSchema"]["properties"]["params"]["prefixItems"][0]["pattern"].clone();
+    assert_eq!(listed.as_str().map(str::len), Some(512));
     let mut name_32 = positional();
     name_32.positions[0].name = format!("a{}", "9".repeat(31));
     assert!(name_32.check().is_ok(), "32 characters is the longest");

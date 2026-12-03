@@ -269,8 +269,10 @@ nothing else.
 `max_waiting` (settings, default 16) is how many calls are being rated, waiting for an approval or performed at once. A call takes its slot before anything of the service's own is run for it (its `rate`), and the next call is answered busy (503, `Retry-After`) before it is rated.
 
 1. It checks that the call names this host and this service, has not ended,
-   and names a verb of the table with arguments the verb accepts. Otherwise
-   it answers the agent with a refusal and asks nobody.
+   and names a verb of the table with arguments the verb accepts: first each
+   argument is matched as a whole against its pattern in the catalogue
+   (`p_act::pattern`), then come the service's own rules. Otherwise it
+   answers the agent with a refusal and asks nobody.
 2. It rates the call and signs a request with its own key: the call's bytes
    as received, and the rating (`doc/approval-formats.md`).
 3. It sends the request to the broker (in stage 1: to the pledge on the same

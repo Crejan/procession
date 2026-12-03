@@ -17,7 +17,7 @@ use crate::limits::{
     MAX_DEADLINE_AHEAD_SECONDS as MAX_AHEAD_SECS,
 };
 use crate::rating::Rating;
-use crate::service::catalogue::ToolSpec;
+use crate::service::catalogue::{Patterns, ToolSpec};
 use crate::service::outcome::{self, Outcome, Why};
 use crate::service::pledge::{PledgeLink, Waited};
 use crate::service::store::{StoreError, UsedStore};
@@ -115,7 +115,7 @@ pub trait Actions: Send + Sync {
     fn name(&self) -> &str;
 
     /// The tools of this service, now: the only source of what they are. Each passes [`ToolSpec::check`]
-    /// ([`Actions::check_catalogue`] says so at a service's start).
+    /// ([`Actions::check_catalogue`] says so, and [`Service::open`] asks it at a service's start).
     fn catalogue(&self) -> &[ToolSpec];
 
     /// What `initialize` tells an agent, in words: one text, the service's own.
@@ -148,6 +148,8 @@ pub trait Actions: Send + Sync {
 
     /// Whether these parameters are of the class the service accepts **for this action** (their number, their characters):
     /// said once for all of them, before any is looked at. A service whose actions all take the same class ignores `action`.
+    /// The core has held each parameter to its catalogue pattern before this is asked ([`crate::service::ParamSpec`]); what
+    /// is left here is what a pattern cannot say, and the number of the parameters.
     ///
     /// **A rule for every service: `find` and `arguments_ok` do no I/O at all**, not even the local metadata `rate` may read:
     /// they run before the call has a slot (the core bounds only what is inside it), so they look at nothing but their
@@ -276,6 +278,8 @@ pub struct Service<A: Actions> {
     /// What the service is and what an approved call does (its own). Public because it is the service's own part: a
     /// service reads and (in its tests) replaces what it keeps there.
     pub actions: A,
+    /// The catalogue's patterns, compiled.
+    patterns: Patterns,
     /// One line per call, with the exact code. Never shown to an agent.
     log: Box<dyn Fn(&str) + Send + Sync>,
     waiting: AtomicUsize,
@@ -357,6 +361,7 @@ impl<A: Actions> Service<A> {
             store,
             door,
             actions,
+            patterns: Patterns::default(),
             log,
             waiting: AtomicUsize::new(0),
             clock: Box::new(real_now),
@@ -388,12 +393,14 @@ impl<A: Actions> Service<A> {
     /// directory of identifiers made (mode 0700) and its old entries purged, and the door to pledge.
     ///
     /// # Errors
-    /// What is missing or wrong, in words that name the path.
+    /// A catalogue that does not pass [`Actions::check_catalogue`] (a pattern the engine refuses among it); else what is
+    /// missing or wrong, in words that name the path.
     pub fn open(
         settings: &crate::service::Settings,
         actions: A,
         log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Self, String> {
+        actions.check_catalogue()?;
         let key = |path: &std::path::Path| PublicKey::read(path).map_err(|e| format!("{}: {e}", path.display()));
         let signer = Signer::certified(settings.service_key())
             .map_err(|e| format!("{}: {e}", settings.service_key().display()))?;
@@ -542,6 +549,14 @@ impl<A: Actions> Service<A> {
         let Some(found) = self.actions.find(call.action()) else {
             return Err(early(invalid("unknown-action")));
         };
+        // Each parameter against its catalogue pattern, as a whole, before the service's own rules see any of them.
+        if let Some(tool) = self.actions.catalogue().iter().find(|tool| tool.action == call.action()) {
+            match self.patterns.hold(tool, call.params()) {
+                Ok(true) => {}
+                Ok(false) => return Err(early(invalid("params-not-accepted"))),
+                Err(why) => return Err(early(unavailable(format!("catalogue-pattern:{why}")))),
+            }
+        }
         if !self.actions.arguments_ok(call.action(), call.params())
             || (!found.takes_params && !call.params().is_empty())
         {
