@@ -25,6 +25,7 @@
     if (type === 'int') { body[name] = parseInt(raw, 10); }
     else if (type === 'time') { body[name] = new Date(raw).toISOString(); }
     else if (type === 'list') { body[name] = String(raw).split(/[\s,]+/).filter(function (s) { return s.length > 0; }); }
+    else if (type === 'number') { body[name] = Number(raw); }
     else if (type === 'json') { body[name] = JSON.parse(raw); }
     else { body[name] = raw; }
   }
@@ -48,7 +49,10 @@
     },
     encodeParameters: function (xhr, parameters, elt) {
       xhr.overrideMimeType('text/json');
-      try { return JSON.stringify(payload(elt)); } catch (e) { return '{}'; }
+      try { return JSON.stringify(payload(elt)); } catch (e) {
+        // An action must not run without what was typed: the server refuses what is no JSON.
+        return elt.getAttribute && elt.getAttribute('data-after') === 'result' ? 'not JSON' : '{}';
+      }
     }
   };
 
@@ -67,9 +71,18 @@
     if (out) { out.textContent = text; out.hidden = !text; }
   }
 
-  function reveal(root, secret) {
+  // `link`: the value is a URL to open, if it is a web one.
+  function reveal(root, secret, link) {
     var s = root.querySelector('#secret');
-    if (s) { s.textContent = secret; s.closest('[data-secret-box]').hidden = false; }
+    if (!s) { return; }
+    s.textContent = secret;
+    var box = s.closest('[data-secret-box]');
+    box.hidden = false;
+    var a = box.querySelector && box.querySelector('[data-open]');
+    if (!a) { return; }
+    var web = !!link && /^https?:\/\//i.test(secret);
+    a.hidden = !web;
+    if (web) { a.setAttribute('href', secret); } else { a.removeAttribute('href'); }
   }
 
   function localTimes() {
@@ -121,7 +134,7 @@
   // What the person has in `content` and the server does not.
   function take(content) {
     var by = fields(content);
-    var kept = { text: {}, focus: null, secret: null, refusal: null };
+    var kept = { text: {}, focus: null, secret: null, link: false, refusal: null };
     Object.keys(by).forEach(function (key) {
       var el = by[key];
       if (!el) { return; }
@@ -132,7 +145,11 @@
       }
     });
     var s = content.querySelector('#secret');
-    if (s && !s.closest('[data-secret-box]').hidden) { kept.secret = s.textContent; }
+    if (s && !s.closest('[data-secret-box]').hidden) {
+      kept.secret = s.textContent;
+      var open = content.querySelector('[data-open]');
+      kept.link = !!open && !open.hidden;
+    }
     var line = content.querySelector('.error');
     if (line && !line.hidden) { kept.refusal = line.textContent; }
     return kept;
@@ -154,7 +171,7 @@
         try { el.setSelectionRange(range[0], range[1], range[2]); } catch (e) { /* no cursor */ }
       }
     }
-    if (kept.secret !== null) { reveal(content, kept.secret); }
+    if (kept.secret !== null) { reveal(content, kept.secret, kept.link); }
     var line = content.querySelector('.error');
     if (line && kept.refusal !== null) { line.textContent = kept.refusal; line.hidden = false; }
   }
@@ -177,6 +194,9 @@
       return;
     }
     if (after === 'secret') { reveal(document, data.secret); }
+    if (after === 'result' && typeof data.result === 'string') {
+      reveal(document, data.result, data.result_kind === 'url' || data.result_kind === 'secret-url');
+    }
     // Sent with success: from here on its fields show what the server has.
     elt.querySelectorAll('[name]').forEach(sent);
     window.htmx.trigger(document.body, 'place:changed');

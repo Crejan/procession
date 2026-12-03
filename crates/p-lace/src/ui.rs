@@ -11,10 +11,12 @@
 use askama::Template;
 use axum::http::StatusCode;
 use jiff::Timestamp;
+use p_lace_adapter::{FieldType, ResultKind};
 use rust_embed::RustEmbed;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::api::{ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter, execute, shown};
+use crate::acts::AdapterPanel;
+use crate::api::{AdapterOut, ApiError, ListFilter, Reply, Request, ResourceRecord, StateFilter, execute, shown};
 use crate::client::enc;
 use crate::server::{AppState, Auth, Entrance, Failure, authenticate};
 use crate::status::{MAX_FACT_CHARS, State};
@@ -107,6 +109,7 @@ struct Card {
     status: Option<&'static str>,
     capacity: u32,
     mine: bool,
+    drift: bool,
     note: String,
     links: Vec<LinkV>,
     holders: Vec<HolderV>,
@@ -172,6 +175,134 @@ struct HeldV {
     can_manage: bool,
     open_json: String,
     confirm: String,
+    /// Asked before a hand-over while something is in use.
+    hand_over_confirm: Option<String>,
+}
+
+struct FieldV {
+    title: String,
+    value: String,
+    link: Option<String>,
+}
+
+struct DriftV {
+    who: String,
+    /// The body of the adoption, for an administrator while a place is free.
+    adopt: Option<String>,
+}
+
+/// One input of an action's form.
+struct ParamV {
+    name: String,
+    required: bool,
+    widget: &'static str,
+    /// Value (as JSON) and shown text.
+    choices: Vec<(String, String)>,
+}
+
+struct ActionV {
+    url: String,
+    title: String,
+    confirm: Option<String>,
+    params: Vec<ParamV>,
+}
+
+struct DeliveryV {
+    event: &'static str,
+    tries: u32,
+    attention: bool,
+    error: String,
+    log: Option<String>,
+    retry: Option<String>,
+}
+
+struct PanelV {
+    name: String,
+    broken: bool,
+    in_use: &'static str,
+    fields: Vec<FieldV>,
+    drift: Option<DriftV>,
+    actions: Vec<ActionV>,
+    outbox: Vec<DeliveryV>,
+}
+
+/// The inputs a schema's properties make (SPEC 7.2): enums become choices; what is no single value is typed as JSON.
+fn params_of(schema: &Value) -> Vec<ParamV> {
+    let required: Vec<&str> =
+        schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let mut params: Vec<ParamV> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, p)| {
+            let choices: Vec<(String, String)> = p["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| (v.to_string(), shown(v.as_str().map_or_else(|| v.to_string(), str::to_owned).as_str(), 200)))
+                .collect();
+            let widget = match (choices.is_empty(), p["type"].as_str(), p["format"].as_str()) {
+                (false, ..) => "choice",
+                (_, Some("boolean"), _) => "bool",
+                (_, Some("integer"), _) => "int",
+                (_, Some("number"), _) => "number",
+                (_, Some("string"), Some("date-time")) => "time",
+                (_, Some("string"), _) => "text",
+                _ => "json",
+            };
+            ParamV { name: name.clone(), required: required.contains(&name.as_str()), widget, choices }
+        })
+        .collect();
+    params.sort_by_key(|p| !p.required);
+    params
+}
+
+fn panel_v(p: &AdapterPanel, api: &str, admin_here: bool, place_free: bool) -> PanelV {
+    PanelV {
+        name: shown(&p.capability, 63),
+        broken: p.broken,
+        in_use: match p.in_use {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        },
+        fields: p
+            .fields
+            .iter()
+            .map(|f| FieldV {
+                title: shown(&f.title, 100),
+                value: f.value.as_deref().map_or_else(|| "unknown".to_owned(), |v| shown(v, 400)),
+                link: f.value.clone().filter(|_| f.kind == FieldType::Url),
+            })
+            .collect(),
+        drift: p.foreign_holder.as_ref().map(|who| DriftV {
+            who: shown(who, 64),
+            adopt: (admin_here && place_free)
+                .then(|| json!({"login": who, "purpose": "found on the target", "until": null}).to_string()),
+        }),
+        actions: p
+            .actions
+            .iter()
+            .map(|a| ActionV {
+                url: format!("{api}/actions/{}/{}", enc(&p.capability), enc(&a.name)),
+                title: shown(&a.title, 100),
+                confirm: a.confirm.as_deref().map(|c| shown(c, 500)),
+                params: params_of(&a.params),
+            })
+            .collect(),
+        outbox: p
+            .outbox
+            .iter()
+            .map(|d| DeliveryV {
+                event: d.event.as_str(),
+                tries: d.tries,
+                attention: d.attention,
+                error: shown(&d.error, 600),
+                log: d.log.as_deref().map(|l| shown(l, 4000)),
+                retry: (d.attention && admin_here).then(|| format!("{api}/outbox/{}/retry", d.seq)),
+            })
+            .collect(),
+    }
 }
 
 struct EventV {
@@ -192,6 +323,9 @@ struct ResourcePage {
     holders: Vec<HeldV>,
     can_reserve: bool,
     history: Vec<EventV>,
+    panels: Vec<PanelV>,
+    /// An offered action answers something.
+    has_results: bool,
 }
 
 struct TokenV {
@@ -210,6 +344,43 @@ struct AdminPage {
     refresh: String,
     person_scope: String,
     tokens: Vec<TokenV>,
+    adapters: Vec<AdapterV>,
+    findings: Vec<FindingV>,
+}
+
+struct AdapterV {
+    name: String,
+    broken: Option<String>,
+    log: Option<String>,
+}
+
+/// Drift, or an event that needs attention.
+struct FindingV {
+    href: String,
+    resource: String,
+    adapter: String,
+    what: String,
+}
+
+fn findings_of(resources: &[ResourceRecord]) -> Vec<FindingV> {
+    let mut found = Vec::new();
+    for r in resources {
+        for p in &r.adapters {
+            let drift = p.foreign_holder.as_ref().map(|w| format!("drift: {} holds it on the target", shown(w, 64)));
+            let stuck = p
+                .outbox
+                .iter()
+                .filter(|d| d.attention)
+                .map(|d| format!("needs attention: {}, {}", d.event.as_str(), shown(&d.error, 200)));
+            found.extend(drift.into_iter().chain(stuck).map(|what| FindingV {
+                href: format!("/resources/{}", enc(&r.id)),
+                resource: shown(&r.id, 64),
+                adapter: shown(&p.capability, 63),
+                what,
+            }));
+        }
+    }
+    found
 }
 
 #[derive(Template)]
@@ -268,6 +439,7 @@ fn card(r: &ResourceRecord) -> Card {
         status: r.status.map(State::as_str),
         capacity: r.capacity,
         mine: r.mine,
+        drift: r.adapters.iter().any(|a| a.foreign_holder.is_some()),
         note: shown(&r.note, 200),
         links: r.links.iter().map(|l| link_v(&l.title, &l.url)).collect(),
         holders: r.reservations.iter().map(holder_v).collect(),
@@ -329,6 +501,8 @@ fn resource_page(
 ) -> UiAnswer {
     let admin_here = server_admin || actor.groups.iter().any(|g| r.admin_groups.contains(g));
     let api = format!("/api/v1/resources/{}", enc(&r.id));
+    let in_use = r.adapters.iter().any(|a| a.in_use == Some(true));
+    let warning = if in_use { " It is in use on the target." } else { "" };
     let holders: Vec<HeldV> = r
         .reservations
         .iter()
@@ -350,14 +524,15 @@ fn resource_page(
                 can_manage: mine || admin_here,
                 open_json: json!({"until": null}).to_string(),
                 confirm: if mine {
-                    format!("Release {}?", shown(&r.name, 100))
+                    format!("Release {}?{warning}", shown(&r.name, 100))
                 } else {
                     format!(
-                        "Release {}'s reservation of {}? They will see that it was ended.",
+                        "Release {}'s reservation of {}? They will see that it was ended.{warning}",
                         shown(&x.holder, 64),
                         shown(&r.name, 100)
                     )
                 },
+                hand_over_confirm: in_use.then(|| format!("Hand over {}?{warning}", shown(&r.name, 100))),
             }
         })
         .collect();
@@ -366,8 +541,13 @@ fn resource_page(
         && !r.mine
         && !full
         && (admin_here || actor.groups.iter().any(|g| r.reserve_groups.contains(g)));
+    let panels: Vec<PanelV> =
+        r.adapters.iter().map(|p| panel_v(p, &api, admin_here, !full && r.retired.is_none())).collect();
+    let has_results = r.adapters.iter().flat_map(|p| &p.actions).any(|a| a.result != ResultKind::None);
     let page = ResourcePage {
         site,
+        panels,
+        has_results,
         refresh: format!("/resources/{}", enc(&r.id)),
         r: ResV {
             id: shown(&r.id, 64),
@@ -424,7 +604,21 @@ fn resource_page(
     html(StatusCode::OK, &page)
 }
 
-fn admin_page(site: Site, login: &str, tokens: &[crate::api::TokenOut]) -> UiAnswer {
+fn admin_page(
+    site: Site,
+    login: &str,
+    tokens: &[crate::api::TokenOut],
+    adapters: &[AdapterOut],
+    resources: &[ResourceRecord],
+) -> UiAnswer {
+    let adapters = adapters
+        .iter()
+        .map(|a| AdapterV {
+            name: shown(&a.name, 63),
+            broken: a.broken.as_deref().map(|b| shown(b, 400)),
+            log: a.log.as_deref().map(|l| shown(l, 4000)),
+        })
+        .collect();
     let tokens = tokens
         .iter()
         .map(|t| TokenV {
@@ -438,7 +632,14 @@ fn admin_page(site: Site, login: &str, tokens: &[crate::api::TokenOut]) -> UiAns
         .collect();
     html(
         StatusCode::OK,
-        &AdminPage { site, refresh: "/admin".to_owned(), person_scope: format!("person:{login}"), tokens },
+        &AdminPage {
+            site,
+            refresh: "/admin".to_owned(),
+            person_scope: format!("person:{login}"),
+            tokens,
+            adapters,
+            findings: findings_of(resources),
+        },
     )
 }
 
@@ -555,12 +756,13 @@ pub fn answer<S: Store>(
                 "held" => Some(StateFilter::Held),
                 "mine" => Some(StateFilter::Mine),
                 "retired" => Some(StateFilter::Retired),
+                "drift" => Some(StateFilter::Drift),
                 _ => {
                     return message(
                         site(false),
                         StatusCode::BAD_REQUEST,
                         "Not possible",
-                        "state is free, held, mine or retired",
+                        "state is free, held, mine, retired or drift",
                     );
                 }
             };
@@ -579,7 +781,18 @@ pub fn answer<S: Store>(
             }
         }
         "/admin" => match run(Request::TokenList) {
-            Ok(Reply::Tokens { tokens }) => admin_page(site(true), &actor.login, &tokens),
+            Ok(Reply::Tokens { tokens }) => {
+                // The adapters are the server's administrators' to see to.
+                let adapters = match admin.then(|| run(Request::Adapters)) {
+                    Some(Ok(Reply::Adapters { adapters })) => adapters,
+                    _ => Vec::new(),
+                };
+                let resources = match (!adapters.is_empty()).then(|| run(Request::List(ListFilter::default()))) {
+                    Some(Ok(Reply::Resources { resources })) => resources,
+                    _ => Vec::new(),
+                };
+                admin_page(site(true), &actor.login, &tokens, &adapters, &resources)
+            }
             Ok(_) => message(site(false), StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer"),
             Err(e) => api_error(site(false), &e),
         },

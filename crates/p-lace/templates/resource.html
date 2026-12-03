@@ -26,6 +26,40 @@
 </dl>
 {% endif %}
 
+{% for p in panels %}
+<h2>{{ p.name }}</h2>
+{% if p.broken %}<p class="notice">This adapter is not available: it has no status and offers no action.</p>{% endif %}
+{% if let Some(d) = p.drift %}<p class="notice">Drift: {{ d.who }} holds it on the target without a reservation here.{% if let Some(j) = d.adopt %} <button type="button" hx-post="{{ r.api }}/adopt" hx-swap="none" data-act data-json="{{ j }}">Record {{ d.who }} as holder</button>{% endif %}</p>{% endif %}
+{% if !p.broken %}
+<dl data-adapter="{{ p.name }}">
+{% for f in p.fields %}<dt>{{ f.title }}</dt><dd>{% if let Some(u) = f.link %}<a href="{{ u }}" rel="noopener noreferrer" target="_blank">{{ f.value }}</a>{% else %}{{ f.value }}{% endif %}</dd>{% endfor %}
+<dt>in use</dt><dd>{{ p.in_use }}</dd>
+</dl>
+{% endif %}
+{% for a in p.actions %}
+<form class="inline" hx-post="{{ a.url }}" hx-swap="none" data-act data-after="result"{% if let Some(c) = a.confirm %} hx-confirm="{{ c }}"{% endif %}>
+{% for f in a.params %}
+{% if f.widget == "choice" %}<label>{{ f.name }}<select name="{{ f.name }}" data-type="json">{% if !f.required %}<option value=""></option>{% endif %}{% for o in f.choices %}<option value="{{ o.0 }}">{{ o.1 }}</option>{% endfor %}</select></label>
+{% elif f.widget == "bool" %}<label>{{ f.name }}<input type="checkbox" name="{{ f.name }}" data-type="bool"></label>
+{% elif f.widget == "int" %}<label>{{ f.name }}<input type="number" step="1" name="{{ f.name }}" data-type="int"{% if f.required %} required{% endif %}></label>
+{% elif f.widget == "number" %}<label>{{ f.name }}<input type="number" step="any" name="{{ f.name }}" data-type="number"{% if f.required %} required{% endif %}></label>
+{% elif f.widget == "time" %}<label>{{ f.name }}<input type="datetime-local" name="{{ f.name }}" data-type="time"{% if f.required %} required{% endif %}></label>
+{% elif f.widget == "json" %}<label>{{ f.name }} (JSON)<input name="{{ f.name }}" data-type="json"{% if f.required %} required{% endif %}></label>
+{% else %}<label>{{ f.name }}<input name="{{ f.name }}"{% if f.required %} required{% endif %}></label>
+{% endif %}
+{% endfor %}
+<button type="submit">{{ a.title }}</button>
+</form>
+{% endfor %}
+{% for d in p.outbox %}
+<p class="{% if d.attention %}error{% else %}muted{% endif %}">{% if d.attention %}Needs attention: {% else %}Not yet delivered: {% endif %}{{ d.event }}{% if d.tries > 0 %}, {{ d.tries }} tries, {{ d.error }}{% endif %}{% if let Some(u) = d.retry %} <button type="button" hx-post="{{ u }}" hx-swap="none" data-act>Try again</button>{% endif %}</p>
+{% if let Some(l) = d.log %}<pre>{{ l }}</pre>{% endif %}
+{% endfor %}
+{% endfor %}
+{% if has_results %}
+<div data-secret-box hidden><p>Result (shown here only):</p><pre id="secret"></pre><p><a data-open hidden rel="noopener noreferrer" target="_blank">Open in a new window</a></p></div>
+{% endif %}
+
 <h2>Note</h2>
 <p>{% if r.note.is_empty() %}<span class="muted">none</span>{% else %}{{ r.note }}{% endif %}</p>
 <form class="inline" hx-put="{{ r.api }}/note" hx-swap="none" data-act>
@@ -51,7 +85,7 @@
 <label>Share with <input name="share" data-type="list" placeholder="login login"></label>
 <button type="submit">Share</button>
 </form>
-<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act{% if let Some(c) = h.hand_over_confirm %} hx-confirm="{{ c }}"{% endif %}>
 <label>Hand over to <input name="hand_over" placeholder="login"></label>
 <button type="submit">Hand over</button>
 </form>

@@ -35,6 +35,25 @@
 <button type="submit">New host token</button>
 </form>
 
+{% if !adapters.is_empty() %}
+<h2>Adapters</h2>
+<table>
+<tr><th>adapter</th><th>state</th></tr>
+{% for a in adapters %}
+<tr><td>{{ a.name }}</td><td>{% if let Some(b) = a.broken %}<span class="error">broken: {{ b }}</span>{% if let Some(l) = a.log %}<pre>{{ l }}</pre>{% endif %}{% else %}described{% endif %}</td></tr>
+{% endfor %}
+</table>
+{% if !findings.is_empty() %}
+<h2>Needs a look</h2>
+<table>
+<tr><th>resource</th><th>adapter</th><th>what</th></tr>
+{% for f in findings %}
+<tr><td><a href="{{ f.href }}">{{ f.resource }}</a></td><td>{{ f.adapter }}</td><td>{{ f.what }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endif %}
+
 <h2>New resource</h2>
 <p class="muted">A virtual resource (a tool, an instrument). Imported resources are changed by their import.</p>
 <form class="inline" hx-post="/api/v1/resources" hx-swap="none" data-act data-after="goto:/">
