@@ -9,6 +9,9 @@
 //!
 //! Errors say where (the path of the member: `a.b[2].c`), never what (no value from the document is repeated), and a
 //! name in a path is escaped and bounded like every text from outside.
+//!
+//! A [`Value`] keeps a number only as far as 64 bits go; [`check_numbers`] refuses a document with a number it would
+//! round, for a caller that must not hand on another number than the one written.
 
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -163,6 +166,73 @@ fn walked(text: &str) -> Result<Value, JsonError> {
     }
 }
 
+/// A number that a [`Value`] cannot keep, by its position (1-based; the column in characters). Never the number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inexact {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl fmt::Display for Inexact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a number that cannot be kept exactly, at line {} column {}", self.line, self.column)
+    }
+}
+
+impl std::error::Error for Inexact {}
+
+/// The significant digits of a decimal number and the power of ten of the last of them; zero has none.
+fn decimal(number: &str) -> Option<(String, i64)> {
+    let unsigned = number.strip_prefix('-').unwrap_or(number);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_matches('0');
+    if significant.is_empty() {
+        return Some((String::new(), 0));
+    }
+    let trailing = digits.len() - digits.trim_end_matches('0').len();
+    let power = exponent.parse::<i64>().ok()?.checked_sub(i64::try_from(fraction.len()).ok()?)?;
+    Some((significant.to_owned(), power.checked_add(i64::try_from(trailing).ok()?)?))
+}
+
+fn kept(number: &str) -> bool {
+    if !number.contains(['.', 'e', 'E']) {
+        return number.parse::<i64>().is_ok() || number.parse::<u64>().is_ok();
+    }
+    // The double nearest to the text, written in its shortest form, must be the same decimal number.
+    number.parse::<f64>().is_ok_and(|d| d.is_finite() && decimal(number) == decimal(&format!("{d:e}")))
+}
+
+/// Whether every number of the JSON document `text` stays the number written when it is read into a [`Value`]: an
+/// integer fits 64 bits, and a number with a fraction or an exponent is the one its nearest double is written as (in
+/// the shortest form). `text` must be JSON ([`parse`] or [`check`] it first). The read itself rounds to the nearest
+/// double only with `serde_json`'s feature `float_roundtrip`.
+pub fn check_numbers(text: &str) -> Result<(), Inexact> {
+    let bytes = text.as_bytes();
+    let (mut at, mut in_string) = (0, false);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' if in_string => at += 1,
+            b'"' => in_string = !in_string,
+            b'-' | b'0'..=b'9' if !in_string => {
+                let length = bytes[at..].iter().take_while(|b| b"-+.eE0123456789".contains(b)).count();
+                if !kept(&text[at..at + length]) {
+                    let before = &text[..at];
+                    let line = before.matches('\n').count() + 1;
+                    let column = before.rsplit('\n').next().unwrap_or(before).chars().count() + 1;
+                    return Err(Inexact { line, column });
+                }
+                at += length;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    Ok(())
+}
+
 /// `text` as a [`Value`], refusing a repeated key at any depth (and text after the value).
 pub fn parse(text: &str) -> Result<Value, JsonError> {
     walked(text)
@@ -280,6 +350,30 @@ mod tests {
         // A shape error is Invalid, not a duplicate.
         assert!(matches!(from_str::<Outer>(r#"{"map":{},"inner":{"a":"x"}}"#), Err(JsonError::Invalid { .. })));
         assert!(from_slice::<Outer>(br#"{"map":{},"inner":{"a":1}}"#).is_ok());
+    }
+
+    #[test]
+    fn a_number_a_value_would_round_is_refused_and_one_it_keeps_is_not() {
+        for text in [
+            r#"[0, -1, 18446744073709551615, -9223372036854775808]"#,
+            r#"[0.1, 1.50, -0.0, 1e3, 1E+23, 100000000000000000000000.0, 1.7976931348623157e308, 5e-324]"#,
+            r#"{"18446744073709551616": "0.1000000000000000000001 \" 1e999"}"#,
+        ] {
+            assert_eq!(check(text), Ok(()), "{text}");
+            assert_eq!(check_numbers(text), Ok(()), "{text}");
+        }
+        for text in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "0.1000000000000000000001",
+            "9007199254740993.0",
+            "1e-400",
+            "1e400",
+        ] {
+            assert_eq!(check_numbers(text), Err(Inexact { line: 1, column: 1 }), "{text}");
+        }
+        let two_lines = "{\"\u{e9}\": 1,\n \"\u{e9}b\": 18446744073709551616}";
+        assert_eq!(check_numbers(two_lines), Err(Inexact { line: 2, column: 8 }));
     }
 
     #[test]

@@ -128,15 +128,31 @@ impl Answer {
     }
 
     /// Exit 1: refused, with the reason the caller is shown.
+    ///
+    /// # Errors
+    /// See [`AnswerError`]; nothing is written then.
+    pub fn try_refused(reason: &str) -> Result<Self, AnswerError> {
+        message(EXIT_REFUSED, reason)
+    }
+
+    /// As [`Answer::try_refused`]; a reason that cannot be written is a failure that says why on standard error.
     #[must_use]
     pub fn refused(reason: &str) -> Self {
-        message(EXIT_REFUSED, reason).unwrap_or_else(|e| Self::failed(&e.to_string()))
+        Self::try_refused(reason).unwrap_or_else(|e| Self::failed(&e.to_string()))
     }
 
     /// Exit 2: the target cannot be reached now.
+    ///
+    /// # Errors
+    /// See [`AnswerError`]; nothing is written then.
+    pub fn try_unreachable(reason: &str) -> Result<Self, AnswerError> {
+        message(EXIT_UNREACHABLE, reason)
+    }
+
+    /// As [`Answer::try_unreachable`]; a reason that cannot be written is a failure that says why on standard error.
     #[must_use]
     pub fn unreachable(reason: &str) -> Self {
-        message(EXIT_UNREACHABLE, reason).unwrap_or_else(|e| Self::failed(&e.to_string()))
+        Self::try_unreachable(reason).unwrap_or_else(|e| Self::failed(&e.to_string()))
     }
 
     /// A failure: nothing on standard output, the reason on standard error.
@@ -145,16 +161,22 @@ impl Answer {
         Answer { code: EXIT_FAILED, stdout: Vec::new(), stderr: p_ermit::text::escape(why).text }
     }
 
-    /// Write it out and give the code to exit with.
+    /// Write it out and give the code to exit with, as a number.
     #[must_use]
-    pub fn emit(self) -> ExitCode {
+    pub fn write_out(self) -> u8 {
         if !self.stderr.is_empty() {
             let _ = writeln!(std::io::stderr(), "{}", self.stderr);
         }
         let mut out = std::io::stdout();
         if out.write_all(&self.stdout).and_then(|()| out.flush()).is_err() {
-            return ExitCode::from(EXIT_FAILED);
+            return EXIT_FAILED;
         }
-        ExitCode::from(self.code)
+        self.code
+    }
+
+    /// [`Answer::write_out`], for `main` to return.
+    #[must_use]
+    pub fn emit(self) -> ExitCode {
+        ExitCode::from(self.write_out())
     }
 }
