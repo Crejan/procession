@@ -1,10 +1,10 @@
-# The release's Linux archive. A pushed tag release-* builds the tag's commit on x86_64 Linux in the image of
-# ci/linux/Containerfile (docker), tests it, attests the archive and publishes it with a SHA256SUMS of that one line as the
-# two assets of a GitHub release named like the tag: player page preserve.
+# The release's Linux archive and Python wheel. A pushed tag release-* builds the tag's commit on x86_64 Linux in the image
+# of ci/linux/Containerfile (docker), tests it, attests the archive (player page preserve) and the wheel of p_ermit and
+# publishes them with a SHA256SUMS of those two lines as the three assets of a GitHub release named like the tag.
 # Run by hand (workflow_dispatch) it builds and tests and keeps the archive as an artifact for 7 days; it never publishes.
 # A red test means no release. preserve is built without its engine; there are no engine tests.
-# No Mac archive is built here: the operator builds it from the tag on their own Mac (ci/package/build-mac.sh), and it has no
-# attestation (doc/mvp-install.md, section 2).
+# No Mac archive or wheel is built here: the operator builds them from the tag on their own Mac (ci/package/build-mac.sh),
+# and they have no attestation (doc/mvp-install.md, section 2).
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
 name: release
 
@@ -65,7 +65,7 @@ jobs:
           chmod 0644 "$RUNNER_TEMP/procession.bundle"
           mkdir "$RUNNER_TEMP/out"
 
-      - name: Clone, fetch, workspace tests, package.sh (ci/package/build-in-container.sh)
+      - name: Clone, fetch, workspace tests, package.sh, wheel.sh (ci/package/build-in-container.sh)
         run: |
           docker run --rm \
             --volume "$RUNNER_TEMP/procession.bundle:/ci/procession.bundle:ro" \
@@ -79,14 +79,16 @@ jobs:
           if [ ! -f "$RUNNER_TEMP/build.log" ]; then exit 0; fi
           { echo "## x86_64 Linux"; awk "$SKIPPED_TABLE" "$RUNNER_TEMP/build.log"; } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: The archive is whole and of this commit
+      - name: The archive and the wheel are whole and of this commit
         run: |
           cd "$RUNNER_TEMP/out"
           ls -l
           sha256sum -c SHA256SUMS
-          if ! awk 'END { exit NR != 1 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly one line"; exit 1; fi
+          if ! awk 'END { exit NR != 2 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly two lines"; exit 1; fi
           archive=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-[0-9a-f]\{12\}-x86_64-linux\.tar\.gz\)$/\1/p' SHA256SUMS)
           if [ -z "$archive" ]; then echo "::error::SHA256SUMS names no x86_64 Linux archive"; exit 1; fi
+          wheel=$(sed -n "s/^[0-9a-f]\{64\}  \(p_ermit-[0-9.]*+g${GITHUB_SHA:0:12}-cp312-abi3-manylinux_2_41_x86_64\.whl\)$/\1/p" SHA256SUMS)
+          if [ -z "$wheel" ]; then echo "::error::SHA256SUMS names no x86_64 Linux wheel of $GITHUB_SHA"; exit 1; fi
           tar -xOzf "$archive" "${archive%.tar.gz}/BUILD-INFO" > "$RUNNER_TEMP/BUILD-INFO"
           cat "$RUNNER_TEMP/BUILD-INFO"
           if ! grep -qx "commit: $GITHUB_SHA" "$RUNNER_TEMP/BUILD-INFO"; then
@@ -94,7 +96,7 @@ jobs:
             exit 1
           fi
 
-      - name: Keep the archive and SHA256SUMS for 7 days
+      - name: Keep the archive, the wheel and SHA256SUMS for 7 days
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: x86_64-linux
@@ -119,33 +121,38 @@ jobs:
           name: x86_64-linux
           path: out
 
-      - name: One archive, and a SHA256SUMS of exactly its line
+      - name: One archive, one wheel, and a SHA256SUMS of exactly their lines
         run: |
           cd out
           ls -l
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
-          if ! awk 'END { exit NR != 1 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly one line"; exit 1; fi
+          if ! awk 'END { exit NR != 2 }' SHA256SUMS; then echo "::error::SHA256SUMS has not exactly two lines"; exit 1; fi
           shopt -s nullglob dotglob
           files=(*)
-          if [ "${#files[@]}" != 2 ]; then echo "::error::not exactly an archive and SHA256SUMS: ${files[*]}"; exit 1; fi
+          if [ "${#files[@]}" != 3 ]; then echo "::error::not exactly an archive, a wheel and SHA256SUMS: ${files[*]}"; exit 1; fi
+          wheel=$(sed -n "s/^[0-9a-f]\{64\}  \(p_ermit-[0-9.]*+g${GITHUB_SHA:0:12}-cp312-abi3-manylinux_2_41_x86_64\.whl\)$/\1/p" SHA256SUMS)
+          if [ -z "$wheel" ]; then echo "::error::SHA256SUMS does not name the x86_64 Linux wheel of $GITHUB_SHA"; exit 1; fi
           archive=$(sed -n 's/^[0-9a-f]\{64\}  \(procession-[0-9a-f]\{12\}-x86_64-linux\.tar\.gz\)$/\1/p' SHA256SUMS)
           if [ "$archive" != "procession-${GITHUB_SHA:0:12}-x86_64-linux.tar.gz" ]; then
             echo "::error::SHA256SUMS does not name the x86_64 Linux archive of $GITHUB_SHA"
             exit 1
           fi
 
-      - name: Attest the archive
+      - name: Attest the archive and the wheel
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: out/procession-*-x86_64-linux.tar.gz
+          subject-path: |
+            out/procession-*-x86_64-linux.tar.gz
+            out/p_ermit-*.whl
 
-      - name: The release named like the tag, a draft until its two assets are there
+      - name: The release named like the tag, a draft until its three assets are there
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
           linux=procession-${GITHUB_SHA:0:12}-x86_64-linux.tar.gz
+          wheel=$(echo p_ermit-*.whl)
           run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           fence='```'
           notes=$RUNNER_TEMP/notes.md
@@ -153,7 +160,8 @@ jobs:
             echo "Release $GITHUB_REF_NAME of procession: commit $GITHUB_SHA, built, tested and attested by $run_url"
             echo
             echo "- $linux: x86_64 Linux (Debian 13): player, page, preserve, with units and example settings"
-            echo "- SHA256SUMS: its digest"
+            echo "- $wheel: the Python package p_ermit for x86_64 Linux (glibc of Debian 13), Python 3.12 and later"
+            echo "- SHA256SUMS: their digests"
             echo
             echo "$fence"
             cat SHA256SUMS
@@ -161,9 +169,9 @@ jobs:
             echo
             echo "preserve is built without its engine."
             echo
-            echo "The Mac's programs (pledge, pact, preserve) are not in this release and are not built on GitHub. The"
-            echo "operator builds them from this tag on their own Mac (ci/package/build-mac.sh). Where they are published,"
-            echo "the unsigned archive is the release mac-unsigned-$GITHUB_REF_NAME and the signed, notarized package the"
+            echo "The Mac's programs (pledge, pact, preserve) and the Mac wheel are not in this release and are not built on"
+            echo "GitHub. The operator builds them from this tag on their own Mac (ci/package/build-mac.sh). Where they are"
+            echo "published, the unsigned archive and the wheel are the release mac-unsigned-$GITHUB_REF_NAME and the signed, notarized package the"
             echo "release mac-$GITHUB_REF_NAME; neither has an attestation (doc/mvp-install.md, section 2)."
             echo
             echo "To check, in the directory of the downloads:"
@@ -171,9 +179,16 @@ jobs:
             echo "$fence"
             echo "sha256sum -c SHA256SUMS            # on a Mac: shasum -a 256 -c SHA256SUMS"
             echo "gh attestation verify $linux --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify $wheel --repo $GITHUB_REPOSITORY"
             echo "$fence"
           } > "$notes"
           cat "$notes"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file "$notes"
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$linux" SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$linux" "$wheel" SHA256SUMS
+          # A site fetches by name and digest: an asset that GitHub stored under another name keeps the release a draft.
+          names=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | LC_ALL=C sort)
+          if [ "$names" != "$(printf '%s\n' "$linux" "$wheel" SHA256SUMS | LC_ALL=C sort)" ]; then
+            echo "::error::the draft does not have the three assets under their names: $names"
+            exit 1
+          fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

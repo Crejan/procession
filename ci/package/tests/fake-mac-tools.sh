@@ -1,6 +1,6 @@
 #!/bin/sh
 # STAND-INS for gh, security, codesign, pkgbuild, pkgutil, xcrun (notarytool, stapler), spctl, xcodebuild, cargo, rustc,
-# mktemp and ci/package/package.sh, for tests/run-tests.sh only; the name it is called by says which one it is. They sign
+# mktemp, ci/package/package.sh and ci/package/wheel.sh, for tests/run-tests.sh only; the name it is called by says which one it is. They sign
 # nothing, build nothing, reach no keychain and no network. THEY PROVE NOTHING ABOUT APPLE'S TOOLS, GITHUB, CARGO OR THE REAL
 # package.sh: not their flags, not their output, not their exit codes. They let sign-mac.sh's and build-mac.sh's own flow run:
 # its order, its arguments, what it refuses. productsign, curl and xcode-select are here only to be noticed: neither script
@@ -15,7 +15,8 @@
 # What the test can ask for, through the environment:
 #   FAKE_FAIL=call           that call fails: codesign-sign, codesign-verify, codesign-display, pkgbuild, check-signature,
 #                            submit (with the status Accepted), staple, validate, spctl, gh-create, gh-edit, gh-tags,
-#                            gh-releases, xcodebuild, cargo-fetch, cargo-test (a red test), package
+#                            gh-releases, xcodebuild, cargo-fetch, cargo-test (a red test), package, maturin (it cannot be
+#                            fetched), wheel
 #   FAKE_SIG=NAME=VALUE      codesign --display says VALUE there instead (Identifier, TeamIdentifier, Authority, flags)
 #   FAKE_NO_STAMP=sig|pkg    the signature shown has no trusted timestamp
 #   FAKE_PKG_SIGNER=name     pkgutil names another signer
@@ -181,6 +182,21 @@ case "$TOOL" in
     rm -rf "$work"
     ( cd "$out" && shasum -a 256 "$name.tar.gz" > SHA256SUMS ) || exit 1
     echo "stand-in: packaged $name.tar.gz" ;;
+
+  wheel.sh)
+    given wheel.sh
+    if has --fetch "$@"; then
+      fails maturin && { echo "FAIL: stand-in: no maturin" >&2; exit 1; }
+      echo "stand-in: fetched maturin"
+    else
+      fails wheel && { echo "FAIL: stand-in: wheel.sh fails" >&2; exit 1; }
+      out=$(after --out "$@")
+      commit=${FAKE_BUILT_COMMIT:-$(cat .git/HEAD)}
+      wheel=p_ermit-0.1.0+g$(printf '%s\n' "$commit" | cut -c 1-12)-cp312-abi3-macosx_11_0_arm64.whl
+      echo "a wheel" > "$out/$wheel" || exit 1
+      ( cd "$out" && shasum -a 256 "$wheel" > SHA256SUMS ) || exit 1
+      echo "stand-in: made $wheel"
+    fi ;;
 
   gh)
     R=$FAKE_STATE/repo/releases

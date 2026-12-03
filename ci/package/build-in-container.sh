@@ -1,9 +1,10 @@
 #!/bin/sh
-# The Linux release archive of one commit, made in a fresh container of the ci/linux image: the commit cloned from a git
-# bundle, the crates fetched, the workspace tests, then ci/package/package.sh. Run as root; the work runs as builder.
+# The Linux release archive of one commit and the wheel of its Python package, made in a fresh container of the ci/linux
+# image: the commit cloned from a git bundle, the crates and maturin fetched, the workspace tests, then
+# ci/package/package.sh and, on x86_64, ci/package/wheel.sh. Run as root; the work runs as builder.
 #   sh build-in-container.sh BUNDLE OUT
-# BUNDLE: a git bundle of the commit (git bundle create FILE HEAD), readable by builder. OUT: where the archive and its
-# SHA256SUMS go; made if missing and given to builder. Both absolute, of letters, digits and / . _ - only.
+# BUNDLE: a git bundle of the commit (git bundle create FILE HEAD), readable by builder. OUT: where the archive, the
+# wheel and their SHA256SUMS go; made if missing and given to builder. Both absolute, of letters, digits and / . _ - only.
 # Run by .github/workflows/release.yml (docker on x86_64) and by hand on the node (doc/mvp-install.md, section 4).
 # The script runs itself a second time as builder, in a login shell (su - builder), with --builder before the two paths.
 # ci/linux/inside/clone-bundle.sh is not called: it lies in the checkout made here, and it wants the commit up front.
@@ -46,11 +47,25 @@ if [ "${1:-}" = --builder ]; then
   echo "open files: soft $(ulimit -n), hard $(ulimit -Hn)"
   echo "== cargo fetch --locked"
   cargo fetch --locked || fail "cargo fetch --locked failed"
+  # A release has a wheel for x86_64 only. Its build tool is fetched now, so that all that needs the network is first.
+  WHEEL=
+  if [ "$(uname -m)" = x86_64 ]; then
+    WHEEL=$CHECKOUT/target/maturin
+    echo "== sh ci/package/wheel.sh --fetch $WHEEL"
+    sh ci/package/wheel.sh --fetch "$WHEEL" || fail "cannot get maturin"
+  fi
   # --show-output: what a passing test printed is in the log too, its SKIPPED lines included.
   echo "== cargo test --workspace --locked --offline --no-fail-fast -- --show-output"
-  cargo test --workspace --locked --offline --no-fail-fast -- --show-output || fail "the workspace tests failed: no archive is made"
+  P_ERMIT_REQUIRE_PYTHON=1 cargo test --workspace --locked --offline --no-fail-fast -- --show-output \
+    || fail "the workspace tests failed: no archive is made"
   echo "== sh ci/package/package.sh --offline --out $OUT"
   sh ci/package/package.sh --offline --out "$OUT" || fail "package.sh failed with exit code $?"
+  if [ -n "$WHEEL" ]; then
+    echo "== sh ci/package/wheel.sh --offline --maturin $WHEEL/bin/maturin --out $OUT"
+    sh ci/package/wheel.sh --offline --maturin "$WHEEL/bin/maturin" --out "$OUT" || fail "wheel.sh failed with exit code $?"
+  else
+    echo "no wheel: a release has none for $(uname -m)"
+  fi
   exit 0
 fi
 

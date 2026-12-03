@@ -357,8 +357,9 @@ GitHub. What a person's Mac takes is one of two:
   release `mac-<tag>`. A person opens the package, and it installs the three
   into `/usr/local/bin`.
 - **The unsigned archive**, as `build-mac.sh` made it, published as the
-  release `mac-unsigned-<tag>`. What is said below of the identifiers and of
-  the keychain's trust holds for the signed programs only.
+  release `mac-unsigned-<tag>`, which has the Mac wheel of the Python package
+  `p_ermit` beside it ("The wheel", section 4). What is said below of the
+  identifiers and of the keychain's trust holds for the signed programs only.
 
 For one tag both can exist. `preserve` is built without its
 engine: `snapshots`, `ls` and `restore` answer that the build has no
@@ -381,7 +382,8 @@ the address a person fetches from, are those of what the person takes
 
 Each script prints the whole line, `"client_release": {"tag": "<tag>",
 "sha256": "sha256:<64 hex digits>"}`, in the run that published; each
-release also has a `SHA256SUMS` with that digest.
+release also has a `SHA256SUMS` with that digest (`mac-unsigned-<tag>` with
+the wheel's line too).
 
 **Where the build comes from.** The Mac archive has no attestation, and
 neither has the package: GitHub built neither. What vouches for the archive
@@ -503,9 +505,9 @@ measured. Expect, in this order:
 == 1. the work directory
    <home>/procession-archives/<tag>/mac-build
    /tmp/pb.<6 characters>: the TMPDIR of the builds and the tests, removed when this run ends
-== 2. the tag <tag>: here, on GitHub, and its release with the Linux archive
+== 2. the tag <tag>: here, on GitHub, and its release with the Linux archive and wheel
    commit: <commit>
-   release <tag> of <owner>/<name>: published, with procession-<commit12>-x86_64-linux.tar.gz
+   release <tag> of <owner>/<name>: published, with procession-<commit12>-x86_64-linux.tar.gz and p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl
 == 3. Xcode
    Xcode <version>, DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
 == 4. a clone of the tag, from <main checkout>
@@ -513,15 +515,19 @@ measured. Expect, in this order:
 == 5. in the clone: cargo fetch --locked, then the workspace tests (they take a while)
    rustc <x.y.z> (...)
    <what cargo fetch prints, then the tests>
-== 6. in the clone: package.sh
+== 6. in the clone: package.sh, then wheel.sh
    <what package.sh prints: each build, then "packaged the commit <commit>" and the archive's entries>
+   <maturin fetched from PyPI, its build, then the wheel's path; "SKIPPED: ... was not loaded" where the Mac's python3 is older than 3.12>
 == 7. what came out
    procession-<commit12>-arm64-darwin.tar.gz, both digests checked
+   p_ermit-<version>+g<commit12>-cp312-abi3-macosx_<major>_<minor>_arm64.whl, its digest checked
    BUILD-INFO: commit <commit>, release <tag>
    pledge 0.0.0 (release <tag>, built from <commit12>)
 == 8. the unsigned archive of <tag>
    <home>/procession-archives/<tag>/mac-build/out/procession-<commit12>-arm64-darwin.tar.gz
    tag: <tag>
+   sha256:<64 hex digits>
+   the wheel: <home>/procession-archives/<tag>/mac-build/wheel/p_ermit-<version>+g<commit12>-cp312-abi3-macosx_<major>_<minor>_arm64.whl
    sha256:<64 hex digits>
    "client_release": {"tag": "<tag>", "sha256": "sha256:<64 hex digits>"}
    That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints
@@ -536,7 +542,9 @@ the tests bind) and nothing on standard input; the directory is removed
 when the run ends. A red test ends the run in step 5 with a STOP (below)
 and no archive: report it; it is not worked around. The archive and its
 `SHA256SUMS` lie in `~/procession-archives/<tag>/mac-build/out`, where
-`sign-mac.sh` takes them.
+`sign-mac.sh` takes them; the wheel and a `SHA256SUMS` of its line lie in
+`wheel` beside it. For the wheel `/usr/bin/python3` needs `venv` and `pip`,
+and the run needs `pypi.org` and `files.pythonhosted.org`.
 
 **A test that cannot run on this Mac.** `--skip-test <name>` after the
 repository, once per test, leaves the test of that full name out of the
@@ -568,9 +576,9 @@ this build. It stops in step 2 if there is a release (a draft too) or a tag
    https://github.com/<owner>/<name>/releases/tag/mac-unsigned-<tag>
 ```
 
-The release has the archive and a `SHA256SUMS` of it, at the commit of
-`<tag>`, and is a draft until the archive, fetched back from it, has the
-digest of step 8. To build once only, give `--publish` in the first run.
+The release has the archive, the wheel and a `SHA256SUMS` of their two lines,
+at the commit of `<tag>`, and is a draft until the archive and the wheel,
+fetched back from it, have the digests of step 8. To build once only, give `--publish` in the first run.
 
 **Signing.**
 
@@ -784,8 +792,9 @@ the tree.
 ## 4. The archive
 
 A release on GitHub holds one archive of one commit,
-`procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests, a
-`SHA256SUMS` of that one line, and an attestation of the archive. The
+`procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests, the
+wheel of the Python package `p_ermit` of that commit ("The wheel", below), a
+`SHA256SUMS` of those two lines, and an attestation of both. The
 release workflow (`.github/workflows/release.yml`) makes them when the
 operator pushes a tag `release-*` ("From a release", below). The archive for
 the person's Mac, `procession-<commit12>-arm64-darwin.tar.gz`, is no part of
@@ -871,11 +880,11 @@ the GitHub owner of procession, `<commit>` the full commit to release,
    gh release view <tag> --repo <owner>/procession
    ```
 
-   the release `<tag>` with the two assets below.
+   the release `<tag>` with the three assets below.
 4. The Mac archive, and the signed package of it: `build-mac.sh`, then
    `sign-mac.sh` (section 2, "Per release"). `build-mac.sh` starts only once
    step 3 has published the release.
-5. The digests a site pins: for the guests the one line of the release's
+5. The digests a site pins: for the guests the archive's line of the release's
    `SHA256SUMS` (below); for a person's Mac what step 8 of `build-mac.sh`
    prints for the unsigned archive, or step 8 of `sign-mac.sh` for the
    signed package (section 2, "What a site states").
@@ -884,16 +893,17 @@ The push of the tag starts the workflow `release` (the Actions tab of the
 repository on GitHub), as it is at that commit: a commit without
 `.github/workflows/release.yml` starts nothing. It builds and tests the
 commit on x86_64 Linux; a red test means no release. When the tests pass, it
-attests the archive and publishes a release named like the tag, with two
-assets:
+attests the archive and the wheel and publishes a release named like the
+tag, with three assets:
 
 ```
 https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
+https://github.com/<owner>/procession/releases/download/<tag>/p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl
 https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
 ```
 
 The repository is public, so these addresses need no credential. The digest
-a binding pins is the one line of the release's `SHA256SUMS`. The site
+a binding pins is the archive's line of the release's `SHA256SUMS`. The site
 states the Linux archive in the binding with that sha256, in one of two
 forms (step 7 below):
 
@@ -906,17 +916,19 @@ forms (step 7 below):
   ```
   mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
   curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
+  curl -fLO "https://github.com/<owner>/procession/releases/download/<tag>/p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl"
   curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
   shasum -a 256 -c SHA256SUMS
   ```
 
   One directory per tag, since every release has a `SHA256SUMS`. Expect
-  `procession-<commit12>-x86_64-linux.tar.gz: OK`. The directories
-  `mac-build` and `mac` of the Mac scripts (section 2) lie beside the two
-  files.
+  `OK` for the wheel and for
+  `procession-<commit12>-x86_64-linux.tar.gz`. The directories `mac-build`
+  and `mac` of the Mac scripts (section 2) lie beside the three files.
 
 In either form, the attestation of the Linux archive, the only archive that
-has one, is checked where it lies, with the GitHub CLI:
+has one, is checked where it lies, with the GitHub CLI (the wheel's the same
+way, with its name):
 
 ```
 gh attestation verify procession-<commit12>-x86_64-linux.tar.gz --repo <owner>/procession
@@ -934,9 +946,39 @@ again and unpacks again.
 A run that fails after it made the draft release leaves the draft: delete
 it (`gh release delete <tag> --repo <owner>/procession`) before the run is
 started again. Started by hand ("Run workflow" in the Actions tab, or step 2
-above), the workflow builds and tests the Linux archive and keeps it as an
-artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
+above), the workflow builds and tests the Linux archive and wheel and keeps
+them as an artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
 by hand only when it is on the default branch.
+
+### The wheel
+
+The Python package `p_ermit`
+([`crates/p-ermit-py/SPEC.md`](../crates/p-ermit-py/SPEC.md)) is an asset of
+the release of its own. Its name is
+
+```
+p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl
+```
+
+`<version>` is the one of `crates/p-ermit-py/pyproject.toml` at the tag,
+`<commit12>` the first 12 characters of the commit, as in the archive's
+name. A site pins the wheel by its address
+
+```
+https://github.com/<owner>/procession/releases/download/<tag>/p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl
+```
+
+and the sha256 of its line in the release's `SHA256SUMS`. It is for CPython
+3.12 and later on x86_64 Linux with the glibc of Debian 13 (2.41) or later,
+and needs no other package. It installs from the file alone, into the
+environment whose interpreter runs the adapter:
+
+```
+uv pip install --python <environment>/bin/python --no-deps --no-index <the file>
+```
+
+The Mac's wheel, `...-cp312-abi3-macosx_<major>_<minor>_arm64.whl`, is an
+asset of `mac-unsigned-<tag>` (section 2) and has no attestation.
 
 ### Which settings keys a release accepts
 
@@ -1011,8 +1053,9 @@ made; a red test means no archive.
    end; nothing of the installation depends on it. What it reaches over
    the network: Debian's mirrors (`deb.debian.org`, `security.debian.org`)
    for the packages, `sh.rustup.rs` and `static.rust-lang.org` for the
-   toolchain, and crates.io (`index.crates.io`, `static.crates.io`) for
-   the one `cargo fetch`. Copy the bundle and the script in, from the Mac,
+   toolchain, crates.io (`index.crates.io`, `static.crates.io`) for the one
+   `cargo fetch`, and PyPI (`pypi.org`, `files.pythonhosted.org`) for the
+   `maturin` that builds the wheel. Copy the bundle and the script in, from the Mac,
    in the checkout of step 1:
 
    ```
@@ -1024,7 +1067,7 @@ made; a red test means no archive.
 
    ```
    apt-get update
-   apt-get install -y --no-install-recommends build-essential ca-certificates curl git openssh-client openssh-server openssl sudo util-linux bsdutils procps passwd login hostname rsyslog restic nodejs
+   apt-get install -y --no-install-recommends build-essential ca-certificates curl git openssh-client openssh-server openssl sudo util-linux bsdutils procps passwd login hostname rsyslog restic nodejs python3 python3-venv
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
    RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.97.0 --component clippy
    rm -f /tmp/rustup-init.sh
@@ -1064,10 +1107,11 @@ made; a red test means no archive.
    Expect `<commit>` of step 1. Anything else: stop, the bundle is not of
    that commit.
 
-5. The same run goes on with `cargo fetch --locked` (the only step that
-   uses the network), the workspace tests
+5. The same run goes on with `cargo fetch --locked` and
+   `wheel.sh --fetch` (the two steps that use the network), the workspace tests
    (`cargo test --workspace --locked --offline --no-fail-fast -- --show-output`)
-   and `package.sh`, each after a line that starts with `==`. A red test
+   with `P_ERMIT_REQUIRE_PYTHON=1`, `package.sh` and `wheel.sh`, each after a
+   line that starts with `==`. A red test
    stops it before the archive, with `FAIL: the workspace tests failed: no
    archive is made`. `package.sh` prints
    `packaging the commit <commit> for x86_64 linux: player page preserve`, a
@@ -1083,21 +1127,24 @@ made; a red test means no archive.
    ```
 
    followed by the list of the archive's entries and the line that says
-   how to check them, then `exit code: 0`. A line that starts with `STOP:`
+   how to check them, then what `wheel.sh` prints, ending with
+   `wheel: /work/out/p_ermit-...whl`, then `exit code: 0`. A line that starts with `STOP:`
    (it could not begin; exit code 2) or `FAIL:` (a step failed; exit code
    1) says why; report it with everything above it. A test that cannot run
    in the container says `SKIPPED` and passes; note how many there were.
 
-6. On the Mac (the controller), fetch the two files and check the digest:
+6. On the Mac (the controller), fetch the three files and check the digests:
 
    ```
    mkdir -p ~/procession-archives/by-hand-<commit12> && cd ~/procession-archives/by-hand-<commit12>
    scp root@<build container>:/work/out/procession-<commit12>-x86_64-linux.tar.gz .
+   scp "root@<build container>:/work/out/p_ermit-*.whl" .
    scp root@<build container>:/work/out/SHA256SUMS .
    shasum -a 256 -c SHA256SUMS
    ```
 
-   Expect `procession-<commit12>-x86_64-linux.tar.gz: OK`. The line of
+   Expect `OK` for the wheel and for
+   `procession-<commit12>-x86_64-linux.tar.gz`. The archive's line of
    `SHA256SUMS` is the digest the roll-out pins. The directory is not the
    one of a release of the same commit: the two archives have the same
    name and different digests ("From a release", above).
@@ -2090,6 +2137,11 @@ built from (section 4).
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.
+- The wheel (section 4): `ci/package/wheel.sh` has not fetched its
+  `maturin` itself and has not run in the release container or on a Mac, and
+  no release holds a wheel. Not seen: GitHub keeping the `+` of its name, a
+  fetch of it by url, an install of it on a host, and the Mac's wheel
+  loading from a downloaded file.
 - The signing on the Mac (section 2): nothing signed under the four
   identifiers, no package built, notarized, published or installed.
   `ci/package/sign-mac.sh` ran only against stand-ins, and never on an

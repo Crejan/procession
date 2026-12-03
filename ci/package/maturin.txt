@@ -1,0 +1,6 @@
+# The build tool of the Python wheel (ci/package/wheel.sh), from PyPI, pinned by version and digest: the two platforms a
+# release is built for. Installed with --require-hashes and --no-deps (it needs nothing else from Python 3.11 on; an
+# older pip target, the Mac's own Python 3.9, would want tomli, which a build does not use).
+maturin==1.16.0 \
+    --hash=sha256:837db2f4d93d4899c3ac393fb3cc9eebf35b6002336e5d574f4a4fb6c49fe283 \
+    --hash=sha256:131fcc17ddb3ccc48aa183d2172ebf994c322b858e1b9694fb8744d783df66f6

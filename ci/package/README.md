@@ -9,9 +9,11 @@ What is here:
   architecture it runs on, and a file of digests. Nothing is uploaded and
   nothing is signed. All sections but "Building the Mac archive" and "Signing
   the Mac programs" are about it.
-- `build-in-container.sh` makes the Linux archive in a fresh container
-  ("In the container of `ci/linux`").
-- `build-mac.sh` makes the Mac archive of a release from its tag; the
+- `wheel.sh` makes the wheel of the Python package `p_ermit` with the
+  `maturin` that `maturin.txt` pins ("The wheel").
+- `build-in-container.sh` makes the Linux archive and wheel in a fresh
+  container ("In the container of `ci/linux`").
+- `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
   operator runs it on their Mac ("Building the Mac archive").
 - `sign-mac.sh` signs the Mac programs of that archive and makes their
   notarized package; the operator runs it on their Mac ("Signing the Mac
@@ -42,7 +44,8 @@ it.
 A release has two builds. The workflow `.github/workflows/release.yml`, on
 a pushed tag `release-*`, makes the x86_64 Linux archive in the image of
 `ci/linux/Containerfile` with docker, through `build-in-container.sh`
-(below), attests it and publishes it as the release named like the tag. The
+(below), and the wheel of the Python package `p_ermit` with it, attests both
+and publishes them as the release named like the tag. The
 arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
 the job no runner: the operator builds it from the same tag on their own Mac
 with `build-mac.sh` (below), and it has no attestation. Each of the two runs
@@ -211,6 +214,36 @@ Not known to be the same: the bytes of the binaries (the toolchain, the C
 compiler, the path of the checkout may all show in them), and with them
 every digest. Two runs on one machine were not compared.
 
+## The wheel
+
+```
+sh ci/package/wheel.sh --fetch DIR
+sh ci/package/wheel.sh --maturin DIR/bin/maturin [--out DIR] [--offline]
+```
+
+The first installs the `maturin` of `maturin.txt` into a new Python
+environment, from PyPI, refusing a file with another digest; it needs
+`python3` with `venv` and `pip`, and the network. The second builds the wheel
+of the checkout's commit (a changed tracked file is a STOP) from a copy of
+the commit, in which it writes the version: the one of
+`crates/p-ermit-py/pyproject.toml` and `+g<commit, 12 characters>`, so that
+two builds of different commits never share a name. It makes, in the output
+directory (default `target/package`):
+
+```
+p_ermit-<version>+g<commit12>-cp312-abi3-<platform>.whl
+SHA256SUMS
+```
+
+with the wheel's line in `SHA256SUMS`, other lines kept. The platform is
+`manylinux_2_41_x86_64` on x86_64 Linux (the glibc of Debian 13, which
+`maturin` checks the module against) and `macosx_<major>_<minor>_arm64` on an
+arm64 Mac; elsewhere it stops. Where `python3` is 3.12 or later it imports
+the wheel it made; else it says `SKIPPED`. The build asks no Python
+interpreter (`.cargo/config.toml`). A new `maturin` is a new version and new
+digests in `maturin.txt`, and the same version in
+`crates/p-ermit-py/pyproject.toml`.
+
 ## In the container of `ci/linux`
 
 `sh ci/linux/run.sh --package` runs the script as one more step after the
@@ -220,23 +253,26 @@ builds in a target of its own, made empty first, never in the run's build
 cache; a run with `--full` has the step too. Before a release the Linux run
 is `sh ci/linux/run.sh --fresh --full`: no build cache at all.
 
-`build-in-container.sh` makes the Linux archive of one commit in a fresh
-container of the image of `ci/linux/Containerfile`, as root:
+`build-in-container.sh` makes the Linux archive and, on x86_64, the wheel of
+one commit in a fresh container of the image of `ci/linux/Containerfile`, as
+root:
 
 ```
 sh build-in-container.sh BUNDLE OUT
 ```
 
 `BUNDLE` is a git bundle of the commit (`git bundle create FILE HEAD`),
-readable by the user `builder`; `OUT` is where the archive and its
-`SHA256SUMS` go. Both are absolute paths. It makes `/work/cargo-home` and
+readable by the user `builder`; `OUT` is where the archive, the wheel and
+their `SHA256SUMS` go. Both are absolute paths. It makes `/work/cargo-home` and
 `/work/procession` for `builder` and gives it `OUT`, then, as `builder` in a
 login shell: the four git commands of `ci/linux/inside/clone-bundle.sh`
 (that script lies in the checkout made here, so it is not called), prints
 the commit and the limit of open files (soft and hard, set nowhere),
-`cargo fetch --locked`, `cargo test --workspace --locked
---offline --no-fail-fast -- --show-output`, and
-`sh ci/package/package.sh --offline --out OUT`. Exit code 0 the archive is
+`cargo fetch --locked`, `sh ci/package/wheel.sh --fetch` (x86_64),
+`cargo test --workspace --locked --offline --no-fail-fast -- --show-output`
+with `P_ERMIT_REQUIRE_PYTHON=1`, `sh ci/package/package.sh --offline --out
+OUT` and `sh ci/package/wheel.sh --offline --out OUT` (x86_64; on another
+architecture it says that there is no wheel). Exit code 0 both are
 made, 1 a step failed (a red test included), 2 it could not start; a
 `STOP:` or `FAIL:` line says why. Everything goes to standard output, so a
 log keeps cargo's lines and the tests' own in order. The release workflow
@@ -256,12 +292,17 @@ own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
 `cargo fetch --locked`,
-`cargo test --workspace --locked --offline --no-fail-fast` and
+`cargo test --workspace --locked --offline --no-fail-fast`,
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
-with the build's target directory in the clone. It writes only in
+`sh ci/package/wheel.sh --fetch` into the clone's `target/maturin` and
+`sh ci/package/wheel.sh --offline` into `~/procession-archives/TAG/mac-build/wheel`,
+with the build's target directory in the clone. The wheel is not in `out`:
+`sign-mac.sh` takes the archive from there, with a `SHA256SUMS` of its one
+line. It writes only in
 `~/procession-archives/TAG/mac-build` and in a temporary directory of its
 own (`gh` and cargo keep caches of their own) and publishes only with
-`--publish`, as the release `mac-unsigned-TAG`.
+`--publish`, as the release `mac-unsigned-TAG`, with the archive, the wheel
+and a `SHA256SUMS` of their two lines.
 The archive and its `SHA256SUMS` stay in `out`, where `sign-mac.sh` takes
 them. `git`, `xcodebuild` and the other tools come from the system's
 directories, whatever the `PATH` says; `gh`, `cargo` and `rustc` are looked
@@ -317,18 +358,20 @@ It stops, with a STOP line and a NOT DONE line, at:
   looked for before the build and again before the publishing;
 - a `TAG` the checkout does not have, or that is another commit on GitHub or
   missing there; a release `TAG` that is missing, a draft, or has other assets
-  than `SHA256SUMS` and the Linux archive of that commit;
+  than `SHA256SUMS`, the Linux archive and the Linux wheel of that commit;
 - an Xcode that does not answer;
 - a clone that is not at the tag's commit or has a changed file; a `rustc`
   that is not the version `ci/linux/run.sh` of the tag names as `RUST=`;
 - a `cargo fetch` that fails; a red test: no archive is made;
-- a `package.sh` that stops;
+- a `package.sh` that stops, a `maturin` that cannot be fetched, a `wheel.sh`
+  that stops;
 - an `out` that does not hold exactly `SHA256SUMS` and the archive of the
-  tag's commit; a digest that does not check; a `BUILD-INFO` without that
+  tag's commit, or a `wheel` that does not hold exactly `SHA256SUMS` and the
+  arm64 wheel of that commit; a digest that does not check; a `BUILD-INFO` without that
   commit or without `release: TAG`; a built `pledge` whose `--version` does
   not say `(release TAG, built from <commit12>)`;
-- with `--publish`, an archive in the draft that is not the one whose digest
-  was printed. The release is a draft until then.
+- with `--publish`, an archive or a wheel in the draft that is not the one
+  whose digest was printed. The release is a draft until then.
 
 ## Signing the Mac programs
 
@@ -385,7 +428,7 @@ sh ci/package/tests/run-tests.sh
 They run both scripts against stand-ins for `gh`, `security`, `codesign`,
 `pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc`,
 `mktemp` (which makes the temporary directory in the tests' own directory,
-not under `/tmp`) and `package.sh`, and check what each refuses, in which
+not under `/tmp`), `package.sh` and `wheel.sh`, and check what each refuses, in which
 order it calls what, with which arguments, what it prints, and that nothing is
 published after a stop. `build-mac.sh` runs there in a git repository the
 tests make, with the tag, which it really clones; `git` is the real one. Each
@@ -398,7 +441,10 @@ made on the Mac, is seen in the operator's first run.
 
 ## What has run
 
-`build-mac.sh` and `sign-mac.sh`: their tests, on a Mac, and nothing else.
+`build-mac.sh` and `sign-mac.sh`: their tests, on a Mac, and nothing else;
+not since `build-mac.sh` builds the wheel. `wheel.sh`: its build on x86_64
+Linux (Debian 13), outside the release container, with the pinned `maturin`
+installed by `uv`; not its `--fetch`, and never on a Mac.
 `package.sh` has not run on a Mac with a real Xcode, nor there with
 `--release`.
 

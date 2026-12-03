@@ -7,14 +7,16 @@
 #   1. the work directory ~/procession-archives/TAG/mac-build, new or empty, and a temporary directory /tmp/pb.XXXXXX of this
 #      run's own; nothing outside the two is written by this script
 #   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
-#      Linux archive of that commit
+#      Linux archive and wheel of that commit
 #   3. Xcode answers xcodebuild -version
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
 #   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
-#   6. in the clone: ci/package/package.sh --offline --release TAG, into out
-#   7. what came out: the one archive, both digests, BUILD-INFO's commit and release, what the built pledge says it is
-#   8. the digest, and the line for a site that pins the unsigned archive
-#   9. only with --publish: the release mac-unsigned-TAG with the archive and its SHA256SUMS
+#   6. in the clone: ci/package/package.sh --offline --release TAG, into out; then ci/package/wheel.sh, into wheel, with
+#      its maturin from PyPI by digest
+#   7. what came out: the one archive, both digests, BUILD-INFO's commit and release, what the built pledge says it is,
+#      the one wheel of that commit and its digest
+#   8. the digests, and the line for a site that pins the unsigned archive
+#   9. only with --publish: the release mac-unsigned-TAG with the archive, the wheel and a SHA256SUMS of their two lines
 # ci/package/sign-mac.sh takes the archive from out. The archive has no attestation: it is the operator's own build.
 # The release is not TAG-mac-unsigned: a tag release-* would start .github/workflows/release.yml.
 # Xcode: DEVELOPER_DIR of the environment if it is set; else /Applications/Xcode.app/Contents/Developer if it is there, given
@@ -70,7 +72,7 @@ usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [-
   --repo OWNER/NAME  the repository on GitHub that has the release
   --skip-test NAME   leave the test of that full name out of the workspace tests: one that cannot run on this Mac; may be
                      given more than once
-  --publish          publish the archive as the release mac-unsigned-TAG; without it nothing is published
+  --publish          publish the archive and the wheel as the release mac-unsigned-TAG; without it nothing is published
   -h, --help         this text
 The environment: DEVELOPER_DIR names Xcode's Developer directory, if it is not /Applications/Xcode.app/Contents/Developer.
 USAGE
@@ -167,7 +169,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
 # Nothing of the account's environment says how or where the build is made.
 unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod mkdir mktemp rm ls; do
+for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod cp mkdir mktemp rm ls sort; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 BUILD_PATH=$PATH:${CARGO%/*}
@@ -195,8 +197,9 @@ RC=1
 LOG=$WORK/log
 SRC=$WORK/src
 OUT=$WORK/out
+WHEELS=$WORK/wheel
 chmod 0700 "$WORK" || stop "cannot set the mode of $WORK"
-mkdir "$LOG" "$WORK/fetched" "$OUT" "$WORK/unpacked" || stop "cannot write in $WORK"
+mkdir "$LOG" "$WORK/fetched" "$OUT" "$WHEELS" "$WORK/unpacked" || stop "cannot write in $WORK"
 CARGO_TARGET_DIR=$SRC/target
 export CARGO_TARGET_DIR
 # A short name: the tests bind Unix sockets below it, and a socket's path has about 100 bytes.
@@ -212,7 +215,7 @@ echo "   $TMP: the TMPDIR of the builds and the tests, removed when this run end
 
 # -- 2. the tag --------------------------------------------------------------------------------------------------------------
 LEFT="the tag and its release are not checked; nothing was built or published"
-step 2 "the tag $TAG: here, on GitHub, and its release with the Linux archive"
+step 2 "the tag $TAG: here, on GitHub, and its release with the Linux archive and wheel"
 [ "$PUBLISH" = 0 ] || name_is_free
 COMMIT=$(git -C "$TOP" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2> /dev/null) || stop "the checkout $TOP has no tag $TAG"
 case "$COMMIT" in *[!0-9a-f]*) COMMIT='' ;; esac
@@ -235,14 +238,19 @@ LINUX=procession-$SHORT-x86_64-linux.tar.gz
 "$GH" release view "$TAG" --repo "$REPO" --json isDraft,assets --jq '(.isDraft | tostring) + " " + ([.assets[].name] | sort | join(" "))' \
   > "$LOG/release" 2> "$LOG/release.err" < /dev/null \
   || stop_with "$LOG/release.err" "$REPO has no release $TAG: $WORKFLOW has not published the Linux archive"
-[ "$(cat "$LOG/release")" = "false SHA256SUMS $LINUX" ] \
-  || stop_with "$LOG/release" "the release $TAG of $REPO is not published with exactly SHA256SUMS and $LINUX"
+# The wheel's version is the tag's own, so its name is read, not made: it must be the one wheel of that commit.
+LINUX_WHEEL=$(awk -v commit="+g$SHORT-cp312-abi3-manylinux_2_41_x86_64.whl" \
+  '{ for (i = 2; i <= NF; i++) if (index($i, "p_ermit-") == 1 && index($i, commit)) print $i }' "$LOG/release")
+case "$LINUX_WHEEL" in *[!A-Za-z0-9._+-]*) LINUX_WHEEL='' ;; esac
+[ -n "$LINUX_WHEEL" ] && [ "$(cat "$LOG/release")" = "false SHA256SUMS $LINUX_WHEEL $LINUX" ] \
+  || stop_with "$LOG/release" "the release $TAG of $REPO is not published with exactly SHA256SUMS, $LINUX and the wheel of that commit"
 "$GH" release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir "$WORK/fetched" > "$LOG/download-sums" 2>&1 < /dev/null \
   || stop_with "$LOG/download-sums" "cannot fetch SHA256SUMS of the release $TAG"
-awk -v want="$LINUX" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { good++ } END { exit !(NR == 1 && good == 1) }' \
-  "$WORK/fetched/SHA256SUMS" || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG is not the one line of $LINUX"
+awk -v want="$LINUX" -v wheel="$LINUX_WHEEL" \
+  'length($1) == 64 && $1 !~ /[^0-9a-f]/ { if ($0 == $1 "  " want) a++; if ($0 == $1 "  " wheel) w++ } END { exit !(NR == 2 && a == 1 && w == 1) }' \
+  "$WORK/fetched/SHA256SUMS" || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG is not the two lines of $LINUX and $LINUX_WHEEL"
 echo "   commit: $COMMIT"
-echo "   release $TAG of $REPO: published, with $LINUX"
+echo "   release $TAG of $REPO: published, with $LINUX and $LINUX_WHEEL"
 
 # -- 3. Xcode ----------------------------------------------------------------------------------------------------------------
 LEFT="nothing was built or published"
@@ -272,6 +280,7 @@ AT=$(git -C "$SRC" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2> /dev/
 git -C "$SRC" status --porcelain > "$LOG/status" 2>&1 || stop_with "$LOG/status" "git status failed in the clone"
 [ ! -s "$LOG/status" ] || stop_with "$LOG/status" "the clone has files that differ from the commit $COMMIT"
 [ -f "$SRC/ci/package/package.sh" ] || stop "the commit of $TAG has no ci/package/package.sh"
+[ -f "$SRC/ci/package/wheel.sh" ] || stop "the commit of $TAG has no ci/package/wheel.sh"
 echo "   $SRC: at $COMMIT, no file changed"
 
 # -- 5. the tests ------------------------------------------------------------------------------------------------------------
@@ -300,9 +309,15 @@ build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
 
 # -- 6. the archive ----------------------------------------------------------------------------------------------------------
 LEFT="there is no archive, and nothing was published"
-step 6 "in the clone: package.sh"
+step 6 "in the clone: package.sh, then wheel.sh"
 build package sh ci/package/package.sh --offline --release "$TAG" --out "$OUT" \
   || stop "package.sh did not make the archive; what it printed: $LOG/package"
+LEFT="there is no wheel; the archive in $OUT is not checked: it is not to be used; nothing was published"
+build maturin sh ci/package/wheel.sh --fetch "$SRC/target/maturin" \
+  || stop "wheel.sh could not get maturin; what it printed: $LOG/maturin"
+# Not into out: sign-mac.sh takes the archive from there, with a SHA256SUMS of its one line.
+build wheel sh ci/package/wheel.sh --offline --maturin "$SRC/target/maturin/bin/maturin" --out "$WHEELS" \
+  || stop "wheel.sh did not make the wheel; what it printed: $LOG/wheel"
 
 # -- 7. what came out --------------------------------------------------------------------------------------------------------
 LEFT="the archive in $OUT is not checked: it is not to be used; nothing was published"
@@ -332,7 +347,16 @@ DIGEST=$(shasum -a 256 < "$OUT/$NAME.tar.gz" | cut -d ' ' -f 1)
 case "$DIGEST" in *[!0-9a-f]*) DIGEST='' ;; esac
 [ "${#DIGEST}" = 64 ] || stop "cannot take the digest of $OUT/$NAME.tar.gz"
 grep -q -e "^$DIGEST  " "$OUT/SHA256SUMS" || stop "the digest of $NAME.tar.gz changed while it was checked"
+ls -A "$WHEELS" > "$LOG/wheels" || stop "cannot list $WHEELS"
+WHEEL=$(sed -n "s/^\(p_ermit-[0-9.]*+g$SHORT-cp312-abi3-macosx_[0-9_]*_arm64\.whl\)\$/\1/p" "$LOG/wheels")
+[ -n "$WHEEL" ] && [ "$(cat "$LOG/wheels")" = "SHA256SUMS
+$WHEEL" ] || stop_with "$LOG/wheels" "$WHEELS does not hold exactly SHA256SUMS and the arm64 wheel of $COMMIT"
+awk -v want="$WHEEL" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { good++ } END { exit !(NR == 1 && good == 1) }' \
+  "$WHEELS/SHA256SUMS" || stop_with "$WHEELS/SHA256SUMS" "SHA256SUMS is not the one line of $WHEEL"
+( cd "$WHEELS" && shasum -a 256 -c SHA256SUMS ) > "$LOG/wheel-digest" 2>&1 || stop_with "$LOG/wheel-digest" "$WHEEL is not the file SHA256SUMS names"
+WHEEL_DIGEST=$(cut -d ' ' -f 1 "$WHEELS/SHA256SUMS")
 echo "   $NAME.tar.gz, both digests checked"
+echo "   $WHEEL, its digest checked"
 echo "   BUILD-INFO: commit $COMMIT, release $TAG"
 echo "   $SAYS"
 
@@ -341,6 +365,8 @@ step 8 "the unsigned archive of $TAG"
 echo "   $OUT/$NAME.tar.gz"
 echo "   tag: $TAG"
 echo "   sha256:$DIGEST"
+echo "   the wheel: $WHEELS/$WHEEL"
+echo "   sha256:$WHEEL_DIGEST"
 echo "   \"client_release\": {\"tag\": \"$TAG\", \"sha256\": \"sha256:$DIGEST\"}"
 echo "   That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints"
 echo "   the line of the signed package."
@@ -354,25 +380,35 @@ fi
 LEFT="nothing was published; the archive of this run is $OUT/$NAME.tar.gz"
 step 9 "the release $UNSIGNED"
 name_is_free
+# The release's assets, under one SHA256SUMS of their two lines.
+ASSETS=$WORK/release
+mkdir "$ASSETS" && cp "$OUT/$NAME.tar.gz" "$WHEELS/$WHEEL" "$ASSETS/" \
+  && cat "$OUT/SHA256SUMS" "$WHEELS/SHA256SUMS" | sort -k 2 > "$ASSETS/SHA256SUMS" || stop "cannot gather the assets in $ASSETS"
+( cd "$ASSETS" && shasum -a 256 -c SHA256SUMS ) > "$LOG/assets" 2>&1 || stop_with "$LOG/assets" "the assets are not the files their SHA256SUMS names"
 {
   echo "The unsigned archive of the release $TAG for macOS on arm64: pledge, pact and preserve, of the commit"
-  echo "$COMMIT, built from the tag on the operator's Mac (ci/package/build-mac.sh). The programs carry the linker's"
-  echo "ad-hoc signature only, and the archive has no attestation. pledge --version names $TAG."
+  echo "$COMMIT, built from the tag on the operator's Mac (ci/package/build-mac.sh), and the wheel of the Python"
+  echo "package p_ermit of that commit. The programs and the wheel's module carry the linker's ad-hoc signature only,"
+  echo "and neither has an attestation. pledge --version names $TAG."
   echo
-  echo "    sha256:$DIGEST"
+  echo "    sha256:$DIGEST  $NAME.tar.gz"
+  echo "    sha256:$WHEEL_DIGEST  $WHEEL"
 } > "$WORK/notes.md" || stop "cannot write the release's notes"
 LEFT="nothing was published; a draft may be left: gh release view $UNSIGNED --repo $REPO, then gh release delete $UNSIGNED --repo $REPO"
-( cd "$OUT" && "$GH" release create "$UNSIGNED" "$NAME.tar.gz" SHA256SUMS --repo "$REPO" --draft --target "$COMMIT" --title "$UNSIGNED" \
+( cd "$ASSETS" && "$GH" release create "$UNSIGNED" "$NAME.tar.gz" "$WHEEL" SHA256SUMS --repo "$REPO" --draft --target "$COMMIT" --title "$UNSIGNED" \
   --notes-file "$WORK/notes.md" ) > "$LOG/create" 2>&1 < /dev/null || stop_with "$LOG/create" "the draft of $UNSIGNED was not made whole"
 mkdir "$WORK/uploaded" || stop "cannot make $WORK/uploaded"
 "$GH" release download "$UNSIGNED" --repo "$REPO" --dir "$WORK/uploaded" > "$LOG/download-back" 2>&1 < /dev/null \
   || stop_with "$LOG/download-back" "cannot fetch back what was uploaded"
 ls -A "$WORK/uploaded" > "$LOG/uploaded" || stop "cannot list $WORK/uploaded"
 [ "$(cat "$LOG/uploaded")" = "SHA256SUMS
-$NAME.tar.gz" ] || stop_with "$LOG/uploaded" "the draft does not have the two assets of this run"
+$WHEEL
+$NAME.tar.gz" ] || stop_with "$LOG/uploaded" "the draft does not have the three assets of this run"
 BACK=$(shasum -a 256 < "$WORK/uploaded/$NAME.tar.gz" | cut -d ' ' -f 1)
 [ "$BACK" = "$DIGEST" ] || stop "the archive in the draft has the digest sha256:$BACK, not the one above"
-cmp -s "$OUT/SHA256SUMS" "$WORK/uploaded/SHA256SUMS" || stop "SHA256SUMS in the draft is not the one of this run"
+BACK=$(shasum -a 256 < "$WORK/uploaded/$WHEEL" | cut -d ' ' -f 1)
+[ "$BACK" = "$WHEEL_DIGEST" ] || stop "the wheel in the draft has the digest sha256:$BACK, not the one above"
+cmp -s "$ASSETS/SHA256SUMS" "$WORK/uploaded/SHA256SUMS" || stop "SHA256SUMS in the draft is not the one of this run"
 LEFT="whether $UNSIGNED is published is not known: gh release view $UNSIGNED --repo $REPO"
 "$GH" release edit "$UNSIGNED" --repo "$REPO" --draft=false > "$LOG/edit" 2>&1 < /dev/null || stop_with "$LOG/edit" "the draft was not published"
 "$GH" release view "$UNSIGNED" --repo "$REPO" --json isDraft,url --jq '(.isDraft | tostring) + " " + .url' > "$LOG/view" 2> "$LOG/view.err" < /dev/null \
