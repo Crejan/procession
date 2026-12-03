@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
-use crate::model::{Event, Person, Reservation, Resource};
+use crate::model::{Delivery, Event, Person, Reservation, Resource};
 use crate::store::{Store, Tx};
 use crate::token::{Scope, TokenRecord};
 
@@ -69,6 +69,13 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;",
     // 3: an administrator's releases by holder (shown to the holder on the next visit)
     "CREATE INDEX events_admin_releases ON events(detail, at) WHERE kind = 'Released' AND reason = 'Admin';",
+    // 4: the outbox of the adapters
+    "CREATE TABLE outbox (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, adapter TEXT NOT NULL, resource TEXT NOT NULL, event TEXT NOT NULL,
+         payload TEXT NOT NULL, tries INTEGER NOT NULL, next_at INTEGER NOT NULL, attention INTEGER NOT NULL,
+         error TEXT NOT NULL, log TEXT NOT NULL
+     ) STRICT;
+     CREATE INDEX outbox_by_resource ON outbox(resource, seq);",
 ];
 
 /// The register in a SQLite file.
@@ -494,6 +501,76 @@ impl Tx for SqlTx<'_> {
 
     fn remove_token(&mut self, id: &str) -> Result<bool> {
         self.0.execute("DELETE FROM tokens WHERE id = ?1", [id]).map(|n| n > 0).map_err(|e| db(&e))
+    }
+
+    fn append_delivery(&mut self, d: Delivery) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO outbox (adapter, resource, event, payload, tries, next_at, attention, error, log)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![d.adapter, d.resource, word(&d.event)?, d.payload, d.tries, ts(d.next_at)?, d.attention, d.error, d.log],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn deliveries(&self, resource: Option<&str>) -> Result<Vec<Delivery>> {
+        let mut stmt = self
+            .0
+            .prepare_cached(
+                "SELECT seq, adapter, resource, event, payload, tries, next_at, attention, error, log FROM outbox
+                 WHERE ?1 IS NULL OR resource = ?1 ORDER BY seq",
+            )
+            .map_err(|e| db(&e))?;
+        let rows = stmt
+            .query_map([resource], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            })
+            .map_err(|e| db(&e))?;
+        rows.map(|row| {
+            let (seq, adapter, resource, event, payload, tries, next_at, attention, error, log) =
+                row.map_err(|e| db(&e))?;
+            Ok(Delivery {
+                seq: u64::try_from(seq).map_err(|_| storage("a stored sequence number is negative"))?,
+                adapter,
+                resource,
+                event: unword(&event)?,
+                payload,
+                tries,
+                next_at: from_ts(next_at)?,
+                attention,
+                error,
+                log,
+            })
+        })
+        .collect()
+    }
+
+    fn put_delivery(&mut self, d: Delivery) -> Result<()> {
+        let seq = i64::try_from(d.seq).map_err(|_| storage("a sequence number is out of range"))?;
+        self.0
+            .execute(
+                "UPDATE outbox SET tries = ?2, next_at = ?3, attention = ?4, error = ?5, log = ?6 WHERE seq = ?1",
+                params![seq, d.tries, ts(d.next_at)?, d.attention, d.error, d.log],
+            )
+            .map(drop)
+            .map_err(|e| db(&e))
+    }
+
+    fn remove_delivery(&mut self, seq: u64) -> Result<()> {
+        let seq = i64::try_from(seq).map_err(|_| storage("a sequence number is out of range"))?;
+        self.0.execute("DELETE FROM outbox WHERE seq = ?1", [seq]).map(drop).map_err(|e| db(&e))
     }
 }
 

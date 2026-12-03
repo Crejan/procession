@@ -148,6 +148,14 @@ pub fn read_act(stdout: &[u8], action: &Action) -> Result<ActReply, Wrong> {
     Ok(ActReply { result, reservation_logins })
 }
 
+/// Read an `event` answer: an object of `schema_version` 1 and nothing else.
+///
+/// # Errors
+/// Not that.
+pub fn read_event(stdout: &[u8]) -> Result<(), Wrong> {
+    only(&object(stdout)?, &[])
+}
+
 /// The reason of an answer with exit 1 or 2, made fit to show; `None` if there is none to read.
 #[must_use]
 pub fn read_message(stdout: &[u8]) -> Option<String> {

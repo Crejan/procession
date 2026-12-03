@@ -243,9 +243,9 @@ mod sqlite {
         let version = |p: &Path| -> i64 {
             Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
         };
-        assert_eq!(version(&path), 3);
+        assert_eq!(version(&path), 4);
         drop(SqliteStore::open(&path).unwrap());
-        assert_eq!(version(&path), 3, "opening again changes nothing");
+        assert_eq!(version(&path), 4, "opening again changes nothing");
         // from a newer p-lace
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
         let e = SqliteStore::open(&path).unwrap_err().to_string();

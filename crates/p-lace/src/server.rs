@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{Semaphore, broadcast, watch};
 
+use crate::acts::Delivered;
 use crate::api::{
     ApiError, ListFilter, Request, ResourcePatch, SCHEMA_VERSION, StateFilter, Which, event_record, execute,
 };
@@ -53,6 +54,9 @@ use crate::token::{Need, Scope, host_actor};
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Most connections served at once on one listener.
 pub const MAX_CONNECTIONS: usize = 256;
+/// How long the server waits for the adapters' `describe` before it listens.
+// ASSUMED (SPEC 7.2: read at start).
+const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
 
 /// How a connection reached the server: set by the accept loop, never by the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +187,6 @@ enum Op {
     Req { request: Box<Request>, need: Option<Need>, host_as: Option<HostAs> },
     Notice(String),
     Version,
-    Adapters,
     Events { since: Option<u64> },
 }
 
@@ -231,13 +234,35 @@ fn kv(s: &str) -> Result<(String, String), Failure> {
         .ok_or_else(|| invalid("a label filter is KEY=VALUE"))
 }
 
+/// A path segment, percent-decoded (an action's name has spaces).
+fn decoded(segment: &str) -> Result<String, Failure> {
+    let mut out = Vec::new();
+    let mut bytes = segment.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [bytes.next(), bytes.next()];
+        let value = match hex {
+            [Some(h), Some(l)] if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() => {
+                std::str::from_utf8(&[h, l]).ok().and_then(|s| u8::from_str_radix(s, 16).ok())
+            }
+            _ => None,
+        };
+        out.push(value.ok_or_else(|| invalid("the path is not valid"))?);
+    }
+    String::from_utf8(out).map_err(|_| invalid("the path is not valid"))
+}
+
 fn state_filter(s: &str) -> Result<StateFilter, Failure> {
     match s {
         "free" => Ok(StateFilter::Free),
         "held" => Ok(StateFilter::Held),
         "mine" => Ok(StateFilter::Mine),
         "retired" => Ok(StateFilter::Retired),
-        _ => Err(invalid("state is free, held, mine or retired")),
+        "drift" => Ok(StateFilter::Drift),
+        _ => Err(invalid("state is free, held, mine, retired or drift")),
     }
 }
 
@@ -278,6 +303,10 @@ struct AdoptBody {
 struct NoteBody {
     note: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoBody {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -354,7 +383,7 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
     let id = |s: &&str| (*s).to_owned();
     match (method.clone(), segs.as_slice()) {
         (Method::GET, ["version"]) => Ok(Op::Version),
-        (Method::GET, ["adapters"]) => Ok(Op::Adapters),
+        (Method::GET, ["adapters"]) => req(Request::Adapters),
         (Method::GET, ["me"]) => req(Request::Me),
         (Method::GET, ["events"]) => {
             let p = query(q, &["since"])?;
@@ -442,8 +471,16 @@ fn parse_route(method: &Method, uri: &Uri, body: &[u8]) -> Result<Op, Failure> {
         (Method::PUT, ["resources", r, "note"]) => {
             req(Request::EditNote { resource: id(r), note: typed::<NoteBody>(json_body(body)?)?.note })
         }
-        (_, ["resources", _, "actions", _, _]) => {
-            Err(fail(StatusCode::NOT_FOUND, "unknown-resource", "capability: no adapter is configured"))
+        (Method::POST, ["resources", r, "actions", capability, action]) => req(Request::Act {
+            resource: id(r),
+            capability: decoded(capability)?,
+            action: decoded(action)?,
+            params: json_body(body)?,
+        }),
+        (Method::POST, ["resources", r, "outbox", seq, "retry"]) => {
+            let NoBody {} = typed(json_body(body)?)?;
+            let seq = seq.parse::<u64>().map_err(|_| invalid("seq is a number"))?;
+            req(Request::Retry { resource: id(r), seq })
         }
         (Method::PATCH, ["reservations", rid]) => req(patch_reservation(uuid(rid)?, json_body(body)?)?),
         (Method::DELETE, ["reservations", rid]) => {
@@ -583,7 +620,8 @@ fn need_of<S: Store>(
         | Request::Who { .. }
         | Request::History { .. }
         | Request::Me
-        | Request::Busy { .. } => Need::Read,
+        | Request::Busy { .. }
+        | Request::Adapters => Need::Read,
         Request::Reserve { resource, .. } => Need::Reserve(resource.clone()),
         Request::Release { which } => Need::Release(match which {
             Which::Held { resource, .. } => resource.clone(),
@@ -594,7 +632,9 @@ fn need_of<S: Store>(
         | Request::Unshare { .. }
         | Request::HandOver { .. }
         | Request::Adopt { .. }
-        | Request::EditNote { .. } => Need::Write,
+        | Request::EditNote { .. }
+        | Request::Act { .. }
+        | Request::Retry { .. } => Need::Write,
         Request::ResourceCreate(_)
         | Request::ResourceReplace(_)
         | Request::ResourcePatch { .. }
@@ -621,6 +661,7 @@ fn is_write(r: &Request) -> bool {
             | Request::Me
             | Request::Busy { .. }
             | Request::TokenList
+            | Request::Adapters
     )
 }
 
@@ -640,13 +681,6 @@ fn process<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String
             return Ok(Done::Answer(Answer {
                 status: StatusCode::OK,
                 body: json!({"schema_version": SCHEMA_VERSION, "type": "version", "version": env!("CARGO_PKG_VERSION"), "api": 1}),
-                etag: None,
-            }));
-        }
-        Op::Adapters => {
-            return Ok(Done::Answer(Answer {
-                status: StatusCode::OK,
-                body: json!({"schema_version": SCHEMA_VERSION, "type": "adapters", "adapters": []}),
                 etag: None,
             }));
         }
@@ -690,10 +724,12 @@ fn process<S: Store>(st: &AppState<S>, en: &Entrance, headers: &[(String, String
     };
     let status = if created(&request) { StatusCode::CREATED } else { StatusCode::OK };
     let write = is_write(&request);
-    let reply = execute(&st.core, &actor, now, request)?;
+    let reply = execute(&st.core, &actor, now, request);
+    // An action that failed has left an event too.
     if write {
         let _ = st.changes.send(());
     }
+    let reply = reply?;
     Ok(Done::Answer(Answer { status, body: reply.to_json(), etag: None }))
 }
 
@@ -987,8 +1023,54 @@ pub async fn status_refresh<S: Store + 'static>(state: Arc<AppState<S>>, mut shu
     }
 }
 
+/// Give the adapters the events of the outbox (SPEC 7.3): every resource's oldest row when its time has come, at most
+/// `adapter_parallel` calls at once, until `shutdown` turns true. It looks after every change and every second.
+pub async fn deliver<S: Store + 'static>(state: Arc<AppState<S>>, mut shutdown: watch::Receiver<bool>) {
+    let mut changes = state.changes.subscribe();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut running = tokio::task::JoinSet::new();
+    let mut under_way = std::collections::BTreeSet::new();
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            Some(done) = running.join_next() => {
+                if let Ok((pair, changed)) = done {
+                    under_way.remove(&pair);
+                    if changed {
+                        let _ = state.changes.send(());
+                    }
+                }
+            }
+            _ = changes.recv() => {}
+            _ = tick.tick() => {}
+        }
+        let st = Arc::clone(&state);
+        let Ok(Ok(due)) = tokio::task::spawn_blocking(move || st.core.deliveries_due(st.now())).await else {
+            continue;
+        };
+        for row in due {
+            let pair = (row.adapter.clone(), row.resource.clone());
+            if under_way.len() >= state.core.adapters().parallel() || !under_way.insert(pair.clone()) {
+                continue;
+            }
+            let st = Arc::clone(&state);
+            running.spawn_blocking(move || {
+                let changed = match st.core.deliver(&row, st.now()) {
+                    Ok(d) => matches!(d, Delivered::Done | Delivered::Attention | Delivered::Later),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "an event could not be handled");
+                        false
+                    }
+                };
+                (pair, changed)
+            });
+        }
+    }
+}
+
 /// Everything `place serve` runs: the TCP listener (if `tcp` is given), the local socket (if `socket` is given), the
-/// sweep and the status refresher, until `stop` completes.
+/// sweep, the status refresher and the outbox of the adapters, which are described first, until `stop` completes.
 ///
 /// # Errors
 /// A listener that cannot be bound.
@@ -998,6 +1080,10 @@ pub async fn run<S: Store + 'static>(
     socket: Option<&Path>,
     stop: impl Future<Output = ()>,
 ) -> Result<(), String> {
+    let adapters = Arc::clone(state.core.adapters());
+    let a = Arc::clone(&adapters);
+    // A slow `describe` does not hold the server back for long: it is read when it ends.
+    let _ = tokio::task::spawn_blocking(move || a.describe_all(DESCRIBE_WAIT)).await;
     let (tx, rx) = watch::channel(false);
     let mut tasks = Vec::new();
     if let Some(addr) = tcp {
@@ -1009,8 +1095,10 @@ pub async fn run<S: Store + 'static>(
         tasks.push(tokio::spawn(serve_unix(Arc::clone(&state), listener, rx.clone())));
     }
     tasks.push(tokio::spawn(status_refresh(Arc::clone(&state), rx.clone())));
+    tasks.push(tokio::spawn(deliver(Arc::clone(&state), rx.clone())));
     tasks.push(tokio::spawn(sweep(Arc::clone(&state), rx)));
     stop.await;
+    adapters.stop();
     let _ = tx.send(true);
     for t in tasks {
         let _ = t.await;

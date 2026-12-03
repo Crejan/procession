@@ -4,11 +4,15 @@
 //! anything and they cannot disagree.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use jiff::Timestamp;
+use p_lace_adapter::{Describe, ResultKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::acts::AdapterPanel;
+use crate::adapters::{Known, STATUS_WAIT};
 use crate::error::Error;
 use crate::host::{NoticeHolder, busy_from_holders};
 use crate::import::{ImportFile, Plan};
@@ -24,7 +28,7 @@ use uuid::Uuid;
 /// `schema_version` of every body.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The states a list can be filtered by (SPEC 11.1; `drift` needs adapters and is not here).
+/// The states a list can be filtered by (SPEC 11.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateFilter {
     /// Nobody holds it.
@@ -35,6 +39,8 @@ pub enum StateFilter {
     Mine,
     /// Retired (otherwise hidden, except from whoever still holds one).
     Retired,
+    /// An adapter reports a holder who holds no reservation.
+    Drift,
 }
 
 /// What `list` asks for.
@@ -225,6 +231,26 @@ pub enum Request {
     },
     /// Who the server thinks the caller is.
     Me,
+    /// Run an adapter's action.
+    Act {
+        /// Which resource.
+        resource: String,
+        /// The capability.
+        capability: String,
+        /// The action.
+        action: String,
+        /// Its parameters, an object.
+        params: Value,
+    },
+    /// Try an event again that needs attention.
+    Retry {
+        /// Which resource.
+        resource: String,
+        /// The row of the outbox.
+        seq: u64,
+    },
+    /// Every adapter's description.
+    Adapters,
 }
 
 /// A reservation as a surface shows it.
@@ -308,6 +334,9 @@ pub struct ResourceRecord {
     /// The status source's facts by name, `null` where unknown; present exactly when `status` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<BTreeMap<String, Option<String>>>,
+    /// One per capability that is an adapter: its status, the actions the caller may run, what waits in its outbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<AdapterPanel>,
 }
 
 /// One event of the history.
@@ -469,6 +498,24 @@ pub enum Reply {
         /// What the caller may see.
         tokens: Vec<TokenOut>,
     },
+    /// An action ran.
+    Action {
+        /// The resource.
+        resource: String,
+        /// The capability.
+        capability: String,
+        /// The action.
+        action: String,
+        /// The result's kind.
+        result_kind: ResultKind,
+        /// The result; `null` for kind `none`. A `secret-url` is here, for the caller, and nowhere else.
+        result: Option<ResultText>,
+    },
+    /// Every adapter.
+    Adapters {
+        /// By name.
+        adapters: Vec<AdapterOut>,
+    },
     /// The caller.
     Me {
         /// Login.
@@ -481,6 +528,30 @@ pub enum Reply {
         #[serde(default)]
         released_by_admin: Vec<EventRecord>,
     },
+}
+
+/// An action's result. It may be a bearer secret: it is in no debug line.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ResultText(pub String);
+
+impl std::fmt::Debug for ResultText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
+/// An adapter as the server knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterOut {
+    /// The capability's name.
+    pub name: String,
+    /// Why it is broken; `null` if it is described.
+    pub broken: Option<String>,
+    /// The standard error of a failed `describe`, for the server's administrators.
+    pub log: Option<String>,
+    /// Its description.
+    pub describe: Option<Describe>,
 }
 
 /// A token as a surface lists it (never the secret).
@@ -545,6 +616,7 @@ impl From<Error> for ApiError {
         let message = match &e {
             Error::Refused(r) => format!("{}: {}", r.member, r.why),
             Error::RefusedAt { at, refusal } => format!("{}: {} (at {at})", refusal.member, refusal.why),
+            Error::Adapter { message, .. } => message.clone(),
             Error::Storage(m) => m.clone(),
         };
         ApiError { code, message }
@@ -559,7 +631,12 @@ impl From<crate::error::Refusal> for ApiError {
 
 type Done = Result<Reply, ApiError>;
 
-fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) -> ResourceRecord {
+fn resource_record<S: Store>(
+    core: &Core<S>,
+    actor: &Actor,
+    v: &ResourceView,
+    adapters: Vec<AdapterPanel>,
+) -> ResourceRecord {
     let res: &Resource = &v.resource;
     let links = render_links(&res.def, &core.policy.kind_links);
     let state = if res.retired.is_some() {
@@ -591,7 +668,31 @@ fn resource_record<S: Store>(core: &Core<S>, actor: &Actor, v: &ResourceView) ->
         reservations: v.held.iter().map(|h| reservation_record(&h.reservation, &h.name)).collect(),
         status,
         facts,
+        adapters,
     }
+}
+
+/// The records of `views` with their adapter panels, `status` calls waited for up to `wait`.
+fn records<S: Store>(
+    core: &Core<S>,
+    actor: &Actor,
+    views: &[ResourceView],
+    wait: Duration,
+) -> Result<Vec<ResourceRecord>, ApiError> {
+    let panels = core.panels(actor, views, wait)?;
+    Ok(views.iter().zip(panels).map(|(v, p)| resource_record(core, actor, v, p)).collect())
+}
+
+fn record<S: Store>(
+    core: &Core<S>,
+    actor: &Actor,
+    id: &str,
+    now: Timestamp,
+    wait: Duration,
+) -> Result<Box<ResourceRecord>, ApiError> {
+    let view = core.view(id, now)?;
+    let panels = core.panels(actor, std::slice::from_ref(&view), wait)?.pop().unwrap_or_default();
+    Ok(Box::new(resource_record(core, actor, &view, panels)))
 }
 
 fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
@@ -606,7 +707,8 @@ fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
             Some(StateFilter::Held) => !retired && !v.held.is_empty(),
             // A retired resource stays in view of whoever still holds it (SPEC 4).
             Some(StateFilter::Mine) => mine,
-            None => !retired || mine,
+            // Drift is what the adapters say: filtered once they have answered.
+            None | Some(StateFilter::Drift) => !retired || mine,
         }
 }
 
@@ -668,26 +770,21 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
     core.expire(now)?;
     match request {
         Request::List(f) => {
-            let resources = core
-                .overview(now)?
-                .iter()
-                .filter(|v| matches(v, actor, &f))
-                .map(|v| resource_record(core, actor, v))
-                .collect();
+            let mut views = core.overview(now)?;
+            views.retain(|v| matches(v, actor, &f));
+            let mut resources = records(core, actor, &views, STATUS_WAIT)?;
+            if f.state == Some(StateFilter::Drift) {
+                resources.retain(|r| r.adapters.iter().any(|a| a.foreign_holder.is_some()));
+            }
             Ok(Reply::Resources { resources })
         }
-        Request::Get { resource } => {
-            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&resource, now)?))))
-        }
+        Request::Get { resource } => Ok(Reply::Resource(record(core, actor, &resource, now, STATUS_WAIT)?)),
         Request::Show { resource, history } => {
-            let v = core.view(&resource, now)?;
+            let shown = record(core, actor, &resource, now, STATUS_WAIT)?;
             let mut events = core.history(&resource)?;
             let skip = events.len().saturating_sub(history);
             events.drain(..skip);
-            Ok(Reply::Show {
-                resource: Box::new(resource_record(core, actor, &v)),
-                history: events.iter().map(event_record).collect(),
-            })
+            Ok(Reply::Show { resource: shown, history: events.iter().map(event_record).collect() })
         }
         Request::Who { resource } => Ok(Reply::Who { holders: holders_record(core, &resource, now)?, resource }),
         Request::History { resource, limit, before } => {
@@ -772,21 +869,21 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
         Request::ResourceCreate(def) => {
             let id = def.id.clone();
             core.create_resource(actor, def, now)?;
-            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+            Ok(Reply::Resource(record(core, actor, &id, now, Duration::ZERO)?))
         }
         Request::ResourceReplace(def) => {
             let id = def.id.clone();
             core.edit_resource(actor, def, now)?;
-            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+            Ok(Reply::Resource(record(core, actor, &id, now, Duration::ZERO)?))
         }
         Request::ResourcePatch { id, patch } => {
             let def = apply_patch(core.resource(&id)?.def, patch);
             core.edit_resource(actor, def, now)?;
-            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+            Ok(Reply::Resource(record(core, actor, &id, now, Duration::ZERO)?))
         }
         Request::ResourceRetire { id, retire } => {
             core.set_retired(actor, &id, retire, now)?;
-            Ok(Reply::Resource(Box::new(resource_record(core, actor, &core.view(&id, now)?))))
+            Ok(Reply::Resource(record(core, actor, &id, now, Duration::ZERO)?))
         }
         Request::Me => Ok(Reply::Me {
             login: actor.login.clone(),
@@ -794,6 +891,37 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             admin: core.is_server_admin_actor(actor),
             released_by_admin: core.released_by_admin(&actor.login, now)?.iter().map(event_record).collect(),
         }),
+        Request::Act { resource, capability, action, params } => {
+            let acted = core.act(actor, &resource, &capability, &action, &params, now)?;
+            let result = acted.result.map(ResultText);
+            Ok(Reply::Action { resource, capability, action, result_kind: acted.kind, result })
+        }
+        Request::Retry { resource, seq } => {
+            core.retry_delivery(actor, &resource, seq, now)?;
+            Ok(Reply::Done { what: "to be tried again".into() })
+        }
+        Request::Adapters => {
+            let admin = core.is_server_admin_actor(actor);
+            let adapters = core
+                .adapters()
+                .names()
+                .into_iter()
+                .filter_map(|name| {
+                    Some(match core.adapters().known(&name)? {
+                        Known::Ready(d) => {
+                            AdapterOut { name, broken: None, log: None, describe: Some(d.describe.clone()) }
+                        }
+                        Known::Broken { why, stderr } => AdapterOut {
+                            name,
+                            broken: Some(why),
+                            log: (admin && !stderr.is_empty()).then_some(stderr),
+                            describe: None,
+                        },
+                    })
+                })
+                .collect();
+            Ok(Reply::Adapters { adapters })
+        }
     }
 }
 

@@ -2,8 +2,10 @@
 //! p-lace: resources and who holds them. This crate so far is the core of SPEC section 3: the records, the operations
 //! and who may do them, the events, behind a [`store::Store`]; the import; the configuration; the decisions of the
 //! entrances (identity headers, local socket, tokens) as functions; and the pure side of a host (notice, gate, busy).
-//! No transport, no persistence yet.
+//! No transport, no persistence yet. What an adapter does with the register is `acts`; its processes are `adapters`.
 
+pub mod acts;
+pub mod adapters;
 pub mod api;
 pub mod cli;
 pub mod client;

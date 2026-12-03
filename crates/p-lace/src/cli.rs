@@ -19,6 +19,10 @@ use jiff::{Timestamp, civil};
 use p_ermit::text;
 use serde_json::Value;
 
+use p_lace_adapter::ResultKind;
+
+use crate::acts::AdapterPanel;
+use crate::adapters::{Adapters, STATUS_WAIT};
 use crate::api::{
     ApiError, ListFilter, Reply, Request, ReservationRecord, ResourcePatch, ResourceRecord, StateFilter, Which, execute,
 };
@@ -215,6 +219,18 @@ pub enum Command {
         /// Print the difference and apply nothing.
         #[arg(long)]
         check: bool,
+    },
+    /// Run an action an adapter offers on a resource.
+    Act {
+        /// The resource.
+        id: String,
+        /// The capability.
+        capability: String,
+        /// The action (quoted if it has spaces).
+        action: String,
+        /// A parameter (repeatable), typed as the action's schema says.
+        #[arg(long = "param", value_name = "K=V", value_parser = key_value)]
+        params: Vec<(String, String)>,
     },
     /// Resources of source `ui` (administrators).
     Resource {
@@ -541,7 +557,8 @@ fn list_text(resources: &[ResourceRecord]) -> String {
             .collect::<Vec<_>>()
             .join("; ");
         let mine = if r.mine { " (yours)" } else { "" };
-        let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}", r.state)];
+        let drift = if r.adapters.iter().any(|a| a.foreign_holder.is_some()) { " (drift)" } else { "" };
+        let mut row = vec![shown(&r.id, 64), shown(&r.kind, 64), format!("{}{mine}{drift}", r.state)];
         if with_status {
             row.push(r.status.map_or("-", crate::status::State::as_str).to_owned());
         }
@@ -601,6 +618,7 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
         }
         line("held", s);
     }
+    out.push_str(&adapters_text(&r.adapters));
     if !history.is_empty() {
         out.push_str("history\n");
         for e in history {
@@ -615,6 +633,35 @@ fn show_text(r: &ResourceRecord, history: &[crate::api::EventRecord]) -> String 
             parts.extend(e.detail.as_ref().map(|d| shown(d, 200)));
             parts.extend(e.call_id.as_ref().map(|c| format!("call {}", shown(c, 64))));
             out.push_str(&format!("  {}\n", parts.join(" ")));
+        }
+    }
+    out
+}
+
+fn adapters_text(panels: &[AdapterPanel]) -> String {
+    let mut out = String::new();
+    for p in panels {
+        let name = shown(&p.capability, 63);
+        let mut line = |k: &str, v: String| out.push_str(&format!("{k:<16}{name}: {v}\n"));
+        if p.broken {
+            line("adapter", "broken".to_owned());
+        }
+        for f in &p.fields {
+            let value = f.value.as_deref().map_or_else(|| "unknown".to_owned(), |v| shown(v, 200));
+            line("adapter", format!("{}: {value}", shown(&f.title, 100)));
+        }
+        if let Some(who) = &p.foreign_holder {
+            line("drift", format!("{} holds it without a reservation", shown(who, 64)));
+        }
+        if !p.actions.is_empty() {
+            line("actions", p.actions.iter().map(|a| shown(&a.name, 64)).collect::<Vec<_>>().join(", "));
+        }
+        for d in &p.outbox {
+            let attention = if d.attention { ", needs attention" } else { "" };
+            line(
+                "waiting",
+                format!("{} after {} tries{attention} {}", d.event.as_str(), d.tries, shown(&d.error, 200)),
+            );
         }
     }
     out
@@ -698,6 +745,16 @@ fn plan_text(p: &crate::import::Plan, check: bool) -> String {
 pub(crate) fn render(reply: &Reply, check: bool) -> (u8, String) {
     let ok = |s: String| (0, s);
     match reply {
+        // The result is the caller's. A URL was checked when it was read; text is shown as all outside text is.
+        Reply::Action { result_kind, result, .. } => ok(match (result_kind, result) {
+            (ResultKind::Url | ResultKind::SecretUrl, Some(url)) => format!("{}\n", url.0),
+            (_, Some(text)) => format!("{}\n", shown(&text.0, 16 * 1024)),
+            (_, None) => "done\n".to_owned(),
+        }),
+        Reply::Adapters { adapters } => ok(adapters
+            .iter()
+            .map(|a| format!("{} {}\n", shown(&a.name, 63), a.broken.as_deref().map_or("described".to_owned(), |b| shown(b, 200))))
+            .collect()),
         Reply::Resources { resources } => ok(list_text(resources)),
         Reply::Show { resource, history } => ok(show_text(resource, history)),
         Reply::Resource(r) => ok(show_text(r, &[])),
@@ -842,6 +899,15 @@ fn request_of(command: Command, env: &Env) -> Result<(Request, bool), String> {
             let file = parse_import(&read_limited(&file, "import file")?).map_err(|e| e.to_string())?;
             Request::Import { file, check: c }
         }
+        Command::Act { id, capability, action, params } => {
+            let mut strings = serde_json::Map::new();
+            for (k, v) in params {
+                if strings.insert(k, Value::String(v)).is_some() {
+                    return Err("a parameter is given twice".to_owned());
+                }
+            }
+            Request::Act { resource: id, capability, action, params: Value::Object(strings) }
+        }
         Command::Resource { command } => match command {
             ResourceCommand::Add { id, members, json } => match json {
                 Some(path) => {
@@ -979,7 +1045,12 @@ where
             }
             other => other,
         };
-        return match Client::new(&socket).perform(&request) {
+        let client = Client::new(&socket);
+        let request = match typed_params(request, || client.perform(&Request::Adapters).ok()) {
+            Ok(r) => r,
+            Err(why) => return fail(2, &why),
+        };
+        return match client.perform(&request) {
             Ok(reply) => {
                 let (code, out) = render(&reply, check);
                 let stdout = match format {
@@ -1003,8 +1074,11 @@ where
         Ok(s) => s,
         Err(e) => return fail(1, &e.to_string()),
     };
-    // Nothing asks here: a resource with a source shows `unknown` when the server has a Prometheus.
-    let core = Core::new(store, config.policy()).with_status(status_board(&config));
+    // Nothing asks Prometheus here: a resource with a source shows `unknown` when the server has one. The adapters run
+    // from here, as this account.
+    let adapters = adapters_of(&config);
+    adapters.describe_all(STATUS_WAIT);
+    let core = Core::new(store, config.policy()).with_status(status_board(&config)).with_adapters(adapters);
     let actor = match actor_of(env) {
         Ok(a) => a,
         Err(why) => return fail(1, &why),
@@ -1019,6 +1093,10 @@ where
         }
         other => other,
     };
+    let request = match typed_params(request, || execute(&core, &actor, env.now, Request::Adapters).ok()) {
+        Ok(r) => r,
+        Err(why) => return fail(2, &why),
+    };
     match execute(&core, &actor, env.now, request) {
         Ok(reply) => {
             let (code, out) = render(&reply, check);
@@ -1030,6 +1108,31 @@ where
         }
         Err(e) => error_outcome(format, &e),
     }
+}
+
+/// The command line has parameters as strings: those of `act` are typed as the action's schema says, which `adapters`
+/// asks for. Without a description they stay strings, and the server's check decides.
+fn typed_params(request: Request, adapters: impl FnOnce() -> Option<Reply>) -> Result<Request, String> {
+    let Request::Act { resource, capability, action, params } = request else { return Ok(request) };
+    let strings: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(params).map_err(|_| "the parameters are not K=V".to_owned())?;
+    let schema = match adapters() {
+        Some(Reply::Adapters { adapters }) => adapters
+            .into_iter()
+            .find(|a| a.name == capability)
+            .and_then(|a| a.describe)
+            .and_then(|d| d.action(&action).map(|a| a.params.clone())),
+        _ => None,
+    };
+    let params = p_lace_adapter::params_from_strings(&schema.unwrap_or(Value::Null), &strings);
+    Ok(Request::Act { resource, capability, action, params })
+}
+
+/// The adapters of `config`, not yet described.
+fn adapters_of(config: &Config) -> std::sync::Arc<Adapters> {
+    let s = &config.server;
+    let cache = s.status_cache.0.unsigned_abs();
+    std::sync::Arc::new(Adapters::new(&config.adapters, s.adapter_parallel, s.adapter_retries, cache))
 }
 
 /// The status board of `config`: off without `prometheus_url`.
@@ -1081,7 +1184,8 @@ fn serve(cli: &Cli) -> Outcome {
         Ok(p) => p,
         Err(why) => return fail(1, &why),
     };
-    let core = Core::new(store, config.policy()).with_status(status_board(&config));
+    let adapters = adapters_of(&config);
+    let core = Core::new(store, config.policy()).with_status(status_board(&config)).with_adapters(Arc::clone(&adapters));
     match core.unfit_logins() {
         Ok(unfit) => unfit.lines().iter().for_each(|line| tracing::warn!("{line}")),
         Err(e) => tracing::warn!("stored logins could not be checked against the login rule: {e}"),
@@ -1096,7 +1200,27 @@ fn serve(cli: &Cli) -> Outcome {
         Err(_) => return fail(1, "cannot start the runtime"),
     };
     let socket = PathBuf::from(&config.server.socket);
+    let path = cli.config.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_PATH));
     let result = runtime.block_on(async {
+        // SIGHUP: the adapters of the settings are read and described again; nothing else changes until a restart.
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+            Ok(mut hup) => {
+                tokio::spawn(async move {
+                    while hup.recv().await.is_some() {
+                        let (path, adapters) = (path.clone(), Arc::clone(&adapters));
+                        let _ = tokio::task::spawn_blocking(move || match Config::load(&path) {
+                            Ok(c) => {
+                                adapters.reload(&c.adapters);
+                                adapters.describe_all(STATUS_WAIT);
+                            }
+                            Err(e) => tracing::warn!("SIGHUP: the adapters are as before: {e}"),
+                        })
+                        .await;
+                    }
+                });
+            }
+            Err(e) => tracing::warn!("SIGHUP cannot be taken: {}", e.kind()),
+        }
         let stop = async {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
             tokio::select! {

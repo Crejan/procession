@@ -126,8 +126,8 @@ fn map_values(m: &BTreeMap<String, Value>, member: &'static str) -> Result<(), R
     })
 }
 
-/// Check a resource definition. `capabilities` must name `notice` or one of `adapters`, each with an object. Link
-/// templates and capability settings schemas are the import's business (later step) and are not interpreted here.
+/// Check a resource definition. `capabilities` must name `notice` or one of `adapters`, each with an object. Settings
+/// of an adapter are checked against its schema by `acts`, not here.
 pub fn resource_def(def: &ResourceDef, adapters: &dyn Fn(&str) -> bool) -> Result<(), Refusal> {
     word(&def.id, "id")?;
     word(&def.kind, "kind")?;

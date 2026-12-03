@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::error::{Code, Error, Refusal, Result};
-use crate::model::{Event, EventKind, Person, ReleaseReason, Reservation, Resource};
+use crate::model::{Delivery, Event, EventKind, Person, ReleaseReason, Reservation, Resource};
 use crate::token::TokenRecord;
 
 /// What one transaction may do. Every method may fail with [`Error::Storage`].
@@ -53,6 +53,14 @@ pub trait Tx {
     fn tokens(&self) -> Result<Vec<TokenRecord>>;
     /// Remove a token by id; whether there was one.
     fn remove_token(&mut self, id: &str) -> Result<bool>;
+    /// Append a row to the outbox; the store gives `seq`.
+    fn append_delivery(&mut self, d: Delivery) -> Result<()>;
+    /// The rows of the outbox (of one resource, or all), oldest first.
+    fn deliveries(&self, resource: Option<&str>) -> Result<Vec<Delivery>>;
+    /// Replace the row of `d.seq`, if it is there.
+    fn put_delivery(&mut self, d: Delivery) -> Result<()>;
+    /// Remove a row.
+    fn remove_delivery(&mut self, seq: u64) -> Result<()>;
 }
 
 /// Runs transactions: all writes of the closure happen, or none.
@@ -72,6 +80,8 @@ struct State {
     persons: BTreeMap<String, Person>,
     events: Vec<Event>,
     tokens: BTreeMap<String, TokenRecord>,
+    outbox: BTreeMap<u64, Delivery>,
+    delivered: u64,
 }
 
 /// A store in memory. A transaction works on a copy and replaces the state only if it succeeds.
@@ -186,5 +196,24 @@ impl Tx for MemTx<'_> {
     }
     fn remove_token(&mut self, id: &str) -> Result<bool> {
         Ok(self.0.tokens.remove(id).is_some())
+    }
+    fn append_delivery(&mut self, mut d: Delivery) -> Result<()> {
+        self.0.delivered += 1;
+        d.seq = self.0.delivered;
+        self.0.outbox.insert(d.seq, d);
+        Ok(())
+    }
+    fn deliveries(&self, resource: Option<&str>) -> Result<Vec<Delivery>> {
+        Ok(self.0.outbox.values().filter(|d| resource.is_none_or(|r| r == d.resource)).cloned().collect())
+    }
+    fn put_delivery(&mut self, d: Delivery) -> Result<()> {
+        if let Some(row) = self.0.outbox.get_mut(&d.seq) {
+            *row = d;
+        }
+        Ok(())
+    }
+    fn remove_delivery(&mut self, seq: u64) -> Result<()> {
+        self.0.outbox.remove(&seq);
+        Ok(())
     }
 }

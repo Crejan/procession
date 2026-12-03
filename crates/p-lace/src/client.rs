@@ -284,6 +284,14 @@ impl Client {
                 self.reply("DELETE", &format!("/api/v1/tokens/{}", enc(id)), Some(&json!({}))).await
             }
             Request::Me => self.reply("GET", "/api/v1/me", None).await,
+            Request::Act { resource, capability, action, params } => {
+                let path = format!("{}/actions/{}/{}", res(resource), enc(capability), enc(action));
+                self.reply("POST", &path, Some(params)).await
+            }
+            Request::Retry { resource, seq } => {
+                self.reply("POST", &format!("{}/outbox/{seq}/retry", res(resource)), Some(&json!({}))).await
+            }
+            Request::Adapters => self.reply("GET", "/api/v1/adapters", None).await,
         }
     }
 }
@@ -314,6 +322,7 @@ fn list_query(f: &ListFilter) -> String {
                 StateFilter::Held => "held",
                 StateFilter::Mine => "mine",
                 StateFilter::Retired => "retired",
+                StateFilter::Drift => "drift",
             }
             .to_owned(),
         ));

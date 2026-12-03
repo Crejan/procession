@@ -23,6 +23,10 @@ pub enum Code {
     UnknownPerson,
     /// The request itself is wrong (a field).
     Invalid,
+    /// An adapter refused, with its reason.
+    AdapterRefused,
+    /// An adapter could not do it.
+    AdapterFailed,
 }
 
 impl Code {
@@ -38,6 +42,8 @@ impl Code {
             Code::UnknownReservation => "unknown-reservation",
             Code::UnknownPerson => "unknown-person",
             Code::Invalid => "invalid",
+            Code::AdapterRefused => "adapter-refused",
+            Code::AdapterFailed => "adapter-failed",
         }
     }
 }
@@ -94,6 +100,14 @@ pub enum Error {
         /// What.
         refusal: Refusal,
     },
+    /// An adapter did not do what was asked. The message is the adapter's reason (made fit to show) or place's words
+    /// about its failure.
+    Adapter {
+        /// It said no, rather than failed.
+        refused: bool,
+        /// Why.
+        message: String,
+    },
     /// The store failed (the database); the register is unchanged.
     Storage(String),
 }
@@ -104,6 +118,8 @@ impl Error {
     pub fn code(&self) -> Option<Code> {
         match self {
             Error::Refused(r) | Error::RefusedAt { refusal: r, .. } => Some(r.code),
+            Error::Adapter { refused: true, .. } => Some(Code::AdapterRefused),
+            Error::Adapter { refused: false, .. } => Some(Code::AdapterFailed),
             Error::Storage(_) => None,
         }
     }
@@ -120,6 +136,7 @@ impl fmt::Display for Error {
         match self {
             Error::Refused(r) => r.fmt(f),
             Error::RefusedAt { at, refusal } => write!(f, "{refusal} (at {at})"),
+            Error::Adapter { message, .. } => write!(f, "adapter: {message}"),
             Error::Storage(m) => write!(f, "storage: {m}"),
         }
     }

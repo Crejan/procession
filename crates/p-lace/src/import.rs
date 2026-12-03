@@ -7,7 +7,7 @@
 //!
 //! Link templates (SPEC 3.4) are checked for syntax when the resource is defined (refused, naming the resource) and
 //! rendered here: a link that does not render to an `http(s)` URL is listed in [`Plan::dropped_links`]. A capability's
-//! settings are checked to be an object, not against the adapter's JSON Schema (`jsonschema`, phase 3).
+//! settings are checked against the adapter's JSON Schema (`acts`, `check_settings`).
 
 use std::collections::BTreeSet;
 
@@ -187,13 +187,21 @@ impl<S: Store> Core<S> {
         let mut seen = BTreeSet::new();
         for (i, def) in file.resources.iter().enumerate() {
             let place = |refusal| Error::RefusedAt { at: at(i, &def.id), refusal };
-            validate::resource_def(def, &|n| self.policy.adapters.contains(n)).map_err(place)?;
+            validate::resource_def(def, &|n| self.adapters().configured(n)).map_err(place)?;
             if !seen.insert(def.id.as_str()) {
                 return Err(place(Refusal::invalid("id", "appears twice in the file")));
             }
         }
         self.store.transaction(|tx| {
             let steps = plan_steps(tx, file)?;
+            for (i, def) in file.resources.iter().enumerate() {
+                self.check_settings(tx, def).map_err(|e| match e {
+                    Error::RefusedAt { at: what, refusal } => {
+                        Error::RefusedAt { at: format!("{} {what}", at(i, &def.id)), refusal }
+                    }
+                    other => other,
+                })?;
+            }
             let mut plan = summarize(&steps, file.resources.len());
             for def in &file.resources {
                 for d in crate::links::render_links(def, &self.policy.kind_links).dropped {

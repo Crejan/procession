@@ -2,10 +2,13 @@
 //! [`Tx`] so that every store gets the same rules. The clock is a parameter (`now`), never read here.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
+use p_lace_adapter::EventName;
 use uuid::Uuid;
 
+use crate::adapters::Adapters;
 use crate::error::{Code, Refusal, Result};
 use crate::model::{
     Actor, Credential, Event, EventKind, Person, ReleaseReason, Reservation, Resource, ResourceDef, SOURCE_UI, Surface,
@@ -13,14 +16,14 @@ use crate::model::{
 use crate::store::{Store, Tx};
 use crate::validate;
 
-/// The server settings the rules depend on (SPEC 12: `admin_groups`, `max_until`; the configured adapters).
+/// The server settings the rules depend on (SPEC 12: `admin_groups`, `max_until`; the names of the adapters).
 #[derive(Debug, Clone)]
 pub struct Policy {
     /// The server's administrator groups.
     pub admin_groups: Vec<String>,
     /// How far ahead an `until` may be (default 90 days).
     pub max_until: SignedDuration,
-    /// Names of configured adapters; `notice` is always known.
+    /// Names of configured adapters; `notice` is always known. [`Core::with_adapters`] replaces them by ones that run.
     pub adapters: BTreeSet<String>,
     /// How old asserted groups may be where the cache stands in for a request's groups (`token_groups_max_age`,
     /// default 7 days): person tokens and the target of a hand-over.
@@ -47,6 +50,7 @@ pub struct Core<S> {
     pub(crate) store: S,
     pub(crate) policy: Policy,
     pub(crate) status: std::sync::Arc<crate::status::StatusBoard>,
+    adapters: Arc<Adapters>,
 }
 
 /// An event under construction.
@@ -62,7 +66,7 @@ impl<'a> Ev<'a> {
     pub(crate) fn new(kind: EventKind, resource: &'a str) -> Self {
         Self { kind, resource, reservation: None, reason: None, detail: None }
     }
-    fn rsv(mut self, id: Uuid) -> Self {
+    pub(crate) fn rsv(mut self, id: Uuid) -> Self {
         self.reservation = Some(id);
         self
     }
@@ -73,6 +77,10 @@ impl<'a> Ev<'a> {
     pub(crate) fn detail(mut self, d: String) -> Self {
         self.detail = Some(d);
         self
+    }
+    /// Write it as the server's own act.
+    pub(crate) fn by_server(self, tx: &mut dyn Tx, at: Timestamp) -> Result<()> {
+        self.write(tx, "server", Surface::Server, None, at)
     }
     fn write(self, tx: &mut dyn Tx, by: &str, surface: Surface, call_id: Option<&String>, at: Timestamp) -> Result<()> {
         tx.append_event(Event {
@@ -94,7 +102,7 @@ pub(crate) fn log(tx: &mut dyn Tx, actor: &Actor, now: Timestamp, ev: Ev<'_>) ->
     ev.write(tx, &actor.login, actor.surface, actor.call_id.as_ref(), now)
 }
 
-fn resource_of(tx: &dyn Tx, id: &str) -> Result<Resource> {
+pub(crate) fn resource_of(tx: &dyn Tx, id: &str) -> Result<Resource> {
     tx.resource(id)?.ok_or_else(|| Refusal::new(Code::UnknownResource, "resource", "does not exist").into())
 }
 
@@ -122,7 +130,20 @@ struct Claim<'a> {
 impl<S: Store> Core<S> {
     /// A core over `store`.
     pub fn new(store: S, policy: Policy) -> Self {
-        Self { store, policy, status: std::sync::Arc::new(crate::status::StatusBoard::off()) }
+        let adapters = Arc::new(Adapters::named(&policy.adapters));
+        Self { store, policy, status: Arc::new(crate::status::StatusBoard::off()), adapters }
+    }
+
+    /// This core with the adapters that can be run (those of `policy` are names only).
+    #[must_use]
+    pub fn with_adapters(mut self, adapters: Arc<Adapters>) -> Self {
+        self.adapters = adapters;
+        self
+    }
+
+    /// The adapters.
+    pub fn adapters(&self) -> &Arc<Adapters> {
+        &self.adapters
     }
 
     /// This core, its reads showing the answers of `board`.
@@ -155,17 +176,17 @@ impl<S: Store> Core<S> {
         a.can_administer() && (a.is_root || a.in_any(&self.policy.admin_groups))
     }
 
-    fn is_admin(&self, a: &Actor, r: &Resource) -> bool {
+    pub(crate) fn is_admin(&self, a: &Actor, r: &Resource) -> bool {
         self.is_server_admin(a) || (a.can_administer() && a.in_any(&r.def.admin_groups))
     }
 
-    fn may_reserve(&self, a: &Actor, r: &Resource) -> bool {
+    pub(crate) fn may_reserve(&self, a: &Actor, r: &Resource) -> bool {
         a.in_any(&r.def.reserve_groups) || self.is_admin(a, r)
     }
 
     /// A host token reaches its own resource only, and only reserve and release (`limited_ok`). (A person token is
     /// bounded by `can_administer`, not here.)
-    fn scope(a: &Actor, resource: &str, limited_ok: bool) -> Result<()> {
+    pub(crate) fn scope(a: &Actor, resource: &str, limited_ok: bool) -> Result<()> {
         match &a.credential {
             Credential::Host { resource: only } if !limited_ok || only != resource => {
                 Err(Refusal::not_allowed("this credential does not reach this resource or operation").into())
@@ -261,7 +282,10 @@ impl<S: Store> Core<S> {
                     .rsv(r.id)
                     .reason(ReleaseReason::Ended)
                     .detail(r.holder.clone())
-                    .write(tx, "server", Surface::Server, None, now)?;
+                    .by_server(tx, now)?;
+                if let Some(res) = tx.resource(&r.resource)? {
+                    self.announce(tx, &res, EventName::Released, Some(r), None, now)?;
+                }
             }
             Ok(due.len())
         })
@@ -292,6 +316,7 @@ impl<S: Store> Core<S> {
             }
             let r = self.place(tx, &res, &claim, now)?;
             log(tx, actor, now, Ev::new(EventKind::Reserved, resource).rsv(r.id))?;
+            self.announce(tx, &res, EventName::Reserved, None, Some(&r), now)?;
             Ok(r)
         })
     }
@@ -332,6 +357,7 @@ impl<S: Store> Core<S> {
                 })?;
             }
             log(tx, actor, now, Ev::new(EventKind::Adopted, resource).rsv(r.id).detail(holder.to_owned()))?;
+            self.announce(tx, &res, EventName::Reserved, None, Some(&r), now)?;
             Ok(r)
         })
     }
@@ -482,10 +508,12 @@ impl<S: Store> Core<S> {
             if tx.reservations_of(&rsv.resource)?.iter().any(|o| o.holder == to) {
                 return Err(Refusal::new(Code::Held, "to", "already holds a place of this resource").into());
             }
+            let before = rsv.clone();
             let old = std::mem::replace(&mut rsv.holder, to.to_owned());
             rsv.shared_with.retain(|s| s != to);
             tx.put_reservation(rsv.clone())?;
             log(tx, actor, now, Ev::new(EventKind::HandedOver, &rsv.resource).rsv(id).detail(format!("{old} {to}")))?;
+            self.announce(tx, &res, EventName::HandedOver, Some(&before), Some(&rsv), now)?;
             Ok(rsv)
         })
     }
@@ -499,9 +527,10 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let rsv = reservation_of(tx, id)?;
             Self::scope(actor, &rsv.resource, true)?;
+            let res = resource_of(tx, &rsv.resource)?;
             let reason = if actor.login == rsv.holder {
                 ReleaseReason::Holder
-            } else if self.is_admin(actor, &resource_of(tx, &rsv.resource)?) {
+            } else if self.is_admin(actor, &res) {
                 ReleaseReason::Admin
             } else {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
@@ -513,6 +542,7 @@ impl<S: Store> Core<S> {
                 now,
                 Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()),
             )?;
+            self.announce(tx, &res, EventName::Released, Some(&rsv), None, now)?;
             Ok(reason)
         })
     }
@@ -551,11 +581,12 @@ impl<S: Store> Core<S> {
     /// `not-allowed` (not a server administrator), `invalid` (the definition, or the id exists).
     pub fn create_resource(&self, actor: &Actor, def: ResourceDef, now: Timestamp) -> Result<Resource> {
         self.require_server_admin(actor)?;
-        validate::resource_def(&def, &|n| self.policy.adapters.contains(n))?;
+        validate::resource_def(&def, &|n| self.adapters.configured(n))?;
         self.store.transaction(|tx| {
             if tx.resource(&def.id)?.is_some() {
                 return Err(Refusal::invalid("id", "already exists").into());
             }
+            self.check_settings(tx, &def)?;
             let res = Resource { def, note: String::new(), source: SOURCE_UI.to_owned(), retired: None };
             tx.put_resource(res.clone())?;
             log(tx, actor, now, Ev::new(EventKind::ResourceCreated, &res.def.id))?;
@@ -569,9 +600,10 @@ impl<S: Store> Core<S> {
     /// `not-allowed` (not a server administrator, or the resource is imported), `unknown-resource`, `invalid`.
     pub fn edit_resource(&self, actor: &Actor, def: ResourceDef, now: Timestamp) -> Result<Resource> {
         self.require_server_admin(actor)?;
-        validate::resource_def(&def, &|n| self.policy.adapters.contains(n))?;
+        validate::resource_def(&def, &|n| self.adapters.configured(n))?;
         self.store.transaction(|tx| {
             let mut res = Self::ui_resource(tx, &def.id)?;
+            self.check_settings(tx, &def)?;
             res.def = def;
             tx.put_resource(res.clone())?;
             log(tx, actor, now, Ev::new(EventKind::ResourceEdited, &res.def.id))?;

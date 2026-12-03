@@ -273,6 +273,35 @@ pub enum EventKind {
     ResourceRetired,
     /// A resource was un-retired.
     ResourceUnretired,
+    /// An adapter's action ran; `detail` is the capability, the action and how it ended, never its result.
+    Acted,
+    /// An event an adapter wants could not be given to it; `detail` is the capability and the event.
+    NeedsAttention,
+}
+
+/// A row of the outbox: a change one adapter has yet to learn of (SPEC 7.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// Position in the outbox; the store gives it.
+    pub seq: u64,
+    /// The adapter.
+    pub adapter: String,
+    /// The resource.
+    pub resource: String,
+    /// What happened.
+    pub event: p_lace_adapter::EventName,
+    /// The change as it was, as JSON.
+    pub payload: String,
+    /// Tries so far.
+    pub tries: u32,
+    /// Not tried before this.
+    pub next_at: Timestamp,
+    /// No further try without an administrator.
+    pub attention: bool,
+    /// How the last try ended.
+    pub error: String,
+    /// The adapter's standard error of the last try.
+    pub log: String,
 }
 
 /// Why a reservation ended (SPEC 3.3).
@@ -309,6 +338,7 @@ pub struct Event {
     pub call_id: Option<String>,
     /// For a release.
     pub reason: Option<ReleaseReason>,
-    /// A login concerned (new holder, sharees, adopted or released holder), comma-free logins joined by a space.
+    /// A login concerned (new holder, sharees, adopted or released holder), comma-free logins joined by a space; for
+    /// an adapter's event, what it was.
     pub detail: Option<String>,
 }
