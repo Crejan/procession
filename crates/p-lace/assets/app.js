@@ -7,7 +7,8 @@
 // - What to do with the answer of such a request: show a refusal, show a token's secret once, go to a page, or tell the
 //   page to refresh itself (the page's `#content` re-fetches on `place:changed` and on the server's events).
 // - A refresh replaces `#content` at every change. What the person has on the page and the server does not is carried
-//   over into the new content: unsent text, the focus and the cursor, a secret shown once, the line of the last refusal.
+//   over into the new content: unsent text, the focus (of a field, a button or a link) and the cursor, a secret shown
+//   once, the line of the last refusal.
 //   An answer that comes after its form was replaced goes to the new content; a refresh that fails is said so, and so
 //   is a broken stream of changes.
 // - Times in the browser's time zone.
@@ -98,13 +99,38 @@
     });
   }
 
+  // The change htmx sends for an element itself: method and address. Null where it has none of its own.
+  function hxRequest(el) {
+    var request = null;
+    ['hx-post', 'hx-put', 'hx-patch', 'hx-delete'].forEach(function (verb) {
+      if (el.hasAttribute(verb)) { request = [verb, el.getAttribute(verb)]; }
+    });
+    return request;
+  }
+
   // The same form before and after a refresh: its request, and `data-form` where two forms make the same request.
   function formKey(form) {
-    var request = [form.getAttribute('method'), form.getAttribute('action')];
-    ['hx-post', 'hx-put', 'hx-patch', 'hx-delete'].forEach(function (verb) {
-      if (form.hasAttribute(verb)) { request = [verb, form.getAttribute(verb)]; }
-    });
+    var request = hxRequest(form) || [form.getAttribute('method'), form.getAttribute('action')];
     return JSON.stringify(request.concat(form.getAttribute('data-form')));
+  }
+
+  // The buttons and links under `root`, each with what makes it the same one before and after a refresh: a button its
+  // request (its own, or that of the form it submits), `data-form` and `data-json`; a link its `href`.
+  function controls(root) {
+    var found = [];
+    Array.prototype.forEach.call(root.querySelectorAll('button'), function (el) {
+      var own = hxRequest(el);
+      var type = el.getAttribute('type');
+      var form = own || type === 'button' || type === 'reset' ? null : el.closest('form');
+      if (!own && !form) { return; }
+      var request = own ? JSON.stringify(own.concat(el.getAttribute('data-form'))) : formKey(form);
+      found.push({ el: el, key: JSON.stringify(['button', request, el.getAttribute('data-json')]) });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll('a'), function (el) {
+      var href = el.getAttribute('href');
+      if (href !== null) { found.push({ el: el, key: JSON.stringify(['link', href]) }); }
+    });
+    return found;
   }
 
   // The fields under `root` by what tells each apart: its form and its name. A key that two fields share tells
@@ -161,7 +187,7 @@
   // What the person has in `content` and the server does not.
   function take(content) {
     var by = fields(content);
-    var kept = { text: {}, focus: null, secret: null, link: false, refusal: null };
+    var kept = { text: {}, focus: null, control: null, secret: null, link: false, refusal: null };
     Object.keys(by).forEach(function (key) {
       var el = by[key];
       if (!el) { return; }
@@ -170,6 +196,9 @@
         kept.focus = { key: key, range: null };
         try { kept.focus.range = [el.selectionStart, el.selectionEnd, el.selectionDirection]; } catch (e) { /* no cursor */ }
       }
+    });
+    controls(content).forEach(function (c) {
+      if (c.el === document.activeElement) { kept.control = c.key; }
     });
     var s = content.querySelector('#secret');
     if (s && !s.closest('[data-secret-box]').hidden) {
@@ -201,6 +230,12 @@
     if (kept.secret !== null) { reveal(content, kept.secret, kept.link); }
     var line = content.querySelector('.error');
     if (line && kept.refusal !== null) { line.textContent = kept.refusal; line.hidden = false; }
+    // Enter presses what has the focus, and most buttons act at once: exactly one match, or the focus goes nowhere.
+    // After the secret, whose link has its address only then.
+    if (kept.control !== null) {
+      var same = controls(content).filter(function (c) { return c.key === kept.control; });
+      if (same.length === 1) { same[0].el.focus({ preventScroll: true }); }
+    }
   }
 
   function answered(evt) {

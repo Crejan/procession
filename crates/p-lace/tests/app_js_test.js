@@ -22,6 +22,8 @@ class Elt {
   addEventListener(name, fn) { (this.heard[name] = this.heard[name] || new Set()).add(fn); }
   getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
   hasAttribute(n) { return n in this.attrs; }
+  setAttribute(n, v) { this.attrs[n] = v; }
+  removeAttribute(n) { delete this.attrs[n]; }
   add(...kids) { kids.forEach((k) => { k.parent = this; this.kids.push(k); }); return this; }
   matches(sel) {
     if (sel[0] === '#') { return this.attrs.id === sel.slice(1); }
@@ -241,6 +243,72 @@ function type(e, text, at) {
 const values = (root) => root.querySelectorAll('[name]').map((e) => e.value);
 const line = () => document.querySelector('.error');
 const secret = () => [document.querySelector('#secret').textContent, document.querySelector('[data-secret-box]').hidden];
+
+// --- the focus of a button or a link: it returns on an exact match only (tests/app_js.rs also runs this part alone) ---
+
+function button(attrs, label) { return new Elt('button', attrs, { textContent: label }); }
+function link(href) { return new Elt('a', href === null ? {} : { href }); }
+// templates/resource.html, one reservation: who it is shared with, `No end`, two forms of the same request, `Release`;
+// with `retired` the administrator's button below it.
+function heldPage(sharees, retired) {
+  const api = '/api/v1/reservations/r1';
+  const stop = sharees.map((who) => button({ type: 'button', 'hx-patch': api, 'data-json': JSON.stringify({ unshare: [who] }) }, 'stop ' + who));
+  return content(...stop,
+    button({ type: 'button', 'hx-patch': api, 'data-json': '{"until":null}' }, 'no end'),
+    form({ 'hx-patch': api }, field('until', ''), button({ type: 'submit' }, 'set end')),
+    form({ 'hx-patch': api }, field('share', ''), button({ type: 'submit' }, 'share')),
+    button({ type: 'button', 'hx-delete': api }, 'release'),
+    retired ? button({ type: 'button', 'hx-patch': '/api/v1/resources/ws01', 'data-json': '{"retired":false}' }, 'bring back')
+      : button({ type: 'button', 'hx-delete': '/api/v1/resources/ws01' }, 'retire'));
+}
+// Focus on the element `pick` takes from `before`; a change; returns the label or `href` of what has the focus in
+// `after`, or null where it went nowhere.
+function carried(before, pick, after) {
+  const c = page(before);
+  pick(c).focus();
+  ask('sse:change');
+  arrive(after);
+  const at = document.activeElement;
+  if (at === body) { return null; }
+  assert.ok(at.isConnected, 'the focus is in the new content');
+  assert.deepStrictEqual(at.focused, { preventScroll: true });
+  return at.tag === 'a' ? at.getAttribute('href') : at.textContent;
+}
+const labelled = (label) => (c) => c.querySelectorAll('button').filter((b) => b.textContent === label)[0];
+const nth = (tag, n) => (c) => c.querySelectorAll(tag)[n];
+
+function theFocusReturnsOnAnExactMatchOnly() {
+  // a button of its own request: told apart by `data-json`, and by method and address
+  assert.strictEqual(carried(heldPage(['bob', 'carol']), labelled('stop carol'), heldPage(['carol', 'dave'])), 'stop carol');
+  assert.strictEqual(carried(heldPage(['bob', 'carol']), labelled('stop bob'), heldPage(['carol'])), null, 'never to the button of another sharee');
+  assert.strictEqual(carried(heldPage([]), labelled('release'), heldPage(['bob'])), 'release');
+  assert.strictEqual(carried(heldPage([]), labelled('retire'), heldPage([], true)), null, 'the same address by another method');
+  // a submit button is its form's request and `data-form`
+  const tokens = (marks) => content(...marks.map((m) => form({ 'hx-post': '/api/v1/tokens', 'data-form': m }, button({ type: 'submit' }, m))));
+  assert.strictEqual(carried(tokens(['person', 'read']), labelled('read'), tokens(['person', 'read'])), 'read');
+  assert.strictEqual(carried(tokens(['person', 'read']), labelled('read'), tokens(['person'])), null);
+  // two matches are none
+  assert.strictEqual(carried(heldPage([]), labelled('share'), heldPage([])), null, 'two forms that nothing tells apart');
+  assert.strictEqual(carried(heldPage(['bob']), labelled('stop bob'), heldPage(['bob', 'bob'])), null);
+  // a link is its `href`
+  const links = (...hrefs) => content(...hrefs.map(link));
+  assert.strictEqual(carried(links('/r/a', '/r/b'), nth('a', 1), links('/r/b', '/r/c')), '/r/b');
+  assert.strictEqual(carried(links('/r/a'), nth('a', 0), links('/r/b')), null);
+  assert.strictEqual(carried(links('/r/a'), nth('a', 0), links('/r/a', '/r/a')), null, 'a name and a details link');
+  // the link of a result that is shown once has its address only when the result is back in the new content
+  const result = () => content(new Elt('div', { 'data-secret-box': '', hidden: '' }).add(new Elt('pre', { id: 'secret' }), new Elt('a', { 'data-open': '', hidden: '' })));
+  const shown = result();
+  const a = shown.querySelector('a');
+  shown.querySelector('[data-secret-box]').hidden = false;
+  shown.querySelector('#secret').textContent = a.attrs.href = 'https://example.test/s';
+  a.hidden = false;
+  assert.strictEqual(carried(shown, nth('a', 0), result()), 'https://example.test/s');
+}
+theFocusReturnsOnAnExactMatchOnly();
+if (process.argv[3] === 'focus') {
+  console.log('app.js focus: all checks passed');
+  process.exit(0);
+}
 
 // the person's own action with text left in other fields: the page refreshes at once, and the text is there again
 let c = page(resourcePage('n', true));

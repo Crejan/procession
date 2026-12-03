@@ -944,9 +944,11 @@ extension of place's own (`place-json` in `assets/app.js`); `json-enc` is
 not used. A page refreshes its content at every change, its own and
 another's, whatever stands in a field, and carries over what the person has
 on the page and the server does not: the unsent content of every field, the
-focus and the cursor, a secret that is shown once and the line of the last
-refusal
-([`pages-refresh-at-every-change-and-keep-what-is-typed`](adr/pages-refresh-at-every-change-and-keep-what-is-typed.md)).
+focus and the cursor (of a field, a button or a link), a secret that is shown
+once and the line of the last refusal
+([`pages-refresh-at-every-change-and-keep-the-focus`](adr/pages-refresh-at-every-change-and-keep-the-focus.md)).
+A button or a link gets the focus back where exactly one of the new content
+is the same, and otherwise the focus goes nowhere.
 An action's answer that comes after a refresh has replaced its form is
 shown on the new content. A refresh that fails (refused, no answer, an
 answer that is not the page) or a stream of changes that breaks leaves the
