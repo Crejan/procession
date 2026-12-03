@@ -2,7 +2,8 @@
 id: pact-takes-the-host-as-a-parameter
 title: pact passes a service's tool text and schema through, bounded, one tool per service type, and takes the host as a parameter of its own
 date: 2026-11-27
-status: accepted
+status: superseded
+superseded-by: pact-offers-a-plan-tool-of-its-own
 supersedes: pact-passes-the-service-catalogue-through
 ---
 

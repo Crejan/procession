@@ -1,8 +1,8 @@
 ---
 id: pact-signs-calls-and-plans-in-process
 title: pact signs calls and plans in process, Ed25519 only, each in its own namespace, specified by equality with ssh-keygen
-date: 2026-12-02
-status: proposed
+date: 2026-12-03
+status: accepted
 supersedes: pact-signs-calls-in-process
 ---
 

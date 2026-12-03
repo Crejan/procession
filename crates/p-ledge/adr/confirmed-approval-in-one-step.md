@@ -2,7 +2,8 @@
 id: confirmed-approval-in-one-step
 title: A confirmed approval is one step; the dialog and the presence prompt come together, and the touch is the yes
 date: 2026-11-18
-status: accepted
+status: superseded
+superseded-by: a-plan-keeps-two-steps-as-a-delegation-does
 ---
 
 # A confirmed approval is one step; the dialog and the presence prompt come together, and the touch is the yes

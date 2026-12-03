@@ -1,8 +1,8 @@
 ---
 id: presence-prompt-names-what-is-asked-and-never-cuts
 title: The presence prompt names, after pledge's fixed words, the service, host and action of a call or the person and counts of a plan, and what does not fit is refused, never cut
-date: 2026-12-02
-status: proposed
+date: 2026-12-03
+status: accepted
 supersedes: presence-prompt-words-never-cut
 ---
 

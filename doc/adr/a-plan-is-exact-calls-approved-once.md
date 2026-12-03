@@ -1,8 +1,8 @@
 ---
 id: a-plan-is-exact-calls-approved-once
 title: A plan is exact calls approved once, each signed by the automatic key within the cap and the ask ceiling
-date: 2026-12-02
-status: proposed
+date: 2026-12-03
+status: accepted
 ---
 
 # A plan is exact calls approved once, each signed by the automatic key within the cap and the ask ceiling

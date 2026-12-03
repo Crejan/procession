@@ -2,7 +2,8 @@
 id: pact-signs-calls-in-process
 title: pact signs calls in process, Ed25519 only, specified by equality with ssh-keygen
 date: 2026-11-11
-status: accepted
+status: superseded
+superseded-by: pact-signs-calls-and-plans-in-process
 ---
 
 # pact signs calls in process, Ed25519 only, specified by equality with ssh-keygen

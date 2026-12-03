@@ -1,8 +1,8 @@
 ---
 id: pact-offers-a-plan-tool-of-its-own
 title: pact passes a service's tool text and schema through, bounded, one tool per service type, takes the host as a parameter, and offers one tool of its own, the plan
-date: 2026-12-02
-status: proposed
+date: 2026-12-03
+status: accepted
 supersedes: pact-takes-the-host-as-a-parameter
 ---
 

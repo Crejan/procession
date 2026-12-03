@@ -1,8 +1,8 @@
 ---
 id: a-plan-keeps-two-steps-as-a-delegation-does
 title: A confirmed approval of a request is one step, the touch being the yes; a delegation and a plan keep two steps
-date: 2026-12-02
-status: proposed
+date: 2026-12-03
+status: accepted
 supersedes: confirmed-approval-in-one-step
 ---
 

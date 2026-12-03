@@ -2,7 +2,8 @@
 id: mac-presence-check-per-signature
 title: One fresh presence context per signature, ended by pledge at its own deadline, with every ending read from one table
 date: 2026-11-20
-status: accepted
+status: superseded
+superseded-by: mac-presence-check-per-signature-also-for-a-plan
 ---
 
 # One fresh presence context per signature, ended by pledge at its own deadline, with every ending read from one table
