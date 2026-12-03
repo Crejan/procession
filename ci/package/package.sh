@@ -24,7 +24,7 @@
 # Exit code: 0 the archive is made; 1 the build or the packing failed; 2 it could not start (a STOP line says why).
 set -u
 
-ALL_BINS="player page pledge pact probe prover p-usher place plumber preserve"
+ALL_BINS="player page porter pledge pact probe prover p-usher place plumber preserve"
 # Linux: what the MVP's guests run, and preserve; any of ALL_BINS may be named instead.
 LINUX_DEFAULT="player page preserve"
 # darwin: what the person's Mac runs; the default and the only binaries darwin takes.
@@ -67,6 +67,8 @@ spec() {
       CONTRIB="crates/p-layer/contrib/p-layer.service crates/p-layer/contrib/p-layer-hardening.conf crates/p-layer/contrib/p-layer.toml crates/p-layer/contrib/player.json crates/p-layer/contrib/p-layer-agents.service crates/p-layer/contrib/p-layer-agents-hardening.conf crates/p-layer/contrib/p-layer-agents-setup.service crates/p-layer/contrib/p-layer-agents-setup.timer crates/p-layer/contrib/p-layer-agents-setup-hardening.conf crates/p-act/contrib/service-broker-form.json" ;;
     page) PKG=p-age
       CONTRIB="crates/p-age/contrib/page.service crates/p-age/contrib/page-hardening.conf crates/p-age/contrib/page.json crates/p-age/contrib/site.json crates/p-age/contrib/directory.json" ;;
+    porter) PKG=p-orter
+      CONTRIB="crates/p-orter/contrib/porter.service crates/p-orter/contrib/porter-setup.service crates/p-orter/contrib/porter-setup.timer crates/p-orter/contrib/porter.json crates/p-orter/contrib/porter.sudoers" ;;
     pledge) PKG=p-ledge
       CONTRIB="crates/p-ledge/contrib/config.json" ;;
     pact) PKG=p-act; FEATURES=pact,pact-tls ;;

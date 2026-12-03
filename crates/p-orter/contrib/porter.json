@@ -1,0 +1,29 @@
+{
+  "host": "city.example",
+  "person": "jan",
+  "service_key": "/etc/porter/service-key",
+  "used_dir": "/var/lib/porter/used",
+  "listen": "0.0.0.0:8445",
+  "tls_cert": "/etc/porter/tls/host.pem",
+  "tls_key": "/etc/porter/tls/host.key",
+  "max_waiting": 16,
+  "broker": {
+    "address": "page.example:8443",
+    "server_name": "page.example",
+    "tls_root": "/etc/porter/tls/ca.pem",
+    "site_ca": "/etc/porter/site-ca.pub"
+  },
+  "host_key": "/etc/ssh/ssh_host_ed25519_key",
+  "url": "https://city.example:8445/mcp",
+  "host_cert": "/etc/ssh/ssh_host_ed25519_key-cert.pub",
+  "sudo": "/usr/bin/sudo",
+  "runner": "/usr/local/bin/porter",
+  "catalogues": {
+    "mail": {
+      "account": "city",
+      "home": "/home/city",
+      "city": "/home/city/workspace",
+      "gc": "/usr/local/bin/gc"
+    }
+  }
+}

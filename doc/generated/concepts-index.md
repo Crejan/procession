@@ -28,6 +28,8 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
 | [p-lumber](../../crates/p-lumber/README.md) | - | `crates/p-lumber/README.md` |
 | [p-lumber - specification](../../crates/p-lumber/SPEC.md) | - | `crates/p-lumber/SPEC.md` |
+| [porter](../../crates/p-orter/README.md) | - | `crates/p-orter/README.md` |
+| [porter - specification](../../crates/p-orter/SPEC.md) | - | `crates/p-orter/SPEC.md` |
 | [p-reserve - specification](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
 | [The daemon's socket protocol](../../crates/p-reserve/doc/socket-protocol.md) | Explanation | `crates/p-reserve/doc/socket-protocol.md` |
 | [p-robe - specification](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |

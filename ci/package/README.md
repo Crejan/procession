@@ -69,7 +69,7 @@ archive's name says the system.
   ignored: only a commit is packaged, and an untracked file can end up in a
   build (the embedded assets of p-layer). The default output directory,
   `target/package`, is ignored.
-- A binary name that is none of `player`, `page`, `pledge`, `pact`,
+- A binary name that is none of `player`, `page`, `porter`, `pledge`, `pact`,
   `probe`, `prover`, `p-usher`, `place`, `plumber`, `preserve`.
 - A binary the system does not take: darwin takes `pledge`, `pact` and
   `preserve` only, so `sh ci/package/package.sh player` on a Mac stops with
@@ -92,6 +92,7 @@ archive's name says the system.
 |---|---|---|---|
 | `player` | p-layer | `service` (`player service`) | `p-layer.service`, `p-layer-hardening.conf`, `p-layer.toml`, `player.json`, `p-layer-agents.service`, `p-layer-agents-hardening.conf`, `p-layer-agents-setup.service`, `p-layer-agents-setup.timer`, `p-layer-agents-setup-hardening.conf`; from p-act `service-broker-form.json` |
 | `page` | p-age | default | `page.service`, `page-hardening.conf`, `page.json`, `site.json`, `directory.json` |
+| `porter` | p-orter | default | `porter.service`, `porter-setup.service`, `porter-setup.timer`, `porter.json`, `porter.sudoers` |
 | `pledge` | p-ledge | default | `config.json` |
 | `pact` | p-act | `pact,pact-tls` | |
 | `probe` | p-robe | default, so without `test-verbs` | |

@@ -17,6 +17,7 @@ of conventions, and the realtime tools one library.
 | `p-layer` | `player` | A player for realtime hosts: shows the CPUs, threads, IRQs and kernel parameters of a host, and changes a person's own threads | [`crates/p-layer/SPEC.md`](crates/p-layer/SPEC.md) |
 | `p-ledge` | `pledge` | Holds a person's keys on their own machine: an SSH agent with a rule per program, and the person's end of the approval system | [`crates/p-ledge/SPEC.md`](crates/p-ledge/SPEC.md) |
 | `p-lumber` | `plumber` | A plumber for zero-copy IPC: lists iceoryx2 services, decodes their samples by pattern, measures rate, jitter and loss | [`crates/p-lumber/SPEC.md`](crates/p-lumber/SPEC.md) |
+| `p-orter` | `porter` | A general command service of the approval system: compiled catalogues of rated commands, each run under its own account by one sudo rule; the city mail is the first | [`crates/p-orter/SPEC.md`](crates/p-orter/SPEC.md) |
 | `p-reserve` | `preserve` | Backups of a host or a workstation into a restic-format repository: runs them, keeps them fresh, browses and restores them | [`crates/p-reserve/SPEC.md`](crates/p-reserve/SPEC.md) |
 | `p-reserve-core` | - | Library behind p-reserve: named outcomes, freshness, the ledger and the engine seam | - |
 | `p-reserve-gui` | `preserve-gui` | Desktop app of p-reserve: the tray icon and the window onto the daemon | - |
@@ -30,7 +31,8 @@ Each name reads twice: an usher who seats threads, a rover who
 explores (prover), a player on stage (player), a plumber for the pipes
 between processes (plumber), a reserve that keeps (preserve), a ledge to hold
 on to and a signature given (pledge), a page who carries messages and pages
-people (page), a robe and a probe, a place one holds (place), and `/proc` (p-roc).
+people (page), a robe and a probe, a place one holds (place), a porter who
+takes what is handed in at the door (porter), and `/proc` (p-roc).
 
 What spans several tools has a document of its own:
 [`doc/approvals.md`](doc/approvals.md), how a service learns that a person

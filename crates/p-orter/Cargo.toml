@@ -1,0 +1,27 @@
+[package]
+name = "p-orter"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "A general command service of the approval system: compiled catalogues of rated commands, each run under its own account by one sudo rule; the city mail is the first"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "p_orter"
+
+[[bin]]
+name = "porter"
+path = "src/main.rs"
+
+[dependencies]
+p-act = { path = "../p-act", version = "0.0.0", features = ["service", "service-http", "service-broker"] }
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "test-support"] }
+tempfile = "3"

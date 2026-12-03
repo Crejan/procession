@@ -1,0 +1,11 @@
+[Unit]
+Description=porter: renew the certificate of the service's key when it is due (the host key certifies it)
+
+[Service]
+Type=oneshot
+User=root
+# Does nothing while more than 10 days of the 30 remain; renews otherwise, or at once when there is no key, no
+# certificate, one for another key, or one by another key than the host key. A renewal keeps the key and gives the new
+# certificate to the key's owner, so the one chown of /etc/porter/service-key to porter-svc after the first setup holds.
+# The running service needs no restart.
+ExecStart=/usr/local/bin/porter setup --if-due

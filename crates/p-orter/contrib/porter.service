@@ -1,0 +1,25 @@
+[Unit]
+Description=porter: commands of this host for agents, with the approval of a person (porter serve)
+After=network.target
+
+[Service]
+Type=simple
+# Never root: porter serve refuses to start as uid 0.
+User=porter-svc
+# Needs, made by the roll-out before the first start: /etc/porter.json (root's, 0644: the runner reads it under the
+# catalogue's account too); /etc/sudoers.d/porter (porter.sudoers); the TLS files the settings name (the key either
+# owned by porter-svc, 0600, or given to this unit by a drop-in with LoadCredential= and named under
+# /run/credentials/porter.service/); /etc/porter/site-ca.pub; the service key /etc/porter/service-key owned by
+# porter-svc, 0600, with its certificate beside it (porter setup, then chown porter-svc: /etc/porter/service-key);
+# /var/lib/porter/used owned by porter-svc, 0700; with url and host_cert, the host's SSH host certificate. `porter
+# check` finds what of this is missing except the sudo rule.
+ExecStart=/usr/local/bin/porter serve
+Restart=on-failure
+RestartSec=5
+# 3: the settings are refused, it was started as root, or the listener cannot be bound; a restart changes none.
+RestartPreventExitStatus=3
+# The service reaches a catalogue's account by sudo: a drop-in must not set NoNewPrivileges=true, or anything that
+# implies it, and the runner and what it runs live in this unit's namespaces.
+
+[Install]
+WantedBy=multi-user.target

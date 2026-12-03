@@ -77,9 +77,9 @@ p-reserve|--features engine-rustic"
 
 # Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
 # PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE). P_ERMIT_REQUIRE_PYTHON is set on Linux only: the Mac's own
-# python3 may be older than 3.12.
+# python3 may be older than 3.12. PORTER_TESTS_STRICT too: p-orter's check needs gc, bd and dolt, and reads /proc.
 strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
-[ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1"
+[ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1 PORTER_TESTS_STRICT=1"
 umask 022
 
 # p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.

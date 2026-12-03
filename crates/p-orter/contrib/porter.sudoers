@@ -1,0 +1,5 @@
+# /etc/sudoers.d/porter: the one rule of the catalogue mail. The service's account may run, as the city's account,
+# porter's runner for this catalogue and nothing else. Whatever stands after the verb is a parameter of the verb: the
+# runner reads no option there. `--config` cannot be passed through this rule, since the command line must begin with
+# `run mail`.
+porter-svc ALL=(city) NOPASSWD: /usr/local/bin/porter run mail *

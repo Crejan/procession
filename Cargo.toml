@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/p-usher", "crates/p-roc", "crates/p-rover", "crates/p-reserve-core", "crates/p-reserve", "crates/p-reserve-gui", "crates/p-ledge", "crates/p-age", "crates/p-robe", "crates/p-act", "crates/p-ermit", "crates/p-lace", "crates/p-lace-adapter", "crates/p-ermit-py", "crates/p-lumber", "crates/p-layer"]
+members = ["crates/p-usher", "crates/p-roc", "crates/p-rover", "crates/p-reserve-core", "crates/p-reserve", "crates/p-reserve-gui", "crates/p-ledge", "crates/p-age", "crates/p-robe", "crates/p-act", "crates/p-ermit", "crates/p-lace", "crates/p-lace-adapter", "crates/p-ermit-py", "crates/p-lumber", "crates/p-layer", "crates/p-orter"]
 
 # Dev and test builds only: an unoptimised scrypt makes every opening of a restic repository (p-reserve's engine, its
 # tests) take seconds. Release builds are optimised anyway.
