@@ -36,10 +36,11 @@ pub const DESCRIPTION_MAX: usize = 600;
 
 fn schema(row: &Verb) -> Value {
     let max_items = if row.args.takes_any() { 64 } else { 0 };
+    let pattern = format!("^(?:{})$", crate::rules::argument_pattern());
     json!({
         "type": "object",
         "properties": {
-            "params": {"type": "array", "maxItems": max_items, "items": {"type": "string", "maxLength": 512, "pattern": crate::rules::argument_pattern()}},
+            "params": {"type": "array", "maxItems": max_items, "items": {"type": "string", "maxLength": 512, "pattern": pattern}},
             "claim": {"type": "string", "maxLength": 200},
         },
         "required": ["params"],

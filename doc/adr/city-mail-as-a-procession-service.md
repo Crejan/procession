@@ -261,9 +261,11 @@ when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
   narrowings of a delegation. `delegations.json` is read whole, without a
   bound on its size (`crates/p-ledge/src/delegations.rs:205-214`). pledge
   keeps and shows a pattern as the person wrote it.
-- A catalogue's pattern keeps its own bound of 512 characters
-  (`MAX_PATTERN_CHARS`, `crates/p-act/src/service/catalogue.rs:26`); Q8 is
-  about a delegation's pattern and leaves it as it is.
+- A catalogue's pattern keeps its own bound: 506 characters as written,
+  which the listing says anchored in at most 512
+  (`MAX_CATALOGUE_PATTERN_CHARS`,
+  `crates/p-act/src/service/catalogue.rs:36`); Q8 is about a delegation's
+  pattern and leaves it as it is.
 - What Q8 2 leaves open: a pattern can hold letters that look alike in
   pledge's question. The person writes the pattern, so this misleads a
   person who gives a pattern they did not read, such as one an agent

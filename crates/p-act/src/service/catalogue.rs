@@ -31,8 +31,9 @@ pub const MAX_DESCRIPTION_CHARS: usize = 600;
 pub const MAX_TITLE_CHARS: usize = 100;
 /// The longest a pattern in a listing is, in characters (`pact` drops a tool with a longer one).
 pub const MAX_PATTERN_CHARS: usize = 512;
-/// The longest a position's pattern is, in characters: its listing form ([`anchored`]) adds six.
-pub const MAX_POSITION_PATTERN_CHARS: usize = MAX_PATTERN_CHARS - 6;
+/// The longest a catalogue's pattern is as written, in characters, a position's or the one for all parameters: its
+/// listing form ([`anchored`]) adds six.
+pub const MAX_CATALOGUE_PATTERN_CHARS: usize = MAX_PATTERN_CHARS - 6;
 
 /// One position of a tool's parameters: what the listing says of the parameter at this place in the list, and the pattern
 /// the core holds it to. `pact` shows it to a model's client as `prefixItems` (the name as the entry's `title`); the call
@@ -49,7 +50,7 @@ pub struct ParamSpec {
     /// How long it is at most, in bytes (1 to [`MAX_PARAM_BYTES`]).
     pub max_len: usize,
     /// What the whole parameter matches, in the `regex` crate's syntax; printable ASCII, at most
-    /// [`MAX_POSITION_PATTERN_CHARS`] characters. The model's client is told it anchored, as `^(?:<pattern>)$`.
+    /// [`MAX_CATALOGUE_PATTERN_CHARS`] characters. The model's client is told it anchored, as `^(?:<pattern>)$`.
     pub pattern: Option<String>,
     /// Whether a delegation may narrow this position: the service's entry in the broker's list then names it with its
     /// place ([`narrowable`]). The core narrows nothing.
@@ -123,7 +124,8 @@ pub struct ToolSpec {
     /// How long a parameter is at most, in bytes (at most [`MAX_PARAM_BYTES`]).
     pub param_max_len: usize,
     /// What every parameter matches as a whole, in the `regex` crate's syntax; printable ASCII, at most
-    /// [`MAX_PATTERN_CHARS`] characters. A check of the core, like [`ParamSpec::pattern`]; listed as written.
+    /// [`MAX_CATALOGUE_PATTERN_CHARS`] characters. A check of the core, like [`ParamSpec::pattern`], and listed
+    /// anchored like it.
     pub param_pattern: Option<String>,
     /// The parameters described by position, for the model: empty for a tool that does not (the listing is then exactly what
     /// it was before positions existed). With positions, `max_params` is their number, `param_pattern` is `None` (each
@@ -172,7 +174,7 @@ impl ToolSpec {
             return Err(what("the parameter length is not between 1 and 512 bytes"));
         }
         if let Some(pattern) = &self.param_pattern {
-            check_pattern(pattern, MAX_PATTERN_CHARS).map_err(|why| what(&format!("the pattern {why}")))?;
+            check_pattern(pattern, MAX_CATALOGUE_PATTERN_CHARS).map_err(|why| what(&format!("the pattern {why}")))?;
         }
         self.check_positions().map_err(|why| what(&why))
     }
@@ -201,7 +203,7 @@ impl ToolSpec {
                 return Err(format!("position {i} has a length that is not between 1 and 512 bytes"));
             }
             if let Some(pattern) = &position.pattern {
-                check_pattern(pattern, MAX_POSITION_PATTERN_CHARS)
+                check_pattern(pattern, MAX_CATALOGUE_PATTERN_CHARS)
                     .map_err(|why| format!("the pattern of position {i} {why}"))?;
             }
         }
@@ -225,7 +227,7 @@ impl ToolSpec {
         let params = if self.positions.is_empty() {
             let mut items = json!({"type": "string", "maxLength": self.param_max_len});
             if let Some(pattern) = &self.param_pattern {
-                items["pattern"] = json!(pattern);
+                items["pattern"] = json!(anchored(pattern));
             }
             json!({"type": "array", "maxItems": self.max_params, "items": items})
         } else {

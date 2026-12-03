@@ -529,7 +529,7 @@ fn what_the_core_knows_of_an_action_and_the_listing_are_derived_from_the_one_cat
         serde_json::json!({"exposure": "secret", "damage": "lasting", "disruption": "outage"})
     );
     assert_eq!(tool["inputSchema"]["properties"]["params"]["maxItems"], 0);
-    assert_eq!(tool["inputSchema"]["properties"]["params"]["items"]["pattern"], "^[a-z]+$");
+    assert_eq!(tool["inputSchema"]["properties"]["params"]["items"]["pattern"], "^(?:^[a-z]+$)$");
     assert_eq!(tool["inputSchema"]["properties"]["claim"]["maxLength"], 200);
     assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["params"]));
     assert!(tool["inputSchema"]["properties"].get("wait_seconds").is_none(), "wait_seconds is pact's");
@@ -563,7 +563,7 @@ fn a_catalogue_pact_would_drop_from_is_refused_at_the_service() {
         ("a parameter length of 0", &|t| t.param_max_len = 0),
         ("a parameter length over 512", &|t| t.param_max_len = 513),
         ("a pattern that is not printable ASCII", &|t| t.param_pattern = Some("\u{e9}".into())),
-        ("a pattern over 512", &|t| t.param_pattern = Some("a".repeat(513))),
+        ("a pattern over 506", &|t| t.param_pattern = Some("a".repeat(507))),
         ("a pattern the engine refuses", &|t| t.param_pattern = Some("a)|(?:b".into())),
     ] {
         let e = with(change).unwrap_err();
@@ -859,7 +859,7 @@ fn a_tool_without_positions_has_the_listing_it_always_had_and_one_with_has_prefi
     let plain = Demo::new().catalogue()[1].listing_entry();
     assert_eq!(
         plain["inputSchema"]["properties"]["params"],
-        serde_json::json!({"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 64, "pattern": "^[a-z]+$"}})
+        serde_json::json!({"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 64, "pattern": "^(?:^[a-z]+$)$"}})
     );
     assert_eq!(plain["inputSchema"]["properties"].as_object().unwrap().len(), 2, "params and claim, as before");
     let listed = positional().listing_entry();
@@ -928,11 +928,16 @@ fn every_rule_of_positions_is_checked_when_the_catalogue_is_checked() {
     none.max_params = 2;
     none.min_params = 0;
     assert!(none.check().is_ok(), "no positions and no minimum is a tool as before");
-    // The longest position pattern is listed, anchored, at the longest `pact` takes.
+    // The longest pattern, a position's or the one for all, is listed anchored at the longest `pact` takes.
     let mut longest = positional();
     longest.positions[0].pattern = Some("a".repeat(506));
     assert!(longest.check().is_ok());
     let listed = longest.listing_entry()["inputSchema"]["properties"]["params"]["prefixItems"][0]["pattern"].clone();
+    assert_eq!(listed.as_str().map(str::len), Some(512));
+    let mut for_all = Demo::new().catalogue()[1].clone();
+    for_all.param_pattern = Some("a".repeat(506));
+    assert!(for_all.check().is_ok());
+    let listed = for_all.listing_entry()["inputSchema"]["properties"]["params"]["items"]["pattern"].clone();
     assert_eq!(listed.as_str().map(str::len), Some(512));
     let mut name_32 = positional();
     name_32.positions[0].name = format!("a{}", "9".repeat(31));
