@@ -280,22 +280,22 @@ fn a_secret_url_goes_to_the_caller_and_nowhere_else() {
     let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();
     let w = World::new(dir, config, 2, json!({"fixture": {}}));
     w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    // For the whole test binary: a subscriber of this thread alone misses lines when other tests run beside it.
     let lines = Lines::default();
     let to = lines.clone();
     let subscriber = tracing_subscriber::fmt().with_writer(move || to.clone()).finish();
-    tracing::subscriber::with_default(subscriber, || {
-        std::fs::write(
-            w.path("act.sh"),
-            r#"echo 'token-s3cret' >&2; echo '{"schema_version":1,"result":"https://x.invalid/token-s3cret"}'"#,
-        )
-        .unwrap();
-        let acted = w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(2)).unwrap();
-        assert_eq!(acted.result.as_deref(), Some("https://x.invalid/token-s3cret"));
-        assert!(!format!("{acted:?}").contains("s3cret"));
-        // A failure of such an action: what the adapter wrote to standard error is not logged either.
-        std::fs::write(w.path("act.sh"), "echo 'token-s3cret' >&2; exit 7").unwrap();
-        assert!(w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(3)).is_err());
-    });
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    std::fs::write(
+        w.path("act.sh"),
+        r#"echo 'token-s3cret' >&2; echo '{"schema_version":1,"result":"https://x.invalid/token-s3cret"}'"#,
+    )
+    .unwrap();
+    let acted = w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(2)).unwrap();
+    assert_eq!(acted.result.as_deref(), Some("https://x.invalid/token-s3cret"));
+    assert!(!format!("{acted:?}").contains("s3cret"));
+    // A failure of such an action: what the adapter wrote to standard error is not logged either.
+    std::fs::write(w.path("act.sh"), "echo 'token-s3cret' >&2; exit 7").unwrap();
+    assert!(w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(3)).is_err());
     let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(logged.contains("exit code 7"), "the log was not captured: {logged}");
     assert!(!logged.contains("s3cret"), "{logged}");
