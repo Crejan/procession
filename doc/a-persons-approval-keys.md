@@ -487,8 +487,9 @@ nothing is stated for the success of the sign-in: the code of `pledge serve` pri
 nothing when the connection to the broker is made. It prints what goes wrong,
 for example `pledge: cannot reach the broker: <error>` and `pledge: <reason>;
 trying again in about N seconds`, and, for a sign-in the broker does not accept,
-a line that asks the person to ask an administrator whether the connection key
-is the one the site holds (`crates/p-ledge/src/broker_link.rs`). What a person
+a line that asks the person to ask an administrator whether they are still
+active and whether the connection key is the one the site holds
+(`crates/p-ledge/src/broker_link.rs`). What a person
 looks at to see the standing is not stated here; `mvp-install.md` (section 11)
 says that pledge says it is connected and shows the standing, without the
 words.

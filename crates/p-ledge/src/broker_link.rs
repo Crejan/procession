@@ -120,7 +120,7 @@ pub enum LinkFailure {
     Tls,
     /// The broker did not accept the sign-in.
     SigninRefused,
-    /// The broker refused the sign-in: the key or the person is blocked.
+    /// The broker refused the sign-in, or closed a link that was up: the key or the person is blocked.
     SigninBlocked,
     /// Another program signed in with this key.
     Superseded,
@@ -313,8 +313,8 @@ pub enum End {
     Io(io::Error),
     /// The broker said `error` with this code, or said something that is not allowed here.
     Protocol(String),
-    /// The broker refused the sign-in because the connection key or the person is blocked (`error blocked`
-    /// before `ready`): not a fault to retry in a loop.
+    /// `error blocked`: the broker refused the sign-in because the connection key or the person is blocked, or closed a link
+    /// that was up because its key became blocked. Kept as a restriction; not a fault to retry in a loop.
     Blocked,
     /// `error signin`: the broker did not accept the sign-in, or closed a link that was up because the person is no longer
     /// active. Nothing kept changes.
@@ -422,14 +422,14 @@ impl Session {
             Err(error) => return self.unreadable(&error),
         };
         // What the broker says with `error` about this connection's own sign-in and standing, before anything else.
-        // `signin` is one answer in every phase: a link is a sign-in that lasts.
+        // `signin` and `blocked` are one answer in every phase: a link is a sign-in that lasts.
         if let ToPledge::Exchange(exchange) = &message
             && let Message::Error(error) = &**exchange
         {
             use p_act::exchange::ErrorCode;
             match error.error {
                 ErrorCode::Superseded => return Err(End::Superseded),
-                ErrorCode::Blocked if self.phase != Phase::Ready => return Err(End::Blocked),
+                ErrorCode::Blocked => return Err(End::Blocked),
                 ErrorCode::Signin => return Err(End::SignIn),
                 _ => {}
             }
@@ -766,7 +766,7 @@ fn pause_of<T>(result: &Result<T, End>) -> Option<(&'static str, &'static str)> 
         )),
         Err(End::SignIn) => Some((
             "broker-signin-refused",
-            "the broker did not accept the sign-in: ask an administrator whether the connection key is the one the site holds",
+            "the broker did not accept the sign-in: ask an administrator whether you are still active and whether the connection key is the one the site holds",
         )),
         Err(End::Superseded) => Some((
             "broker-superseded",
@@ -845,7 +845,7 @@ pub fn start(
                                     shared.dialogs.tell(why);
                                     eprintln!("pledge: {why}; trying again in about {} seconds", PAUSE_RETRY.as_secs());
                                     if matches!(result, Err(End::Blocked)) {
-                                        // Heard at the sign-in, kept like a block in a standing.
+                                        // Kept like a block in a standing.
                                         if shared.broker_state.note_blocked().unwrap_or(false) {
                                             shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
                                         }

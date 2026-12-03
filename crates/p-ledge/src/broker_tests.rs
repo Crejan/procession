@@ -744,10 +744,6 @@ fn a_refused_sign_in_for_a_blocked_connection_key_is_its_own_ending_and_not_one_
         error: p_act::exchange::ErrorCode::Blocked,
     })));
     assert!(matches!(w.feed(&blocked), Err(End::Blocked)));
-    // The same word on a connection that is up is not a sign-in refusal.
-    let mut up = W::new();
-    up.sign_in();
-    assert!(matches!(up.feed(&blocked), Err(End::Protocol(_))));
 }
 
 #[test]
@@ -1132,6 +1128,19 @@ fn a_live_link_the_broker_closes_with_signin_records_the_refusal_and_no_protocol
     assert_eq!(events("broker-signin-refused"), 1);
     assert_eq!(events("broker-connection-ended"), 0, "no fault");
     assert_eq!(link.status().last_failure.map(|(f, _)| f.as_str()), Some("signin-refused"));
+}
+
+#[test]
+fn a_live_link_the_broker_closes_with_blocked_keeps_the_block_and_records_no_protocol_fault() {
+    let (lab, attempts, link) = refused_sign_ins(p_act::exchange::ErrorCode::Blocked, true);
+    assert_eq!(attempts, 1, "asked again at the ceiling (a minute), not after 1 s");
+    assert!(lab.rig.shared.broker_state.is_blocked(), "the block is kept");
+    let record = lab.rig.record();
+    let events = |name: &str| record.iter().filter(|e| e["event"] == name).count();
+    assert_eq!(events("broker-signed-in"), 1, "the link was up");
+    assert_eq!(events("broker-signin-blocked"), 1);
+    assert_eq!(events("broker-connection-ended"), 0, "no fault");
+    assert_eq!(link.status().last_failure.map(|(f, _)| f.as_str()), Some("signin-blocked"));
 }
 
 #[test]
