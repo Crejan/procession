@@ -1,5 +1,5 @@
-// The spike's listener, a launchd job: it sets the requirement on every connection and writes one line per event to
-// standard error. Each verb is answered with one line: prompt asks for user presence, keychain makes, reads and
+// The spike's listener, a launchd job: it sets the requirement on every connection, with the second argument
+// notarized that term as well, and writes one line per event to standard error. Each verb is answered with one line: prompt asks for user presence, keychain makes, reads and
 // deletes one item of the login keychain, the others are the experiment on the data protection keychain.
 
 import CryptoKit
@@ -262,10 +262,10 @@ final class Peer: @unchecked Sendable {
     }
 }
 
-func serveConnection(_ connection: xpc_connection_t) {
+func serveConnection(_ connection: xpc_connection_t, requiring requirement: String) {
     let peer = Peer(connection)
     xpc_connection_set_target_queue(connection, queue)
-    let status = xpc_connection_set_peer_code_signing_requirement(connection, senderRequirement)
+    let status = xpc_connection_set_peer_code_signing_requirement(connection, requirement)
     if status == 0 {
         xpc_connection_set_event_handler(connection) { peer.take($0) }
         xpc_connection_resume(connection)
@@ -277,11 +277,13 @@ func serveConnection(_ connection: xpc_connection_t) {
     }
 }
 
-guard CommandLine.arguments.count == 2 else {
-    say("takes one argument, the Mach service name; launchd starts it")
+let arguments = Array(CommandLine.arguments.dropFirst())
+guard arguments.count == 1 || (arguments.count == 2 && arguments[1] == "notarized") else {
+    say("takes the Mach service name and, after it, nothing or the word notarized; launchd starts it")
     exit(2)
 }
-let name = CommandLine.arguments[1]
+let name = arguments[0]
+let requirement = arguments.count == 2 ? senderRequirement + " and notarized" : senderRequirement
 // As the holder does: the keychain never shows a dialog for it.
 let silenced = SecKeychainSetUserInteractionAllowed(false)
 if silenced != errSecSuccess { say(failure("turning the keychain's dialogs off", silenced)) }
@@ -291,8 +293,9 @@ xpc_connection_set_event_handler(listener) { event in
         say("listener error: \(errorText(event))")
         exit(1)
     }
-    serveConnection(event)
+    serveConnection(event, requiring: requirement)
 }
 say("started as \(name)")
+say("requires: \(requirement)")
 xpc_connection_resume(listener)
 dispatchMain()

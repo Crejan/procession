@@ -10,6 +10,7 @@
     <array>
         <string>@PROGRAM@</string>
         <string>@SERVICE@</string>
+@ARGUMENT@
     </array>
     <key>MachServices</key>
     <dict>

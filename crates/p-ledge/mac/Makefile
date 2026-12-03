@@ -9,8 +9,9 @@
 #   make dialog-scripted       build/pledge-dialog-scripted, without a window, answered by a script, for the tests
 #   make dialog-drive          build/pledge-dialog-drive, which speaks to a dialog program by hand
 #   make spike TEAM_ID=... SPIKE_ID=...
-#                              build/xpc-spike-listen and build/xpc-spike-send, the launch agent's property list and
-#                              get-task-allow.plist: the spike of the holder over XPC (spike/)
+#                              build/xpc-spike-listen and build/xpc-spike-send, two builds more of the sender for the
+#                              notarized step, the property lists of both launch agents and get-task-allow.plist: the
+#                              spike of the holder over XPC (spike/, run by spike/run.sh)
 #   make spike-bundle TEAM_ID=... SPIKE_ID=... PROFILE=...
 #                              the spike's two programs, build/xpc-spike.app with the listener and
 #                              build/xpc-spike-thief.app with the sender, both with the profile, two entitlements files
@@ -66,6 +67,8 @@ SPIKE_SHARED = $(SRC)/BuildSignature.swift $(SRC)/Caller.swift $(SPIKE)/Shared.s
 SPIKE_BUILD = $(SPIKE_SHARED) $(B)/SpikeBuild.swift
 SPIKE_SERVICE = $(SPIKE_ID).listener
 SPIKE_PLIST = $(B)/$(SPIKE_SERVICE).plist
+SPIKE_NOTARIZED = $(SPIKE_ID).notarized
+SPIKE_NOTARIZED_PLIST = $(B)/$(SPIKE_NOTARIZED).plist
 SPIKE_BUNDLE_PLIST = $(B)/$(SPIKE_SERVICE).bundle.plist
 SPIKE_APP = $(B)/xpc-spike.app
 SPIKE_THIEF = $(B)/xpc-spike-thief.app
@@ -144,9 +147,16 @@ $(B)/xpc-spike-listen: $(SPIKE_BUILD) $(SPIKE)/listen/main.swift $(SPIKE)/Xpc.h 
 $(B)/xpc-spike-send: $(SPIKE_BUILD) $(SPIKE)/send/main.swift $(SPIKE)/Xpc.h Makefile
 	$(SWIFTC) -O $(FLAGS) -import-objc-header $(SPIKE)/Xpc.h $(SPIKE_BUILD) $(SPIKE)/send/main.swift -o $@
 
-# $(call spike_job,program,file): the property list of the listener's job, which starts that program.
-spike_job = sed -e 's|@SERVICE@|$(SPIKE_SERVICE)|g' -e 's|@PROGRAM@|$(CURDIR)/$(1)|g' \
-	-e 's|@LOG@|$(CURDIR)/$(B)/spike.log|g' $(SPIKE)/listener.plist.in > $(2)
+# The sender again, each with a word of its own in it and so with a cdhash of its own.
+$(B)/xpc-spike-send-unnotarized: SPIKE_WORD = SPIKE_UNNOTARIZED
+$(B)/xpc-spike-send-offline: SPIKE_WORD = SPIKE_OFFLINE
+$(B)/xpc-spike-send-unnotarized $(B)/xpc-spike-send-offline: $(SPIKE_BUILD) $(SPIKE)/send/main.swift $(SPIKE)/Xpc.h Makefile
+	$(SWIFTC) -O $(FLAGS) -D $(SPIKE_WORD) -import-objc-header $(SPIKE)/Xpc.h $(SPIKE_BUILD) $(SPIKE)/send/main.swift -o $@
+
+# $(call spike_job,program,file,service[,argument]): the property list of a job of the listener, which starts that
+# program with the service and, if there is one, the argument after it.
+spike_job = sed -e 's|@SERVICE@|$(3)|g' -e 's|@PROGRAM@|$(CURDIR)/$(1)|g' -e 's|@LOG@|$(CURDIR)/$(B)/spike.log|g' \
+	-e '$(if $(4),s|@ARGUMENT@|        <string>$(4)</string>|,/@ARGUMENT@/d)' $(SPIKE)/listener.plist.in > $(2)
 
 # $(call spike_app,bundle,identifier,executable): an app-like bundle around build/executable, with the profile. The
 # profile is copied by its bytes alone, without what a download attaches to a file.
@@ -164,11 +174,12 @@ endef
 spike_entitlements = sed -e 's|@TEAM@|$(TEAM_ID)|g' -e 's|@APPID@|$(TEAM_ID).$(SPIKE_SERVICE)|g' $(SPIKE)/$(1) > $(2)
 
 # launchd takes no property list that its group or others can write.
-spike: $(B)/xpc-spike-listen $(B)/xpc-spike-send
-	@$(call spike_job,$(B)/xpc-spike-listen,$(SPIKE_PLIST))
+spike: $(B)/xpc-spike-listen $(B)/xpc-spike-send $(B)/xpc-spike-send-unnotarized $(B)/xpc-spike-send-offline
+	@$(call spike_job,$(B)/xpc-spike-listen,$(SPIKE_PLIST),$(SPIKE_SERVICE))
+	@$(call spike_job,$(B)/xpc-spike-listen,$(SPIKE_NOTARIZED_PLIST),$(SPIKE_NOTARIZED),notarized)
 	@cp $(SPIKE)/get-task-allow.plist $(B)/get-task-allow.plist
-	@chmod 644 $(SPIKE_PLIST) $(B)/get-task-allow.plist
-	@echo 'wrote $(SPIKE_PLIST) and $(B)/get-task-allow.plist'
+	@chmod 644 $(SPIKE_PLIST) $(SPIKE_NOTARIZED_PLIST) $(B)/get-task-allow.plist
+	@echo 'wrote $(SPIKE_PLIST), $(SPIKE_NOTARIZED_PLIST) and $(B)/get-task-allow.plist'
 
 spike-bundle: $(B)/xpc-spike-listen $(B)/xpc-spike-send
 	@test -f '$(PROFILE)' && test -r '$(PROFILE)' || { echo 'PROFILE is required: the provisioning profile, a readable file'; exit 1; }
@@ -176,7 +187,7 @@ spike-bundle: $(B)/xpc-spike-listen $(B)/xpc-spike-send
 	$(call spike_app,$(SPIKE_THIEF),$(SPIKE_ID).thief,xpc-spike-send)
 	@$(call spike_entitlements,bundle.entitlements.in,$(B)/xpc-spike.entitlements)
 	@$(call spike_entitlements,appid.entitlements.in,$(B)/xpc-spike-appid.entitlements)
-	@$(call spike_job,$(SPIKE_APP)/Contents/MacOS/xpc-spike-listen,$(SPIKE_BUNDLE_PLIST))
+	@$(call spike_job,$(SPIKE_APP)/Contents/MacOS/xpc-spike-listen,$(SPIKE_BUNDLE_PLIST),$(SPIKE_SERVICE))
 	@chmod 644 $(B)/xpc-spike.entitlements $(B)/xpc-spike-appid.entitlements $(SPIKE_BUNDLE_PLIST)
 	@echo 'wrote $(SPIKE_APP), $(SPIKE_THIEF), $(B)/xpc-spike.entitlements, $(B)/xpc-spike-appid.entitlements and $(SPIKE_BUNDLE_PLIST)'
 

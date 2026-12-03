@@ -1,6 +1,6 @@
 // The spike's sender: it does to the listener what pledge-key-holder-drive will do to the holder, and requires the
-// listener's signature. On direct it speaks to no listener and tries the listener's item itself. Every form of it
-// ends by itself.
+// listener's signature. On direct it speaks to no listener and tries the listener's item itself; on build it says
+// which of the three builds it is. Every form of it ends by itself.
 
 import Foundation
 import Security
@@ -12,10 +12,20 @@ let verbs = [
     "enclave", "cleanup",
 ]
 
+#if SPIKE_UNNOTARIZED
+let buildName = "the unnotarized build"
+#elseif SPIKE_OFFLINE
+let buildName = "the offline build"
+#else
+let buildName = "the first build"
+#endif
+
 let usage = """
-    usage: xpc-spike-send VERB                          VERB: hello, prompt, keychain, old-add, dp-add,
+    usage: xpc-spike-send [--notarized] VERB            VERB: hello, prompt, keychain, old-add, dp-add,
                                                               dp-read, dp-update, dp-delete, move, moved-check,
-                                                              enclave or cleanup
+                                                              enclave or cleanup; with --notarized, to the
+                                                              listener's job that requires notarized
+           xpc-spike-send build                         sends nothing: prints which build it is
            xpc-spike-send --exec-after-send TOOL VERB   sends VERB, then becomes `TOOL wait 10` by exec
            xpc-spike-send wait SECONDS                  sends nothing
            xpc-spike-send direct                        speaks to no listener: tries the item xpc-spike-dp itself
@@ -58,7 +68,18 @@ func next(_ what: String) -> String {
 }
 
 var tool: String?
+var service = spikeService
 var verb = next("VERB")
+if verb == "--notarized" {
+    service = spikeNotarizedService
+    verb = next("VERB")
+    guard verbs.contains(verb) else { fail(usage) }
+}
+if verb == "build" {
+    guard arguments.isEmpty else { fail(usage) }
+    say(buildName)
+    exit(0)
+}
 if verb == "wait" {
     guard let seconds = UInt32(next("SECONDS")), seconds <= 600, arguments.isEmpty else { fail(usage) }
     say("waiting \(seconds) s, sending nothing")
@@ -79,7 +100,7 @@ if verb == "--exec-after-send" {
 guard verbs.contains(verb), arguments.isEmpty else { fail(usage) }
 
 let queue = DispatchQueue(label: "xpc-spike-send")
-let connection = xpc_connection_create_mach_service(spikeService, queue, 0)
+let connection = xpc_connection_create_mach_service(service, queue, 0)
 let status = xpc_connection_set_peer_code_signing_requirement(connection, listenerRequirement)
 guard status == 0 else { fail("the requirement is not taken: \(status)") }
 // The first event ends the program. The second line names XPC's error as it came.

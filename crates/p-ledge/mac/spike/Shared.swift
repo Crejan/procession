@@ -9,6 +9,9 @@ import XPC
 /// The Mach service the listener's job registers and the sender connects to.
 let spikeService = "\(spikeIdentifier).listener"
 
+/// The service of the listener's second job, which requires notarized of a sender as well.
+let spikeNotarizedService = "\(spikeIdentifier).notarized"
+
 /// The keychain access group of the listener's bundle: its application identifier.
 let spikeGroup = "\(spikeTeam).\(spikeService)"
 

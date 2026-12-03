@@ -643,7 +643,9 @@ target `spike`, removed again by the piece that lands the holder. The
 listener registers the Mach service named by its argument, sets the
 requirement above (team, `SPIKE_ID`, the three entitlements) on every
 connection, and writes to its standard error, in `mac/build/spike.log`, one
-line per event: `passed`, `refused: requirement`, `ended before a message`.
+line per event: `passed`, `refused: requirement`, `ended before a message`;
+when it starts, `started as <name>` and, wherever a step below shows that
+line, after it `requires: ` with the requirement.
 On `prompt` it asks for user presence through LocalAuthentication; on
 `keychain` it adds an item of the login keychain whose access list names it,
 reads it back and deletes it. The sender does what the test tool does,
@@ -651,8 +653,10 @@ including `--exec-after-send` and `wait`, and requires the listener's
 signature.
 
 The operator's, on their own Mac, in a terminal of the logged-in session,
-on the commit that lands the spike. Record date, `git rev-parse HEAD`,
-`sw_vers` and every step's lines. From the root of the checkout, in zsh:
+run as one script (`spike/run.sh`, "The run as one script" below), on the
+commit the run is for; the script does these steps and writes the record.
+Typed by hand, they are: record date, `git rev-parse HEAD`, `sw_vers` and
+every step's lines, and from the root of the checkout, in zsh:
 
 ```sh
 cd crates/p-ledge/mac
@@ -698,33 +702,36 @@ What a run leaves when it stops early: the listener's jobs, until
 bootout ends as well; and the spike's keychain item if step 10 stopped
 between its add and its delete, which `security delete-generic-password -s
 xpc-spike -a probe` removes. Run those, then `make clean`, before a next
-try. `spike/run.sh --undo` does all of it.
+try. `sh spike/run.sh --undo` does all of it.
 
 #### The notarized step, for Q1
 
-It runs between the spike's steps 10 and 11, in the same visit, and
-decides Q1 by the table there. It adds to the spike a second job of the
-same listener, `$SPIKE_ID.notarized`, which requires of a sender what the
-spike's listener requires and `notarized` as well, and three builds of the
-sender that differ only in one word they print, so that each has a cdhash
-of its own: `$CS` (the spike's signed sender), `$CU` (never notarized) and
-`$CO` (notarized and checked first with the network off). A sender signed
-again unchanged keeps its cdhash, and with it its ticket; that is why the
-step needs builds of their own and not copies.
+It runs between the spike's steps 10 and 11, in the same visit and by the same
+script, and decides Q1 by the table there. It adds to the spike a second job
+of the same listener, `$SPIKE_ID.notarized`, which requires of a sender what
+the spike's listener requires and `notarized` as well, and three builds of the
+sender that differ only in one word they print, so that each has a cdhash of
+its own: `$CS` (the spike's signed sender), `$CU` (never notarized) and `$CO`
+(notarized and checked first with the network off). A sender signed again
+unchanged keeps its cdhash, and with it its ticket; that is why the step needs
+builds of their own and not copies.
 
-**Notarizing a bare sender.** As `ci/package/sign-mac.sh` step 7 does for
-the package, with the same notary profile: `xcrun notarytool submit FILE
---keychain-profile PROFILE --wait`. The profile is the operator's, made once
-in the login keychain with `xcrun notarytool store-credentials` and an
-app-specific password from account.apple.com, as
+**Notarizing a bare sender.** As `ci/package/sign-mac.sh` step 7 does for the
+package, with the same notary profile:
+`xcrun notarytool submit FILE --keychain-profile PROFILE --wait`. The profile
+is the operator's, made once in the login keychain with
+`xcrun notarytool store-credentials` and an app-specific password from
+account.apple.com, as
 [`../../../doc/mvp-install.md`](../../../doc/mvp-install.md) section 2 says;
-`sign-mac.sh` takes its name as `--profile`. A bare executable is submitted
-in a ZIP archive made with `ditto -c -k --keepParent`, the form Apple's
-page shows; the service makes a ticket for each program in it. Nothing is
-stapled: a standalone binary cannot be. No step prints the password or
-reads the keychain item; `notarytool` reads it itself.
+`sign-mac.sh` takes its name as `--profile`. The script asks for that name if
+`--notary-profile` does not give it, and checks before any step that the
+profile can be used. A bare executable is submitted in a ZIP archive made with
+`ditto -c -k --keepParent`, the form Apple's page shows; the service makes a
+ticket for each program in it. Nothing is stapled: a standalone binary cannot
+be. No step prints the password or reads the keychain item; `notarytool` reads
+it itself.
 
-Beside the spike's values:
+Typed by hand, beside the spike's values:
 
 ```sh
 NOTARY=...      # the name of the notary profile, the one sign-mac.sh takes as --profile
@@ -760,22 +767,22 @@ gains `launchctl bootout $NSPIKE` (no output, or `No such process`).
 #### What a builder changes in the spike for it
 
 One piece of work in `crates/p-ledge/mac`, Swift, the Makefile and the
-script below; the builder has no Mac and compiles nothing. It touches the
-files the experiment's piece changes, and starts after that piece landed.
+script below; built without a Mac, nothing of it compiled or run on one.
 
 - **`spike/Shared.swift`**: `spikeNotarizedService`, `"\(spikeIdentifier).notarized"`.
 - **The listener** takes a second argument, the word `notarized`: it then
   sets `senderRequirement` with ` and notarized` appended on every
   connection. Any other second argument, or a third, ends it with status 2
   before it registers anything. After `started as <name>` it writes
-  `requires: ` and the requirement it sets, in both forms.
-- **The sender** takes `--notarized` before a verb (not with `wait` or
-  `--exec-after-send`): it then connects to `spikeNotarizedService`, with
-  the same requirement on the listener. A new verb `build` sends nothing and
-  prints `the first build`, `the unnotarized build` or `the offline build`,
-  chosen at compile time by `#if SPIKE_UNNOTARIZED` and `#if
-  SPIKE_OFFLINE`, so that the three builds differ in their bytes. The usage
-  line names both.
+  `requires: ` and the requirement it sets, in both forms. The property
+  list's template has a line for that argument.
+- **The sender** takes `--notarized` before a verb the listener answers (not
+  with `wait`, `build`, `direct` or `--exec-after-send`): it then connects to
+  `spikeNotarizedService`, with the same requirement on the listener. A new
+  verb `build` sends nothing and prints `the first build`,
+  `the unnotarized build` or `the offline build`, chosen at compile time by
+  `#if SPIKE_UNNOTARIZED` and `#if SPIKE_OFFLINE`, so that the three builds
+  differ in their bytes. The usage line names both.
 - **The Makefile**: `make spike` builds as well
   `build/xpc-spike-send-unnotarized` (`-D SPIKE_UNNOTARIZED`) and
   `build/xpc-spike-send-offline` (`-D SPIKE_OFFLINE`), and writes
@@ -786,8 +793,8 @@ files the experiment's piece changes, and starts after that piece landed.
 - **`spike/run.sh`**, the run as one script, as "The run as one script"
   below says.
 - **The text**: the spike's steps, the notarized step and the experiment's
-  steps are what the script does; the builder keeps them true to what is
-  built and changes nothing of what they show.
+  steps are what the script does; they are kept true to what is built, and
+  nothing of what they show changes with it.
 
 ### The experiment on the Mac: the bundle, its profile and the data protection keychain
 
@@ -943,11 +950,12 @@ where no choice fits, stop and send the page's words to the mayor.
 #### The steps
 
 The operator's, on their own Mac, in a terminal of the logged-in session
-(not over `ssh`), with the network up, on the commit that lands the piece
-above. Record the date, `git rev-parse HEAD`, `sw_vers`, and every step's
-lines. It can follow the spike's step 12 in the same visit, or run alone:
-it builds everything itself. From the root of the checkout, in zsh. The four
-`...` are the operator's; everything else is set from them:
+(not over `ssh`), with the network up, run by `spike/run.sh` on the commit
+the run is for. It follows the spike in the same visit, or runs alone
+(`--experiment-only`): it builds everything itself. Typed by hand: record
+the date, `git rev-parse HEAD`, `sw_vers`, and every step's lines, and from
+the root of the checkout, in zsh (the four `...` are the operator's;
+everything else is set from them):
 
 ```sh
 cd crates/p-ledge/mac
@@ -1020,80 +1028,130 @@ account made only for it (the seal draft, Q5 a).
 ### The run as one script
 
 The spike's steps 1 to 13 with the notarized step N1 to N8 between 10 and
-11, and the experiment's E1 to E13, fit one script. The operator runs it
-instead of typing the tables; the tables are what it does and what it
-compares with. Its record is the hand check's record.
+11, and the experiment's E1 to E13, are one script, `mac/spike/run.sh`. The
+operator runs it instead of typing the tables; the tables are what it does
+and what it compares with. Its record is the hand check's record. It is run
+from `crates/p-ledge/mac`, in one of three forms:
 
-```sh
-cd crates/p-ledge/mac
-TEAM=...        # the ten characters in parentheses at the end of the identity's name
-SPIKE_ID=...    # the value of step 1 of the account, without .listener
-NOTARY=...      # the name of the notary profile, the one sign-mac.sh takes as --profile
-PROFILE=...     # the full path of the downloaded profile; empty (PROFILE=) while the App ID and profile are not made
-sh spike/run.sh --team "$TEAM" --spike-id "$SPIKE_ID" --notary-profile "$NOTARY" --profile "$PROFILE"
+```text
+sh spike/run.sh --commit COMMIT [--spike-id ID] [--notary-profile NAME] [--profile PATH]
+sh spike/run.sh --experiment-only --commit COMMIT [--spike-id ID] [--profile PATH]
+sh spike/run.sh --undo [--spike-id ID]
 ```
 
-Its usage line names two more forms: `--experiment-only` (E1 to E13 alone,
-for a later visit once the profile is made) and `--undo` (the undo alone,
-for what an interrupted run left; it says what it removed).
+`COMMIT` is the commit the run is for, at least seven digits of its hash.
+`--experiment-only` is E1 to E13 alone, for a later visit once the profile is
+made. `--undo` is the undo alone, for what an interrupted run left; it says
+what it removed, asks for no commit and ends with status 1 if something is
+still there. The operator sets no variable beforehand.
 
 **Before anything** it checks, and stops with what to do if one fails: a
-Mac, not root, not over `ssh` (`SSH_CONNECTION` set), the GUI session's
-domain there (`launchctl print gui/$(id -u)`), the checkout clean (`git
-status --porcelain` prints nothing: the record is for a commit), `make`,
-`swiftc` and `xcrun notarytool` present, the network up, exactly one
-Developer ID Application identity of the team (as `sign-mac.sh` step 3
-finds it, so that no hash is typed), the profile file readable if one is
-named, and nothing of an earlier run left: no job `$SPIKE` or `$NSPIKE`, no
-process `xpc-spike`, no item of the spike in either keychain. Something left
-stops it with the `--undo` line to run.
+Mac and not root; the checkout at `COMMIT` and clean (`git status
+--porcelain` prints nothing); not over `ssh` (`SSH_CONNECTION` set); the GUI
+session's domain there (`launchctl print gui/$(id -u)`); a terminal to ask
+on; the tools, `swiftc` and `xcrun notarytool` among them; the network up;
+and exactly one Developer ID Application identity in the keychain, whose
+name gives the team, so that no team and no hash is typed.
 
-**The record** goes into a new directory outside the checkout,
-`$HOME/procession-archives/hand-checks/xpc-spike-<UTC time>/`, which `make
-clean` does not touch: `record.txt`, everything the terminal shows, and
-copies of `notary-log.json` and `profile.plist`. Its head: the date and time
-in UTC, `git rev-parse HEAD`, `sw_vers`, `uname -m`, the team, `SPIKE_ID`,
-the identity's name and hash, the notary profile's name, the profile's path
-and SHA-256. Then for each step a line `== <step>. <what it shows>`, each
-command as `+ <command>` before it runs, its output and its exit status as
-they come, the listener's log lines new since the step began (the `mark`
-and `new` of the experiment, for every step of the spike as well), the
-step's seconds, and one verdict: `as expected`, `to see: <the lines>`, `Q1:
-a (<step>)`, or `BACK TO THE DESIGNER: <step>, <what differed>`. It judges by
-the markers the tables name: the sender's `answered:` line and its other
-words, the new log lines, the exit statuses, `codesign`'s words and the
-CDHash values. Whatever a step does not name is `BACK TO THE DESIGNER`.
+**What it asks**, on the terminal and before any step, for each value no
+argument gave:
 
-**At a `BACK TO THE DESIGNER` or a Stop**, and at an interrupt, it runs the
-undo (the spike's and the experiment's, with `$NSPIKE`'s bootout), writes
-`NOT DONE: <the steps not run>` and ends with status 1. A `Q1: a` ends the
-notarized step only; the run goes on with step 11. **At the end** it runs
-steps 11 to 13 and E13, then one line per step with its verdict, then
-`Q1: c with notarized` or `Q1: a` by the table of Q1, then `experiment: go
-on`, `experiment: back to the designer` or `experiment: not run (no
-profile)`, and the record's path, and ends with status 0.
+- `SPIKE_ID`. There is no default.
+- The notary profile's name (not with `--experiment-only`). There is no
+  default: [`../../../doc/mvp-install.md`](../../../doc/mvp-install.md)
+  section 2 leaves the name to the operator.
+- The provisioning profile. It lists the files ending in `.provisionprofile`
+  in `~/Downloads`, the newest first: `y` takes the newest, a full path
+  another one, and an empty answer means that the experiment is not run, as
+  `--profile ''` does. macOS may ask whether Terminal may access that folder.
+
+Then the profile has to be a readable file, and nothing of an earlier run may
+be left: no job `$SPIKE` or `$NSPIKE`, no process whose command line holds
+`/xpc-spike-listen` or `/xpc-spike-send` (not `xpc-spike`, which the
+record's name and `SPIKE_ID` may hold as well), and no item of the spike that
+`security find-generic-password` finds. `security` sees the file-based
+keychain only; an item left in the data protection keychain shows when the
+experiment's step that makes or moves it fails, and the undo after that
+removes it. Something left stops the script with the `--undo` line to run.
+Last, the notary profile (not with `--experiment-only`): `xcrun notarytool
+history --keychain-profile NAME`, which changes nothing. While that fails,
+the script shows what it said and the line that makes the profile in a
+second Terminal window, with the name and the team filled in: it asks for
+the Apple account's mail address and runs `xcrun notarytool
+store-credentials` with `--apple-id` and `--team-id`, where `notarytool`
+itself asks for the app-specific password. The script prints `Press return
+to check again:` and checks again.
+
+**The record** is one file outside the checkout,
+`$HOME/procession-archives/hand-checks/xpc-spike-<UTC time>.log`, readable by
+the operator alone, which `make clean` does not touch. It holds what the
+terminal shows. Its head: the date and time in UTC, `git rev-parse HEAD`,
+`sw_vers`, `uname -m`, then the team, `SPIKE_ID`, the identity's hash and
+name, the notary profile's name, and the profile's path and SHA-256. Then
+for each step a line `== <step>. <what it shows>`, each command as `+
+<command>` before it runs, its output and `(exit <status>)`, the listener's
+log lines new since the step began (the `mark` and `new` of the experiment,
+for the spike's steps as well), the step's seconds, and one verdict: `as
+expected`, `to see: <what it saw>`, `Q1: a (<step>)`, or `BACK TO THE
+DESIGNER: <step>, <what differed>`, a Stop of a table included. The two
+builds are steps of their own, `make-spike` and `make-experiment`. The text
+of `notary-log.json` and of `profile.plist` goes into the same file, each
+under a line that names it (`profile.plist` into the file only). The last
+line the script prints is the file's path.
+
+It judges by the markers the tables name: the sender's `answered:` line and
+its other words, the new log lines, the exit statuses, `codesign`'s words and
+the CDHash values. Whatever a step does not name is `BACK TO THE DESIGNER`.
+In E7, other statuses than the expected ones, none of them 0, are `to see`.
+It cannot see a dialog or read a system prompt's words, so "no dialog" and
+the words of steps 9 and E11 are the operator's to report; the closing lines
+say so.
+
+**At a `BACK TO THE DESIGNER`, any other stop and an interrupt** (Ctrl-C too)
+it runs the undo: `$CS cleanup` if the bundled listener's job is loaded, the
+bootout of `$SPIKE` and of `$NSPIKE`, an end for a process left, `security
+delete-generic-password` for `xpc-spike-move` and `xpc-spike` with the
+account `probe`, the whole of `build/spike.log` into the record, and `make
+clean`; it lists what it removed, and says so if the network may still be
+off. Then the closing lines, `NOT DONE: <the steps not run>` (an interrupted
+step among them), the record's path, and status 1. A `Q1: a` ends the
+notarized step only: those of N3 to N7 not run yet are written `not run (Q1:
+a)`, N8 runs, and the run goes on with step 11.
+
+**The closing lines**: `== result`, one line per step with its verdict; after
+a step 5 that showed nothing, a line that says so; `Q1: c with notarized` or
+`Q1: a` by the table of Q1 (`Q1: not decided` after a stop before it was,
+`Q1: not run (--experiment-only)`); `experiment: go on`, `experiment: back to
+the designer` or `experiment: not run (no profile)` (after another stop,
+`not run (the run stopped before it)` or `not finished`); that a dialog or
+prompt the script did not announce is not in the record and is to be said
+with it; and the record's path. A run that reached its end ends with status
+0. Arguments it does not
+take, no Mac, or root end it with status 2 and no record.
 
 **What it cannot do alone**, and so says and waits for:
 
-- **The keychain's prompt** before `codesign` uses the identity's key: about
-  fourteen times in a whole run (spike 1, 6, 7, 8; N1, N6; E2, E3, E9, E12).
-  Before each it prints `the keychain asks for its password for codesign
-  now: Allow, never Always Allow`; `codesign` waits for the answer.
+- **The keychain's prompt** before `codesign` uses the identity's key:
+  sixteen times in a whole run (spike 1, 6, 7, 8; N1, N6; E2, E3, E9, E12),
+  once more if E5 takes the second way. Before each it prints `the keychain
+  asks for its password for codesign now: Allow, never Always Allow`;
+  `codesign` waits for the answer.
 - **The touch** for steps 9 and E11: it prints `touch the sensor or type the
   login password now; the prompt closes after 45 s` before it sends.
 - **The network** for N4 and N7: it prints `turn the network off now (Wi-Fi
   off in Control Centre, any cable out), then press return`, reads the
-  return from `/dev/tty`, and checks with `$ON`; while the network still
-  answers it asks again, and after the third time it stops. Back on the
-  same way, and it waits up to 60 seconds for `$ON` to print nothing.
+  return from the terminal, and checks with `$ON`; while the network still
+  answers it asks again, and after the third time it stops. Back on, before
+  N5 and after N7: `turn the network on again (Wi-Fi on, the cable back),
+  then press return`, and it waits up to 60 seconds for `$ON` to print
+  nothing.
 - **The account's steps** (App ID and profile) are made beforehand in a
   browser; the script takes the profile's path.
 
-It never answers a prompt, prints a secret, passes a password, or touches a
-keychain item that is not the spike's. Step 5's sender is the one job it
-puts in the background; it waits for it at most 30 seconds, then ends it
-and stops. The operator's mail on hand tests as scripts had not reached the
-designer when this was written; what it says goes before this section.
+It never answers a prompt, prints a secret, passes or reads a password, or
+touches a keychain item that is not the spike's. Step 5's sender is the one
+job it puts in the background; it waits for it at most 30 seconds, then ends
+it and stops.
 
 ## Consequences
 
@@ -1145,8 +1203,8 @@ the one before it unless it says otherwise.
    it" says. Swift and the Makefile. Built in `mac/spike/`; not compiled or
    run.
 3a. **The notarized step's additions and the script**, as "What a builder
-   changes in the spike for it" and "The run as one script" say. Waits on
-   3: both change the same files.
+   changes in the spike for it" and "The run as one script" say. Built in
+   `mac/spike/`, the script as `run.sh`; not compiled or run on a Mac.
 4. **The operator makes the App ID and the profile, and runs the
    experiment**, and records it. Can be the same visit as 2. If a step sends
    it back, nothing of 5 is built until the designer has read the lines.
@@ -1315,6 +1373,11 @@ and headers as the designer knows them, not from source and not on a Mac:
   the seal draft quotes, read there on 2026-12-03;
 - the account's pages and their names (the experiment's account steps), as
   the designer knows them;
+- `spike/run.sh` on a Mac: it was syntax-checked and its flow tried in the
+  guest against stand-ins that repeat what the tables say, which shows
+  nothing of macOS. In particular the forms of the output it reads
+  (`launchctl print`, whose man page says its output is no interface,
+  `codesign`, `notarytool`, its log's `ticketContents`, `security`);
 - what an installed holder does after its profile expired;
 - that `xpc_connection_get_euid` gives the sender's effective uid, and that
   a session reached over `ssh` does not reach the GUI session's service;
