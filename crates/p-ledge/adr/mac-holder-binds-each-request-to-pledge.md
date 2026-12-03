@@ -661,7 +661,11 @@ the builder has no Mac and compiles nothing, as for the spike.
 
 - **`spike/Shared.swift`**: the access group `"\(spikeTeam).\(spikeService)"`.
 - **The listener's verbs**, each answered with one line, every failure as
-  `failed at <what>: status <n> <the system's text>`:
+  `failed at <what>: status <n> <the system's text>` (a check of the spike's
+  own that fails, such as other bytes, an item that should be gone or a
+  signature that does not verify, says `status 0` and what it found; an error
+  of CryptoKit, or of making the access control, gives its code as `<n>` and
+  its domain and description as the text):
   - `old-add`: adds a generic password item of the file-based login keychain,
     service `xpc-spike-move`, account `probe`, bytes `moved secret`, its
     access list naming this program (as the spike's `keychain` makes its
@@ -689,12 +693,15 @@ the builder has no Mac and compiles nothing, as for the spike.
     service `xpc-spike-enclave`, account `probe` in the group, reads the
     handle back, signs 32 random bytes with it under a fresh `LAContext` with
     the reason `xpc spike: a key whose handle is in the data protection
-    keychain`, verifies the signature with the public key, deletes the item;
-    answers `made, kept, read back, signed after the presence check,
-    verified, deleted`. The prompt closes after 45 seconds, as `prompt`.
+    keychain`, verifies the signature with the public key, deletes the item
+    (also when a step after keeping it failed); answers `made, kept, read
+    back, signed after the presence check, verified, deleted`. The prompt
+    closes after 45 seconds, as `prompt`.
   - `cleanup`: deletes every item the spike makes (the four services above
     and the spike's `xpc-spike` item) where it finds one, in both keychains;
-    answers `cleaned: <n> items deleted`.
+    answers `cleaned: <n> items deleted`. A deletion that fails for another
+    reason than a missing item does not keep it from the rest; the answer is
+    then the first such failure.
 - **The sender**: the new verbs pass through as `hello` does (`enclave` with
   the 60 seconds of `prompt`), and one verb of its own, `direct`, which
   speaks to no listener: in its own process it tries, on the data protection
@@ -703,7 +710,10 @@ the builder has no Mac and compiles nothing, as for the spike.
   delete without and with the group, and an add with the group; it prints
   one line per try, `<what>: status <n> <the system's text>`, or `<what>:
   done` and, for a read, `<what>: read: <bytes>`, and ends with status 0.
-  The usage line names every verb.
+  `<what>` is, in the order of the tries, `read without the group`, `read
+  with the group`, `update with the group`, `delete without the group`,
+  `delete with the group` and `add with the group`; the add's bytes are
+  `stranger`. The usage line names every verb.
 - **The Makefile**: a target `spike-bundle TEAM_ID=... SPIKE_ID=...
   PROFILE=...`, which refuses without `PROFILE` or when it is no readable
   file, needs `spike`'s two programs, and writes:
@@ -726,6 +736,8 @@ the builder has no Mac and compiles nothing, as for the spike.
     `Program` and the first of `ProgramArguments` the program inside
     `build/xpc-spike.app`;
   - every file mode 644, the programs 755; it prints `wrote` and the names.
+    A bundle of an earlier run is removed first, and the profile is copied by
+    its bytes alone, without the attributes of a downloaded file.
 - **The text**: this section and the steps below are the experiment's page;
   the builder keeps them true to what is built and changes nothing of what
   they show.
@@ -794,7 +806,8 @@ mark() { M=$(wc -l < $SLOG); }
 new() { tail -n +$((M + 1)) $SLOG; }
 ```
 
-The `make` line prints two `swiftc` lines, the spike's `wrote` line and the
+The `make` line prints `rm -rf build`, two `swiftc` lines (the compiler may
+warn there of the deprecated keychain calls), the spike's `wrote` line and the
 `wrote` line of `spike-bundle`. `mark` notes where the listener's log ends;
 `new` prints what the listener wrote since.
 
@@ -804,7 +817,7 @@ The `make` line prints two `swiftc` lines, the spike's `wrote` line and the
 | E2 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID.listener --sign $IDENTITY $L`, then `codesign --force --options runtime --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CS` | twice the keychain's password prompt for `codesign`: **Allow**, never Always Allow; then `replacing existing signature` each time |
 | E3 | `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $APP`, then `codesign --verify --strict --verbose=2 $APP`, then `codesign --display --entitlements - $APP` | the prompt as E2 and `replacing existing signature`; then `valid on disk` and `satisfies its Designated Requirement`; then the three entitlements with `$TEAM.$SPIKE_ID.listener` and `$TEAM` in their values |
 | E4 | `launchctl bootstrap gui/$(id -u) $BARE; mark; $CS old-add; $CS dp-add; new; launchctl bootout $SPIKE`, then `security find-generic-password -s xpc-spike-move` | `answered: old item added`; then `answered: failed at add: status -34018` and its text (the bare program has no access group); in the log `started as`, `passed` twice and the two answers; no output from the bootout. Then the item's attributes, among them `"svce"<blob>="xpc-spike-move"`, and no dialog. **Back to the designer** if `dp-add` answers `added`: the data protection keychain then does not need the bundle, and this draft's reason for it is wrong |
-| E5 | `launchctl bootstrap gui/$(id -u) $BUNDLED; launchctl print $SPIKE; mark; $CS hello; $C hello; new` | among the lines of the print, `program = ` with `$APP/Contents/MacOS/xpc-spike-listen` and `state = not running`; `answered: hello`; `the listener closed the connection`; in the log `started as $SPIKE_ID.listener`, `passed`, `refused: requirement`. **If instead** `$CS hello` says `the listener closed the connection` or `no answer within 15 s` and the log has no `started as`: the system did not start the bundle. Write down the lines of `launchctl print $SPIKE` that name the last exit, and `log show --last 2m --style compact --predicate 'process == "amfid" OR sender == "AppleMobileFileIntegrity"'`, then the second way: `launchctl bootout $SPIKE`, `ENT=$PWD/build/xpc-spike-appid.entitlements`, step E3 again, then this step again. Write down which way started. **Back to the designer** if neither does: undo, then send the lines |
+| E5 | `launchctl bootstrap gui/$(id -u) $BUNDLED; launchctl print $SPIKE; mark; $CS hello; $C hello; new` | among the lines of the print, `program = ` with `$APP/Contents/MacOS/xpc-spike-listen` and `state = not running`; `answered: hello`; `the listener closed the connection`; in the log `started as $SPIKE_ID.listener`, `passed`, `refused: requirement`. **If instead** `$CS hello` says `the listener closed the connection` or `no answer within 15 s` and the log has no `started as`: the system did not start the bundle. Write down the lines of `launchctl print $SPIKE` that name the last exit, and `log show --last 2m --style compact --predicate 'process == "amfid" OR sender == "AppleMobileFileIntegrity"'`, then the second way: `launchctl bootout $SPIKE`, `ENT=$PWD/build/xpc-spike-appid.entitlements`, step E3 again (it then shows the two entitlements of that file), then this step again. Write down which way started. **Back to the designer** if neither does: undo, then send the lines |
 | E6 | `mark; $CS dp-add; $CS dp-read; $CS dp-update; $CS dp-read; new` | `answered: added`, `answered: read: first`, `answered: updated`, `answered: read: second`, and the same four in the log; no dialog. **Back to the designer** at any `failed`: undo, then send the lines |
 | E7 | `$C direct`, then `$CS direct`, then `security find-generic-password -s xpc-spike-dp`, then `security delete-generic-password -s xpc-spike-dp`, then `$CS dp-read` | from each `direct`, six lines, each with a status that is not 0: expected `-25300` (no such item) for the tries without the group and `-34018` for those with it; then twice `The specified item could not be found in the keychain.`; then `answered: read: second`, the item untouched. **Stop** if any line says `done` or `read:`, or the last read is not `second`: another program reached the item; undo, then send the lines |
 | E8 | `codesign --force --sign - --entitlements $ENT $THIEF; $THIEF/Contents/MacOS/xpc-spike-send direct`, then `$CS dp-read` | the first prints nothing or `replacing existing signature`; then the shell prints `killed` and the program's path (the system does not start a program whose restricted entitlement no profile of its signature authorizes), or six refusing lines as in E7; then `answered: read: second`. **Stop** as in E7 if any line says `done` or `read:` |
@@ -826,7 +839,8 @@ listener's job is loaded (after E5), first `$CS cleanup`, which deletes
 every item of the spike in both keychains. Then `launchctl bootout $SPIKE`
 (no output, or `No such process` if it is gone already), `pgrep -fl
 xpc-spike` (nothing; a process left is ended by `pkill -f xpc-spike`). If it
-stopped before E5, the bare listener's item may be left:
+stopped before E5, or at E5 because neither way started the bundle (`$CS
+cleanup` then reaches no listener), the bare listener's item may be left:
 `security delete-generic-password -s xpc-spike-move -a probe`, which says it
 deleted the item or that it could not be found. Then `make clean`. The App
 ID and the profile stay in the account for the next run; nothing on the Mac
@@ -883,8 +897,8 @@ the one before it unless it says otherwise.
    or 9 or 10 fail, nothing below is built: the designer reads the lines
    first.
 3. **The experiment's additions to the spike**, as "What a builder builds for
-   it" says. Swift and the Makefile; not compiled in the guest. Waits on
-   nothing: it can start now.
+   it" says. Swift and the Makefile. Built in `mac/spike/`; not compiled or
+   run.
 4. **The operator makes the App ID and the profile, and runs the
    experiment**, and records it. Can be the same visit as 2. If a step sends
    it back, nothing of 5 is built until the designer has read the lines.

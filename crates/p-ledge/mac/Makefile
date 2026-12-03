@@ -11,6 +11,11 @@
 #   make spike TEAM_ID=... SPIKE_ID=...
 #                              build/xpc-spike-listen and build/xpc-spike-send, the launch agent's property list and
 #                              get-task-allow.plist: the spike of the holder over XPC (spike/)
+#   make spike-bundle TEAM_ID=... SPIKE_ID=... PROFILE=...
+#                              the spike's two programs, build/xpc-spike.app with the listener and
+#                              build/xpc-spike-thief.app with the sender, both with the profile, two entitlements files
+#                              and the property list of the bundled listener: the experiment on the data protection
+#                              keychain (spike/)
 #   make test                  the tests; they start neither program, no window and nothing of the keychain
 #   make clean                 removes build/
 #
@@ -25,6 +30,8 @@ CALLER_ID ?=
 # An identifier for one run of the spike, in reverse-DNS form: the sender is signed under it, the listener under
 # SPIKE_ID.listener. There is no default.
 SPIKE_ID ?=
+# The full path of the Developer ID provisioning profile for the App ID SPIKE_ID.listener. There is no default.
+PROFILE ?=
 
 B = build
 # The calls that make an access list have been deprecated since macOS 10.10; every other warning is an error.
@@ -59,8 +66,11 @@ SPIKE_SHARED = $(SRC)/BuildSignature.swift $(SRC)/Caller.swift $(SPIKE)/Shared.s
 SPIKE_BUILD = $(SPIKE_SHARED) $(B)/SpikeBuild.swift
 SPIKE_SERVICE = $(SPIKE_ID).listener
 SPIKE_PLIST = $(B)/$(SPIKE_SERVICE).plist
+SPIKE_BUNDLE_PLIST = $(B)/$(SPIKE_SERVICE).bundle.plist
+SPIKE_APP = $(B)/xpc-spike.app
+SPIKE_THIEF = $(B)/xpc-spike-thief.app
 
-.PHONY: all program fake drive dialog dialog-scripted dialog-drive spike test clean FORCE
+.PHONY: all program fake drive dialog dialog-scripted dialog-drive spike spike-bundle test clean FORCE
 
 all: program fake drive dialog dialog-scripted dialog-drive
 
@@ -134,13 +144,41 @@ $(B)/xpc-spike-listen: $(SPIKE_BUILD) $(SPIKE)/listen/main.swift $(SPIKE)/Xpc.h 
 $(B)/xpc-spike-send: $(SPIKE_BUILD) $(SPIKE)/send/main.swift $(SPIKE)/Xpc.h Makefile
 	$(SWIFTC) -O $(FLAGS) -import-objc-header $(SPIKE)/Xpc.h $(SPIKE_BUILD) $(SPIKE)/send/main.swift -o $@
 
+# $(call spike_job,program,file): the property list of the listener's job, which starts that program.
+spike_job = sed -e 's|@SERVICE@|$(SPIKE_SERVICE)|g' -e 's|@PROGRAM@|$(CURDIR)/$(1)|g' \
+	-e 's|@LOG@|$(CURDIR)/$(B)/spike.log|g' $(SPIKE)/listener.plist.in > $(2)
+
+# $(call spike_app,bundle,identifier,executable): an app-like bundle around build/executable, with the profile. The
+# profile is copied by its bytes alone, without what a download attaches to a file.
+define spike_app
+@rm -rf $(1)
+@mkdir -p $(1)/Contents/MacOS
+@sed -e 's|@IDENTIFIER@|$(2)|g' -e 's|@EXECUTABLE@|$(3)|g' $(SPIKE)/Info.plist.in > $(1)/Contents/Info.plist
+@cp $(B)/$(3) $(1)/Contents/MacOS/$(3)
+@cat '$(PROFILE)' > $(1)/Contents/embedded.provisionprofile
+@chmod 755 $(1) $(1)/Contents $(1)/Contents/MacOS $(1)/Contents/MacOS/$(3)
+@chmod 644 $(1)/Contents/Info.plist $(1)/Contents/embedded.provisionprofile
+endef
+
+# $(call spike_entitlements,template,file)
+spike_entitlements = sed -e 's|@TEAM@|$(TEAM_ID)|g' -e 's|@APPID@|$(TEAM_ID).$(SPIKE_SERVICE)|g' $(SPIKE)/$(1) > $(2)
+
 # launchd takes no property list that its group or others can write.
 spike: $(B)/xpc-spike-listen $(B)/xpc-spike-send
-	@sed -e 's|@SERVICE@|$(SPIKE_SERVICE)|g' -e 's|@PROGRAM@|$(CURDIR)/$(B)/xpc-spike-listen|g' \
-		-e 's|@LOG@|$(CURDIR)/$(B)/spike.log|g' $(SPIKE)/listener.plist.in > $(SPIKE_PLIST)
+	@$(call spike_job,$(B)/xpc-spike-listen,$(SPIKE_PLIST))
 	@cp $(SPIKE)/get-task-allow.plist $(B)/get-task-allow.plist
 	@chmod 644 $(SPIKE_PLIST) $(B)/get-task-allow.plist
 	@echo 'wrote $(SPIKE_PLIST) and $(B)/get-task-allow.plist'
+
+spike-bundle: $(B)/xpc-spike-listen $(B)/xpc-spike-send
+	@test -f '$(PROFILE)' && test -r '$(PROFILE)' || { echo 'PROFILE is required: the provisioning profile, a readable file'; exit 1; }
+	$(call spike_app,$(SPIKE_APP),$(SPIKE_SERVICE),xpc-spike-listen)
+	$(call spike_app,$(SPIKE_THIEF),$(SPIKE_ID).thief,xpc-spike-send)
+	@$(call spike_entitlements,bundle.entitlements.in,$(B)/xpc-spike.entitlements)
+	@$(call spike_entitlements,appid.entitlements.in,$(B)/xpc-spike-appid.entitlements)
+	@$(call spike_job,$(SPIKE_APP)/Contents/MacOS/xpc-spike-listen,$(SPIKE_BUNDLE_PLIST))
+	@chmod 644 $(B)/xpc-spike.entitlements $(B)/xpc-spike-appid.entitlements $(SPIKE_BUNDLE_PLIST)
+	@echo 'wrote $(SPIKE_APP), $(SPIKE_THIEF), $(B)/xpc-spike.entitlements, $(B)/xpc-spike-appid.entitlements and $(SPIKE_BUNDLE_PLIST)'
 
 test: $(B)/holder-tests $(PROGRAM)-no-team fake $(B)/dialog-tests dialog dialog-scripted
 	$(B)/holder-tests

@@ -1,18 +1,54 @@
 // The spike's sender: it does to the listener what pledge-key-holder-drive will do to the holder, and requires the
-// listener's signature. Every form of it ends by itself.
+// listener's signature. On direct it speaks to no listener and tries the listener's item itself. Every form of it
+// ends by itself.
 
 import Foundation
+import Security
 import XPC
 
+/// The verbs the listener answers.
+let verbs = [
+    "hello", "prompt", "keychain", "old-add", "dp-add", "dp-read", "dp-update", "dp-delete", "move", "moved-check",
+    "enclave", "cleanup",
+]
+
 let usage = """
-    usage: xpc-spike-send VERB                          VERB: hello, prompt or keychain
+    usage: xpc-spike-send VERB                          VERB: hello, prompt, keychain, old-add, dp-add,
+                                                              dp-read, dp-update, dp-delete, move, moved-check,
+                                                              enclave or cleanup
            xpc-spike-send --exec-after-send TOOL VERB   sends VERB, then becomes `TOOL wait 10` by exec
            xpc-spike-send wait SECONDS                  sends nothing
+           xpc-spike-send direct                        speaks to no listener: tries the item xpc-spike-dp itself
     """
 
 func fail(_ text: String) -> Never {
     say(text)
     exit(2)
+}
+
+func tried(_ what: String, _ status: OSStatus) {
+    say("\(what): \(status == errSecSuccess ? "done" : statusText(status))")
+}
+
+func triedToRead(_ what: String, group: String?) {
+    let (status, bytes) = readBytes(protectedItem(Item.protected, group: group))
+    if status == errSecSuccess {
+        say("\(what): read: \(text(bytes))")
+    } else {
+        tried(what, status)
+    }
+}
+
+/// What another program could do with the listener's item of the data protection keychain, tried in this process.
+func direct() {
+    let stranger = Data("stranger".utf8)
+    let inGroup = protectedItem(Item.protected, group: spikeGroup)
+    triedToRead("read without the group", group: nil)
+    triedToRead("read with the group", group: spikeGroup)
+    tried("update with the group", updateBytes(inGroup, stranger))
+    tried("delete without the group", SecItemDelete(protectedItem(Item.protected, group: nil) as CFDictionary))
+    tried("delete with the group", SecItemDelete(inGroup as CFDictionary))
+    tried("add with the group", addProtected(Item.protected, stranger))
 }
 
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -29,13 +65,18 @@ if verb == "wait" {
     sleep(seconds)
     exit(0)
 }
+if verb == "direct" {
+    guard arguments.isEmpty else { fail(usage) }
+    direct()
+    exit(0)
+}
 if verb == "--exec-after-send" {
     let path = next("TOOL")
     guard access(path, X_OK) == 0 else { fail("\(path) cannot be run: errno \(errno)") }
     tool = path
     verb = next("VERB")
 }
-guard ["hello", "prompt", "keychain"].contains(verb), arguments.isEmpty else { fail(usage) }
+guard verbs.contains(verb), arguments.isEmpty else { fail(usage) }
 
 let queue = DispatchQueue(label: "xpc-spike-send")
 let connection = xpc_connection_create_mach_service(spikeService, queue, 0)
@@ -76,6 +117,6 @@ if let tool {
 }
 
 // Longer than the listener leaves a prompt open.
-let limit = verb == "prompt" ? 60 : 15
+let limit = ["prompt", "enclave"].contains(verb) ? 60 : 15
 queue.asyncAfter(deadline: .now() + .seconds(limit)) { fail("no answer within \(limit) s") }
 dispatchMain()

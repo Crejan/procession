@@ -23,6 +23,7 @@ In `crates/p-ledge/mac`, with the Command Line Tools (no Xcode, no SwiftPM):
 | `make fake` | `mac/build/pledge-key-holder-fake`, with software keys |
 | `make drive` | `mac/build/pledge-key-holder-drive`, which speaks to a holder by hand |
 | `make spike TEAM_ID=... SPIKE_ID=...` | the two programs of the spike of the holder under XPC (`mac/build/xpc-spike-listen`, `mac/build/xpc-spike-send`), the listener's property list and `get-task-allow.plist` |
+| `make spike-bundle TEAM_ID=... SPIKE_ID=... PROFILE=...` | for the experiment on the data protection keychain, from the spike's two programs and the provisioning profile at `PROFILE`: the bundles `mac/build/xpc-spike.app` (the listener) and `mac/build/xpc-spike-thief.app` (the sender), two entitlements files and the property list of the bundled listener |
 | `make test` | the tests; builds the real program for no team (`mac/build/pledge-key-holder-no-team`) and the one with the fake, and starts neither |
 | `make clean` | removes `mac/build/`, which holds everything that is built |
 
@@ -51,7 +52,7 @@ status 2 before it touches the keychain. Nothing here signs.
 | `mac/src/real/` | the Secure Enclave, the login keychain, the program's own signature, the reading of the caller through its audit token |
 | `mac/src/fake/` | what stands in for them |
 | `mac/tools/drive/` | the tool for checks by hand |
-| `mac/spike/` | the spike of the holder under XPC: a listener `launchd` starts and a sender, no part of the holder; it takes the requirement's text from `mac/src/Caller.swift` |
+| `mac/spike/` | the spike of the holder under XPC and the experiment on the data protection keychain: a listener `launchd` starts and a sender, no part of the holder; it takes the requirement's text from `mac/src/Caller.swift` |
 
 The Makefile compiles `mac/src/real/` or `mac/src/fake/`, never both: which one a
 program has is fixed when it is built.
@@ -151,7 +152,9 @@ pledge's code signing requirement. The draft
 [`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md)
 (proposed) works it out, with the hand test that replaces the section "Who
 the holder answers" below; the holder under XPC is not built. Of it only the
-spike that goes first is (`mac/spike/`), and it has not been compiled or run.
+spike that goes first is, with the verbs and the bundle of the draft's
+experiment on the data protection keychain (`mac/spike/`), and it has not been
+compiled or run.
 The kernel of the macOS the owner runs was not read, and nothing was run.
 
 pledge's own check of the socket it made, that the listener is its own
