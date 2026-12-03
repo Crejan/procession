@@ -38,7 +38,7 @@ to rebuild a deleted `own-keys.json`.
 | `programs.json` | for each program, `admitted` or `blocked` (`src/shared.rs`, `load_programs`) | pledge: a block at once; admitting generally and lifting a block only after a presence check (`src/control.rs`, `program_decision`) | an `admitted` line for any program it names, also one that "admit generally" would never be offered for ([`admit-generally-only-identified-code`](admit-generally-only-identified-code.md)): that program skips the dialog about an unknown program, and its signing requests go straight to the presence check. Loading checks only the name's form and the word (`src/shared.rs`, `load_programs`). A shared key still never signs without the person: each signature has its own presence check (`src/policy.rs`, module text) | **no**: Q1 |
 | `answers.jsonl` | `used` (a call's identifier with its request's hash) and `answer` (pledge's answer for a request's hash, until the deadline) (`src/answers.rs`, module text) | pledge, appended; compacted when it opens | nothing that reaches a service. A written `approved` answer is returned as it is (`src/approvals.rs`, `answer_from_stored`), but a service takes an approval only if it verifies over the service's own request (`crates/p-act/src/sign.rs`, `verify_approval`; `crates/p-act/src/service/core.rs`, where it calls it), so only a signature the person's key made for exactly that request is any use. A written `declined` or `refused` narrows. A deleted `used` line lets a second request under one call be rated; the service's own store refuses a used identifier before it submits (`crates/p-act/src/service/core.rs`, `call-used`), and the second request is still inside the grant the certificate covers | **yes**, but for the lost `used` line: Q2 |
 | `config.json` | the person, the site, the broker's address and anchors (`tls_root`, `site_ca`, `ssh_ca`), `hosts` with their keys, `services` with URLs, `key_holder`, `dialog`, limits (`src/config.rs`) | the setup, from a bundle checked by the administrator's code and one presence check (`SPEC.md` section 7, points 1 to 3) | without `key_holder` and `dialog` pledge starts with keys in files, has none of the holder's keys and says so (`SPEC.md` section 8): that narrows; it cannot name a program of its own (same section). With a host's key, a CA or a broker of its own **and** a service or broker of its own, the writer has pledge take that service for the real host: its requests are put to the person in the real host's name, and those under a delegation's automatic ceiling are signed (`src/approvals.rs`, step 2, the host key). Each such approval is over the writer's own request bytes, and no real service takes it (above). A broker of its own cannot pass on pledge's sign-in, which is bound to the TLS connection (`src/broker_link.rs`, the exported 32 bytes) | **yes** against a writer alone; with a service of its own: Q3 |
-| `services.json` | the service entries pledge verified against `broker.ssh_ca`, as verified values, not the entry's bytes (`SPEC.md` section 4, "The services pledge knows") | pledge, after verifying an entry | as `config.json`: which key is a service's key (`src/approvals.rs`, step 2). "A restart does not verify it again: whoever can write it can write `config.json`" (`SPEC.md` section 4, "The store"). Where the file and `config.json` name different keys the request is refused (`HostKey::Differs`) | as `config.json`: Q3 |
+| `services.json` | the service entries pledge verified against `broker.ssh_ca`, as verified values, not the entry's bytes (`SPEC.md` section 4, "The services pledge knows") | pledge, after verifying an entry | as `config.json`: which key is a service's key (`src/approvals.rs`, step 2). "A restart does not verify it again: whoever can write it can write `config.json`" (`SPEC.md` section 4, "The store"). Where the file and `config.json` name different keys the request is refused (`HostKey::Differs`). **Besides, the narrowable places** (read at `a163e76`): which parameter a narrowed name is. A written place moves a narrowing to another parameter of the real service's own request, asked or automatic (below, "The narrowable places in `services.json`") | as `config.json`: Q3. The places: **no** against a writer alone; follows from the principle, no question (below) |
 | the record (`record.jsonl`) | what pledge did, as a hash chain (ADR [`record-is-a-chain-of-raw-lines`](record-is-a-chain-of-raw-lines.md)) | pledge, appended | pledge reads it at start for two things: requests it was holding when it went down, which it only records as `lost` (`src/shared.rs`, `settle_lost`), and, **only when `own-keys.json` is missing and no entry's `started` carries `own_keys_file`**, which keys the holder lists that pledge made (`src/own_keys.rs`, `from_record`; `SPEC.md` section 2, "A file that is gone is not made again"). Deleting `own-keys.json`, also with `key-created` lines added, now makes no key pledge's. A writer who rewrites the record, drops the member and chains it anew still has the file rebuilt from its `key-created` lines: the chain has no key (`SPEC.md` section 6). On a Mac that takes a key the holder lists, so it needs the same planted secret as writing `own-keys.json` itself | **yes** against a writer alone; with a planted secret, no: the same gap as `own-keys.json`, by a second way, below |
 
 Beside the six, `broker-state.json` (named under "Not verified" in the
@@ -70,6 +70,63 @@ pledge has a key signed or a presence check asked. This check is the path
   build (the allowlist's draft, section "Where it enters the Mac package
   for persons (L8)"). That is the part of `config.json` that would otherwise
   widen, and it is already decided in that draft's direction.
+
+### The narrowable places in `services.json`
+
+Read on `agent/main` at `a163e76`, which built the narrowing of a
+delegation's parameters; not run. The grant's canonical bytes hold for each
+narrowing the service, the action, the position's name, the form and the
+value, but no place (`src/grant.rs`, `canonical`). At each request pledge
+turns the name into a place in the call's parameters by the entry it holds
+(`src/approvals.rs`, `outside_the_narrowing`; `src/known_services.rs`,
+`narrowable`), and that entry's places are those `services.json` holds,
+not verified again at a restart (`SPEC.md` section 4, "The store"). A
+carried entry that is not later than the one held is dropped unverified
+(`src/known_services.rs`, `receive`), so a place written with the entry's
+`at` kept stays after the next sign-in too.
+
+A writer of `services.json` alone swaps `"to":0` and `"subject":1` of the
+mail's `mail send`. A delegation narrowed to `mail_send.to=gastown.mayor`
+then holds the subject, and any recipient passes, asked or automatic. The
+request is the real service's own, signed by its real key, so the real
+service takes the approval. Q3 a rests on what a real service takes; that
+ground does not hold here, so the places are not part of Q3. They are a
+departure from the principle as decided (every state file, Q2 of the
+principle's ADR), and the form follows from it without a question:
+
+- **The place need not be under the person's signature.** What a position's
+  name means is the service's statement of its own parameters, and the
+  service signs it: `narrowable` is a member of the entry's document, signed
+  by the key the host's certificate certifies, the key that signs the
+  service's requests too (`doc/approval-formats.md` section 13, point 2 and
+  the paragraph after point 4). The person's key covers the name they
+  narrowed, by the digest; the service's key covers where the name is. A
+  place in the digest would add nothing the principle asks (at issuing it
+  would still come from the service's statement) and would stop a delegation
+  from following a release that keeps a name and moves its position, which
+  the check does on purpose. What the principle forbids is that the place
+  comes from a file alone.
+- **The form: a name is placed only by an entry pledge verified since it
+  started.** Places read from `services.json` are held as not verified in
+  this run and are not used. A carried entry with the same `at` as an entry
+  whose places are not verified in this run is verified and taken; the
+  dropping of an entry that is not later stays for every other case. The
+  broker sends every entry at every sign-in, and pledge judges a request only
+  after the entries that came before it on the connection
+  (`doc/approval-connections.md` section 5, "carried"). Until the entry has
+  come, a request under a narrowing of that service is `unavailable`, not
+  stored, as with no good entry today, and `agents start` offers no
+  narrowing for it (`narrowing-not-offered`).
+- **What it costs**: one verification of each entry with `narrowable` per
+  start of pledge (not measured; such entries are few). No change to
+  `services.json`'s form, to a wire format or to the digest.
+- **What it leaves open**: a broker that withholds the current entry leaves
+  narrowed calls of that service `unavailable`, which narrows. An older
+  genuine entry put back into the file is not used; once the broker carries
+  a later one, the later one is taken as today.
+
+Until this is built, the operator raises no automatic ceiling for a
+delegation with a narrowing.
 
 ### The options
 
@@ -149,6 +206,9 @@ Q3 a, Q4 b.
 - With Q2 a and Q3 a: the principle's ADR gains, under `## Corrections`,
   that a lost narrowing is not a departure and that "lets through" is
   measured at a real service.
+- Whatever is decided, the narrowable places: `SPEC.md` section 4, "The
+  store" and "Narrowings", say that a name is placed only by an entry
+  verified since pledge started, when that is built.
 - `keys-on-a-mac.md` section 4: a row for `programs.json` (by Q1); attack
   15's "What is left" names the record beside `own-keys.json` until Q4 b
   removes it.
@@ -233,6 +293,10 @@ ADR's context is corrected when it is built, not before.
 
 Nothing was run; no macOS step was taken.
 
+- The swap of narrowable places in `services.json`: read in code at
+  `a163e76`, not run. That the broker's list at a sign-in reaches pledge
+  before any request on that connection: read in
+  `doc/approval-connections.md`, not in the broker's code.
 - That the holder can sign a message that is no certificate with the
   delegation key (Q1 b, Q3 b): not read.
 - That `programs.json` on a Mac holds code signing identities, not paths:

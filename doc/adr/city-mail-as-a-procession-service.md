@@ -266,11 +266,30 @@ when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
   "Untrusted patterns" and "Untrusted haystacks"). No pattern makes the
   engine backtrack; a pattern near the size limit can make a compile and a
   search slow, which was not measured.
-- **No bound of procession's own**: not on the length of a pattern's text,
-  not on its characters (non-ASCII letters included), not on the number of
-  narrowings of a delegation. `delegations.json` is read whole, without a
-  bound on its size (`crates/p-ledge/src/delegations.rs:205-214`). pledge
-  keeps and shows a pattern as the person wrote it.
+- **No bound of procession's own on a pattern**: not on the length of its
+  text, not on its letters (non-ASCII letters included). `delegations.json`
+  is read whole, without a bound on its size
+  (`crates/p-ledge/src/delegations.rs:205-214`). pledge keeps and shows a
+  pattern as the person wrote it.
+- **Two bounds that come from elsewhere**, refused at `agents start` before
+  anything is asked:
+  - **The whole delegation's size.** `agents start` reaches pledge as one
+    line of the control socket, at most 96 KiB on every transport
+    (`crates/p-ledge/src/control.rs:36-37`), so the narrowings of one
+    delegation were never unbounded. pledge refuses narrowings so large that
+    `agents list` could not show the delegation in one page of that socket,
+    about 80 KiB with its groups and services (`narrowings-too-large`). That
+    is the transport's bound on a delegation, not a bound on a pattern
+    beside the engine's.
+  - **Text that cannot be shown as it is.** A value or pattern holding a
+    control character, a bidirectional mark, or a line or paragraph
+    separator is refused. The question and `agents list` show a narrowing as
+    written, never escaped (Q7, above), and the person's signature is over a
+    question that shows what it grants
+    ([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
+    "The principle"); a raw bidirectional mark reorders what is shown and a
+    raw separator can show a line that is no narrowing. What a narrowing can
+    hold is unchanged: a pattern names any such character by an escape.
 - A catalogue's pattern keeps its own bound: 506 characters as written,
   which the listing says anchored in at most 512
   (`MAX_CATALOGUE_PATTERN_CHARS`,
@@ -363,9 +382,19 @@ binding.
   holder (below).
 - **The check**, after the service binding and before the ceilings (the
   flowchart's step 2). The name is resolved against the entry pledge holds
-  for that host and service at the time of the request; a narrowed name the
-  entry no longer marks narrowable refuses the request, so a release of the
-  service that renames or moves a position cannot widen a delegation. A
+  for that host and service at the time of the request, and only by one
+  pledge verified since it started: the places `services.json` holds are not
+  signed by anyone, so a written place would move a narrowing to another
+  parameter (`crates/p-ledge/adr/pledge-state-files-against-a-file-alone-widens-nothing.md`,
+  "The narrowable places in `services.json`"). If the entry no longer marks
+  any one of the names the delegation narrows for that service, **every call
+  of that service** is refused, not only calls of the narrowed action: a
+  release that renames the action would otherwise leave the renamed action's
+  calls unnarrowed, so only this reading keeps a release from widening a
+  delegation. A call of a narrowed action without a value at a narrowed
+  position is refused as one outside the narrowing. With no good entry of the
+  service (or none verified since pledge started) the name cannot be placed:
+  `unavailable`, not stored, as when pledge's own data cannot decide. A
   request outside the narrowing is refused with `parameter-not-delegated`,
   a verdict stored and answered again like `ceiling`, whatever its rating:
   it never reaches the dialog. The record entry names the action and the
@@ -700,6 +729,12 @@ operator, and nothing it rests on is open:
 The grant's digest,
 [`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
 is accepted (2026-12-03); its two pieces under step 7 wait on no answer.
+
+**A narrowed name placed only by a verified entry** (section "What changes,
+by party", pledge, "The check") is a piece of pledge that follows from the
+grant's principle and waits on no answer. The hand check of a raised
+automatic ceiling with a narrowing waits on it: until it is built, a writer
+of `services.json` alone moves a narrowing to another parameter.
 
 Steps 3, 4 and 7 wait on nothing; steps 8 and 9 wait on no answer, only on
 the pieces each names. Q7 and Q8 change none of them: Q7 is
