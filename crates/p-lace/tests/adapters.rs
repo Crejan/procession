@@ -1,0 +1,402 @@
+//! The adapter contract (SPEC 7), against the dummy adapter and against fixture adapters written as shell scripts:
+//! each verb's input, the exit codes, the time limit and the bounds of the output, `requires` and the parameter schema
+//! before `act`, a `secret-url` kept nowhere, the outbox's order and retries, and the pages made from a `describe`.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use jiff::{SignedDuration, Timestamp};
+use p_lace::acts::Delivered;
+use p_lace::adapters::{Adapters, Known};
+use p_lace::config::{AdapterConfig, ServerConfig};
+use p_lace::identity::{LocalAccounts, ProxyTrust};
+use p_lace::model::{Actor, EventKind, ResourceDef, Surface};
+use p_lace::server::{AppState, Entrance, router};
+use p_lace::sqlite::SqliteStore;
+use p_lace::{Code, Core, Error, Policy, Store};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const DUMMY: &str = env!("CARGO_BIN_EXE_place-dummy-adapter");
+
+/// A directory only this account writes to, whatever the umask: the database wants that.
+fn private_dir() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+fn t(offset: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + offset).unwrap()
+}
+
+fn who(login: &str, groups: &[&str]) -> Actor {
+    Actor::new(login, groups, Surface::Web)
+}
+
+fn alice() -> Actor {
+    who("alice", &["users"])
+}
+
+fn bob() -> Actor {
+    who("bob", &["users"])
+}
+
+fn boss() -> Actor {
+    who("boss", &["site-admins"])
+}
+
+fn code<T: std::fmt::Debug>(r: p_lace::Result<T>) -> Code {
+    match r {
+        Err(e) => e.code().unwrap_or_else(|| panic!("not a refusal: {e}")),
+        Ok(v) => panic!("expected a refusal, got {v:?}"),
+    }
+}
+
+fn def(id: &str, capabilities: Value) -> ResourceDef {
+    serde_json::from_value(json!({"id": id, "kind": "workstation", "reserve_groups": ["users"],
+                                  "capabilities": capabilities}))
+    .unwrap()
+}
+
+fn adapter(command: &[&str], timeout: &str, extra: Value) -> AdapterConfig {
+    let mut o = extra;
+    o["command"] = json!(command);
+    o["timeout"] = json!(timeout);
+    serde_json::from_value(o).unwrap()
+}
+
+struct World {
+    dir: TempDir,
+    core: Core<SqliteStore>,
+}
+
+impl World {
+    /// A core with the adapters of `config` (described), persons alice, bob and boss seen, and `ws01` with
+    /// `capabilities`.
+    fn new(dir: TempDir, config: BTreeMap<String, AdapterConfig>, retries: u32, capabilities: Value) -> World {
+        let adapters = Arc::new(Adapters::new(&config, 4, retries, Duration::ZERO));
+        adapters.describe_all(Duration::from_secs(30));
+        let store = SqliteStore::open(&dir.path().join("place.db")).unwrap();
+        let policy = Policy { admin_groups: vec!["site-admins".into()], ..Policy::default() };
+        let core = Core::new(store, policy).with_adapters(adapters);
+        for a in [alice(), bob(), boss()] {
+            let mail = format!("{}@example.org", a.login);
+            core.see(&a.login, "", &mail, &a.groups, Surface::Web, t(0)).unwrap();
+        }
+        core.create_resource(&boss(), def("ws01", capabilities), t(0)).unwrap();
+        World { dir, core }
+    }
+
+    fn dummy() -> World {
+        let dir = private_dir();
+        let config = adapter(&[DUMMY], "20s", json!({"state_dir": dir.path()}));
+        World::new(dir, [("dummy".to_owned(), config)].into(), 2, json!({"dummy": {"label": "bench"}}))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The calls the dummy got, as (verb, input).
+    fn calls(&self) -> Vec<(String, Value)> {
+        std::fs::read_to_string(self.path("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let (verb, input) = l.split_once(' ').unwrap();
+                (verb.to_owned(), serde_json::from_str(input).unwrap())
+            })
+            .collect()
+    }
+
+    fn called(&self, verb: &str) -> Vec<Value> {
+        self.calls().into_iter().filter(|(v, _)| v == verb).map(|(_, i)| i).collect()
+    }
+
+    /// One round of the outbox at `at`.
+    fn round(&self, at: Timestamp) -> Vec<Delivered> {
+        self.core.deliveries_due(at).unwrap().iter().map(|d| self.core.deliver(d, at).unwrap()).collect()
+    }
+
+    fn outbox(&self) -> Vec<p_lace::model::Delivery> {
+        self.core.store().transaction(|tx| tx.deliveries(None)).unwrap()
+    }
+}
+
+#[test]
+fn every_verb_gets_its_input_as_the_contract_says() {
+    let w = World::dummy();
+    let described = w.called("describe");
+    assert_eq!(described[0]["schema_version"], 1);
+    assert_eq!(described[0]["config"]["state_dir"], json!(w.dir.path()));
+    // Settings are checked against the adapter's schema.
+    let bad = def("ws02", json!({"dummy": {"label": ""}}));
+    assert_eq!(code(w.core.create_resource(&boss(), bad, t(0))), Code::Invalid);
+
+    let r = w.core.reserve(&alice(), "ws01", "latency", None, t(1)).unwrap();
+    let panel = w.core.panels(&alice(), &[w.core.view("ws01", t(2)).unwrap()], Duration::from_secs(20)).unwrap();
+    let panel = &panel[0][0];
+    let status = w.called("status").pop().unwrap();
+    assert_eq!(status["resource"]["settings"], json!({"label": "bench"}));
+    assert_eq!(status["reservations"][0]["holder"], "alice");
+    assert_eq!(status["reservations"][0]["holder_mail"], "alice@example.org");
+    let shown: Vec<(&str, Option<&str>)> =
+        panel.fields.iter().map(|f| (f.name.as_str(), f.value.as_deref())).collect();
+    assert_eq!(shown[1..3], [("message", Some("bench")), ("count", Some("1"))]);
+    assert_eq!(panel.in_use, Some(false));
+
+    let acted = w.core.act(&alice(), "ws01", "dummy", "ping", &json!({"note": "hi"}), t(3)).unwrap();
+    assert_eq!(acted.result.as_deref(), Some("pong hi"));
+    let act = w.called("act").pop().unwrap();
+    assert_eq!((&act["action"], &act["params"]), (&json!("ping"), &json!({"note": "hi"})));
+    assert_eq!((&act["caller"]["login"], &act["caller"]["groups"]), (&json!("alice"), &json!(["users"])));
+
+    // An account an action names is recorded on the caller's reservation.
+    w.core.act(&alice(), "ws01", "dummy", "share account", &json!({"as": "shared01"}), t(4)).unwrap();
+    assert_eq!(w.core.reservations("ws01").unwrap()[0].logins, ["shared01"]);
+
+    w.core.hand_over(&alice(), r.id, "bob", t(5)).unwrap();
+    assert_eq!([w.round(t(6)), w.round(t(6))].concat(), [Delivered::Done, Delivered::Done]);
+    let events = w.called("event");
+    assert_eq!(events[0]["event"], "reserved");
+    assert_eq!((&events[0]["before"], &events[0]["after"]["holder"]), (&Value::Null, &json!("alice")));
+    assert_eq!(events[1]["event"], "handed-over");
+    assert_eq!((&events[1]["before"]["holder"], &events[1]["after"]["holder"]), (&json!("alice"), &json!("bob")));
+    assert!(w.outbox().is_empty());
+}
+
+#[test]
+fn requires_and_the_parameter_schema_are_enforced_before_act() {
+    let w = World::dummy();
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let none = json!({});
+    assert_eq!(code(w.core.act(&bob(), "ws01", "dummy", "ping", &none, t(2))), Code::NotAllowed);
+    assert_eq!(code(w.core.act(&alice(), "ws01", "dummy", "reset", &none, t(2))), Code::NotAllowed);
+    assert_eq!(code(w.core.act(&alice(), "ws01", "dummy", "ping", &json!({"note": 7}), t(2))), Code::Invalid);
+    assert_eq!(code(w.core.act(&alice(), "ws01", "dummy", "ping", &json!({"more": "x"}), t(2))), Code::Invalid);
+    assert_eq!(code(w.core.act(&alice(), "ws01", "dummy", "fly", &none, t(2))), Code::UnknownResource);
+    assert!(w.called("act").is_empty(), "a refused call reached the adapter");
+    // A sharee may what a holder or sharee may, and not what only the holder may.
+    w.core.share(&alice(), r.id, &["bob".to_owned()], t(3)).unwrap();
+    w.core.act(&bob(), "ws01", "dummy", "ping", &none, t(4)).unwrap();
+    assert_eq!(code(w.core.act(&bob(), "ws01", "dummy", "open", &none, t(4))), Code::NotAllowed);
+    w.core.act(&boss(), "ws01", "dummy", "reset", &none, t(5)).unwrap();
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A fixture adapter `fixture`: `describe` prints a file, `act` and `event` run `act.sh`, which a test writes. Every
+/// run is under kernel limits of CPU time and file size.
+fn fixture(dir: &Path, timeout: &str) -> AdapterConfig {
+    let action = |name: &str, result: &str| {
+        json!({"name": name, "title": name, "requires": "holder", "params": {"type": "object"}, "result": result,
+               "rating": {"exposure": "open", "damage": "none", "disruption": "none"}})
+    };
+    let describe = json!({"schema_version": 1, "capability": "fixture", "settings": {"type": "object"},
+                          "actions": [action("go", "none"), action("link", "secret-url")], "events": ["released"]});
+    std::fs::write(dir.join("describe.json"), describe.to_string()).unwrap();
+    std::fs::write(
+        dir.join("adapter.sh"),
+        "ulimit -t 20\nulimit -f 4096\nd=$(dirname \"$0\")\n\
+         if [ \"$1\" = describe ]; then cat \"$d/describe.json\"; else . \"$d/act.sh\"; fi\n",
+    )
+    .unwrap();
+    adapter(&["/bin/sh", dir.join("adapter.sh").to_str().unwrap()], timeout, json!({}))
+}
+
+fn alive(pid: i32) -> bool {
+    // A process that has ended and is not yet reaped is not alive.
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|s| s.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')))
+        .unwrap_or(false)
+}
+
+#[test]
+fn exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says() {
+    let dir = private_dir();
+    let broken = adapter(&["/bin/sh", "-c", "echo not-json; echo why >&2", "broken"], "20s", json!({}));
+    let config = [("fixture".to_owned(), fixture(dir.path(), "2s")), ("broken".to_owned(), broken)].into();
+    let w = World::new(dir, config, 2, json!({"fixture": {}}));
+    // A broken `describe`: its actions are gone, the rest runs.
+    assert!(matches!(w.core.adapters().known("broken"), Some(Known::Broken { .. })));
+    assert!(w.core.adapters().described("fixture").is_some());
+    w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let run = |script: &str| {
+        std::fs::write(w.path("act.sh"), script).unwrap();
+        match w.core.act(&alice(), "ws01", "fixture", "go", &json!({}), t(2)) {
+            Ok(_) => (None, String::new()),
+            Err(Error::Adapter { refused, message }) => (Some(refused), message),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let message = r#"{"schema_version":1,"message":"the desk is locked"}"#;
+    assert_eq!(run(r#"echo '{"schema_version":1}'"#), (None, String::new()));
+    assert_eq!(run(&format!("echo '{message}'; exit 1")), (Some(true), "the desk is locked".to_owned()));
+    let (refused, why) = run(&format!("echo '{message}'; exit 2"));
+    assert!(refused == Some(false) && why.contains("try again"), "{why}");
+    let (refused, why) = run("exit 7");
+    assert!(refused == Some(false) && why.contains("exit code 7"), "{why}");
+    let (_, why) = run("echo hello");
+    assert!(why.contains("answer"), "{why}");
+    let (_, why) = run("head -c 3000000 /dev/zero");
+    assert!(why.contains("1 MiB"), "{why}");
+    // At the time limit the whole process group is killed, a child the script left too.
+    let started = Instant::now();
+    let (_, why) = run("sleep 60 &\necho $! > \"$d/child\"\nsleep 60");
+    assert!(why.contains("time limit"), "{why}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    let child: i32 = std::fs::read_to_string(w.path("child")).unwrap().trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while alive(child) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(child), "the child outlived the time limit");
+}
+
+#[test]
+fn a_secret_url_goes_to_the_caller_and_nowhere_else() {
+    let dir = private_dir();
+    let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();
+    let w = World::new(dir, config, 2, json!({"fixture": {}}));
+    w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let lines = Lines::default();
+    let to = lines.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || to.clone()).finish();
+    tracing::subscriber::with_default(subscriber, || {
+        std::fs::write(
+            w.path("act.sh"),
+            r#"echo 'token-s3cret' >&2; echo '{"schema_version":1,"result":"https://x.invalid/token-s3cret"}'"#,
+        )
+        .unwrap();
+        let acted = w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(2)).unwrap();
+        assert_eq!(acted.result.as_deref(), Some("https://x.invalid/token-s3cret"));
+        assert!(!format!("{acted:?}").contains("s3cret"));
+        // A failure of such an action: what the adapter wrote to standard error is not logged either.
+        std::fs::write(w.path("act.sh"), "echo 'token-s3cret' >&2; exit 7").unwrap();
+        assert!(w.core.act(&alice(), "ws01", "fixture", "link", &json!({}), t(3)).is_err());
+    });
+    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("exit code 7"), "the log was not captured: {logged}");
+    assert!(!logged.contains("s3cret"), "{logged}");
+    let history = w.core.history("ws01").unwrap();
+    assert_eq!(history.iter().filter(|e| e.kind == EventKind::Acted).count(), 2);
+    assert!(!format!("{history:?}{:?}", w.outbox()).contains("s3cret"));
+}
+
+#[test]
+fn events_reach_an_adapter_in_order_and_are_retried_until_it_takes_them() {
+    let w = World::dummy();
+    std::fs::write(w.path("event.exit"), "2").unwrap();
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    w.core.release(&alice(), r.id, t(2)).unwrap();
+    // Only the oldest of a resource is due; exit 2 puts it off.
+    assert_eq!(w.round(t(3)), [Delivered::Later]);
+    assert_eq!(w.round(t(4)), [], "tried again before its time");
+    let later = t(3) + SignedDuration::from_hours(1);
+    assert_eq!(w.round(later), [Delivered::Attention]);
+    assert_eq!(w.round(later + SignedDuration::from_hours(1)), [], "the release overtook the reservation");
+    assert!(w.core.history("ws01").unwrap().iter().any(|e| e.kind == EventKind::NeedsAttention));
+    assert!(w.core.reservations("ws01").unwrap().iter().all(|x| x.id != r.id), "the release stands");
+    let stuck = w.outbox()[0].seq;
+    assert_eq!(code(w.core.retry_delivery(&alice(), "ws01", stuck, later)), Code::NotAllowed);
+    // A refusal needs attention at once.
+    std::fs::write(w.path("event.exit"), "1").unwrap();
+    w.core.retry_delivery(&boss(), "ws01", stuck, later).unwrap();
+    assert_eq!(w.round(later), [Delivered::Attention]);
+    std::fs::remove_file(w.path("event.exit")).unwrap();
+    w.core.retry_delivery(&boss(), "ws01", stuck, later).unwrap();
+    assert_eq!([w.round(later), w.round(later)].concat(), [Delivered::Done, Delivered::Done]);
+    let order: Vec<Value> = w.called("event").iter().map(|e| e["event"].clone()).collect();
+    assert_eq!(order[order.len() - 2..], [json!("reserved"), json!("released")]);
+}
+
+struct Nobody;
+impl LocalAccounts for Nobody {
+    fn login(&self, _uid: u32) -> Option<String> {
+        None
+    }
+    fn groups(&self, _l: &str, _g: u32) -> Result<Vec<String>, std::io::Error> {
+        Ok(Vec::new())
+    }
+}
+
+async fn send(
+    state: &Arc<AppState<SqliteStore>>,
+    login: &str,
+    groups: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, String) {
+    let mut b = Request::builder().method(method).uri(path).header("Remote-User", login).header("Remote-Groups", groups);
+    if body.is_some() {
+        b = b.header("Content-Type", "application/json");
+    }
+    let request = b.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default())).unwrap();
+    let peer = Extension(Entrance::Tcp("127.0.0.1".parse::<IpAddr>().unwrap()));
+    let response = router(Arc::clone(state)).layer(peer).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_and_the_api_offer_what_a_describe_declares() {
+    let w = tokio::task::spawn_blocking(World::dummy).await.unwrap();
+    std::fs::write(w.path("ws01.foreign"), "mallory").unwrap();
+    let World { dir: _dir, core } = w;
+    let state = Arc::new(AppState::new(
+        core,
+        ProxyTrust::new(&ServerConfig::default()).unwrap(),
+        Box::new(Nobody),
+        Box::new(|| t(10)),
+    ));
+    let api = "/api/v1/resources/ws01";
+    let (status, body) = send(&state, "alice", "users", "POST", &format!("{api}/reservations"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (_, page) = send(&state, "alice", "users", "GET", "/resources/ws01", None).await;
+    for expected in [
+        "<dt>Reservations</dt><dd>1</dd>",
+        "Drift: mallory holds it",
+        &format!("hx-post=\"{api}/actions/dummy/share%20account\""),
+        "<option value=\"&#34;shared01&#34;\">shared01</option>",
+        "hx-confirm=\"Make a new link?\"",
+        "Not yet delivered: reserved",
+        "<pre id=\"secret\">",
+    ] {
+        assert!(page.contains(expected), "{expected} is not on the page:\n{page}");
+    }
+    assert!(!page.contains("actions/dummy/reset"), "an action of administrators is offered to a holder");
+
+    // The form's address and body are what the API takes.
+    let path = format!("{api}/actions/dummy/share%20account");
+    let (status, body) = send(&state, "alice", "users", "POST", &path, Some(json!({"as": "shared02"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = send(&state, "alice", "users", "GET", "/api/v1/resources?state=drift", None).await;
+    assert!(body.contains("\"foreign_holder\":\"mallory\""), "{body}");
+    let (_, admin) = send(&state, "boss", "site-admins", "GET", "/admin", None).await;
+    assert!(admin.contains("drift: mallory holds it"), "{admin}");
+}
