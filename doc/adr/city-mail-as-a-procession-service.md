@@ -18,12 +18,13 @@ needs, end to end, on the first cut of [`mvp-install.md`](../mvp-install.md).
 **This is the fourth form of the draft.** The operator answered the first
 form's six questions, the second form's three and the third form's two (Q7,
 Q8) on 2026-12-03 (below). No question of this draft is open. The status
-stays `proposed` while two drafts this one rests on are open: the key
-holder's allowlist of parents
+stays `proposed` while the draft of the key holder's allowlist of parents
 ([`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md))
-and the grant's digest
-([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)).
-What waits on them is under "What still waits" below. The entry's
+is open. The grant's digest is decided
+([`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
+accepted 2026-12-03), with its principle: what pledge lets through is
+covered by a signature with the person's key, and a file alone widens
+nothing. What waits is under "What still waits" below. The entry's
 narrowable positions (step 7) and the listing's anchoring of every catalogue
 pattern (step 3) are written out in this form after the builders' questions.
 They follow from `doc/approval-formats.md` and the decisions below, and they
@@ -230,7 +231,7 @@ pledge and every service call:
   pattern as written with the words "the whole value matches". Neither is
   escaped or rewritten for display.
 - **Kept apart.** The store keeps each entry with its form, exact or
-  pattern, and so does the grant's canonical form if the digest is decided,
+  pattern, and so does the grant's canonical form (the digest),
   so that an exact value is never compiled as a pattern (where `.` would
   hold any character).
 
@@ -316,7 +317,7 @@ when no limit is set, in the versions `Cargo.lock` holds (`regex` 1.13.1,
     action unique; the reader adds that no two names give one place.
   - **The action's key** is the action as a call names it (`mail send`),
     not the tool's name: the call, pledge's check and the grant's digest
-    (if decided) all speak the action's words. `--narrow mail_send.to=...`
+    all speak the action's words. `--narrow mail_send.to=...`
     reaches the key by reading `_` as a space, which is exact, since an
     action word holds no `_` (section 3) and neither a tool's nor a
     position's name holds a `.`.
@@ -399,7 +400,8 @@ approval pledge makes, asked or automatic. It does not hold for an approval
 made without pledge: the signed key holder answers whichever process starts
 it, so a program of the operator's account that starts it gets signatures of
 the keys that do not ask. **The key holder's allowlist of parents** (decided
-above, designed on its own) is what closes that path. Until it is built, an
+above, designed on its own) is what closes that path. Until it and the
+grant's digest (below) are built, an
 automatic `mail_send` rests on the agent's sandbox, not on pledge alone, and
 the operator does not raise the automatic ceiling for this service (step 9
 below). Whether the agent's sandbox lets it start the key holder program
@@ -409,11 +411,14 @@ A copied delegation key is held by the narrowing, since the copy still needs
 pledge's approval.
 
 The allowlist closes the path around pledge. The path through it, a program
-that writes `delegations.json` so that pledge itself signs more, is what the
-draft
-[`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)
-proposes to close by a digest of the grant, narrowings included, in the
-agent's certificate. Both drafts are proposed; step 8 waits on them.
+that writes `delegations.json` so that pledge itself signs more, is closed by
+the accepted
+[`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md):
+a digest of the grant, narrowings included, in the agent's certificate,
+which the person's delegation key signs at issuing. Its principle binds this
+draft: what pledge lets through is covered by a signature with the person's
+key, and a file alone widens nothing. The allowlist's draft is proposed;
+steps 8 and 9 wait on the operator's answer to it.
 
 ### Rating of the mail catalogue
 
@@ -577,6 +582,7 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 4 | the command (U6) | no | not built |
 | - | the catalogue's patterns as a check | yes | not built (description only) |
 | - | a delegation that narrows parameters (Q6 b) | yes, before any automatic send | not built |
+| - | the grant fixed by a digest in the agent's certificate | yes, before any automatic send | not built |
 
 ### Scope of the MVP
 
@@ -628,18 +634,31 @@ others are runs and hand checks.
    reason `parameter-not-delegated`.** The reader with and without the
    member, the writer in the service layer, section 13
    of `doc/approval-formats.md`, the closed list and the coarse outcome. The
-   broker takes it by rebuilding. Can be built beside 4.
+   broker takes it by rebuilding. Can be built beside 4. Landed without the
+   certificate's change, which follows as its own two pieces:
+   - **p-act: the extension `grant@procession`.** Section 3.1 of
+     `doc/approval-formats.md` (the extension, the grant's canonical bytes,
+     narrowings included), p-act's reader. The broker and every service take
+     it by rebuilding, before any pledge issues such a certificate. Waits on
+     nothing.
+   - **pledge: the grant's digest.** The salt and the extension at issuing,
+     the check at each request, the told-once refusal `unavailable`, the mark
+     in `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs the piece
+     before; it does not need the key holder's allowlist.
 8. **pledge: the narrowing.** `agents start` and its question, the store,
    the check after the service binding, the resolution by name, the told-once
-   refusal, `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs 3 and 7,
-   and waits on the operator's answer on the key holder and on the grant's
-   digest ("What still waits", below).
+   refusal, `agents list`, `crates/p-ledge/SPEC.md` section 4; the
+   narrowings go into the grant's bytes. Needs 3, 7 and the grant's digest,
+   and waits on the operator's answer on the key holder ("What still waits",
+   below).
 9. The key holder's allowlist of parents, designed and built on its own
    (`crates/p-ledge`). Then a second hand check with a raised automatic
    ceiling: a send to the mayor passes unasked, a send to another recipient
    is refused with `parameter-not-delegated`, a reply to a sender outside
    the narrowing is refused, a key holder started by another parent signs
-   nothing. Until this step the operator does not raise the ceiling for this
+   nothing; then the entry's automatic ceiling or narrowing is edited in
+   `delegations.json` and pledge started again, and the next send is refused
+   `unavailable` and pledge says once that the entry was changed. Until this step the operator does not raise the ceiling for this
    service. Waits on the operator's answer on the key holder.
 
 ### Roll-out at c-it-work
@@ -664,20 +683,19 @@ the mayor:
 ### What still waits
 
 Q7 and Q8 are decided (above); no question of this draft is open to the
-operator. The draft stays `proposed` while two drafts it rests on are open:
+operator. The draft stays `proposed` while the draft it rests on is open:
 
 - **The key holder's allowlist of parents**,
   [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md)
   (proposed). The operator answers its questions on their own; its finding
-  on `delegations.json` may decide where a narrowing is held. Steps 8 and 9
-  wait on it.
-- **The grant's digest**,
-  [`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md)
-  (proposed): whether the grant, narrowings included, is fixed by a digest
-  in the agent's certificate. Step 8 waits on it, since it changes what
-  pledge writes at issuing and checks at a request.
+  on `delegations.json`, the path through pledge, is closed by the grant's
+  digest. Steps 8 and 9 wait on it.
 
-Steps 3, 4 and 7 wait on neither. Q7 and Q8 change none of them: Q7 is
+The grant's digest,
+[`a-delegations-grant-is-fixed-in-its-certificate`](a-delegations-grant-is-fixed-in-its-certificate.md),
+is accepted (2026-12-03); its two pieces under step 7 wait on no answer.
+
+Steps 3, 4 and 7 wait on nothing. Q7 and Q8 change none of them: Q7 is
 pledge's (step 8), and the bounds step 3 leaves as parameters are the
 engine's standard ones.
 

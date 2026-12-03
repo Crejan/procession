@@ -1,11 +1,11 @@
 ---
 id: a-delegations-grant-is-fixed-in-its-certificate
-title: A delegation's grant (ceilings, services, narrowings) is fixed by a digest in the agent's certificate, so that a written delegations.json widens nothing
+title: What pledge lets through is covered by a signature with the person's key, and a file alone widens nothing; a delegation's grant is fixed by a digest in the agent's certificate
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
-# A delegation's grant (ceilings, services, narrowings) is fixed by a digest in the agent's certificate, so that a written delegations.json widens nothing
+# What pledge lets through is covered by a signature with the person's key, and a file alone widens nothing; a delegation's grant is fixed by a digest in the agent's certificate
 
 ## Context
 
@@ -120,10 +120,54 @@ L8).
 
 ## Decision
 
-Proposed. Q1 b and Q2 a are written out here; if the operator decides
-otherwise, this section is written again.
+Decided by the operator on 2026-12-03: Q1 b, as a principle, and the same
+principle for every state file of pledge (Q2). In their words:
 
-### The digest
+> Q1: b, as a principle: what pledge lets through is covered by a signature
+> with my key; a file alone widens nothing. That is how I always understood
+> a delegation. Record the principle in the ADR, so that no later draft
+> departs from it again; the digest in the certificate is its form for now.
+> Part 7 of the city mail MVP can go on with this answer.
+>
+> Q2: the same principle for every state file of pledge (own-keys.json,
+> programs.json, services.json, answers.jsonl, config.json, the record).
+> The designer checks each against it next and brings what does not hold as
+> a draft with questions.
+
+### The principle
+
+**What pledge lets through is covered by a signature with the person's key.
+A file alone widens nothing.**
+
+- It binds every later draft and every build of pledge. A design in which a
+  file, an entry or a stored value that pledge reads makes pledge sign more,
+  sign without asking where it would ask, or ask where it would refuse,
+  departs from this decision: it needs a decision of the operator that
+  supersedes this one, not a draft that leaves the principle out.
+- What pledge lets through is everything that decides what it signs or puts
+  to the person: for a delegation its ceilings, its services and its
+  narrowings, and whatever later takes a part in that decision.
+- What follows from the second sentence: the signature that covers a grant is
+  one the person gave for that grant, by a key of theirs that asks for the
+  person at that signature, over a question that shows what it grants. A
+  signature pledge could make from the file without the person, with the key
+  for automatic approvals or a key in a file, would let the file alone
+  widen, so it covers nothing.
+- A file may narrow: a withdrawal, a deleted entry, a warning kept. That is
+  not widening, and the principle does not ask a signature for it.
+- The principle holds for every state file of pledge, not only for
+  `delegations.json` (Q2). Each file is checked against it next; what does
+  not hold comes to the operator as a draft with questions. Until that check,
+  what a file other than `delegations.json` lets a writer widen is not known.
+- Where pledge has no key that asks, the form with keys in files on Linux
+  (`crates/p-ledge/SPEC.md` section 8), the principle is not met, and pledge
+  says so when it starts. This decision does not change that.
+- The principle is what holds; a form is how. The digest below is its
+  present form for a delegation's grant. A further form, such as the
+  broker's check of Q1 e, may be added beside it; a form that replaces the
+  digest must hold the principle as the digest does.
+
+### Its present form: the digest of the grant in the certificate
 
 ```mermaid
 sequenceDiagram
@@ -187,20 +231,27 @@ ceiling for the service, as that draft already says for the allowlist.
 ### For the order of the MVP's steps
 
 - **Step 7** (p-act and the broker: the service entry's narrowable
-  positions) takes the certificate's change as well: the extension in
-  section 3.1, the canonical bytes, p-act's reader. The broker and every service take it by
+  positions) landed without the certificate's change. That change is a piece
+  of its own, before pledge's: the extension in section 3.1, the grant's
+  canonical bytes, p-act's reader. The broker and every service take it by
   rebuilding, before any pledge issues such a certificate: a pledge of this
-  version breaks a broker or service of the version before.
-- **Step 8** (pledge: the narrowing) writes the salt and the extension at
-  issuing and checks the digest. The narrowing is designed into the grant's
-  bytes from the start, so it needs no second format change.
+  version breaks a broker or service of the version before, whose reader
+  refuses any extension but `groups@procession`
+  (`crates/p-act/src/sign.rs`, the error "only `groups@procession` is
+  allowed").
+- **pledge's part** writes the salt and the extension at issuing, checks the
+  digest at each request, tells the person once and marks the entry in
+  `agents list`. It needs the format piece and does not need the key
+  holder's allowlist. The narrowing is designed into the grant's bytes from
+  the start, so step 8 (pledge: the narrowing) puts its narrowings into
+  those bytes and needs no second format change.
 - **Step 9** gains a hand step: with the raised ceiling, `mail_send` to the
   mayor passes; then the entry's automatic ceiling or narrowing is edited in
   `delegations.json` and pledge started again; the next send is refused
   `unavailable` and pledge says once that the entry was changed.
 - Steps 1 to 6 do not change.
 
-### What the pages say then (written when the operator has decided)
+### What the pages say when it is built
 
 - `crates/p-ledge/SPEC.md` section 4: "Like the ceilings, this is pledge's own store and
   check: no key enforces it" becomes: the grant is fixed by a digest in the
@@ -222,11 +273,15 @@ Nothing here was run, and no macOS step was taken:
   makes a certificate that `-Y verify` accepts, as section 3.1 records for
   `groups@procession` with OpenSSH 10.2;
 - that `ssh-keygen -Y verify` checks the certificate's validity at the
-  moment of verifying, so that `valid_until` in the file cannot extend it;
+  moment of verifying, so that `valid_until` in the file cannot extend it.
+  A test on `agent/main` says so: an expired delegation's certificate is
+  refused (`crates/p-act/tests/ssh.rs`, "An expired delegation"); it was
+  not run for this decision;
 - whether the agent's sandbox on the Mac can write pledge's state directory
   or start the key holder (the city mail draft says the second was not
   looked at; neither was the first);
-- what `own-keys.json`, `programs.json`, `answers.jsonl` and `services.json`
-  let a writer widen (Q2);
+- what `own-keys.json`, `programs.json`, `answers.jsonl`, `services.json`,
+  `config.json` and the record let a writer widen: the next check, by the
+  operator's answer to Q2;
 - whether a broker word kept in pledge's state (`broker_state`, read by the
   withdrawal check) can be written by another program; it was not read.
