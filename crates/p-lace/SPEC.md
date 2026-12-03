@@ -1241,8 +1241,9 @@ Found when the contract was built; none is decided. Each has proposed text.
   the row `adopt` of the table in 10.2 goes, and the dcv adapter declares
   three actions. The contract does not change.
 - 7.3 names exit 2 and failures for an event and not exit 1. As built a
-  refused event needs attention at once. Proposed: exit 1 on an event means
-  "never", needs attention at once and holds back later rows as built, and
-  an administrator may retry it or set it aside
-  ([`a-refused-event-needs-attention-and-an-administrator-may-set-it-aside`](adr/a-refused-event-needs-attention-and-an-administrator-may-set-it-aside.md),
+  refused event needs attention at once and holds back the later rows.
+  Proposed: place reconciles each resource with the register in place of a
+  queue of events; after a refusal or the last try it asks `status`, closes
+  what already matches and shows what differs
+  ([`place-reconciles-a-resource-with-the-register`](../../doc/adr/place-reconciles-a-resource-with-the-register.md),
   status proposed).

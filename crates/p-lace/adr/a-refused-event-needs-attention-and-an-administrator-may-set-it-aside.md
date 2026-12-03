@@ -7,6 +7,12 @@ status: proposed
 
 # An event an adapter refuses needs attention at once, and an administrator may retry it or set it aside
 
+The operator chose none of the options below on 2026-12-03 and directed
+that place reconcile each resource with the register in place of a queue
+of events. The draft that follows that direction supersedes this one when
+it is accepted:
+[`place-reconciles-a-resource-with-the-register`](../../../doc/adr/place-reconciles-a-resource-with-the-register.md).
+
 ## Context
 
 An adapter answers a call with an exit code: 0 done, 1 refused, 2 it
