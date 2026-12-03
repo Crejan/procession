@@ -1076,12 +1076,11 @@ fn superseded_is_its_own_ending_on_any_phase_and_signin_and_blocked_are_sign_in_
     let mut w = W::new();
     w.challenge();
     assert!(matches!(w.feed(&error_line(p_act::exchange::ErrorCode::Blocked)), Err(End::Blocked)));
-    // On a connection that is up, `signin` and `blocked` are not sign-in answers.
-    assert!(matches!(up.feed(&error_line(p_act::exchange::ErrorCode::Signin)), Err(End::Protocol(_))));
 }
 
-/// The supervisor with a broker that answers each sign-in with `error` `code`: attempts, and what was recorded.
-fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, usize) {
+/// The supervisor with a broker that ends each connection with `error` `code`, after `ready` if `in_ready`: what was
+/// recorded, the attempts, and the link.
+fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, usize, Arc<BrokerLink>) {
     let lab = Lab::stage2();
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&attempts);
@@ -1098,7 +1097,7 @@ fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, u
     let link = crate::broker_link::start(&lab.rig.shared, cfg, connect);
     thread::sleep(Duration::from_millis(2500));
     link.stop();
-    (lab, attempts.load(std::sync::atomic::Ordering::SeqCst))
+    (lab, attempts.load(std::sync::atomic::Ordering::SeqCst), link)
 }
 
 #[test]
@@ -1108,7 +1107,7 @@ fn a_refused_sign_in_is_recorded_once_told_once_and_asked_again_at_the_ceiling_n
         (p_act::exchange::ErrorCode::Blocked, "broker-signin-blocked", false),
         (p_act::exchange::ErrorCode::Superseded, "broker-superseded", true),
     ] {
-        let (lab, attempts) = refused_sign_ins(code, in_ready);
+        let (lab, attempts, _) = refused_sign_ins(code, in_ready);
         assert_eq!(attempts, 1, "{event}: one attempt, then the ceiling (a minute), not 1 s");
         let events = lab.rig.record().iter().filter(|e| e["event"] == event).count();
         assert_eq!(events, 1, "{event}: recorded once");
@@ -1121,6 +1120,18 @@ fn a_refused_sign_in_is_recorded_once_told_once_and_asked_again_at_the_ceiling_n
         // `blocked` heard at the sign-in is kept like a block in a standing; the others change nothing kept.
         assert_eq!(lab.rig.shared.broker_state.is_blocked(), event == "broker-signin-blocked", "{event}");
     }
+}
+
+#[test]
+fn a_live_link_the_broker_closes_with_signin_records_the_refusal_and_no_protocol_fault() {
+    let (lab, attempts, link) = refused_sign_ins(p_act::exchange::ErrorCode::Signin, true);
+    assert_eq!(attempts, 1, "asked again at the ceiling (a minute), not after 1 s");
+    let record = lab.rig.record();
+    let events = |name: &str| record.iter().filter(|e| e["event"] == name).count();
+    assert_eq!(events("broker-signed-in"), 1, "the link was up");
+    assert_eq!(events("broker-signin-refused"), 1);
+    assert_eq!(events("broker-connection-ended"), 0, "no fault");
+    assert_eq!(link.status().last_failure.map(|(f, _)| f.as_str()), Some("signin-refused"));
 }
 
 #[test]

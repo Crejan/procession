@@ -535,12 +535,15 @@ word:
   `service.sock` are untouched.
 - **Silence.** pledge pings every 30 s; if it has received nothing at all (anything counts, not only the answer to a ping) for
   90 seconds it closes the connection and makes it again.
-- **Refused sign-ins and `superseded`.** `error signin`, `error blocked` at the sign-in, and `error superseded` (another program
-  signed in with this key) are each recorded once per entering (`broker-signin-refused`, `broker-signin-blocked`,
+- **Refused sign-ins and `superseded`.** `error signin`, `error blocked` at the sign-in, and `error superseded` (another
+  program signed in with this key) are each recorded once per entering (`broker-signin-refused`, `broker-signin-blocked`,
   `broker-superseded`) and told once to the person, and the connection is tried again about every 60 seconds (the ceiling of
-  the ordinary backoff), never from 1 s: two pledges with one key would otherwise throw each other out for ever. A `blocked`
-  heard this way is kept as a restriction like one from a standing; `signin` and `superseded` change nothing kept. Any other
-  `error` code pledge does not know ends the connection as a protocol error, with the ordinary backoff.
+  the ordinary backoff), never from 1 s: two pledges with one key would otherwise throw each other out for ever. `error
+  signin` on a connection that is up is the same refusal: the broker closes a link with it when the person is no longer
+  active. It is no protocol error, and since that sign-in had been taken, it is recorded and told even after an earlier
+  refusal. A `blocked` heard at the sign-in is kept as a restriction like one from a standing; `signin` and `superseded`
+  change nothing kept. Any other `error` code pledge does not know ends the connection as a protocol error, with the
+  ordinary backoff.
 - A withdrawal is local at once, then told to the broker and followed:
   `not told`, `not stored yet`, `stored` in `pledge agents list`; sent again at every
   sign-in and at most once a minute until the broker says it stored it.

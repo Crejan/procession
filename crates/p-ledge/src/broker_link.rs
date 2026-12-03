@@ -316,7 +316,8 @@ pub enum End {
     /// The broker refused the sign-in because the connection key or the person is blocked (`error blocked`
     /// before `ready`): not a fault to retry in a loop.
     Blocked,
-    /// The broker answered the sign-in with `error signin`: it did not accept it. Nothing kept changes.
+    /// `error signin`: the broker did not accept the sign-in, or closed a link that was up because the person is no longer
+    /// active. Nothing kept changes.
     SignIn,
     /// The broker told this pledge `superseded`: another program signed in with its key. Not an ordinary loss.
     Superseded,
@@ -421,6 +422,7 @@ impl Session {
             Err(error) => return self.unreadable(&error),
         };
         // What the broker says with `error` about this connection's own sign-in and standing, before anything else.
+        // `signin` is one answer in every phase: a link is a sign-in that lasts.
         if let ToPledge::Exchange(exchange) = &message
             && let Message::Error(error) = &**exchange
         {
@@ -428,7 +430,7 @@ impl Session {
             match error.error {
                 ErrorCode::Superseded => return Err(End::Superseded),
                 ErrorCode::Blocked if self.phase != Phase::Ready => return Err(End::Blocked),
-                ErrorCode::Signin if self.phase != Phase::Ready => return Err(End::SignIn),
+                ErrorCode::Signin => return Err(End::SignIn),
                 _ => {}
             }
         }
@@ -825,6 +827,11 @@ pub fn start(
                                 Session::new(Arc::clone(&shared), Arc::clone(&thread_link), Arc::clone(&cfg), binding);
                             let result = session.run(&mut transport, &rx);
                             signed_in = session.signed_in;
+                            // A sign-in that was taken ends an earlier refusal: the next one is news. Not so for
+                            // `superseded`: two pledges with one key sign in in turn.
+                            if signed_in && !matches!(result, Err(End::Superseded)) {
+                                paused_for = None;
+                            }
                             if let Some(failure) = result.as_ref().err().and_then(LinkFailure::of_end) {
                                 thread_link.note_failure(failure, shared.now().unix());
                             }
@@ -866,9 +873,6 @@ pub fn start(
                         eprintln!("pledge: cannot reach the broker: {reason}");
                     }
                 }
-            }
-            if signed_in && !paused {
-                paused_for = None;
             }
             delay =
                 if paused { PAUSE_RETRY.mul_f64(1.0 + 0.25 * jitter()) } else { backoff(delay, signed_in, jitter()) };
