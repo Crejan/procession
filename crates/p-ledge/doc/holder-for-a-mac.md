@@ -141,12 +141,14 @@ question, of whatever then runs under the process id that last connected,
 sent, received or polled on the connecting socket, and `exec` keeps that id.
 If the Mac's kernel does the same, the check refuses a program that connects
 and speaks as itself, and answers a program that has that process become
-pledge by `exec` while another process keeps the connection. Step 8d of the
-first signed run shows which it is; until it has, nothing here says that the
-holder answers pledge alone. What would bind the holder to pledge instead is
-asked in the draft
+pledge by `exec` while another process keeps the connection. Nothing here
+says that the holder answers pledge alone. The operator decided on
+2026-12-03 what is to bind the holder to pledge instead: the holder becomes
+a `launchd` service reached over XPC, which checks each message against
+pledge's code signing requirement. The draft
 [`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md)
-(proposed). The kernel of the macOS the owner runs was not read, and nothing
+(proposed) works it out, with the hand test that replaces the section "Who
+the holder answers" below; it is not built. The kernel of the macOS the owner runs was not read, and nothing
 was run.
 
 pledge's own check of the socket it made, that the listener is its own
@@ -243,7 +245,10 @@ steps remove them.
 
 The hand test of the ADR
 [`mac-holder-answers-only-an-allowed-caller`](../adr/mac-holder-answers-only-an-allowed-caller.md):
-the evidence before the check of a caller is trusted. These steps make no key
+the evidence before the check of a caller is trusted. **Not to be run on
+this build**: the holder over the socket is to be replaced by the holder
+under XPC ("Who it answers", above), whose build brings the hand test that
+takes this section's place. These steps make no key
 and need none: the holder refuses before the keychain. The tool's words
 (`the holder closed the connection before the version reply`,
 `the holder ended (status 2)`) are fixed; the holder's words after

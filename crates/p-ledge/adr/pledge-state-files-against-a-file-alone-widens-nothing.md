@@ -111,7 +111,7 @@ How the person clears a mismatch is Q4.
 
 **Only pledge.** Sealing and reading the seal are holder operations, so the
 seal is worth exactly what the check "only pledge talks to the holder" is
-worth (point 5; "The seal under each answer to the exec finding", below).
+worth (point 5; "The seal under the answer to the exec finding", below).
 
 ### The files and what the seal covers
 
@@ -233,22 +233,30 @@ what each step prints when that build lands:
    pledge starts with the older state and sees nothing. This is the
    measurement of the rollback; if pledge sees it, the text is corrected.
 
-### The seal under each answer to the exec finding
+### The seal under the answer to the exec finding
 
-The question how the holder knows a request comes from pledge is with the
-operator ([`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md),
-proposed; options a, b, c). The seal is one more pair of holder operations,
-so:
+The operator answered the exec finding on 2026-12-03 with c: XPC with a code
+signing requirement on the peer, the holder a `launchd` service
+([`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md),
+proposed in that form). The seal is one more pair of holder operations, so:
 
-| Exec option | What the seal is worth | How a seal request travels |
-|---|---|---|
-| a. Keep the check as built and name the gap | It stops a program that only writes files. A program of the account that runs pledge's binary in a child of its own talks to the holder as pledge and has it seal what it wrote; it need hide nothing, since it can seal again. So against the program the exec finding is about, the seal is worth nothing. What the person signs under a presence check (point 3) still needs their finger, but the same program can have the holder show a prompt in words of its own (`keys-on-a-mac.md` attack 2), so their attention is what stands | over the Unix socket of [`holder-protocol.md`](../doc/holder-protocol.md) section 2, as every operation today |
-| b. Each request as a Mach message, the sender's token in its trailer | It stops every program but pledge: the holder takes "next", "done" and "read the seal" only from a message whose audit trailer names pledge, checked per message as the exec draft has it for `sign`. Left: a fault in pledge itself, and the rollback | pledge sends the request in a Mach message on the port it handed the holder at its start, with a reply port of its own; the holder asks the kernel for the trailer, checks the token, updates the item, answers on the reply port. Only pledge holds the receive right of that reply port, so the seal pledge reads at start is the holder's |
-| c. XPC with a peer code signing requirement | as b, by Apple's own check | pledge sends an XPC message to the holder's service; XPC checks pledge's signature for each connection by the requirement the holder set; the answer comes on that connection. pledge sets a requirement for the holder too, so that a service of the same name is not taken for it (not verified that this is needed for a service in pledge's bundle) |
+- **What the seal is worth.** It stops every program but pledge: the holder
+  acts on "next", "done" and "read the seal" only in a message that XPC let
+  through against pledge's requirement, checked by the token the kernel
+  stamped on that message when it was sent, as for `sign`. Left: a fault in
+  pledge itself, the rollback, and what that draft's Q1 leaves of pledge's
+  hardened runtime. This holds once that draft's spike, step 5, and its hand
+  test have shown it.
+- **How a seal request travels.** As every request of the holder protocol
+  under c: one frame per XPC message on pledge's connection to the holder's
+  service, the answer on the same connection. pledge sets the holder's
+  requirement on that connection, so a service of the same name that another
+  program put into the person's session is never taken for the holder, and
+  the seal pledge reads at its start is the holder's.
 
-Under a, building the seal meets the principle as its words go ("a file
-alone") and stops nothing more. This text therefore orders the seal after b
-or c (point 5); under a it would not be built.
+Under a, which the operator did not choose, building the seal would have met
+the principle as its words go ("a file alone") and stopped nothing more;
+that is why point 5 puts the seal after the exec finding.
 
 ### The narrowing's placement beside the seal
 
@@ -257,13 +265,13 @@ pledge verified since it started; places read from `services.json` are not
 used until the broker carries the entry again. Is it still needed beside the
 seal?
 
-- **On a Mac, until the seal stands on b or c: yes.** Today a writer of
+- **On a Mac, until the seal stands on the holder under c: yes.** Today a writer of
   `services.json` alone swaps the places of a real service's parameters, and
   a narrowed name holds the wrong parameter, asked or automatic, also under
   the automatic ceiling as it is now (this draft as of `89645fd`, "The
   narrowable places in `services.json`"). The piece needs no holder, no format and no decision;
   it holds against a writer alone today, whatever the exec finding becomes.
-- **On a Mac, once the seal stands on b or c: no longer for a written file,**
+- **On a Mac, once the seal stands on the holder under c: no longer for a written file,**
   since a written `services.json` stops pledge. It still stands where the
   seal does not see: an older genuine entry put back with the whole
   keychain (the rollback below) is not used until the broker carries the
@@ -279,7 +287,7 @@ needed on a Mac now, and it stays of use beside the seal.
 
 ### What is left
 
-With the seal built on b or c, and point 3:
+With the seal built on the holder under c, and point 3:
 
 1. **A rollback the holder cannot see.** A program of the account that has
    kept a copy of the login keychain file and of pledge's directory puts both
@@ -316,7 +324,7 @@ With the seal built on b or c, and point 3:
    directory can read the keys and sign without pledge. pledge says so when
    it starts (`SPEC.md` section 8). Nothing of this draft is built for the
    holder in files; pledge without a holder that seals runs as now.
-6. **Until b or c and the seal are built**, everything the earlier text
+6. **Until the holder under c and the seal are built**, everything the earlier text
    found stays: an admission written into `programs.json`, a lost narrowing,
    the anchors without the person's signature, and the places (until the
    piece above is built).
@@ -347,6 +355,15 @@ holder keeps, not the key that made it.
 **Recommendation: c.** a gives what point 2 asks except the rollback and a
 delete that stops pledge, with nothing new to build in the keychain; b is a
 move of the whole holder and wants its own spike and draft.
+
+**Under the exec finding's c** the question and the recommendation stay.
+What changes is part of b's cost: the holder is started by `launchd` from a
+property list, which can name the program inside an app-like bundle as
+well as a bare one, so moving the holder into a bundle with a provisioning
+profile no longer changes who starts it or how pledge reaches it. The
+bundle, the profile, the move of every item and the spike stay. That a
+launch agent of the person's GUI session counts as the "user login context"
+the data protection keychain needs is read, not run.
 
 #### Q3. Is a block signed with the person's key
 
@@ -410,12 +427,13 @@ operator's point 5.
 2. **Q4 b of the earlier text**, already in the polecat pool: the one-time
    rebuild of `own-keys.json` from the record goes.
 
-**After b or c of the exec finding is built and the operator's hand test of
-it has passed:**
+**After the holder under c is built and the operator's hand test of it has
+passed** (pieces 1 to 6 of
+[`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md)):
 
 3. **The seal in the holder** (Mac): the operations "next", "done" and "read
    the seal" in [`holder-protocol.md`](../doc/holder-protocol.md) (a new
-   version), the item with its label and tag, in the transport b or c sets;
+   version), the item with its label and tag, over XPC as that draft sets it;
    the fake holder and the test tool follow. In the keychain Q2 chooses.
 4. **The seal in pledge**: every write of the eight files through "next",
    write, "done"; the check at start; `state-not-sealed` in the record; a
@@ -446,16 +464,15 @@ it has passed:**
 11. **If Q5 b**: its own draft.
 
 Pieces 6 and 7 do not rest on the holder's check of its caller and could be
-built before b or c; under a they protect only as far as the person reads
-the prompt (above). They are ordered after b or c because the operator's
+built before the holder under c; without it they protect only as far as the
+person reads the prompt (above). They are ordered after it because the operator's
 point 5 puts the whole direction there.
 
 ### What waits on it
 
 The acceptance of
 [`city-mail-as-a-procession-service`](../../../doc/adr/city-mail-as-a-procession-service.md),
-whose raising of the automatic ceiling already waits on b or c of the exec
-finding; a raised automatic ceiling with a narrowing waits on piece 1 as
+whose raising of the automatic ceiling already waits on the holder under c; a raised automatic ceiling with a narrowing waits on piece 1 as
 well.
 
 ### What the pages say when it is decided
@@ -479,8 +496,8 @@ Nothing was run; no step on a Mac was taken.
   was seen on 2026-12-01.
 - That a program of the account can put back `login.keychain-db`, and that
   the system then uses it: expected, not seen (hand check, step 3).
-- How the seal request travels under b and c rests on the exec draft, which
-  is itself read from documentation and not run.
+- How the seal request travels under c rests on the exec draft, which is
+  itself read from documentation and not run.
 - The list of files is from the code at `df130f1`; a file opened elsewhere
   than in the places named was looked for by name and not found.
 - Whether the `.new` files of an interrupted write are read at start: not

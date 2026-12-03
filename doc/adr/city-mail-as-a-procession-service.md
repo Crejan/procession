@@ -610,7 +610,7 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 1 | calls, requests, approvals, ratings, deadlines, the record | yes | built |
 | 2 | the broker `page` | yes: the Mac and the guest are two machines | built; never run on a host |
 | 2 | keys in the Secure Enclave, presence check, the dialog window | yes (Q4) | the key holder and the dialog program are built; run once, signed by hand; not in a release's archive or package |
-| 2 | the key holder answers only pledge, by the caller's audit token | yes, before any automatic send | not built |
+| 2 | the key holder answers only pledge, by the audit token of each message, checked by XPC | yes, before any automatic send | not built (a check over a socket is built and does not hold against `exec`) |
 | 2 | programs identified by code signature | no for the MVP | not built |
 | 3 | persons' certificates from the site CA, `pledge setup` from a site bundle | yes, as the first cut has them | built |
 | 3 | R10 at the broker, the group job, renewals | no: the service checks the person itself | not built |
@@ -686,11 +686,13 @@ others are runs and hand checks.
    narrowings go into the grant's bytes. Needs 3, 7 and the grant's digest.
 9. **The key holder answers only pledge** (`crates/p-ledge`, as
    [`mac-holder-answers-only-an-allowed-caller`](../../crates/p-ledge/adr/mac-holder-answers-only-an-allowed-caller.md)
-   decides), and the operator's hand test of it: a tool that connects and
-   becomes the signed one by `exec` is refused. Then a second hand check
+   decides, over XPC as the operator decided on 2026-12-03 and
+   [`mac-holder-binds-each-request-to-pledge`](../../crates/p-ledge/adr/mac-holder-binds-each-request-to-pledge.md)
+   works out), and the operator's hand test of it: a tool that sends a
+   request and becomes the signed one by `exec` is refused. Then a second hand check
    with a raised automatic ceiling: a send to the mayor passes unasked, a
    send to another recipient is refused with `parameter-not-delegated`, a
-   reply to a sender outside the narrowing is refused, a key holder started
+   reply to a sender outside the narrowing is refused, a key holder reached
    by another program signs nothing; then the entry's automatic ceiling or narrowing is edited in
    `delegations.json` and pledge started again, and the next send is refused
    `unavailable` and pledge says once that the entry was changed. Until this step the operator does not raise the ceiling for this
