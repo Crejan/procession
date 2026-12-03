@@ -233,10 +233,10 @@ ceiling for the service, as that draft already says for the allowlist.
 - **Step 7** (p-act and the broker: the service entry's narrowable
   positions) landed without the certificate's change. That change is a piece
   of its own, before pledge's: the extension in section 3.1, the grant's
-  canonical bytes, p-act's reader. The broker and every service take it by
-  rebuilding, before any pledge issues such a certificate: a pledge of this
-  version breaks a broker or service of the version before, whose reader
-  refuses any extension but `groups@procession`
+  canonical bytes, p-act's reader. The broker, every service and `pact` take
+  it by rebuilding, before any pledge issues such a certificate: a pledge of
+  this version breaks a broker, a service or a `pact` of the version before,
+  whose reader refuses any extension but `groups@procession`
   (`crates/p-act/src/sign.rs`, the error "only `groups@procession` is
   allowed").
 - **pledge's part** writes the salt and the extension at issuing, checks the
@@ -295,3 +295,11 @@ Nothing here was run, and no macOS step was taken:
   "the allowlist", it means that check. The decision is unchanged.
 - 2026-12-03: under Q1, option c, "and as the allowlist's stored item would
   be" was removed: there is no stored item. The decision is unchanged.
+- 2026-12-03: under Consequences, "For the order of the MVP's steps", `pact`
+  was added to what takes the format piece by rebuilding: it judges the
+  certificate in its bundle with the same reader
+  (`crates/p-act/src/pact/bundle.rs`). Run: a `pact` built from the commit
+  before the format piece refused a bundle pledge issued with
+  `grant@procession`; one built after it took the bundle. Where this ADR
+  names the broker and the services as what must be rebuilt, `pact` belongs
+  to them. The decision is unchanged.
