@@ -1162,15 +1162,26 @@ release (approval system, section 9).
 
 ## Open questions
 
-Found when the contract was built; none is decided.
+Found when the contract was built; none is decided. Each has proposed text.
 
 - An adapter has one `describe`, so an action's schema cannot hold choices
   that differ by resource or caller (10.2: `session` from the resource's
   `dcv.sessions`, `as` from the caller and `dcv.accounts`). With what is
   built such a parameter can only be a string the adapter checks, shown as a
-  text field.
+  text field. Proposed: an action names, per string parameter, the sources
+  of its choices (the resource's settings at a JSON pointer, the holder, the
+  caller), and the core fills and checks them from the register
+  ([`an-actions-choices-come-from-the-register`](../../doc/adr/an-actions-choices-come-from-the-register.md),
+  status proposed).
 - 10.2's action `adopt` has no way to ask the core to adopt. As built the
   core's own page offers on drift to record the person as holder, and an
-  adapter declares no such action.
+  adapter declares no such action. Proposed, as 3.3 and 10.3 already have
+  it: adopt is the core's operation, offered on drift from `foreign_holder`;
+  the row `adopt` of the table in 10.2 goes, and the dcv adapter declares
+  three actions. The contract does not change.
 - 7.3 names exit 2 and failures for an event and not exit 1. As built a
-  refused event needs attention at once.
+  refused event needs attention at once. Proposed: exit 1 on an event means
+  "never", needs attention at once and holds back later rows as built, and
+  an administrator may retry it or set it aside
+  ([`a-refused-event-needs-attention-and-an-administrator-may-set-it-aside`](adr/a-refused-event-needs-attention-and-an-administrator-may-set-it-aside.md),
+  status proposed).
