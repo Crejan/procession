@@ -45,9 +45,28 @@ The operator answered on 2026-12-03, in their words:
 > Q4: b, the one-time rebuild of own-keys.json from the record goes. No
 > installation of the builds of 2026-12-01 has keys that must stay.
 
-This text works the direction out. What it leaves to the operator is in "The
-questions". Q4 b is built by its own work; below it changes only what the
-record is read for.
+An earlier text of this draft worked the direction out and asked five
+questions ("The questions", below). The operator answered them on
+2026-12-03, 22:00 UTC, verbatim:
+
+> Q1: a, the holder seals with its own secret; no new key.
+> Q2: b, the data protection keychain, as Apple intends it: the holder moves
+> into an app-like bundle with a Developer ID provisioning profile, and this
+> is done together with the move to XPC (my choice c on the exec finding), one
+> restructuring of the holder, not two. The experiment on my Mac comes first;
+> the steps for it, complete, from the designer.
+> Q3: a, a block is sealed, not signed; an admission and the lifting of a
+> block are signed.
+> Q4: b, a file that does not match is set aside under a presence check and
+> kept for inspection; config.json and own-keys.json only through a new setup.
+> Q5: a, named in keys-on-a-mac.md, not closed.
+
+This text is the design with those answers. The restructuring of the holder
+that Q2 b asks for, together with XPC, is
+[`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md)
+(proposed), with the experiment on the operator's Mac that comes first. Q4 b
+of the earlier text is built (procession `6068ee3`); below it changes only
+what the record is read for.
 
 The measure stays the earlier one: what somebody who can write a state file
 can make pledge sign, sign without asking, or put to the person, that no
@@ -62,22 +81,23 @@ so a file it writes counts from pledge's next start.
 content as pledge last wrote it: per file its name and the SHA-256 of its
 bytes (for the record, its last entry; below), and one counter over all of
 them that rises with each write. The holder keeps the latest seal in one
-keychain item, outside pledge's directory, and nowhere else; pledge keeps no
-seal file of its own. Holding the latest seal itself is what makes a file
+item of the data protection keychain under the holder's access group
+(Q2 b), outside pledge's directory, and nowhere else; pledge keeps no seal
+file of its own. Holding the latest seal itself is what makes a file
 put back from an older state show: its digest is not the one the holder
 keeps.
 
-**The seal key.** The operator's point 1 asks for a seal key that does not
+**The seal key** (Q1 a, decided). The operator's point 1 asks for a seal key that does not
 ask. The holder already has one: its own secret (32 random bytes, in a
 keychain item only the holder can read; `keys-on-a-mac.md` section 2 and
 attack 15), with which it tags every item it makes. The item that keeps the
 latest seal is tagged with it like every other item, under a label of its
-own, so that a tag for a key's item is never a seal. An item put in its
-place by another program carries no good tag, and pledge stops as for a
-mismatch. A separate key is possible and is Q1 below; it adds nothing that
-the item's tag does not already give, because the latest seal must stay in
-the keychain anyway (point 2), and it would be the fifth key that the
-accepted
+own, so that a tag for a key's item is never a seal. In the holder's group
+no other program can put an item in its place; one that the identity signed
+as the holder could (attack 6), and its item carries no good tag unless it
+also read the secret, which it then can. There is no separate seal key: it
+would add nothing that the item's tag does not already give, and it would be
+the fifth key that the accepted
 [`presence-for-acts-without-a-signature`](presence-for-acts-without-a-signature.md)
 refused ("No fifth key").
 
@@ -107,7 +127,7 @@ a crash from looking like a written file.
   every file. No seal item and no keys is a new state, and the first write
   makes the first seal.
 
-How the person clears a mismatch is Q4.
+How the person clears a mismatch is Q4 b ("Clearing a mismatch", below).
 
 **Only pledge.** Sealing and reading the seal are holder operations, so the
 seal is worth exactly what the check "only pledge talks to the holder" is
@@ -126,7 +146,7 @@ named in `src/paths.rs`. Not run.
 | `services.json` | the service entries pledge verified against `broker.ssh_ca`, as verified values with the narrowable places among them, and what they were verified for (`SPEC.md` section 4, "The store") | every byte, the places and each entry's `at` included | nothing: an entry is the service's statement, signed by its key; see "The narrowing's placement beside the seal" |
 | `delegations.json` | each delegation: its grant, `withdrawn`, `last_asked`, `other_service_refused` | every byte | the grant is covered already, by the digest in the agent's certificate (the principle's ADR); the seal adds a withdrawal, the notes and a deleted entry, which the digest does not cover (`keys-on-a-mac.md` attack 17) |
 | `answers.jsonl` | `used` and `answer` lines (`src/answers.rs`, module text) | every byte after each append and after the compaction at open | nothing: an `approved` answer is of use to a service only if the person's key signed exactly its request (`crates/p-act/src/sign.rs`, `verify_approval`) |
-| `programs.json` | per program `admitted` or `blocked` (`src/shared.rs`, `load_programs`) | every byte | each admission and each lift of a block, by the delegation key under a presence check (Q1 b, decided); a block, Q3 |
+| `programs.json` | per program `admitted` or `blocked` (`src/shared.rs`, `load_programs`) | every byte | each admission and each lift of a block, by the delegation key under a presence check (Q1 b of the earlier text); a block is sealed, not signed (Q3 a) |
 | `own-keys.json` | the public half, purpose and protection of each key pledge made (`SPEC.md` section 2) | every byte | nothing new: each key is the person's own and the site certifies the lower ones |
 | `broker-state.json` | restrictions, certificates (verified again when loaded), the person's groups (shown, never trusted) (`src/broker_state.rs`, module text) | every byte | nothing: what it keeps narrows or is verified again |
 | `record.jsonl` | what pledge did, as a hash chain ([`record-is-a-chain-of-raw-lines`](record-is-a-chain-of-raw-lines.md)) | its last entry's `seq` and hash, after each append; after a trim, also the first entry. The chain holds what lies before the last entry: a record rewritten from an earlier point no longer ends in the sealed entry | nothing |
@@ -208,45 +228,98 @@ program with -34018 (`mac-key-handles-in-the-keychain`, Context).
 | change or replace it | it can delete the item and add one of its own; the new one has no good tag, and pledge stops: seen | refused by Apple's text |
 | delete it | it can, without a prompt: pledge stops where keys exist (point 2). Seen, not unnoticed; a denial of pledge, not a widening | refused by Apple's text |
 | put back an older copy of the item alone | it cannot make the older item again (it cannot read it to copy it); a copy of the whole keychain file is the next row | not stated |
-| put back an older copy of the whole keychain file, with pledge's directory | expected to be possible: both are files of the account. The holder then sees an older state that matches its older seal. Not seen; whether a running `securityd` takes a file put back, and whether a file of macOS 26.4 opens with its protected entropy file, is the hand check below | not stated where the store lies or whether it can be put back |
+| put back an older copy of the whole keychain file, with pledge's directory | expected to be possible: both are files of the account. The holder then sees an older state that matches its older seal. Not seen; whether a running `securityd` takes a file put back, and whether a file of macOS 26.4 opens with its protected entropy file, is not measured (below) | not stated where the store lies or whether it can be put back |
 
 So the form that lets no other program read, replace or delete the entry is,
-by Apple's text, the data protection keychain. It needs the holder in an
-app-like bundle with a provisioning profile, which pledge does not have
-(way B is today only the fallback if the calls of way A go). The file-based
-keychain, with the tag, already lets no change go unnoticed: a read is
-refused, a replacement fails the tag, a delete stops pledge. What neither
-closes by what Apple states is an older copy of the whole store; that is the
-rollback below. Q2 asks which form.
+by Apple's text, the data protection keychain. **Decided (Q2 b): the latest
+seal lives there**, in the holder's access group, as every other item of the
+holder once it is restructured
+([`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md),
+"The data protection keychain"). There is no file-based seal before it: the
+seal is built on the restructured holder only.
+
+What that does to attack 15 of [`keys-on-a-mac.md`](../doc/keys-on-a-mac.md)
+(the earlier text's "gap 15"), for the seal and for every key:
+
+- **a delete** by another program is refused, so a deleted seal where keys
+  exist is no longer something any program of the account can cause; pledge
+  still stops on it (point 2), for the case that does remain (a program the
+  identity signed as the holder, attack 6);
+- **a plant**, of a seal, a key or a secret of the holder's own, is refused
+  by the group; the tag stays as a second line;
+- **what stays open** is attack 6 (the identity signs a program as the
+  holder, with the holder's profile, and that program is in the group) and
+  the rollback below, which Apple's text does not speak to for either
+  keychain.
+
+That the group refuses another program is what the experiment of that
+draft shows on the operator's Mac (its steps E6 to E8) before anything of
+this is built.
 
 **The hand check** (the operator's, on a Mac, on the build that lands the
 seal; nothing of it was run). Named here, written out with every option and
 what each step prints when that build lands:
 
-1. Another program (the unsigned test tool) deletes the seal's item while
-   pledge is stopped; pledge, started, names every file and does not go on.
-2. It adds an item of its own under the seal's label; the same.
-3. A copy of `~/Library/Keychains/login.keychain-db` and of pledge's
-   directory is made; pledge writes (an admission) and is stopped; the test
-   tool, running as the person, puts both copies back while the person is
-   logged in; the person logs out, logs in and starts pledge. Expected by this text:
-   pledge starts with the older state and sees nothing. This is the
-   measurement of the rollback; if pledge sees it, the text is corrected.
+1. Another program (the unsigned test tool) tries to read, change and
+   delete the seal's item, and to add one under its label in the holder's
+   group, while pledge is stopped: each is refused; pledge, started, goes on
+   as before.
+2. A state file is changed by hand while pledge is stopped (a line added to
+   `programs.json`); pledge, started, names that file, records
+   `state-not-sealed` and does not go on; clearing it (Q4 b, below) sets it
+   aside and pledge goes on without it.
+
+A deleted seal where keys exist is shown by the tests against the fake
+holder, not on a Mac: no program but the holder can delete it there.
+
+**The rollback is not measured on the operator's account.** Putting back an
+older copy of the keychain would put back every password of that account.
+If it is ever measured, then in a macOS user account made only for it; Q5 a
+names it either way.
+
+### Clearing a mismatch (Q4 b)
+
+A file whose digest the seal does not hold is set aside, never taken:
+
+- `pledge serve` names every file that does not match and does not go on.
+  The person clears with `pledge state clear` (no argument), which shows the
+  files' names and asks for presence through the holder, with the words
+  `set aside the state files that pledge did not write`.
+- After the presence check, each such file is renamed in pledge's directory
+  to its name followed by `.set-aside-` and the time in UTC, kept there for
+  a look, and never read by pledge again. The record gets `state-set-aside`
+  with each file's name, its digest and its new name.
+- pledge then goes on without the file: without `answers.jsonl`,
+  `programs.json`, `broker-state.json` or `services.json` it starts as with
+  a new one (it asks again, and takes the entries and restrictions the
+  broker carries at the next sign-in); without `delegations.json` the
+  requests of running agents are refused until they are started again (not
+  verified); a record that does not match is set aside and a new chain
+  starts with an entry naming the old one's last hash.
+- `config.json` and `own-keys.json` are not cleared this way: pledge says
+  that they need a new setup, and `pledge setup` again is the only way on.
+  A new setup sets aside every file and starts a new seal.
+- The holder seals what pledge then writes as for any write.
+
+The command's name and the words are this draft's; `../SPEC.md` section 7
+takes them when piece 12 below is built.
 
 ### The seal under the answer to the exec finding
 
 The operator answered the exec finding on 2026-12-03 with c: XPC with a code
 signing requirement on the peer, the holder a `launchd` service
 ([`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md),
-proposed in that form). The seal is one more pair of holder operations, so:
+proposed in that form, now together with the bundle, the profile and the
+data protection keychain of Q2 b). The seal is one more pair of holder
+operations, so:
 
 - **What the seal is worth.** It stops every program but pledge: the holder
   acts on "next", "done" and "read the seal" only in a message that XPC let
   through against pledge's requirement, checked by the token the kernel
   stamped on that message when it was sent, as for `sign`. Left: a fault in
   pledge itself, the rollback, and what that draft's Q1 leaves of pledge's
-  hardened runtime. This holds once that draft's spike, step 5, and its hand
-  test have shown it.
+  hardened runtime. This holds once that draft's spike, step 5, its
+  experiment and its hand test have shown it.
 - **How a seal request travels.** As every request of the holder protocol
   under c: one frame per XPC message on pledge's connection to the holder's
   service, the answer on the same connection. pledge sets the holder's
@@ -265,69 +338,59 @@ pledge verified since it started; places read from `services.json` are not
 used until the broker carries the entry again. Is it still needed beside the
 seal?
 
-- **On a Mac, until the seal stands on the holder under c: yes.** Today a writer of
-  `services.json` alone swaps the places of a real service's parameters, and
-  a narrowed name holds the wrong parameter, asked or automatic, also under
-  the automatic ceiling as it is now (this draft as of `89645fd`, "The
-  narrowable places in `services.json`"). The piece needs no holder, no format and no decision;
-  it holds against a writer alone today, whatever the exec finding becomes.
-- **On a Mac, once the seal stands on the holder under c: no longer for a written file,**
-  since a written `services.json` stops pledge. It still stands where the
-  seal does not see: an older genuine entry put back with the whole
-  keychain (the rollback below) is not used until the broker carries the
-  current one. It costs one verification per entry with places per start.
+It is built (procession `9fa1582`). What it does beside the seal:
+
+- **On a Mac, once the seal stands on the restructured holder: no longer for
+  a written file,** since a written `services.json` stops pledge. It still
+  stands where the seal does not see: an older genuine entry put back with
+  the whole keychain (the rollback below) is not used until the broker
+  carries the current one. It costs one verification per entry with places
+  per start.
 - **On Linux: it gains nothing.** The holder in files keeps the keys in
   `keys/` of the same directory (`src/paths.rs` line 57), so whoever can
   write `services.json` can read the key for automatic approvals and sign
   without pledge. The code is the same on both, so it costs nothing to have
   it there.
 
-**For the mayor:** the hold on that build can be lifted. It is small, it is
-needed on a Mac now, and it stays of use beside the seal.
-
 ### What is left
 
-With the seal built on the holder under c, and point 3:
+With the seal built on the restructured holder, and point 3:
 
-1. **A rollback the holder cannot see.** A program of the account that has
-   kept a copy of the login keychain file and of pledge's directory puts both
-   back. The holder's latest seal is then the older one, and the files match
-   it. pledge runs with that older state. What it brings back: an admission
-   the person later turned into a block (the admission still carries the
-   person's signature), an older anchor the person signed at an earlier
-   setup, an older `services.json` (the narrowing's piece keeps its places
-   from use), `used` lines and restrictions that came later are gone (a
-   service's own store and the broker still refuse), a delegation withdrawn
-   later (its certificate ends within 24 h; the broker holds a withdrawal it
-   has stored). It also brings back the handles of keys retired after the
-   copy, which `keys-on-a-mac.md` already says ("Deleting is not blocking").
+1. **A rollback the holder cannot see** (Q5 a: named in `keys-on-a-mac.md`,
+   not closed). A program of the account that has kept a copy of the
+   keychain's store and of pledge's directory puts both back. Where the data
+   protection keychain's store lies, and whether a program of the account
+   can copy it and put it back so that the system uses it, Apple's text read
+   does not state, and nothing here measures it. If it can, the holder's
+   latest seal is then the older one, and the files match it. pledge runs
+   with that older state. What it brings back: an admission the person
+   later turned into a block (the admission still carries the person's
+   signature), an older anchor the person signed at an earlier setup, an
+   older `services.json` (the narrowing's piece keeps its places from use),
+   `used` lines and restrictions that came later are gone (a service's own
+   store and the broker still refuse), a delegation withdrawn later (its
+   certificate ends within 24 h; the broker holds a withdrawal it has
+   stored). It also brings back the handles of keys retired after the copy,
+   which `keys-on-a-mac.md` already says ("Deleting is not blocking").
    Everything that comes back is a state pledge itself once wrote: what the
-   person decided earlier and changed later, and what was signed then. Expected, not seen: the hand check's step 3. What would close it:
-   a counter outside the account, such as the broker keeping the latest seal
-   counter of each person and refusing a sign-in with an older one; not
-   proposed here, Q5.
-2. **A secret planted in place of the holder's** (`keys-on-a-mac.md` attack
-   15) in the file-based keychain. It ends every key the person had, so
-   pledge stops (keys of its own in `own-keys.json` that the holder no longer
-   lists) and the person must set up again with new keys an administrator
-   enters. A program that does that and then writes a whole state of its own,
-   sealed with its secret, has a pledge the site does not know; the site's
-   entry of the person's keys stands against it (Q4 c of the earlier text).
-   The data protection keychain (way B) would close the planting itself, by
-   Apple's text.
-3. **A deleted seal.** In the file-based keychain any program of the account
-   can delete the item and so stop pledge until the person sets it up again
-   or clears it (Q4). Seen, not unnoticed; it narrows.
-4. **A fault in pledge itself**, and the developer identity
-   (`keys-on-a-mac.md` attacks 4 and 6), as today.
-5. **Linux.** Keys in files, no seal, as today: whoever can write the state
+   person decided earlier and changed later, and what was signed then. What
+   would close it: a counter outside the account, such as the broker keeping
+   the latest seal counter of each person and refusing a sign-in with an
+   older one (Q5 b, not chosen).
+2. **The developer identity** (`keys-on-a-mac.md` attack 6): a program the
+   identity signs as the holder, with the holder's profile, is in the
+   holder's group, reads the secret, and can write a seal and items that
+   pass. The planting of attack 15 by any other program is closed by the
+   group (above).
+3. **A fault in pledge itself** (`keys-on-a-mac.md` attack 4), as today.
+4. **Linux.** Keys in files, no seal, as today: whoever can write the state
    directory can read the keys and sign without pledge. pledge says so when
    it starts (`SPEC.md` section 8). Nothing of this draft is built for the
    holder in files; pledge without a holder that seals runs as now.
-6. **Until the holder under c and the seal are built**, everything the earlier text
-   found stays: an admission written into `programs.json`, a lost narrowing,
-   the anchors without the person's signature, and the places (until the
-   piece above is built).
+5. **Until the restructured holder and the seal are built**, everything the
+   earlier text found stays: an admission written into `programs.json`, a
+   lost narrowing, and the anchors without the person's signature. This is
+   the state of what is built, not a state designed to last.
 
 ### The questions
 
@@ -344,6 +407,8 @@ The operator decided the direction; these are what it leaves open.
 does not, because what makes an older or a written seal fail is the item the
 holder keeps, not the key that made it.
 
+**Decided: a.**
+
 #### Q2. Which keychain keeps the latest seal
 
 | Option | What it costs | What it protects | What it leaves open |
@@ -355,6 +420,9 @@ holder keeps, not the key that made it.
 **Recommendation: c.** a gives what point 2 asks except the rollback and a
 delete that stops pledge, with nothing new to build in the keychain; b is a
 move of the whole holder and wants its own spike and draft.
+
+**Decided: b**, together with XPC as one restructuring of the holder, the
+experiment on the operator's Mac first.
 
 **Under the exec finding's c** the question and the recommendation stay.
 What changes is part of b's cost: the holder is started by `launchd` from a
@@ -381,6 +449,8 @@ narrows and asks nothing").
 **Recommendation: a.** A signature shows that the person widened something;
 on a block it adds a prompt and protects nothing the seal does not.
 
+**Decided: a.**
+
 #### Q4. What clearing a mismatch does
 
 | Option | What it costs | What it protects | What it leaves open |
@@ -391,6 +461,8 @@ on a block it adds a prompt and protects nothing the seal does not.
 **Recommendation: b.** A mismatch means that something other than pledge
 wrote; a person under a prompt cannot judge the file, and b takes nothing
 from it.
+
+**Decided: b** ("Clearing a mismatch", above).
 
 #### Q5. The rollback
 
@@ -403,77 +475,82 @@ from it.
 rollback closed: it reaches into the broker and the sign-in, and everything
 that comes back is a state pledge once wrote.
 
+**Decided: a.**
+
 ## Decision
 
 Decided by the operator on 2026-12-03: Q1 b of the earlier text (an
 admission is signed with the person's key under a presence check), the seal
-as directed in points 1 to 5, and Q4 b of the earlier text. To be decided:
-Q1 to Q5 above. Recommended: Q1 a, Q2 c, Q3 a, Q4 b, Q5 a.
+as directed in points 1 to 5, Q4 b of the earlier text, and on 2026-12-03,
+22:00 UTC, the five questions above:
+
+- **Q1 a**: the holder tags the seal's item with its own secret; no new key.
+- **Q2 b**: the latest seal lives in the data protection keychain, in the
+  holder's access group; the holder moves into an app-like bundle with a
+  Developer ID provisioning profile together with the move to XPC, one
+  restructuring
+  ([`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md)),
+  and the experiment on the operator's Mac comes first.
+- **Q3 a**: a block is sealed, not signed; an admission and the lifting of a
+  block are signed with the delegation key under a presence check.
+- **Q4 b**: a file that does not match is set aside under a presence check
+  and kept for a look; `config.json` and `own-keys.json` only through a new
+  setup ("Clearing a mismatch").
+- **Q5 a**: the rollback is named in `keys-on-a-mac.md`, not closed.
 
 ## Consequences
 
 ### The build, in order
 
-Each piece is one piece of work. The order after the exec finding is the
-operator's point 5.
+The numbers go on from the pieces of
+[`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md)
+(1 to 9: the spike, its run, the experiment's tool, its run, the
+restructured holder, pledge under c, the first approval on a Mac, the hand
+test, the package's part). Built already of this draft: the narrowing's
+placement (procession `9fa1582`) and the end of the one-time rebuild of
+`own-keys.json` (procession `6068ee3`). Each piece below is one piece of
+work and waits on that draft's piece 8 (the operator's point 5), and on the
+one before it unless it says otherwise.
 
-**Now, independent of the exec finding:**
-
-1. **The narrowing's placement** (above): places read from `services.json`
-   are held as not verified in this run; a carried entry with the same `at`
-   as such an entry is verified and taken; a request under a narrowing of
-   that service is `unavailable` until then, and `agents start` offers no
-   narrowing for it. `SPEC.md` section 4, "The store" and "Narrowings".
-2. **Q4 b of the earlier text**, already in the polecat pool: the one-time
-   rebuild of `own-keys.json` from the record goes.
-
-**After the holder under c is built and the operator's hand test of it has
-passed** (pieces 1 to 6 of
-[`mac-holder-binds-each-request-to-pledge`](mac-holder-binds-each-request-to-pledge.md)):
-
-3. **The seal in the holder** (Mac): the operations "next", "done" and "read
-   the seal" in [`holder-protocol.md`](../doc/holder-protocol.md) (a new
-   version), the item with its label and tag, over XPC as that draft sets it;
-   the fake holder and the test tool follow. In the keychain Q2 chooses.
-4. **The seal in pledge**: every write of the eight files through "next",
-   write, "done"; the check at start; `state-not-sealed` in the record; a
-   missing item where keys exist stops pledge; nothing of it with the holder
-   in files. `SPEC.md` sections 6 (record), 7 (structure) and 8 (platforms).
-5. **Clearing a mismatch**, by Q4, under a presence check; setting pledge up
-   again clears every file. `SPEC.md` section 7.
-6. **The person's signature on decisions about programs**: an admission and
-   a lift of a block (and a block, if Q3 b) signed by the delegation key
-   under a presence check, over the program's identity and the word, under
-   a namespace of its own; verified when `programs.json` is loaded; a line
-   without a good signature is unknown; every present admission is asked
-   once more. `SPEC.md` section 3. That the holder's `sign` takes data that
-   is no certificate: its request carries any `data`
-   ([`holder-protocol.md`](../doc/holder-protocol.md) section 4), not tried
-   for this use.
-7. **The anchors signed at setup**: after the delegation key is made, the
-   setup has it sign `broker` and `hosts` under the presence check that
-   setup asks for; pledge checks the signature at each start and does not
-   start on a mismatch. `SPEC.md` section 7, points 1 to 3.
-8. **The pages**: `keys-on-a-mac.md` section 2 (the seal's item), section 4
-   (attack 15 with the seal, attack 17's "What is left", a row for the
-   rollback, a row for a deleted seal); `holder-for-a-mac.md` with the hand
-   check above.
-9. **The operator's hand check** on the build of 3 to 7, as above.
-10. **If Q2 b or c**: the spike for the data protection keychain, then its
-    own draft.
-11. **If Q5 b**: its own draft.
-
-Pieces 6 and 7 do not rest on the holder's check of its caller and could be
-built before the holder under c; without it they protect only as far as the
-person reads the prompt (above). They are ordered after it because the operator's
-point 5 puts the whole direction there.
+10. **The seal in the holder** (Mac): the operations "next", "done" and
+    "read the seal" in [`holder-protocol.md`](../doc/holder-protocol.md) (a
+    new version), the item in the holder's group with its label and tag,
+    over XPC as that draft sets it; the fake holder and the test tool
+    follow.
+11. **The seal in pledge**: every write of the eight files through "next",
+    write, "done"; the check at start; `state-not-sealed` in the record; a
+    missing item where keys exist stops pledge; nothing of it with the
+    holder in files. `SPEC.md` sections 6 (record), 7 (structure) and 8
+    (platforms). With 10.
+12. **Clearing a mismatch** (Q4 b), as "Clearing a mismatch" says;
+    `state-set-aside` in the record; setting pledge up again sets aside
+    every file. `SPEC.md` section 7.
+13. **The person's signature on decisions about programs**: an admission and
+    a lift of a block signed by the delegation key under a presence check,
+    over the program's identity and the word, under a namespace of its own;
+    verified when `programs.json` is loaded; a line without a good signature
+    is unknown; every present admission is asked once more. A block is
+    sealed only (Q3 a). `SPEC.md` section 3. That the holder's `sign` takes
+    data that is no certificate: its request carries any `data`
+    ([`holder-protocol.md`](../doc/holder-protocol.md) section 4), not tried
+    for this use. Waits on 8, not on 10 to 12.
+14. **The anchors signed at setup**: after the delegation key is made, the
+    setup has it sign `broker` and `hosts` under the presence check that
+    setup asks for; pledge checks the signature at each start and does not
+    start on a mismatch. `SPEC.md` section 7, points 1 to 3. Waits on 8, not
+    on 10 to 13.
+15. **The pages**: `keys-on-a-mac.md` section 2 (the seal's item in the
+    group), section 4 (attack 15 with the group and the seal, attack 17's
+    "What is left", a row for the rollback, named and not closed (Q5 a));
+    `holder-for-a-mac.md` with the hand check above. With 10 to 14.
+16. **The operator's hand check** on the build of 10 to 14, as above.
 
 ### What waits on it
 
 The acceptance of
 [`city-mail-as-a-procession-service`](../../../doc/adr/city-mail-as-a-procession-service.md),
-whose raising of the automatic ceiling already waits on the holder under c; a raised automatic ceiling with a narrowing waits on piece 1 as
-well.
+whose raising of the automatic ceiling already waits on the restructured
+holder and its hand test (piece 8).
 
 ### What the pages say when it is decided
 
@@ -481,8 +558,11 @@ well.
   narrowing is seen, so the earlier Q2's correction is not needed.
 - `presence-for-acts-without-a-signature`: with Q1 b of the earlier text,
   admitting is no longer an act without a signature; a later ADR that
-  supersedes its first point for admissions, written when piece 6 is built.
-  With Q1 b above, its "No fifth key" as well.
+  supersedes its first point for admissions, written when piece 13 is
+  built. Its "No fifth key" stands (Q1 a).
+- `mac-key-handles-and-the-identity-on-the-same-mac`: superseded by
+  `mac-holder-binds-each-request-to-pledge` once that is accepted (way A
+  goes); nothing under its `## Corrections`.
 
 ### Not verified
 
@@ -494,10 +574,18 @@ Nothing was run; no step on a Mac was taken.
   None of them states whether a file-based item's access list governs a
   delete, or anything on putting back an older store; the delete is what
   was seen on 2026-12-01.
-- That a program of the account can put back `login.keychain-db`, and that
-  the system then uses it: expected, not seen (hand check, step 3).
-- How the seal request travels under c rests on the exec draft, which is
-  itself read from documentation and not run.
+- Where the data protection keychain's store lies, and whether a program
+  of the account can put back an older copy that the system then uses: not
+  stated on any page read, not measured (the rollback, Q5 a).
+- That the data protection keychain refuses every program but the holder:
+  Apple's text as quoted; the experiment of
+  `mac-holder-binds-each-request-to-pledge` (E6 to E8) is what shows it.
+  Apple's pages could not be reached from the guest when this text was
+  revised; nothing was read again.
+- How the seal request travels under c rests on the restructuring draft,
+  which is itself read from documentation and not run.
+- The command `pledge state clear` and its words are this draft's; nothing
+  of them is built.
 - The list of files is from the code at `df130f1`; a file opened elsewhere
   than in the places named was looked for by name and not found.
 - Whether the `.new` files of an interrupted write are read at start: not

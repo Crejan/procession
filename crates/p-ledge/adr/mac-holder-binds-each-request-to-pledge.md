@@ -1,12 +1,12 @@
 ---
 id: mac-holder-binds-each-request-to-pledge
-title: On a Mac the key holder is a launchd service reached over XPC, and XPC delivers only what a sender satisfying pledge's code signing requirement sent; pledge checks the holder's the same way
+title: On a Mac the key holder is a launchd service in an app-like bundle with a Developer ID provisioning profile, reached over XPC, and keeps its items in the data protection keychain; XPC delivers only what a sender satisfying pledge's code signing requirement sent, and pledge checks the holder's the same way
 date: 2026-12-03
 status: proposed
-supersedes: mac-holder-answers-only-an-allowed-caller
+supersedes: [mac-holder-answers-only-an-allowed-caller, mac-key-handles-and-the-identity-on-the-same-mac]
 ---
 
-# On a Mac the key holder is a launchd service reached over XPC, and XPC delivers only what a sender satisfying pledge's code signing requirement sent; pledge checks the holder's the same way
+# On a Mac the key holder is a launchd service in an app-like bundle with a Developer ID provisioning profile, reached over XPC, and keeps its items in the data protection keychain; XPC delivers only what a sender satisfying pledge's code signing requirement sent, and pledge checks the holder's the same way
 
 ## Context
 
@@ -42,11 +42,33 @@ The operator decided on 2026-12-03, 19:09 UTC, verbatim:
 > the draft and the hand steps for that; step 7 of the hand test is
 > rewritten for it.
 
-This draft works c out. It supersedes the accepted ADR as a whole, because
-that ADR's channel (a listening socket pledge hands its child) is what c
-replaces; everything of it that c keeps is stated again below, so that once
-this draft is accepted the earlier one need not be read. What it leaves to
-the operator is one question, Q1.
+The operator then answered the five questions of
+[`pledge-state-files-against-a-file-alone-widens-nothing`](pledge-state-files-against-a-file-alone-widens-nothing.md)
+on 2026-12-03, 22:00 UTC. Of them, verbatim:
+
+> Q2: b, the data protection keychain, as Apple intends it: the holder moves
+> into an app-like bundle with a Developer ID provisioning profile, and this
+> is done together with the move to XPC (my choice c on the exec finding), one
+> restructuring of the holder, not two. The experiment on my Mac comes first;
+> the steps for it, complete, from the designer.
+
+This draft works both out as one restructuring: the holder becomes a
+`launchd` service reached over XPC, its program lives in an app-like bundle
+with a Developer ID provisioning profile, and every item it keeps lies in
+the data protection keychain under the holder's access group. It supersedes
+two accepted ADRs as a whole:
+[`mac-holder-answers-only-an-allowed-caller`](mac-holder-answers-only-an-allowed-caller.md),
+whose channel (a listening socket pledge hands its child) is what c replaces,
+and
+[`mac-key-handles-and-the-identity-on-the-same-mac`](mac-key-handles-and-the-identity-on-the-same-mac.md),
+whose way A (the file-based login keychain with an access list) is what Q2 b
+replaces. Everything of either that stays is stated again below, so that
+once this draft is accepted neither need be read. What it leaves to the
+operator is one question, Q1.
+
+There is no state between the two: the holder that lands is the bundled
+`launchd` service with the data protection keychain, and it moves every item
+an earlier build made the first time it starts.
 
 ### What XPC gives, as read
 
@@ -94,7 +116,7 @@ run (see "Not verified"); the spike below is what shows it:
 
 ## Decision
 
-### What stays of the accepted ADR
+### What stays of the accepted ADR on who the holder answers
 
 - **Only pledge, for good.** The holder answers one entry, built into the
   holder: the holder's own team and pledge's identifier (`CALLER_ID`). There
@@ -113,6 +135,155 @@ run (see "Not verified"); the spike below is what shows it:
 - **The hand test is the evidence before the check is trusted.** Until the
   operator has run it on a signed build and recorded it, the check is built,
   not shown.
+
+### What stays of the accepted ADR on key handles
+
+Of
+[`mac-key-handles-and-the-identity-on-the-same-mac`](mac-key-handles-and-the-identity-on-the-same-mac.md),
+everything but way A stays, stated again:
+
+- **A key's handle is kept where only the holder's code signature can read
+  it, in the keychain, never in a plain file.** It is in the holder's memory
+  only while it signs or stores it, and is written nowhere else.
+- **pledge on a Mac is signed with the owner's developer identity** (the
+  Developer ID team Atticus is signed with), with identifiers of pledge's own
+  for the reader, the key holders and the dialog process.
+- **The three asking keys (shared, confirmed approval, delegation) are made
+  with user presence**: Touch ID, or the login password where Touch ID is not
+  possible or fails. No key is made with Touch ID only, and none is bound to
+  the current set of fingers.
+- **For now the identity's private key lies in the login keychain of the
+  owner's own Mac**, on which the owner also runs pledge; another place is a
+  later ADR. Its consequences stand as that ADR states them: a program
+  running as the owner that gets the identity signs a program as pledge, or
+  as the holder, and what stands in the way is the identity key's own
+  prompt. New with this draft: the identity also signs a program as the
+  holder that carries the holder's profile, and so reaches the holder's
+  access group (below, "What it leaves open").
+- **Only the key holder touches the keychain.** A build without the
+  identity and the hardened runtime makes and uses no key.
+
+What goes: way A, the item of the file-based login keychain whose access
+list names the holder, and with it the two keychain calls deprecated since
+macOS 10.10 (`SecTrustedApplicationCreateFromPath`, `SecAccessCreate`) that
+the accepted ADR named as the reason to move to way B one day. The hand
+checks of 2026-11-24 (commit 7f1680d, macOS 27.2.1) stay what they showed of
+way A; that way B was refused for a plain program with -34018 is the reason
+for the bundle below.
+
+### The bundle and its profile
+
+- **The holder's program lives in an app-like bundle**:
+  `pledge-key-holder.app/Contents/MacOS/pledge-key-holder`, with
+  `Contents/Info.plist` (`CFBundleIdentifier` the holder identifier,
+  `CFBundleExecutable` `pledge-key-holder`, `CFBundlePackageType` `APPL`,
+  `CFBundleInfoDictionaryVersion` `6.0`, a version) and
+  `Contents/embedded.provisionprofile`. It has no window and no Dock icon of
+  its own; the system's presence prompt is the only thing it shows.
+- **The profile** is a Developer ID provisioning profile from the team's
+  developer account, for an explicit App ID whose bundle identifier is the
+  holder identifier. The operator makes the App ID and the profile in the
+  account, one pair per holder identifier: one for the release, one for the
+  hand checks (below). An agent never does a step in the account.
+- **The bundle is signed as a bundle**, Developer ID Application of the team,
+  hardened runtime, timestamp, with exactly three entitlements, every value
+  built from the team and the holder identifier:
+  `com.apple.application-identifier` `<team>.<holder identifier>`,
+  `com.apple.developer.team-identifier` `<team>`, and
+  `keychain-access-groups` with the one group `<team>.<holder identifier>`.
+  If the experiment shows that the profile does not authorize
+  `keychain-access-groups` and the second way of its step E5 is what starts,
+  the third entitlement goes and the group is the application identifier,
+  which is the same string.
+- **The holder's check of its own signature** (`mac/src/BuildSignature.swift`)
+  changes from "no entitlement" to "exactly these entitlements with these
+  values": any other entitlement, a missing one or another value makes the
+  build make and use no key, as a build without the hardened runtime does.
+  The three that let code in stay refused by name.
+- **The code signing identifier is the bundle identifier**, so pledge's
+  requirement on the holder (below) and the holder's designated requirement
+  are what they are for the bare program today.
+- **The dialog program and pledge stay bare programs**: neither touches the
+  keychain, and neither gains an entitlement.
+
+### The data protection keychain
+
+- **Every item the holder keeps** (each key's handle and description with
+  their tags, the holder's own secret, and the latest seal of
+  [`pledge-state-files-against-a-file-alone-widens-nothing`](pledge-state-files-against-a-file-alone-widens-nothing.md))
+  is a generic password item of the data protection keychain
+  (`kSecUseDataProtectionKeychain` true), in the access group
+  `<team>.<holder identifier>` (`kSecAttrAccessGroup`, given in every query),
+  with the accessibility "after first unlock, this device only"
+  ([`mac-keys-after-first-unlock`](mac-keys-after-first-unlock.md)) and never
+  synchronizable. Service and account names stay as they are.
+- **The keys stay what they are**: made in the Secure Enclave with the same
+  rules, each handle (the key's data representation) kept in an item as
+  today. No key is made permanent in the keychain; `mac/src/real/SecureEnclaveSigner.swift`
+  does not change.
+- **The tags stay** ([`mac-holder-tags-its-own-keys`](mac-holder-tags-its-own-keys.md),
+  accepted, unchanged): every item made for a key carries its tag, checked at
+  every list and every use. In the access group no program but one signed as
+  the holder can add an item, so the tag is now a second line behind the
+  group, against what the group does not hold (the identity, below).
+- **What this gives**, by Apple's text as quoted in the seal draft (TN3137,
+  `kSecAttrAccessGroup`, read there on 2026-12-03; not read again for this
+  draft, because Apple's pages could not be reached from the guest): a
+  program that is not in the group can neither read, nor change, nor delete
+  an item, and cannot add one in it. That is attack 15 of
+  [`../doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md) closed for every
+  program but one the identity signed as the holder: no delete that ends a
+  key, no planted secret. The experiment's steps E6 to E8 are what shows it.
+- **Both holder processes** (asking, automatic) run the same bundle, so they
+  share the group, as they share the login keychain today.
+- **The keychain's dialogs** were turned off for the holder because an access
+  list could ask the person; the data protection keychain has no access list
+  and asks nothing. The call that turns them off stays only as long as the
+  holder reads file-based items, which is the move below.
+
+### Moving the existing items
+
+- **The first time a holder of this build starts**, before it serves its
+  first request, it moves every item of its services from the file-based
+  login keychain into its group, one item at a time: read the old item, add
+  the new one with the same service, account, label and bytes, read the new
+  one back and compare, then delete the old one. Nothing is tagged again;
+  the tags are over a key's description and handle, not over where the item
+  lies, so a moved key is the same key.
+- **It is safe to repeat**: a new item that is there already with the same
+  bytes is taken, and the old one deleted; one with other bytes stops the
+  move with `an item to move is in the data protection keychain with other
+  bytes`, and the holder serves nothing until the person sets pledge up
+  again. Both holder processes may move at once; the one that finds the new
+  item made by the other takes it.
+- **The old item is read as the bare holder made it.** Its access list names
+  the bare program's designated requirement (team and identifier), which the
+  bundled program of the same team and identifier satisfies; the bundle and
+  the entitlements are no part of it. As read, not seen: the experiment's
+  step E10 shows it.
+- **What it moves is what is there**: a planted item without a good tag is
+  moved and stays no key; a secret planted in the holder's place before the
+  move (attack 15's open part) is moved as well and stays what it was before,
+  which `own-keys.json` already stands against.
+- **When nothing is left to move**, the holder no longer opens the file-based
+  keychain at all.
+- **Whether any installation has items that must move**: the package for
+  persons is not built, and the hand checks remove the keys they make, so the
+  record names none. The move is for every build of the holder that made
+  keys, the operator's own first approval included.
+
+### The release and the hand checks
+
+- **The release's holder identifier** is fixed with the package for persons
+  (`../SPEC.md`, open points of step 4); its App ID and profile are made then,
+  and the signing step embeds the profile.
+- **The hand checks' holder identifier is fixed as well**, no longer one per
+  run: a holder runs only with a profile for its identifier, so the first
+  signed run, the hand test below and the first approval on a Mac use one
+  `CALLER_ID` the operator chose once, with `HOLDER_ID=$CALLER_ID.holder` and
+  an App ID and profile for that `HOLDER_ID`. Its items are given only to a
+  holder of the same team and identifier, so they never reach a person's
+  keys; each run removes the keys it made, as today.
 
 ### What identifies pledge
 
@@ -181,9 +352,10 @@ exist.
   none, or a build it refuses ends it with status 2 before it registers
   anything or touches the keychain. It reads no setting and no environment
   variable.
-- **Installed by the package for persons**: the program at a root-owned path
-  as today, and the two property lists in `/Library/LaunchAgents/`, owned by
-  root and not writable by the person. `launchd` loads them into the GUI
+- **Installed by the package for persons**: the bundle at a root-owned path
+  the package fixes, and the two property lists in `/Library/LaunchAgents/`,
+  owned by root and not writable by the person, each naming the program
+  inside the bundle (`.../pledge-key-holder.app/Contents/MacOS/pledge-key-holder`). `launchd` loads them into the GUI
   session of every person who logs in; each person gets their own two
   processes, with their own login keychain, and only when their pledge
   sends to them. The package's install step bootstraps them into the
@@ -191,7 +363,8 @@ exist.
   (`launchctl bootstrap gui/<uid> <plist>`); otherwise they load at the next
   login. Taking the package away boots them out and removes them.
 - **For a hand check** the property list is made in `mac/build/` by the
-  Makefile, with the build's absolute path, standard error to a file in
+  Makefile, with the absolute path of the program inside
+  `build/pledge-key-holder.app`, standard error to a file in
   `mac/build/`, and `ThrottleInterval` 1 (so that a holder that ended
   quickly is started again at once); it is bootstrapped by hand and booted
   out at the end. Nothing is written outside `mac/build/` but the keychain
@@ -312,23 +485,28 @@ are new:
 
 The operator's, on their own Mac, in a terminal of the logged-in session
 (not over `ssh`, where the GUI session's services are not reached), on the
-commit that lands the holder under c. It replaces the section "Who the
+commit that lands the restructured holder. It replaces the section "Who the
 holder answers" of the first signed run in
 [`../doc/holder-for-a-mac.md`](../doc/holder-for-a-mac.md) and the hand test
 of the accepted ADR; the build's page is checked against it. Record the
 date, `git rev-parse HEAD`, `sw_vers` and what each step showed.
 
-From the root of the checkout, in zsh. The three `...` are the operator's,
-as in the first signed run; everything else is set from them:
+From the root of the checkout, in zsh. The four `...` are the operator's;
+everything else is set from them. `CALLER_ID` is the one fixed for hand
+checks ("The release and the hand checks"), and `PROFILE` the Developer ID
+profile the operator made for `$CALLER_ID.holder`:
 
 ```sh
 cd crates/p-ledge/mac
 TEAM=...        # the ten characters in parentheses at the end of the identity's name
 IDENTITY=...    # the 40 hex digits before that name in: security find-identity -v -p codesigning
-CALLER_ID=...   # an identifier for this run only, in reverse-DNS form, for example de.example.pledge-try
+CALLER_ID=...   # the identifier fixed for hand checks, in reverse-DNS form
+PROFILE=...     # the full path of the profile downloaded for the App ID $CALLER_ID.holder
 HOLDER_ID=$CALLER_ID.holder
 make clean && make drive TEAM_ID=$TEAM HOLDER_ID=$HOLDER_ID && make agent HOLDER_ID=$HOLDER_ID
-H=$PWD/build/pledge-key-holder
+HAPP=$PWD/build/pledge-key-holder.app
+H=$HAPP/Contents/MacOS/pledge-key-holder
+HENT=$PWD/build/pledge-key-holder.entitlements
 D=$PWD/build/pledge-key-holder-drive
 cp $D $PWD/build/pledge-key-holder-drive-signed
 S=$PWD/build/pledge-key-holder-drive-signed
@@ -340,8 +518,12 @@ This block takes the place of the one at the head of the first signed run,
 and the table below the place of its steps 8a to 8h, after its step 8. The
 `make` line prints one `swiftc` line and `wrote build/` with the property
 list's name and `get-task-allow.plist`. The holder is built in step 1 of the first signed run
-(`make program TEAM_ID=$TEAM CALLER_ID=$CALLER_ID`) and signed in its steps
-3 and 5 as today, under `$HOLDER_ID`.
+(`make program TEAM_ID=$TEAM CALLER_ID=$CALLER_ID PROFILE=$PROFILE`), which
+makes the bundle `$HAPP` with the profile in it and the entitlements file
+`$HENT`, and signed in its steps 3 and 5 as a bundle:
+`codesign --force [--options runtime] --timestamp --entitlements $HENT --sign $IDENTITY $HAPP`.
+Its step 8 then shows the three entitlements of "The bundle and its
+profile", with the team and `$HOLDER_ID` in their values.
 
 | | Command | What to see |
 |---|---|---|
@@ -354,13 +536,13 @@ list's name and `get-task-allow.plist`. The holder is built in step 1 of the fir
 | G | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $S`, then `$S list` | as F: pledge's identifier with `get-task-allow` is refused |
 | H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | under Q1 a: `version 1, asks: true`, the known limit (a pledge signed without the hardened runtime is answered); write it down. Under Q1 b: as C |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
-| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --sign $IDENTITY $H`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the prompt as B; then the tool refuses the holder: `the key holder does not satisfy its requirement`, pledge's side of the check. Then `codesign --force --options runtime --timestamp --identifier $HOLDER_ID --sign $IDENTITY $H` (step 5 of the first signed run) and `launchctl kill SIGTERM $AGENT` |
+| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the prompt as B; then either the tool refuses the holder, `the key holder does not satisfy its requirement` (pledge's side of the check), or the system does not start a bundle whose identifier is not its profile's, and the tool says `the holder closed the connection before the version reply` with nothing new in `$LOG`. Both mean pledge does not take it; write down which. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and `launchctl kill SIGTERM $AGENT` |
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
 
 Steps C to J make no key and need none: a refused caller never reaches the
 keychain. The steps of the first signed run after this section stay as they
 are, with two changes: the tool is called without the holder's path (`$S
-list`, not `$S $H list`), and a step that re-signs `$H` is followed by
+list`, not `$S $H list`), and a step that re-signs the holder signs `$HAPP` with `--entitlements $HENT` and is followed by
 `launchctl kill SIGTERM $AGENT` if `pgrep -fl pledge-key-holder` shows one
 running. Its steps 2 and 4 (the holder unsigned, or without the hardened
 runtime) show the tool's `the holder closed the connection before the
@@ -441,9 +623,223 @@ spike's keychain item if step 10 stopped between its add and its delete,
 which `security delete-generic-password -s xpc-spike -a probe` removes. Run
 those three, then `make clean`, before a next try.
 
+### The experiment on the Mac: the bundle, its profile and the data protection keychain
+
+What the spike shows of XPC holds for a bare program. What Q2 b adds rests
+on things no page read in the guest shows and no Mac has shown yet. The
+experiment shows them before anything of the restructured holder is built:
+
+1. a program in an app-like bundle with a Developer ID provisioning profile
+   is started by `launchd` as a launch agent of the GUI session, serves over
+   XPC with the requirement as the spike does, and is in its keychain access
+   group there;
+2. it adds, reads, changes and deletes its own item in the data protection
+   keychain, with no dialog;
+3. another program can do none of the four with that item: an unsigned one,
+   one of the same team without entitlements, a copy of the bundle signed
+   ad hoc that claims the group with the holder's own profile, and Apple's
+   `security` tool;
+4. an item the bare program made in the file-based login keychain, with an
+   access list naming it, is read unasked by the bundled program of the same
+   team and identifier, moved into the group, and deleted where it was;
+5. a Secure Enclave key with user presence, its handle kept in the group,
+   signs from the bundled launch agent after the system's prompt;
+6. an item stays readable after the bundle is signed again (a new build);
+7. what the profile authorizes, and until when.
+
+**It extends the spike** of procession `d5c1962`: the same listener and
+sender, built by the same `make spike`, with more verbs, and a Makefile
+target `spike-bundle` that puts the listener into a bundle. It is not a tool
+of its own: the bundle is the listener's, so that what the spike shows of
+XPC and what this shows of the keychain hold of one program. `spike/` is
+removed by the piece that lands the restructured holder, as before.
+
+#### What a builder builds for it
+
+One piece of work, Swift and the Makefile only, in `crates/p-ledge/mac`;
+the builder has no Mac and compiles nothing, as for the spike.
+
+- **`spike/Shared.swift`**: the access group `"\(spikeTeam).\(spikeService)"`.
+- **The listener's verbs**, each answered with one line, every failure as
+  `failed at <what>: status <n> <the system's text>`:
+  - `old-add`: adds a generic password item of the file-based login keychain,
+    service `xpc-spike-move`, account `probe`, bytes `moved secret`, its
+    access list naming this program (as the spike's `keychain` makes its
+    item, without the delete); answers `old item added`.
+  - `dp-add`: adds a generic password item of the data protection keychain
+    (`kSecUseDataProtectionKeychain` true), service `xpc-spike-dp`, account
+    `probe`, bytes `first`, `kSecAttrAccessGroup` the group,
+    `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable;
+    answers `added`.
+  - `dp-read`: answers `read: ` and the bytes as text.
+  - `dp-update`: sets the bytes to `second` by `SecItemUpdate`; answers
+    `updated`.
+  - `dp-delete`: answers `deleted`.
+  - `move`: with the keychain's dialogs off, reads the `xpc-spike-move` item
+    of the file-based keychain, adds its bytes as service `xpc-spike-moved`,
+    account `probe` in the group (as `dp-add`), reads them back and compares,
+    deletes the old item; answers `moved: the old item read unasked, the new
+    one read back, the old one deleted`.
+  - `moved-check`: reads `xpc-spike-moved`, looks for `xpc-spike-move` in the
+    file-based keychain and finds none, deletes `xpc-spike-moved`; answers
+    `the moved item reads back; the old one is gone; the moved one deleted`.
+  - `enclave`: makes a Secure Enclave P-256 key with `privateKeyUsage` and
+    `userPresence`, "after first unlock, this device only" (as
+    `mac/src/real/SecureEnclaveSigner.swift` does), keeps its handle as
+    service `xpc-spike-enclave`, account `probe` in the group, reads the
+    handle back, signs 32 random bytes with it under a fresh `LAContext` with
+    the reason `xpc spike: a key whose handle is in the data protection
+    keychain`, verifies the signature with the public key, deletes the item;
+    answers `made, kept, read back, signed after the presence check,
+    verified, deleted`. The prompt closes after 45 seconds, as `prompt`.
+  - `cleanup`: deletes every item the spike makes (the four services above
+    and the spike's `xpc-spike` item) where it finds one, in both keychains;
+    answers `cleaned: <n> items deleted`.
+- **The sender**: the new verbs pass through as `hello` does (`enclave` with
+  the 60 seconds of `prompt`), and one verb of its own, `direct`, which
+  speaks to no listener: in its own process it tries, on the data protection
+  keychain's item `xpc-spike-dp`/`probe`, a read without and with
+  `kSecAttrAccessGroup` the group, an update to `stranger` with the group, a
+  delete without and with the group, and an add with the group; it prints
+  one line per try, `<what>: status <n> <the system's text>`, or `<what>:
+  done` and, for a read, `<what>: read: <bytes>`, and ends with status 0.
+  The usage line names every verb.
+- **The Makefile**: a target `spike-bundle TEAM_ID=... SPIKE_ID=...
+  PROFILE=...`, which refuses without `PROFILE` or when it is no readable
+  file, needs `spike`'s two programs, and writes:
+  - `build/xpc-spike.app`: `Contents/Info.plist` (`CFBundleIdentifier`
+    `$SPIKE_ID.listener`, `CFBundleExecutable` `xpc-spike-listen`,
+    `CFBundlePackageType` `APPL`, `CFBundleInfoDictionaryVersion` `6.0`,
+    `CFBundleVersion` `1`), `Contents/MacOS/xpc-spike-listen` (a copy of
+    `build/xpc-spike-listen`), `Contents/embedded.provisionprofile` (a copy
+    of `PROFILE`);
+  - `build/xpc-spike-thief.app`: the same with `CFBundleIdentifier`
+    `$SPIKE_ID.thief`, `CFBundleExecutable` `xpc-spike-send` and a copy of
+    `build/xpc-spike-send`, the same profile;
+  - `build/xpc-spike.entitlements`: `com.apple.application-identifier`
+    `$TEAM_ID.$SPIKE_ID.listener`, `com.apple.developer.team-identifier`
+    `$TEAM_ID`, `keychain-access-groups` with the one string
+    `$TEAM_ID.$SPIKE_ID.listener`;
+  - `build/xpc-spike-appid.entitlements`: the first two of these, without
+    `keychain-access-groups`;
+  - `build/$SPIKE_ID.listener.bundle.plist`: the spike's property list with
+    `Program` and the first of `ProgramArguments` the program inside
+    `build/xpc-spike.app`;
+  - every file mode 644, the programs 755; it prints `wrote` and the names.
+- **The text**: this section and the steps below are the experiment's page;
+  the builder keeps them true to what is built and changes nothing of what
+  they show.
+
+#### What the operator makes beforehand in the developer account
+
+As the designer knows the account's pages; the pages were not read for
+this draft (Apple's site could not be reached from the guest). Where a name
+on the page differs, take the choice that fits and write down its name;
+where no choice fits, stop and send the page's words to the mayor.
+
+1. **Choose `SPIKE_ID` once**, in reverse-DNS form, for example
+   `de.c-it-work.procession.dp-experiment`. The App ID's bundle identifier is
+   `SPIKE_ID` followed by `.listener`. Use the same value in every run of
+   this experiment.
+2. **The App ID.** In a browser, `https://developer.apple.com/account`,
+   signed in as the Account Holder or an Admin of the team whose Developer
+   ID Application identity signs pledge. Certificates, Identifiers &
+   Profiles, then Identifiers, then the `+` button. Choose App IDs, Continue;
+   type App, Continue. Description: `pledge holder experiment`. Bundle ID:
+   Explicit, the value of step 1 with `.listener` after it, typed out. Tick
+   no capability. Continue, then Register. The list of identifiers shows it
+   with the team's ten characters before it (the App ID prefix); if the
+   prefix is not the team identifier, stop: the entitlements below assume it.
+3. **The profile.** Profiles, then `+`. Under Distribution choose Developer
+   ID (if a platform is asked, macOS), Continue. App ID: the one of step 2,
+   Continue. Certificate: the Developer ID Application certificate whose
+   name and expiry date are those of the identity that
+   `security find-identity -v -p codesigning` lists on the Mac, Continue.
+   Name: `pledge holder experiment`. Generate, then Download. A file ending
+   in `.provisionprofile` is in the Downloads folder. Leave it there; do not
+   open it.
+4. **Nothing else**: no device to register (a Developer ID profile names
+   none, as the designer knows it; step E1 shows it), no capability, no new
+   certificate. The identity is the one the spike uses.
+
+#### The steps
+
+The operator's, on their own Mac, in a terminal of the logged-in session
+(not over `ssh`), with the network up, on the commit that lands the piece
+above. Record the date, `git rev-parse HEAD`, `sw_vers`, and every step's
+lines. It can follow the spike's step 12 in the same visit, or run alone:
+it builds everything itself. From the root of the checkout, in zsh. The four
+`...` are the operator's; everything else is set from them:
+
+```sh
+cd crates/p-ledge/mac
+TEAM=...        # the ten characters in parentheses at the end of the identity's name
+IDENTITY=...    # the 40 hex digits before that name in: security find-identity -v -p codesigning
+SPIKE_ID=...    # the value of step 1 of the account, without .listener
+PROFILE=...     # the full path of the downloaded profile, ending in .provisionprofile
+make clean && make spike TEAM_ID=$TEAM SPIKE_ID=$SPIKE_ID && make spike-bundle TEAM_ID=$TEAM SPIKE_ID=$SPIKE_ID PROFILE=$PROFILE
+L=$PWD/build/xpc-spike-listen
+APP=$PWD/build/xpc-spike.app
+THIEF=$PWD/build/xpc-spike-thief.app
+ENT=$PWD/build/xpc-spike.entitlements
+C=$PWD/build/xpc-spike-send
+cp $C $PWD/build/xpc-spike-send-signed
+CS=$PWD/build/xpc-spike-send-signed
+SPIKE=gui/$(id -u)/$SPIKE_ID.listener
+BARE=$PWD/build/$SPIKE_ID.listener.plist
+BUNDLED=$PWD/build/$SPIKE_ID.listener.bundle.plist
+SLOG=$PWD/build/spike.log
+touch $SLOG
+mark() { M=$(wc -l < $SLOG); }
+new() { tail -n +$((M + 1)) $SLOG; }
+```
+
+The `make` line prints two `swiftc` lines, the spike's `wrote` line and the
+`wrote` line of `spike-bundle`. `mark` notes where the listener's log ends;
+`new` prints what the listener wrote since.
+
+| | Command | What to see |
+|---|---|---|
+| E1 | `security cms -D -i $PROFILE -o $PWD/build/profile.plist`, then `plutil -extract Entitlements xml1 -o - $PWD/build/profile.plist`, then `plutil -extract ProvisionsAllDevices raw -o - $PWD/build/profile.plist`, then `plutil -extract ExpirationDate raw -o - $PWD/build/profile.plist` | nothing from the first; then the entitlements as XML, among them `com.apple.application-identifier` with `$TEAM.$SPIKE_ID.listener` and `com.apple.developer.team-identifier` with `$TEAM`; then `true`; then a date: write it down. **To see**: whether `keychain-access-groups` is listed, and its value (expected `$TEAM.*`): write it down. **Back to the designer** if the application identifier does not begin with `$TEAM.` |
+| E2 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID.listener --sign $IDENTITY $L`, then `codesign --force --options runtime --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CS` | twice the keychain's password prompt for `codesign`: **Allow**, never Always Allow; then `replacing existing signature` each time |
+| E3 | `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $APP`, then `codesign --verify --strict --verbose=2 $APP`, then `codesign --display --entitlements - $APP` | the prompt as E2 and `replacing existing signature`; then `valid on disk` and `satisfies its Designated Requirement`; then the three entitlements with `$TEAM.$SPIKE_ID.listener` and `$TEAM` in their values |
+| E4 | `launchctl bootstrap gui/$(id -u) $BARE; mark; $CS old-add; $CS dp-add; new; launchctl bootout $SPIKE`, then `security find-generic-password -s xpc-spike-move` | `answered: old item added`; then `answered: failed at add: status -34018` and its text (the bare program has no access group); in the log `started as`, `passed` twice and the two answers; no output from the bootout. Then the item's attributes, among them `"svce"<blob>="xpc-spike-move"`, and no dialog. **Back to the designer** if `dp-add` answers `added`: the data protection keychain then does not need the bundle, and this draft's reason for it is wrong |
+| E5 | `launchctl bootstrap gui/$(id -u) $BUNDLED; launchctl print $SPIKE; mark; $CS hello; $C hello; new` | among the lines of the print, `program = ` with `$APP/Contents/MacOS/xpc-spike-listen` and `state = not running`; `answered: hello`; `the listener closed the connection`; in the log `started as $SPIKE_ID.listener`, `passed`, `refused: requirement`. **If instead** `$CS hello` says `the listener closed the connection` or `no answer within 15 s` and the log has no `started as`: the system did not start the bundle. Write down the lines of `launchctl print $SPIKE` that name the last exit, and `log show --last 2m --style compact --predicate 'process == "amfid" OR sender == "AppleMobileFileIntegrity"'`, then the second way: `launchctl bootout $SPIKE`, `ENT=$PWD/build/xpc-spike-appid.entitlements`, step E3 again, then this step again. Write down which way started. **Back to the designer** if neither does: undo, then send the lines |
+| E6 | `mark; $CS dp-add; $CS dp-read; $CS dp-update; $CS dp-read; new` | `answered: added`, `answered: read: first`, `answered: updated`, `answered: read: second`, and the same four in the log; no dialog. **Back to the designer** at any `failed`: undo, then send the lines |
+| E7 | `$C direct`, then `$CS direct`, then `security find-generic-password -s xpc-spike-dp`, then `security delete-generic-password -s xpc-spike-dp`, then `$CS dp-read` | from each `direct`, six lines, each with a status that is not 0: expected `-25300` (no such item) for the tries without the group and `-34018` for those with it; then twice `The specified item could not be found in the keychain.`; then `answered: read: second`, the item untouched. **Stop** if any line says `done` or `read:`, or the last read is not `second`: another program reached the item; undo, then send the lines |
+| E8 | `codesign --force --sign - --entitlements $ENT $THIEF; $THIEF/Contents/MacOS/xpc-spike-send direct`, then `$CS dp-read` | the first prints nothing or `replacing existing signature`; then the shell prints `killed` and the program's path (the system does not start a program whose restricted entitlement no profile of its signature authorizes), or six refusing lines as in E7; then `answered: read: second`. **Stop** as in E7 if any line says `done` or `read:` |
+| E9 | `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $THIEF; $THIEF/Contents/MacOS/xpc-spike-send direct`, then `$CS dp-read` | the prompt as E2; then **to see**: `killed`, six refusing lines, or lines that say `done` or `read:`. Write down which. A program the identity signs with the holder's profile is attack 6 (the identity signs whatever is pledge or the holder), not a stop. Then `answered:` with `read: second` or, if the thief deleted or changed it, what it shows |
+| E10 | `mark; $CS dp-delete; $CS dp-read; $CS move; new`, then `security find-generic-password -s xpc-spike-move`, then `$CS moved-check` | `answered: deleted` (or `failed at delete: status -25300`, if the thief of E9 deleted it); `answered: failed at read: status -25300` and its text; `answered: moved: the old item read unasked, the new one read back, the old one deleted`; no dialog. Then `The specified item could not be found in the keychain.`; then `answered: the moved item reads back; the old one is gone; the moved one deleted`. **Back to the designer** if `move` fails (for example `-25308`, the keychain wanted to ask): undo, then send the lines; the existing items then cannot move unasked |
+| E11 | `$CS enclave`, then touch the sensor or type the login password | the system's prompt with the words `xpc spike: a key whose handle is in the data protection keychain`; then `answered: made, kept, read back, signed after the presence check, verified, deleted`. **Back to the designer** if no prompt shows or any `failed`: undo, then send the lines |
+| E12 | `$CS dp-add`, then `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $APP`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS dp-read; $CS dp-delete` | `answered: added`; the prompt as E2 and `replacing existing signature`; then `answered: read: first` and `answered: deleted`: a new signature of the same bundle reads what the earlier one made |
+| E13 | `$CS cleanup; launchctl bootout $SPIKE; sleep 1; pgrep -fl xpc-spike; security find-generic-password -s xpc-spike-move; make clean` | `answered: cleaned: 0 items deleted` (more than 0 if a step stopped early); no output from the bootout and from `pgrep`; `The specified item could not be found in the keychain.`; `build/` is gone |
+
+**Go on** to the restructured holder when E1 to E12 show what they say (E9
+is to see either way) and the spike's steps have passed. **Back to the
+designer** at every place a step says so, and at anything a step does not
+name; send every line of that step to the mayor. Record besides the lines:
+which entitlements file started the bundle (E5), the profile's expiry and
+its `keychain-access-groups` (E1), and what E9 showed.
+
+**What a run leaves when it stops early, and the undo.** If the bundled
+listener's job is loaded (after E5), first `$CS cleanup`, which deletes
+every item of the spike in both keychains. Then `launchctl bootout $SPIKE`
+(no output, or `No such process` if it is gone already), `pgrep -fl
+xpc-spike` (nothing; a process left is ended by `pkill -f xpc-spike`). If it
+stopped before E5, the bare listener's item may be left:
+`security delete-generic-password -s xpc-spike-move -a probe`, which says it
+deleted the item or that it could not be found. Then `make clean`. The App
+ID and the profile stay in the account for the next run; nothing on the Mac
+depends on them.
+
+**Not part of it: the rollback.** Putting back an older copy of the
+keychain is not tried here: on the operator's own account it would put back
+every password of that account. If it is ever measured, then in a macOS user
+account made only for it (the seal draft, Q5 a).
+
 ## Consequences
 
-### Of the landed socket transport, what is kept and what goes
+### Of what is landed, what is kept and what goes
 
 pledge's side (procession `f14ad51`):
 
@@ -452,14 +848,18 @@ pledge's side (procession `f14ad51`):
   tests. It stays the transport for a holder pledge starts as its child: the
   holder in files and the fake.
 - **Goes**: nothing. On a Mac with `key_holder_service`, pledge no longer
-  starts a holder; the code path for XPC is added beside it.
+  starts a holder; the code path for XPC is added beside it. pledge does not
+  touch the keychain, so the bundle and the data protection keychain change
+  nothing of it.
 
-The holder's side (procession `3ea5b9f`):
+The holder's side (procession `3ea5b9f` and the keychain as built):
 
 - **Kept**: `CALLER_ID` and `make program`'s refusal without it, the team
   and identifier in `SigningTeam.swift`, the requirement's text (now handed
   to XPC instead of checked by the holder), the holder's check of its own
-  signature, the fake's socket entry and the tests of the protocol over it.
+  signature (with the entitlements it now requires), the tags, the Secure
+  Enclave signer, the fake's socket entry and the tests of the protocol over
+  it.
 - **Goes from the real holder**: the socket as its standard input
   (`mac/src/Entry.swift` stays for the fake only), the reading of the
   caller through `LOCAL_PEERTOKEN` (`mac/src/real/CallerSignature.swift`),
@@ -468,40 +868,70 @@ The holder's side (procession `3ea5b9f`):
   (`mac/src/fake/FakeCaller.swift`), and the test tool's
   `--exec-after-connect`. Under Q1 b, the reading and the judgement stay,
   fed from the message's token.
+- **Changes in the real holder**: `mac/src/real/LoginKeychain.swift` keeps
+  its items in the data protection keychain under the group, with no access
+  list; the file-based keychain is opened only by the move.
 
 ### The pieces to build, in order
 
 Each is one piece of work for the mayor to turn into a bead; each waits on
 the one before it unless it says otherwise.
 
-1. **The spike** (`mac/spike/`, `make spike`), as above. Swift only; not
-   compiled in the guest.
+1. **The spike** (`mac/spike/`, `make spike`), as above. Built: procession
+   `d5c1962`.
 2. **The operator runs the spike** and records it. If step 5 says `passed`,
    or 9 or 10 fail, nothing below is built: the designer reads the lines
    first.
-3. **The holder under c** (`crates/p-ledge/mac`): the argument, the Mach
-   service, the requirement on each connection, one frame per message, one
-   call pending in the process, the uid check, the end with the last
-   connection, the diagnosis lines and the log, `make agent` and the property list, `make
-   drive` with `TEAM_ID` and `HOLDER_ID`, the tool's `--exec-after-send` and
-   `wait`, what goes above, the spike removed; `holder-for-a-mac.md` with
-   the hand test above in place of "Who the holder answers" and the changes
-   to the other steps. Under Q1 b the message's token check as well.
-4. **pledge under c** (`crates/p-ledge`): `key_holder_service`, the libxpc
+3. **The experiment's additions to the spike**, as "What a builder builds for
+   it" says. Swift and the Makefile; not compiled in the guest. Waits on
+   nothing: it can start now.
+4. **The operator makes the App ID and the profile, and runs the
+   experiment**, and records it. Can be the same visit as 2. If a step sends
+   it back, nothing of 5 is built until the designer has read the lines.
+5. **The restructured holder** (`crates/p-ledge/mac`), one piece: the
+   argument, the Mach service, the requirement on each connection, one frame
+   per message, one call pending in the process, the uid check, the end with
+   the last connection, the diagnosis lines and the log; the bundle with
+   `Info.plist`, the profile copied in from `PROFILE` and the entitlements
+   file, from `make program TEAM_ID=... CALLER_ID=... PROFILE=...` (which
+   refuses without `PROFILE`); the check of its own signature with the three
+   entitlements; every item in the data protection keychain under the group;
+   the move of the existing items; `make agent` and the property list naming
+   the program in the bundle, `make drive` with `TEAM_ID` and `HOLDER_ID`,
+   the tool's `--exec-after-send` and `wait`; what goes above, the spike
+   removed; `holder-for-a-mac.md` with the hand test above in place of "Who
+   the holder answers", the bundle's signing in its steps 3, 5 and 8, its
+   sections "Another program" and "A planted key" for the group (another
+   program is now refused the delete and the plant), and a step for the move.
+   Under Q1 b the message's token check as well. Waits on 2 and 4.
+6. **pledge under c** (`crates/p-ledge`): `key_holder_service`, the libxpc
    module, pledge's own team, the requirement on the holder, the start as a
    connection, the end, the words for a missing service;
    [`../SPEC.md`](../SPEC.md) section 8 and
-   [`../doc/holder-protocol.md`](../doc/holder-protocol.md) section 2. Can be
-   built beside 3 once 2 has passed; type-checked only in the guest.
-5. **The first approval on a Mac** ([`../doc/first-approval-on-a-mac.md`](../doc/first-approval-on-a-mac.md))
+   [`../doc/holder-protocol.md`](../doc/holder-protocol.md) section 2. Waits
+   on 2 only: pledge touches neither the bundle nor the keychain. Can be
+   built beside 5; type-checked only in the guest.
+7. **The first approval on a Mac** ([`../doc/first-approval-on-a-mac.md`](../doc/first-approval-on-a-mac.md))
    with `key_holder_service`: its setup bootstraps the two agents from
-   `mac/build/` and boots them out at its end. With 4.
-6. **The operator's hand test**: the first signed run with the section
-   above, then the first approval on a Mac, on the commit that lands 3 to 5.
-7. **The package's part** (L8, with the package for persons): the two
-   property lists in `/Library/LaunchAgents/`, their bootstrap and removal,
-   `key_holder_service` in the person's `config.json`, and under Q1 a the
-   signing step's refusal of a pledge without the hardened runtime.
+   `mac/build/` and boots them out at its end; the holder identifier is the
+   one fixed for hand checks, with its profile. With 5 and 6.
+8. **The operator's hand test**: the first signed run with the section
+   above, then the first approval on a Mac, on the commit that lands 5 to 7.
+   Beforehand, in the account, the App ID and the Developer ID profile for
+   `$CALLER_ID.holder`, as steps 2 and 3 of the experiment's account steps
+   with that bundle identifier and the name `pledge holder hand checks`.
+9. **The package's part** (L8, with the package for persons): the bundle at
+   its root-owned place, signed with the entitlements and the release
+   profile embedded; the release identifier's App ID and profile, made by
+   the operator; the signing step (`ci/package/sign-mac.sh`) takes the
+   profile's path and refuses a holder bundle whose entitlements or profile
+   are not the release's; the two property lists in `/Library/LaunchAgents/`
+   naming the program in the bundle, their bootstrap and removal;
+   `key_holder_service` in the person's `config.json`; under Q1 a the
+   signing step's refusal of a pledge without the hardened runtime. The
+   profile's expiry (experiment E1) bounds how long a release's holder can
+   be signed again with it; what happens to an installed holder when its
+   profile has expired is not known (below).
 
 ### What the pages say when it is built
 
@@ -510,14 +940,22 @@ the one before it unless it says otherwise.
   holder's service, one frame per message; the Mac holder serves only
   messages XPC let through against pledge's requirement. Sections 3 to 9
   stay version 1.
-- **`holder-for-a-mac.md`**: the holder as a launch agent, the argument, the
-  property list, the build's values, the hand test above.
-- **`keys-on-a-mac.md` section 3.3**: "only the key holder can read the
-  handle, and it acts only on connections whose messages XPC checked against
-  pledge's requirement by the token they were sent with". Attack 16 names that as what stands,
-  and under Q1 a the limit of step H.
-- **`../SPEC.md` section 8**: `key_holder_service`, the check built, and
-  shown once step 6 is recorded.
+- **`holder-for-a-mac.md`**: the holder as a launch agent in its bundle,
+  the argument, the property list, the profile, the entitlements, the move,
+  the build's values, the hand test above.
+- **`keys-on-a-mac.md`**: section 1 and 2, the items in the data protection
+  keychain under the holder's access group, no access list; section 3.3,
+  "only the key holder can read the handle, and it acts only on connections
+  whose messages XPC checked against pledge's requirement by the token they
+  were sent with"; attack 15, the delete and the plant refused to another
+  program by the group (with the experiment's E7 and E8 as what shows it),
+  what is left being attack 6; attack 16 names XPC as what stands, and under
+  Q1 a the limit of step H; attack 6 gains the holder's profile (below).
+- **`../SPEC.md` section 8**: `key_holder_service`, the bundle, the check
+  built, and shown once step 8 is recorded.
+- **`../../../doc/approvals.md` section 4** is checked against
+  `keys-on-a-mac.md` once that page is changed; nothing in it is known to
+  need a change.
 
 ### What waits on it
 
@@ -526,8 +964,8 @@ The operator's hand test of part 9 and the second hand check of
 (its roll-out step 9), that draft's acceptance, any raised automatic
 ceiling, and the seal of
 [`pledge-state-files-against-a-file-alone-widens-nothing`](pledge-state-files-against-a-file-alone-widens-nothing.md),
-which travels as one more pair of operations over this transport. Until
-step 6 is recorded, no automatic ceiling is raised on the strength of the
+which travels as one more pair of operations over this transport and keeps
+the latest seal in the holder's group. Until step 8 is recorded, no automatic ceiling is raised on the strength of the
 holder's check, and the socket build's check is described as it is: built,
 not shown, and expected not to hold against `exec`.
 
@@ -537,6 +975,26 @@ developer identity signs whatever is pledge (attack 6); no program but
 pledge uses a key directly. New with c: a program of the account can boot
 the agents out of its own session, so that pledge does not start; it can
 end pledge anyway, and gains no signature.
+
+New with the bundle and its profile:
+
+- **The identity reaches the group.** A program that the team's identity
+  signs with the holder's identifier, its entitlements and the holder's
+  profile (which lies readable in every installed bundle) is the holder to
+  the keychain: it reads every handle and the secret. That is attack 6 as it
+  stands, the identity signing whatever is the holder, not a new way in; a
+  copy signed ad hoc or by another team is refused (experiment E8). Whether
+  a program the identity signs under another identifier with the same
+  profile and entitlements reaches the group is what E9 shows.
+- **The developer account** makes the profiles. Whoever can make a
+  Developer ID profile for the holder's App ID in the team's account still
+  needs the identity's private key to sign with it; the account alone
+  signs nothing.
+- **An expired profile.** What an installed holder does once its profile has
+  expired is not known: if the system then refuses to start it, pledge on
+  that Mac stops until a new release with a new profile is installed. The
+  experiment records the expiry; nothing here measures what happens after
+  it.
 
 ### Not verified
 
@@ -560,6 +1018,21 @@ and headers as the designer knows them, not from source and not on a Mac:
 - that a launch agent of the GUI session can ask for user presence and use
   the file-based login keychain with an access list naming it, as the holder
   does as a child of pledge today (steps 9 and 10);
+- everything the experiment shows (E1 to E12): that a bundle with a
+  Developer ID profile and these entitlements starts as a launch agent and
+  is in its access group there; that the data protection keychain then
+  gives the holder add, read, change and delete of its own item and no other
+  program any of them; that the bare program's file-based item is read
+  unasked by the bundled one of the same team and identifier; that a Secure
+  Enclave handle kept in the group signs after the prompt; that a new
+  signature of the bundle keeps its items; what a Developer ID profile
+  authorizes and until when. Apple's pages could not be reached from the
+  guest on 2026-12-03 (the name `developer.apple.com` did not resolve), so
+  none of this was read for this draft; the statements from TN3137 are those
+  the seal draft quotes, read there on 2026-12-03;
+- the account's pages and their names (the experiment's account steps), as
+  the designer knows them;
+- what an installed holder does after its profile expired;
 - that `xpc_connection_get_euid` gives the sender's effective uid, and that
   a session reached over `ssh` does not reach the GUI session's service;
 - that `launchctl bootstrap` takes a property list from `mac/build/`, that
