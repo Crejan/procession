@@ -15,6 +15,9 @@ name = "place"
 path = "src/bin/place.rs"
 
 [dependencies]
+# Not in the guest's cargo registry yet: `cargo check --offline` fails until it is fetched. For the adapter contract
+# (SPEC 4 and 7.2).
+jsonschema = { version = "=0.56.0", default-features = false }
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "toml"] }
 # Which source networks may assert identity headers (server.trusted_proxies).
 ipnet = "2"
