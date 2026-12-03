@@ -27,23 +27,42 @@ lists as chosen on this page.
 
 ## 2. Transport
 
-- pledge starts the holder as a child process. pledge writes to the
-  holder's standard input; the holder writes to its standard output. Nothing
-  else crosses: no socket, no file, no argument carries a key, a signature or
-  prompt words (`port-mg0`, plan section A, L1).
+- pledge starts the holder as a child process. Requests and replies cross one
+  connection of a Unix stream socket that no path leads to: pledge writes a
+  request to it, the holder writes the reply back. Nothing else carries a
+  key, a signature or prompt words: no file, no argument, and no socket
+  another process can reach (`port-mg0`, plan section A, L1;
+  [`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md)).
+- pledge makes the socket before it starts the holder, for each holder one of
+  its own:
+  1. it makes a directory of mode 0700 below its socket directory, under a
+     name from the system's random source;
+  2. it binds a listening socket in it and connects to that socket;
+  3. it checks that the listener is its own process, by the peer's process id
+     (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on a Mac); if it is not, no
+     holder is started;
+  4. it removes the path and the directory;
+  5. it starts the holder with the listening socket as standard input, and
+     closes its own copy of the listening socket, so that a holder that ends
+     before it accepts ends the connection too.
+- The holder accepts **one** connection on its standard input, closes the
+  listening socket, so that no second connection is ever accepted, and serves
+  that connection. A standard input that is no listening Unix socket ends the
+  holder with status 2, before it touches a key. Its standard output is not
+  used.
 - The holder may write lines of diagnosis on its standard error, which pledge
   passes through. They never carry a private key, a key handle or a
   signature (chosen here).
 - The command line that starts a holder is not part of this protocol.
+- The holder in files checks no caller: its keys are files any program of the
+  account can read ([`../SPEC.md`](../SPEC.md) section 8).
 - **Decided, not built** (accepted
   [`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md),
-  2026-12-03): pledge hands every holder a listening Unix socket that no
-  path leads to as its standard input, and requests and replies cross the
-  one connection the holder accepts. A holder on a Mac serves that
-  connection only if the process that made it is pledge, by its audit
-  token; any other it closes without a byte and ends. Sections 3 to 9 stay
-  as they are. Until it is built, the transport is the pipes above and a
-  holder answers any process that starts it.
+  2026-12-03): a holder on a Mac serves the connection only if the process
+  that made it is pledge, by its audit token; any other it closes without a
+  byte and ends. The holder for a Mac does not take this transport yet: it
+  still reads its standard input and writes its standard output, so pledge
+  cannot start it, and with `key_holder` naming it pledge does not start.
 
 ## 3. Encoding
 
@@ -303,8 +322,8 @@ own fixed words first"):
 - **One call at a time** ([`../adr/mac-process-split.md`](../adr/mac-process-split.md)).
   pledge sends a request only after it has the reply to the one before, with
   one exception: stop.
-- **While a sign, check or retire is pending** the holder keeps reading its
-  input. The only message pledge sends then is stop. Any other message then
+- **While a sign, check or retire is pending** the holder keeps reading the
+  connection. The only message pledge sends then is stop. Any other message then
   ends the holder, as a broken frame does.
 - **Stop** ends the pending call: the holder invalidates the context, which
   closes the prompt, and replies to the pending call with its ending
@@ -323,9 +342,10 @@ own fixed words first"):
   above): the pending call ends as failed, never as signed or declined;
   pledge does not use that holder again and does not start it again; every
   later call fails until `pledge serve` is started again.
-- **pledge dies** (end of file on the holder's input): the holder ends any
-  pending prompt by invalidating its context, writes nothing and exits with
-  status 0.
+- **pledge dies** (the holder reads the end of the connection; where a reply
+  was still unread, the read says that the connection was reset, which is the
+  same end): the holder ends any pending prompt by invalidating its context,
+  writes nothing and exits with status 0.
 
 ```mermaid
 sequenceDiagram
@@ -350,9 +370,9 @@ sequenceDiagram
 - pledge's first request is version, naming the one version it speaks. The
   holder answers with the one version it speaks and whether it asks.
 - If the versions differ, or the holder answers version with an error (a
-  holder older than this page), pledge does not use the holder: it closes the
-  holder's input, ends the process, and does not start serving; it names
-  both versions on its standard error.
+  holder older than this page), pledge does not use the holder: it ends the
+  process and does not start serving; it names both versions on its standard
+  error.
 - pledge knows from its own build and configuration whether the holder it
   starts asks; a holder whose asks differs is not used either (chosen here;
   which holder is started is never decided by what arrives, `port-mg0`,
@@ -360,7 +380,7 @@ sequenceDiagram
 
 ## 9. Examples
 
-Hex bytes as they cross the pipe, frame length included. The key's blob is
+Hex bytes as they cross the connection, frame length included. The key's blob is
 shortened to `01 02` and the signature to `aa bb`; the encoding is the same
 for real ones.
 

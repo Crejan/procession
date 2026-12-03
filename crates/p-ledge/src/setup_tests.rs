@@ -1285,7 +1285,9 @@ fn a_deleted_own_keys_json_is_not_rebuilt_from_a_record_that_shows_it_existed() 
 fn a_setup_through_the_swift_holders_makes_four_p256_keys_and_names_exactly_those() {
     use crate::holder::{ChildHolder, KeyHolder, Protection};
     let Some(program) = crate::holder::mac_tests::program() else { return };
-    let start = || -> Box<dyn KeyHolder> { Box::new(ChildHolder::start(&program).expect("the holder starts")) };
+    let sockets = crate::testing::TestDir::new("swift-setup");
+    let start =
+        || -> Box<dyn KeyHolder> { Box::new(ChildHolder::start(&program, sockets.path()).expect("the holder starts")) };
     let holders = crate::holders::Holders::two(start(), start());
     let rig = Rig::with_holders(holders, |scripted| scripted, false, |_| {});
     // The question on the terminal, then the holder's check, which the fake answers with yes.

@@ -2,6 +2,11 @@
 
 *Runbook.*
 
+**It cannot be run now.** pledge starts a key holder over a socket
+([`holder-protocol.md`](holder-protocol.md) section 2), which the key holder
+for a Mac does not take yet: step 11 would stop at `the key holder speaks no
+version of the protocol`.
+
 A hand check for the owner, on their own Mac, in Terminal windows of the
 logged-in session (not over `ssh`), with the network up (a signature takes a
 timestamp). It is the first time `pledge serve` starts the signed key holder

@@ -92,7 +92,7 @@ pub fn trusted_program(member: &str, path: &Path, owner: Owner) -> Result<PathBu
 /// cannot be started or does not agree.
 pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
     let Some(named) = &settings.key_holder else {
-        let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys())?;
+        let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys(), &config.paths.sockets)?;
         return Ok(Chosen {
             holders: Holders::one(Box::new(holder)),
             dialogs: Arc::clone(&config.dialogs),
@@ -103,8 +103,8 @@ pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
     // Looked at before anything is started: a dialog that could never be shown is found now, not at a request.
     let dialog = settings.dialog.as_ref().map(|named| trusted_program("dialog", named, config.program_owner));
     let dialog = dialog.transpose()?;
-    let asking = ChildHolder::start(&program)?;
-    let quiet = ChildHolder::start(&program)?;
+    let asking = ChildHolder::start(&program, &config.paths.sockets)?;
+    let quiet = ChildHolder::start(&program, &config.paths.sockets)?;
     let dialogs: Arc<dyn Dialogs> = match dialog {
         Some(program) => Arc::new(ProcessDialogs::beside(program, Arc::clone(&config.dialogs))),
         None => Arc::clone(&config.dialogs),

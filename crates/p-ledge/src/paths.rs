@@ -2,6 +2,7 @@
 //! places belong to the person alone.
 
 use std::fs;
+use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -80,6 +81,22 @@ impl Paths {
     pub fn control_socket(&self) -> PathBuf {
         self.sockets.join("control.sock")
     }
+}
+
+/// A temporary directory that is removed, with everything in it, when dropped.
+pub(crate) struct Scratch(pub(crate) PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 16 hex digits from the system's random source, for a name nothing else has.
+pub(crate) fn random_name() -> Option<String> {
+    let mut bytes = [0_u8; 8];
+    fs::File::open("/dev/urandom").ok()?.read_exact(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Creates `dir` (mode 0700) if it does not exist and checks that it is a

@@ -21,10 +21,10 @@
 //! certificate says.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +40,7 @@ use crate::agent::message::{self, Message, read_message};
 use crate::agent::wire::put_string;
 use crate::dialog::Wait;
 use crate::holder::{Ask, Ending};
-use crate::paths::ensure_private_dir;
+use crate::paths::{Scratch, ensure_private_dir, random_name};
 use crate::shared::{KeyInfo, Shared};
 
 /// How far before now a certificate's validity starts, for clocks that differ.
@@ -94,21 +94,6 @@ pub enum IssueError {
 
 fn io(context: &str) -> impl FnOnce(std::io::Error) -> IssueError + '_ {
     move |e| IssueError::Io(format!("{context}: {e}"))
-}
-
-/// A temporary directory that is removed, with everything in it, when dropped.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn random_name() -> Option<String> {
-    let mut bytes = [0_u8; 8];
-    fs::File::open("/dev/urandom").ok()?.read_exact(&mut bytes).ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The private SSH agent's socket in the directory of one issuing.

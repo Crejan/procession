@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::control::{Client, ClientError};
 use crate::dialog::Terminal;
 use crate::error::{Error, Result};
-use crate::holder::{KeyStore, serve_holder};
+use crate::holder::{KeyStore, accept_on_stdin, serve_holder};
 use crate::outside;
 use crate::paths::Paths;
 use crate::record::read_and_verify;
@@ -207,8 +207,12 @@ fn serve_verb(mut args: Vec<String>) -> Done {
 fn holder_verb(mut args: Vec<String>) -> Done {
     let dir = take_value(&mut args, "--keys-dir").ok_or_else(|| Failure::Usage("--keys-dir is needed".into()))?;
     no_more(&args)?;
+    // Before a key is touched (`doc/holder-protocol.md`, section 2).
+    let connection =
+        accept_on_stdin().map_err(|e| Failure::Usage(format!("standard input is no listening socket: {e}")))?;
+    let replies = connection.try_clone().map_err(|e| Failure::Failed(format!("the connection: {e}")))?;
     let store = KeyStore::open(&PathBuf::from(dir))?;
-    serve_holder(store, io::stdin().lock(), io::stdout().lock())?;
+    serve_holder(store, connection, replies)?;
     Ok(0)
 }
 

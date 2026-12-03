@@ -10,13 +10,18 @@
 mod common;
 
 use std::fs;
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, text};
+use p_ledge::holder::ChildHolder;
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
 #[test]
@@ -60,6 +65,70 @@ fn a_key_holder_that_is_named_and_cannot_be_started_stops_the_start_and_keys_in_
         assert!(!state.join("keys").exists(), "{words}: a directory for keys in files was made");
         assert!(!sockets.join("agent.sock").exists(), "{words}: a socket was bound");
     }
+}
+
+/// The transport of the key holder (`doc/holder-protocol.md`, section 2), with the real program.
+#[test]
+fn the_key_holder_is_reached_over_a_socket_no_path_leads_to() {
+    let dir = Dir::new("holder-path");
+    let sockets = dir.join("run");
+    fs::create_dir_all(&sockets).expect("dir");
+    let mut holder = ChildHolder::spawn(Path::new(PLEDGE), &dir.join("keys"), &sockets).expect("the holder starts");
+    assert!(holder.list().expect("list").is_empty());
+    let left: Vec<_> = fs::read_dir(&sockets).expect("dir").collect();
+    assert!(left.is_empty(), "something is left below the socket directory: {left:?}");
+}
+
+/// pledge keeps no copy of the listener: otherwise nothing would ever end its wait.
+#[test]
+fn a_key_holder_that_ends_before_it_accepts_ends_pledges_wait() {
+    let dir = Dir::new("holder-gone");
+    let sockets = dir.join("run");
+    fs::create_dir_all(&sockets).expect("dir");
+    let (said, heard) = mpsc::channel();
+    thread::spawn(move || {
+        let started = ChildHolder::spawn(Path::new("/usr/bin/true"), Path::new("unused"), &sockets);
+        said.send(started.err().map(|e| e.to_string()))
+    });
+    let error = heard.recv_timeout(PATIENCE).expect("pledge still waits").expect("started");
+    assert!(error.contains("speaks no version"), "{error}");
+}
+
+#[test]
+fn the_key_holder_serves_one_connection_and_no_other() {
+    let dir = Dir::new("holder-one");
+    let path = dir.join("h.sock");
+    let listener = UnixListener::bind(&path).expect("bind");
+    let mut first = UnixStream::connect(&path).expect("connect");
+    let mut second = UnixStream::connect(&path).expect("connect");
+    let mut command = Command::new(PLEDGE);
+    command.arg("key-holder").arg("--keys-dir").arg(dir.join("keys")).stdin(Stdio::from(OwnedFd::from(listener)));
+    let holder = command.spawn().expect("the holder starts");
+    drop(command);
+    // The second is closed without a byte while the first is still open.
+    second.set_read_timeout(Some(PATIENCE)).expect("timeout");
+    match second.read(&mut [0]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("the second connection: {other:?}"),
+    }
+    // Version 1 on the first. pledge then goes with the reply not all read, which ends the holder as any end does.
+    first.set_read_timeout(Some(PATIENCE)).expect("timeout");
+    first.write_all(&[0, 0, 0, 5, 5, 0, 0, 0, 1]).expect("write");
+    first.read_exact(&mut [0]).expect("the reply begins");
+    drop(first);
+    let out = finish("the key holder whose pledge has gone", holder);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+#[test]
+fn a_key_holder_whose_standard_input_is_no_listening_socket_ends_before_it_touches_a_key() {
+    let dir = Dir::new("holder-pipe");
+    let keys = dir.join("keys");
+    let out = run(Command::new(PLEDGE).arg("key-holder").arg("--keys-dir").arg(&keys));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("no listening socket"), "{}", text(&out));
+    assert!(!keys.exists(), "the keys were looked at");
 }
 
 /// The longest socket pledge binds is the one of an issuing, 34 bytes below the socket directory: a directory without

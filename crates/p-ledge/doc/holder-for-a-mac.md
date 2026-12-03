@@ -5,9 +5,12 @@
 `pledge-key-holder` is a program in Swift ([`../mac/`](../mac/)) that holds pledge's keys in the Secure Enclave and speaks
 [the key holder protocol](holder-protocol.md) on its standard input and
 output. It takes no argument and reads no setting and no environment variable.
-`pledge serve` starts it where `config.json` names it, as two processes, one
-for the keys that ask and one for the others (`../SPEC.md`, section 8); the
-hand check of an approval through pledge itself is
+`pledge serve` starts a holder where `config.json` names it, as two
+processes, one for the keys that ask and one for the others (`../SPEC.md`,
+section 8). It does so over a socket (section 2 of the protocol), which this
+program does not take yet: until it does, pledge does not start it, and
+`pledge-key-holder-drive` is what speaks to it. The hand check of an approval
+through pledge itself is
 [the first approval on a Mac](first-approval-on-a-mac.md). What the keys are
 protected by is [where the keys are on a Mac](keys-on-a-mac.md).
 
@@ -124,6 +127,8 @@ pairs the system really gives, the keychain and its access lists, the
 signature and the hardened runtime of a build. Only a signed build on a Mac,
 started by a person, shows those.
 
+Until the program takes pledge's socket (above), the tests of this paragraph
+fail where the fake is built.
 `cargo test -p p-ledge` drives the fake with pledge's own client where
 `mac/build/pledge-key-holder-fake` is built and not older than its sources;
 otherwise those tests say `SKIPPED`, and fail under

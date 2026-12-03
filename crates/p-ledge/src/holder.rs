@@ -2,9 +2,10 @@
 //! (`SPEC.md`, section 7).
 //!
 //! `pledge serve` (the reader) reads, checks and decides. It starts a key
-//! holder as a child and talks to it over the child's standard input and
-//! output in the protocol of `doc/holder-protocol.md`, whose examples are
-//! checked against this code. The holder receives *what to sign, with which
+//! holder as a child and talks to it over one connection of a Unix socket
+//! no path leads to (the holder's standard input is the listening end), in
+//! the protocol of `doc/holder-protocol.md`, whose examples are checked
+//! against this code. The holder receives *what to sign, with which
 //! key, and which words to show* and signs it; it never looks inside the data.
 //! The reader never opens a key file.
 //!
@@ -19,22 +20,26 @@
 //! purpose.
 
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use p_act::peer::Peer;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 
 use crate::agent::host_key::fingerprint;
-use crate::agent::message::{self, read_message};
+use crate::agent::message::{self, FrameError, read_message};
 use crate::agent::wire::{Reader, put_mpint, put_string, put_u32, put_u64, strings};
 use crate::dialog::Wait;
 use crate::error::{Error, Result};
+use crate::paths::{Scratch, check_private, random_name};
 
 /// The version of `doc/holder-protocol.md` this code speaks (section 8).
 pub const VERSION: u32 = 1;
@@ -215,7 +220,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// A failure of the holder process itself or of the pipe.
+    /// A failure of the holder process itself or of the connection to it.
     #[must_use]
     pub fn holder(text: impl Into<String>) -> Self {
         Self { reason: FailReason::Holder, domain: String::new(), code: 0, text: text.into() }
@@ -593,6 +598,46 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(Error::io(format!("writing {}", path.display())))
 }
 
+/// A listening Unix socket that no path leads to, and the one connection made to it, which is this process's own
+/// (protocol section 2). The path lies in a fresh directory below `sockets`, mode 0700, for as long as the two take.
+fn private_socket(sockets: &Path) -> Result<(UnixListener, UnixStream)> {
+    let name = random_name().ok_or_else(|| Error::Holder("no random name".into()))?;
+    // Shorter than the socket of an issuing, so the length checked at the start covers it.
+    let dir = sockets.join(format!("holder-{name}"));
+    let path = dir.join("h.sock");
+    fs::DirBuilder::new().mode(0o700).create(&dir).map_err(Error::io(format!("creating {}", dir.display())))?;
+    let scratch = Scratch(dir);
+    check_private(&scratch.0, true)?;
+    let listener = UnixListener::bind(&path).map_err(Error::io(format!("binding {}", path.display())))?;
+    let connection = UnixStream::connect(&path).map_err(Error::io(format!("connecting to {}", path.display())))?;
+    // What listens is what this process bound, not something put in its place in between.
+    let listens = Peer::read_credentials(&connection).map_err(|e| Error::Holder(e.to_string()))?;
+    if listens.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(std::process::id()) {
+        return Err(Error::Holder("another process listens on the key holder's socket".into()));
+    }
+    fs::remove_file(&path).map_err(Error::io(format!("removing {}", path.display())))?;
+    fs::remove_dir(&scratch.0).map_err(Error::io(format!("removing {}", scratch.0.display())))?;
+    Ok((listener, connection))
+}
+
+/// The holder's end of the transport (protocol section 2): accepts one connection on standard input, a listening
+/// Unix socket, and closes that socket, so that no second connection is ever accepted.
+///
+/// # Errors
+///
+/// Standard input is no listening Unix socket, or accepting fails.
+pub fn accept_on_stdin() -> io::Result<UnixStream> {
+    let listener = UnixListener::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let (connection, _) = listener.accept()?;
+    // Standard input still is the listener. /dev/null takes its place, so that the number 0 stays taken.
+    let null = fs::File::open("/dev/null")?;
+    // SAFETY: both descriptors are open for the call.
+    if unsafe { libc::dup2(null.as_raw_fd(), 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(connection)
+}
+
 /// Serves the holder in files until `input` ends: a holder that asks nothing (protocol section 4.1). A request
 /// that does not read gets an error reply; a frame that does not read ends it.
 ///
@@ -605,6 +650,8 @@ pub fn serve_holder<R: Read, W: Write>(mut store: KeyStore, mut input: R, mut ou
         let message = match read_message(&mut input) {
             Ok(Some(message)) => message,
             Ok(None) => return Ok(()),
+            // A socket whose other end closed with a reply still unread says this instead of ending.
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => return Ok(()),
             Err(e) => return Err(Error::Holder(e.to_string())),
         };
         let Some(reply) = answer(&mut store, &mut versioned, &message) else { continue };
@@ -675,7 +722,7 @@ pub struct HolderClient<W> {
 }
 
 /// A client of a holder started as a child process.
-pub type ChildHolder = HolderClient<ChildStdin>;
+pub type ChildHolder = HolderClient<UnixStream>;
 
 /// One key as the holder lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -694,45 +741,46 @@ pub struct HeldKey {
 
 impl ChildHolder {
     /// Starts `program key-holder --keys-dir <dir>` as a child, the holder in files, and agrees the version.
+    /// `sockets` is a directory of the person alone, in which the socket to the holder is made.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] if it cannot be started, [`Error::Holder`] if it does not speak this version or asks.
-    pub fn spawn(program: &Path, keys_dir: &Path) -> Result<Self> {
+    pub fn spawn(program: &Path, keys_dir: &Path, sockets: &Path) -> Result<Self> {
         let mut command = Command::new(program);
         command.arg("key-holder").arg("--keys-dir").arg(keys_dir);
-        Self::child(command, program, false)
+        let mut client = Self::launch(command, program, sockets)?;
+        client.agree(false)?;
+        Ok(client)
     }
 
     /// Starts `program` as a child, a key holder that asks (the one for a Mac, `doc/holder-for-a-mac.md`), and
     /// agrees the version. It gets no argument and an empty environment: nothing of pledge's own start reaches it.
+    /// `sockets` as for [`spawn`](Self::spawn).
     ///
     /// # Errors
     ///
     /// [`Error::Io`] if it cannot be started, [`Error::Holder`] if it does not speak this version or asks nothing.
-    pub fn start(program: &Path) -> Result<Self> {
+    pub fn start(program: &Path, sockets: &Path) -> Result<Self> {
         let mut command = Command::new(program);
         command.env_clear();
-        Self::child(command, program, true)
+        let mut client = Self::launch(command, program, sockets)?;
+        client.agree(true)?;
+        Ok(client)
     }
 
-    fn child(mut command: Command, program: &Path, asks: bool) -> Result<Self> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(Error::io(format!("starting {}", program.display())))?;
-        let pipes = (child.stdin.take(), child.stdout.take());
-        let mut client = match pipes {
-            (Some(output), Some(input)) => Self::unagreed(input, output),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Holder("no pipe".into()));
-            }
-        };
+    /// The one way a holder is started: a listening socket no path leads to is its standard input, and the client
+    /// holds the connection made to it. Its standard output is not used. The version is not agreed yet.
+    fn launch(mut command: Command, program: &Path, sockets: &Path) -> Result<Self> {
+        let (listener, connection) = private_socket(sockets)?;
+        let replies = connection.try_clone().map_err(Error::io("the connection to the key holder"))?;
+        command.stdin(Stdio::from(OwnedFd::from(listener))).stdout(Stdio::null());
+        let child = command.spawn().map_err(Error::io(format!("starting {}", program.display())))?;
+        // The command holds pledge's copy of the listener. While that is open, a holder that ends before it accepts
+        // leaves the connection open, and pledge waits for a reply that never comes.
+        drop(command);
+        let mut client = Self::unagreed(replies, connection);
         client.child = Some(child);
-        client.agree(asks)?;
         Ok(client)
     }
 }
@@ -1030,7 +1078,7 @@ impl<W: Write + Send> KeyHolder for HolderClient<W> {
 impl<W> Drop for HolderClient<W> {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            // Dropping the pipes ends the holder's input; do not leave a zombie.
+            // Do not leave a holder running, or a zombie.
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1237,10 +1285,27 @@ mod tests {
             assert_eq!(bytes, ours, "example {name}");
         }
         // And back: every request on the page reads as the one it shows.
+        let shown = |name: &str| &page.iter().find(|(n, _)| n == name).expect("on the page").1;
         for (name, request) in &requests {
-            let bytes = &page.iter().find(|(n, _)| n == name).expect("on the page").1;
-            assert_eq!(Request::parse(&bytes[4..]).as_ref(), Some(request), "example {name}");
+            assert_eq!(Request::parse(&shown(name)[4..]).as_ref(), Some(request), "example {name}");
         }
+        // And over the socket pledge makes: the page's requests, and the holder in files answers with the page's
+        // replies where it gives them.
+        let dir = TestDir::new("holder-bytes");
+        let (listener, mut reader) = private_socket(dir.path()).expect("socket");
+        let (mut holder, _) = listener.accept().expect("accept");
+        let store = KeyStore::open(&dir.path().join("keys")).expect("store");
+        let replies = holder.try_clone().expect("clone");
+        let served = thread::spawn(move || serve_holder(store, &mut holder, replies));
+        reader.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        for (request, reply) in [("version request", "version reply"), ("sign request", "error")] {
+            reader.write_all(shown(request)).expect("write");
+            let mut got = vec![0; shown(reply).len()];
+            reader.read_exact(&mut got).expect("read");
+            assert_eq!(&got, shown(reply), "{request}");
+        }
+        drop(reader);
+        served.join().expect("thread").expect("ends with the connection");
     }
 
     /// A holder written by hand to the page: it agrees `version`, then `script` speaks on its end.

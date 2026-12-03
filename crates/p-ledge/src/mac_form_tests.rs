@@ -150,6 +150,7 @@ fn a_form_that_is_named_and_cannot_be_started_is_refused_and_keys_in_files_never
     std::fs::copy("/usr/bin/true", &own).expect("copy");
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let silent = Path::new("/usr/bin/true");
+    crate::paths::ensure_private_dir(&dir.path().join("run")).expect("the socket directory");
     let mut cases = vec![
         ("there is no such program", naming(Path::new("/nonexistent/pledge-key-holder"), None), "cannot be found"),
         ("it speaks no protocol", naming(silent, None), "speaks no version"),

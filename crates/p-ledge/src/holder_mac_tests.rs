@@ -3,8 +3,10 @@
 
 use std::fs;
 use std::io::Read as _;
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use p_act::sign::Namespace;
@@ -12,7 +14,7 @@ use p_act::sshsig::{armour_signature, signing_input};
 
 use super::{
     Ask, ChildHolder, Closed, Ending, FailReason, Failure, KeyPurpose, KeyType, MAX_WORDS_CHARS, Protection, Request,
-    STOP_GRACE, VERSION,
+    STOP_GRACE, VERSION, private_socket,
 };
 use crate::dialog::Wait;
 use crate::testing::TestDir;
@@ -55,22 +57,12 @@ pub(crate) fn program() -> Option<PathBuf> {
     None
 }
 
-fn started(program: &Path) -> Child {
-    Command::new(program)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the holder starts")
-}
-
 /// A client of a new holder, the version not agreed yet.
 fn unagreed(program: &Path) -> ChildHolder {
-    let mut child = started(program);
-    let (output, input) = (child.stdin.take().expect("stdin"), child.stdout.take().expect("stdout"));
-    let mut client = ChildHolder::unagreed(input, output);
-    client.child = Some(child);
-    client
+    let sockets = TestDir::new("swift-socket");
+    let mut command = Command::new(program);
+    command.stderr(Stdio::null());
+    ChildHolder::launch(command, program, sockets.path()).expect("the holder starts")
 }
 
 /// A client of a new holder, which says that it asks.
@@ -226,12 +218,17 @@ fn a_swift_holder_that_dies_ends_the_call_as_failed_not_as_signed() {
 #[test]
 fn a_swift_holder_whose_pledge_has_gone_writes_nothing_and_exits_with_0() {
     let Some(program) = program() else { return };
-    let mut child = started(&program);
-    let mut input = child.stdin.take().expect("stdin");
+    let sockets = TestDir::new("swift-gone");
+    let (listener, mut connection) = private_socket(sockets.path()).expect("socket");
+    let mut command = Command::new(&program);
+    command.stdin(Stdio::from(OwnedFd::from(listener))).stderr(Stdio::null());
+    let mut child = command.spawn().expect("the holder starts");
+    drop(command);
     let frames = [Request::Version(VERSION).frame(), Request::Check { words: "[hold]", timeout_ms: 600_000 }.frame()];
-    std::io::Write::write_all(&mut input, &frames.concat()).expect("write");
+    std::io::Write::write_all(&mut connection, &frames.concat()).expect("write");
     std::thread::sleep(Duration::from_millis(200));
-    drop(input);
+    // The holder reads the end of its input; what it wrote can still be read here.
+    connection.shutdown(Shutdown::Write).expect("shutdown");
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
@@ -246,6 +243,6 @@ fn a_swift_holder_whose_pledge_has_gone_writes_nothing_and_exits_with_0() {
     };
     assert_eq!(status.code(), Some(0));
     let mut written = Vec::new();
-    child.stdout.take().expect("stdout").read_to_end(&mut written).expect("read");
+    connection.read_to_end(&mut written).expect("read");
     assert_eq!(written, [0, 0, 0, 6, 0, 0, 0, 0, 1, 1], "the version reply and nothing else");
 }
