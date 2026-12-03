@@ -2,7 +2,9 @@
 //! services, how long, and whether withdrawn. They are kept in
 //! `delegations.json` in the state directory and are the only thing that makes
 //! a call count: pledge checks itself that a call is under one of them and for
-//! one of its services (R8). The agent's private key is not kept.
+//! one of its services (R8). The ceilings and the services, the grant, are fixed
+//! by a digest in the agent's certificate under the salt kept here. The agent's
+//! private key is not kept.
 
 use std::fs;
 use std::io::Write;
@@ -112,6 +114,14 @@ pub struct Delegation {
     /// When a request for a service it is not for was first refused (Unix time): the person is told once.
     #[serde(default)]
     pub other_service_refused: Option<i64>,
+    /// The salt of the grant's digest, 64 hex digits. An entry without one was issued before pledge fixed the grant
+    /// in the certificate: it is for none.
+    #[serde(default)]
+    pub salt: Option<String>,
+    /// When a request was first refused because the entry is not what the certificate fixes (Unix time): the person
+    /// is told once.
+    #[serde(default)]
+    pub changed_refused: Option<i64>,
     /// The fingerprint of the delegation key that issued the certificate.
     pub issuer: String,
     /// When it was issued (Unix time).
@@ -127,12 +137,11 @@ pub struct Delegation {
 }
 
 impl Delegation {
-    /// The two ceilings pledge honours, as ratings. What a file says is not
-    /// taken at its word: an automatic ceiling above what a person can set
-    /// (`Ceilings::HIGHEST_AUTOMATIC`) is cut down to it on every scale, and
-    /// above the ask ceiling to that. `None` if a word is not one of the
-    /// scales: such a delegation is not used.
-    fn honoured(&self) -> Option<(Rating, Rating)> {
+    /// The ceilings pledge honours. A second bound beside the grant's digest: an automatic ceiling above what a person
+    /// can set (`Ceilings::HIGHEST_AUTOMATIC`) is cut down to it on every scale, and above the ask ceiling to that.
+    /// `None` if a word is not one of the scales: such a delegation is not used.
+    #[must_use]
+    pub fn ceilings(&self) -> Option<Ceilings> {
         let (automatic, ask) = (self.automatic.rating()?, self.ask.rating()?);
         let top = Ceilings::HIGHEST_AUTOMATIC;
         let automatic = Rating::new(
@@ -140,20 +149,18 @@ impl Delegation {
             automatic.damage.min(top.damage).min(ask.damage),
             automatic.disruption.min(top.disruption).min(ask.disruption),
         );
-        Some((automatic, ask))
-    }
-
-    /// The ceilings pledge honours: the stored ones, with an automatic ceiling above what a person may set cut down.
-    #[must_use]
-    pub fn ceilings(&self) -> Option<Ceilings> {
-        let (automatic, ask) = self.honoured()?;
         Ceilings::new(automatic, ask)
     }
 
-    /// Whether the stored automatic ceiling is above what pledge honours.
+    /// The digest of the grant as the entry holds it now. `None` without a salt that reads.
+    pub(crate) fn grant_digest(&self) -> Option<String> {
+        crate::grant::digest(self.salt.as_deref()?, &self.automatic, &self.ask, &self.services)
+    }
+
+    /// Whether an earlier pledge issued it, without services or without a salt: nothing is signed under it.
     #[must_use]
-    pub fn automatic_was_raised(&self) -> bool {
-        self.honoured().zip(self.automatic.rating()).is_some_and(|((honoured, _), stored)| honoured != stored)
+    pub fn issue_again(&self) -> bool {
+        self.services.is_empty() || self.salt.is_none()
     }
 
     /// Whether it is for the service `name` on `host`.
@@ -295,6 +302,21 @@ impl Delegations {
         })
     }
 
+    /// Notes that a request was refused because the entry is not what the certificate fixes. `true` the first time.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if it cannot be saved.
+    pub fn note_changed(&self, id: &str, now: i64) -> Result<bool> {
+        self.with(|list| match list.iter_mut().find(|d| d.id == id && d.changed_refused.is_none()) {
+            Some(d) => {
+                d.changed_refused = Some(now);
+                Ok(true)
+            }
+            None => Ok(false),
+        })
+    }
+
     /// Notes that the delegation asked at `now`.
     ///
     /// # Errors
@@ -330,6 +352,8 @@ mod tests {
             ask: words("secret", "lasting", "outage"),
             services: vec![DelegatedService { host: "a.example".into(), name: "probe".into() }],
             other_service_refused: None,
+            salt: None,
+            changed_refused: None,
             issuer: "SHA256:x".into(),
             issued: 1000,
             valid_until: 2000,
@@ -351,10 +375,8 @@ mod tests {
     #[test]
     fn a_tampered_automatic_ceiling_is_cut_down_and_never_reaches_the_top_of_a_scale() {
         let mut delegation = sample("a");
-        assert!(!delegation.automatic_was_raised());
         delegation.automatic = words("secret", "lasting", "outage");
         let ceilings = delegation.ceilings().expect("usable");
-        assert!(delegation.automatic_was_raised());
         assert_eq!(ceilings, Ceilings::new(Ceilings::HIGHEST_AUTOMATIC, Rating::WORST).expect("ceilings"));
         assert_eq!(
             ceilings.mode(Rating::new(Exposure::Secret, Damage::None, Disruption::None)),

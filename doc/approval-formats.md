@@ -197,14 +197,16 @@ key whose certificate has both extensions is a test of `p-act`
 (`crates/p-act/tests/ssh.rs`).
 
 Who needs what from it: a service the person; the broker the person and the
-groups; pledge neither, but it checks that the certificate is one it issued.
+groups; pledge neither, but it checks that the certificate is one it issued
+and that its grant is the one pledge keeps.
 
 **The grant** is what pledge lets through under the delegation: the
 automatic ceiling, the ask ceiling, the services and the narrowings of
 parameters. Why a digest of it is in the certificate:
 [`a-delegations-grant-is-fixed-in-its-certificate`](adr/a-delegations-grant-is-fixed-in-its-certificate.md).
-The readers above are built; pledge does not yet write the extension or
-compare it.
+pledge writes the extension at issuing and compares it at every request
+(`crates/p-ledge/SPEC.md` section 4). It keeps no narrowings yet, so their
+string is empty in every digest it makes.
 
 The extension's value is the digest in 64 lower-case hex digits: SHA-256
 over these, one after the other:

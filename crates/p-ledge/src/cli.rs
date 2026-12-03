@@ -637,13 +637,19 @@ fn agents_verb(mut args: Vec<String>) -> Done {
                     let services: Vec<crate::delegations::DelegatedService> =
                         serde_json::from_value(d["services"].clone()).unwrap_or_default();
                     let services = if services.is_empty() {
-                        "none: issued before pledge kept a delegation's services, so it is for none; start the agent again"
-                            .to_owned()
+                        "none".to_owned()
                     } else {
                         outside::text(&crate::delegations::services_words(&services))
                     };
+                    let mark = if d["changed_outside"] == true {
+                        "  CHANGED outside pledge: requests under a changed entry are refused"
+                    } else if d["issue_again"] == true {
+                        "  issued by an earlier pledge, so its requests are refused: start the agent again"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "{:<9} {}  until {}  groups {}  last asked {}  services {services}",
+                        "{:<9} {}  until {}  groups {}  last asked {}  services {services}{mark}",
                         show("state"),
                         show("delegation"),
                         show("valid_until"),

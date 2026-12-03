@@ -13,7 +13,8 @@
 //! A request from the broker is judged after the services' entries that came before it on its connection are verified.
 //!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
-//! ended), that the call's service is one the delegation was issued with, the
+//! ended), that its stored grant is the one the call's certificate fixes, that
+//! the call's service is one the delegation was issued with, the
 //! deadline by pledge's own clock, the identifier, the service's
 //! signature and the host it names, that every field can be shown as it is, the
 //! limits, and the mode from the ceilings.
@@ -33,7 +34,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::exchange::{Answer, Approved, By, Outcome, PledgeReason, Refused, Submit};
 use p_act::rating::{Mode, Rating};
-use p_act::sign::{PublicKey, signature_agent, verify_call_agent, verify_request};
+use p_act::sign::{PublicKey, signature_agent, signature_certificate, verify_call_agent, verify_request};
 use p_act::{Document, DocumentHash, Request, Timestamp};
 use serde_json::{Map, Value, json};
 
@@ -256,7 +257,6 @@ struct Facts {
     rating: Option<Rating>,
     mode: Option<&'static str>,
     key: Option<(&'static str, String)>,
-    clamped: bool,
     peer: Option<crate::peer::Seen>,
     via_broker: bool,
     /// Whether the action's result can carry text that is not the service's (signed by the service).
@@ -654,16 +654,39 @@ pub(crate) fn one_step(
     }
 }
 
+/// Whether the certificate in the call's signature carries the digest of the grant the entry holds.
+fn grant_is_fixed(delegation: &crate::delegations::Delegation, call_sig: &str) -> bool {
+    delegation
+        .grant_digest()
+        .zip(signature_certificate(call_sig).ok())
+        .is_some_and(|(digest, certificate)| crate::grant::carries(&certificate, &digest))
+}
+
+/// The first request refused because a delegation's entry was changed is told to the person, once.
+fn tell_changed(shared: &Shared, id: &str, now: i64) {
+    if !shared.approvals.delegations.note_changed(id, now).unwrap_or(false) {
+        return;
+    }
+    let id = crate::outside::text(id);
+    shared.event(
+        "delegation-unusable",
+        json!({"delegation": id, "problem": "its entry is not what its certificate fixes: changed outside pledge"}),
+    );
+    shared.dialogs.tell(&format!(
+        "the entry of the delegation {id} in delegations.json was changed outside pledge: it is not what the agent's certificate fixes, and its requests are refused. `pledge agents withdraw {id}` ends it"
+    ));
+}
+
 /// The first request under a delegation for a service it is not for is told to the person, once. A holder that got its
-/// bundle from pledge never sends one, unless the entry predates the services.
+/// bundle from pledge never sends one, unless an earlier pledge issued the delegation.
 fn tell_other_service(shared: &Shared, delegation: &crate::delegations::Delegation, now: i64) {
     if !shared.approvals.delegations.note_other_service(&delegation.id, now).unwrap_or(false) {
         return;
     }
     let id = crate::outside::text(&delegation.id);
-    if delegation.services.is_empty() {
+    if delegation.issue_again() {
         shared.dialogs.tell(&format!(
-            "the delegation {id} was issued before pledge kept a delegation's services, so it is for none and its requests are refused: start the agent again with `pledge agents start`"
+            "the delegation {id} was issued by an earlier pledge, so it is for no service and its requests are refused: start the agent again with `pledge agents start`"
         ));
     } else {
         shared.dialogs.tell(&format!(
@@ -753,7 +776,11 @@ fn process(
     if now.unix() >= delegation.valid_until {
         return refuse(PledgeReason::DelegationEnded);
     }
-    let Some(issuer) = shared.key_by_fingerprint(&delegation.issuer) else {
+    // The certificate counts only under a delegation key, the one that asks: the entry names it, and it is a file.
+    let Some(issuer) = shared
+        .key_by_fingerprint(&delegation.issuer)
+        .filter(|key| key.meta.as_ref().is_some_and(|meta| meta.purpose == "delegation"))
+    else {
         return refuse(PledgeReason::UnknownDelegation);
     };
     if shared.broker_state.is_key_blocked(&delegation.issuer) {
@@ -766,10 +793,16 @@ fn process(
     if verify_call_agent(call, request.call_sig(), &issuer_key).is_err() {
         return refuse(PledgeReason::Malformed); // the signature does not verify
     }
+    // What the entry grants is what the certificate, now verified, fixes: a file alone widens nothing.
+    if delegation.salt.is_some() && !grant_is_fixed(&delegation, request.call_sig()) {
+        facts.why = Some("the delegation's entry is not what its certificate fixes: it was changed outside pledge");
+        tell_changed(shared, &delegation.id, now.unix());
+        return refuse(PledgeReason::Unavailable);
+    }
     // A service the delegation was issued with, whatever the rating: nobody is asked otherwise.
-    if !delegation.is_for(&call.service().host, &call.service().name) {
-        if delegation.services.is_empty() {
-            facts.why = Some("the delegation was issued before pledge kept a delegation's services: it is for none");
+    if delegation.salt.is_none() || !delegation.is_for(&call.service().host, &call.service().name) {
+        if delegation.issue_again() {
+            facts.why = Some("the delegation was issued by an earlier pledge: it is for no service");
         }
         tell_other_service(shared, &delegation, now.unix());
         return refuse(PledgeReason::ServiceNotDelegated);
@@ -782,7 +815,6 @@ fn process(
         );
         return refuse(PledgeReason::Unavailable);
     };
-    facts.clamped = delegation.automatic_was_raised();
     approvals.set_agent(hash, agent.delegation.as_str());
     let _ = approvals.delegations.touch(agent.delegation.as_str(), now.unix());
 
@@ -1048,9 +1080,6 @@ fn entry(hash: &str, ending: &Ending, facts: &Facts) -> Value {
     if let Some((role, fingerprint)) = &facts.key {
         put("key", Some((*role).into()));
         put("key_fingerprint", Some(fingerprint.clone().into()));
-    }
-    if facts.clamped {
-        put("automatic_ceiling_clamped", Some(true.into()));
     }
     put("peer", facts.peer.as_ref().map(peer_json));
     put("via", facts.via_broker.then(|| Value::from("broker")));

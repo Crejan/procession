@@ -230,7 +230,9 @@ What pledge does with a request, which arrives from the broker or, in stage
 1, from a service on the same machine (section 7):
 
 1. It checks the call inside the request: signed under a delegation pledge
-   issued itself, not ended, not withdrawn; the host and service the call
+   issued itself, not ended, not withdrawn; the grant pledge keeps for it is
+   the one the call's certificate fixes ("The grant is fixed in the
+   certificate", below); the host and service the call
    names are among those the delegation is for; the call's deadline has not
    passed and is not further away than the longest allowed; pledge has not
    decided on this call's identifier before (`doc/approvals.md`, R5: the
@@ -320,7 +322,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `unknown-delegation` | a well-formed call not under a delegation this pledge answers for |
 | `delegation-ended` | its delegation's validity has passed |
 | `delegation-withdrawn` | its delegation was withdrawn |
-| `service-not-delegated` | the call names a host and service its delegation was not issued for; an entry without services is for none |
+| `service-not-delegated` | the call names a host and service its delegation was not issued for; an entry without services or without a salt, issued by an earlier pledge, is for none |
 | `deadline-past` | the call's deadline has passed |
 | `deadline-too-far` | the deadline is more than 10 minutes ahead |
 | `call-used` | pledge already decided on this call's identifier, for other bytes |
@@ -329,7 +331,7 @@ which are passing conditions, is `doc/approval-connections.md` section 3.7.
 | `limit` | too many requests of this agent are waiting |
 | `muted` | the person declined this agent three times within ten minutes |
 | `ceiling` | the rating is above the delegation's ask ceiling |
-| `unavailable` | pledge could not ask, could not write the record, or its own stored data is unusable |
+| `unavailable` | pledge could not ask, could not write the record, or its own stored data is unusable, a delegation's entry that its certificate does not fix among it |
 | `blocked` | the person or the key is blocked at the broker (stage 2) |
 | `presence-failed` | pledge asked and the presence check could not be completed; not a decline, and only where a key enforces the check |
 
@@ -342,8 +344,8 @@ that one issuing (in a directory only the person can enter, holding only the
 delegation key, closed when `ssh-keygen` exits). The reader sees the
 certificate to be signed in that signing request, reads it with p-act, and
 lets the key holder sign only if it is an agent's certificate by
-`doc/approval-formats.md`, section 3.1, for this person, with the groups and
-the validity the person just chose. The key holder still parses nothing.
+`doc/approval-formats.md`, section 3.1, for this person, with the groups, the
+validity and the digest of the grant the person just chose. The key holder still parses nothing.
 
 A delegation exists only once the bundle with key and certificate has been
 handed over (`agents.delivered` on `control.sock`): until then pledge signs
@@ -366,24 +368,46 @@ the host. The first such refusal under a delegation is told to the person
 once (the entry keeps when): a holder that got its bundle from pledge never
 asks for another service, so the delegation's key may be in other hands, and
 `pledge agents withdraw` ends it. A delegation is not issued without a
-service, nor with one named twice. An entry of `delegations.json` that names
-none was written before pledge kept the services and is for none: its
-requests are refused, the person is told once to start the agent again, and
-`pledge agents list` says so. Like the ceilings, this is pledge's own store
-and check: no key enforces it, and neither the broker nor a service learns
-it.
+service, nor with one named twice. This is pledge's own check: neither the
+broker nor a service learns the services.
+
+**The grant is fixed in the certificate** (ADR
+`doc/adr/a-delegations-grant-is-fixed-in-its-certificate.md`, with its
+principle: what pledge lets through is covered by a signature with the
+person's key, and a file alone widens nothing). The grant is the two ceilings
+and the services. At `agents start` pledge draws a salt of 32 random bytes,
+keeps it in the delegation's entry, and puts the digest of salt and grant
+into the certificate's extension `grant@procession`
+(`doc/approval-formats.md`, section 3.1), which the delegation key signs. At
+every request, once the call verifies under the delegation and before the
+service is looked at, pledge computes the digest again from the stored entry
+and compares it with the extension of the certificate in the call's
+signature. The certificate counts only if a delegation key of pledge's signed
+it, whichever key the entry names. A difference refuses the request
+`unavailable`, which is not stored; the first one under a delegation is told
+to the person (the entry keeps when) and recorded (`delegation-unusable`), and
+`pledge agents list` marks the delegation. An entry without a salt was issued
+by an earlier pledge and is for no service: its requests are refused
+`service-not-delegated`, the person is told once to start the agent again,
+and `pledge agents list` says so. What the digest does not cover stays the
+file's: a withdrawal (held by the broker once it stored it, until then only
+by the file), when the delegation last asked, the notes that the person was
+told, and the entry's being there at all. With keys in files (section 8) a
+program that reads the keys signs without pledge, and the digest protects
+nothing against it.
 
 Issuing: the person picks groups, the two ceilings and the services; a
 presence check, whose question lists all three, the services grouped by name
 (`probe on 3 hosts: a, b, c`), and for services from entries also the host and
 port of each URL (`reached: player@h at h.example:8444`); pledge creates the agent's key pair, issues its certificate
 with the delegation key (the person as its only principal, the groups in
-the extension `groups@procession`; `doc/approval-formats.md`, section 3.1),
+the extension `groups@procession`, the grant's digest in
+`grant@procession`; `doc/approval-formats.md`, section 3.1),
 registers it with the broker, and writes key and
 certificate to where the person's start of the sandbox reads them (standard
 output of `pledge agents start`, for a pipe into an SSH connection, or a
-file only the person can read). pledge keeps the ceilings, the services
-and the certificate, not the agent's private key. `pledge agents list` shows
+file only the person can read). pledge keeps the ceilings, the services,
+the salt and the certificate, not the agent's private key. `pledge agents list` shows
 the delegations pledge issued, the services each is for and when each last
 asked; pledge cannot know
 whether an agent still runs.

@@ -499,30 +499,33 @@ fn the_top_of_a_scale_is_never_signed_with_the_automatic_key_whatever_the_delega
 }
 
 #[test]
-fn an_automatic_ceiling_tampered_with_on_disk_is_not_honoured() {
-    let mut lab = Lab::new();
-    let agent = lab.default_agent();
-    let path = lab.rig.dir.path().join("delegations.json");
-    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
-    file["delegations"][0]["automatic"] = json!({"exposure": "secret", "damage": "lasting", "disruption": "outage"});
-    std::fs::write(&path, file.to_string()).expect("write");
-    lab.rig.restart();
-    lab.rig.dialogs.push(yes());
-    lab.rig.dialogs.push(yes());
-    let (request, sig) = lab.make(&agent, &[], SECRET);
-    let answer = lab.connect().ask(&request, &sig);
-    assert_eq!(
-        lab.verifies(&request, approval(&answer)),
-        ApprovalKind::Confirmed,
-        "asked, and signed with the confirmed key"
-    );
-    assert_eq!(dialogs(&lab), 2);
-    assert_eq!(lab.entries()[0]["automatic_ceiling_clamped"], true);
-    // A harmless request is still automatic; the one above `internal` is asked.
-    let (above, sig) = lab.make(&agent, &[], Rating::new(Exposure::Open, Damage::Lasting, Disruption::None));
-    lab.rig.dialogs.push(no());
-    let answer = lab.connect().ask(&above, &sig);
-    assert!(matches!(answer.outcome, Result_::Declined), "{answer:?}");
+fn a_ceiling_or_service_edited_on_disk_is_refused_unavailable_after_a_restart() {
+    // Each edit stays within what the other checks let through: the automatic ceiling a person may set, and a service
+    // added beside the one the call names.
+    let edits = [
+        ("automatic", json!({"exposure": "internal", "damage": "recoverable", "disruption": "brief"})),
+        ("services", json!([{"host": "a.example", "name": "probe"}, {"host": "b.example", "name": "probe"}])),
+    ];
+    for (member, edited) in edits {
+        let mut lab = Lab::new();
+        let agent = lab.default_agent();
+        let path = lab.rig.dir.path().join("delegations.json");
+        lab.rig.restart();
+        let (request, sig) = lab.make(&agent, &["before"], Rating::HARMLESS);
+        approval(&lab.connect().ask(&request, &sig));
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        file["delegations"][0][member] = edited;
+        std::fs::write(&path, file.to_string()).expect("write");
+        lab.rig.restart();
+        let mut svc = lab.connect();
+        for params in ["first", "second"] {
+            let (request, sig) = lab.make(&agent, &[params], Rating::HARMLESS);
+            assert_eq!(refusal(&svc.ask(&request, &sig)), PledgeReason::Unavailable, "{member}");
+        }
+        assert_eq!(dialogs(&lab), 0, "{member}: nobody is asked");
+        assert_eq!(tells(&lab, "was changed outside pledge"), 1, "{member}: told once");
+        assert_eq!(agents::page(&lab.rig.shared, None)["delegations"][0]["changed_outside"], true, "{member}");
+    }
 }
 
 #[test]
@@ -798,15 +801,15 @@ fn a_request_for_a_service_not_in_its_delegation_is_refused_without_asking_and_t
 }
 
 #[test]
-fn a_stored_delegation_without_services_is_for_none_and_agents_list_says_to_issue_it_again() {
+fn a_stored_delegation_of_an_earlier_pledge_is_for_none_and_agents_list_says_to_issue_it_again() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
-    // An entry as pledge wrote it before it kept a delegation's services.
+    // An entry as pledge wrote it before it fixed the grant in the certificate: its services are there, no salt.
     let path = lab.rig.dir.path().join("delegations.json");
     let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
     let entry = file["delegations"][0].as_object_mut().expect("entry");
-    entry.remove("services").expect("services");
-    entry.remove("other_service_refused").expect("other_service_refused");
+    entry.remove("salt").expect("salt");
+    entry.remove("changed_refused").expect("changed_refused");
     std::fs::write(&path, file.to_string()).expect("write");
     lab.rig.restart();
     let (request, sig) = lab.make(&agent, &[], Rating::HARMLESS);
@@ -814,7 +817,6 @@ fn a_stored_delegation_without_services_is_for_none_and_agents_list_says_to_issu
     assert_eq!(dialogs(&lab), 0);
     assert_eq!(tells(&lab, "start the agent again"), 1);
     let listed = agents::page(&lab.rig.shared, None);
-    assert_eq!(listed["delegations"][0]["services"], json!([]));
     assert_eq!(listed["delegations"][0]["issue_again"], true);
 }
 
@@ -836,6 +838,8 @@ fn a_page_of_agents_list_stays_below_the_line_with_delegations_of_256_longest_se
             ask: words.clone(),
             services: services.clone(),
             other_service_refused: None,
+            salt: None,
+            changed_refused: None,
             issuer: "SHA256:issuer".into(),
             issued: 0,
             valid_until: i64::MAX / 2,
@@ -1387,7 +1391,7 @@ fn a_connection_may_have_sixteen_requests_open_and_the_seventeenth_ends_it() {
 }
 
 #[test]
-fn ceilings_pledge_cannot_read_are_unavailable_an_event_and_not_kept() {
+fn an_entry_pledge_cannot_use_is_unavailable_an_event_and_not_kept() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
     let path = lab.rig.dir.path().join("delegations.json");

@@ -588,7 +588,7 @@ By the stages of `doc/approvals.md`, section 8, for this one use:
 | 4 | the command (U6) | no | not built |
 | - | the catalogue's patterns as a check | yes | not built (description only) |
 | - | a delegation that narrows parameters (Q6 b) | yes, before any automatic send | not built |
-| - | the grant fixed by a digest in the agent's certificate | yes, before any automatic send | not built |
+| - | the grant fixed by a digest in the agent's certificate | yes, before any automatic send | built, without narrowings; not run on a Mac or a host |
 
 ### Scope of the MVP
 
@@ -644,9 +644,9 @@ others are runs and hand checks.
    certificate's change, which follows as its own two pieces:
    - **p-act: the extension `grant@procession`.** Section 3.1 of
      `doc/approval-formats.md` (the extension, the grant's canonical bytes,
-     narrowings included), p-act's reader. The broker and every service take
-     it by rebuilding, before any pledge issues such a certificate. Waits on
-     nothing.
+     narrowings included), p-act's reader. The broker, every service and
+     `pact` take it by rebuilding, before any pledge issues such a
+     certificate. Waits on nothing.
    - **pledge: the grant's digest.** The salt and the extension at issuing,
      the check at each request, the told-once refusal `unavailable`, the mark
      in `agents list`, `crates/p-ledge/SPEC.md` section 4. Needs the piece

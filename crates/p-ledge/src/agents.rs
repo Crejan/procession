@@ -7,7 +7,8 @@
 //! `agents.delivered`: until then it is held on the connection that started
 //! it, signs for no call, and has been written nowhere; a connection that ends
 //! first leaves only a record entry. pledge keeps the certificate, the
-//! ceilings and the services, never the key.
+//! ceilings, the services and the salt of their digest, which the certificate
+//! carries, never the key.
 
 use std::time::{Duration, Instant};
 
@@ -197,10 +198,21 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     }
     let issuer = shared.key_with_purpose("delegation").ok_or(Code::Unavailable)?;
     let now = shared.now();
+    // The grant just confirmed, fixed in the certificate the delegation key signs.
+    let (automatic, ask) = (RatingWords::of(automatic), RatingWords::of(ask));
+    let salt = crate::grant::new_salt().ok_or(Code::Unavailable)?;
+    let grant = crate::grant::digest(&salt, &automatic, &ask, &services).ok_or(Code::Unavailable)?;
     let issued = issue(
         shared,
         &shared.work_dir,
-        &Issuing { person: &person, groups: &groups, label: &label, valid_seconds: valid, now: now.unix() },
+        &Issuing {
+            person: &person,
+            groups: &groups,
+            grant: &grant,
+            label: &label,
+            valid_seconds: valid,
+            now: now.unix(),
+        },
     )
     .map_err(|e| {
         eprintln!("pledge: issuing a certificate failed: {e}");
@@ -232,10 +244,12 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         certificate: issued.certificate.clone(),
         person,
         groups,
-        automatic: RatingWords::of(automatic),
-        ask: RatingWords::of(ask),
+        automatic,
+        ask,
         services,
         other_service_refused: None,
+        salt: Some(salt),
+        changed_refused: None,
         issuer: issuer.fingerprint,
         issued: now.unix(),
         valid_until,
@@ -334,10 +348,10 @@ pub fn page(shared: &Shared, after: Option<&str>) -> Value {
             "active"
         };
         let time = |t: i64| Timestamp::from_unix(t).map(|t| t.to_string());
-        // An entry without services was issued before pledge kept them: it is for none and must be issued again.
+        // An entry an earlier pledge issued must be issued again; one found changed outside pledge is marked.
         let shown = json!({
             "delegation": d.id, "person": d.person, "groups": d.groups, "automatic": d.automatic, "ask": d.ask,
-            "services": d.services, "issue_again": d.services.is_empty(),
+            "services": d.services, "issue_again": d.issue_again(), "changed_outside": d.changed_refused.is_some(),
             "valid_until": time(d.valid_until), "state": state,
             "withdrawn": d.withdrawn.and_then(time), "last_asked": d.last_asked.and_then(time),
             "broker": shared.broker_state.withdrawal(&d.id).map(|w| w.words()),

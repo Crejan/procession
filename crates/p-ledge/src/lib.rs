@@ -14,7 +14,8 @@
 //! - [`approvals`], [`service_conn`], [`agents`], [`issue`], [`delegations`],
 //!   [`answers`], [`config`], [`seam`]: approvals with keys in
 //!   files (step 3): `service.sock`, the checks of `SPEC.md` section 4, the
-//!   delegations `pledge agents start` issues, the store of answers.
+//!   delegations `pledge agents start` issues, the store of answers; `grant`,
+//!   the digest that fixes a delegation's grant in its certificate.
 //!
 //! - [`site_bundle`], [`setup_code`], [`enrolment`]: the formats of a person's
 //!   onboarding (`doc/approval-formats.md`, sections 10 to 12), and
@@ -40,6 +41,7 @@ pub mod dialog;
 pub mod dialog_process;
 pub mod enrolment;
 pub mod error;
+mod grant;
 pub mod holder;
 pub mod holders;
 pub mod issue;

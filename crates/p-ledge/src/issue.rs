@@ -12,12 +12,13 @@
 //! - What the key holder signs: the reader reads the certificate that is to be
 //!   signed out of that signing request, with p-act's reader for an agent's
 //!   certificate (`doc/approval-formats.md`, section 3.1), and lets the key
-//!   holder sign only if it is exactly the certificate this issuing asked for.
+//!   holder sign only if it is exactly the certificate this issuing asked for,
+//!   the digest of the chosen grant included.
 //!   The key holder parses nothing.
 //!
 //! Replacing this module (with another way to make a certificate) changes
-//! nothing else: [`issue`] takes the person, the groups, the label and the
-//! validity, and returns the key block, the certificate line and what the
+//! nothing else: [`issue`] takes the person, the groups, the grant's digest,
+//! the label and the validity, and returns the key block, the certificate line and what the
 //! certificate says.
 
 use std::fs;
@@ -34,7 +35,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::limits::MAX_DELEGATION_SECONDS;
 use p_act::pact::bundle::KeyBlock;
-use p_act::sign::{Agent, agent_certificate};
+use p_act::sign::{Agent, GRANT_EXTENSION, agent_certificate, line_certificate};
 
 use crate::agent::message::{self, Message, read_message};
 use crate::agent::wire::put_string;
@@ -58,6 +59,8 @@ pub struct Issuing<'a> {
     pub person: &'a str,
     /// The groups, sorted, without duplicates.
     pub groups: &'a [String],
+    /// The digest of the grant the person chose: the value of `grant@procession`.
+    pub grant: &'a str,
     /// A free label (the certificate's key id).
     pub label: &'a str,
     /// How long it lasts.
@@ -131,7 +134,12 @@ fn is_the_certificate_asked_for(data: &[u8], issuing: &Issuing<'_>, agent_public
     let line = format!("{CERTIFICATE_PREFIX}{}", STANDARD.encode(&padded));
     let Ok(agent) = agent_certificate(&line) else { return false };
     certificate_matches(&agent, issuing)
+        && carries_the_grant(&line, issuing)
         && agent_public_blob.is_none_or(|blob| agent.delegation.as_str() == crate::agent::host_key::fingerprint(blob))
+}
+
+fn carries_the_grant(line: &str, issuing: &Issuing<'_>) -> bool {
+    line_certificate(line).is_ok_and(|certificate| crate::grant::carries(&certificate, issuing.grant))
 }
 
 fn certificate_matches(agent: &Agent, issuing: &Issuing<'_>) -> bool {
@@ -184,6 +192,7 @@ fn serve_issuing_agent(shared: &Shared, mut stream: UnixStream, key: &KeyInfo, i
 struct CertOptions<'a> {
     person: &'a str,
     groups: &'a [String],
+    grant: Option<&'a str>,
     label: &'a str,
     valid_seconds: u64,
     clear: bool,
@@ -199,6 +208,7 @@ pub fn issue(shared: &Shared, work_dir: &Path, issuing: &Issuing<'_>) -> Result<
     let options = CertOptions {
         person: issuing.person,
         groups: issuing.groups,
+        grant: Some(issuing.grant),
         label: issuing.label,
         valid_seconds: issuing.valid_seconds,
         clear: true,
@@ -275,6 +285,9 @@ fn issue_with(
         if !options.groups.is_empty() {
             args.extend(["-O".into(), format!("extension:groups@procession={}", options.groups.join(",")).into()]);
         }
+        if let Some(grant) = options.grant {
+            args.extend(["-O".into(), format!("extension:{GRANT_EXTENSION}={grant}").into()]);
+        }
         args.push(path("agent.pub").into_os_string());
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
         let result = keygen(&refs, Some(&socket));
@@ -291,8 +304,8 @@ fn issue_with(
 
     // Judge the result before anything is handed out.
     let agent = agent_certificate(&certificate).map_err(|e| IssueError::Wrong(e.to_string()))?;
-    if !certificate_matches(&agent, issuing) {
-        return Err(IssueError::Wrong("person, groups, label or validity differ from what was chosen".into()));
+    if !certificate_matches(&agent, issuing) || !carries_the_grant(&certificate, issuing) {
+        return Err(IssueError::Wrong("person, groups, grant, label or validity differ from what was chosen".into()));
     }
     let public_blob = agent_public
         .split(' ')
@@ -332,8 +345,11 @@ mod tests {
         rig
     }
 
+    const GRANT: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+    const OTHER_GRANT: &str = "0000000000000000000000000000000000000000000000000000000000000002";
+
     fn issuing<'a>(groups: &'a [String]) -> Issuing<'a> {
-        Issuing { person: "jan", groups, label: "pledge agent", valid_seconds: 3600, now: now() }
+        Issuing { person: "jan", groups, grant: GRANT, label: "pledge agent", valid_seconds: 3600, now: now() }
     }
 
     fn leftovers(rig: &Rig) -> usize {
@@ -359,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_certificate_without_groups_has_no_extension() {
+    fn a_delegation_without_groups_has_no_groups() {
         let rig = rig_with_delegation_key(KeyType::Ed25519);
         let issued = issue(&rig.shared, &rig.shared.work_dir, &issuing(&[])).expect("issued");
         assert!(issued.agent.groups.is_empty());
@@ -371,61 +387,23 @@ mod tests {
         let groups = vec!["admins".to_owned()];
         let wanted = issuing(&groups);
         let other_groups = vec!["root".to_owned()];
+        let right = || CertOptions {
+            person: "jan",
+            groups: &groups,
+            grant: Some(GRANT),
+            label: "pledge agent",
+            valid_seconds: 3600,
+            clear: true,
+        };
         let attempts: Vec<(&str, CertOptions<'_>)> = vec![
-            (
-                "another person",
-                CertOptions {
-                    person: "mallory",
-                    groups: &groups,
-                    label: "pledge agent",
-                    valid_seconds: 3600,
-                    clear: true,
-                },
-            ),
-            (
-                "other groups",
-                CertOptions {
-                    person: "jan",
-                    groups: &other_groups,
-                    label: "pledge agent",
-                    valid_seconds: 3600,
-                    clear: true,
-                },
-            ),
-            (
-                "no groups",
-                CertOptions { person: "jan", groups: &[], label: "pledge agent", valid_seconds: 3600, clear: true },
-            ),
-            (
-                "a longer validity",
-                CertOptions {
-                    person: "jan",
-                    groups: &groups,
-                    label: "pledge agent",
-                    valid_seconds: 7 * 24 * 3600,
-                    clear: true,
-                },
-            ),
-            (
-                "another label",
-                CertOptions {
-                    person: "jan",
-                    groups: &groups,
-                    label: "something else",
-                    valid_seconds: 3600,
-                    clear: true,
-                },
-            ),
-            (
-                "the login extensions (no -O clear)",
-                CertOptions {
-                    person: "jan",
-                    groups: &groups,
-                    label: "pledge agent",
-                    valid_seconds: 3600,
-                    clear: false,
-                },
-            ),
+            ("another person", CertOptions { person: "mallory", ..right() }),
+            ("other groups", CertOptions { groups: &other_groups, ..right() }),
+            ("no groups", CertOptions { groups: &[], ..right() }),
+            ("another grant", CertOptions { grant: Some(OTHER_GRANT), ..right() }),
+            ("no grant", CertOptions { grant: None, ..right() }),
+            ("a longer validity", CertOptions { valid_seconds: 7 * 24 * 3600, ..right() }),
+            ("another label", CertOptions { label: "something else", ..right() }),
+            ("the login extensions (no -O clear)", CertOptions { clear: false, ..right() }),
         ];
         for (what, options) in attempts {
             let result = issue_with(&rig.shared, &rig.shared.work_dir, &wanted, &options);
@@ -458,7 +436,8 @@ mod tests {
         };
         let groups = vec!["admins".to_owned()];
         let now = 1_800_000_000_i64;
-        let wanted = Issuing { person: "jan", groups: &groups, label: "pledge agent", valid_seconds: 3600, now };
+        let wanted =
+            Issuing { person: "jan", groups: &groups, grant: GRANT, label: "pledge agent", valid_seconds: 3600, now };
         let n = u64::try_from(now).expect("positive");
         assert!(certificate_matches(&agent("jan", &["admins"], n - 60, n + 3600), &wanted));
         assert!(!certificate_matches(&agent("jan", &["admins"], n - 60, n + 3700), &wanted), "ends later than chosen");

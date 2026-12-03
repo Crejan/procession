@@ -673,7 +673,13 @@ pub(crate) fn certificate_line_blob(line: &str) -> Result<Vec<u8>, SignError> {
 /// the issuing key Ed25519 or P-256. For pledge to check a certificate before it hands it out, and for
 /// the broker to check one at registration. Validity is reported in the result, not judged.
 pub fn agent_certificate(line: &str) -> Result<Agent, SignError> {
-    agent_from_certificate(certificate_from_blob(&certificate_line_blob(line)?)?)
+    agent_from_certificate(line_certificate(line)?)
+}
+
+/// The certificate on a `-cert.pub` line, read, not verified and not judged ([`agent_certificate`] judges): for
+/// pledge to compare the value of [`GRANT_EXTENSION`].
+pub fn line_certificate(line: &str) -> Result<Certificate, SignError> {
+    certificate_from_blob(&certificate_line_blob(line)?)
 }
 
 /// The section 3.1 rules for an agent's certificate, on one already read. The
