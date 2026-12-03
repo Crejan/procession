@@ -1,12 +1,12 @@
 ---
 id: mac-holder-binds-each-request-to-pledge
-title: On a Mac the key holder is a launchd service reached over XPC, and XPC checks each message against pledge's code signing requirement; pledge checks the holder's the same way
+title: On a Mac the key holder is a launchd service reached over XPC, and XPC delivers only what a sender satisfying pledge's code signing requirement sent; pledge checks the holder's the same way
 date: 2026-12-03
 status: proposed
 supersedes: mac-holder-answers-only-an-allowed-caller
 ---
 
-# On a Mac the key holder is a launchd service reached over XPC, and XPC checks each message against pledge's code signing requirement; pledge checks the holder's the same way
+# On a Mac the key holder is a launchd service reached over XPC, and XPC delivers only what a sender satisfying pledge's code signing requirement sent; pledge checks the holder's the same way
 
 ## Context
 
@@ -67,9 +67,28 @@ run (see "Not verified"); the spike below is what shows it:
   connection gets the error `XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT`. The
   sender is taken from the audit token the kernel put on that message when it
   was sent, so a message sent by a process before it became pledge by `exec`
-  names the old process version and no running code. That XPC checks each
-  message by its own token, and not the first one or the process id, is the
-  property everything here rests on; the spike's step 5 shows it.
+  names the old process version and no running code. That XPC takes the
+  sender from the token the message was sent with, and not from the process
+  id when the message is delivered, is the property everything here rests
+  on; the spike's step 5 shows it. Whether libxpc checks every message or only
+  a connection's first, step 5 does not show: both things the unsigned sender
+  sends (the connection's set-up and its request) leave before the `exec`.
+  The design does not need it, as the next point says.
+- **Why a check of the first message is enough.** A later message on a
+  connection comes only from a task that holds a send right to the holder's
+  end of it. As read from XNU, not run: a child made by `fork` gets none of
+  its parent's port rights but the special ports, and a right reaches another
+  task only in a message that a holder of the right sends. pledge starts
+  other programs only as its children (`std::process::Command`), never
+  replaces itself by `exec`, and hands no right on; code that runs inside
+  pledge is attack 4 of [`../doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md)
+  and, without the hardened runtime, Q1. So a connection whose first message
+  came from pledge carries only pledge's messages, and one whose first
+  message did not is cancelled by the holder. This holds as long as pledge
+  never replaces itself by `exec` while it holds a connection to the holder.
+  Telling the two checks apart on a Mac would need a second sender on one
+  connection, which libxpc's public interface does not offer; the spike has
+  no step for it.
 - The same call on the client side makes pledge talk only to a service whose
   signature satisfies pledge's requirement.
 
@@ -216,7 +235,9 @@ exist.
   So a service of the same name that another program of the account put
   there (it can boot the agent out of its own session and bootstrap one of
   its own) is never taken for the holder, and its messages never reach
-  pledge.
+  pledge. XPC checks what a side receives, so pledge's first message, the
+  version request, does reach such a service; it carries nothing but the
+  version, and its reply is dropped, so the start stops there.
 - **The start of a holder becomes a connection.** pledge connects to
   `<holder identifier>.asking` and `.automatic`, sends version 1 and takes
   the reply as today, with 10 seconds for `launchd` to start the program. It
@@ -398,15 +419,20 @@ property list's name and `get-task-allow.plist`.
 | 2 | `launchctl bootstrap gui/$(id -u) $PWD/build/$SPIKE_ID.listener.plist`, then `launchctl print $SPIKE` | no output from the first; then among the lines `state = not running` and `program = ` with the path of `$L` |
 | 3 | `$CS hello` | `answered: hello`. `tail -n 1 $SLOG`: `passed` |
 | 4 | `$C hello` | `the listener closed the connection`. `tail -n 1 $SLOG`: `refused: requirement` |
-| 5 | `launchctl kickstart $SPIKE; launchctl kill SIGSTOP $SPIKE; $C --exec-after-send $CS hello & sleep 3; launchctl kill SIGCONT $SPIKE; wait; sleep 1; tail -n 2 $SLOG` | **the property c rests on.** On the terminal: a job number, `sent as the unsigned tool; becoming the signed one by exec`, `waiting 10 s, sending nothing`, the job's `done` line. In the log: `refused: requirement`. **Stop** if it says `passed`: XPC checks by process id or once per connection, c does not close the exec finding as read, and nothing more is built before the designer has read the lines. If it says only `ended before a message`, write it down and go on: the request did not survive the `exec`, which shows nothing either way, and the designer says what to try next |
+| 5 | `launchctl kickstart $SPIKE; launchctl kill SIGSTOP $SPIKE; $C --exec-after-send $CS hello & sleep 3; launchctl kill SIGCONT $SPIKE; wait; sleep 1; tail -n 2 $SLOG` | **the property c rests on.** On the terminal: a job number, `sent as the unsigned tool; becoming the signed one by exec`, `waiting 10 s, sending nothing`, the job's `done` line. In the log: `refused: requirement`. **Stop** if it says `passed`: XPC takes the sender from the process id when the message is delivered, not from the token it was sent with, c does not close the exec finding as read, and nothing more is built before the designer has read the lines. If it says only `ended before a message`, write it down and go on: the request did not survive the `exec`, which shows nothing either way, and the designer says what to try next |
 | 6 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $CS`, then `$CS hello`, then sign `$CS` again as in step 1 | the prompt as 1; then as 4: the requirement's `entitlement` term refuses the entitlement. If it says `answered`, write it down: the language or XPC does not take the term, and the requirement loses it |
 | 7 | `codesign --force --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CS`, then `$CS hello`, then sign `$CS` again as in step 1 | **to see**, for Q1: `answered: hello` is what the designer expects (no term for the hardened runtime); write down which |
-| 8 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID.other --sign $IDENTITY $L`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS hello`, then sign `$L` again as in step 1 and `launchctl kill SIGTERM $SPIKE` | the sender refuses: `the listener does not satisfy its requirement`; nothing new in `$SLOG` but the listener's start |
+| 8 | `codesign --force --options runtime --timestamp --identifier $SPIKE_ID.other --sign $IDENTITY $L`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS hello`, then sign `$L` again as in step 1 and `launchctl kill SIGTERM $SPIKE` | the sender refuses the answer: `the listener does not satisfy its requirement`. New in `$SLOG`: the listener's start and `passed`. XPC checks what a side receives, so the listener under another identifier still gets the signed sender's message and answers it; the sender drops the answer |
 | 9 | `$CS prompt`, touch | the system's prompt for Touch ID with the words `xpc spike: a prompt from a launch agent`; then `answered: done`. **To see**: no prompt and an error means a launch agent cannot ask for presence: **Stop** after the undo; the designer reads the lines |
 | 10 | `$CS keychain` | `answered: read back, deleted`; no dialog. **To see**, as 9 |
 | 11 | `launchctl bootout $SPIKE`, then `$CS hello` | no output; then `the service is not there`: what pledge sees on a Mac without the service |
 | 12 | `pgrep -fl xpc-spike`, then `security find-generic-password -s xpc-spike` | nothing; then `The specified item could not be found in the keychain.` |
 | 13 | `make clean` | `build/` is gone |
+
+What a step shows in `$SLOG` is the lines new since the step began. A
+`tail -n` reads older lines as well: a step 5 that wrote nothing would show
+step 4's `refused: requirement`. The operator's run marks the log before each
+step and prints only what is new.
 
 What a run leaves when it stops early: the listener's job, until
 `launchctl bootout $SPIKE` (no output, or `No such process` if it is gone
@@ -456,8 +482,7 @@ the one before it unless it says otherwise.
 3. **The holder under c** (`crates/p-ledge/mac`): the argument, the Mach
    service, the requirement on each connection, one frame per message, one
    call pending in the process, the uid check, the end with the last
-  connection, the
-   diagnosis lines and the log, `make agent` and the property list, `make
+   connection, the diagnosis lines and the log, `make agent` and the property list, `make
    drive` with `TEAM_ID` and `HOLDER_ID`, the tool's `--exec-after-send` and
    `wait`, what goes above, the spike removed; `holder-for-a-mac.md` with
    the hand test above in place of "Who the holder answers" and the changes
@@ -488,8 +513,8 @@ the one before it unless it says otherwise.
 - **`holder-for-a-mac.md`**: the holder as a launch agent, the argument, the
   property list, the build's values, the hand test above.
 - **`keys-on-a-mac.md` section 3.3**: "only the key holder can read the
-  handle, and it acts only on messages that XPC checked, each when it was
-  sent, against pledge's requirement". Attack 16 names that as what stands,
+  handle, and it acts only on connections whose messages XPC checked against
+  pledge's requirement by the token they were sent with". Attack 16 names that as what stands,
   and under Q1 a the limit of step H.
 - **`../SPEC.md` section 8**: `key_holder_service`, the check built, and
   shown once step 6 is recorded.
@@ -519,9 +544,15 @@ Nothing here was run, and no Mac was used. Every statement about XPC,
 `launchd` and the requirement language is read from Apple's documentation
 and headers as the designer knows them, not from source and not on a Mac:
 
-- that `xpc_connection_set_peer_code_signing_requirement` checks each
-  message against the audit token the kernel stamped on it when it was sent,
-  and not the first message alone or the process id (spike step 5);
+- that `xpc_connection_set_peer_code_signing_requirement` checks a message
+  against the audit token the kernel stamped on it when it was sent, and not
+  the process id when it is delivered (spike step 5); whether it checks every
+  message or a connection's first is not known and not shown;
+- that a child made by `fork` gets none of its parent's port rights but the
+  special ports (read from XNU, not run), on which a check of the first
+  message being enough rests;
+- that XPC checks only what a side receives, so that pledge's version
+  request reaches a service of another identifier (spike step 8);
 - that a message survives its sender's `exec` long enough for that to be
   tested at all (spike step 5's third outcome);
 - that the requirement language's `entitlement` term works there (step 6),
