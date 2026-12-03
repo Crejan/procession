@@ -718,8 +718,11 @@ fn matches(v: &ResourceView, actor: &Actor, f: &ListFilter) -> bool {
             Some(StateFilter::Held) => !retired && !v.held.is_empty(),
             // A retired resource stays in view of whoever still holds it (SPEC 4).
             Some(StateFilter::Mine) => mine,
-            // Drift and mismatches are in the adapters' panels: filtered once those are made.
-            None | Some(StateFilter::Drift | StateFilter::Differs) => !retired || mine,
+            // Drift is in the adapters' panels: filtered once those are made.
+            None | Some(StateFilter::Drift) => !retired || mine,
+            // Every resource that differs, retired ones too (SPEC 7.4): nobody may hold it any more, and no other list
+            // would show it.
+            Some(StateFilter::Differs) => true,
         }
 }
 
@@ -783,6 +786,11 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
         Request::List(f) => {
             let mut views = core.overview(now)?;
             views.retain(|v| matches(v, actor, &f));
+            if f.state == Some(StateFilter::Differs) {
+                // Before any panel is made: no other adapter is asked for its status.
+                let differing = core.differing()?;
+                views.retain(|v| differing.contains(&v.resource.def.id));
+            }
             let mut resources = records(core, actor, &views, STATUS_WAIT)?;
             if f.state == Some(StateFilter::Drift) {
                 resources.retain(|r| r.adapters.iter().any(|a| a.foreign_holder.is_some()));

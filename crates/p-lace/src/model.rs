@@ -305,8 +305,12 @@ pub struct SyncRow {
     pub resource: String,
     /// The adapter.
     pub adapter: String,
-    /// The open reservations, as a call sends them, the last time the adapter was in step; `None` before the first.
+    /// What the register held open since the adapter was last in step, as a call sends it: one entry per reservation
+    /// and holder. `None` only in a row an earlier version left so.
     pub applied: Option<Vec<p_lace_adapter::Reservation>>,
+    /// What came since the running (or last) try read the register: a try that ends well makes it, with what it sent,
+    /// the new `applied`.
+    pub came: Vec<p_lace_adapter::Reservation>,
     /// Counts the changes the adapter asked for.
     pub generation: u64,
     /// The generation the adapter was last in step with; in step when it is `generation`.
@@ -338,6 +342,7 @@ impl SyncRow {
             resource: resource.to_owned(),
             adapter: adapter.to_owned(),
             applied: None,
+            came: Vec::new(),
             generation: 0,
             wanted: 0,
             state: SyncState::InStep,

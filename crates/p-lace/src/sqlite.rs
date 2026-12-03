@@ -83,6 +83,8 @@ const MIGRATIONS: &[&str] = &[
          judged INTEGER NOT NULL, reason TEXT NOT NULL, error TEXT NOT NULL, log TEXT NOT NULL,
          PRIMARY KEY (resource, adapter)
      ) STRICT;",
+    // 6: what came since a try read the register
+    "ALTER TABLE sync ADD COLUMN came TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// The migration whose rows [`outbox_to_rows`] makes.
@@ -271,11 +273,12 @@ impl SqliteStore {
                 return Err(storage(format!("{shown}: this is not a p-lace database")));
             }
         }
-        for (number, sql) in (1..).zip(MIGRATIONS).skip(version) {
+        for sql in MIGRATIONS.iter().skip(version) {
             tx.execute_batch(sql).map_err(|e| db(&e))?;
-            if number == ROWS_MIGRATION {
-                outbox_to_rows(&tx, Timestamp::now())?;
-            }
+        }
+        // After all of them: it writes rows as the schema of now has them.
+        if version < ROWS_MIGRATION {
+            outbox_to_rows(&tx, Timestamp::now())?;
         }
         tx.pragma_update(None, "application_id", APPLICATION_ID).map_err(|e| db(&e))?;
         tx.pragma_update(None, "user_version", MIGRATIONS.len()).map_err(|e| db(&e))?;
@@ -577,12 +580,13 @@ impl Tx for SqlTx<'_> {
             .as_ref()
             .map(|a| serde_json::to_string(a).map_err(|_| storage("a list could not be written")))
             .transpose()?;
+        let came = serde_json::to_string(&r.came).map_err(|_| storage("a list could not be written"))?;
         let count = |n: u64| i64::try_from(n).map_err(|_| storage("a generation is out of range"));
         self.0
             .execute(
                 "INSERT OR REPLACE INTO sync (resource, adapter, applied, generation, wanted, state, since, tries,
-                                              next_at, judged, reason, error, log)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                              next_at, judged, reason, error, log, came)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     r.resource,
                     r.adapter,
@@ -596,7 +600,8 @@ impl Tx for SqlTx<'_> {
                     r.judged,
                     r.reason,
                     r.error,
-                    r.log
+                    r.log,
+                    came
                 ],
             )
             .map(drop)
@@ -615,7 +620,7 @@ impl SqlTx<'_> {
     fn rows(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<SyncRow>> {
         let sql = format!(
             "SELECT resource, adapter, applied, generation, wanted, state, since, tries, next_at, judged, reason, error,
-                    log FROM sync {tail}"
+                    log, came FROM sync {tail}"
         );
         let mut stmt = self.0.prepare_cached(&sql).map_err(|e| db(&e))?;
         let rows = stmt
@@ -625,6 +630,7 @@ impl SqlTx<'_> {
                     (r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<i64>>(6)?),
                     (r.get::<_, u32>(7)?, r.get::<_, i64>(8)?, r.get::<_, bool>(9)?),
                     (r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?),
+                    r.get::<_, String>(13)?,
                 ))
             })
             .map_err(|e| db(&e))?;
@@ -635,14 +641,17 @@ impl SqlTx<'_> {
                 (generation, wanted, state, since),
                 (tries, next_at, judged),
                 (reason, error, log),
+                came,
             ) = row.map_err(|e| db(&e))?;
             let applied = applied
                 .map(|a| serde_json::from_str(&a).map_err(|_| storage("a stored list is not valid")))
                 .transpose()?;
+            let came = serde_json::from_str(&came).map_err(|_| storage("a stored list is not valid"))?;
             Ok(SyncRow {
                 resource,
                 adapter,
                 applied,
+                came,
                 generation: count(generation)?,
                 wanted: count(wanted)?,
                 state: unword(&state)?,

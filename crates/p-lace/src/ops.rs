@@ -8,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use p_lace_adapter::EventName;
 use uuid::Uuid;
 
+use crate::acts::wire_open;
 use crate::adapters::Adapters;
 use crate::error::{Code, Refusal, Result};
 use crate::model::{
@@ -277,6 +278,7 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let due = tx.reservations_due(now, None)?;
             for r in &due {
+                let before = wire_open(tx, &r.resource)?;
                 tx.close_reservation(r.id, now)?;
                 Ev::new(EventKind::Released, &r.resource)
                     .rsv(r.id)
@@ -284,7 +286,7 @@ impl<S: Store> Core<S> {
                     .detail(r.holder.clone())
                     .by_server(tx, now)?;
                 if let Some(res) = tx.resource(&r.resource)? {
-                    self.changed(tx, &res, Some(EventName::Released), now)?;
+                    self.changed(tx, &res, Some(EventName::Released), &before, now)?;
                 }
             }
             Ok(due.len())
@@ -314,9 +316,10 @@ impl<S: Store> Core<S> {
             if !self.may_reserve(actor, &res) {
                 return Err(Refusal::not_allowed("not in a group that may reserve this resource").into());
             }
+            let before = wire_open(tx, resource)?;
             let r = self.place(tx, &res, &claim, now)?;
             log(tx, actor, now, Ev::new(EventKind::Reserved, resource).rsv(r.id))?;
-            self.changed(tx, &res, Some(EventName::Reserved), now)?;
+            self.changed(tx, &res, Some(EventName::Reserved), &before, now)?;
             Ok(r)
         })
     }
@@ -345,6 +348,7 @@ impl<S: Store> Core<S> {
                 return Err(Refusal::not_allowed("only an administrator adopts").into());
             }
             validate::login(holder, "holder")?;
+            let before = wire_open(tx, resource)?;
             let r = self.place(tx, &res, &claim, now)?;
             if tx.person(holder)?.is_none() {
                 tx.put_person(Person {
@@ -357,7 +361,7 @@ impl<S: Store> Core<S> {
                 })?;
             }
             log(tx, actor, now, Ev::new(EventKind::Adopted, resource).rsv(r.id).detail(holder.to_owned()))?;
-            self.changed(tx, &res, Some(EventName::Reserved), now)?;
+            self.changed(tx, &res, Some(EventName::Reserved), &before, now)?;
             Ok(r)
         })
     }
@@ -411,9 +415,10 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
             self.check_until(until, now)?;
+            let before = wire_open(tx, &rsv.resource)?;
             rsv.until = until;
             tx.put_reservation(rsv.clone())?;
-            self.changed(tx, &res, None, now)?;
+            self.changed(tx, &res, None, &before, now)?;
             log(tx, actor, now, Ev::new(EventKind::Extended, &rsv.resource).rsv(id))?;
             Ok(rsv)
         })
@@ -446,8 +451,9 @@ impl<S: Store> Core<S> {
                 return Err(Refusal::invalid("logins", "too many sharees").into());
             }
             if !changed.is_empty() {
+                let before = wire_open(tx, &rsv.resource)?;
                 tx.put_reservation(rsv.clone())?;
-                self.changed(tx, &res, None, now)?;
+                self.changed(tx, &res, None, &before, now)?;
                 let detail = changed.join(" ");
                 log(tx, actor, now, Ev::new(EventKind::Shared, &rsv.resource).rsv(id).detail(detail))?;
             }
@@ -465,14 +471,15 @@ impl<S: Store> Core<S> {
         self.store.transaction(|tx| {
             let (mut rsv, res) = self.as_holder_or_admin(tx, actor, id)?;
             logins.iter().filter(|l| !rsv.shared_with.contains(l)).try_for_each(|l| validate::login(l, "logins"))?;
-            let before = rsv.shared_with.len();
+            let had = rsv.shared_with.len();
             let removed: Vec<&str> =
                 logins.iter().filter(|l| rsv.shared_with.contains(l)).map(String::as_str).collect();
             let detail = removed.join(" ");
             rsv.shared_with.retain(|s| !logins.contains(s));
-            if rsv.shared_with.len() != before {
+            if rsv.shared_with.len() != had {
+                let before = wire_open(tx, &rsv.resource)?;
                 tx.put_reservation(rsv.clone())?;
-                self.changed(tx, &res, None, now)?;
+                self.changed(tx, &res, None, &before, now)?;
                 log(tx, actor, now, Ev::new(EventKind::Unshared, &rsv.resource).rsv(id).detail(detail))?;
             }
             Ok(rsv)
@@ -511,11 +518,12 @@ impl<S: Store> Core<S> {
             if tx.reservations_of(&rsv.resource)?.iter().any(|o| o.holder == to) {
                 return Err(Refusal::new(Code::Held, "to", "already holds a place of this resource").into());
             }
+            let before = wire_open(tx, &rsv.resource)?;
             let old = std::mem::replace(&mut rsv.holder, to.to_owned());
             rsv.shared_with.retain(|s| s != to);
             tx.put_reservation(rsv.clone())?;
             log(tx, actor, now, Ev::new(EventKind::HandedOver, &rsv.resource).rsv(id).detail(format!("{old} {to}")))?;
-            self.changed(tx, &res, Some(EventName::HandedOver), now)?;
+            self.changed(tx, &res, Some(EventName::HandedOver), &before, now)?;
             Ok(rsv)
         })
     }
@@ -537,6 +545,7 @@ impl<S: Store> Core<S> {
             } else {
                 return Err(Refusal::not_allowed("only the holder or an administrator may release").into());
             };
+            let before = wire_open(tx, &rsv.resource)?;
             tx.close_reservation(id, now)?;
             log(
                 tx,
@@ -544,7 +553,7 @@ impl<S: Store> Core<S> {
                 now,
                 Ev::new(EventKind::Released, &rsv.resource).rsv(id).reason(reason).detail(rsv.holder.clone()),
             )?;
-            self.changed(tx, &res, Some(EventName::Released), now)?;
+            self.changed(tx, &res, Some(EventName::Released), &before, now)?;
             Ok(reason)
         })
     }

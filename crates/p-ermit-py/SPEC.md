@@ -41,8 +41,8 @@ Python type is a `TypeError`.
 
 A call has `verb`, `config`, `resource`, `reservations`, `applied`, `action`,
 `params` and `caller`, the members of the contract's input as `dict`, `list`
-and `str`; one that the verb does not have is `None`, and so is `applied` before
-the adapter was first in step. Times are RFC 3339 text. `check_params` checks the call as `read_call` read it: what a
+and `str`; one that the verb does not have is `None`, and so is `applied` where
+the core holds none (`crates/p-lace/SPEC.md`, 7.2). Times are RFC 3339 text. `check_params` checks the call as `read_call` read it: what a
 script changes in these `dict`s and `list`s is not in it.
 
 ## 4. Numbers

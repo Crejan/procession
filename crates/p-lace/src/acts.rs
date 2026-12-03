@@ -3,7 +3,7 @@
 //! capability; the check of a capability's settings. An adapter reacts and acts; it decides nothing, and its failure
 //! never undoes a reservation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBuilder};
@@ -205,9 +205,32 @@ pub(crate) fn drop_lost_rows(tx: &mut dyn Tx, def: &ResourceDef) -> Result<()> {
     Ok(())
 }
 
-/// The row is in step with the register as it is now.
+/// Adds the reservations `open` to what `held` names, so that nothing the register held is forgotten: one entry per
+/// reservation and holder (a hand-over keeps the identifier), as it stood last, with every sharee and account it had.
+fn gather(held: &mut Vec<contract::Reservation>, open: &[contract::Reservation]) {
+    for now in open {
+        let Some(was) = held.iter_mut().find(|h| h.id == now.id && h.holder == now.holder) else {
+            held.push(now.clone());
+            continue;
+        };
+        let before = std::mem::replace(was, now.clone());
+        for s in before.shared_with {
+            if !was.shared_with.iter().any(|x| x.login == s.login) {
+                was.shared_with.push(s);
+            }
+        }
+        for l in before.logins {
+            if !was.logins.contains(&l) {
+                was.logins.push(l);
+            }
+        }
+    }
+}
+
+/// The row is in step, `applied` being what the register held.
 fn in_step(row: &mut SyncRow, applied: Vec<contract::Reservation>) {
     row.applied = Some(applied);
+    row.came.clear();
     row.wanted = row.generation;
     row.state = SyncState::InStep;
     row.since = None;
@@ -367,12 +390,13 @@ impl<S: Store> Core<S> {
             if let Ok(a) = &answer
                 && !a.reservation_logins.is_empty()
             {
+                let before = wire_open(tx, resource)?;
                 match record_accounts(tx, concerned.as_ref(), &a.reservation_logins, now)? {
                     Ok(id) => {
                         event = event.rsv(id);
                         // The accounts are part of the register: a row in step moves `applied` with them.
                         let res = resource_of(tx, resource)?;
-                        self.changed(tx, &res, None, now)?;
+                        self.changed(tx, &res, None, &before, now)?;
                     }
                     Err(why) => unrecorded = Some(why),
                 }
@@ -388,23 +412,29 @@ impl<S: Store> Core<S> {
         Ok(Acted { kind: declared.result, result: answer.result })
     }
 
-    /// In the transaction of every change of a resource's reservations, `event` naming it if adapters can ask for it:
-    /// an adapter of the resource that asks for it (or is not described, so that nothing is lost while it is broken) has
-    /// a change waiting; for every other, a row in step moves `applied` along and nothing is called.
+    /// In the transaction of every change of a resource's reservations, after it, `before` being [`wire_open`] as it was
+    /// and `event` naming the change if adapters can ask for it: an adapter of the resource that asks for it (or is not
+    /// described, so that nothing is lost while it is broken) has a change waiting, and for no other is anything called.
+    /// A row in step moves `applied` along; one out of step adds what is open now to it. A row that is not there yet
+    /// starts in step with `before`.
     pub(crate) fn changed(
         &self,
         tx: &mut dyn Tx,
         res: &Resource,
         event: Option<EventName>,
+        before: &[contract::Reservation],
         now: Timestamp,
     ) -> Result<()> {
+        let open = wire_open(tx, &res.def.id)?;
         for capability in res.def.capabilities.keys() {
             if capability == BUILT_IN || !self.adapters().configured(capability) {
                 continue;
             }
             let wants = event.is_some_and(|e| self.adapters().wants(capability, e) != Some(false));
-            let mut row =
-                tx.sync_row(&res.def.id, capability)?.unwrap_or_else(|| SyncRow::new(&res.def.id, capability, now));
+            let mut row = tx.sync_row(&res.def.id, capability)?.unwrap_or_else(|| SyncRow {
+                applied: Some(before.to_vec()),
+                ..SyncRow::new(&res.def.id, capability, now)
+            });
             if wants {
                 row.generation = row.generation.saturating_add(1);
                 if row.state == SyncState::InStep {
@@ -414,10 +444,12 @@ impl<S: Store> Core<S> {
                 row.next_at = now;
                 row.tries = 0;
                 row.judged = false;
-            } else if row.state == SyncState::InStep {
-                row.applied = Some(wire_open(tx, &res.def.id)?);
+            }
+            if row.state == SyncState::InStep {
+                row.applied = Some(open.clone());
             } else {
-                continue;
+                gather(row.applied.get_or_insert_default(), &open);
+                gather(&mut row.came, &open);
             }
             tx.put_sync_row(row)?;
         }
@@ -477,6 +509,9 @@ impl<S: Store> Core<S> {
                 return Ok(None);
             }
             let sent = open_of(tx, id, now)?.iter().map(|r| wire_reservation(tx, r)).collect::<Result<Vec<_>>>()?;
+            // From here on `came` holds what this try does not send.
+            row.came.clear();
+            tx.put_sync_row(row.clone())?;
             Ok(Some((row, wire_resource(&res, name), sent)))
         })?;
         let Some((row, resource, sent)) = read else { return Ok(Reconciled::Skipped) };
@@ -553,16 +588,18 @@ impl<S: Store> Core<S> {
                             .map_or_else(|| "by the adapter".to_owned(), |error| format!("found by status; {error}"));
                         history = Some((EventKind::Matches, format!("{name}: {how}")));
                     }
+                    let mut applied = sent;
+                    gather(&mut applied, &row.came);
                     if moved {
-                        row.applied = Some(sent);
+                        row.applied = Some(applied);
+                        row.came.clear();
                         row.wanted = tried.generation;
                         row.state = SyncState::Pending;
                         row.reason.clear();
                         row.error.clear();
                         row.log.clear();
                     } else {
-                        // Changes the adapter did not ask for may have come while it ran: `applied` moves with them.
-                        in_step(&mut row, wire_open(tx, id)?);
+                        in_step(&mut row, applied);
                     }
                     (Reconciled::Closed, true)
                 }
@@ -601,6 +638,15 @@ impl<S: Store> Core<S> {
             self.adapters().forget_status(id);
         }
         Ok(result)
+    }
+
+    /// The resources with a row that differs, retired ones too.
+    ///
+    /// # Errors
+    /// `Storage` only.
+    pub(crate) fn differing(&self) -> Result<BTreeSet<String>> {
+        let rows = self.store.transaction(|tx| tx.sync_rows(None))?;
+        Ok(rows.into_iter().filter(|r| r.state == SyncState::Differs).map(|r| r.resource).collect())
     }
 
     /// An administrator of the resource has a row that waits or differs tried at once. Nobody closes one by hand.

@@ -243,9 +243,9 @@ mod sqlite {
         let version = |p: &Path| -> i64 {
             Connection::open(p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
         };
-        assert_eq!(version(&path), 5);
+        assert_eq!(version(&path), 6);
         drop(SqliteStore::open(&path).unwrap());
-        assert_eq!(version(&path), 5, "opening again changes nothing");
+        assert_eq!(version(&path), 6, "opening again changes nothing");
         // from a newer p-lace
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
         let e = SqliteStore::open(&path).unwrap_err().to_string();
@@ -317,6 +317,29 @@ mod sqlite {
         );
         assert_eq!((rows[0].tries, rows[0].error.as_str()), (0, "refused: no"));
         assert_ne!(rows[0].generation, rows[0].wanted);
+    }
+
+    #[test]
+    fn a_migration_keeps_the_rows_of_the_version_that_did_not_gather() {
+        let base = dir();
+        let path = base.path().join("place.db");
+        let before = {
+            let policy = Policy { adapters: ["dcv".to_owned()].into(), ..policy() };
+            let core = Core::new(SqliteStore::open(&path).unwrap(), policy);
+            core.see("u0", "", "", &["users".to_owned()], Surface::Web, t(0)).unwrap();
+            let mut d = def("ws01", 1);
+            d.capabilities = [("dcv".to_owned(), json!({}))].into();
+            core.create_resource(&boss(), d, t(0)).unwrap();
+            core.reserve(&user("u0"), "ws01", "", None, t(1)).unwrap();
+            let mut rows = core.store().transaction(|tx| tx.sync_rows(None)).unwrap();
+            rows.iter_mut().for_each(|r| r.came.clear());
+            rows
+        };
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("ALTER TABLE sync DROP COLUMN came; PRAGMA user_version = 5;").unwrap();
+        drop(raw);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.transaction(|tx| tx.sync_rows(None)).unwrap(), before);
     }
 
     // -- the rules SQLite itself keeps --

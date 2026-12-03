@@ -197,12 +197,15 @@ fn every_verb_gets_its_input_as_the_contract_says() {
     assert_eq!(w.core.reservations("ws01").unwrap()[0].logins, ["shared01"]);
 
     w.core.hand_over(&alice(), r.id, "bob", t(5)).unwrap();
-    // Two changes wait in one row: one call, with the register as it is, and nothing applied before.
+    // Two changes wait in one row: one call, with the register as it is, and as applied what it held while they waited.
     assert_eq!(w.round(t(6)), [Reconciled::Closed]);
     let sent = w.called("reconcile");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["resource"]["settings"], json!({"label": "bench"}));
-    assert_eq!((&sent[0]["reservations"][0]["holder"], &sent[0]["applied"]), (&json!("bob"), &Value::Null));
+    assert_eq!(
+        (&sent[0]["reservations"][0]["holder"], &sent[0]["applied"][0]["holder"]),
+        (&json!("bob"), &json!("alice"))
+    );
     w.core.release(&bob(), r.id, t(7)).unwrap();
     assert_eq!(w.round(t(8)), [Reconciled::Closed]);
     let sent = w.called("reconcile").pop().unwrap();
@@ -602,6 +605,62 @@ fn a_change_the_adapter_did_not_ask_for_moves_applied_without_a_call() {
     assert_eq!(w.row().applied.unwrap()[0].holder, "bob");
 }
 
+/// Whom the row's `applied` names as holder.
+fn applied_holders(w: &World) -> Vec<String> {
+    w.row().applied.unwrap().into_iter().map(|r| r.holder).collect()
+}
+
+#[test]
+fn applied_names_whatever_the_register_held_open_since_the_adapter_was_in_step() {
+    let dir = private_dir();
+    // The fixture asks for `released` only: no change that opens a reservation or moves it is one it asks for.
+    let config = [("fixture".to_owned(), fixture(dir.path(), "20s"))].into();
+    let w = World::new(dir, config, 5, json!({"fixture": {}}));
+    std::fs::write(w.path("act.sh"), "exit 2").unwrap();
+    let a = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    w.core.release(&alice(), a.id, t(2)).unwrap();
+    assert_eq!(w.round(t(2)), [Reconciled::Later]);
+    // One comes, is handed over and goes while that release waits. A hand-over keeps the identifier.
+    let b = w.core.reserve(&bob(), "ws01", "", None, t(3)).unwrap();
+    w.core.hand_over(&bob(), b.id, "alice", t(4)).unwrap();
+    w.core.release(&alice(), b.id, t(5)).unwrap();
+    assert_eq!(applied_holders(&w), ["alice", "bob", "alice"]);
+    // A try that ends well leaves what it sent and what came while it ran, made and ended included.
+    std::fs::write(
+        w.path("act.sh"),
+        "touch \"$d/running\"\nwhile [ ! -e \"$d/go\" ]; do sleep 0.05; done\necho '{\"schema_version\":1}'",
+    )
+    .unwrap();
+    std::thread::scope(|s| {
+        let round = s.spawn(|| w.round(t(5)));
+        let until = Instant::now() + Duration::from_secs(15);
+        while !w.path("running").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let came = w.core.reserve(&bob(), "ws01", "", None, t(6)).and_then(|r| w.core.release(&bob(), r.id, t(7)));
+        std::fs::write(w.path("go"), "").unwrap();
+        came.unwrap();
+        assert_eq!(round.join().unwrap(), [Reconciled::Closed]);
+    });
+    assert_eq!((w.row().state, applied_holders(&w)), (SyncState::Pending, vec!["bob".to_owned()]));
+    assert_eq!(w.round(t(7)), [Reconciled::Closed]);
+    assert_eq!((w.row().state, applied_holders(&w)), (SyncState::InStep, Vec::new()));
+}
+
+#[test]
+fn a_new_row_starts_in_step_with_the_register_before_its_change() {
+    let dir = private_dir();
+    let config = [("dummy".to_owned(), adapter(&[DUMMY], "20s", json!({"state_dir": dir.path()})))].into();
+    let w = World::new(dir, config, 2, json!({}));
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    // The capability is added to a resource that is held: the first change it sees ends that holder.
+    w.core.edit_resource(&boss(), def("ws01", json!({"dummy": {"label": "bench"}})), t(2)).unwrap();
+    w.core.release(&alice(), r.id, t(3)).unwrap();
+    assert_eq!(w.round(t(3)), [Reconciled::Closed]);
+    let sent = w.called("reconcile").pop().unwrap();
+    assert_eq!((&sent["reservations"], &sent["applied"][0]["holder"]), (&json!([]), &json!("alice")));
+}
+
 struct Nobody;
 impl LocalAccounts for Nobody {
     fn login(&self, _uid: u32) -> Option<String> {
@@ -705,4 +764,34 @@ async fn the_pages_and_the_api_offer_what_a_describe_declares() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (status, body) = send(&state, "boss", "site-admins", "POST", &retry, Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_resource_that_differs_is_listed() {
+    let w = tokio::task::spawn_blocking(|| {
+        let w = World::dummy();
+        w.set("reconcile.exit", Some("1"));
+        w.set("ws01.differs", Some("seat still held"));
+        let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+        w.core.set_retired(&boss(), "ws01", true, t(2)).unwrap();
+        // Its last holder goes: nobody holds it any more.
+        w.core.release(&alice(), r.id, t(3)).unwrap();
+        assert_eq!(w.round(t(3)), [Reconciled::Differs]);
+        w
+    })
+    .await
+    .unwrap();
+    let World { dir: _dir, core } = w;
+    let state = Arc::new(AppState::new(
+        core,
+        ProxyTrust::new(&ServerConfig::default()).unwrap(),
+        Box::new(Nobody),
+        Box::new(|| t(10)),
+    ));
+    let (_, body) = send(&state, "bob", "users", "GET", "/api/v1/resources?state=differs", None).await;
+    assert!(body.contains("\"id\":\"ws01\""), "{body}");
+    let (_, body) = send(&state, "bob", "users", "GET", "/api/v1/resources", None).await;
+    assert!(!body.contains("\"id\":\"ws01\""), "retired ones stay hidden otherwise: {body}");
+    let (_, admin) = send(&state, "boss", "site-admins", "GET", "/admin", None).await;
+    assert!(admin.contains("differs from the register: seat still held"), "{admin}");
 }

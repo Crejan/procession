@@ -537,9 +537,13 @@ or differs (7.3).
 | `act` | `resource`, `reservations`, `action`, `params`, `caller` (login, name, mail, groups) | `{"result": ...}` per the action's `result` kind, optional `reservation_logins` |
 | `reconcile` | `resource`, its open `reservations`, `applied` | `{}` |
 
-`reservations` are the open ones now. `applied` are the open reservations,
-in the same form, the last time the adapter was in step with the register,
-`null` before the first. `reconcile` is not told which changes came between.
+`reservations` are the open ones now. `applied`, in the same form, is what
+the register held open since the adapter was last in step with it (7.3). It
+is a list and no map by `id`: a hand-over keeps the identifier, so a
+reservation whose holder changed meanwhile is in it once per holder. It is
+`null` only where the core holds none: a `status` of a resource and adapter
+with no row yet, or a row an earlier version left so. `reconcile` is not
+told which changes came between.
 
 A `status` answer always has `differs`: `null` when the target is as the
 call's `reservations` ask, as far as this adapter is concerned, else a text
@@ -678,13 +682,13 @@ server runs.
 The register is the one truth: a reservation is never rolled back or held
 up because an adapter failed. What an adapter could do about it stands
 beside it, in one row per resource and adapter
-([`place-reconciles-a-resource-with-the-register`](../../doc/adr/place-reconciles-a-resource-with-the-register.md),
-status proposed):
+([`place-reconciles-a-resource-with-the-register`](../../doc/adr/place-reconciles-a-resource-with-the-register.md)):
 
 | Member | Meaning |
 |---|---|
 | `resource`, `adapter` | the key; one row, never more |
-| `applied` | the open reservations the last time the adapter was in step, as a call sends them |
+| `applied` | what the register held open since the adapter was last in step, as a call sends it |
+| `came` | what the register held open since the running try read it |
 | `generation`, `wanted` | `generation` counts the changes the adapter asked for; `wanted` is the one it was last in step with |
 | `state` | `in-step`, `pending` (a change waits), `differs` (the target was found not as the register asks) |
 | `since` | when the row left `in-step` |
@@ -699,13 +703,25 @@ not ask for, an end moved, sharees, accounts an action records) moves
 `applied` while the row is `in-step` and calls nothing. Nothing is ordered
 and nothing is held back: the next try sends the register of that moment.
 
+While a row is not `in-step`, every change, asked for or not, adds the
+reservations open after it to `applied` and `came`, so that `reconcile` can
+still tell what the register had from what it never had, also for a
+reservation made and ended meanwhile. There is one entry per reservation and
+holder, as it stood last, with every sharee and account it had meanwhile:
+nothing named is dropped before the next exit 0 or match.
+
+A row that does not exist yet (a capability added to a resource that is
+already held, an adapter newly configured) is made at the next change of the
+reservations and starts `in-step` with `applied` the reservations open
+before that change, never `null`.
+
 A worker tries the rows that are due:
 
 1. It reads the open reservations and the row's `generation` in one
    transaction and calls `reconcile` with them and `applied`.
-2. Exit 0: `applied` is what the register holds, and the row is `in-step`.
-   If a change the adapter asks for came meanwhile, `applied` is what was
-   sent and the row stays `pending`, due at once.
+2. Exit 0: `applied` is what was sent and what came while the try ran, and
+   the row is `in-step`; if a change the adapter asks for came meanwhile, it
+   stays `pending`, due at once.
 3. Exit 2 or a failure (7.2) while tries are left: tried again after the
    next delay.
 4. A refusal, or the last try: `status` is called with the same two states.
@@ -734,16 +750,17 @@ capability, the row is removed and nothing is recorded.
 
 As built:
 
-- A row is made at the first change of a resource's reservations. If the
-  adapter asks for that change, its first `reconcile` has `applied` `null`.
-  So a capability added to a resource that is already held starts without
-  knowing the holder if the first change it sees is one it asks for.
+- Nothing bounds `applied` while a row stays out of step. A call's input is
+  at most 4 MiB (7.2), which some thousand reservations made while one row
+  differs would pass.
 - A change while the adapter is not described counts as one it asks for. An
   adapter that turns out to ask for none is not called.
 - A database of the version with an outbox is migrated: a resource and
   adapter with rows waiting becomes one `pending` row whose `applied` is the
   reservation before the oldest of them; every other becomes an `in-step`
   row whose `applied` is its open reservations.
+- A database of the version whose rows did not gather is migrated: its rows
+  keep their `applied` as it is, and gather from the next change on.
 
 What an adapter author guarantees:
 
@@ -783,7 +800,11 @@ As built: the pages, the API and `place act`; the MCP tool is phase 4. A
 URL result is shown as text to copy with a link that opens it in a new
 window. The administration page lists to the server's administrators the
 adapters (a broken one with the reason and its standard error), the drift
-and the resources that differ.
+and the resources that differ. Every resource that differs is listed, here
+and by `state=differs`, retired ones included: when the release of its last
+holder differs, no other list would show it. Drift of a retired resource is
+listed only to whoever still holds it, as before; of another retired one the
+administration page shows only that it differs.
 
 A panel shows everyone who sees the resource where the capability stands
 (7.3): `pending` as "Not yet in step since ...", with the tries and the last
@@ -1061,7 +1082,7 @@ JSON, `schema_version` in every body, one record type per object
 
 | Method, path | What |
 |---|---|
-| `GET resources` | list, filters `kind`, `label`, `state` (`free`, `held`, `mine`, `retired`, `drift`, `differs`) |
+| `GET resources` | list, filters `kind`, `label`, `state` (`free`, `held`, `mine`, `retired`, `drift`, `differs`, which includes retired ones) |
 | `GET resources/<id>` | resource, open reservations, status, each adapter's status |
 | `GET resources/<id>/history` | events, paged |
 | `GET resources/<id>/notice`, `.../busy` | section 8 |
@@ -1116,8 +1137,8 @@ other way, place follows p-layer.
   over, release); a panel per capability (7.4); where each
   adapter stands (7.4); history.
 - **Administration**: imports, adapters (`describe`, broken ones),
-  tokens, virtual resources, drift, release of others' reservations (with
-  a confirmation that names the holder).
+  tokens, virtual resources, drift, resources that differ (7.4), release of
+  others' reservations (with a confirmation that names the holder).
 - Times in the browser's time zone.
 
 ### 11.3 Command line
@@ -1263,7 +1284,9 @@ pam_services = ["sshd", "gdm-password"]
   `requires` and parameter schema enforced before `act`; a `secret-url`
   in no event, log line or MCP tool list; reconciling (a later state replaces an
   earlier one that has not gone through, a refused try whose target matches
-  closes, a mismatch neither holds back nor is closed by hand); the UI
+  closes, a mismatch neither holds back nor is closed by hand, `applied`
+  forgets nothing while a row is out of step, a new row starts with the
+  register before its change, a retired resource that differs is listed); the UI
   panel and form rendered from a fixture `describe`.
 - Link templates: a label with `&`, `#`, quotes stays inside its
   parameter; a non-http result dropped.

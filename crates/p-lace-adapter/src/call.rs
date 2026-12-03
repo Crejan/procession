@@ -139,7 +139,8 @@ pub enum Call {
         resource: Resource,
         /// Its open reservations.
         reservations: Vec<Reservation>,
-        /// The open reservations the last time the adapter was in step with the register; `null` before the first.
+        /// What the register held open since the adapter was last in step with it: one entry per reservation and holder,
+        /// so one identifier can come twice. `null` where the core holds none.
         applied: Option<Vec<Reservation>>,
     },
     /// `act`.
@@ -165,7 +166,8 @@ pub enum Call {
         resource: Resource,
         /// Its open reservations now.
         reservations: Vec<Reservation>,
-        /// The open reservations the last time the adapter was in step with the register; `null` before the first.
+        /// What the register held open since the adapter was last in step with it: one entry per reservation and holder,
+        /// so one identifier can come twice. `null` where the core holds none.
         applied: Option<Vec<Reservation>>,
     },
 }

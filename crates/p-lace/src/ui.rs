@@ -777,7 +777,7 @@ pub fn answer<S: Store>(
                         site(false),
                         StatusCode::BAD_REQUEST,
                         "Not possible",
-                        "state is free, held, mine, retired or drift",
+                        "state is free, held, mine, retired, drift or differs",
                     );
                 }
             };
@@ -802,10 +802,22 @@ pub fn answer<S: Store>(
                     Some(Ok(Reply::Adapters { adapters })) => adapters,
                     _ => Vec::new(),
                 };
-                let resources = match (!adapters.is_empty()).then(|| run(Request::List(ListFilter::default()))) {
+                let list = |state| match (!adapters.is_empty())
+                    .then(|| run(Request::List(ListFilter { state, ..ListFilter::default() })))
+                {
                     Some(Ok(Reply::Resources { resources })) => resources,
                     _ => Vec::new(),
                 };
+                let mut resources = list(None);
+                // A retired resource that differs is not in the unfiltered list. That it differs is shown; its drift is
+                // not, which is not decided.
+                for mut r in list(Some(StateFilter::Differs)) {
+                    if resources.iter().all(|listed| listed.id != r.id) {
+                        r.adapters.iter_mut().for_each(|p| p.foreign_holder = None);
+                        resources.push(r);
+                    }
+                }
+                resources.sort_by(|a, b| a.id.cmp(&b.id));
                 admin_page(site(true), &actor.login, &tokens, &adapters, &resources)
             }
             Ok(_) => message(site(false), StatusCode::INTERNAL_SERVER_ERROR, "Error", "unexpected answer"),
