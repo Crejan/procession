@@ -122,9 +122,9 @@ The operator ran the spike, its notarized step and the experiment by
 The experiment's profile was installed on that Mac by a double click as well
 as embedded in each bundle; what rests on a bundle starting (E5, E6, E9 and
 the read of E10) is to be seen again with the installed copy removed. The
-experiment stopped at E10; E11 to E13 did not run. Whether a dialog came
-that the script did not announce is not in the record yet. What the run
-showed, which the sections below rest on:
+experiment stopped at E10; E11 to E13 did not run. The operator saw no
+dialog or prompt that the script did not announce. What the run showed,
+which the sections below rest on:
 
 - **XPC judges the message, not the process.** Step 5: a request sent by the
   unsigned sender, which then became the signed one by `exec`, was refused
@@ -140,21 +140,28 @@ showed, which the sections below rest on:
   (N3). The listener whose requirement ends in `and notarized` refused the
   never notarized sender (N2), refused at once the notarized one never
   checked on the Mac with the network off (N4), and refused both notarized
-  senders with the network on (N5). So libxpc takes the term but does not
-  find it true of a running, notarized, unstapled bare executable. By the
-  operator's rule that is Q1 a (below); N6 and N7 did not run.
+  senders with the network on, each within 0.01 s of the sender's start
+  (N5). So libxpc takes the term but does not find it true of a running,
+  notarized, unstapled bare executable whose ticket the Mac does not hold,
+  and does not wait for Apple's lookup of it. By the operator's rule that is
+  Q1 a (below); N6 and N7 did not run. N5's check outside XPC did not run:
+  its line gave `codesign` `-R==notarized`, which `codesign` refused as a
+  syntax error; the form it takes is `-R=notarized`.
 - **The profile.** A Developer ID profile for an explicit App ID authorizes
-  `keychain-access-groups` as the team wildcard (`<team>.*`), and the
+  `keychain-access-groups` as the team wildcard (`<team>.*`) and nothing
+  beyond that, the application identifier and the team identifier; the
   profile made on 2026-12-04 expires in 2044 (E1). The bundle signed with
   all three entitlements started as a launch agent and served over XPC with
   the requirement (E5).
 - **The data protection keychain.** A bare program of the team cannot add
   an item there: -34018, a required entitlement is not present (E4). The
   bundled listener added, read and changed its own item with no dialog
-  announced (E6). The two bare senders were refused every try on that item:
+  (E6). The two bare senders were refused every try on that item:
   -25300 (not found) for a read without the group, -34018 for a read with
   the group, the update, the delete without and with the group, and the add
-  (E7); a copy of the bundle signed ad hoc was refused as well (E8).
+  (E7); the system did not start a copy of the bundle signed ad hoc at all
+  (status 137), and the item stayed as it was (E8). No dialog came in E6,
+  E7 or E9.
 - **The group admits the identity, not an identifier.** A bundle that the
   team's identity signed under another identifier, with the holder's
   entitlements and the holder's profile, read, changed, deleted and added
@@ -165,8 +172,11 @@ showed, which the sections below rest on:
   (an access list naming the bare listener), with the keychain's dialogs
   off, added its bytes in the group, read them back and compared them; then
   the delete of the old item was refused with -25244, "Invalid attempt to
-  change the owner of this item" (E10). Its cleanup met the same status;
-  Apple's `security delete-generic-password` deleted the item. The bare
+  change the owner of this item" (E10); no dialog came. Its cleanup met the
+  same status; Apple's `security delete-generic-password` deleted the item,
+  with no dialog. Whether that cleanup deleted the moved item in the group
+  the record does not show: the listener's cleanup goes on after a failure
+  but answers only its first one, which was the old item's. The bare
   listener deletes an item it made itself (10).
 
 ## Decision
@@ -298,7 +308,8 @@ for the bundle below.
   share the group, as they share the login keychain today.
 - **The keychain's dialogs** were turned off for the holder because an access
   list could ask the person; the data protection keychain has no access list
-  and asks nothing. The call that turns them off stays only as long as the
+  and asks nothing (no dialog came in E6, E7, E9 or E10 on the operator's
+  Mac). The call that turns them off stays only as long as the
   holder reads file-based items, which is the move below, if QM keeps it.
 
 ### Moving the existing items
@@ -320,8 +331,8 @@ for the bundle below.
   the bare program's designated requirement (team and identifier), which the
   bundled program of the same team and identifier satisfies; the bundle and
   the entitlements are no part of it. Seen on the operator's Mac (E10): the
-  bundled listener read it with the keychain's dialogs off; no dialog was
-  announced, and whether one came is not in the record yet.
+  bundled listener read it with the keychain's dialogs off, and no dialog
+  came.
 - **The old item cannot be deleted by the bundled holder.** On the
   operator's Mac the delete of the old item was refused with -25244, "Invalid
   attempt to change the owner of this item" (E10), after the add, the read
@@ -353,7 +364,7 @@ made in the login keychain but not delete them (E10).
 |---|---|---|---|
 | **a. No move**: the restructured holder starts with an empty group and never opens the login keychain; a Mac whose earlier holder made keys is set up again, and `holder-for-a-mac.md` gives the `security delete-generic-password` lines that remove the old items | a new setup (new keys, approved again) on each Mac that has such keys; none is known | nothing in the login keychain, planted or not, ever enters the group; no move code and no call that turns the keychain's dialogs off | old items on a Mac until the person removes them; the holder no longer reads them |
 | **b. Copy, leave the old**: the move above without its delete; an item in the group marks it done, and the holder never opens the login keychain again | the move's code and its hand step | the keys of an earlier build, without a new setup | every such key keeps its handle, and the holder its secret, in the login keychain under the old access list until the person deletes them; a secret planted there before the move moves in |
-| **c. Copy, and the person deletes the old items** with `security delete-generic-password`, as the spike's undo did | b, and a step for the person; whether that step shows a dialog is not known | as b, and the old items are gone once the person has done the step | as b until then |
+| **c. Copy, and the person deletes the old items** with `security delete-generic-password`, as the spike's undo did | b, and one step for the person, which showed no dialog at the spike's undo on the operator's Mac | as b, and the old items are gone once the person has done the step | as b until then |
 
 The designer recommends a: no Mac is known to hold such items, it removes
 code, and it leaves no way from the login keychain into the group. If a Mac
@@ -495,9 +506,19 @@ step's lines decide between the two.
 `1e21c35`, macOS 27.2.1): N2 refused the never notarized sender; N3
 `Accepted` after 18 seconds, its log naming both senders by their CDHash; N4
 refused the notarized sender never checked on the Mac, with the network off,
-at once; N5 refused both notarized senders with the network on. By the table
-that is **a**: XPC's check does not find the ticket of a running, notarized,
-unstapled bare executable, which is what pledge is. N6 and N7 did not run.
+at once; N5 refused both notarized senders with the network on, each within
+0.01 s of the sender's start. By the table that is **a**: XPC's check does not
+find the ticket of a running, notarized, unstapled bare executable whose
+ticket the Mac does not hold, and does not wait for Apple's lookup; that is
+the state of every pledge new on a Mac, after each install and update, unless
+something else has put its ticket there first. Whether XPC's check passes a
+sender whose ticket the Mac holds (fetched by another check, or left by the
+install of a stapled package) the run does not show; c with `notarized`
+would rest on it for each new pledge, by a path no step showed, so it does not
+carry in the sense above. N5's check outside XPC did not run (its line had
+`-R==notarized`, a syntax error to `codesign`); it would have said whether a
+check outside XPC finds the ticket online, not what XPC does with a ticket
+the Mac holds, and the table does not rest on it. N6 and N7 did not run.
 Under a the holder's requirement is the one above, without `notarized`;
 pledge's hardened runtime is a property of how it is signed
 (`ci/package/sign-mac.sh` step 4 refuses a pledge without it), and step H of
@@ -854,7 +875,7 @@ out; "on" undoes that, and the step waits until `$ON` prints nothing.
 | N2 | `launchctl bootstrap gui/$(id -u) $PWD/build/$N.plist; mark; $CU --notarized hello; $CU build; new` | no output from the bootstrap; `the listener closed the connection`; `the unnotarized build`; in the log `started as $N`, `requires: ` with the requirement, `notarized` in it, and `refused: requirement`. **Q1 a** if the log says `the requirement is not taken` or `passed` |
 | N3 | `mkdir $PWD/build/notarize; cp $CS $CO $PWD/build/notarize/; ditto -c -k --keepParent $PWD/build/notarize $PWD/build/notarize.zip; xcrun notarytool submit $PWD/build/notarize.zip --keychain-profile "$NOTARY" --wait`, then `xcrun notarytool log ID --keychain-profile "$NOTARY" $PWD/build/notary-log.json` with the `id:` the submission printed, and the `cdhash` values of that file's `ticketContents` | `notarytool`'s progress lines, an `id:`, and at the end `status: Accepted`; write down how many seconds it took: that is Q1's cost per test build. The log's `ticketContents` names both files, each with the CDHash N1 showed for it. **Back to the designer** at any other status or cdhash: undo, then send the log's `issues` |
 | N4 | the network off; `$ON`; then `mark; $CO --notarized hello; new` | an error from `curl`; then **to see**: `answered: hello` and `passed` (the Mac takes a ticket it never checked without the network), or `the listener closed the connection` and `refused: requirement`, or `no answer within 15 s` (a new pledge needs the network for its first connection). Write down which and how long it took. Leave the network off |
-| N5 | the network on; `$ON` until it prints nothing; then `mark; time $CS --notarized hello; time $CO --notarized hello; new`, then `codesign --verify --verbose=2 -R='=notarized' $CS` | twice `answered: hello` with its time, and twice `passed` in the log. **Q1 a** if both are refused; **back to the designer** if one passes and the other is refused (a refusal of N4 is then kept). Then what `codesign` says, **to see**: whether a check outside XPC finds the ticket; write it down |
+| N5 | the network on; `$ON` until it prints nothing; then `mark; time $CS --notarized hello; time $CO --notarized hello; new`, then `codesign --verify --verbose=2 -R=notarized $CS` | twice `answered: hello` with its time, and twice `passed` in the log. **Q1 a** if both are refused; **back to the designer** if one passes and the other is refused (a refusal of N4 is then kept). Then what `codesign` says, **to see**: whether a check outside XPC finds the ticket; write it down |
 | N6 | `cp $CS $CR; codesign --force --timestamp --identifier $SPIKE_ID --sign $IDENTITY $CR; codesign --display --verbose=4 $CR 2>&1 \| grep -e '^CDHash=' -e '^CodeDirectory'; mark; $CR --notarized hello; new` | the prompt as 1 and `replacing existing signature`; a `CodeDirectory` line with `flags=0x0(none)` and a CDHash that is not `$CS`'s; `the listener closed the connection` and `refused: requirement`: the notarized sender signed again without the hardened runtime is refused, the case Q1 is about. **Q1 a** if it says `passed` |
 | N7 | the network off; `$ON`; then `mark; $CS --notarized hello; new`; then the network on and `$ON` until it prints nothing | an error from `curl`; then `answered: hello` and `passed`: the Mac kept the ticket N5 checked. **Q1 a** at `the listener closed the connection`, `refused: requirement` or `no answer within 15 s`. With N2, N5 and N6 as they say: **Q1 c with notarized** |
 | N8 | `launchctl bootout $NSPIKE` | no output |
@@ -1455,10 +1476,13 @@ Shown on the operator's Mac on 2026-12-04 (procession `1e21c35`, macOS
 27.2.1), as "What the operator's Mac showed" says: spike steps 1 to 13, the
 notarized step to N5 (N6 and N7 not run), and the experiment E1 to E10, with
 the experiment's profile installed as well as embedded. Not shown yet: E11
-and E12, E5, E6, E9 and E10's read without the installed copy, and whether a
-dialog came that the script did not announce. Where a point below is one of
-those, the run settles it as that section says; the cause of E10's -25244 is
-not known.
+and E12, E5, E6, E9 and E10's read without the installed copy, and whether
+the undo of that run deleted the moved item in the group (the rerun's E10
+fails at adding it if not). The operator saw no dialog that the script did
+not announce. Where a point below is one of those, the run settles it as that
+section says; the cause of E10's -25244 is not known. That XPC's check makes
+no online lookup is read from N5's 0.01 s, not traced; whether it passes a
+sender whose ticket the Mac holds is not shown.
 
 Before that run nothing here was run, and no Mac was used. Every statement about XPC,
 `launchd` and the requirement language is read from Apple's documentation
