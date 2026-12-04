@@ -115,6 +115,60 @@ run (see "Not verified"); the spike below is what shows it:
 - The same call on the client side makes pledge talk only to a service whose
   signature satisfies pledge's requirement.
 
+### What the operator's Mac showed
+
+The operator ran the spike, its notarized step and the experiment by
+`spike/run.sh` on 2026-12-04, procession `1e21c35`, macOS 27.2.1 on arm64.
+The experiment's profile was installed on that Mac by a double click as well
+as embedded in each bundle; what rests on a bundle starting (E5, E6, E9 and
+the read of E10) is to be seen again with the installed copy removed. The
+experiment stopped at E10; E11 to E13 did not run. Whether a dialog came
+that the script did not announce is not in the record yet. What the run
+showed, which the sections below rest on:
+
+- **XPC judges the message, not the process.** Step 5: a request sent by the
+  unsigned sender, which then became the signed one by `exec`, was refused
+  by the requirement. That is the property c rests on. An unsigned sender
+  (4) and one with `get-task-allow` (6) were refused; one signed by the team
+  without the hardened runtime was answered (7), since the requirement has no
+  term for it. A sender refused the answer of a listener under another
+  identifier (8). A launch agent of the GUI session asked for user presence
+  (9) and used the file-based login keychain with an access list naming it
+  (10). Without the service, the sender says so (11).
+- **`notarized` does not carry for a bare executable.** The notary service
+  accepted the two senders in 18 seconds and named both by their CDHash
+  (N3). The listener whose requirement ends in `and notarized` refused the
+  never notarized sender (N2), refused at once the notarized one never
+  checked on the Mac with the network off (N4), and refused both notarized
+  senders with the network on (N5). So libxpc takes the term but does not
+  find it true of a running, notarized, unstapled bare executable. By the
+  operator's rule that is Q1 a (below); N6 and N7 did not run.
+- **The profile.** A Developer ID profile for an explicit App ID authorizes
+  `keychain-access-groups` as the team wildcard (`<team>.*`), and the
+  profile made on 2026-12-04 expires in 2044 (E1). The bundle signed with
+  all three entitlements started as a launch agent and served over XPC with
+  the requirement (E5).
+- **The data protection keychain.** A bare program of the team cannot add
+  an item there: -34018, a required entitlement is not present (E4). The
+  bundled listener added, read and changed its own item with no dialog
+  announced (E6). The two bare senders were refused every try on that item:
+  -25300 (not found) for a read without the group, -34018 for a read with
+  the group, the update, the delete without and with the group, and the add
+  (E7); a copy of the bundle signed ad hoc was refused as well (E8).
+- **The group admits the identity, not an identifier.** A bundle that the
+  team's identity signed under another identifier, with the holder's
+  entitlements and the holder's profile, read, changed, deleted and added
+  the holder's item (E9). The system does not compare the signing identifier
+  with the application identifier the entitlements claim.
+- **The bundled program cannot delete the bare one's item.** The bundled
+  listener read the item the bare listener had made in the login keychain
+  (an access list naming the bare listener), with the keychain's dialogs
+  off, added its bytes in the group, read them back and compared them; then
+  the delete of the old item was refused with -25244, "Invalid attempt to
+  change the owner of this item" (E10). Its cleanup met the same status;
+  Apple's `security delete-generic-password` deleted the item. The bare
+  listener deletes an item it made itself (10).
+
 ## Decision
 
 ### What stays of the accepted ADR on who the holder answers
@@ -192,10 +246,10 @@ for the bundle below.
   `com.apple.application-identifier` `<team>.<holder identifier>`,
   `com.apple.developer.team-identifier` `<team>`, and
   `keychain-access-groups` with the one group `<team>.<holder identifier>`.
-  If the experiment shows that the profile does not authorize
-  `keychain-access-groups` and the second way of its step E5 is what starts,
-  the third entitlement goes and the group is the application identifier,
-  which is the same string.
+  The profile authorizes all three: it lists `keychain-access-groups` as the
+  team wildcard, and the bundle started with them (experiment E1, E5, on
+  2026-12-04). The second way of step E5, without `keychain-access-groups`,
+  is not needed.
 - **The holder's check of its own signature** (`mac/src/BuildSignature.swift`)
   changes from "no entitlement" to "exactly these entitlements with these
   values": any other entitlement, a missing one or another value makes the
@@ -224,23 +278,28 @@ for the bundle below.
   does not change.
 - **The tags stay** ([`mac-holder-tags-its-own-keys`](mac-holder-tags-its-own-keys.md),
   accepted, unchanged): every item made for a key carries its tag, checked at
-  every list and every use. In the access group no program but one signed as
-  the holder can add an item, so the tag is now a second line behind the
-  group, against what the group does not hold (the identity, below).
+  every list and every use. In the access group no program can add an item
+  but one the team's identity signed with the group among its entitlements
+  and a profile of the team that authorizes it, under any identifier
+  (experiment E9). The tag is a second line behind the group against what the
+  group does not hold, but not against such a program: it reads the holder's
+  own secret from the same group (the identity, below).
 - **What this gives**, by Apple's text as quoted in the seal draft (TN3137,
   `kSecAttrAccessGroup`, read there on 2026-12-03; not read again for this
   draft, because Apple's pages could not be reached from the guest): a
   program that is not in the group can neither read, nor change, nor delete
   an item, and cannot add one in it. That is attack 15 of
   [`../doc/keys-on-a-mac.md`](../doc/keys-on-a-mac.md) closed for every
-  program but one the identity signed as the holder: no delete that ends a
-  key, no planted secret. The experiment's steps E6 to E8 are what shows it.
+  program but one the identity signed with the group: no delete that ends a
+  key, no planted secret. On the operator's Mac (E7, E8) every try of a
+  program without the group was refused: -25300 for a read without the
+  group, -34018 for the read with it, the update, both deletes and the add.
 - **Both holder processes** (asking, automatic) run the same bundle, so they
   share the group, as they share the login keychain today.
 - **The keychain's dialogs** were turned off for the holder because an access
   list could ask the person; the data protection keychain has no access list
   and asks nothing. The call that turns them off stays only as long as the
-  holder reads file-based items, which is the move below.
+  holder reads file-based items, which is the move below, if QM keeps it.
 
 ### Moving the existing items
 
@@ -260,8 +319,19 @@ for the bundle below.
 - **The old item is read as the bare holder made it.** Its access list names
   the bare program's designated requirement (team and identifier), which the
   bundled program of the same team and identifier satisfies; the bundle and
-  the entitlements are no part of it. As read, not seen: the experiment's
-  step E10 shows it.
+  the entitlements are no part of it. Seen on the operator's Mac (E10): the
+  bundled listener read it with the keychain's dialogs off; no dialog was
+  announced, and whether one came is not in the record yet.
+- **The old item cannot be deleted by the bundled holder.** On the
+  operator's Mac the delete of the old item was refused with -25244, "Invalid
+  attempt to change the owner of this item" (E10), after the add, the read
+  back and the comparison had succeeded; Apple's `security` tool deleted it.
+  Which entry of an access list made by `SecAccessCreate` governs the delete,
+  and why the bundled program of the same team and identifier fails it, the
+  record does not show and no page the designer read says. So the move as
+  written above stops at its last step, and at every start after it: the new
+  item is there with the same bytes, and the delete of the old one is
+  refused again. What happens to the old items instead is QM.
 - **What it moves is what is there**: a planted item without a good tag is
   moved and stays no key; a secret planted in the holder's place before the
   move (attack 15's open part) is moved as well and stays what it was before,
@@ -271,7 +341,24 @@ for the bundle below.
 - **Whether any installation has items that must move**: the package for
   persons is not built, and the hand checks remove the keys they make, so the
   record names none. The move is for every build of the holder that made
-  keys, the operator's own first approval included.
+  keys, the operator's own first approval included. No approval has gone
+  through a signed holder yet ([`../SPEC.md`](../SPEC.md), the opening).
+
+### QM. The items an earlier build made
+
+Open, for the operator. The bundled holder can read the items a bare build
+made in the login keychain but not delete them (E10).
+
+| Option | What it costs | What it protects | What it leaves open |
+|---|---|---|---|
+| **a. No move**: the restructured holder starts with an empty group and never opens the login keychain; a Mac whose earlier holder made keys is set up again, and `holder-for-a-mac.md` gives the `security delete-generic-password` lines that remove the old items | a new setup (new keys, approved again) on each Mac that has such keys; none is known | nothing in the login keychain, planted or not, ever enters the group; no move code and no call that turns the keychain's dialogs off | old items on a Mac until the person removes them; the holder no longer reads them |
+| **b. Copy, leave the old**: the move above without its delete; an item in the group marks it done, and the holder never opens the login keychain again | the move's code and its hand step | the keys of an earlier build, without a new setup | every such key keeps its handle, and the holder its secret, in the login keychain under the old access list until the person deletes them; a secret planted there before the move moves in |
+| **c. Copy, and the person deletes the old items** with `security delete-generic-password`, as the spike's undo did | b, and a step for the person; whether that step shows a dialog is not known | as b, and the old items are gone once the person has done the step | as b until then |
+
+The designer recommends a: no Mac is known to hold such items, it removes
+code, and it leaves no way from the login keychain into the group. If a Mac
+with holder keys that must survive is known, c. Piece 5 (below) builds the
+move or not by the answer; nothing before it waits on QM.
 
 ### The release and the hand checks
 
@@ -316,8 +403,8 @@ The requirement language has no term for the hardened runtime: on the
 operator's Mac (macOS 27.2) `csreq` refuses a requirement with `runtime` and
 compiles one with `notarized`. Whether the requirement gains `and
 notarized`, which by Apple's rules for notarization holds only of code
-signed with the hardened runtime, is Q1; the spike's notarized step decides
-it. Under c with notarized the line `and notarized` follows the
+signed with the hardened runtime, is Q1; the spike's notarized step decided
+it: a (N5, on 2026-12-04). Under c with notarized the line `and notarized` follows the
 `identifier` line; the three entitlement lines stay, since the notary
 service accepts the two exceptions of the hardened runtime among them.
 
@@ -403,6 +490,20 @@ its first connection to the holder. The run writes it down.
 
 No recommendation of the designer's stands beside the operator's rule; the
 step's lines decide between the two.
+
+**What the step showed**, on the operator's Mac on 2026-12-04 (procession
+`1e21c35`, macOS 27.2.1): N2 refused the never notarized sender; N3
+`Accepted` after 18 seconds, its log naming both senders by their CDHash; N4
+refused the notarized sender never checked on the Mac, with the network off,
+at once; N5 refused both notarized senders with the network on. By the table
+that is **a**: XPC's check does not find the ticket of a running, notarized,
+unstapled bare executable, which is what pledge is. N6 and N7 did not run.
+Under a the holder's requirement is the one above, without `notarized`;
+pledge's hardened runtime is a property of how it is signed
+(`ci/package/sign-mac.sh` step 4 refuses a pledge without it), and step H of
+the hand test shows the known limit, which spike step 7 already showed: a
+sender the team signed without the hardened runtime is answered. Whether
+`notarized` holds of a stapled bundle, nothing here needs.
 
 ### The holder as a launchd service
 
@@ -1227,7 +1328,7 @@ the one before it unless it says otherwise.
    file, from `make program TEAM_ID=... CALLER_ID=... PROFILE=...` (which
    refuses without `PROFILE`); the check of its own signature with the three
    entitlements; every item in the data protection keychain under the group;
-   the move of the existing items; `make agent` and the property list naming
+   the move of the existing items, as QM decides; `make agent` and the property list naming
    the program in the bundle, `make drive` with `TEAM_ID` and `HOLDER_ID`,
    the tool's `--exec-after-send` and `wait`; what goes above, the spike
    removed; `holder-for-a-mac.md` with the hand test above in place of "Who
@@ -1319,9 +1420,16 @@ New with the bundle and its profile:
   profile (which lies readable in every installed bundle) is the holder to
   the keychain: it reads every handle and the secret. That is attack 6 as it
   stands, the identity signing whatever is the holder, not a new way in; a
-  copy signed ad hoc or by another team is refused (experiment E8). Whether
-  a program the identity signs under another identifier with the same
-  profile and entitlements reaches the group is what E9 shows.
+  copy signed ad hoc or by another team is refused (experiment E8). A
+  program the identity signs under another identifier with the holder's
+  profile and entitlements reaches the group as well (E9, on the operator's
+  Mac): the identifier is no bar, the identity is. As read from E1 and not
+  shown: since the profile authorizes the team wildcard, any Developer ID
+  profile of the team with that wildcard authorizes the holder's group, so
+  the program need not carry the holder's application identifier either.
+  Either way it is a program the identity signed, as for pledge's own
+  requirement; while the identity signs other products as well, their builds
+  are among what it signs.
 - **The developer account** makes the profiles. Whoever can make a
   Developer ID profile for the holder's App ID in the team's account still
   needs the identity's private key to sign with it; the account alone
@@ -1334,7 +1442,16 @@ New with the bundle and its profile:
 
 ### Not verified
 
-Nothing here was run, and no Mac was used. Every statement about XPC,
+Shown on the operator's Mac on 2026-12-04 (procession `1e21c35`, macOS
+27.2.1), as "What the operator's Mac showed" says: spike steps 1 to 13, the
+notarized step to N5 (N6 and N7 not run), and the experiment E1 to E10, with
+the experiment's profile installed as well as embedded. Not shown yet: E11
+and E12, E5, E6, E9 and E10's read without the installed copy, and whether a
+dialog came that the script did not announce. Where a point below is one of
+those, the run settles it as that section says; the cause of E10's -25244 is
+not known.
+
+Before that run nothing here was run, and no Mac was used. Every statement about XPC,
 `launchd` and the requirement language is read from Apple's documentation
 and headers as the designer knows them, not from source and not on a Mac:
 
