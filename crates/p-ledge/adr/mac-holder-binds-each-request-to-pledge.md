@@ -117,14 +117,19 @@ run (see "Not verified"); the spike below is what shows it:
 
 ### What the operator's Mac showed
 
-The operator ran the spike, its notarized step and the experiment by
-`spike/run.sh` on 2026-12-04, procession `1e21c35`, macOS 27.2.1 on arm64.
-The experiment's profile was installed on that Mac by a double click as well
-as embedded in each bundle; what rests on a bundle starting (E5, E6, E9 and
-the read of E10) is to be seen again with the installed copy removed. The
-experiment stopped at E10; E11 to E13 did not run. The operator saw no
-dialog or prompt that the script did not announce. What the run showed,
-which the sections below rest on:
+The operator ran `spike/run.sh` twice on 2026-12-04, macOS 27.2.1 on arm64.
+The first run, procession `1e21c35`, did the spike, its notarized step and
+the experiment; the experiment's profile was installed on that Mac by a
+double click as well as embedded in each bundle, and the experiment stopped
+at E10. The second run, at 17:50 UTC, was the experiment alone
+(`--experiment-only`), on the commit named `86fcd04` with `HEAD` `46cd953`,
+between which nothing under `crates/p-ledge/mac` differs, on macOS build
+26B131, with the installed copy removed (the operator's answer: none
+installed). It went through E1 to E13 and ended `experiment: go on`. In
+neither run did the operator see a dialog or prompt that the script did not
+announce; in the second, the keychain did not ask either where the script
+announced its prompt for `codesign` (below). What the runs showed, which
+the sections below rest on:
 
 - **XPC judges the message, not the process.** Step 5: a request sent by the
   unsigned sender, which then became the signed one by `exec`, was refused
@@ -174,10 +179,33 @@ which the sections below rest on:
   the delete of the old item was refused with -25244, "Invalid attempt to
   change the owner of this item" (E10); no dialog came. Its cleanup met the
   same status; Apple's `security delete-generic-password` deleted the item,
-  with no dialog. Whether that cleanup deleted the moved item in the group
-  the record does not show: the listener's cleanup goes on after a failure
-  but answers only its first one, which was the old item's. The bare
-  listener deletes an item it made itself (10).
+  with no dialog. The second run showed the same: -25244 at the old item's
+  delete, `security` deleted it with no dialog, and the moved item then read
+  back and was deleted by the listener. Its add in the group met no
+  duplicate (-25299), nor did E6's: the first run left nothing in the group.
+  The bare listener deletes an item it made itself (10).
+- **The embedded profile alone carries it.** With no profile installed on
+  the Mac, the bundle started the first way, with all three entitlements
+  (E5), and E6, E9 and the read of E10 showed what they showed in the first
+  run.
+- **A Secure Enclave key whose handle lies in the group signs from the
+  bundled launch agent.** The listener made a P-256 key with user presence,
+  kept its handle in the group, read it back, signed after the system's
+  prompt, verified the signature and deleted the item, in 17 seconds with
+  the touch (E11).
+- **A new signature keeps the items.** After the bundle was signed again by
+  the identity with the same entitlements and profile and the listener was
+  ended, the listener `launchd` started again read the item the earlier one
+  had added (E12). Only the signature changed, not the program's bytes; that
+  other code reaches the item is what E9 shows ("A new build of the
+  holder").
+- **Nothing is left after a run that went through**: the cleanup deleted no
+  item, no process of the spike ran, `security` found no item, `build/` was
+  gone (E13).
+- **The keychain did not ask for `codesign`.** In the second run the script
+  announced the keychain's prompt for `codesign` five times (E2 twice, E3,
+  E9, E12) and it never came; each signature was made. The cause is not
+  shown. What it means is under "The identity's key and `codesign`" below.
 
 ## Decision
 
@@ -227,6 +255,45 @@ everything but way A stays, stated again:
   access group (below, "What it leaves open").
 - **Only the key holder touches the keychain.** A build without the
   identity and the hardened runtime makes and uses no key.
+
+### The identity's key and `codesign`
+
+The accepted ADR puts the bar in the access list of the identity's own key:
+`codesign` asks for the keychain password before it uses the key, "as long
+as 'Always Allow' was not pressed for it and no partition list lets it pass
+unasked. If it passes unasked, nothing stands between a program of the
+owner and the identity. Both are the owner's to keep: this ADR sets no such
+setting and cannot see it." `../../../doc/mvp-install.md` section 2 says
+what the setting is to be, for the release: the private key's Access
+Control in Keychain Access set to "Confirm before allowing access", with no
+program listed.
+
+In the second run on the operator's Mac the keychain did not ask in any of
+the five signatures the script announced it for. That is the case the
+accepted ADR names: as long as it holds, any program of the owner's account
+signs with the identity through `codesign` unasked, because an access list
+that names `codesign` trusts that program, not the one that starts it. On
+that Mac E9's kind of program (the identity's signature, the holder's
+entitlements and profile, any identifier) and a pledge signed under pledge's
+identifier are then made by any program of the account without the owner
+being asked, and E9's thief was made so. Nothing in the design changes by
+it: it names no new path, and what this draft says of attack 6 holds with
+the bar as the owner keeps it. What changes is whether the bar was there on
+2026-12-04; why the keychain did not ask is not shown (an earlier Always
+Allow, an import that named `codesign`, "Allow all applications", or a
+partition list are each possible, and nobody has looked).
+
+On a person's Mac nothing changes directly: it holds no identity. What
+rests on the owner's Mac being clean (the accepted ADR) rests on that bar
+as well: a program the identity signed there unasked, brought to a person's
+Mac and run by a program of that person's account, is pledge or the holder
+there too.
+
+The hand test (rows B, F, G, I, J) and the first signed run expect the
+keychain's prompt. Where it does not come, the step's other words still
+decide the step: the run writes `no prompt` down and goes on, since nothing
+it shows of the holder rests on the prompt; the access list is the owner's,
+as `../../../doc/mvp-install.md` section 2 says for the release.
 
 What goes: way A, the item of the file-based login keychain whose access
 list names the holder, and with it the two keychain calls deprecated since
@@ -376,7 +443,7 @@ its code signature's hash:
 
 | A new build changes | Its items | Source |
 |---|---|---|
-| nothing but its code, signed again by the same identity, same entitlements and profile | reached | E9 shows the kind (another program, signed by the identity under another identifier with the group and the profile, read and changed the item); E12 shows this case itself and is in the rerun, not yet run |
+| nothing but its code, signed again by the same identity, same entitlements and profile | reached | E9 shows the kind (another program, signed by the identity under another identifier with the group and the profile, read and changed the item); E12 shows the same bundle signed again and started again reading what it had added (on the operator's Mac, 2026-12-04, second run); E12 changed the signature, not the program's bytes, so that other code reaches the item rests on E9 |
 | the profile, made new for the same App ID and certificate (renewed or replaced) | reached | reading: the profile authorizes the team wildcard (E1), the item carries the group, not the profile; not shown |
 | the Developer ID Application certificate, a new one of the same team | the build does not start with the old profile; with a new profile made for the new certificate, reached | reading: a profile is made for one certificate (account step 3), and the system kills a program whose restricted entitlements no profile of its signature authorizes (E8 shows that for an ad hoc signature, not for another certificate); pledge's requirement on the holder and the holder's on pledge name the team and the identifier, not the certificate ("What identifies pledge") |
 | Developer ID to development signing | the build refuses itself | a development profile brings `get-task-allow`, which the holder's check of its own signature refuses by name ("The bundle and its profile"); the hand checks have an identifier and group of their own ("The release and the hand checks") |
@@ -396,8 +463,9 @@ the tags rest on the holder's secret, which lies in the same group
 So a new release whose certificate was renewed embeds a profile made for
 that certificate; it needs no new setup. Whether an installed holder starts
 once its certificate or its profile has expired is not known ("What it
-leaves open", below). No further test of the update path: E12 of the rerun
-shows the case an update is.
+leaves open", below). No further test of the update path: E9 and E12
+together show the case an update is, E9 other code under the identity's
+signature, E12 a new signature of the same bundle.
 
 ### The release and the hand checks
 
@@ -766,7 +834,9 @@ own reason as well. The pledge of the first approval on a Mac is notarized
 the same way after it is signed and before its run.
 
 Steps C to J make no key and need none: a refused caller never reaches the
-keychain. The steps of the first signed run after this section stay as they
+keychain. Where B, F, G, I or J brings no prompt of the keychain, the record
+says `no prompt` and the step is judged by its other words ("The identity's
+key and `codesign`"). The steps of the first signed run after this section stay as they
 are, with two changes: the tool is called without the holder's path (`$S
 list`, not `$S $H list`), and a step that re-signs the holder signs `$HAPP` with `--entitlements $HENT` and is followed by
 `launchctl kill SIGTERM $AGENT` if `pgrep -fl pledge-key-holder` shows one
@@ -789,7 +859,10 @@ not the one the hand test is for.
 Before the holder and pledge are built under c, two small programs show
 what everything above rests on. They are the first piece of the build
 (below): `mac/spike/` with a listener and a sender in Swift, a Makefile
-target `spike`, removed again by the piece that lands the holder. The
+target `spike`, removed again by the piece that lands the holder. What the
+second run of 2026-12-04 ran is `mac/spike/`, the `Makefile`,
+`src/BuildSignature.swift` and `src/Caller.swift` as they are at procession
+`86fcd04`; the first run's differs from it only in `spike/run.sh`. The
 listener registers the Mach service named by its argument, sets the
 requirement above (team, `SPIKE_ID`, the three entitlements) on every
 connection, and writes to its standard error, in `mac/build/spike.log`, one
@@ -1368,7 +1441,8 @@ the one before it unless it says otherwise.
    `spike/run.sh`, and the script's record is the record. If step 5 says
    `passed`, or 9 or 10 fail, nothing below is built: the designer reads the
    lines first. The record's `Q1:` line says which of a and c with notarized
-   pieces 5 and 8 build. Waits on 3 and 3a.
+   pieces 5 and 8 build. Waits on 3 and 3a. Run on 2026-12-04 (procession
+   `1e21c35`): step 5 refused, 9 and 10 as expected, `Q1: a`.
 3. **The experiment's additions to the spike**, as "What a builder builds for
    it" says. Swift and the Makefile. Built in `mac/spike/`; not compiled or
    run.
@@ -1378,6 +1452,8 @@ the one before it unless it says otherwise.
 4. **The operator makes the App ID and the profile, and runs the
    experiment**, and records it. Can be the same visit as 2. If a step sends
    it back, nothing of 5 is built until the designer has read the lines.
+   Run on 2026-12-04, the second time with the embedded profile alone
+   (procession `86fcd04`): `experiment: go on`.
 5. **The restructured holder** (`crates/p-ledge/mac`), one piece: the
    argument, the Mach service, the requirement on each connection, one frame
    per message, one call pending in the process, the uid check, the end with
@@ -1491,7 +1567,10 @@ New with the bundle and its profile:
   the program need not carry the holder's application identifier either.
   Either way it is a program the identity signed, as for pledge's own
   requirement; while the identity signs other products as well, their builds
-  are among what it signs.
+  are among what it signs. The bar is the identity key's access list, which
+  the owner keeps ("The identity's key and `codesign`"); on the operator's
+  Mac on 2026-12-04 `codesign` signed E9's thief without the keychain
+  asking.
 - **The developer account** makes the profiles. Whoever can make a
   Developer ID profile for the holder's App ID in the team's account still
   needs the identity's private key to sign with it; the account alone
@@ -1507,17 +1586,22 @@ New with the bundle and its profile:
 
 ### Not verified
 
-Shown on the operator's Mac on 2026-12-04 (procession `1e21c35`, macOS
-27.2.1), as "What the operator's Mac showed" says: spike steps 1 to 13, the
-notarized step to N5 (N6 and N7 not run), and the experiment E1 to E10, with
-the experiment's profile installed as well as embedded. Not shown yet: E11
-and E12, E5, E6, E9 and E10's read without the installed copy, and whether
-the undo of that run deleted the moved item in the group (the rerun's E10
-fails at adding it if not). The operator saw no dialog that the script did
-not announce. Where a point below is one of those, the run settles it as that
-section says; the cause of E10's -25244 is not known. That XPC's check makes
-no online lookup is read from N5's 0.01 s, not traced; whether it passes a
-sender whose ticket the Mac holds is not shown.
+Shown on the operator's Mac on 2026-12-04 (macOS 27.2.1), as "What the
+operator's Mac showed" says: spike steps 1 to 13, the notarized step to N5
+(N6 and N7 not run, and not needed: Q1 is a by N5), and the experiment E1 to
+E13, E1 to E10 first with the profile installed as well as embedded
+(procession `1e21c35`), then all of E1 to E13 with the embedded profile
+alone (`86fcd04`, `HEAD` `46cd953`). The operator saw no dialog that the
+script did not announce; the keychain's prompt for `codesign` did not come
+in the second run, for a cause not shown. Where a point below is one of
+those, the runs settle it as that section says. Still not known: the cause
+of E10's -25244 (with no move it decides nothing); why `codesign` was not
+asked (the identity key's access list, which nobody has looked at); whether
+E12's new signature changed the CDHash (read: a signature of the same bytes
+with the same entitlements keeps it, so other code reaching the item rests
+on E9). That XPC's check makes no online lookup is read from N5's 0.01 s,
+not traced; whether it passes a sender whose ticket the Mac holds is not
+shown.
 
 Before that run nothing here was run, and no Mac was used. Every statement about XPC,
 `launchd` and the requirement language is read from Apple's documentation
