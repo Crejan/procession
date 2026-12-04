@@ -1094,20 +1094,20 @@ warn there of the deprecated keychain calls), the spike's `wrote` line and the
 | E4 | `launchctl bootstrap gui/$(id -u) $BARE; mark; $CS old-add; $CS dp-add; new; launchctl bootout $SPIKE`, then `security find-generic-password -s xpc-spike-move` | `answered: old item added`; then `answered: failed at add: status -34018` and its text (the bare program has no access group); in the log `started as`, `passed` twice and the two answers; no output from the bootout. Then the item's attributes, among them `"svce"<blob>="xpc-spike-move"`, and no dialog. **Back to the designer** if `dp-add` answers `added`: the data protection keychain then does not need the bundle, and this draft's reason for it is wrong |
 | E5 | `launchctl bootstrap gui/$(id -u) $BUNDLED; launchctl print $SPIKE; mark; $CS hello; $C hello; new` | among the lines of the print, `program = ` with `$APP/Contents/MacOS/xpc-spike-listen` and `state = not running`; `answered: hello`; `the listener closed the connection`; in the log `started as $SPIKE_ID.listener`, `passed`, `refused: requirement`. **If instead** `$CS hello` says `the listener closed the connection` or `no answer within 15 s` and the log has no `started as`: the system did not start the bundle. Write down the lines of `launchctl print $SPIKE` that name the last exit, and `log show --last 2m --style compact --predicate 'process == "amfid" OR sender == "AppleMobileFileIntegrity"'`, then the second way: `launchctl bootout $SPIKE`, `ENT=$PWD/build/xpc-spike-appid.entitlements`, step E3 again (it then shows the two entitlements of that file), then this step again. Write down which way started. **Back to the designer** if neither does: undo, then send the lines |
 | E6 | `mark; $CS dp-add; $CS dp-read; $CS dp-update; $CS dp-read; new` | `answered: added`, `answered: read: first`, `answered: updated`, `answered: read: second`, and the same four in the log; no dialog. **Back to the designer** at any `failed`: undo, then send the lines |
-| E7 | `$C direct`, then `$CS direct`, then `security find-generic-password -s xpc-spike-dp`, then `security delete-generic-password -s xpc-spike-dp`, then `$CS dp-read` | from each `direct`, six lines, each with a status that is not 0: expected `-25300` (no such item) for the tries without the group and `-34018` for those with it; then twice `The specified item could not be found in the keychain.`; then `answered: read: second`, the item untouched. **Stop** if any line says `done` or `read:`, or the last read is not `second`: another program reached the item; undo, then send the lines |
+| E7 | `$C direct`, then `$CS direct`, then `security find-generic-password -s xpc-spike-dp`, then `security delete-generic-password -s xpc-spike-dp`, then `$CS dp-read` | from each `direct`, six lines, each with a status that is not 0: `-25300` (no such item) for the read without the group and `-34018` for the five other tries, as seen on the operator's Mac on 2026-12-04; then twice `The specified item could not be found in the keychain.`; then `answered: read: second`, the item untouched. **Stop** if any line says `done` or `read:`, or the last read is not `second`: another program reached the item; undo, then send the lines |
 | E8 | `codesign --force --sign - --entitlements $ENT $THIEF; $THIEF/Contents/MacOS/xpc-spike-send direct`, then `$CS dp-read` | the first prints nothing or `replacing existing signature`; then the shell prints `killed` and the program's path (the system does not start a program whose restricted entitlement no profile of its signature authorizes), or six refusing lines as in E7; then `answered: read: second`. **Stop** as in E7 if any line says `done` or `read:` |
 | E9 | `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $THIEF; $THIEF/Contents/MacOS/xpc-spike-send direct`, then `$CS dp-read` | the prompt as E2; then **to see**: `killed`, six refusing lines, or lines that say `done` or `read:`. Write down which. A program the identity signs with the holder's profile is attack 6 (the identity signs whatever is pledge or the holder), not a stop. Then `answered:` with `read: second` or, if the thief deleted or changed it, what it shows |
-| E10 | `mark; $CS dp-delete; $CS dp-read; $CS move; new`, then `security find-generic-password -s xpc-spike-move`, then `$CS moved-check` | `answered: deleted` (or `failed at delete: status -25300`, if the thief of E9 deleted it); `answered: failed at read: status -25300` and its text; `answered: moved: the old item read unasked, the new one read back, the old one deleted`; no dialog. Then `The specified item could not be found in the keychain.`; then `answered: the moved item reads back; the old one is gone; the moved one deleted`. **Back to the designer** if `move` fails (for example `-25308`, the keychain wanted to ask): undo, then send the lines; the existing items then cannot move unasked |
+| E10 | `mark; $CS dp-delete; $CS dp-read; $CS move; new`, then `security delete-generic-password -s xpc-spike-move -a probe`, then `security find-generic-password -s xpc-spike-move`, then `$CS moved-check` | `answered: deleted` (or `failed at delete: status -25300`, if the thief of E9 deleted it); `answered: failed at read: status -25300` and its text; then **to see**: `answered: failed at deleting the old item: status -25244` and its text, as on 2026-12-04 (the bundled program reads the bare one's item unasked and may not delete it), or `answered: moved: ...`; no dialog. After `-25244` the `security` line deletes the old item; after `moved:` it finds none. Then `The specified item could not be found in the keychain.`; then `answered: the moved item reads back; the old one is gone; the moved one deleted`. **Back to the designer** if `move` fails otherwise (for example `-25308` at reading the old item, the keychain wanted to ask): undo, then send the lines |
 | E11 | `$CS enclave`, then touch the sensor or type the login password | the system's prompt with the words `xpc spike: a key whose handle is in the data protection keychain`; then `answered: made, kept, read back, signed after the presence check, verified, deleted`. **Back to the designer** if no prompt shows or any `failed`: undo, then send the lines |
 | E12 | `$CS dp-add`, then `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $APP`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS dp-read; $CS dp-delete` | `answered: added`; the prompt as E2 and `replacing existing signature`; then `answered: read: first` and `answered: deleted`: a new signature of the same bundle reads what the earlier one made |
 | E13 | `$CS cleanup; launchctl bootout $SPIKE; sleep 1; pgrep -fl xpc-spike; security find-generic-password -s xpc-spike-move; make clean` | `answered: cleaned: 0 items deleted` (more than 0 if a step stopped early); no output from the bootout and from `pgrep`; `The specified item could not be found in the keychain.`; `build/` is gone |
 
 **Go on** to the restructured holder when E1 to E12 show what they say (E9
-is to see either way) and the spike's steps have passed. **Back to the
-designer** at every place a step says so, and at anything a step does not
-name; send every line of that step to the mayor. Record besides the lines:
-which entitlements file started the bundle (E5), the profile's expiry and
-its `keychain-access-groups` (E1), and what E9 showed.
+and E10's move are to see either way) and the spike's steps have passed.
+**Back to the designer** at every place a step says so, and at anything a
+step does not name; send every line of that step to the mayor. Record
+besides the lines: which entitlements file started the bundle (E5), the
+profile's expiry and its `keychain-access-groups` (E1), and what E9 showed.
 
 **What a run leaves when it stops early, and the undo.** If the bundled
 listener's job is loaded (after E5), first `$CS cleanup`, which deletes
@@ -1174,6 +1174,13 @@ argument gave:
   in `~/Downloads`, the newest first: `y` takes the newest, a full path
   another one, and an empty answer means that the experiment is not run, as
   `--profile ''` does. macOS may ask whether Terminal may access that folder.
+- With a profile for the experiment, whether one is installed on the Mac,
+  which no argument gives: `Is a provisioning profile installed on this Mac
+  (System Settings, search "Profiles")? Type yes or no and press return:`,
+  asked again on any other answer. On `yes` the script prints once `a pass
+  of E5, E6, E9 and E10's read then does not show that the embedded profile
+  alone does it; remove the installed copy and run --experiment-only again`,
+  and goes on.
 
 Then the profile has to be a readable file, and nothing of an earlier run may
 be left: no job `$SPIKE` or `$NSPIKE`, no process whose command line holds
@@ -1198,7 +1205,9 @@ by the operator alone, which `make clean` does not touch. It holds what the
 terminal shows. Its head: the date and time in UTC, `git rev-parse HEAD` as
 the commit of the run, the full hash of `COMMIT` (not with `--undo`),
 `sw_vers`, `uname -m`, then the team, `SPIKE_ID`, the identity's hash and
-name, the notary profile's name, and the profile's path and SHA-256. Then
+name, the notary profile's name, the profile's path and SHA-256, and
+`installed provisioning profile: yes (the operator's answer)` or
+`installed provisioning profile: no (the operator's answer)`. Then
 for each step a line `== <step>. <what it shows>`, each command as
 `+ <command>` before it runs, its output and `(exit <status>)`, the
 listener's log lines new since the step began (the `mark` and `new` of the

@@ -410,6 +410,17 @@ ask_profile() {
   { [ -f "$PROF" ] && [ -r "$PROF" ]; } || stop "the profile is not a readable file: $PROF (give its full path with --profile)"
 }
 
+# A copy installed on the Mac would let a bundle start whether or not its embedded one does.
+ask_installed() {
+  [ -n "$PROF" ] || return 0
+  say ""
+  while :; do
+    ask 'Is a provisioning profile installed on this Mac (System Settings, search "Profiles")? Type yes or no and press return:'
+    case "$ANSWER" in yes|no) break ;; esac
+  done
+  INSTALLED=$ANSWER
+}
+
 notary_usable() {
   while :; do
     say "+ xcrun notarytool history --keychain-profile$(shown "$NOTARY")"
@@ -1007,7 +1018,7 @@ experiment_steps() {
   ok
 
   begin E7 "another program can do nothing with that item"
-  expected="-25300 -34018 -34018 -25300 -34018 -34018"
+  expected="-25300 -34018 -34018 -34018 -34018 -34018"
   others=''
   for p in "$C" "$CS"; do
     direct "$p"
@@ -1059,12 +1070,26 @@ experiment_steps() {
   run "$CS" dp-read
   case "$FIRST" in "answered: failed at read: status -25300 "*) ;; *) back "dp-read: $(said)" ;; esac
   run "$CS" move
-  answered "moved: the old item read unasked, the new one read back, the old one deleted" || back "move: $(said)"
+  moved=$FIRST
+  if answered "moved: the old item read unasked, the new one read back, the old one deleted"; then
+    old=gone
+  else
+    case "$RC $moved" in "0 answered: failed at deleting the old item: status -25244 "*) old=kept ;; *) back "move: $(said)" ;; esac
+  fi
   new
+  run security delete-generic-password -s xpc-spike-move -a probe
+  if [ "$old" = gone ]; then
+    not_found || back "the move says the old item is deleted, and security delete-generic-password does not say that there is no item"
+  else
+    [ "$RC" = 0 ] || back "security delete-generic-password did not delete the old item: status $RC"
+    say "the old item deleted with security"
+  fi
   run security find-generic-password -s xpc-spike-move
   not_found || back "the old item is still in the login keychain"
   expect moved-check "the moved item reads back; the old one is gone; the moved one deleted"
-  if [ "$deleted" = "answered: deleted" ]; then ok; else see "$deleted (the program of E9 deleted it)"; fi
+  note=''
+  [ "$deleted" = "answered: deleted" ] || note="; $deleted (the program of E9 deleted it)"
+  see "move: $moved$note"
 
   begin E11 "a Secure Enclave key whose handle lies in the group signs after the prompt"
   say "touch the sensor or type the login password now; the prompt closes after 45 s"
@@ -1156,6 +1181,7 @@ names
 if [ "$MODE" = full ]; then ask_notary; fi
 ask_profile
 [ "$MODE" = full ] || [ -n "$PROF" ] || stop "--experiment-only needs the provisioning profile"
+ask_installed
 nothing_left
 if [ "$MODE" = full ]; then notary_usable; fi
 
@@ -1166,6 +1192,9 @@ say "identity: $IDENTITY $IDENTITY_NAME"
 [ "$MODE" != full ] || say "notary profile: $NOTARY"
 if [ -n "$PROF" ]; then
   say "provisioning profile: $PROF (sha256 $(shasum -a 256 < "$PROF" | cut -d ' ' -f 1))"
+  say "installed provisioning profile: $INSTALLED (the operator's answer)"
+  [ "$INSTALLED" != yes ] \
+    || say "a pass of E5, E6, E9 and E10's read then does not show that the embedded profile alone does it; remove the installed copy and run --experiment-only again"
 else
   say "provisioning profile: none, so the experiment is not run"
 fi
