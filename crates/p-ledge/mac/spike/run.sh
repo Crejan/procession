@@ -22,6 +22,10 @@ ONLINE_URL=https://www.apple.com
 # The spike's programs by their paths: the record's name and SPIKE_ID may hold "xpc-spike" as well.
 PROCESSES='/xpc-spike-(listen|send)'
 ITEMS="xpc-spike xpc-spike-move xpc-spike-dp xpc-spike-moved xpc-spike-enclave"
+# What the run depends on, from crates/p-ledge/mac: this script and what it runs against (the spike's sources and
+# property lists, the Makefile, the two sources the Makefile compiles into the spike). The run reads nothing else of
+# the checkout. HEAD may be ahead of --commit only while these are unchanged.
+DEPENDS="spike Makefile src/BuildSignature.swift src/Caller.swift"
 
 usage() {
   cat <<'USAGE'
@@ -32,7 +36,9 @@ usage, from crates/p-ledge/mac:
       the experiment alone
   sh spike/run.sh --undo [--spike-id ID]
       removes what an interrupted run left, and says what it removed
-  --commit COMMIT         the commit the run is for: the checkout must be that commit, and clean
+  --commit COMMIT         the commit this script and what it runs against were last changed for. HEAD must be that
+                          commit, or descend from it with those paths unchanged, and the checkout clean. HEAD is the
+                          commit of the run
   --spike-id ID           the identifier of this spike, in reverse-DNS form
   --notary-profile NAME   the notary profile in the login keychain
   --profile PATH          the provisioning profile for the App ID ID.listener; '' for no experiment
@@ -57,7 +63,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$MODE" != undo ]; then
   case "$COMMIT" in
-    '') usage >&2; refuse "--commit is required: the commit the run is for" ;;
+    '') usage >&2; refuse "--commit is required: the commit the script and what it runs against were last changed for" ;;
     *[!0-9a-f]*) refuse "--commit takes a commit's hash: $COMMIT" ;;
   esac
   [ "${#COMMIT}" -ge 7 ] || refuse "--commit takes at least seven digits of the hash"
@@ -79,6 +85,7 @@ LOG=$RECORDS/xpc-spike-$(date -u +%Y%m%dT%H%M%SZ).log
 T=$(mktemp -d "${TMPDIR:-/tmp}/spike-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$T/verdicts"
 
+HEAD_NOW='' NAMED=''
 STARTED=0 STEP='' T0=0 PLAN='' RAN=' ' Q1='' EXPERIMENT='not run (the run stopped before it)' NET_OFF=0 UNSHOWN=''
 RC=0 FIRST='' M=0
 BUILD=$MAC/build
@@ -173,6 +180,8 @@ skip() {
 summary() {
   say ""
   say "== result"
+  say "commit of the run (HEAD): $HEAD_NOW"
+  say "commit named (--commit): $NAMED"
   quote "$T/verdicts"
   [ -z "$UNSHOWN" ] || say "$UNSHOWN"
   case "$MODE:$Q1" in
@@ -1092,13 +1101,28 @@ say "pledge on a Mac: the spike of the key holder over XPC, its notarized step a
 say "date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 tools git
 HEAD_NOW=$(git rev-parse HEAD 2> /dev/null) || stop "$MAC is in no git checkout"
-say "commit: $HEAD_NOW"
+say "commit of the run (HEAD): $HEAD_NOW"
+if [ "$MODE" != undo ]; then
+  NAMED=$(git rev-parse --verify -q "$COMMIT^{commit}") || stop "this checkout has no commit $COMMIT: fetch it"
+  say "commit named (--commit): $NAMED"
+fi
 sw_vers > "$T/sw_vers" 2>&1
 quote "$T/sw_vers"
 say "uname -m: $(uname -m)"
 if [ "$MODE" != undo ]; then
-  wanted=$(git rev-parse --verify -q "$COMMIT^{commit}") || stop "this checkout has no commit $COMMIT: fetch it"
-  [ "$wanted" = "$HEAD_NOW" ] || stop "the run is for $COMMIT and the checkout is at $HEAD_NOW: check out $COMMIT, then start again"
+  git merge-base --is-ancestor "$NAMED" "$HEAD_NOW" > "$T/ancestor" 2>&1
+  case $? in
+    0) ;;
+    1) stop "HEAD $HEAD_NOW does not descend from $NAMED, the commit named: check out $NAMED or a descendant of it, then start again" ;;
+    *) quote "$T/ancestor"; stop "git merge-base failed" ;;
+  esac
+  # Unquoted: one path per word.
+  git diff-tree -r --name-only "$NAMED" "$HEAD_NOW" -- $DEPENDS > "$T/changed" 2>&1 \
+    || { quote "$T/changed"; stop "git diff-tree failed"; }
+  if [ -s "$T/changed" ]; then
+    quote "$T/changed"
+    stop "paths the run depends on differ between $NAMED, the commit named, and HEAD $HEAD_NOW (above): check out $NAMED, then start again"
+  fi
   git status --porcelain > "$T/status" 2>&1 || { quote "$T/status"; stop "git status failed"; }
   if [ -s "$T/status" ]; then
     quote "$T/status"

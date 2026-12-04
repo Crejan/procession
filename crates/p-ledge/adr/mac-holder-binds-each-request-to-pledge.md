@@ -1039,19 +1039,28 @@ sh spike/run.sh --experiment-only --commit COMMIT [--spike-id ID] [--profile PAT
 sh spike/run.sh --undo [--spike-id ID]
 ```
 
-`COMMIT` is the commit the run is for, at least seven digits of its hash.
+`COMMIT` is the commit the script and what it runs against were last changed
+for, at least seven digits of its hash. The script accepts a `HEAD` that is
+`COMMIT` or descends from it while none of the paths the run depends on
+differs between the two, and `HEAD` is then the commit of the run. Those
+paths are listed in the script, in one place (`DEPENDS`), from
+`crates/p-ledge/mac`: `spike/` (the script, the spike's sources and property
+lists), `Makefile`, `src/BuildSignature.swift` and `src/Caller.swift`. The
+run reads no other path of the checkout. Otherwise it stops, naming the paths
+that differ, or saying that `HEAD` does not descend from `COMMIT`.
+
 `--experiment-only` is E1 to E13 alone, for a later visit once the profile is
 made. `--undo` is the undo alone, for what an interrupted run left; it says
 what it removed, asks for no commit and ends with status 1 if something is
 still there. The operator sets no variable beforehand.
 
-**Before anything** it checks, and stops with what to do if one fails: a
-Mac and not root; the checkout at `COMMIT` and clean (`git status
---porcelain` prints nothing); not over `ssh` (`SSH_CONNECTION` set); the GUI
-session's domain there (`launchctl print gui/$(id -u)`); a terminal to ask
-on; the tools, `swiftc` and `xcrun notarytool` among them; the network up;
-and exactly one Developer ID Application identity in the keychain, whose
-name gives the team, so that no team and no hash is typed.
+**Before anything** it checks, and stops with what to do if one fails: a Mac
+and not root; `HEAD` accepted for `COMMIT`, as above, and the checkout clean
+(`git status --porcelain` prints nothing); not over `ssh` (`SSH_CONNECTION`
+set); the GUI session's domain there (`launchctl print gui/$(id -u)`); a
+terminal to ask on; the tools, `swiftc` and `xcrun notarytool` among them;
+the network up; and exactly one Developer ID Application identity in the
+keychain, whose name gives the team, so that no team and no hash is typed.
 
 **What it asks**, on the terminal and before any step, for each value no
 argument gave:
@@ -1083,21 +1092,22 @@ itself asks for the app-specific password. The script prints `Press return
 to check again:` and checks again.
 
 **The record** is one file outside the checkout,
-`$HOME/procession-archives/hand-checks/xpc-spike-<UTC time>.log`, readable by
-the operator alone, which `make clean` does not touch. It holds what the
-terminal shows. Its head: the date and time in UTC, `git rev-parse HEAD`,
+`$HOME/procession-archives/hand-checks/xpc-spike-<UTC time>.log`, readable
+by the operator alone, which `make clean` does not touch. It holds what the
+terminal shows. Its head: the date and time in UTC, `git rev-parse HEAD` as
+the commit of the run, the full hash of `COMMIT` (not with `--undo`),
 `sw_vers`, `uname -m`, then the team, `SPIKE_ID`, the identity's hash and
 name, the notary profile's name, and the profile's path and SHA-256. Then
-for each step a line `== <step>. <what it shows>`, each command as `+
-<command>` before it runs, its output and `(exit <status>)`, the listener's
-log lines new since the step began (the `mark` and `new` of the experiment,
-for the spike's steps as well), the step's seconds, and one verdict: `as
-expected`, `to see: <what it saw>`, `Q1: a (<step>)`, or `BACK TO THE
-DESIGNER: <step>, <what differed>`, a Stop of a table included. The two
-builds are steps of their own, `make-spike` and `make-experiment`. The text
-of `notary-log.json` and of `profile.plist` goes into the same file, each
-under a line that names it (`profile.plist` into the file only). The last
-line the script prints is the file's path.
+for each step a line `== <step>. <what it shows>`, each command as
+`+ <command>` before it runs, its output and `(exit <status>)`, the
+listener's log lines new since the step began (the `mark` and `new` of the
+experiment, for the spike's steps as well), the step's seconds, and one
+verdict: `as expected`, `to see: <what it saw>`, `Q1: a (<step>)`, or
+`BACK TO THE DESIGNER: <step>, <what differed>`, a Stop of a table included.
+The two builds are steps of their own, `make-spike` and `make-experiment`.
+The text of `notary-log.json` and of `profile.plist` goes into the same
+file, each under a line that names it (`profile.plist` into the file only).
+The last line the script prints is the file's path.
 
 It judges by the markers the tables name: the sender's `answered:` line and
 its other words, the new log lines, the exit statuses, `codesign`'s words and
@@ -1118,16 +1128,17 @@ step among them), the record's path, and status 1. A `Q1: a` ends the
 notarized step only: those of N3 to N7 not run yet are written `not run (Q1:
 a)`, N8 runs, and the run goes on with step 11.
 
-**The closing lines**: `== result`, one line per step with its verdict; after
-a step 5 that showed nothing, a line that says so; `Q1: c with notarized` or
-`Q1: a` by the table of Q1 (`Q1: not decided` after a stop before it was,
-`Q1: not run (--experiment-only)`); `experiment: go on`, `experiment: back to
-the designer` or `experiment: not run (no profile)` (after another stop,
-`not run (the run stopped before it)` or `not finished`); that a dialog or
-prompt the script did not announce is not in the record and is to be said
-with it; and the record's path. A run that reached its end ends with status
-0. Arguments it does not
-take, no Mac, or root end it with status 2 and no record.
+**The closing lines**: `== result`, the commit of the run (`HEAD`) and the
+commit named, one line per step with its verdict; after a step 5 that showed
+nothing, a line that says so; `Q1: c with notarized` or `Q1: a` by the table
+of Q1 (`Q1: not decided` after a stop before it was,
+`Q1: not run (--experiment-only)`); `experiment: go on`,
+`experiment: back to the designer` or `experiment: not run (no profile)`
+(after another stop, `not run (the run stopped before it)` or
+`not finished`); that a dialog or prompt the script did not announce is not
+in the record and is to be said with it; and the record's path. A run that
+reached its end ends with status 0. Arguments it does not take, no Mac, or
+root end it with status 2 and no record.
 
 **What it cannot do alone**, and so says and waits for:
 
