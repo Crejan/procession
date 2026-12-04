@@ -152,7 +152,8 @@ the holder answers" below; the holder under XPC is not built. The spike that
 went first and the experiment on the data protection keychain were run on the
 operator's Mac on 2026-12-04; the draft records what they showed, and their
 code is at procession `86fcd04`.
-The kernel of the macOS the owner runs was not read, and nothing was run.
+The kernel of the macOS the owner runs was not read, and no step on a Mac
+tried `LOCAL_PEERTOKEN`.
 
 pledge's own check of the socket it made, that the listener is its own
 process (`LOCAL_PEERPID`, before the holder is started), agrees with the same

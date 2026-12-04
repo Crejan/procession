@@ -65,7 +65,7 @@ whose way A (the file-based login keychain with an access list) is what Q2 b
 replaces. Everything of either that stays is stated again below, so that
 once this draft is accepted neither need be read. The operator answered its
 one question, Q1, on 2026-12-03 with a rule: which of two options holds
-depends on what the spike's notarized step shows (Q1 below).
+depended on what the spike's notarized step showed (Q1 below: a).
 
 There is no state between the two: the holder that lands is the bundled
 `launchd` service with the data protection keychain. It starts with an empty
@@ -74,7 +74,8 @@ group and moves nothing an earlier build made (QM, decided a on 2026-12-04).
 ### What XPC gives, as read
 
 Read from Apple's documentation and headers as the designer knows them, not
-run (see "Not verified"); the spike below is what shows it:
+run (see "Not verified"); the spike (below) was what showed it, and the
+next section says what it showed:
 
 - A `launchd` job of the person's GUI session can name Mach services in its
   property list (`MachServices`). `launchd` registers each name in that
@@ -93,9 +94,9 @@ run (see "Not verified"); the spike below is what shows it:
   names the old process version and no running code. That XPC takes the
   sender from the token the message was sent with, and not from the process
   id when the message is delivered, is the property everything here rests
-  on; the spike's step 5 shows it. Whether libxpc checks every message or only
-  a connection's first, step 5 does not show: both things the unsigned sender
-  sends (the connection's set-up and its request) leave before the `exec`.
+  on; the spike's step 5 showed it. Whether libxpc checks every message or only
+  a connection's first, step 5 did not show: both things the unsigned sender
+  sent (the connection's set-up and its request) left before the `exec`.
   The design does not need it, as the next point says.
 - **Why a check of the first message is enough.** A later message on a
   connection comes only from a task that holds a send right to the holder's
@@ -110,7 +111,7 @@ run (see "Not verified"); the spike below is what shows it:
   message did not is cancelled by the holder. This holds as long as pledge
   never replaces itself by `exec` while it holds a connection to the holder.
   Telling the two checks apart on a Mac would need a second sender on one
-  connection, which libxpc's public interface does not offer; the spike has
+  connection, which libxpc's public interface does not offer; the spike had
   no step for it.
 - The same call on the client side makes pledge talk only to a service whose
   signature satisfies pledge's requirement.
@@ -197,7 +198,7 @@ the sections below rest on:
   the identity with the same entitlements and profile and the listener was
   ended, the listener `launchd` started again read the item the earlier one
   had added (E12). Only the signature changed, not the program's bytes; that
-  other code reaches the item is what E9 shows ("A new build of the
+  other code reaches the item is what E9 showed ("A new build of the
   holder").
 - **Nothing is left after a run that went through**: the cleanup deleted no
   item, no process of the spike ran, `security` found no item, `build/` was
@@ -420,8 +421,8 @@ for the bundle below.
 What followed from it: no move code in piece 5 (below), no call that turns
 the keychain's dialogs off, and the file-based keychain is not opened by the
 restructured holder at all. The experiment's `move` and `moved-check` verbs
-stay in the spike for the rerun (they show what the record above rests on)
-and go with the spike.
+were in the spike for the rerun (they showed what the record above rests on)
+and went with the spike.
 
 The options as they were weighed, kept as the record:
 
@@ -561,18 +562,18 @@ it asks for at most 75 submissions a day. As the designer knows the format,
 not read there: a ticket names code by its code directory hash (cdhash), and
 the code directory holds the signature's flags, the hardened runtime's
 among them, so a pledge the team signs again without the hardened runtime
-has a cdhash no ticket names. Step N6 shows that.
+has a cdhash no ticket names. Step N6 was to show that; it did not run.
 
 `ci/package/sign-mac.sh` signs pledge with the hardened runtime and already
 refuses a pledge without it (its step 4 reads `flags=0x10000(runtime)` back);
 it notarizes and staples the package, not pledge: the installed pledge is a
-bare executable with no ticket stapled to it. That is the case of the
-spike's notarized sender, which is notarized in a ZIP archive and cannot be
+bare executable with no ticket stapled to it. That was the case of the
+spike's notarized sender, which was notarized in a ZIP archive and could not be
 stapled either. Whether installing a stapled package leaves the tickets of
-the programs in it on the Mac, the step does not show.
+the programs in it on the Mac, the step did not show.
 
-**What the decision hangs on.** The step is "The notarized step" of the
-spike, below. The designer reads "notarized carries" as: the term is taken,
+**What the decision hung on.** The step was "The notarized step" of the
+spike, below. The designer read "notarized carries" as: the term is taken,
 holds of the running sender, binds the hardened runtime, and holds without
 the network once the Mac has checked the ticket with it; without that last
 point pledge would stop on every Mac that is offline when pledge starts.
@@ -586,17 +587,17 @@ point pledge would stop on every Mac that is offline when pledge starts.
 | N7 refuses, or gives no answer within its time | **a**: every check needs the network |
 | N3 not `Accepted`, N5 passes one sender and refuses the other, or anything a step does not name | **back to the designer** |
 
-N4 (the never checked sender, the network off) decides nothing; it says
+N4 (the never checked sender, the network off) decided nothing; it said
 whether a pledge new on the Mac, after every update, needs the network for
-its first connection to the holder. The run writes it down.
+its first connection to the holder. The run wrote it down.
 
 | Option | What it costs | What it protects | What it leaves open |
 |---|---|---|---|
-| **c with notarized**: the holder's requirement gains `and notarized` | every build that is to pass the holder's check is notarized before it is run: per build one submission, the minutes N3 measures, the network, and the notary profile in that Mac's keychain; so the hand test's tool and the pledge of the first approval on a Mac as well. Apple asks for at most 75 submissions a day. Under N4's second outcome, a new pledge's first connection needs the network | every program of the account, also a pledge the team signed without the hardened runtime | a pledge the team signs with the hardened runtime and has notarized: attack 6 as it stands. Apple's ticket lookup stands in the path of pledge's start where the Mac has not kept the ticket |
+| **c with notarized**: the holder's requirement gains `and notarized` | every build that is to pass the holder's check is notarized before it is run: per build one submission, the time N3 measured, the network, and the notary profile in that Mac's keychain; so the hand test's tool and the pledge of the first approval on a Mac as well. Apple asks for at most 75 submissions a day. Under N4's second outcome, a new pledge's first connection needs the network | every program of the account, also a pledge the team signed without the hardened runtime | a pledge the team signs with the hardened runtime and has notarized: attack 6 as it stands. Apple's ticket lookup stands in the path of pledge's start where the Mac has not kept the ticket |
 | **a**: the requirement as above; the hardened runtime is a property of how pledge is signed, and the holder's page says that the holder does not check it | nothing to build: `sign-mac.sh` step 4 already refuses a pledge without it | every program of the account but a pledge the team signed without the hardened runtime | that pledge lets code in. Step H of the hand test shows it answered, as the known limit |
 
-No recommendation of the designer's stands beside the operator's rule; the
-step's lines decide between the two.
+No recommendation of the designer's stood beside the operator's rule; the
+step's lines decided between the two.
 
 **What the step showed**, on the operator's Mac on 2026-12-04 (procession
 `1e21c35`, macOS 27.2.1): N2 refused the never notarized sender; N3
@@ -609,7 +610,7 @@ ticket the Mac does not hold, and does not wait for Apple's lookup; that is
 the state of every pledge new on a Mac, after each install and update, unless
 something else has put its ticket there first. Whether XPC's check passes a
 sender whose ticket the Mac holds (fetched by another check, or left by the
-install of a stapled package) the run does not show; c with `notarized`
+install of a stapled package) the run did not show; c with `notarized`
 would rest on it for each new pledge, by a path no step showed, so it does not
 carry in the sense above. N5's check outside XPC did not run (its line had
 `-R==notarized`, a syntax error to `codesign`); it would have said whether a
@@ -825,7 +826,7 @@ profile", with the team and `$HOLDER_ID` in their values.
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
 
 **Under Q1 c with notarized** the signed tool passes only once it is
-notarized: after B, `$S` is notarized as the spike's step N3 does it, alone
+notarized: after B, `$S` is notarized as the spike's step N3 did it, alone
 in its ZIP archive, and its `ticketContents` names the CDHash `codesign
 --display --verbose=4 $S` shows. Step I signs it again as B did, which
 keeps that CDHash and with it the ticket. F, G and H are refused as C: each
@@ -895,7 +896,7 @@ SPIKE=gui/$(id -u)/$SPIKE_ID.listener
 SLOG=$PWD/build/spike.log
 ```
 
-The `make` line prints four `swiftc` lines and `wrote build/` with the
+The `make` line printed four `swiftc` lines and `wrote build/` with the
 names of both property lists and `get-task-allow.plist`.
 
 | | Command | What to see |
@@ -914,10 +915,10 @@ names of both property lists and `get-task-allow.plist`.
 | 12 | `pgrep -fl xpc-spike`, then `security find-generic-password -s xpc-spike` | nothing; then `The specified item could not be found in the keychain.` |
 | 13 | `make clean` | `build/` is gone |
 
-What a step shows in `$SLOG` is the lines new since the step began. A
-`tail -n` reads older lines as well: a step 5 that wrote nothing would show
-step 4's `refused: requirement`. The operator's run marks the log before each
-step and prints only what is new.
+What a step showed in `$SLOG` was the lines new since the step began. A
+`tail -n` reads older lines as well: a step 5 that wrote nothing would have
+shown step 4's `refused: requirement`. The operator's run marked the log before
+each step and printed only what was new.
 
 #### The notarized step, for Q1
 
@@ -938,13 +939,13 @@ is the operator's, made once in the login keychain with
 `xcrun notarytool store-credentials` and an app-specific password from
 account.apple.com, as
 [`../../../doc/mvp-install.md`](../../../doc/mvp-install.md) section 2 says;
-`sign-mac.sh` takes its name as `--profile`. The script asks for that name if
-`--notary-profile` does not give it, and checks before any step that the
-profile can be used. A bare executable is submitted in a ZIP archive made with
-`ditto -c -k --keepParent`, the form Apple's page shows; the service makes a
-ticket for each program in it. Nothing is stapled: a standalone binary cannot
-be. No step prints the password or reads the keychain item; `notarytool` reads
-it itself.
+`sign-mac.sh` takes its name as `--profile`. The script asked for that name if
+`--notary-profile` did not give it, and checked before any step that the
+profile could be used. A bare executable was submitted in a ZIP archive made
+with `ditto -c -k --keepParent`, the form Apple's page shows; the service makes
+a ticket for each program in it. Nothing was stapled: a standalone binary
+cannot be. No step printed the password or read the keychain item; `notarytool`
+read it itself.
 
 Typed by hand, beside the spike's values:
 
@@ -958,9 +959,9 @@ CR=$PWD/build/xpc-spike-send-no-runtime
 ON='curl -sS -m 5 -o /dev/null https://www.apple.com'
 ```
 
-`$ON` prints nothing while the network is up and an error while it is off.
-"The network off" means Wi-Fi off in Control Centre and any network cable
-out; "on" undoes that, and the step waits until `$ON` prints nothing.
+`$ON` printed nothing while the network was up and an error while it was off.
+"The network off" meant Wi-Fi off in Control Centre and any network cable
+out; "on" undid that, and the step waited until `$ON` printed nothing.
 
 | | Command | What to see |
 |---|---|---|
@@ -975,16 +976,17 @@ out; "on" undoes that, and the step waits until `$ON` prints nothing.
 
 The tickets stay with Apple; they name only the cdhashes of these builds.
 
-#### What a builder changes in the spike for it
+#### What a builder changed in the spike for it
 
 Built in `crates/p-ledge/mac/spike/` (procession `d5c1962` and its later
 commits up to `86fcd04`), removed after the runs.
 
 ### The experiment on the Mac: the bundle, its profile and the data protection keychain
 
-What the spike shows of XPC holds for a bare program. What Q2 b adds rests
-on things no page read in the guest shows and no Mac has shown yet. The
-experiment shows them before anything of the restructured holder is built:
+What the spike showed of XPC holds for a bare program. What Q2 b adds rested
+on things no page read in the guest shows and no Mac had shown then. The
+experiment was to show them before anything of the restructured holder was
+built:
 
 1. a program in an app-like bundle with a Developer ID provisioning profile
    is started by `launchd` as a launch agent of the GUI session, serves over
@@ -1011,7 +1013,7 @@ of its own: the bundle was the listener's, so that what the spike showed of
 XPC and what this showed of the keychain hold of one program. `spike/` was
 removed after the runs of 2026-12-04.
 
-#### What a builder builds for it
+#### What a builder built for it
 
 Built in `crates/p-ledge/mac/spike/` (procession `d5c1962` and its later
 commits up to `86fcd04`), removed after the runs.
@@ -1045,8 +1047,8 @@ where no choice fits, stop and send the page's words to the mayor.
    in `.provisionprofile` is in the Downloads folder. Leave it there; do not
    open it.
 4. **Nothing else**: no device to register (a Developer ID profile names
-   none, as the designer knows it; step E1 shows it), no capability, no new
-   certificate. The identity is the one the spike uses.
+   none, as the designer knows it; step E1 was to show it), no capability, no new
+   certificate. The identity is the one the spike used.
 
 #### The steps
 
@@ -1081,10 +1083,10 @@ mark() { M=$(wc -l < $SLOG); }
 new() { tail -n +$((M + 1)) $SLOG; }
 ```
 
-The `make` line prints `rm -rf build`, four `swiftc` lines (the compiler may
+The `make` line printed `rm -rf build`, four `swiftc` lines (the compiler may
 warn there of the deprecated keychain calls), the spike's `wrote` line and the
-`wrote` line of `spike-bundle`. `mark` notes where the listener's log ends;
-`new` prints what the listener wrote since.
+`wrote` line of `spike-bundle`. `mark` noted where the listener's log ended;
+`new` printed what the listener wrote since.
 
 | | Command | What to see |
 |---|---|---|
@@ -1102,11 +1104,17 @@ warn there of the deprecated keychain calls), the spike's `wrote` line and the
 | E12 | `$CS dp-add`, then `codesign --force --options runtime --timestamp --entitlements $ENT --sign $IDENTITY $APP`, then `launchctl kill SIGTERM $SPIKE; sleep 1; $CS dp-read; $CS dp-delete` | `answered: added`; the prompt as E2 and `replacing existing signature`; then `answered: read: first` and `answered: deleted`: a new signature of the same bundle reads what the earlier one made |
 | E13 | `$CS cleanup; launchctl bootout $SPIKE; sleep 1; pgrep -fl xpc-spike; security find-generic-password -s xpc-spike-move; make clean` | `answered: cleaned: 0 items deleted` (more than 0 if a step stopped early); no output from the bootout and from `pgrep`; `The specified item could not be found in the keychain.`; `build/` is gone |
 
-**The result.** The first run stopped at E10; the second ended
-`experiment: go on`.
+**The result.** The run was to go on to the restructured holder when E1 to
+E12 showed what they say (E9 and E10's move were to see either way) and the
+spike's steps had passed, and to go back to the designer at every place a
+step said so and at anything a step did not name. The first run stopped at
+E10, back to the designer, at the old item's delete (-25244, which the
+second run's E10 named as seen), and did not do E11 to E13; the second ended
+`experiment: go on`. What E1, E5 and E9 showed is under "What the operator's
+Mac showed".
 
 **Not part of it: the rollback.** Putting back an older copy of the
-keychain is not tried here: on the operator's own account it would put back
+keychain was not tried here: on the operator's own account it would put back
 every password of that account. If it is ever measured, then in a macOS user
 account made only for it (the seal draft, Q5 a).
 
@@ -1158,19 +1166,20 @@ the one before it unless it says otherwise.
 1. **The spike** (`mac/spike/`, `make spike`), as above. Built, run on
    2026-12-04, removed.
 2. **The operator runs the spike** with its notarized step, by
-   `spike/run.sh`, and the script's record is the record. If step 5 says
-   `passed`, or 9 or 10 fail, nothing below is built: the designer reads the
-   lines first. The record's `Q1:` line says which of a and c with notarized
-   pieces 5 and 8 build. Waits on 3 and 3a. Run on 2026-12-04 (procession
+   `spike/run.sh`, and the script's record is the record. Had step 5 said
+   `passed`, or 9 or 10 failed, nothing below would have been built before
+   the designer read the lines. The record's `Q1:` line says which of a and
+   c with notarized pieces 5 and 8 build. Waited on 3 and 3a. Run on 2026-12-04 (procession
    `1e21c35`): step 5 refused, 9 and 10 as expected, `Q1: a`.
-3. **The experiment's additions to the spike**, as "What a builder builds for
+3. **The experiment's additions to the spike**, as "What a builder built for
    it" says. Swift and the Makefile. Built, run on 2026-12-04, removed.
 3a. **The notarized step's additions and the script**, as "What a builder
-   changes in the spike for it" and "The run as one script" say. Built, run
+   changed in the spike for it" and "The run as one script" say. Built, run
    on 2026-12-04, removed.
 4. **The operator makes the App ID and the profile, and runs the
-   experiment**, and records it. Can be the same visit as 2. If a step sends
-   it back, nothing of 5 is built until the designer has read the lines.
+   experiment**, and records it. Could be the same visit as 2. Had a step sent
+   it back, nothing of 5 would have been built before the designer read the
+   lines.
    Run on 2026-12-04, the second time with the embedded profile alone
    (procession `86fcd04`): `experiment: go on`.
 5. **The restructured holder** (`crates/p-ledge/mac`), one piece: the
@@ -1241,7 +1250,7 @@ the one before it unless it says otherwise.
   "only the key holder can read the handle, and it acts only on connections
   whose messages XPC checked against pledge's requirement by the token they
   were sent with"; attack 15, the delete and the plant refused to another
-  program by the group (with the experiment's E7 and E8 as what shows it),
+  program by the group (with the experiment's E7 and E8 as what showed it),
   what is left being attack 6; attack 16 names XPC as what stands, and under
   Q1 a the limit of step H, under Q1 c with notarized the ticket as what
   binds the hardened runtime and, if N4 refused, the network a new pledge
@@ -1298,7 +1307,7 @@ New with the bundle and its profile:
 - **An expired profile.** What an installed holder does once its profile has
   expired is not known: if the system then refuses to start it, pledge on
   that Mac stops until a new release with a new profile is installed. The
-  experiment records the expiry; nothing here measures what happens after
+  experiment recorded the expiry; nothing here measures what happens after
   it. The same is not known of a holder whose signing certificate has
   expired; the profile names that certificate (account step 3), so a release
   after a renewed certificate carries a new profile ("A new build of the
@@ -1323,7 +1332,7 @@ on E9). That XPC's check makes no online lookup is read from N5's 0.01 s,
 not traced; whether it passes a sender whose ticket the Mac holds is not
 shown.
 
-Before that run nothing here was run, and no Mac was used. Every statement about XPC,
+Before those runs nothing here was run, and no Mac was used. Every statement about XPC,
 `launchd` and the requirement language is read from Apple's documentation
 and headers as the designer knows them, not from source and not on a Mac:
 
@@ -1342,7 +1351,7 @@ and headers as the designer knows them, not from source and not on a Mac:
   and that it has no term for the hardened runtime (step 7); `csreq`'s
   refusal of `runtime` and its compiling of `notarized` were seen on the
   operator's Mac, macOS 27.2, on 2026-12-03;
-- everything the notarized step shows (N1 to N7): that libxpc takes
+- everything the notarized step showed (N1 to N7): that libxpc takes
   `notarized` in a peer requirement and evaluates it against the running
   sender; that a ticket names a cdhash and the cdhash covers the hardened
   runtime's flag (N6); whether the Mac keeps a checked ticket without the
@@ -1359,7 +1368,7 @@ and headers as the designer knows them, not from source and not on a Mac:
 - that a launch agent of the GUI session can ask for user presence and use
   the file-based login keychain with an access list naming it, as the holder
   does as a child of pledge today (steps 9 and 10);
-- everything the experiment shows (E1 to E12): that a bundle with a
+- everything the experiment showed (E1 to E12): that a bundle with a
   Developer ID profile and these entitlements starts as a launch agent and
   is in its access group there; that the data protection keychain then
   gives the holder add, read, change and delete of its own item and no other
