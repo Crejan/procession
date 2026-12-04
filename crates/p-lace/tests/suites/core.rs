@@ -326,7 +326,7 @@ fn hand_over_keeps_the_reservation_and_changes_the_holder() {
     core.share(&alice(), r.id, &["bob".into(), "carol".into()], t(2)).unwrap();
     let h = core.hand_over(&alice(), r.id, "bob", t(3)).unwrap();
     assert_eq!((h.id, h.holder.as_str(), h.since, h.until, h.purpose.as_str()), (r.id, "bob", t(1), Some(t(900)), "work"));
-    assert_eq!(h.shared_with, vec!["carol"], "the new holder is no sharee; the old holder is not one either");
+    assert!(h.shared_with.is_empty(), "the sharees are cleared; the old holder is not one either");
     // alice holds nothing now and can reserve elsewhere / bob may release
     assert!(core.release(&bob(), r.id, t(4)).is_ok());
     let ev = core.history("ws01").unwrap().into_iter().find(|e| e.kind == EventKind::HandedOver).unwrap();

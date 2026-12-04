@@ -128,8 +128,8 @@ host ── place host sync / claim ────▶ ┘     └─ adapters (exe
 | `purpose` | text ≤ 200 chars, may be empty | what the holder says they do; shown to everyone, and in the host notice |
 | `since` | timestamp | |
 | `until` | timestamp or none | none (the default) means open-ended: the reservation never expires and ends only by a release. With an end, the server releases it at that moment |
-| `shared_with` | list of persons | |
-| `logins` | list of logins | further accounts the holder uses on the resource (a shared desktop account, 10.2); set by an adapter action, never by the core |
+| `shared_with` | list of persons | the sharees; a hand-over empties it |
+| `logins` | list of logins | further accounts the holder uses on the resource (a shared desktop account, 10.2); set by an adapter action, never by the core; a hand-over keeps them |
 
 **A reservation never expires unless it was made with an end.** That is
 the existing seat protocol's rule and dcv-manager's practice, and it is
@@ -144,7 +144,7 @@ timer. A reservation with an end is released by the server at that time
 | reserve | a person in `reserve_groups` | resource not retired; fewer than `capacity` reservations; the person holds none of it. `until`, if given, in the future, at most `max_until` ahead (setting, default 90 days) |
 | extend | holder, administrator | sets, moves or removes `until` |
 | share / unshare | holder, administrator | sharees must be persons the server has seen (5.4) |
-| hand over | holder, administrator | the new holder must be in `reserve_groups` and hold none of the resource; for a person whose groups are too old (5.4), an administrator releases and `adopt`s instead (adopt does not look at `reserve_groups`) |
+| hand over | holder, administrator | the new holder must be in `reserve_groups` and hold none of the resource; for a person whose groups are too old (5.4), an administrator releases and `adopt`s instead (adopt does not look at `reserve_groups`). The reservation keeps its `logins`; its sharees are cleared, and the new holder shares again if wanted |
 | release | holder | |
 | release another's | administrator | recorded with who did it; the holder sees it on their next visit |
 | adopt | administrator | makes a reservation for a holder an adapter reports (drift, 10.3); the same rules as reserve except `reserve_groups` |
@@ -1039,10 +1039,19 @@ the two states (7.2): a seat held by a login that `applied` names and
 `reservations` do not (as holder, sharee or reservation login) is released
 with the release helper; a seat held by a login of `reservations` is left; a
 seat held by a login neither names is drift and left (10.3). So the seat
-follows the reservation: a hand-over of a resource with a running desktop
-ends the old holder's desktop (the UI's confirmation says so when `in_use`),
-and the new holder starts their own. Its `status` answers `differs` against
-the same two states.
+follows the reservation: a hand-over ends the desktops of the old holder
+under the own login of the holder; a desktop under a shared account of the
+reservation goes on and passes to the new holder; and the hand-over clears
+the sharees, the new holder shares again if wanted
+([`a-hand-over-keeps-the-shared-accounts-and-clears-the-sharees`](adr/a-hand-over-keeps-the-shared-accounts-and-clears-the-sharees.md)).
+The UI's confirmation says so when `in_use`. The old holder's own desktop is
+not passed on, and the new holder starts their own. An unshare calls no
+adapter: a desktop a sharee starts runs as the holder or as a shared account
+of the reservation (start's `as`), so it stays with the reservation, and the
+removed sharee can no longer start or connect. A seat under the removed
+sharee's own login, which only a path outside place makes, is then named by
+neither state and is drift (10.3). The adapter's `status` answers `differs`
+against the same two states.
 
 - The desktop choice is `dcv.sessions` from the import: the provisioning
   model knows which desktops it installs. dcv-manager ran a shell loop
@@ -1057,9 +1066,9 @@ the same two states.
 A seat can be held on the host without a reservation: claimed with an old
 seat helper that does not call `place host claim`, or claimed while the
 server was down by a path that does not ask it. The adapter reports it as
-`foreign_holder` (the seat's user, when that login is neither a holder
-nor a reservation login). The resource page shows it as drift, and an
-administrator has two actions:
+`foreign_holder`: the seat's user, when neither `reservations` nor
+`applied` names that login as a holder, a sharee or a reservation login.
+The resource page shows it as drift, and an administrator has two actions:
 
 - **adopt**: the core makes a reservation for that person (the operation
   `adopt` of 3.3, recorded as such), so the register is true again;

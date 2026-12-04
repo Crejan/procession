@@ -508,6 +508,19 @@ fn list_page(
     )
 }
 
+/// What a hand-over ends and what it leaves (SPEC 10.2).
+fn hand_over_confirm(name: &str, holder: &str, sharees: &[String], warning: &str) -> String {
+    let names: Vec<String> = sharees.iter().map(|l| shown(l, 64)).collect();
+    let lose =
+        if names.is_empty() { String::new() } else { format!(" The sharees lose their share: {}.", names.join(", ")) };
+    format!(
+        "Hand over {}?{warning} The desktop under {}'s own login ends. A desktop under a shared account of the \
+         reservation stays, and the new holder connects into it.{lose}",
+        shown(name, 100),
+        shown(holder, 64)
+    )
+}
+
 fn resource_page(
     site: Site,
     actor: &crate::model::Actor,
@@ -548,7 +561,7 @@ fn resource_page(
                         shown(&r.name, 100)
                     )
                 },
-                hand_over_confirm: in_use.then(|| format!("Hand over {}?{warning}", shown(&r.name, 100))),
+                hand_over_confirm: in_use.then(|| hand_over_confirm(&r.name, &x.holder, &x.shared_with, warning)),
             }
         })
         .collect();

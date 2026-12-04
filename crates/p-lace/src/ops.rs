@@ -488,7 +488,7 @@ impl<S: Store> Core<S> {
 
     /// Make `to` the holder of the same reservation. The new holder must have been seen, be in `reserve_groups` by
     /// the groups asserted for them at most `groups_max_age` ago (owner decision), and hold none of the resource. The old holder holds
-    /// nothing afterwards; `to` is removed from the sharees.
+    /// nothing afterwards. The sharees are cleared; the further accounts stay.
     ///
     /// # Errors
     /// `unknown-reservation`, `not-allowed` (caller, or `to` not in `reserve_groups`), `unknown-person`, `held`,
@@ -520,7 +520,7 @@ impl<S: Store> Core<S> {
             }
             let before = wire_open(tx, &rsv.resource)?;
             let old = std::mem::replace(&mut rsv.holder, to.to_owned());
-            rsv.shared_with.retain(|s| s != to);
+            rsv.shared_with.clear();
             tx.put_reservation(rsv.clone())?;
             log(tx, actor, now, Ev::new(EventKind::HandedOver, &rsv.resource).rsv(id).detail(format!("{old} {to}")))?;
             self.changed(tx, &res, Some(EventName::HandedOver), &before, now)?;

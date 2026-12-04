@@ -232,6 +232,22 @@ fn requires_and_the_parameter_schema_are_enforced_before_act() {
 }
 
 #[test]
+fn a_hand_over_clears_the_sharees() {
+    let w = World::choosing();
+    let carol = || who("carol", &["users"]);
+    w.core.see("carol", "", "carol@example.org", &carol().groups, Surface::Web, t(0)).unwrap();
+    let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
+    let share = ["carol".to_owned()];
+    w.core.share(&alice(), r.id, &share, t(2)).unwrap();
+    let start = |at| w.core.act(&carol(), "ws01", "dummy", "start", &json!({"as": "shared01"}), t(at));
+    start(3).unwrap();
+    w.core.hand_over(&alice(), r.id, "bob", t(4)).unwrap();
+    assert_eq!(code(start(5)), Code::NotAllowed, "the former sharee may nothing of a sharee");
+    w.core.share(&bob(), r.id, &share, t(6)).unwrap();
+    start(7).unwrap();
+}
+
+#[test]
 fn a_value_outside_the_registers_choices_is_refused_before_the_adapter_runs() {
     let w = World::choosing();
     let r = w.core.reserve(&alice(), "ws01", "", None, t(1)).unwrap();
