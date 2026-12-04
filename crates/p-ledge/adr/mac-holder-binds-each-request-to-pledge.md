@@ -68,8 +68,8 @@ one question, Q1, on 2026-12-03 with a rule: which of two options holds
 depends on what the spike's notarized step shows (Q1 below).
 
 There is no state between the two: the holder that lands is the bundled
-`launchd` service with the data protection keychain, and it moves every item
-an earlier build made the first time it starts.
+`launchd` service with the data protection keychain. It starts with an empty
+group and moves nothing an earlier build made (QM, decided a on 2026-12-04).
 
 ### What XPC gives, as read
 
@@ -309,67 +309,95 @@ for the bundle below.
 - **The keychain's dialogs** were turned off for the holder because an access
   list could ask the person; the data protection keychain has no access list
   and asks nothing (no dialog came in E6, E7, E9 or E10 on the operator's
-  Mac). The call that turns them off stays only as long as the
-  holder reads file-based items, which is the move below, if QM keeps it.
+  Mac). The call that turns them off (`SecKeychainSetUserInteractionAllowed`
+  in `mac/src/real/LoginKeychain.swift`) goes: the holder reads no
+  file-based item any more (QM a).
 
-### Moving the existing items
+### The items an earlier build made
 
-- **The first time a holder of this build starts**, before it serves its
-  first request, it moves every item of its services from the file-based
-  login keychain into its group, one item at a time: read the old item, add
-  the new one with the same service, account, label and bytes, read the new
-  one back and compare, then delete the old one. Nothing is tagged again;
-  the tags are over a key's description and handle, not over where the item
-  lies, so a moved key is the same key.
-- **It is safe to repeat**: a new item that is there already with the same
-  bytes is taken, and the old one deleted; one with other bytes stops the
-  move with `an item to move is in the data protection keychain with other
-  bytes`, and the holder serves nothing until the person sets pledge up
-  again. Both holder processes may move at once; the one that finds the new
-  item made by the other takes it.
-- **The old item is read as the bare holder made it.** Its access list names
-  the bare program's designated requirement (team and identifier), which the
-  bundled program of the same team and identifier satisfies; the bundle and
-  the entitlements are no part of it. Seen on the operator's Mac (E10): the
-  bundled listener read it with the keychain's dialogs off, and no dialog
-  came.
-- **The old item cannot be deleted by the bundled holder.** On the
-  operator's Mac the delete of the old item was refused with -25244, "Invalid
-  attempt to change the owner of this item" (E10), after the add, the read
-  back and the comparison had succeeded; Apple's `security` tool deleted it.
-  Which entry of an access list made by `SecAccessCreate` governs the delete,
-  and why the bundled program of the same team and identifier fails it, the
-  record does not show and no page the designer read says. So the move as
-  written above stops at its last step, and at every start after it: the new
-  item is there with the same bytes, and the delete of the old one is
-  refused again. What happens to the old items instead is QM.
-- **What it moves is what is there**: a planted item without a good tag is
-  moved and stays no key; a secret planted in the holder's place before the
-  move (attack 15's open part) is moved as well and stays what it was before,
-  which `own-keys.json` already stands against.
-- **When nothing is left to move**, the holder no longer opens the file-based
-  keychain at all.
-- **Whether any installation has items that must move**: the package for
-  persons is not built, and the hand checks remove the keys they make, so the
-  record names none. The move is for every build of the holder that made
-  keys, the operator's own first approval included. No approval has gone
-  through a signed holder yet ([`../SPEC.md`](../SPEC.md), the opening).
+- **The restructured holder starts with an empty group** and never opens the
+  file-based login keychain (QM a, below). It moves nothing, reads no item an
+  earlier build made, and has no code for either.
+- **A Mac whose earlier holder made keys is set up again**: new keys, approved
+  again. The person removes the earlier build's items with the `security`
+  lines of `holder-for-a-mac.md` (its undo, steps 42 and 43: find each item
+  of the four services `pledge-key-holder.key`, `.handle`, `.ended` and
+  `.secret`, delete it by its service and account, until none is found).
+  Those lines reach only the file-based keychain: on the operator's Mac
+  `security find-generic-password` did not find the item in the group (E7),
+  so they cannot touch the restructured holder's items, which keep the same
+  service and account names.
+- **What the experiment showed of a move**, the record QM was decided on:
+  the bundled program of the same team and identifier read the bare one's
+  item unasked, with the keychain's dialogs off, and its delete of that item
+  was refused with -25244, "Invalid attempt to change the owner of this
+  item", after the add, the read back and the comparison had succeeded
+  (E10, on the operator's Mac, no dialog); Apple's `security` tool deleted
+  it. The cause of -25244 the record does not show and no page the designer
+  read says; with no move it decides nothing.
+- **Whether any installation has such items**: the package for persons is
+  not built, and the hand checks remove the keys they make, so the record
+  names none. No approval has gone through a signed holder yet
+  ([`../SPEC.md`](../SPEC.md), the opening). The operator's own Mac, if a
+  hand check there left keys, is set up again as any other.
 
 ### QM. The items an earlier build made
 
-Open, for the operator. The bundled holder can read the items a bare build
-made in the login keychain but not delete them (E10).
+**Decided: a**, by the operator on 2026-12-04, as the mayor relayed it:
+
+> QM: a, answer of the operator 2026-12-04. No migration: the new holder
+> starts with an empty group and never opens the login keychain; a Mac whose
+> earlier holder made keys gets new keys and a new approval, and
+> holder-for-a-mac.md names the security lines that remove the old items.
+
+What followed from it: no move code in piece 5 (below), no call that turns
+the keychain's dialogs off, and the file-based keychain is not opened by the
+restructured holder at all. The experiment's `move` and `moved-check` verbs
+stay in the spike for the rerun (they show what the record above rests on)
+and go with the spike.
+
+The options as they were weighed, kept as the record:
 
 | Option | What it costs | What it protects | What it leaves open |
 |---|---|---|---|
-| **a. No move**: the restructured holder starts with an empty group and never opens the login keychain; a Mac whose earlier holder made keys is set up again, and `holder-for-a-mac.md` gives the `security delete-generic-password` lines that remove the old items | a new setup (new keys, approved again) on each Mac that has such keys; none is known | nothing in the login keychain, planted or not, ever enters the group; no move code and no call that turns the keychain's dialogs off | old items on a Mac until the person removes them; the holder no longer reads them |
-| **b. Copy, leave the old**: the move above without its delete; an item in the group marks it done, and the holder never opens the login keychain again | the move's code and its hand step | the keys of an earlier build, without a new setup | every such key keeps its handle, and the holder its secret, in the login keychain under the old access list until the person deletes them; a secret planted there before the move moves in |
+| **a. No move** (decided): the restructured holder starts with an empty group and never opens the login keychain; a Mac whose earlier holder made keys is set up again, and `holder-for-a-mac.md` gives the `security delete-generic-password` lines that remove the old items | a new setup (new keys, approved again) on each Mac that has such keys; none is known | nothing in the login keychain, planted or not, ever enters the group; no move code and no call that turns the keychain's dialogs off | old items on a Mac until the person removes them; the holder no longer reads them |
+| **b. Copy, leave the old**: the move without its delete; an item in the group marks it done, and the holder never opens the login keychain again | the move's code and its hand step | the keys of an earlier build, without a new setup | every such key keeps its handle, and the holder its secret, in the login keychain under the old access list until the person deletes them; a secret planted there before the move moves in |
 | **c. Copy, and the person deletes the old items** with `security delete-generic-password`, as the spike's undo did | b, and one step for the person, which showed no dialog at the spike's undo on the operator's Mac | as b, and the old items are gone once the person has done the step | as b until then |
 
-The designer recommends a: no Mac is known to hold such items, it removes
-code, and it leaves no way from the login keychain into the group. If a Mac
-with holder keys that must survive is known, c. Piece 5 (below) builds the
-move or not by the answer; nothing before it waits on QM.
+### A new build of the holder
+
+With QM the operator asked whether an update of the holder still reaches
+its items, and was told yes: the items belong to the group, not to one
+build, so a new build with the same team, bundle identifier and profile
+reaches them, and only a change of team or App ID means a new setup. That
+holds, with the conditions below. What a build reaches is decided by the
+group its entitlements claim and the profile that authorizes them, not by
+its code signature's hash:
+
+| A new build changes | Its items | Source |
+|---|---|---|
+| nothing but its code, signed again by the same identity, same entitlements and profile | reached | E9 shows the kind (another program, signed by the identity under another identifier with the group and the profile, read and changed the item); E12 shows this case itself and is in the rerun, not yet run |
+| the profile, made new for the same App ID and certificate (renewed or replaced) | reached | reading: the profile authorizes the team wildcard (E1), the item carries the group, not the profile; not shown |
+| the Developer ID Application certificate, a new one of the same team | the build does not start with the old profile; with a new profile made for the new certificate, reached | reading: a profile is made for one certificate (account step 3), and the system kills a program whose restricted entitlements no profile of its signature authorizes (E8 shows that for an ad hoc signature, not for another certificate); pledge's requirement on the holder and the holder's on pledge name the team and the identifier, not the certificate ("What identifies pledge") |
+| Developer ID to development signing | the build refuses itself | a development profile brings `get-task-allow`, which the holder's check of its own signature refuses by name ("The bundle and its profile"); the hand checks have an identifier and group of their own ("The release and the hand checks") |
+| the group's name, for example by another rule for it in the code | not reached | the item carries the group it was added in and every query gives the group ("The data protection keychain"); E7 shows a query for the group from a program without it refused; the case itself is reading |
+| the holder identifier, so the App ID | not reached | the group is built from it, `<team>.<holder identifier>`; that is this draft's rule, not the system's: E9 shows the system does not compare the identifier with the group |
+| the team | not reached | the group begins with the team, and a profile of another team does not authorize it (reading, E1) |
+| service or account names, the accessibility, or `kSecUseDataProtectionKeychain` in its queries | not found, as reading of `SecItemCopyMatching` says: the attributes of a query are matched | this draft keeps them as they are ("The data protection keychain") |
+| the entitlements beyond the three | the build makes and uses no key | the holder's check of its own signature ("The bundle and its profile") |
+
+A key's handle stays usable by a new build: the Secure Enclave gives a
+signature to whoever presents the handle, whatever program it is (hand
+checks 3a to 3c of 2026-11-18 and 2026-11-20,
+[`mac-key-handles-in-the-keychain`](mac-key-handles-in-the-keychain.md)), and
+the tags rest on the holder's secret, which lies in the same group
+([`mac-holder-tags-its-own-keys`](mac-holder-tags-its-own-keys.md)).
+
+So a new release whose certificate was renewed embeds a profile made for
+that certificate; it needs no new setup. Whether an installed holder starts
+once its certificate or its profile has expired is not known ("What it
+leaves open", below). No further test of the update path: E12 of the rerun
+shows the case an update is.
 
 ### The release and the hand checks
 
@@ -1327,7 +1355,7 @@ The holder's side (procession `3ea5b9f` and the keychain as built):
   `--exec-after-connect`.
 - **Changes in the real holder**: `mac/src/real/LoginKeychain.swift` keeps
   its items in the data protection keychain under the group, with no access
-  list; the file-based keychain is opened only by the move.
+  list; the file-based keychain is not opened (QM a).
 
 ### The pieces to build, in order
 
@@ -1358,13 +1386,15 @@ the one before it unless it says otherwise.
    file, from `make program TEAM_ID=... CALLER_ID=... PROFILE=...` (which
    refuses without `PROFILE`); the check of its own signature with the three
    entitlements; every item in the data protection keychain under the group;
-   the move of the existing items, as QM decides; `make agent` and the property list naming
+   no move of an earlier build's items (QM a); `make agent` and the property list naming
    the program in the bundle, `make drive` with `TEAM_ID` and `HOLDER_ID`,
    the tool's `--exec-after-send` and `wait`; what goes above, the spike
    removed; `holder-for-a-mac.md` with the hand test above in place of "Who
    the holder answers", the bundle's signing in its steps 3, 5 and 8, its
    sections "Another program" and "A planted key" for the group (another
-   program is now refused the delete and the plant), and a step for the move.
+   program is now refused the delete and the plant), and a section for a Mac
+   whose earlier build made keys: its undo's steps 42 and 43, run until 42
+   finds nothing, and a new setup.
    Under Q1 c with notarized, `and notarized` in the requirement. Waits on
    2 and 4.
 6. **pledge under c** (`crates/p-ledge`): `key_holder_service`, the libxpc
@@ -1406,7 +1436,9 @@ the one before it unless it says otherwise.
   messages XPC let through against pledge's requirement. Sections 3 to 9
   stay version 1.
 - **`holder-for-a-mac.md`**: the holder as a launch agent in its bundle,
-  the argument, the property list, the profile, the entitlements, the move,
+  the argument, the property list, the profile, the entitlements, no move
+  and the lines that remove an earlier build's items, a new release's
+  profile when the certificate is renewed,
   the build's values, the hand test above.
 - **`keys-on-a-mac.md`**: section 1 and 2, the items in the data protection
   keychain under the holder's access group, no access list; section 3.3,
@@ -1468,7 +1500,10 @@ New with the bundle and its profile:
   expired is not known: if the system then refuses to start it, pledge on
   that Mac stops until a new release with a new profile is installed. The
   experiment records the expiry; nothing here measures what happens after
-  it.
+  it. The same is not known of a holder whose signing certificate has
+  expired; the profile names that certificate (account step 3), so a release
+  after a renewed certificate carries a new profile ("A new build of the
+  holder").
 
 ### Not verified
 
@@ -1540,6 +1575,11 @@ and headers as the designer knows them, not from source and not on a Mac:
   (`launchctl print`, whose man page says its output is no interface,
   `codesign`, `notarytool`, its log's `ticketContents`, `security`);
 - what an installed holder does after its profile expired;
+- of "A new build of the holder", everything the table marks as reading:
+  that a renewed profile, a new certificate with a profile made for it, or
+  development signing do what the table says, and that a query with other
+  attributes does not find an item; that a profile is bound to the
+  certificate it was made for as the account step says;
 - that `xpc_connection_get_euid` gives the sender's effective uid, and that
   a session reached over `ssh` does not reach the GUI session's service;
 - that `launchctl bootstrap` takes a property list from `mac/build/`, that
