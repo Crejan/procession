@@ -7,6 +7,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 
 | Concept | Purpose | Page |
 |---|---|---|
+| [Hand checks that need a Mac](../../ci/hand-test/README.md) | Runbook | `ci/hand-test/README.md` |
 | [The Linux test run, on the Mac](../../ci/linux/README.md) | Runbook | `ci/linux/README.md` |
 | [Packaging the release binaries](../../ci/package/README.md) | Runbook | `ci/package/README.md` |
 | [pact in a sandbox](../../crates/p-act/doc/pact-in-a-sandbox.md) | Explanation | `crates/p-act/doc/pact-in-a-sandbox.md` |
