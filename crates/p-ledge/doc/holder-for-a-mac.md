@@ -13,8 +13,7 @@ child (`key_holder` in `config.json`) cannot use it. pledge reaches it through
 its two services, with `key_holder_service` (`../SPEC.md` section 8; built,
 not shown). For checks by hand `pledge-key-holder-drive` does what pledge does. The hand check
 of an approval through pledge itself is
-[the first approval on a Mac](first-approval-on-a-mac.md); its steps are still
-those of the holder started as a child and are not yet written for this one.
+[the first approval on a Mac](first-approval-on-a-mac.md).
 What the keys are protected by is [where the keys are on a Mac](keys-on-a-mac.md).
 
 ## Building
@@ -243,6 +242,13 @@ showed. Where a step shows something else than it says, write down the whole
 line and go on, unless the step says stop. A step marked **to see** has no
 known answer. What is marked "seen 2026-12-01" was seen of the build of that
 day, which was started over a socket and kept its items in the login keychain.
+A step that builds, signs or loads something also says stop where it fails:
+nothing after it could run.
+
+The operator's run is
+[one script](first-approval-on-a-mac.md#the-run-as-one-script), which runs
+these steps and then those of the first approval on a Mac and writes one record;
+this page says what each step runs and shows.
 
 Each call of the tool is one connection: `launchd` starts the holder at its
 first message, and the holder ends when the connection ends. The keys the tool
@@ -260,30 +266,11 @@ either way. At no step may the keychain show a dialog for the holder.
 A Mac on which an earlier build of the holder made keys does the section
 "A Mac whose earlier build made keys", below, first.
 
-### What is made beforehand, once, in the developer account
+### Before the run
 
-The holder starts only with a profile for its identifier, so one identifier
-serves every hand check on this Mac: choose `CALLER_ID` once, in reverse-DNS
-form, for example `de.example.pledge-hand`, and use the same in every run. The
-account's pages are described as the ADR's author knew them; where a name on a
-page differs, take the choice that fits and write down its name, and where none
-fits, stop and send the page's words to the mayor.
-
-1. In a browser, `https://developer.apple.com/account`, signed in as the
-   Account Holder or an Admin of the team whose Developer ID Application
-   identity signs pledge: Certificates, Identifiers & Profiles, Identifiers,
-   the `+` button. App IDs, Continue; type App, Continue. Description
-   `pledge holder hand checks`; Bundle ID: Explicit, your `CALLER_ID` followed
-   by `.holder`, typed out. Tick no capability. Continue, Register. The list
-   shows it behind the team's ten characters; **stop** if those are not the
-   team's identifier.
-2. Profiles, the `+` button. Under Distribution: Developer ID (macOS, if a
-   platform is asked), Continue. App ID: the one of 1, Continue. Certificate:
-   the Developer ID Application certificate whose name and expiry date are those
-   of the identity that `security find-identity -v -p codesigning` lists,
-   Continue. Name `pledge holder hand checks`; Generate, Download. A file ending
-   in `.provisionprofile` is in the Downloads folder; its full path is
-   `PROFILE`.
+[What is made once in the developer account and what the Mac needs](first-approval-on-a-mac.md#before-the-run):
+the App ID and the Developer ID profile for `$CALLER_ID.holder`, with the
+`CALLER_ID` chosen once for every hand check.
 
 ### The values, the tool and the agent's property list
 
@@ -294,7 +281,7 @@ everything else is set from them:
 cd crates/p-ledge/mac
 TEAM=...       # the ten characters in parentheses at the end of the identity's name
 IDENTITY=...   # the 40 hex digits before that name in: security find-identity -v -p codesigning
-CALLER_ID=...  # the identifier chosen for hand checks, as above
+CALLER_ID=...  # the identifier chosen once for hand checks (Before the run)
 PROFILE=...    # the full path of the profile downloaded for the App ID $CALLER_ID.holder
 HOLDER_ID=$CALLER_ID.holder
 make clean && make drive TEAM_ID=$TEAM HOLDER_ID=$HOLDER_ID && make agent HOLDER_ID=$HOLDER_ID
@@ -373,7 +360,7 @@ the mayor.
 | 9 | `$S list` | `version 1, asks: true` and nothing else; no dialog. **Stop** at `the holder closed the connection before the version reply` or `no version reply` (the log's last lines say why) |
 | 10 | `$S create automatic` | `made`, the key's line `ecdsa-sha2-nistp256 AAAA...`, and `keychain account` with 64 hex digits; no prompt, no dialog |
 | 11 | `$S create confirmed` | the same: making a key with presence asks nobody |
-| 12 | `$S list` | both keys, numbered `0` and `1`: one `automatic, protection none`, one `confirmed, protection presence`, each with its line and its account. The four values below come from these lines |
+| 12 | `$S list` | both keys, numbered `0` and `1`: one `automatic, protection none`, one `confirmed, protection presence`, each with its line and its account. The four values below come from these lines. **Stop** if the list does not show these two |
 
 Set four shell values once, from the list of step 12, and type them from here
 on as `$A`, `$C`, `$ACCOUNT` and `$LINE`. What stands after each `=` below
@@ -471,7 +458,7 @@ PLANTED_HANDLE=020000008201000000680000001365636473612d736861322d6e6973747032353
 | | Command | What to see |
 |---|---|---|
 | 40 | `$S list`, then `$S retire 0`, and both once more | each time the key numbered `0` in the list just printed goes: after a retire the key that is left is numbered anew, so `$A` and `$C` no longer hold (seen 2026-12-01). The confirmed key asks once more (`pledge (approval): check the key holder by hand`), touch: `done`. A key without presence, or one with `ENDED`: `done` at once |
-| 41 | `$S list` | `version 1, asks: true` and nothing else: no key is left. The holder's secret goes with its last key (shown by the tests with the fake; `security` cannot look into the group) |
+| 41 | `$S list` | `version 1, asks: true` and nothing else: no key is left. The holder's secret goes with its last key (shown by the tests with the fake; `security` cannot look into the group). **Stop** if a key is still listed: the first approval is not begun over a key of this run, and the tool that retires it has to stay in `build/` |
 | 44 | `launchctl bootout $AGENT` | no output |
 | 45 | `launchctl print $AGENT`, then `pgrep -fl pledge-key-holder` | the service is not found; then nothing |
 | 46 | `make clean; rm -r $T` | `build/`, with the signed programs, is gone |

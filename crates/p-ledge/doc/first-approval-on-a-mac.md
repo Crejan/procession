@@ -1,81 +1,194 @@
-# The first approval on a Mac: pledge, its key holders and its dialog, by hand
+# The first approval on a Mac: pledge, its key holder's services and its dialog, by hand
 
 *Runbook.*
 
-**Not to be run on this build of the key holder**: the steps below have
-`pledge serve` start the holder as its child over a socket, which the holder
-for a Mac no longer takes ([`holder-for-a-mac.md`](holder-for-a-mac.md)). They
-are to be written anew for the holder as a service
-([`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md),
-"The pieces to build, in order", 7).
-
 A hand check for the owner, on their own Mac, in Terminal windows of the
-logged-in session (not over `ssh`), with the network up (a signature takes a
-timestamp). It is the first time `pledge serve` starts the signed key holder
-([`holder-for-a-mac.md`](holder-for-a-mac.md)) and the dialog program with its
-window ([`dialog-for-a-mac.md`](dialog-for-a-mac.md)), and the first time a
-request is approved by a touch: everything before it ran against stand-ins.
+logged-in session (not over `ssh`, where the GUI session's services are not
+reached), with the network up (a signature takes a timestamp). It is the first
+time `pledge serve` reaches the signed key holder
+([`holder-for-a-mac.md`](holder-for-a-mac.md)) over XPC and starts the dialog
+program with its window ([`dialog-for-a-mac.md`](dialog-for-a-mac.md)), and the
+first time a request is approved by a touch: everything before it ran against
+stand-ins. It is **built, not run**: nothing of this page has run on a Mac.
+
+It is the second half of the operator's hand test
+([`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md),
+"The pieces to build, in order", 8): first
+[the first signed run](holder-for-a-mac.md#the-first-signed-run), then this page,
+on the same commit. A Stop in the first signed run ends both.
+[One script](#the-run-as-one-script) runs the two and writes the record; the
+two pages say what each step runs and shows.
+
 It is valid for the commit it ran on: record the date, `git rev-parse HEAD`,
 `sw_vers` and what each step showed. Where a step shows something else than
-it says, write down the whole line and go on, unless the step says stop. A
-step marked **to see** has no known answer.
+it says, write down the whole line and go on, unless the step says stop. A step
+that builds, signs, loads or copies also says stop where it fails: nothing after
+it could run. A step marked **to see** has no known answer.
 
 What the run uses, and why:
 
 - **A state directory and a socket directory of its own**, named on every
   command: the person's own pledge is not touched.
-- **Signed copies of the key holder and the dialog program in a directory of
-  root's.** `pledge serve` starts only programs that root owns, in
-  directories that root owns (`../SPEC.md`, section 8). Two commands of this
-  run need `sudo` for that, and one removes the copies at the end.
-- **Identifiers of this run.** The key holder is built to answer the program
-  signed under `PLEDGE_ID`, which step 5 signs pledge under
-  ([`holder-for-a-mac.md`](holder-for-a-mac.md), "Who it answers"; built, not
-  shown). The release's identifiers for the three
-  programs are not fixed yet. The keychain gives an item only to a build of
-  the same team under the same identifier, so the keys of this run are of use
-  to this run only, and its last steps remove them.
+- **The key holder as a service**, from `mac/build/`: its two launch agents are
+  bootstrapped before pledge starts and booted out at the end. The holder
+  identifier is the one fixed for hand checks, `$CALLER_ID.holder`, with its
+  profile. An item of the keychain is given only to a holder of the same team
+  and holder identifier, so the keys of this run never reach a person's keys,
+  and its last steps remove them.
+- **pledge signed under `CALLER_ID`**, the one identifier the holder answers,
+  with the hardened runtime. The release's identifiers are not fixed yet.
+- **A signed copy of the dialog program in a directory of root's.**
+  `pledge serve` starts only a program that root owns, in directories that
+  root owns (`../SPEC.md`, section 8). Two commands of this run need `sudo` for
+  that, and one removes the copy at the end.
 - **A stand-in for a service and its agent**, `ask-pledge`
   ([`../examples/ask-pledge.rs`](../examples/ask-pledge.rs)): it signs a call
   with the agent's key of a bundle, wraps it into a request signed by a
   service key made for this run, submits it on `service.sock` and verifies
   the approval with `ssh-keygen`. It holds no key of the person.
 
-At no step may the keychain show a dialog for `pledge-key-holder`: every
-dialog of the keychain below is for `codesign`.
+At no step may the keychain show a dialog for `pledge-key-holder`. Before
+`codesign` uses the identity's key the keychain may ask for its password, or may
+not. If asked: **Allow**, never Always Allow. Where it does not ask, the record
+says `no prompt`. No step depends on which of the two happens.
+
+No step of this run notarizes anything: the holder's requirement on pledge does
+not ask for it (the ADR, Q1, decided a).
+
+## Before the run
+
+Each of these once, before the first step.
+
+### In the developer account
+
+The holder starts only with a profile for its identifier, so one identifier
+serves every hand check on this Mac: choose `CALLER_ID` once, in reverse-DNS
+form (letters, digits, dots and hyphens), for example `de.example.pledge-hand`,
+and use the same in every run. The account's pages are described as the ADR's
+author knew them; where a name on a page differs, take the choice that fits and
+write down its name, and where none fits, stop and send the page's words to the
+mayor.
+
+1. In a browser, `https://developer.apple.com/account`, signed in as the
+   Account Holder or an Admin of the team whose Developer ID Application
+   identity signs pledge: Certificates, Identifiers & Profiles, Identifiers,
+   the `+` button. App IDs, Continue; type App, Continue. Description
+   `pledge holder hand checks`; Bundle ID: Explicit, your `CALLER_ID` followed
+   by `.holder`, typed out. Tick no capability. Continue, Register. The list
+   shows it behind the team's ten characters; **stop** if those are not the
+   team's identifier.
+2. Profiles, the `+` button. Under Distribution: Developer ID (macOS, if a
+   platform is asked), Continue. App ID: the one of 1, Continue. Certificate:
+   the Developer ID Application certificate whose name and expiry date are those
+   of the identity that `security find-identity -v -p codesigning` lists,
+   Continue. Name `pledge holder hand checks`; Generate, Download. A file ending
+   in `.provisionprofile` is in the Downloads folder; its full path is
+   `PROFILE`.
+
+### On the Mac
+
+3. In Terminal, `security find-identity -v -p codesigning`: a line with the
+   40 hex digits of an identity named `Developer ID Application:`, with the
+   team's ten characters in parentheses at the end of its name. Those digits
+   are `IDENTITY`, those characters `TEAM`.
+4. `xcrun --find swiftc` prints a path (the Command Line Tools), and
+   `cargo --version` names a version, 1.91 or later.
+5. The checkout of procession is at the commit the run is for and clean: in it,
+   `git rev-parse HEAD` prints that commit, `git status --porcelain` prints
+   nothing.
+6. A Mac on which an earlier build of the holder made keys does steps 42 and 43
+   of [that page's section](holder-for-a-mac.md#a-mac-whose-earlier-build-made-keys)
+   first.
+7. A finger is at hand that is not enrolled for Touch ID, and the login
+   password.
+
+## The run as one script
+
+[`../mac/hand-test/run.sh`](../mac/hand-test/run.sh) runs the first signed run
+and then this page, in one Terminal window of the logged-in session, from the
+root of the checkout, in zsh. The first line takes the commit of the checkout;
+set it by hand where the mail that asked for the run names another:
+
+```sh
+COMMIT=$(git rev-parse HEAD)
+cd crates/p-ledge/mac && sh hand-test/run.sh --commit $COMMIT
+```
+
+- **It asks first** for what it cannot find: `CALLER_ID`, and the profile's
+  path (it offers the newest `.provisionprofile` in Downloads). `TEAM` and
+  `IDENTITY` it takes from the one `Developer ID Application` identity of the
+  keychain; with more than one, give both. Each of the four can also be given in
+  the environment under that name, or as `--team`, `--identity`, `--caller-id`
+  and `--profile`.
+- **It checks** before any step: the commit and a clean checkout, a session at
+  the Mac, the identity, the tools, the network, that pledge builds, and that
+  nothing is left of an earlier run or an earlier build. If one fails it says
+  `NOT DONE: nothing was run`.
+- **It waits** before each step that needs the person and says what to do:
+  touch, Use Password, Cancel, lock the screen, a button of the window. Then it
+  asks what was seen: `y` where it was so, otherwise the words. It asks for the
+  password of `sudo` through `sudo` itself. It waits for no prompt of
+  `codesign`, and asks once at the end at which steps one came.
+- **It runs `pledge serve` itself**: where pledge asks `Allow? [y/N]`, the
+  script shows the question and passes the answer on. Where a step names
+  another terminal, the script runs that command itself; in step 29 it ends the
+  dialog program 10 seconds after the request is submitted.
+- **It stops** where a step says stop, and on Ctrl-C. After a stop and after
+  the last step it undoes what the run made: it retires the run's keys (a touch
+  for each key that asks), deletes what the steps planted, boots the agents out
+  and removes the copy under `/usr/local/libexec` (`sudo` again), the run's
+  directories, the signed pledge and `build/`.
+- **Where it cannot remove a key**, it keeps what is needed to retire it and
+  says `STILL THERE`. Then, in the same directory: `sh hand-test/run.sh --undo`,
+  until it says that nothing is left. A new run refuses until then.
+- **The record** is one file, `$HOME/procession-archives/hand-checks/first-approval-<UTC time>.log`:
+  the commit, `sw_vers`, the values, each step with its command, what it
+  printed, and `as expected`, the line that differs, or what was seen. The
+  script's last line is its path. **Send that file back.** It holds the team's
+  identifier and the identity's hash, and no secret.
+- **It ends** with status 0 where every step was as expected or to see, 1 where
+  a step differed, the run stopped or something is left, 2 where it could not
+  start.
+
+The steps below are also the way by hand, in zsh.
 
 ## The values, the builds and the signatures
 
-From the root of the checkout, in zsh. The first terminal is the one
-`pledge serve` runs in.
+From the root of the checkout. The first terminal is the one `pledge serve`
+runs in. The four `...` are the owner's:
 
 ```sh
 REPO=$PWD
 TEAM=...        # the ten characters in parentheses at the end of the identity's name
-IDENTITY=...    # the 40 hex digits before that name in: security find-identity -v -p codesigning
-HOLDER_ID=...   # in reverse-DNS form, for example de.example.pledge-key-holder-try
-DIALOG_ID=...   # for example de.example.pledge-dialog-try
-PLEDGE_ID=...   # for example de.example.pledge-try
+IDENTITY=...    # the 40 hex digits before that name
+CALLER_ID=...   # the identifier chosen for hand checks, as above
+PROFILE=...     # the full path of the profile downloaded for the App ID $CALLER_ID.holder
+HOLDER_ID=$CALLER_ID.holder
+DIALOG_ID=$CALLER_ID.dialog
 PERSON=tester
 LIB=/usr/local/libexec/pledge-first-approval
 R=`mktemp -d`
+M=$REPO/crates/p-ledge/mac
 P=$REPO/target/release/pledge
 A=$REPO/target/release/examples/ask-pledge
-H=$REPO/crates/p-ledge/mac/build/pledge-key-holder
-W=$REPO/crates/p-ledge/mac/build/pledge-dialog
+HAPP=$M/build/pledge-key-holder.app
+H=$HAPP/Contents/MacOS/pledge-key-holder
+HENT=$M/build/pledge-key-holder.entitlements
+W=$M/build/pledge-dialog
+LOG=$M/build/pledge-key-holder.log
 ```
 
 | | Command | What to see |
 |---|---|---|
-| 1 | `cargo build --release -p p-ledge --bins --examples` | `Finished`; `$P` and `$A` are there |
-| 2 | `make -C crates/p-ledge/mac clean && make -C crates/p-ledge/mac program dialog TEAM_ID=$TEAM CALLER_ID=$PLEDGE_ID` | two `swiftc` lines; three warnings for keychain calls deprecated in macOS 10.10; no error |
-| 3 | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID --sign $IDENTITY $H` | the keychain asks for its password before the identity's key is used: **Allow**, never Always Allow; then `replacing existing signature` |
-| 4 | `codesign --force --options runtime --timestamp --identifier $DIALOG_ID --sign $IDENTITY $W` | as 3 |
-| 5 | `codesign --force --options runtime --timestamp --identifier $PLEDGE_ID --sign $IDENTITY $P` | as 3 |
-| 6 | `codesign --verify --strict --verbose=2 $H $W $P` | for each of the three `valid on disk` and `satisfies its Designated Requirement` |
-| 7 | `sudo mkdir -p $LIB && sudo install -o root -g wheel -m 0755 $H $W $LIB/` | the password of `sudo`; no output |
-| 8 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder $LIB/pledge-dialog` | five lines, each owned by `root` and with no `w` for group or others (`drwxr-xr-x`, `-rwxr-xr-x`). **Stop** if one is not: `pledge serve` would refuse it, and say which |
-| 9 | `codesign --verify --strict $LIB/pledge-key-holder $LIB/pledge-dialog` | no output: the copies carry their signatures |
+| 1 | `cargo build --release -p p-ledge --bins --examples` | `Finished`; `$P` and `$A` are there. This is the first build on a Mac of pledge's own calls into libxpc and Security.framework. **Stop** if it fails |
+| 2 | `make -C $M clean && make -C $M program TEAM_ID=$TEAM CALLER_ID=$CALLER_ID PROFILE=$PROFILE && make -C $M dialog agent HOLDER_ID=$HOLDER_ID` | the `swiftc` lines of the holder and the dialog program, `wrote build/pledge-key-holder.app and build/pledge-key-holder.entitlements`, and `wrote` with the names of the two property lists and of `get-task-allow.plist`; no error. **To see:** whether the compiler warns. **Stop** if it fails |
+| 3 | `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` | `replacing existing signature` after the path, with the keychain's prompt before it if asked. **Stop** if it fails |
+| 4 | `codesign --force --options runtime --timestamp --identifier $DIALOG_ID --sign $IDENTITY $W` | as 3. **Stop** if it fails |
+| 5 | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $P` | as 3: pledge is signed as the holder's caller. **Stop** if it fails |
+| 6 | `codesign --verify --strict --verbose=2 $HAPP $W $P` | for each of the three `valid on disk` and `satisfies its Designated Requirement`. **Stop** if one is not |
+| 7 | first `ls -d /usr/local/libexec`, and write down whether it is there; then `sudo mkdir -p $LIB && sudo install -o root -g wheel -m 0755 $W $LIB/` | the password of `sudo`, if it asks; the second command prints nothing. **Stop** if it fails |
+| 8 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-dialog` | four lines, each owned by `root` and with no `w` for group or others (`drwxr-xr-x`, `-rwxr-xr-x`). **Stop** if one is not: `pledge serve` would refuse it, and say which |
+| 9 | `codesign --verify --strict $LIB/pledge-dialog` | no output: the copy carries its signature |
 
 ## The stand-in service and `config.json`
 
@@ -85,49 +198,50 @@ ssh-keygen -q -t ed25519 -N '' -C '' -f $R/svc
 ssh-keygen -q -s $R/host -I svc -n probe@mac.example -V 20200101Z:20990101Z -O clear $R/svc.pub
 mkdir -m 700 $R/state
 HOSTKEY=`cut -d' ' -f1,2 $R/host.pub`
-printf '{"person":"%s","hosts":[{"host":"mac.example","key":"%s"}],"key_holder":"%s/pledge-key-holder","dialog":"%s/pledge-dialog"}\n' $PERSON "$HOSTKEY" $LIB $LIB > $R/state/config.json
+printf '{"person":"%s","hosts":[{"host":"mac.example","key":"%s"}],"key_holder_service":"%s","dialog":"%s/pledge-dialog"}\n' $PERSON "$HOSTKEY" $HOLDER_ID $LIB > $R/state/config.json
 chmod 600 $R/state/config.json
-typeset -p REPO PERSON LIB R P A
+typeset -p REPO PERSON HOLDER_ID LIB R M P A H LOG
 ```
 
 The three `ssh-keygen` lines make a host key and a service key that the host
 key certifies as `probe` on `mac.example`; `config.json` names that host key,
-the person, and the two programs. The last line prints six lines that begin
-with `typeset`: paste them into a second terminal, which then has the same
-values.
+the person, the holder's identifier and the dialog program. The last line prints
+lines that begin with `typeset`: paste them into a second terminal, which then
+has the same values.
 
 | | Command | What to see |
 |---|---|---|
-| 10 | `cat $R/state/config.json` | one line of JSON with `person`, `hosts`, and `key_holder` and `dialog` under `/usr/local/libexec/pledge-first-approval/` |
+| 10 | `cat $R/state/config.json` | one line of JSON with `person`, `hosts`, `key_holder_service` with the holder identifier, and `dialog` under `/usr/local/libexec/pledge-first-approval/` |
 
-## The start
+## The agents and the start
 
 | | Command | What to see |
 |---|---|---|
-| 11 | first terminal: `$P serve --state-dir $R/state --socket-dir $R/run` | `pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.` and the rest of that line, then `pledge: serving. SSH agent socket:` with a path under `$R/run`; the start also prints `pledge: use these directories with every command: ...`. No prompt, no dialog of the keychain. **Stop** at `key_holder in config.json:` or `dialog in config.json:` (the line says which path is not trusted and why), at `another process listens on the key holder's socket` (pledge's own check of the socket it made, by `LOCAL_PEERPID`, which no run on a Mac has shown yet), and at `the key holder speaks no version of the protocol` (the holder's own line above it says why it did not start: `makes and uses no key` is a signature of the holder that does not fit step 2's team, `the caller is not allowed:` a pledge that does not pass as step 2's `PLEDGE_ID` of that team). **To see:** the holders are started with an empty environment for the first time; write down any line of theirs |
-| 12 | second terminal: `pgrep -fl pledge-key-holder` | two lines, both `$LIB/pledge-key-holder`: one process for the keys that ask, one for the others |
-| 13 | `$P status --state-dir $R/state --socket-dir $R/run` | `person: tester`, `broker: not configured`, four lines of keys with `none` |
-| 14 | `ls $R/state` | among others `config.json` and `record.jsonl`, no `own-keys.json` yet (pledge writes it with the first key), and no `keys` directory: no key is in a file |
+| 11 | `launchctl bootstrap gui/$(id -u) $M/build/$HOLDER_ID.asking.plist`, `launchctl bootstrap gui/$(id -u) $M/build/$HOLDER_ID.automatic.plist`, then `launchctl print gui/$(id -u)/$HOLDER_ID.asking` and `launchctl print gui/$(id -u)/$HOLDER_ID.automatic` | the two bootstraps print nothing; each print has among its lines `state = not running` and `program = ` with the path of `$H`. **Stop** if a bootstrap fails or a job is not there |
+| 12 | first terminal: `$P serve --state-dir $R/state --socket-dir $R/run` | `pledge: use these directories with every command:`, `pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.` and the rest of that line, then `pledge: serving. SSH agent socket:` with a path under `$R/run`. No prompt, no dialog. **Stop** if `pledge serve` ends or never says that it serves; its line says why: `key_holder_service needs a pledge signed by a team`, or `key_holder_service in config.json:` with the service's name and one of `the key holder service is not there`, `the key holder does not satisfy its requirement`, `the key holder closed the connection before the version reply`, `the key holder speaks no version of the protocol: no reply within 10 s`, or `dialog in config.json:`. The holder's own lines are not on pledge's terminal: `tail -n 5 $LOG`. **To see:** where the holder refuses itself or its caller, which of these pledge says, and how often the holder's line then stands in `$LOG` |
+| 13 | second terminal: `pgrep -fl pledge-key-holder`, then `tail -n 2 $LOG` | two lines, both with `$H`, one ending in `asking` and one in `automatic`: one process for the keys that ask, one for the others. In the log twice `serving a caller that passed as pledge` |
+| 14 | `$P status --state-dir $R/state --socket-dir $R/run` | `person: tester`, `broker: not configured`, under `keys:` four lines that end in `none` |
+| 15 | `ls $R/state` | among others `config.json` and `record.jsonl`, no `own-keys.json` yet (pledge writes it with the first key), and no `keys` directory: no key is in a file |
 
 ## The keys
 
-Each `create` raises one prompt of the system: a presence check by the key
-holder that ends in no signature. Touch at each.
+Each `create` that makes a key raises one prompt of the system: a presence check
+by the key holder that ends in no signature. Touch at each.
 
 | | Command | What to see |
 |---|---|---|
-| 15 | `$P keys create delegation --state-dir $R/state --socket-dir $R/run`, touch | the prompt says `pledge (confirm): make the delegation key, for an agent's certificate (never offered on the SSH agent socket)`: write down its whole text. Then one line, `ecdsa-sha2-nistp256 AAAA... pledge delegation` |
-| 16 | `$P keys create confirmed --state-dir $R/state --socket-dir $R/run`, touch | `pledge (confirm): make the confirmed key, for approvals the person was asked for (never offered on the SSH agent socket)`; then the line ending in `pledge confirmed` |
-| 17 | `$P keys create automatic --state-dir $R/state --socket-dir $R/run`, touch | `pledge (confirm): make the automatic key, for approvals in mode automatic (never offered on the SSH agent socket)`; then the line ending in `pledge automatic` |
-| 18 | `$P keys create confirmed --state-dir $R/state --socket-dir $R/run` | no prompt; `pledge keys: already-exists` |
-| 19 | `$P keys list --state-dir $R/state --socket-dir $R/run` | three keys, each a line with its purpose, its fingerprint and its `ecdsa-sha2-nistp256` line, and under it `presence, usable` for `delegation` and `confirmed`, `none, usable` for `automatic`. No line says `not-own` or `ended` |
-| 20 | `$P keys list --format json --state-dir $R/state --socket-dir $R/run > $R/keys.json; cat $R/state/own-keys.json` | the file pledge wrote the three keys down in: three entries, each with `public`, `purpose`, `protection` and `made` |
+| 16 | `$P keys create delegation --state-dir $R/state --socket-dir $R/run`, touch | the prompt says `pledge (confirm): make the delegation key, for an agent's certificate (never offered on the SSH agent socket)`: write down its whole text. Then one line that begins `ecdsa-sha2-nistp256` and ends in `pledge delegation` |
+| 17 | `$P keys create confirmed --state-dir $R/state --socket-dir $R/run`, touch | `pledge (confirm): make the confirmed key, for approvals the person was asked for (never offered on the SSH agent socket)`; then the line ending in `pledge confirmed` |
+| 18 | `$P keys create automatic --state-dir $R/state --socket-dir $R/run`, touch | `pledge (confirm): make the automatic key, for approvals in mode automatic (never offered on the SSH agent socket)`; then the line ending in `pledge automatic` |
+| 19 | `$P keys create confirmed --state-dir $R/state --socket-dir $R/run` | no prompt; `pledge keys: already-exists` |
+| 20 | `$P keys list --state-dir $R/state --socket-dir $R/run` | three keys, each a line with its purpose, its fingerprint and its `ecdsa-sha2-nistp256` line, and under it `presence, usable` for `delegation` and `confirmed`, `none, usable` for `automatic`. No line says `not-own` or `ended` |
+| 21 | `$P keys list --format json --state-dir $R/state --socket-dir $R/run > $R/keys.json; cat $R/state/own-keys.json` | the file pledge wrote the three keys down in: three entries, each with `public`, `purpose`, `protection` and `made` |
 
 ## A delegation
 
 | | Command | What to see |
 |---|---|---|
-| 21 | `$P agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output $R/bundle --state-dir $R/state --socket-dir $R/run`; in the first terminal type `y` and Enter; then touch | the first terminal asks `start an agent for tester: groups admins; automatic up to open/none/none, ask up to secret/lasting/outage; valid 28800 seconds; for probe on mac.example` and `Allow? [y/N]`. After the `y` the system's prompt says `pledge (delegation): issue a delegation for tester: 1 groups, valid 28800 seconds`. After the touch the second terminal says `pledge: delegation SHA256:... valid until ...`. **To see:** one prompt, not two; and if `ssh-keygen` gives up before the touch, the command ends with `unavailable`: write down after how many seconds |
+| 22 | `$P agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output $R/bundle --state-dir $R/state --socket-dir $R/run`; in the first terminal type `y` and Enter; then touch | the first terminal asks `start an agent for tester: groups admins; automatic up to open/none/none, ask up to secret/lasting/outage; valid 28800 seconds; for probe on mac.example` and `Allow? [y/N]`. After the `y` the system's prompt says `pledge (delegation): issue a delegation for tester: 1 groups, valid 28800 seconds`. After the touch the second terminal says `pledge: delegation SHA256:` with the fingerprint and `valid until`. **To see:** one prompt, not two; and if `ssh-keygen` gives up before the touch, the command ends with `unavailable`: write down after how many seconds |
 
 ## Approvals
 
@@ -135,34 +249,34 @@ holder that ends in no signature. Touch at each.
 options are the same at every step but the rating:
 
 ```sh
-ASK=($A --socket $R/run/service.sock --bundle $R/bundle --service-key $R/svc --keys $R/keys.json --person $PERSON)
+ask_pledge() { $A --socket $R/run/service.sock --bundle $R/bundle --service-key $R/svc --keys $R/keys.json --person $PERSON "$@"; }
 ```
 
 | | Command | What to see |
 |---|---|---|
-| 22 | `$ASK --rating harmless` | `submitted: hand check of probe on mac.example, rated harmless`, then at once `approved: an automatic approval, verified with ssh-keygen`. No window, no prompt: the holder of the keys that do not ask signed |
-| 23 | `$ASK --rating internal --param first=touch`, look, then touch | **the first approval with a touch.** A window named `pledge` comes up with the title `an agent asks for this to be carried out` and the lines `person` (`tester`), `agent`, `service` (`probe on mac.example`), `action` (`hand check`), `parameter` (`first=touch`), `the agent's claim`, `exposure` (`internal`), `damage`, `disruption`, `deadline`, and its one button, `Decline`. With it the system's prompt says `pledge (approval): approve hand check of probe on mac.example`. After the touch both are gone and the tool says `approved: a confirmed approval, verified with ssh-keygen`. **To see:** which of the two is in front, whether the prompt covers the window's lines, and whether the prompt came before the window was up (it must not: write down what was seen) |
-| 24 | `$ASK --rating internal`, then **Use Password** and the login password | `approved: a confirmed approval`: user presence is Touch ID or the password |
-| 25 | `$ASK --rating internal`, then press `Decline` in the window | the prompt goes away with the window; `declined` |
-| 26 | `$ASK --rating internal`, then **Cancel** at the prompt | the window goes away with the prompt; `declined` |
-| 27 | `$ASK --rating internal --deadline 20`, touch nothing | after 20 seconds the window and the prompt go away by themselves; `expired` |
-| 28 | `$ASK --rating internal --deadline 60`, and with the window and the prompt up, in a third terminal `pkill -f pledge-first-approval/pledge-dialog`; touch nothing | the window is gone, and the prompt goes away at once without a touch; the tool says `refused: unavailable`; the first terminal says `pledge: the dialog program ended without an answer`. **Stop** if the prompt stays: a touch could then approve what no window shows |
-| 29 | **to see:** `sleep 5; $ASK --rating internal --deadline 60`, lock the screen at once (Control-Command-Q), unlock after 15 seconds, touch | what the rules intend: nothing is refused for a locked screen, the prompt is asked again at the latest 5 seconds after the unlock, and the touch gives `approved`. Write down what the tool says, and whether the window was up behind the lock |
-| 30 | `$P history --verify --state-dir $R/state --socket-dir $R/run` | three `key-created`, the delegation, then for each step from 22 on a line `request` with `approved`, `declined`, `expired` or `refused (unavailable)`, and before each that was asked a line `received`. The approved ones of mode `ask` name `key=confirmed`, the one of step 22 `key=automatic`; the line of step 28 has `why=the request's dialog could not be shown or broke: nothing is approved without it`. No line `the record breaks` |
+| 23 | `ask_pledge --rating harmless` | `submitted: hand check of probe on mac.example, rated harmless`, then at once `approved: an automatic approval, verified with ssh-keygen`. No window, no prompt: the holder of the keys that do not ask signed |
+| 24 | `ask_pledge --rating internal --param first=touch`, look, then touch | **the first approval with a touch.** A window named `pledge` comes up with the title `an agent asks for this to be carried out` and the lines `person` (`tester`), `agent`, `service` (`probe on mac.example`), `action` (`hand check`), `parameter` (`first=touch`), `the agent's claim`, `exposure` (`internal`), `damage`, `disruption`, `deadline`, and its one button, `Decline`. With it the system's prompt says `pledge (approval): approve hand check of probe on mac.example`. After the touch both are gone and the tool says `approved: a confirmed approval, verified with ssh-keygen`. **To see:** which of the two is in front, whether the prompt covers the window's lines, and whether the prompt came before the window was up (it must not: write down what was seen) |
+| 25 | `ask_pledge --rating internal`, then **Use Password** and the login password | `approved: a confirmed approval`: user presence is Touch ID or the password |
+| 26 | `ask_pledge --rating internal`, then press `Decline` in the window | the prompt goes away with the window; `declined` |
+| 27 | `ask_pledge --rating internal`, then **Cancel** at the prompt | the window goes away with the prompt; `declined` |
+| 28 | `ask_pledge --rating internal --deadline 20`, touch nothing | after 20 seconds the window and the prompt go away by themselves; `expired` |
+| 29 | `ask_pledge --rating internal --deadline 60`, and with the window and the prompt up, in a third terminal `pkill -f pledge-first-approval/pledge-dialog`; touch nothing | the window is gone, and the prompt goes away at once without a touch; the tool says `refused: unavailable`; the first terminal says `pledge: the dialog program ended without an answer`. **Stop** if the prompt stays: a touch could then approve what no window shows |
+| 30 | **to see:** `sleep 5; ask_pledge --rating internal --deadline 60`, lock the screen at once (Control-Command-Q), unlock after 15 seconds, touch | what the rules intend: nothing is refused for a locked screen, the prompt is asked again at the latest 5 seconds after the unlock, and the touch gives `approved`. Write down what the tool says, and whether the window was up behind the lock |
+| 31 | `$P history --verify --state-dir $R/state --socket-dir $R/run` | three `event key-created`, the delegation (`delegation-issued`), then for each step from 23 on a line `request` with `approved`, `declined`, `expired` or `refused (unavailable)`, and before each that was asked a line `received`. The approved ones of mode `ask` name `key=confirmed`, the one of step 23 `key=automatic`; the line of step 29 has `why=the request's dialog could not be shown or broke: nothing is approved without it`. At the end `pledge: the record verified:`; no line `the record breaks` |
 
 ## Undo
 
 | | Command | What to see |
 |---|---|---|
-| 31 | `$P keys list --state-dir $R/state --socket-dir $R/run`; then for each of the three fingerprints `$P keys retire SHA256:... --state-dir $R/state --socket-dir $R/run`, touch | one prompt for each: `pledge (delegation): retire the key SHA256:... (it is deleted)`, `pledge (approval): retire the key ...` and, for the automatic key, `pledge (confirm): retire the key ...`. No output |
-| 32 | `$P keys list --state-dir $R/state --socket-dir $R/run` | nothing |
-| 33 | first terminal: Control-C; then `pgrep -fl pledge-key-holder` | `pledge serve` ends; the second command prints nothing: no holder is left |
-| 34 | `security find-generic-password -s pledge-key-holder.key`, and the same with `pledge-key-holder.handle`, `pledge-key-holder.ended` and `pledge-key-holder.secret` | four times `The specified item could not be found in the keychain.`: the holder's secret went with its last key. For what is still found: steps 42 and 43 of [`holder-for-a-mac.md`](holder-for-a-mac.md) |
-| 35 | `sudo rm -r $LIB; sudo rmdir /usr/local/libexec` | the copies are gone; the second command says `Directory not empty` if something else lives there, and leaves it |
-| 36 | `rm -r $R; rm $P $A; make -C crates/p-ledge/mac clean` | the run's directory, the signed pledge and the Swift builds are gone |
+| 32 | `$P keys list --state-dir $R/state --socket-dir $R/run`; then for each of the three fingerprints `$P keys retire SHA256:... --state-dir $R/state --socket-dir $R/run`, touch | one prompt for each: `pledge (delegation): retire the key` and the fingerprint with `(it is deleted)`, `pledge (approval): retire the key` for the confirmed key and, for the automatic key, `pledge (confirm): retire the key`. No output |
+| 33 | `$P keys list --state-dir $R/state --socket-dir $R/run` | nothing. The holder's secret goes with its last key (shown by the tests with the fake; `security` cannot look into the holder's group) |
+| 34 | first terminal: Control-C; then `pgrep -fl pledge-key-holder` | `pledge serve` ends; the second command prints nothing: each holder ended with its last connection |
+| 35 | `launchctl bootout gui/$(id -u)/$HOLDER_ID.asking`, `launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic`, then `launchctl print gui/$(id -u)/$HOLDER_ID.asking` and `launchctl print gui/$(id -u)/$HOLDER_ID.automatic` | the bootouts print nothing; each print says that the service is not found |
+| 36 | `sudo rm -r $LIB`; then, only where `/usr/local/libexec` was not there before step 7, `sudo rmdir /usr/local/libexec` | the copy is gone. Where something else has come to live there, the second command says `Directory not empty` and leaves it |
+| 37 | `rm -r $R; rm $P $A; make -C $M clean` | the run's directory, the signed pledge and the Swift builds, with the holder's log, are gone |
 
 Not in this run: `pledge setup` from a site bundle through the key holders
 (it asks its question in the first terminal and then raises one prompt,
 `pledge (confirm): set up pledge for ...`), a login with a shared key on the
 SSH agent socket, the broker, a deadline that passes while the Mac sleeps,
-and the release's package and identifiers.
+and the release's package, its place for the holder and its identifiers.
