@@ -824,19 +824,13 @@ profile", with the team and `$HOLDER_ID` in their values.
 | E | `launchctl kickstart $AGENT; launchctl kill SIGSTOP $AGENT; $D --exec-after-send $S list & sleep 3; launchctl kill SIGCONT $AGENT; wait; sleep 1; tail -n 3 $LOG` | **the test** (step 7 of the earlier hand test). The holder is started and stopped; the unsigned tool sends its request and becomes the signed tool by `exec`, which waits 10 seconds; only then the holder goes on and reads the request, while the process that sent it runs the signed tool. On the terminal: a job number, `sent as the unsigned tool; becoming the signed one by exec`, `waiting 10 s, sending nothing`, and the job's `done` line. In the log: `the caller is not allowed: it does not satisfy pledge's requirement`, and no `serving` line after the one of D. **Stop** and write down every line if the log says `serving a caller that passed as pledge`: XPC does not check the message by the token it was sent with, and the check is not trusted. If the log shows neither line, only `a connection ended before its first message`, the request did not survive the `exec`: write it down; the step then shows nothing either way, and the spike's step 5 is what stands |
 | F | `codesign --force --options runtime --timestamp --identifier $CALLER_ID.other --sign $IDENTITY $S`, then `$S list` | the keychain's prompt as B; then as C: the right team under another identifier is not pledge |
 | G | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $S`, then `$S list` | as F: pledge's identifier with `get-task-allow` is refused |
-| H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | under Q1 a: `version 1, asks: true`, the known limit (a pledge signed without the hardened runtime is answered); write it down. Under Q1 c with notarized: as C |
+| H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | `version 1, asks: true`, the known limit of Q1 a (a pledge signed without the hardened runtime is answered); write it down |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
 | J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the keychain's prompt as B, or none; then `replacing existing signature`. The system starts the bundle although its identifier is not its profile's (E9), and the holder refuses its own signature, whose entitlements name `$HOLDER_ID`: new in `$LOG`, one or more lines `pledge-key-holder: this build makes and uses no key: ` with the reason, and no `serving a caller that passed as pledge`. The tool says `the holder closed the connection before the version reply`, or `no version reply within 10 s`; never `version 1`. Write down which, and how many lines `$LOG` gained. If nothing is new in `$LOG`, the system did not start the bundle: write that down; pledge does not take it either way. If the tool says `version 1`, write down every line: the holder's check of its own signature did not hold. This row shows the holder's check of itself, not pledge's check of the holder, which rests on the spike's step 8. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and, if `pgrep -fl pledge-key-holder` shows one running, `launchctl kill SIGTERM $AGENT` |
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
 
-**Under Q1 c with notarized** the signed tool passes only once it is
-notarized: after B, `$S` is notarized as the spike's step N3 did it, alone
-in its ZIP archive, and its `ticketContents` names the CDHash `codesign
---display --verbose=4 $S` shows. Step I signs it again as B did, which
-keeps that CDHash and with it the ticket. F, G and H are refused as C: each
-signs `$S` into a cdhash no ticket names, and F and G are refused for their
-own reason as well. The pledge of the first approval on a Mac is notarized
-the same way after it is signed and before its run.
+**Nothing is notarized** (Q1 a): neither the tool nor the pledge of the
+first approval on a Mac.
 
 Steps C to J make no key and need none: a refused caller never reaches the
 keychain. Where B, F, G, I or J brings no prompt of the keychain, the record
@@ -1204,8 +1198,7 @@ the one before it unless it says otherwise.
    program is now refused the delete and the plant), and a section for a Mac
    whose earlier build made keys: its undo's steps 42 and 43, run until 42
    finds nothing, and a new setup.
-   Under Q1 c with notarized, `and notarized` in the requirement. Waits on
-   2 and 4.
+   Under Q1 a the requirement has no `and notarized`. Waits on 2 and 4.
 6. **pledge under c** (`crates/p-ledge`): `key_holder_service`, the libxpc
    module, pledge's own team, the requirement on the holder, the start as a
    connection, the end, the words for a missing service;
@@ -1219,7 +1212,7 @@ the one before it unless it says otherwise.
    one fixed for hand checks, with its profile. With 5 and 6.
 8. **The operator's hand test**: the first signed run with the section
    above, then the first approval on a Mac, on the commit that lands 5 to 7;
-   under Q1 c with notarized, with the tool and pledge notarized first.
+   nothing is notarized (Q1 a).
    Beforehand, in the account, the App ID and the Developer ID profile for
    `$CALLER_ID.holder`, as steps 2 and 3 of the experiment's account steps
    with that bundle identifier and the name `pledge holder hand checks`.
@@ -1256,9 +1249,7 @@ the one before it unless it says otherwise.
   were sent with"; attack 15, the delete and the plant refused to another
   program by the group (with the experiment's E7 and E8 as what showed it),
   what is left being attack 6; attack 16 names XPC as what stands, and under
-  Q1 a the limit of step H, under Q1 c with notarized the ticket as what
-  binds the hardened runtime and, if N4 refused, the network a new pledge
-  needs once; attack 6 gains the holder's profile (below).
+  Q1 a the limit of step H; attack 6 gains the holder's profile (below).
 - **`../SPEC.md` section 8**: `key_holder_service`, the bundle, the check
   built, and shown once step 8 is recorded.
 - **`../../../doc/approvals.md` section 4** is checked against
@@ -1421,3 +1412,12 @@ and headers as the designer knows them, not from source and not on a Mac:
   that pledge's check of the holder rests on the spike's step 8. The row was
   modelled on step 8, whose listener named its service by its argument. The
   decision is unchanged.
+- 2026-12-06: Q1 was decided a (no notarization), yet five places still gave
+  what to do under Q1 c with notarized, as if it were open: row H of "The
+  hand test" (its expectation under c), the paragraph after that table (the
+  tool and pledge notarized), piece 5 (`and notarized` in the requirement),
+  piece 8 (the tool and pledge notarized first) and the bullet of
+  `keys-on-a-mac.md` under "What the pages say when it is built" (the ticket
+  and the network as what stands). Each now says what holds under Q1 a. The
+  sections that record the question, its options and the spike's notarized
+  step are left as they were. The decision is unchanged.

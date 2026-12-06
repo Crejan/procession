@@ -888,16 +888,16 @@ cannot ask for a profile the certificate does not carry. A profile holds:
   issue: a renewal keeps them (below). A person who leaves a segment's group
   has their certificate revoked (fundament's record, Q2 a) and gets a new one
   by enrolling again.
-- How a profile is written on a Mac and where the VPN key lies there is open:
-  the ADR draft `vpn-profiles-on-a-mac` of p-ledge (proposed).
+- How a profile is written on a Mac and where the VPN key lies there: the
+  ADR `vpn-profiles-on-a-mac` of p-ledge (accepted 2026-12-06), one
+  configuration profile per site with the VPN key in a PKCS#12 payload.
 
 **Renewal.** At 40 of 60 days pledge renews at `vpn.signer` with the
 certificate itself, as step-ca renews: the same key, the same names, new
 dates. The answer passes points 2 to 6. What is replaced is the certificate;
-the key stays, and so do the profiles where macOS takes a renewed certificate
-over the same key without a new profile. Where it does not, pledge writes the
-site's profiles again after each renewal, as for a new certificate, and asks
-of the person what writing a profile asks (the draft says what). Which anchor
+the key stays. pledge writes the site's profiles again after each renewal, as
+for a new certificate, and asks of the person what writing a profile asks (the
+ADR says what). Which anchor
 the signer's own TLS certificate is checked under is open: fundament says
 whether it is `tls_root` or `vpn.client_ca`.
 
