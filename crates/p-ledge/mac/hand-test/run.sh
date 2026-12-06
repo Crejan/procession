@@ -106,6 +106,7 @@ HJ.never version 1
 HJ.again codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP
 HJ.kill launchctl kill SIGTERM $AGENT
 HK.run sleep 2; pgrep -fl pledge-key-holder
+HK.print launchctl print $AGENT
 H9.run $S list
 H9.version version 1, asks: true
 H9.closed the holder closed the connection before the version reply
@@ -134,10 +135,10 @@ H18.done done
 H19.run $S sign $C
 H19.declined declined
 H20.run $S sign $C --timeout 5000
-H20.says after 5.0 s: closed at the deadline
+H20.says closed at the deadline
 H21.run $S sign $C --stop-after 3000
 H21.stop stop
-H21.says after 3.0 s: closed by stop
+H21.says closed by stop
 H22.run $S sign $C --stop-after 0
 H22.says closed by stop
 H23.run sleep 8; $S sign $C
@@ -172,7 +173,7 @@ H38.says no key of that number
 H39.find security find-generic-password -s pledge-key-holder.key -a $PLANTED
 H39.key security delete-generic-password -s pledge-key-holder.key -a $PLANTED
 H39.handle security delete-generic-password -s pledge-key-holder.handle -a $PLANTED
-H39.label "labl"<blob>="planted"
+H39.label <blob>="planted"
 H39.deleted password has been deleted.
 H40.list $S list
 H40.retire $S retire 0
@@ -584,6 +585,13 @@ expect_count() {
   found=$(grep -cF -- "$2" "$WORK/out")
   [ "$found" = "$1" ] || differ "expected $1 lines with \"$2\", found $found; it said: $(said)"
 }
+# took LOW HIGH: the tool's time, `after N s`, is LOW or more and below HIGH. It counts from the request to the reply,
+# so it holds the closing of the prompt.
+took() {
+  t=$(sed -n 's/.*after \([0-9][0-9]*\.[0-9]\) s:.*/\1/p' "$WORK/out" | tail -n 1)
+  { [ -n "$t" ] && awk -v t="$t" -v lo="$1" -v hi="$2" 'BEGIN { exit !(t >= lo && t < hi) }'; } \
+    || differ "expected after $1 s, below $2 s; it said: $(said)"
+}
 # must: the last command has to have succeeded, since nothing after it could run.
 must() { [ "$RC" = 0 ] || stop "step ${STEP#?} failed (exit $RC): $(said)"; }
 
@@ -595,17 +603,30 @@ put() {
   printf 'answer: %s\n' "$ANSWER" >> "$RECORD"
 }
 ready() { put "$* Press return to go on."; }
+# ask WORDS: put, and again while nothing is typed: an empty answer says nothing.
+ask() {
+  put "$1"
+  while [ -z "$ANSWER" ]; do put "Nothing was typed. $1"; done
+}
 was() {
-  put "Was it so: $* Type y, or what you saw instead:"
+  ask "Was it so: $* Type y, or what you saw instead:"
   [ "$ANSWER" = y ] || differ "not \"$*\" but: $ANSWER"
 }
 tell() {
-  put "To see: $* Type what you saw:"
+  ask "To see: $* Type what you saw:"
   see "$* $ANSWER"
+}
+# no_dialog QUESTION: no or yes, nothing else; a dialog that came is a difference, with its whole text.
+no_dialog() {
+  ANSWER=''
+  until [ "$ANSWER" = no ] || [ "$ANSWER" = yes ]; do put "$1 Type no or yes:"; done
+  [ "$ANSWER" = yes ] || return 0
+  ask "Type the dialog's whole text as it stood, with the program and the keychain it names:"
+  differ "a dialog came: $ANSWER"
 }
 # prompt_text WORDS: the system's prompt, whole, as the person read it.
 prompt_text() {
-  put "Type the whole text of the system's prompt as it stood (or y if it only matters that it ended in: $1):"
+  ask "Type the whole text of the system's prompt as it stood (or y if it only matters that it ended in: $1):"
   case "$ANSWER" in
     y) ;;
     *"$1"*) see "the prompt's whole text: $ANSWER" ;;
@@ -854,7 +875,18 @@ s_HJ() {
   signing "$(w HJ.again)"
   end_holder "$(w HJ.kill)"
 }
-s_HK() { run "$(w HK.run)"; expect_nothing; }
+# A holder that no connection it served started does not end (the ADR, "A refusal"): what started it is written down,
+# then it is ended. A caller served after step J is a difference.
+s_HK() {
+  run "$(w HK.run)"
+  [ -s "$WORK/out" ] || return 0
+  new
+  if newly "$(w HD.passed)"; then differ "the log says that the holder served a caller after step J: $(logged)"
+  else see "a holder runs that no connection it served started; the log since step J: $(logged)"
+  fi
+  run "$(w HK.print)"
+  end_holder "$(w HJ.kill)"
+}
 s_H9() {
   run "$(w H9.run)"
   if has "$(w H9.closed)" || has "$(w H9.silent)"; then
@@ -898,7 +930,7 @@ s_H16() {
   ready "Step 16: the system asks for Touch ID. Read the prompt's whole text, then touch."
   run "$(w H16.run)"
   if has "$(w H16.failed)"; then
-    put "Did a prompt of the system come? Type y or n:"
+    ask "Did a prompt of the system come? Type y or n:"
     [ "$ANSWER" = y ] || stop "no prompt came: $(said)"
   fi
   expect "$(w H16.done)"
@@ -912,12 +944,13 @@ s_H17() {
 }
 s_H18() { ready "Step 18: at the prompt press Use Password and type the login password."; run "$(w H18.run)"; expect "$(w H18.done)"; }
 s_H19() { ready "Step 19: at the prompt press Cancel."; run "$(w H19.run)"; expect "$(w H19.declined)"; }
-s_H20() { ready "Step 20: touch nothing; the prompt goes away after 5 seconds."; run "$(w H20.run)"; expect "$(w H20.says)"; }
+s_H20() { ready "Step 20: touch nothing; the prompt goes away after 5 seconds."; run "$(w H20.run)"; expect "$(w H20.says)"; took 5.0 6.0; }
 s_H21() {
   ready "Step 21: touch nothing; the prompt goes away after 3 seconds."
   run "$(w H21.run)"
   expect "$(w H21.stop)"
   expect "$(w H21.says)"
+  took 3.0 4.0
 }
 s_H22() {
   ready "Step 22: touch nothing; five calls, each stopped at once."
@@ -962,7 +995,7 @@ s_H27() {
     see "not run (optional)"
   fi
 }
-s_H28() { run "$(w H28.run)"; expect "$(w H28.none)"; was "no dialog came."; }
+s_H28() { run "$(w H28.run)"; expect "$(w H28.none)"; no_dialog "Did a dialog come at this step?"; }
 s_H29() {
   run "$(w H29.run)"
   ! has "$(w H29.stop)" || stop "security deleted an item the holder made: $(said)"
@@ -1449,8 +1482,7 @@ summary() {
 last_questions() {
   STEP=end
   put "At which steps did the keychain ask for its password for codesign? Type them, all, or none (no prompt):"
-  put "Did the keychain show a dialog for pledge-key-holder at any step? Type no, or what it said:"
-  case "$ANSWER" in no) ;; *) differ "a dialog of the keychain for the holder: $ANSWER" ;; esac
+  no_dialog "Did the keychain show a dialog for pledge-key-holder at any step?"
   STEP=''
 }
 

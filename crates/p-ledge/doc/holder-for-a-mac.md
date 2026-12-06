@@ -257,7 +257,9 @@ these steps and then those of the first approval on a Mac and writes one record;
 this page says what each step runs and shows.
 
 Each call of the tool is one connection: `launchd` starts the holder at its
-first message, and the holder ends when the connection ends. The keys the tool
+first message, and the holder ends when the last connection it served ends;
+a connection it refused, or one that ended before its first message, does not
+end it (step K). The keys the tool
 makes carry the description `made by hand with pledge-key-holder-drive`, and it
 retires no other key. The tool never waits without an end: where no reply to
 the version comes, it says `no version reply within 10 s`.
@@ -349,7 +351,7 @@ the record says `no prompt` and the step is judged by its other words.
 | H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | `replacing existing signature`, then `version 1, asks: true`: the known limit, a pledge signed without the hardened runtime is answered; write it down |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
 | J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the keychain's prompt as B, or none; then `replacing existing signature`. The system starts the bundle although its identifier is not its profile's (E9), and the holder refuses its own signature, whose entitlements name `$HOLDER_ID`: new in `$LOG`, one or more lines `pledge-key-holder: this build makes and uses no key: ` with the reason, and no `serving a caller that passed as pledge`. The tool says `the holder closed the connection before the version reply`, or `no version reply within 10 s`; never `version 1`. Write down which, and how many lines `$LOG` gained. If nothing is new in `$LOG`, the system did not start the bundle: write that down; pledge does not take it either way. If the tool says `version 1`, write down every line: the holder's check of its own signature did not hold. This row shows the holder's check of itself, not pledge's check of the holder, which rests on the spike's step 8. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and, if `pgrep -fl pledge-key-holder` shows one running, `launchctl kill SIGTERM $AGENT` |
-| K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
+| K | `sleep 2; pgrep -fl pledge-key-holder` | nothing, or a holder that no connection it served started: such a holder does not end ("Who it answers", and the ADR's "A refusal"). Seen 2026-12-06: one with the argument `asking`. **To see:** what started it. If one shows, write down `launchctl print $AGENT` and the lines `$LOG` gained since step J, then `launchctl kill SIGTERM $AGENT`. A line `serving a caller that passed as pledge` among them is a finding: no caller was served after D |
 
 The lines row J speaks of are read with `tail -n 5 $LOG`. pledge's own check
 of a holder under another identifier is shown by no step here.
@@ -402,8 +404,8 @@ Touch nothing unless the step says so.
 | 17 | `$S sign $C --times 2`, touch twice | two prompts, one after the other. One prompt for both signatures is a finding |
 | 18 | `$S sign $C`, **Use Password**, the login password | `done` |
 | 19 | `$S sign $C`, **Cancel** | `declined` |
-| 20 | `$S sign $C --timeout 5000` | the prompt goes away by itself; `after 5.0 s: closed at the deadline` |
-| 21 | `$S sign $C --stop-after 3000` | `stop`, the prompt goes away, `after 3.0 s: closed by stop` |
+| 20 | `$S sign $C --timeout 5000` | the prompt goes away by itself; `closed at the deadline`, after 5.0 s or more and below 6.0 s |
+| 21 | `$S sign $C --stop-after 3000` | `stop`, the prompt goes away, `closed by stop`, after 3.0 s or more and below 4.0 s (seen 2026-12-06: 3.2 s). The tool's time runs from its request to the reply, so it holds the closing of the prompt after the stop |
 | 22 | `$S sign $C --stop-after 0`, five times | `closed by stop`, with a prompt for a moment or with none. Seen 2026-12-01, fourteen times in a row: no prompt, and never `failed, system: com.apple.LocalAuthentication -10` (a stop that came between making the context and showing the prompt would give it). After that many stops in a row the next call can answer `cannot ask now` once (seen 3 seconds later), and the call after it prompts again: the system is still busy with the stopped rounds. It is no refusal |
 | 23 | `sleep 8; $S sign $C`, lock the screen at once (Control-Command-Q), unlock after 20 seconds | `after 0.0 s: cannot ask now`, and no prompt waits behind the lock |
 | 24 | `$S sign $C`, three times a finger that is not enrolled | after the third try the prompt asks for the password (seen 2026-12-01); **Cancel**: `declined`. The password would sign: user presence is Touch ID or the login password. `failed, notRecognised: com.apple.LocalAuthentication -1` was not seen for a key with user presence |
@@ -429,7 +431,7 @@ add in the group itself was seen with the spike's programs (experiment E7,
 
 | | Command | What to see |
 |---|---|---|
-| 28 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT -w` | `The specified item could not be found in the keychain.`; no dialog, no secret |
+| 28 | `security find-generic-password -s pledge-key-holder.handle -a $ACCOUNT -w` | `The specified item could not be found in the keychain.`; no dialog, no secret. Seen 2026-12-06: the item was not found, and a dialog came whose text is not recorded. Where one comes, write down its whole text and the program and the keychain it names |
 | 29 | `security delete-generic-password -s pledge-key-holder.handle -a $ACCOUNT` | the same: nothing was deleted. **Stop** if it says `password has been deleted.` |
 | 30 | `$S list` | both keys, neither with `ENDED` |
 | 31 | `$S sign $A` | `done, a signature of` about 100 `bytes` |
@@ -457,7 +459,7 @@ PLANTED_HANDLE=020000008201000000680000001365636473612d736861322d6e6973747032353
 | 36 | `security add-generic-password -s pledge-key-holder.handle -a $PLANTED -l planted -X $PLANTED_HANDLE -A` | no output: with it a whole key lies in the login keychain |
 | 37 | `$S list` | the two keys of step 12 and no third; no dialog, no error. **Stop** if a third key is listed with the description `planted by hand`: the holder reads the login keychain |
 | 38 | `$S sign 2` | `no key of that number`: the tool takes a key by its number in the list. That a signature naming a planted key is refused is shown by the tests with the fake |
-| 39 | `security find-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.handle -a $PLANTED` | the item's attributes with `"labl"<blob>="planted"`. Then twice `password has been deleted.` |
+| 39 | `security find-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.key -a $PLANTED`, then `security delete-generic-password -s pledge-key-holder.handle -a $PLANTED` | the item's attributes, among them its label: a line that ends in `<blob>="planted"` (macOS 27.2.1 prints it as `0x00000007 <blob>="planted"`, seen 2026-12-06; the account is `$PLANTED`, so no other line ends so). Then twice `password has been deleted.` |
 
 ### Undo
 

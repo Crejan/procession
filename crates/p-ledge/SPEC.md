@@ -1384,19 +1384,45 @@ pledge without it. The holder in files and the fake keep the socket pledge
 hands its child ([`doc/holder-protocol.md`](doc/holder-protocol.md) section 2)
 and check no caller.
 
-**Built, not shown.** pledge's side is built: the requirement, the
-connections, the frames, the end and the words above are tested on Linux
-against a model of libxpc, and the calls into libxpc and Security.framework
-(`src/holder_xpc.rs`) are only type-checked there for a Mac. None of it has
-run on a Mac. The package's form is tested on Linux (`src/package_form.rs`,
+**Built, and shown on a Mac at one commit.** pledge's side is built: the
+requirement, the connections, the frames, the end and the words above are
+tested on Linux against a model of libxpc, and the calls into libxpc and
+Security.framework (`src/holder_xpc.rs`) are type-checked there for a Mac.
+The operator's hand test, piece 8 of the ADR's "The pieces to build, in
+order" (`mac/hand-test/run.sh`: the first signed run of
+[`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md), then
+[`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)), is
+recorded:
+
+- **Property**: the holder answers only a caller signed as pledge, also
+  across `exec` (step E of the first signed run), and an approval with the
+  confirmed key verifies (step 30 of the first approval).
+- **Date and commit**: 2026-12-06, 23:25 UTC; procession `b7d8467`.
+- **Environment**: the operator's Mac, macOS 27.2.1 (26B131), a terminal of
+  the logged-in session; a Developer ID Application certificate of the team;
+  pledge under an identifier of its own, with its own App ID and Developer ID
+  profile.
+- **Result**: shown. The run ended with six differences, none in those
+  steps. Four were faults of the script and its pages, corrected there: an
+  exact time at step 21 (`after 3.2 s` where `3.0` stood), the form in which
+  `security` prints a label (step 39), and an empty answer at step 19 of the
+  first approval and at the closing question, which the script counted as
+  differences. At step K a holder ran that no connection it served had
+  started; the ADR's rule that a refusal does not end the holder allows it,
+  and what started it is to see. At step 28 a dialog came while `security`
+  found no item; its text is not in the record. `codesign` asked for no
+  password, and the undo left nothing.
+
+The record holds for `b7d8467`, as every run of the page does: a later
+change to the holder (`mac/src`) or to pledge's side of it needs the run
+again. That this check is shown is the condition this paragraph set for
+raising an automatic ceiling on its strength; whether one is raised is not
+decided here. The package's form is tested on Linux (`src/package_form.rs`,
 `mac_form_tests.rs`: the built-in values, what `config.json` cannot do, the
 start that stops on a dialog that is not there); that a build for a Mac with
 `PLEDGE_PACKAGE_HOLDER_ID` set has them, and what the installed package does,
-is not shown. How far the holder's side is built,
-[`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md) says. The check counts as
-shown once the operator's hand test (piece 8 of the ADR's "The pieces to
-build, in order") is recorded; until then no automatic ceiling is raised on
-the strength of it.
+is not shown: the run named the holder in `config.json`. How far the holder's
+side is built, [`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md) says.
 
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.

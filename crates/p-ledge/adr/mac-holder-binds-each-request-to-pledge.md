@@ -1421,3 +1421,13 @@ and headers as the designer knows them, not from source and not on a Mac:
   and the network as what stands). Each now says what holds under Q1 a. The
   sections that record the question, its options and the spike's notarized
   step are left as they were. The decision is unchanged.
+- 2026-12-07: under "The hand test", row K expected that no holder runs two
+  seconds after row J, since "the holder ended with its last connection".
+  The decision says otherwise: the holder ends when the last connection it
+  served ends, and a refusal does not end it ("The holder as a launchd
+  service", "A refusal"), so a holder that no connection it served started
+  goes on running. The operator's run of 2026-12-06 showed one, with the
+  argument `asking`, two seconds after row J. Row K of
+  `doc/holder-for-a-mac.md` now takes such a holder, writes down what
+  started it and ends it; a caller served after row D is a finding there.
+  The decision is unchanged.

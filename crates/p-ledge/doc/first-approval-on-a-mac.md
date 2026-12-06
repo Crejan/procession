@@ -126,7 +126,10 @@ cd crates/p-ledge/mac && sh hand-test/run.sh --commit $COMMIT
   `NOT DONE: nothing was run`.
 - **It waits** before each step that needs the person and says what to do:
   touch, Use Password, Cancel, lock the screen, a button of the window. Then it
-  asks what was seen: `y` where it was so, otherwise the words. It asks for the
+  asks what was seen: `y` where it was so, otherwise the words; an empty
+  answer is asked again. Where it asks whether a dialog came, it takes `no` or
+  `yes` and nothing else, and after `yes` the dialog's whole text with the
+  program and the keychain it names. It asks for the
   password of `sudo` through `sudo` itself. It waits for no prompt of
   `codesign`, and asks once at the end at which steps one came.
 - **It runs `pledge serve` itself**: where pledge asks `Allow? [y/N]`, the
