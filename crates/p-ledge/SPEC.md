@@ -42,7 +42,9 @@ request in the enrolment request, the command that takes the VPN certificate
 and, on a Mac, the profile it writes are built, and so is what ends the VPN key
 (sections 2 and 7), under every form of keys, and the renewal of the VPN
 certificate with the profile written again and `pledge vpn profile` (section 7).
-The profile and the renewal have been checked on no Mac (section 7). The name is a working name.
+The profile and the renewal have been checked on no Mac (section 7); the hand checks M1 to M8 of the
+ADR `vpn-profiles-on-a-mac` are [`doc/vpn-on-a-mac.md`](doc/vpn-on-a-mac.md) and its script, built and not
+run. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge

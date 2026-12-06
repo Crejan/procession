@@ -121,7 +121,7 @@ in the keychain: `--undo` again.
   back.** The enrolment is not sent. The certificate and the profile are the
   VPN checks M1 to M8 of
   [`vpn-profiles-on-a-mac`](../adr/vpn-profiles-on-a-mac.md), with a site that
-  signs.
+  signs: [`vpn-on-a-mac.md`](vpn-on-a-mac.md), after this page.
 - **Questions in a window.** The setup's question is asked on `pledge serve`'s
   terminal ([`../SPEC.md`](../SPEC.md), section 4); where `pledge serve` asks
   nothing there, step 10 says so.
