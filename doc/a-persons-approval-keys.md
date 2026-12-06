@@ -122,15 +122,19 @@ setting of another person, site, broker or anchor; the person's own members of
 of what it does, and what a failure leaves, is `crates/p-ledge/SPEC.md`,
 section 7.
 
-**A site with a VPN.** With keys in files, `pledge setup` from a bundle with a
-VPN also makes the VPN key, where pledge holds none, in `vpn/key.pk8` of its
-state directory, and puts its signing request into the enrolment file; the
+**A site with a VPN.** `pledge setup` from a bundle with a VPN also makes the
+VPN key, where pledge holds none, in `vpn/key.pk8` of its state directory under
+every form of keys, and puts its signing request into the enrolment file; the
 question and what the second terminal says name it. The same command later
 sends a request over the same key. A first setup where a VPN key is there is
 refused until `pledge keys retire vpn` has deleted it (a key kept across it
-could be another person's). Where `config.json` names a key holder such
-a bundle is refused: that is not built. So far pledge cannot take the
-certificate that comes back.
+could be another person's). On a Mac pledge writes the site's VPN profile when
+it takes the certificate that comes back, and writes it again after each
+renewal: at 40 of the certificate's 60 days `pledge serve` renews it at the
+site's signer, and its terminal says that a renewed profile waits. Run `pledge
+vpn profile` to open it in System Settings and install it there; `pledge status`
+shows that it waits. A renewal the signer refuses is said once and not tried
+again: enrol again, with a new bundle and one-time code, as after an expiry.
 
 ### After an expiry: the same command, the same keys
 

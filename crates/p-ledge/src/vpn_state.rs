@@ -102,6 +102,8 @@ pub(crate) struct Kept {
     pub(crate) not_before: Timestamp,
     /// Its end.
     pub(crate) not_after: Timestamp,
+    /// The person's certificate, then the intermediate, each in DER.
+    pub(crate) chain: [Vec<u8>; 2],
 }
 
 fn private_dir(state: &Path) -> Result<Option<std::path::PathBuf>> {
@@ -174,11 +176,16 @@ struct ProfileFile {
     not_before: String,
     /// The identities it names, in its order.
     identities: Vec<String>,
+    /// Written after a renewal, and not handed to the system since.
+    #[serde(default)]
+    renewed: bool,
 }
 
 /// What pledge says of the profile it wrote last.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Written {
+    /// Written after a renewal, and not handed to the system since: it waits for the person.
+    pub(crate) waits: bool,
     pub(crate) written: Timestamp,
     /// The start of the certificate it was written for.
     pub(crate) not_before: Timestamp,
@@ -216,10 +223,12 @@ pub(crate) fn kept(state: &Path) -> Result<Option<Kept>> {
     let key = from_hex(&file.key).ok_or_else(corrupt)?;
     let time = |text: &str| text.parse::<Timestamp>().map_err(|_| corrupt());
     let (not_before, not_after) = (time(&file.not_before)?, time(&file.not_after)?);
-    if file.v != 1 || file.chain.iter().any(|der| STANDARD.decode(der).is_err()) || not_after < not_before {
+    let decoded: Vec<Vec<u8>> = file.chain.iter().filter_map(|der| STANDARD.decode(der).ok()).collect();
+    let Ok(chain) = <[Vec<u8>; 2]>::try_from(decoded) else { return Err(corrupt()) };
+    if file.v != 1 || not_after < not_before {
         return Err(corrupt());
     }
-    Ok(Some(Kept { key, not_before, not_after }))
+    Ok(Some(Kept { key, not_before, not_after, chain }))
 }
 
 /// The profile pledge wrote last; `None` if it wrote none.
@@ -236,7 +245,7 @@ pub(crate) fn written(state: &Path) -> Result<Option<Written>> {
     if file.v != 1 || !crate::strict::is_site_name(&file.site) || file.identities.is_empty() {
         return Err(corrupt());
     }
-    Ok(Some(Written { written, not_before, identities: file.identities }))
+    Ok(Some(Written { waits: file.renewed, written, not_before, identities: file.identities }))
 }
 
 fn write_certificate(state: &Path, site: &Site, key: &[u8; POINT_BYTES], taken: &VpnCertificate) -> Result<()> {
@@ -274,7 +283,11 @@ fn from_hex(text: &str) -> Option<[u8; POINT_BYTES]> {
 }
 
 fn say(why: &str) {
-    eprintln!("pledge: vpn.certificate: {}", crate::outside::bounded(why, 300));
+    say_as("vpn.certificate", why);
+}
+
+fn say_as(what: &str, why: &str) {
+    eprintln!("pledge: {what}: {}", crate::outside::bounded(why, 300));
 }
 
 /// The code a refused certificate is answered with; the reason is said on pledge's terminal.
@@ -354,6 +367,99 @@ fn trust_for_vpn(shared: &Shared) -> std::result::Result<(), String> {
     shared.host.trust_for_ipsec(&path)
 }
 
+/// How a certificate came to pledge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// The file `<person>-<site>.vpn`, taken by the command.
+    File,
+    /// The signer's answer to a renewal.
+    Renewal,
+}
+
+impl Via {
+    fn said_as(self) -> &'static str {
+        match self {
+            Self::File => "vpn.certificate",
+            Self::Renewal => "vpn renewal",
+        }
+    }
+}
+
+/// What [`keep`] did.
+pub(crate) struct Put {
+    /// The profile file, where one was written: on a Mac.
+    pub(crate) profile: Option<std::path::PathBuf>,
+    pub(crate) identities: Vec<String>,
+}
+
+/// Keeps a certificate that passed every check, whichever way it came: writes the profile for it first (on a Mac), then
+/// the certificate, and records both. What `pledge status` says of the profile is kept last. The caller holds
+/// `shared.making`.
+///
+/// # Errors
+///
+/// `unavailable` where the profile or the certificate cannot be written; nothing of the certificate is kept then.
+pub(crate) fn keep(
+    shared: &Shared,
+    site: &Site,
+    point: &[u8; POINT_BYTES],
+    taken: &VpnCertificate,
+    via: Via,
+) -> std::result::Result<Put, Code> {
+    let state = shared.state_dir();
+    let unavailable = |what: &str, e: &dyn std::fmt::Display| {
+        say_as(via.said_as(), &format!("{what}: {e}"));
+        Code::Unavailable
+    };
+    // The profile first: a failure to write it leaves the certificate untaken, so that the same file can be taken
+    // again. A profile written for a certificate that is then not kept is replaced by the next one.
+    let profile = shared
+        .host
+        .writes_profiles()
+        .then(|| write_profile(state, site, taken))
+        .transpose()
+        .map_err(|e| unavailable("the profile could not be written", &e))?;
+    write_certificate(state, site, point, taken).map_err(|e| unavailable("the certificate could not be kept", &e))?;
+    let identities: Vec<String> = taken.identities.iter().map(|identity| identity.name.clone()).collect();
+    let fingerprint = fingerprint(&taken.chain[0]);
+    shared.event(
+        match via {
+            Via::File => "vpn-certificate-taken",
+            Via::Renewal => "vpn-certificate-renewed",
+        },
+        json!({
+            "site": site.site, "person": site.person, "fingerprint": fingerprint,
+            "not_before": taken.not_before.to_string(), "not_after": taken.not_after.to_string(),
+            "identities": identities,
+        }),
+    );
+    if profile.is_some() {
+        let remembered = ProfileFile {
+            v: 1,
+            site: site.site.clone(),
+            written: shared.now().to_string(),
+            not_before: taken.not_before.to_string(),
+            identities: identities.clone(),
+            renewed: via == Via::Renewal,
+        };
+        if let Err(e) = write_file(state, PROFILE_FILE, &remembered) {
+            // The profile is there and so is the certificate; only what `pledge status` says of it is old.
+            say_as(
+                via.said_as(),
+                &format!("the profile is written, but what status says of it could not be kept: {e}"),
+            );
+        }
+        shared.event(
+            "vpn-profile-written",
+            json!({
+                "site": site.site, "person": site.person, "fingerprint": fingerprint,
+                "not_before": taken.not_before.to_string(), "identities": identities,
+            }),
+        );
+    }
+    Ok(Put { profile, identities })
+}
+
 /// The command: takes the certificate's file for the VPN key pledge holds, against the VPN the bundle named.
 ///
 /// A certificate that passes every check is kept (the chain and its start), recorded, and answered with what it names.
@@ -399,52 +505,15 @@ pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code>
         say(&format!("the certificate is refused: {refused}"));
         code_of(&refused)
     })?;
-    // The profile first: a failure to write it leaves the certificate untaken, so that the same file can be taken
-    // again. A profile written for a certificate that is then not kept is replaced by the next one.
-    let profile = shared
-        .host
-        .writes_profiles()
-        .then(|| write_profile(state, &site, &taken))
-        .transpose()
-        .map_err(|e| unavailable("the profile could not be written", &e))?;
-    write_certificate(state, &site, &point, &taken)
-        .map_err(|e| unavailable("the certificate could not be kept", &e))?;
-    let identities: Vec<&str> = taken.identities.iter().map(|identity| identity.name.as_str()).collect();
-    let fingerprint = fingerprint(&taken.chain[0]);
-    shared.event(
-        "vpn-certificate-taken",
-        json!({
-            "site": site.site, "person": site.person, "fingerprint": fingerprint,
-            "not_before": taken.not_before.to_string(), "not_after": taken.not_after.to_string(),
-            "identities": identities,
-        }),
-    );
+    let put = keep(shared, &site, &point, &taken, Via::File)?;
     let mut reply = json!({
         "site": site.site, "person": site.person, "not_before": taken.not_before.to_string(),
-        "not_after": taken.not_after.to_string(), "identities": identities, "profiles": "not-built",
+        "not_after": taken.not_after.to_string(), "identities": put.identities, "profiles": "not-built",
     });
-    let Some(path) = profile else {
+    let Some(path) = put.profile else {
         say("the certificate is kept; profiles are written on a Mac only");
         return Ok(reply);
     };
-    let remembered = ProfileFile {
-        v: 1,
-        site: site.site.clone(),
-        written: shared.now().to_string(),
-        not_before: taken.not_before.to_string(),
-        identities: identities.iter().map(|name| (*name).to_owned()).collect(),
-    };
-    if let Err(e) = write_file(state, PROFILE_FILE, &remembered) {
-        // The profile is there and so is the certificate; only what `pledge status` says of it is old.
-        say(&format!("the profile is written, but what status says of it could not be kept: {e}"));
-    }
-    shared.event(
-        "vpn-profile-written",
-        json!({
-            "site": site.site, "person": site.person, "fingerprint": fingerprint,
-            "not_before": taken.not_before.to_string(), "identities": identities,
-        }),
-    );
     drop(making);
     let handed = hand_over(shared, &path);
     let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref());
@@ -457,6 +526,63 @@ pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code>
     reply["trusted"] = json!(handed.trust.is_none());
     reply["told"] = json!(told);
     Ok(reply)
+}
+
+/// The command `vpn.profile`: hands the profile pledge wrote for the site to the system again, as the command that
+/// takes the certificate does: the site's TLS root is trusted for the VPN where it is not, and the system lists the
+/// profile for the person to install. After a renewal this is how the person gets the renewed profile.
+///
+/// # Errors
+///
+/// A [`Code`]: `no-vpn` where pledge holds no VPN of a bundle, `no-profile` where it has written no profile (no
+/// certificate yet, or not a Mac), `unavailable` where what pledge keeps cannot be read.
+pub fn profile(shared: &Shared) -> std::result::Result<Value, Code> {
+    let making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let state = shared.state_dir();
+    let site = site_of(state)
+        .map_err(|e| {
+            say_as("vpn.profile", &format!("the kept VPN of the bundle cannot be used: {e}"));
+            Code::Unavailable
+        })?
+        .ok_or_else(|| {
+            say_as("vpn.profile", "pledge was not set up from a bundle with a VPN");
+            Code::NoVpn
+        })?;
+    let path = state.join(DIR_NAME).join(format!("{}.mobileconfig", site.site));
+    let there = shared.host.writes_profiles() && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    if !there {
+        say_as(
+            "vpn.profile",
+            if shared.host.writes_profiles() {
+                "pledge has written no profile yet: it writes one when it takes the certificate"
+            } else {
+                "profiles are written on a Mac only"
+            },
+        );
+        return Err(Code::NoProfile);
+    }
+    drop(making);
+    let handed = hand_over(shared, &path);
+    if handed.opened.is_none() {
+        // Handed over: what status says of a renewed profile that waits no longer holds.
+        let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+        if let Ok(Some(mut file)) = file_of::<ProfileFile>(state, PROFILE_FILE)
+            && file.renewed
+        {
+            file.renewed = false;
+            if let Err(e) = write_file(state, PROFILE_FILE, &file) {
+                say_as("vpn.profile", &format!("what status says of the profile could not be kept: {e}"));
+            }
+        }
+    }
+    let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref());
+    for line in &told {
+        say_as("vpn.profile", line);
+    }
+    Ok(json!({
+        "site": site.site, "profile_file": path.to_str(), "opened": handed.opened.is_none(),
+        "trusted": handed.trust.is_none(), "told": told,
+    }))
 }
 
 /// A certificate's fingerprint as `openssl x509 -fingerprint -sha256` prints it.

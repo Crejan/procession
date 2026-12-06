@@ -53,6 +53,7 @@ fn vpn(shared: &Shared) -> Value {
     let profile = match crate::vpn_state::written(state) {
         Ok(Some(w)) => json!({
             "written": w.written.to_string(), "certificate_from": w.not_before.to_string(), "identities": w.identities,
+            "waits": w.waits,
         }),
         Ok(None) => Value::Null,
         Err(e) => json!({"problem": e.to_string()}),
@@ -63,6 +64,7 @@ fn vpn(shared: &Shared) -> Value {
         "writes_profiles": shared.host.writes_profiles(),
         "certificate_from": certificate,
         "profile": profile,
+        "renewal": crate::vpn_renew::status(shared),
     })
 }
 
@@ -203,7 +205,7 @@ fn vpn_text(vpn: &Value, or: &dyn Fn(&Value, &str) -> String) -> String {
         } else {
             "profiles are written on a Mac only"
         };
-        return format!("vpn: {site}: {why}\n");
+        return format!("vpn: {site}: {why}\n{}", renewal_text(&vpn["renewal"], or));
     }
     let names: Vec<String> = profile["identities"].as_array().into_iter().flatten().map(|name| or(name, "?")).collect();
     let from = or(&profile["certificate_from"], "?");
@@ -211,9 +213,39 @@ fn vpn_text(vpn: &Value, or: &dyn Fn(&Value, &str) -> String) -> String {
         Some(held) if held != from => "; a later certificate was taken since, with no profile for it",
         _ => "",
     };
+    let waits = if profile["waits"] == true {
+        "; renewed, and waits for you to install it: `pledge vpn profile` opens it"
+    } else {
+        ""
+    };
     format!(
-        "vpn: {site}: profile written {} for the certificate from {from}: {}{stale}\n",
+        "vpn: {site}: profile written {} for the certificate from {from}: {}{stale}{waits}\n{}",
         or(&profile["written"], "?"),
-        names.join(", ")
+        names.join(", "),
+        renewal_text(&vpn["renewal"], or),
     )
+}
+
+/// The line about the renewal of the certificate pledge holds.
+fn renewal_text(renewal: &Value, or: &dyn Fn(&Value, &str) -> String) -> String {
+    let (due, end) = (or(&renewal["due"], "?"), or(&renewal["not_after"], "?"));
+    let why = or(&renewal["why"], "?");
+    match renewal["state"].as_str() {
+        None => String::new(),
+        Some("scheduled") => format!("vpn: renewal at {due}; the certificate ends {end}\n"),
+        Some("due") => format!("vpn: renewal was due {due}; the certificate ends {end}\n"),
+        Some("retrying") => format!(
+            "vpn: renewal at {due} did not work: {why}; pledge tries again every hour; the certificate ends {end}\n"
+        ),
+        Some("refused") => format!(
+            "vpn: the signer refuses to renew the certificate ({why}): enrol again with a new bundle and one-time code (`pledge setup`); the profile stays until {end}; pledge does not try again\n"
+        ),
+        Some("unusable") => format!(
+            "vpn: the signer's answer to the renewal is not a certificate pledge takes ({why}); tell an administrator; the certificate ends {end}\n"
+        ),
+        Some("expired") => format!(
+            "vpn: the certificate ended {end} and is not renewed after its end: enrol again with a new bundle and one-time code (`pledge setup`)\n"
+        ),
+        Some(_) => String::new(),
+    }
 }

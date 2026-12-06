@@ -263,6 +263,8 @@ pub fn run(config: Config) -> Result<()> {
         shared.event("broker-link-not-started", json!({"why": "no connection key counts"}));
         eprintln!("{NO_CONNECTION_KEY}");
     }
+    let for_renewal = Arc::clone(&shared);
+    thread::spawn(move || crate::vpn_renew::run(&for_renewal));
     let for_trim = Arc::clone(&shared);
     thread::spawn(move || {
         let mut last = for_trim.now().unix();

@@ -1537,6 +1537,7 @@ fn with_vpn_on(host: FakeMac) -> (Rig, Pki, PathBuf) {
     (rig, pki, key)
 }
 
+mod vpn_renew_tests;
 mod vpn_retire_tests;
 
 const ADMINS: &str = "kim@admins.vpn.harbor.example";

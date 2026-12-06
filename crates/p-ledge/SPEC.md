@@ -36,8 +36,9 @@ signature, a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, the command that takes the VPN certificate
 and, on a Mac, the profile it writes are built, and so is what ends the VPN key
-(sections 2 and 7), under every form of keys; not built is the renewal.
-The profile has been checked on no Mac (section 7). The name is a working name.
+(sections 2 and 7), under every form of keys, and the renewal of the VPN
+certificate with the profile written again and `pledge vpn profile` (section 7).
+The profile and the renewal have been checked on no Mac (section 7). The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -738,8 +739,12 @@ certificate that was taken has one event `vpn-certificate-taken`: site, person,
 the fingerprint of the person's certificate as `openssl x509 -fingerprint
 -sha256` prints it, its start and end, and its identities. On a Mac the profile
 written for it has one event `vpn-profile-written` after that one: site, person,
-the same fingerprint, the certificate's start, and the identities it names. No
-entry holds the one-time code or a tag made with it, a certificate, a key or the
+the same fingerprint, the certificate's start, and the identities it names. A
+certificate that a renewal got has the event `vpn-certificate-renewed`, with the
+members of `vpn-certificate-taken`, in its place, and then `vpn-profile-written`
+as for a taken one. A renewal that the signer refuses, or whose answer fails a
+check of section 14, has one event `vpn-renewal-refused`: the site and the
+reason, bounded. No entry holds the one-time code or a tag made with it, a certificate, a key or the
 password of a profile.
 
 A service entry that is taken has one event `service-entry-taken`: host, name,
@@ -1033,8 +1038,49 @@ setup writes `vpn/` under:
 A file that fails anything changes no file and makes no entry. The start is
 read from `vpn/certificate.json` at each command, so an older certificate is
 refused after a restart too, and a certificate kept for another key than the one
-pledge holds is not the one check 6 speaks of. Not built: the renewal, and
-`pledge vpn profile`, which opens the file again.
+pledge holds is not the one check 6 speaks of.
+
+**Renewing the VPN certificate** (`src/vpn_renew.rs`; ADR `vpn-profiles-on-a-mac`,
+"Renewal (P5)"). `pledge serve` looks every five minutes whether the certificate
+it holds is due: at two thirds of its life (40 of 60 days) pledge asks the
+signer, `vpn.signer` of the bundle, `POST /renew` over TLS with the certificate
+(the person's and the intermediate) and the VPN key from `vpn/key.pk8` as the
+client's identity, as step-ca renews: the same key and names, new dates. The
+signer's own TLS certificate is checked under the bundle's `vpn.client_ca` (the
+VPN CA; fundament's answer), at pledge's clock, with TLS 1.2
+or 1.3. step-ca answers 201 with `{"crt": ..., "ca": ...}`, the person's
+certificate and the intermediate; that answer passes checks 2 to 6 of section 14
+against the key and the start of the certificate held (a certificate that does
+not start later is refused: `NotNewer`), under the lock a setup writes `vpn/`
+under, with the held state read again after the exchange. It is then kept as a
+file's certificate is, with the event `vpn-certificate-renewed`; on a Mac the
+profile is written again (`vpn-profile-written`, the same writer) and not opened:
+a renewal runs with no command of the person's. The terminal says that the
+renewed profile waits and that the person has until the old certificate's end to
+install it; `vpn/profile.json` records that it waits, and `pledge status` shows
+it. Nothing is renewed after the certificate's end: pledge says once that the
+person has to enrol again.
+
+What the signer answers is read in one function (`verdict`). A renewal it
+refuses (401, 403 or 400, or a TLS alert that names the certificate: revoked,
+expired, unknown, bad) is a state of its own: pledge records `vpn-renewal-refused`,
+says on its terminal that the person has to enrol again (a new bundle and
+one-time code, `pledge setup`, which keeps the VPN key), keeps the certificate
+and the profile until they end, and does not try again for that certificate until
+`pledge serve` is started again. Anything else (the signer not reached, no answer
+in 90 seconds, a status of another kind, a TLS error of its own side) is tried
+again an hour later and said once per reason. An answer that fails a check of
+section 14 is a state of its own too (`unusable`): said, not tried again until a
+start, nothing changed. How the signer will bound a renewal beyond a revocation
+is fundament's work, which has not landed; where that reason is read is
+`verdict`. The state of the renewal is in memory only.
+
+**`pledge vpn profile`** is the command `vpn.profile` of `control.sock`: it hands
+the profile of the site to the system as the command that takes a certificate
+does (the trust for the IPsec policy where it is not given, then `open`, and the
+same words) and, once `open` lists it, ends what status says of a renewed
+profile that waits. `no-vpn` where pledge holds no VPN of a bundle, `no-profile`
+where it has written no profile (no certificate yet, or no Mac).
 
 **The VPN profile (on a Mac).** After a certificate is taken pledge serve writes
 `vpn/<site>.mobileconfig`, 0600, atomically and synced, replaced whole at each
@@ -1068,14 +1114,23 @@ start of the certificate pledge holds, and the profile last written (when, the
 start of the certificate it was written for, its identities), read from
 `vpn/profile.json`; as a line `vpn: <site>: profile written <time> for the
 certificate from <start>: <identities>`, with a note where a later certificate
-has no profile. There is no line for a pledge set up without a VPN.
+has no profile, and where the profile was written after a renewal and has not
+been handed over since, that it waits for the person and that `pledge vpn
+profile` opens it. A second line says how the renewal stands: when it is due and
+when the certificate ends, or that the signer refuses it (enrol again), that its
+answer is not a certificate pledge takes, that it is being tried again with the
+reason, or that the certificate has ended. There is no line for a pledge set up
+without a VPN.
 
 *Not verified.* No Mac ran any of this. The property list, the PKCS#12 and the
 order of what is written are checked here, the PKCS#12 by `openssl` (strict mode
 `PLEDGE_REQUIRE_OPENSSL=1`, which makes a missing `openssl` a failure and not a
 skipped test) and the property list by an XML parser; the three programs of the
 Mac are run against a stand-in that logs the calls. The hand checks of the ADR
-that this piece's code is for: M1 (that `open` lists the profile, where in System
+that this piece's code is for: M6 (that a renewed certificate over the same key needs the new profile at all,
+or macOS takes it beside the key: pledge writes the profile after each renewal
+whatever the answer; and that the renewal's mutual TLS sign-in is accepted by
+the site's step-ca, which only a site with a signer shows), M1 (that `open` lists the profile, where in System
 Settings, which the words name as the places of macOS 13 to 15 by Apple's
 documentation; that the PKCS#12 with this password and a PKCS#8 key from ring
 installs), M2 and M5 (the services, the replaced profile), M3 (that the flags of

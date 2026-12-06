@@ -166,6 +166,8 @@ pub struct Shared {
     pub link: std::sync::OnceLock<Arc<crate::broker_link::BrokerLink>>,
     /// Held from the check which keys the purposes have to what follows from it: a key made, retired or named.
     pub making: Mutex<()>,
+    /// How the renewal of the VPN certificate stands.
+    pub renewal: crate::vpn_renew::Renewal,
 }
 
 /// What a caller gives [`Shared::new`].
@@ -254,6 +256,7 @@ impl Shared {
             services,
             link: std::sync::OnceLock::new(),
             making: Mutex::new(()),
+            renewal: crate::vpn_renew::Renewal::default(),
         };
         shared.load_programs()?;
         shared.reload_keys()?;

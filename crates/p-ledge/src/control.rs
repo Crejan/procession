@@ -209,6 +209,8 @@ pub enum Code {
     BadVpnCertificate,
     /// `vpn.certificate`: the certificate does not start later than the one pledge holds.
     NotNewer,
+    /// `vpn.profile`: pledge has written no profile: it holds no certificate yet, or this is no Mac.
+    NoProfile,
     /// `setup`: `config.json` cannot be read, or would not be.
     BadConfig,
     /// `setup`: it ended after it began to make keys.
@@ -254,6 +256,7 @@ impl Code {
             Self::NoVpn => "no-vpn",
             Self::BadVpnCertificate => "bad-vpn-certificate",
             Self::NotNewer => "not-newer",
+            Self::NoProfile => "no-profile",
             Self::BadConfig => "bad-config",
             Self::Unfinished => "unfinished",
             Self::IncompleteConfig => "incomplete-config",
@@ -381,6 +384,7 @@ fn dispatch(
         }
         "setup" => crate::setup::run(shared, arguments(args)?, gone),
         "vpn.certificate" => crate::vpn_state::take(shared, arguments(args)?),
+        "vpn.profile" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_state::profile(shared)),
         "vpn.retire" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_retire::retire(shared)),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, arguments(args)?),

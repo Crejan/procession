@@ -80,6 +80,7 @@ pub mod vpn;
 pub mod vpn_certificate;
 mod vpn_key;
 pub mod vpn_profile;
+mod vpn_renew;
 mod vpn_retire;
 mod vpn_state;
 mod x509;

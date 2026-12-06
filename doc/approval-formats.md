@@ -897,9 +897,10 @@ certificate itself, as step-ca renews: the same key, the same names, new
 dates. The answer passes points 2 to 6. What is replaced is the certificate;
 the key stays. pledge writes the site's profiles again after each renewal, as
 for a new certificate, and asks of the person what writing a profile asks (the
-ADR says what). Which anchor
-the signer's own TLS certificate is checked under is open: fundament says
-whether it is `tls_root` or `vpn.client_ca`.
+ADR says what). The signer's own TLS certificate is checked under
+`vpn.client_ca`, the VPN CA, not `tls_root`: step-ca issues its TLS certificate
+from its intermediate, which the VPN CA signs (fundament's page on a person's VPN certificate at enrolment).
+A renewal the signer refuses is a state of its own: the person enrols again.
 
 **After a full expiry** the person is enrolled again (section 12, and
 `doc/a-persons-approval-keys.md`). The setup again sends a `vpn_request` over
@@ -926,7 +927,7 @@ certificate in the state directory, so that point 6 holds across restarts, and
 on a Mac writes the site's configuration profile for it and hands it to the
 person (`crates/p-ledge/SPEC.md`, section 7; not run on a Mac yet). A profile
 written for a certificate replaces the earlier one of the site, so the profile
-of an identity the certificate no longer has goes with it. Not built: the VPN
-key with a key holder, what ends a VPN key, and the renewal. They are p-ledge's
-(`crates/p-ledge/SPEC.md`, sections 2 and 7); the document is written by the
-site project.
+of an identity the certificate no longer has goes with it. The VPN key with a
+key holder, what ends a VPN key, and the renewal with the profile written again
+and `pledge vpn profile` are built too (`crates/p-ledge/SPEC.md`, sections 2 and
+7); the document is written by the site project.

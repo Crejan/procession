@@ -344,7 +344,7 @@ pub(crate) fn words(site: &str, file: &Path, trust: Option<&str>, opened: Option
     if let Some(why) = trust {
         told.push(format!(
             "The VPN server is not trusted yet ({why}). The VPN does not connect until macOS trusts the site's root \
-             for the VPN: `pledge vpn profile`, which asks again, is not built yet."
+             for the VPN: `pledge vpn profile` asks again."
         ));
     }
     told
