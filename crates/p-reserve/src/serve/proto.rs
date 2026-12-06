@@ -1,0 +1,389 @@
+//! The messages of the daemon's socket (`doc/socket-protocol.md`): one JSON object per line, read strictly, and the
+//! answers, errors and events built from fixed words. Nothing here touches a socket or the daemon's state.
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+pub const SCHEMA_VERSION: u64 = 1;
+/// The longest request, in bytes, `\n` not counted.
+pub const MAX_REQUEST: usize = 64 * 1024;
+/// The longest answer or event, in bytes, `\n` not counted.
+pub const MAX_MESSAGE: usize = 1024 * 1024;
+/// The longest identifier a client chooses for a request, in bytes.
+pub const MAX_ID: usize = 64;
+
+/// The closed list of codes of an `error`. The outcomes of a job (`no-repository`, `locked`, `wrong-password`,
+/// `timed-out`, `failed`) are named by the job; a request itself fails with these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    BadRequest,
+    Unsupported,
+    NotFound,
+    Busy,
+    TooLarge,
+    Refused,
+    ShuttingDown,
+    /// The daemon could not read its own ledger.
+    Failed,
+}
+
+impl Code {
+    pub fn name(self) -> &'static str {
+        match self {
+            Code::BadRequest => "bad-request",
+            Code::Unsupported => "unsupported",
+            Code::NotFound => "not-found",
+            Code::Busy => "busy",
+            Code::TooLarge => "too-large",
+            Code::Refused => "refused",
+            Code::ShuttingDown => "shutting-down",
+            Code::Failed => "failed",
+        }
+    }
+}
+
+/// What a client asks. A request that this build does not serve is [`Request::Unserved`], not an error of syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Hello {
+        client: String,
+    },
+    Status,
+    Health,
+    Targets,
+    Sources,
+    Jobs,
+    Job {
+        job: String,
+    },
+    Subscribe {
+        topics: Vec<Topic>,
+    },
+    Unsubscribe {
+        subscription: String,
+    },
+    Attach {
+        job: String,
+    },
+    Cancel {
+        job: String,
+    },
+    Backup {
+        source: String,
+        target: String,
+    },
+    Reprovision {
+        target: String,
+    },
+    /// A request of the protocol that this daemon does not do (it is not in its `can`): the name, for the log.
+    Unserved(&'static str),
+}
+
+/// What a subscription follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Topic {
+    Jobs,
+    Health,
+}
+
+impl Topic {
+    pub fn name(self) -> &'static str {
+        match self {
+            Topic::Jobs => "jobs",
+            Topic::Health => "health",
+        }
+    }
+}
+
+/// The requests of the protocol page that this daemon does not serve yet. Each one that reads the contents of a
+/// repository (`ls`, `stat`, `find`, `read`, `restore`) or names a target (`target.from-site`) widens what a peer can
+/// do on a Mac and has a check of its own that is not built; none is served until it is.
+const UNSERVED: &[&str] =
+    &["snapshots", "ls", "stat", "find", "read", "restore", "prune", "check", "verify", "target.from-site"];
+
+/// Why a line was refused: the code, a fixed word for the reason, and the request's id where it could be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub id: Option<String>,
+    pub code: Code,
+    pub reason: &'static str,
+}
+
+fn bad(id: &Option<String>, reason: &'static str) -> Refusal {
+    Refusal { id: id.clone(), code: Code::BadRequest, reason }
+}
+
+/// A line that has been read: the request, and the client's own identifier for it (`hello` may have none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub id: Option<String>,
+    pub request: Request,
+}
+
+// One struct per request, so that a member nobody named is refused (`deny_unknown_fields`) and a member that is
+// needed cannot be left out. `schema_version`, `type` and `id` are in each because serde cannot flatten them in
+// beside `deny_unknown_fields`.
+macro_rules! shape {
+    ($name:ident { $($field:ident : $ty:ty),* }) => {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct $name {
+            schema_version: u64,
+            #[serde(rename = "type")]
+            kind: String,
+            id: Option<String>,
+            $($field: $ty),*
+        }
+    };
+}
+
+shape!(Bare {});
+shape!(HelloArgs { client: String });
+shape!(JobArg { job: String });
+shape!(SubscriptionArg { subscription: String });
+shape!(TopicsArg { topics: Vec<String> });
+shape!(BackupArgs { source: String, target: String });
+shape!(TargetArg { target: String });
+
+fn typed<T: serde::de::DeserializeOwned>(value: Value, id: &Option<String>) -> Result<T, Refusal> {
+    serde_json::from_value(value).map_err(|_| bad(id, "bad-member"))
+}
+
+fn short(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_ID
+}
+
+/// Read one line. The rules: valid UTF-8 JSON, one object, no key twice anywhere, `schema_version` 1, a `type` this
+/// protocol knows, `id` (at most 64 bytes) on every request but `hello`, and no member that the request does not
+/// have. A wrong version of `hello` is `unsupported`; everything else wrong is `bad-request`.
+pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
+    let none = None;
+    let value = p_ermit::json::parse_slice(line).map_err(|_| bad(&none, "not-json"))?;
+    let Value::Object(object) = &value else { return Err(bad(&none, "not-an-object")) };
+    let id = match object.get("id") {
+        None => None,
+        Some(Value::String(id)) if short(id) => Some(id.clone()),
+        Some(_) => return Err(bad(&none, "bad-id")),
+    };
+    let Some(Value::String(kind)) = object.get("type") else { return Err(bad(&id, "no-type")) };
+    let kind = kind.clone();
+    match object.get("schema_version") {
+        Some(version) if version.as_u64() == Some(SCHEMA_VERSION) => {}
+        Some(_) if kind == "hello" => {
+            return Err(Refusal { id, code: Code::Unsupported, reason: "wrong-version" });
+        }
+        _ => return Err(bad(&id, "wrong-version")),
+    }
+    if kind != "hello" && id.is_none() {
+        return Err(bad(&id, "no-id"));
+    }
+    let request = match kind.as_str() {
+        "hello" => {
+            let args: HelloArgs = typed(value, &id)?;
+            if !short(&args.client) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Hello { client: args.client }
+        }
+        "status" => bare(value, &id, Request::Status)?,
+        "health" => bare(value, &id, Request::Health)?,
+        "targets" => bare(value, &id, Request::Targets)?,
+        "sources" => bare(value, &id, Request::Sources)?,
+        "jobs" => bare(value, &id, Request::Jobs)?,
+        "job" => Request::Job { job: job_arg(value, &id)? },
+        "attach" => Request::Attach { job: job_arg(value, &id)? },
+        "cancel" => Request::Cancel { job: job_arg(value, &id)? },
+        "unsubscribe" => {
+            let args: SubscriptionArg = typed(value, &id)?;
+            if !short(&args.subscription) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Unsubscribe { subscription: args.subscription }
+        }
+        "subscribe" => {
+            let args: TopicsArg = typed(value, &id)?;
+            Request::Subscribe { topics: topics(&args.topics, &id)? }
+        }
+        "backup" => {
+            let args: BackupArgs = typed(value, &id)?;
+            if !short(&args.source) || !short(&args.target) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Backup { source: args.source, target: args.target }
+        }
+        "reprovision" => {
+            let args: TargetArg = typed(value, &id)?;
+            if !short(&args.target) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Reprovision { target: args.target }
+        }
+        other => match UNSERVED.iter().find(|name| **name == other) {
+            Some(name) => Request::Unserved(name),
+            None => return Err(bad(&id, "unknown-type")),
+        },
+    };
+    Ok(Line { id, request })
+}
+
+fn bare(value: Value, id: &Option<String>, request: Request) -> Result<Request, Refusal> {
+    typed::<Bare>(value, id)?;
+    Ok(request)
+}
+
+fn job_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
+    let args: JobArg = typed(value, id)?;
+    if short(&args.job) { Ok(args.job) } else { Err(bad(id, "bad-member")) }
+}
+
+/// The topics of a `subscribe`: one to four names, none twice. `targets` and `schedule` are in the protocol and not
+/// served by this daemon (nothing opens a repository for it to report, and it has no schedule): `unsupported`.
+fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> {
+    if names.is_empty() || names.len() > 4 {
+        return Err(bad(id, "bad-member"));
+    }
+    let mut out = Vec::new();
+    for name in names {
+        let topic = match name.as_str() {
+            "jobs" => Topic::Jobs,
+            "health" => Topic::Health,
+            "targets" | "schedule" => return Err(Refusal { id: id.clone(), code: Code::Unsupported, reason: "topic" }),
+            _ => return Err(bad(id, "bad-member")),
+        };
+        if out.contains(&topic) {
+            return Err(bad(id, "bad-member"));
+        }
+        out.push(topic);
+    }
+    Ok(out)
+}
+
+fn line(mut object: Map<String, Value>) -> Vec<u8> {
+    object.insert("schema_version".to_owned(), json!(SCHEMA_VERSION));
+    let mut bytes = serde_json::to_vec(&Value::Object(object)).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
+fn object(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
+    pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+}
+
+/// The answer to request `id`.
+pub fn answer(id: &str, result: Value) -> Vec<u8> {
+    line(object(vec![("type", json!("answer")), ("id", json!(id)), ("result", result)]))
+}
+
+/// The daemon's `hello`.
+pub fn hello(id: Option<&str>, version: &str, can: &[&str]) -> Vec<u8> {
+    let mut members = vec![("type", json!("hello")), ("version", json!(version)), ("can", json!(can))];
+    if let Some(id) = id {
+        members.push(("id", json!(id)));
+    }
+    line(object(members))
+}
+
+/// An `error` in place of an answer. `reason` is a fixed word; `extra` is one more member (the job that holds a
+/// repository, for `busy`).
+pub fn error(id: Option<&str>, code: Code, reason: Option<&str>, extra: Option<(&str, Value)>) -> Vec<u8> {
+    let mut members = vec![("type", json!("error")), ("code", json!(code.name()))];
+    if let Some(id) = id {
+        members.push(("id", json!(id)));
+    }
+    if let Some(reason) = reason {
+        members.push(("reason", json!(reason)));
+    }
+    if let Some((key, value)) = extra {
+        members.push((key, value));
+    }
+    line(object(members))
+}
+
+/// An event of a subscription: `member` holds the whole changed object.
+pub fn event(subscription: &str, seq: u64, topic: Topic, member: &str, value: Value) -> Vec<u8> {
+    line(object(vec![
+        ("type", json!("event")),
+        ("subscription", json!(subscription)),
+        ("seq", json!(seq)),
+        ("topic", json!(topic.name())),
+        (member, value),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Result<Line, Refusal> {
+        parse(text.as_bytes())
+    }
+
+    #[test]
+    fn a_request_is_read_with_its_id_and_nothing_else_is_taken() {
+        let line = read(r#"{"schema_version":1,"type":"backup","id":"7","source":"home","target":"offsite"}"#).unwrap();
+        assert_eq!(line.id.as_deref(), Some("7"));
+        assert_eq!(line.request, Request::Backup { source: "home".into(), target: "offsite".into() });
+    }
+
+    #[test]
+    fn what_the_protocol_forbids_is_a_bad_request_with_a_fixed_reason_and_the_id_where_it_is_known() {
+        let cases = [
+            (r#"{"schema_version":1,"type":"status","id":"1","extra":1}"#, "bad-member", Some("1")),
+            (r#"{"schema_version":1,"type":"nonsense","id":"1"}"#, "unknown-type", Some("1")),
+            (r#"{"schema_version":2,"type":"status","id":"1"}"#, "wrong-version", Some("1")),
+            (r#"{"type":"status","id":"1"}"#, "wrong-version", Some("1")),
+            (r#"{"schema_version":1,"type":"status"}"#, "no-id", None),
+            (
+                r#"{"schema_version":1,"type":"status","id":"1"}{"schema_version":1,"type":"status","id":"2"}"#,
+                "not-json",
+                None,
+            ),
+            (r#"{"schema_version":1,"type":"status","id":"1","id":"2"}"#, "not-json", None),
+            (r#"[1]"#, "not-an-object", None),
+            ("not json", "not-json", None),
+            (r#"{"schema_version":1,"type":"status","id":7}"#, "bad-id", None),
+            (r#"{"schema_version":1,"type":"job","id":"1"}"#, "bad-member", Some("1")),
+            (r#"{"schema_version":1,"type":"subscribe","id":"1","topics":[]}"#, "bad-member", Some("1")),
+            (r#"{"schema_version":1,"type":"subscribe","id":"1","topics":["jobs","jobs"]}"#, "bad-member", Some("1")),
+        ];
+        for (text, reason, id) in cases {
+            let refused = read(text).unwrap_err();
+            assert_eq!((refused.code, refused.reason, refused.id.as_deref()), (Code::BadRequest, reason, id), "{text}");
+        }
+        let long = "x".repeat(MAX_ID + 1);
+        let refused = read(&format!(r#"{{"schema_version":1,"type":"status","id":"{long}"}}"#)).unwrap_err();
+        assert_eq!((refused.code, refused.reason), (Code::BadRequest, "bad-id"));
+    }
+
+    #[test]
+    fn a_hello_of_another_version_is_unsupported_and_needs_no_id() {
+        let refused = read(r#"{"schema_version":9,"type":"hello","client":"x"}"#).unwrap_err();
+        assert_eq!((refused.code, refused.reason), (Code::Unsupported, "wrong-version"));
+        assert_eq!(read(r#"{"schema_version":1,"type":"hello","client":"x"}"#).unwrap().id, None);
+    }
+
+    #[test]
+    fn a_request_the_protocol_has_and_this_daemon_does_not_do_is_unserved_never_unknown() {
+        for name in UNSERVED {
+            let line = read(&format!(r#"{{"schema_version":1,"type":"{name}","id":"1"}}"#)).unwrap();
+            assert_eq!(line.request, Request::Unserved(name));
+        }
+        let refused = read(r#"{"schema_version":1,"type":"subscribe","id":"1","topics":["schedule"]}"#).unwrap_err();
+        assert_eq!(refused.code, Code::Unsupported);
+    }
+
+    #[test]
+    fn what_goes_out_is_one_line_with_the_version_and_no_free_text() {
+        for bytes in [
+            answer("1", json!({"x": 1})),
+            hello(Some("1"), "0.0.0", &["jobs"]),
+            error(Some("1"), Code::Busy, None, Some(("job", json!("j-1")))),
+            event("s1", 3, Topic::Jobs, "job", json!({"job": "j-1"})),
+        ] {
+            assert!(bytes.ends_with(b"\n") && bytes.iter().filter(|b| **b == b'\n').count() == 1);
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["schema_version"], 1);
+        }
+    }
+}

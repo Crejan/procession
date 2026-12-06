@@ -113,12 +113,18 @@ fn health(options: &Options) -> Result<Health, String> {
     let file = Textfile::new(path, config.prefix()).map_err(|e| e.to_string())?;
     let ledger = file.load().map_err(|e| e.to_string())?;
     let now = options.now.map_or_else(SystemTime::now, |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    assess_declared(&config, &ledger, now)
+}
+
+/// The health of the declared pairs (every pair of the ledger where none is declared), by the one rule: `preserve
+/// health` and the daemon's `health` and `status` both come through here.
+pub fn assess_declared(config: &Config, ledger: &p_reserve_core::Ledger, now: SystemTime) -> Result<Health, String> {
     let mut declared = config.declared()?;
     if declared.is_empty() {
         let limits = config.default_limits()?;
         declared = ledger.pairs().map(|(pair, _)| (pair.clone(), limits)).collect();
     }
-    Ok(assess(&ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now))
+    Ok(assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now))
 }
 
 fn level_word(level: Level) -> &'static str {

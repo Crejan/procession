@@ -1,10 +1,15 @@
 #!/bin/sh
-# The operator's hand test of preserve's SFTP backend and of its writing verbs on a Mac, as one run with one log: what
+# The operator's hand test of preserve's SFTP backend, of its writing verbs and of its daemon on a Mac, as one run with one log: what
 # only a Mac shows, which is Apple's own ssh and sshd under the backend, and a tree of a Mac file system backed up,
 # recorded and restored. It runs the backend's integration test (tests/sftp.rs of p-reserve-core, which also makes a
 # repository and backs up a tree over SFTP) against an sshd it starts as you, on a port of its own, in a work
 # directory of its own, with throwaway keys; then `preserve run` and `preserve reprovision` as processes
-# (tests/run.rs of p-reserve) against a repository in the work directory. Nothing is installed, nothing outside the
+# (tests/run.rs of p-reserve) against a repository in the work directory; then `preserve serve` as a process
+# (tests/serve.rs of p-reserve): its socket and directory on a Mac's file system (modes 0600 and 0700, a dead
+# daemon's socket replaced, a live one not), the peer read of the kernel through `getpeereid` and `LOCAL_PEERPID`
+# (every request of the test passes through it), the conversation of the protocol, and a backup and a reprovision
+# as jobs that go on when their client leaves. The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
+# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test. Nothing is installed, nothing outside the
 # work directory and the log is written, and your
 # ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
 # minutes, a few GB in the work directory); no other step needs a quiet machine.
@@ -55,6 +60,13 @@ if [ "$UNDO" = 1 ]; then
   pkill -f "$WORK/" 2>/dev/null
   sleep 1
   pkill -9 -f "$WORK/" 2>/dev/null
+  # the test's daemon, and what a stopped test left of its socket's directory (only what the test makes there)
+  pkill -f "preserve serve .*--socket-dir /tmp/preserve-serve-test-" 2>/dev/null
+  for d in /tmp/preserve-serve-test-*; do
+    [ -d "$d" ] || continue
+    rm -f "$d/s/p-reserve.sock"
+    rmdir "$d/s" "$d" 2>/dev/null
+  done
   if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
     echo "$WORK exists and was not made by this script; left alone" >&2
     exit 1
@@ -160,8 +172,32 @@ for t in \
   check "test $t" "$r" "did not pass"
 done
 
-if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out"; then r=1; else r=0; fi
-check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" | head -n 2 | tr '\n' ' ')"
+# 5c. preserve serve as a process: the socket, the peer, the protocol, and the jobs.
+note "--- cargo test, preserve serve"
+(
+  cd "$ROOT" &&
+    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve --features engine-tests --test serve -- --test-threads=1 --nocapture
+) >"$WORK/serve.out" 2>&1
+STATUS=$?
+cat "$WORK/serve.out" >>"$LOG"
+note "--- end of cargo test (exit code $STATUS)"
+check "cargo test of preserve serve exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+for t in \
+  the_socket_and_its_directory_are_private_and_a_live_daemon_is_not_replaced_but_a_dead_ones_socket_is \
+  a_signal_ends_the_daemon_cleanly_and_removes_its_socket \
+  the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_connection \
+  a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon_serves \
+  with_the_engine::a_backup_asked_over_the_socket_is_a_job_that_stores_the_tree_and_records_the_pair \
+  with_the_engine::a_job_goes_on_when_the_client_that_asked_for_it_is_gone; do
+  if grep -q "^test $t \.\.\. ok" "$WORK/serve.out"; then r=0; else r=1; fi
+  check "test $t" "$r" "did not pass"
+done
+
+if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/serve.out"; then r=1; else r=0; fi
+check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/serve.out" | head -n 2 | tr '\n' ' ')"
+if pgrep -f "preserve serve .*--socket-dir /tmp/preserve-serve-test-" >/dev/null 2>&1; then r=1; else r=0; fi
+check "no daemon of the run is still running" "$r" "run --undo"
 
 # 6. What the run must not leave or change.
 if [ -f "$KH" ]; then AFTER=$(shasum -a 256 <"$KH"); else AFTER=absent; fi

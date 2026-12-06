@@ -9,6 +9,7 @@
 //! is built behind the feature `engine-rustic`; see
 //! `crates/p-reserve/SPEC.md`, "Order of work".
 
+pub mod books;
 pub mod engine;
 pub mod freshness;
 pub mod health;

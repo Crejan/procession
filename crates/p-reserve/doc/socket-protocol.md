@@ -185,3 +185,41 @@ overwrites or deletes). The
 exclude rules of a source, the prune marker and the schedule are nouns the
 daemon owns; their names are set when their unit is built. Until then the
 daemon does not list them in `can`, and no front end reads a file instead.
+
+## Corrections
+
+- 2026-12-07: what `preserve serve` fixes where the page left it open, and where its engine is narrower than the
+  page. Nothing of a decision of the two records changes.
+  - **Who may do what.** Nothing rests on the peer's code signature; the peer is the daemon's own uid and no other.
+    The requests that read a repository's contents (`ls`, `stat`, `find`, `read`, `restore`) and the one that sets
+    a target (`target.from-site`) widen what a peer can do on a Mac; their check is the draft record
+    `what-widens-on-preserves-socket` in `doc/adr/`, and this daemon does not serve them: they answer
+    `unsupported` and are not in `can`. `snapshots`, `prune`, `check` and `verify` are not served either, as
+    nothing opens a repository for a reader yet.
+  - **`hello`.** The client's `hello` carries `client` (at most 64 bytes) and may carry an `id`; the daemon's
+    answer has `type` `hello`, `version`, `can` and that `id`. Any other request before it is `bad-request`; so is
+    a second `hello`. `can` of this build: `jobs`, and `backup` and `reprovision` where the build has the engine.
+  - **`reason`.** A `bad-request`, `unsupported` or `refused` carries `reason`, a fixed word and never text of the
+    peer or of the engine: `not-json` (also a second object on a line and a key given twice), `not-an-object`,
+    `bad-id`, `no-id`, `no-type`, `wrong-version`, `unknown-type`, `bad-member` (an unknown member, a member
+    missing or of the wrong kind), `hello-first`, `hello-again`, `topic`, `too-many-subscriptions`,
+    `too-many-connections`.
+  - **Requests.** `backup {source, target}` is one job for a declared pair; `reprovision {target}` is one job for a
+    declared target; a name that is not declared is `not-found`. `cancel {job}`, `job {job}` and `attach {job}`
+    name a job; `subscribe {topics}` takes one to four of `jobs` and `health` (`targets` and `schedule` are
+    `unsupported` until something reports them) and answers `{subscription, seq}`; `unsubscribe
+    {subscription}`. `status` is `{daemon, can, targets, sources, health, jobs, seq}`, `health` the same `health`
+    as `preserve health --format json` with its `exit_code`. A target is `{name, open}` and carries no
+    `repository`, which may hold a user name or a path; `reachable` is added when a repository is held open.
+  - **Events.** `seq` is one counter of the whole daemon: a subscriber of fewer topics than it has sees numbers
+    that are not losses. A job event carries `job`, a health event `pair`, each whole. The answer to a job request
+    comes before the first event about that job.
+  - **A job** has `job`, `kind`, `target`, `source` (a backup), `state`, `started`, `finished`, `outcome`,
+    `bytes`, `files`, `unreadable` and, where they apply, `snapshot` (a backup), `repository` (`initialised` or
+    `exists`, a reprovision) and `cancel_late`. One job is one pair, so a `backup` of several pairs is several
+    requests.
+  - **Cancel.** The page says a cancel is honoured up to the point where the engine saves the snapshot. The engine
+    has no point to stop at once it has started a backup, so this daemon honours a cancel until it starts the
+    engine; a cancel after that is `cancel_late` and the job ends with its real outcome. `cancelled` still means
+    that nothing was stored and the ledger was not touched.
+  - **Limits.** See `SPEC.md`, "The daemon".

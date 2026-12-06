@@ -26,8 +26,8 @@ writing job, the engine trait and the engine on `rustic_core`
 (`snapshots`, `list`, `dump`, `restore`, `backup` of a tree, and `reprovision`; behind the cargo feature
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
 `preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
-`preserve catalog` lists the verbs. No other verb does anything, the desktop
-app has no window.
+`preserve serve` runs the daemon with the state, jobs and events of its socket (below); `preserve catalog` lists
+the verbs. No other verb does anything, the desktop app has no window.
 
 ## Problem
 
@@ -304,6 +304,50 @@ declared pairs of the target and no ledger entry is written. Exit 0 for `initial
 failure, 4 usage. Over SFTP the same rules are `p_reserve_core::rustic::reprovision_sftp`, tested against a
 local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
 
+### The daemon
+
+`preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
+Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
+`attach`, `cancel`, and the jobs `backup` and `reprovision` (the last two only in a build with the engine; `can`
+says which). Not built, answered `unsupported` and absent from `can`: `snapshots`, `ls`, `stat`, `find`, `read`,
+`restore`, `prune`, `check`, `verify`, `target.from-site`, the topics `targets` and `schedule`, a schedule, an open
+repository and the measurement of one. The configuration is read once at start.
+
+- **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
+  of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is
+  `$XDG_RUNTIME_DIR/p-reserve` (Linux, a user), `/run/p-reserve` (Linux, root) or `~/Library/Application
+  Support/p-reserve` (macOS). A socket that nobody answers on is replaced; one that answers is another daemon and
+  the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
+  rests on a program's path or code signature. No request that this build serves hands a peer a repository's
+  contents or lets it name a target, which is why the requests that would are not served (the record
+  `what-widens-on-preserves-socket`, a draft, sets the check each of them gets when it is built).
+- **Jobs.** A `backup` names a declared `source` and `target` and is one job for that pair; a `reprovision` names
+  a declared `target`. The answer says `accepted` and carries the job, and comes before the first event about it.
+  The job writes its start marker, runs, records the pair in the ledger (a backup; a reprovision records none),
+  removes the marker, and goes on if the connection that asked for it closes. At most one writing job holds a
+  repository; a second is `busy` and names the holder. The ledger is read from its file at each record
+  (`p_reserve_core::books::Books`, the one rule `run` and `reprovision` use too), so a one-shot `preserve run`
+  beside the daemon does not lose its entries, within the one read and save that no lock covers. A job ends with
+  an outcome (an `Outcome` name or `cancelled`), its counts and, for a backup, the snapshot; for a reprovision
+  the member `repository` says `initialised` or `exists`.
+- **Cancel.** Honoured while the job has not started the engine: nothing is stored, the ledger is not touched,
+  the outcome is `cancelled`. The engine has no point to stop at inside a backup, so a cancel after it started
+  leaves the job `cancelling` until the engine returns, then it ends with its real outcome, the ledger is
+  updated and the job says `cancel_late`. Progress events are the job's changes of state; the engine reports no
+  bytes while it runs.
+- **Events.** `seq` is one counter of the daemon, so a subscriber of fewer topics than the daemon has sees
+  numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) after its
+  ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
+  never covers an event whose entry it lacks.
+- **Limits.** 64 connections; 8 subscriptions per connection; the last 100 finished jobs; 256 messages queued
+  per connection, after which the client is dropped (it is right again at its next `status`); a line left
+  unfinished for 30 s, or an answer not read for 10 s, drops the client; a request over 64 KiB ends the
+  connection after `too-large`.
+- **Start and stop.** At start the markers of jobs that began and never ended are recorded as `interrupted`,
+  before anything is served. SIGTERM or SIGINT ends the daemon at once and removes the socket: the jobs that ran
+  leave their markers, and the next start records them. Exit 0 after a signal, 3 where it could not start, 4
+  usage.
+
 Not built: a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
 server only through the library, not the command line, until the setup record's part is built), a lock
 that keeps two runs of one ledger apart, a deadline per pair, an exclude list, retention.
@@ -510,7 +554,10 @@ single core and loses the open index.
    default run: `cargo test -p p-reserve-core --features testing --offline --test engine`
    and `cargo test -p p-reserve --features engine-tests --offline`.)
 4. **The daemon and the socket**; `ls` answered from an open repository.
-   Measure open time and memory.
+   Measure open time and memory. (The daemon, its socket, state and jobs are built and tested as
+   processes against a real repository in a temporary directory, not on a Mac: `hello`, `status`, `health`,
+   the listings, `subscribe`, `jobs`, `attach`, `cancel`, `backup` and `reprovision`. Browsing from an open
+   repository and the measurement are not built.)
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget

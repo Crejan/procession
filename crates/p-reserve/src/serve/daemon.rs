@@ -1,0 +1,1213 @@
+//! The daemon's state and what it does with a request: the connections and their subscriptions, the jobs, and the
+//! one counter of events. Nothing here reads a socket; the connections of `conn` hand it lines, and what it says goes
+//! into each connection's queue.
+//!
+//! **One lock.** The jobs, the subscriptions and the sequence number are behind one mutex, and an answer or an event
+//! is queued while it is held, so that a client that asks for the state and subscribes in one request sees the answer
+//! first and then only events that happened after it. Queueing never waits: a client whose queue is full is dropped,
+//! and an event carries the whole changed object, so a client that comes back is right again after its next `status`.
+
+use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use p_reserve_core::books::Books;
+use p_reserve_core::engine::BackupSummary;
+use p_reserve_core::marker::{Job, JobKind};
+use p_reserve_core::{Ledger, Pair, Run};
+use serde_json::{Value, json};
+
+use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
+use crate::config::Config;
+use crate::health::assess_declared;
+use crate::repo::Failure;
+
+/// The jobs kept in memory once they are finished.
+pub const RECENT_JOBS: usize = 100;
+/// The connections served at once.
+pub const MAX_CONNECTIONS: usize = 64;
+/// The subscriptions of one connection.
+pub const MAX_SUBSCRIPTIONS: usize = 8;
+/// The messages queued for one connection before it is dropped as too slow.
+pub const QUEUE: usize = 256;
+
+/// What a job does against a repository. The daemon's own code is the real one ([`Engine`]); a test supplies another.
+pub trait Runner: Send + Sync {
+    /// Back up the source of `pair` into its target: the repository is opened, one snapshot stored.
+    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Failure>;
+    /// Make the repository of `target` where it is proven absent: `initialised` or `exists`.
+    fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure>;
+}
+
+/// The real runner: the commands' own functions.
+pub struct Engine;
+
+impl Runner for Engine {
+    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Failure> {
+        crate::write::back_up(config, pair)
+    }
+
+    fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure> {
+        let target = config
+            .target(target)
+            .ok_or_else(|| crate::repo::plain(format!("no target called {:?} in the configuration", target)))?;
+        let password =
+            crate::config::read_secret(&target.password_file).map_err(|e| crate::repo::plain(e.to_string()))?;
+        crate::write::initialise(target, &password)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobState {
+    Queued,
+    Running,
+    Cancelling,
+    Finished,
+}
+
+impl JobState {
+    fn name(self) -> &'static str {
+        match self {
+            JobState::Queued => "queued",
+            JobState::Running => "running",
+            JobState::Cancelling => "cancelling",
+            JobState::Finished => "finished",
+        }
+    }
+}
+
+struct JobRecord {
+    id: String,
+    kind: JobKind,
+    target: String,
+    source: Option<String>,
+    state: JobState,
+    /// An outcome's name, or `cancelled`.
+    outcome: Option<&'static str>,
+    started: u64,
+    finished: Option<u64>,
+    bytes: u64,
+    files: u64,
+    unreadable: u64,
+    snapshot: Option<String>,
+    /// For a reprovision: `initialised` or `exists`.
+    repository: Option<&'static str>,
+    cancel_requested: bool,
+    /// The engine has been started: a cancel after that cannot stop it.
+    engine_started: bool,
+    cancel_late: bool,
+}
+
+impl JobRecord {
+    fn json(&self) -> Value {
+        let mut job = json!({
+            "job": self.id,
+            "kind": match self.kind {
+                JobKind::Backup => "backup",
+                JobKind::Prune => "prune",
+                JobKind::Check => "check",
+                JobKind::Reprovision => "reprovision",
+            },
+            "target": self.target,
+            "state": self.state.name(),
+            "started": self.started,
+            "bytes": self.bytes,
+            "files": self.files,
+            "unreadable": self.unreadable,
+        });
+        let object = job.as_object_mut().expect("an object");
+        let mut put = |key: &str, value: Value| object.insert(key.to_owned(), value);
+        if let Some(source) = &self.source {
+            put("source", json!(source));
+        }
+        if let Some(outcome) = self.outcome {
+            put("outcome", json!(outcome));
+        }
+        if let Some(finished) = self.finished {
+            put("finished", json!(finished));
+        }
+        if let Some(snapshot) = &self.snapshot {
+            put("snapshot", json!(snapshot));
+        }
+        if let Some(repository) = self.repository {
+            put("repository", json!(repository));
+        }
+        if self.cancel_late {
+            put("cancel_late", json!(true));
+        }
+        job
+    }
+}
+
+enum Watch {
+    Topics(Vec<Topic>),
+    Job(String),
+}
+
+struct Sub {
+    id: String,
+    watch: Watch,
+}
+
+struct Conn {
+    out: SyncSender<Vec<u8>>,
+    /// Shut down when the connection is dropped by the daemon, so that its reader and writer end.
+    kill: Option<UnixStream>,
+    subs: Vec<Sub>,
+    next_sub: u64,
+}
+
+#[derive(Default)]
+struct State {
+    seq: u64,
+    next_job: u64,
+    next_conn: u64,
+    /// In the order they were accepted.
+    jobs: Vec<JobRecord>,
+    /// The writing job that holds each target's repository.
+    holders: HashMap<String, String>,
+    conns: HashMap<u64, Conn>,
+}
+
+impl State {
+    /// Forget a connection. With `kill` its socket is shut at once (a client that does not read); without, what is
+    /// queued is still written and the writer closes the socket after it.
+    fn drop_conn(&mut self, conn: u64, kill: bool) {
+        if let Some(gone) = self.conns.remove(&conn)
+            && let Some(stream) = gone.kill.filter(|_| kill)
+        {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Queue `bytes` for `conn` without waiting; a connection whose queue is full or gone is dropped.
+    fn send(&mut self, conn: u64, bytes: Vec<u8>) {
+        let failed = match self.conns.get(&conn) {
+            None => return,
+            Some(c) => matches!(c.out.try_send(bytes), Err(TrySendError::Full(_) | TrySendError::Disconnected(_))),
+        };
+        if failed {
+            log("a client that does not read its answers was dropped");
+            self.drop_conn(conn, true);
+        }
+    }
+
+    fn emit(&mut self, topic: Topic, member: &str, job: Option<&str>, value: &Value) {
+        self.seq += 1;
+        let seq = self.seq;
+        let mut lines = Vec::new();
+        for (id, conn) in &self.conns {
+            for sub in &conn.subs {
+                let wanted = match &sub.watch {
+                    Watch::Topics(topics) => topics.contains(&topic),
+                    Watch::Job(watched) => topic == Topic::Jobs && job == Some(watched.as_str()),
+                };
+                if wanted {
+                    lines.push((*id, proto::event(&sub.id, seq, topic, member, value.clone())));
+                }
+            }
+        }
+        for (id, line) in lines {
+            self.send(id, line);
+        }
+    }
+
+    fn emit_job(&mut self, index: usize) {
+        let value = self.jobs[index].json();
+        let id = self.jobs[index].id.clone();
+        self.emit(Topic::Jobs, "job", Some(&id), &value);
+    }
+
+    fn find(&self, id: &str) -> Option<usize> {
+        self.jobs.iter().position(|job| job.id == id)
+    }
+}
+
+/// What a connection remembers between its lines.
+#[derive(Default)]
+pub struct Session {
+    greeted: bool,
+    /// The connection ends after what is queued.
+    pub close: bool,
+}
+
+/// What a job does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Backup(Pair),
+    Reprovision(String),
+}
+
+/// Why a job was not accepted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    ShuttingDown,
+    Unsupported,
+    Busy(String),
+}
+
+enum Finish {
+    Cancelled,
+    Ended {
+        outcome: &'static str,
+        bytes: u64,
+        files: u64,
+        unreadable: u64,
+        snapshot: Option<String>,
+        repository: Option<&'static str>,
+    },
+}
+
+impl Finish {
+    fn failed() -> Finish {
+        Finish::Ended { outcome: "failed", bytes: 0, files: 0, unreadable: 0, snapshot: None, repository: None }
+    }
+}
+
+pub struct Daemon {
+    config: Config,
+    books: Books,
+    runner: Arc<dyn Runner>,
+    boot: u64,
+    started: u64,
+    can: Vec<&'static str>,
+    stop: AtomicBool,
+    /// One writer of the ledger at a time (a record is a read, an addition and a save).
+    books_lock: Mutex<()>,
+    state: Mutex<State>,
+}
+
+/// A line for the daemon's log (its standard error): fixed words and text that has been through `p_ermit::text`.
+pub fn log(text: &str) {
+    eprintln!("preserve serve: {text}");
+}
+
+fn unix(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Daemon {
+    /// A daemon over `config` and `books`. `engine` says whether jobs that write to a repository can run at all.
+    pub fn new(config: Config, books: Books, runner: Arc<dyn Runner>, engine: bool) -> Daemon {
+        let now = SystemTime::now();
+        let mut can = vec!["jobs"];
+        if engine {
+            can.extend(["backup", "reprovision"]);
+        }
+        Daemon {
+            config,
+            books,
+            runner,
+            boot: unix(now),
+            started: unix(now),
+            can,
+            stop: AtomicBool::new(false),
+            books_lock: Mutex::new(()),
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Admit a connection whose answers are queued on `out`: its number, or `None` at the limit.
+    pub fn register(&self, out: SyncSender<Vec<u8>>, kill: Option<UnixStream>) -> Option<u64> {
+        let mut state = self.lock();
+        if state.conns.len() >= MAX_CONNECTIONS {
+            return None;
+        }
+        state.next_conn += 1;
+        let id = state.next_conn;
+        state.conns.insert(id, Conn { out, kill, subs: Vec::new(), next_sub: 0 });
+        Some(id)
+    }
+
+    /// The connection is over: its subscriptions end with it (a job it started goes on).
+    pub fn unregister(&self, conn: u64) {
+        self.lock().drop_conn(conn, false);
+    }
+
+    /// A line was longer than a request may be: say so; the connection ends after it.
+    pub fn too_large(&self, conn: u64) {
+        self.refuse(conn, None, Code::TooLarge, None);
+    }
+
+    fn send(&self, conn: u64, bytes: Vec<u8>) {
+        self.lock().send(conn, bytes);
+    }
+
+    fn reply(&self, conn: u64, id: &str, result: Value) {
+        self.send(conn, answer_bytes(id, result));
+    }
+
+    fn refuse(&self, conn: u64, id: Option<&str>, code: Code, reason: Option<&str>) {
+        self.send(conn, proto::error(id, code, reason, None));
+    }
+
+    /// One line from `conn`: read it, and do what it asks.
+    pub fn handle_line(self: &Arc<Self>, conn: u64, session: &mut Session, line: &[u8]) {
+        let Line { id, request } = match proto::parse(line) {
+            Ok(line) => line,
+            Err(refused) => {
+                if refused.code == Code::Unsupported && refused.reason == "wrong-version" {
+                    session.close = true;
+                }
+                self.refuse(conn, refused.id.as_deref(), refused.code, Some(refused.reason));
+                return;
+            }
+        };
+        let id_ref = id.as_deref();
+        if let Request::Hello { client } = &request {
+            if session.greeted {
+                self.refuse(conn, id_ref, Code::BadRequest, Some("hello-again"));
+            } else {
+                session.greeted = true;
+                log(&format!("a client says hello: {}", p_reserve_core::text::for_log(client)));
+                self.send(conn, proto::hello(id_ref, env!("CARGO_PKG_VERSION"), &self.can));
+            }
+            return;
+        }
+        if !session.greeted {
+            self.refuse(conn, id_ref, Code::BadRequest, Some("hello-first"));
+            return;
+        }
+        let id = id.unwrap_or_default();
+        if self.stopping() {
+            self.refuse(conn, Some(&id), Code::ShuttingDown, None);
+            return;
+        }
+        match request {
+            Request::Hello { .. } => {}
+            Request::Status => self.status(conn, &id),
+            Request::Health => match self.health(&self.books.load()) {
+                Ok(health) => self.reply(conn, &id, health),
+                Err(()) => self.refuse(conn, Some(&id), Code::Failed, None),
+            },
+            Request::Targets => {
+                let targets: Vec<Value> =
+                    self.config.target.iter().map(|t| json!({"name": t.name, "open": false})).collect();
+                self.reply(conn, &id, json!({"targets": targets}));
+            }
+            Request::Sources => self.reply(conn, &id, json!({"sources": self.sources()})),
+            Request::Jobs => {
+                let state = self.lock();
+                let jobs: Vec<Value> = state.jobs.iter().map(JobRecord::json).collect();
+                drop(state);
+                self.reply(conn, &id, json!({"jobs": jobs}));
+            }
+            Request::Job { job } => {
+                let state = self.lock();
+                match state.find(&job) {
+                    Some(i) => {
+                        let value = state.jobs[i].json();
+                        drop(state);
+                        self.reply(conn, &id, json!({"job": value}));
+                    }
+                    None => {
+                        drop(state);
+                        self.refuse(conn, Some(&id), Code::NotFound, None);
+                    }
+                }
+            }
+            Request::Subscribe { topics } => self.subscribe(conn, &id, Watch::Topics(topics)),
+            Request::Attach { job } => self.attach(conn, &id, &job),
+            Request::Unsubscribe { subscription } => {
+                let mut state = self.lock();
+                let removed = state.conns.get_mut(&conn).is_some_and(|c| {
+                    let before = c.subs.len();
+                    c.subs.retain(|s| s.id != subscription);
+                    c.subs.len() != before
+                });
+                if removed {
+                    state.send(conn, answer_bytes(&id, json!({"unsubscribed": true})));
+                } else {
+                    state.send(conn, proto::error(Some(&id), Code::NotFound, None, None));
+                }
+            }
+            Request::Cancel { job } => self.cancel(conn, &id, &job),
+            Request::Backup { source, target } => {
+                let declared = self.config.pair.iter().any(|p| p.source == source && p.target == target);
+                let plan = Plan::Backup(Pair::new(source, target));
+                self.start_reply(conn, &id, if declared { Some(plan) } else { None });
+            }
+            Request::Reprovision { target } => {
+                let plan = self.config.target(&target).map(|_| Plan::Reprovision(target));
+                self.start_reply(conn, &id, plan);
+            }
+            Request::Unserved(_) => self.refuse(conn, Some(&id), Code::Unsupported, None),
+        }
+    }
+
+    fn start_reply(self: &Arc<Self>, conn: u64, id: &str, plan: Option<Plan>) {
+        let Some(plan) = plan else {
+            return self.refuse(conn, Some(id), Code::NotFound, None);
+        };
+        match self.start_job(plan, Some((conn, id))) {
+            Ok(_) => {}
+            Err(Refused::Busy(holder)) => {
+                self.send(conn, proto::error(Some(id), Code::Busy, None, Some(("job", json!(holder)))));
+            }
+            Err(Refused::ShuttingDown) => self.refuse(conn, Some(id), Code::ShuttingDown, None),
+            Err(Refused::Unsupported) => self.refuse(conn, Some(id), Code::Unsupported, None),
+        }
+    }
+
+    fn sources(&self) -> Vec<Value> {
+        self.config
+            .source
+            .iter()
+            .map(|s| {
+                let shown = p_reserve_core::text::escape_bytes_clipped(s.path.as_os_str().as_bytes(), 8192);
+                json!({"name": s.name, "path": shown.text, "escaped": shown.flagged > 0 || shown.clipped})
+            })
+            .collect()
+    }
+
+    /// The health answer for `ledger`, or `Err` (the cause is logged) where the ledger cannot be read or the
+    /// configuration's limits are not usable.
+    fn health(&self, ledger: &Result<Ledger, p_reserve_core::books::BooksError>) -> Result<Value, ()> {
+        let ledger = ledger.as_ref().map_err(|e| {
+            log(&format!("the ledger cannot be read: {}", p_reserve_core::text::for_log(&e.to_string())))
+        })?;
+        let health = assess_declared(&self.config, ledger, SystemTime::now())
+            .map_err(|e| log(&format!("the limits are not usable: {}", p_reserve_core::text::for_log(&e))))?;
+        let mut value = serde_json::to_value(&health).map_err(|_| ())?;
+        value["exit_code"] = json!(health.exit_code());
+        Ok(value)
+    }
+
+    fn status(&self, conn: u64, id: &str) {
+        // The ledger is read while the lock is held: whatever event the answer's `seq` covers has its entry in it.
+        let mut state = self.lock();
+        let Ok(health) = self.health(&self.books.load()) else {
+            state.send(conn, proto::error(Some(id), Code::Failed, None, None));
+            return;
+        };
+        let jobs: Vec<Value> = state.jobs.iter().map(JobRecord::json).collect();
+        let targets: Vec<Value> = self.config.target.iter().map(|t| json!({"name": t.name, "open": false})).collect();
+        let result = json!({
+            "daemon": {"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": self.started},
+            "can": self.can,
+            "targets": targets,
+            "sources": self.sources(),
+            "health": health,
+            "jobs": jobs,
+            "seq": state.seq,
+        });
+        state.send(conn, answer_bytes(id, result));
+    }
+
+    fn subscribe(&self, conn: u64, id: &str, watch: Watch) {
+        let mut state = self.lock();
+        let seq = state.seq;
+        let Some(c) = state.conns.get_mut(&conn) else { return };
+        if c.subs.len() >= MAX_SUBSCRIPTIONS {
+            state.send(conn, proto::error(Some(id), Code::Refused, Some("too-many-subscriptions"), None));
+            return;
+        }
+        c.next_sub += 1;
+        let sub = format!("s{}", c.next_sub);
+        c.subs.push(Sub { id: sub.clone(), watch });
+        state.send(conn, answer_bytes(id, json!({"subscription": sub, "seq": seq})));
+    }
+
+    fn attach(&self, conn: u64, id: &str, job: &str) {
+        let mut state = self.lock();
+        let Some(index) = state.find(job) else {
+            state.send(conn, proto::error(Some(id), Code::NotFound, None, None));
+            return;
+        };
+        let (seq, present) = (state.seq, state.jobs[index].json());
+        let Some(c) = state.conns.get_mut(&conn) else { return };
+        if c.subs.len() >= MAX_SUBSCRIPTIONS {
+            state.send(conn, proto::error(Some(id), Code::Refused, Some("too-many-subscriptions"), None));
+            return;
+        }
+        c.next_sub += 1;
+        let sub = format!("s{}", c.next_sub);
+        c.subs.push(Sub { id: sub.clone(), watch: Watch::Job(job.to_owned()) });
+        state.send(conn, answer_bytes(id, json!({"subscription": sub, "seq": seq, "job": present})));
+    }
+
+    /// `cancel`: answers at once. Honoured while the job has not started the engine; after that the engine cannot be
+    /// stopped, so the job ends with its real outcome and says `cancel_late`.
+    fn cancel(&self, conn: u64, id: &str, job: &str) {
+        let mut state = self.lock();
+        let Some(index) = state.find(job) else {
+            state.send(conn, proto::error(Some(id), Code::NotFound, None, None));
+            return;
+        };
+        let record = &mut state.jobs[index];
+        if record.state != JobState::Finished && !record.cancel_requested {
+            record.cancel_requested = true;
+            record.state = JobState::Cancelling;
+            state.emit_job(index);
+        }
+        let value = state.jobs[index].json();
+        state.send(conn, answer_bytes(id, json!({"job": value})));
+    }
+
+    /// Accept a job and run it: its identifier, or why not. The job runs on a thread of its own and goes on whatever
+    /// happens to the connection that asked. `asked_by` is that connection and its request: it is answered
+    /// (`accepted`, with the job) before the first event about the job is queued, so that it knows the job's name
+    /// when it reads of it.
+    pub fn start_job(self: &Arc<Self>, plan: Plan, asked_by: Option<(u64, &str)>) -> Result<String, Refused> {
+        let id = self.accept_job(&plan, asked_by)?;
+        self.spawn_job(&id, plan);
+        Ok(id)
+    }
+
+    /// The first half of [`Daemon::start_job`]: the job is on the list, `queued`, and holds its repository. A cancel that
+    /// comes now is a cancel before anything started.
+    fn accept_job(&self, plan: &Plan, asked_by: Option<(u64, &str)>) -> Result<String, Refused> {
+        if self.stopping() {
+            return Err(Refused::ShuttingDown);
+        }
+        if !self.can.contains(&"backup") {
+            return Err(Refused::Unsupported);
+        }
+        let (kind, target, source) = match plan {
+            Plan::Backup(pair) => (JobKind::Backup, pair.target.clone(), Some(pair.source.clone())),
+            Plan::Reprovision(target) => (JobKind::Reprovision, target.clone(), None),
+        };
+        let mut state = self.lock();
+        if let Some(holder) = state.holders.get(&target) {
+            return Err(Refused::Busy(holder.clone()));
+        }
+        state.next_job += 1;
+        let id = format!("j-{:08x}-{}", self.boot as u32, state.next_job);
+        state.jobs.push(JobRecord {
+            id: id.clone(),
+            kind,
+            target: target.clone(),
+            source,
+            state: JobState::Queued,
+            outcome: None,
+            started: unix(SystemTime::now()),
+            finished: None,
+            bytes: 0,
+            files: 0,
+            unreadable: 0,
+            snapshot: None,
+            repository: None,
+            cancel_requested: false,
+            engine_started: false,
+            cancel_late: false,
+        });
+        state.holders.insert(target, id.clone());
+        if let Some((conn, request)) = asked_by {
+            state.send(conn, answer_bytes(request, json!({"accepted": true, "job": id})));
+        }
+        let index = state.jobs.len() - 1;
+        state.emit_job(index);
+        Ok(id)
+    }
+
+    fn spawn_job(self: &Arc<Self>, id: &str, plan: Plan) {
+        let daemon = Arc::clone(self);
+        let job = id.to_owned();
+        let spawned = std::thread::Builder::new().name(format!("job-{id}")).spawn(move || daemon.run_job(&job, &plan));
+        if let Err(e) = spawned {
+            log(&format!("a job could not be started: {e}"));
+            self.finish(id, Finish::failed());
+        }
+    }
+
+    fn run_job(&self, id: &str, plan: &Plan) {
+        if catch_unwind(AssertUnwindSafe(|| self.work(id, plan))).is_err() {
+            // The marker was dropped with the panic and stays: the next start finds the job interrupted.
+            log("a job stopped on a fault of the program");
+            self.finish(id, Finish::failed());
+        }
+    }
+
+    fn work(&self, id: &str, plan: &Plan) {
+        self.set_running(id);
+        let (kind, pairs) = match plan {
+            Plan::Backup(pair) => (JobKind::Backup, vec![pair.clone()]),
+            Plan::Reprovision(target) => (
+                JobKind::Reprovision,
+                self.config
+                    .pair
+                    .iter()
+                    .filter(|p| p.target == *target)
+                    .map(|p| Pair::new(&p.source, &p.target))
+                    .collect(),
+            ),
+        };
+        let marker = match self.books.begin(&Job { id: id.to_owned(), kind, pairs, started: SystemTime::now() }) {
+            Ok(marker) => marker,
+            Err(e) => {
+                log(&format!("a job could not begin: {}", p_reserve_core::text::for_log(&e.to_string())));
+                return self.finish(id, Finish::failed());
+            }
+        };
+        if !self.enter_engine(id) {
+            // Cancelled before anything was stored: no ledger entry, and the marker goes.
+            let _ = marker.end();
+            return self.finish(id, Finish::Cancelled);
+        }
+        match plan {
+            Plan::Backup(pair) => {
+                let (run, summary) = match self.runner.backup(&self.config, pair) {
+                    Ok(summary) => (summary.run(), Some(summary)),
+                    Err(failure) => {
+                        log(&format!("backup {} -> {}: {}", pair.source, pair.target, failure.detail));
+                        (Run::ended(failure.outcome), None)
+                    }
+                };
+                let recorded = {
+                    let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    self.books.record(pair.clone(), run, SystemTime::now())
+                };
+                let ledger = match recorded {
+                    Ok(ledger) => ledger,
+                    Err(e) => {
+                        // The marker stays: the entry is not in the ledger, so the next start says so.
+                        log(&format!(
+                            "the ledger cannot be written: {}",
+                            p_reserve_core::text::for_log(&e.to_string())
+                        ));
+                        drop(marker);
+                        return self.finish(id, Finish::failed());
+                    }
+                };
+                if let Err(e) = marker.end() {
+                    log(&format!("a marker could not be removed: {}", p_reserve_core::text::for_log(&e.to_string())));
+                }
+                self.health_event(&ledger, pair);
+                let (bytes, files, snapshot) =
+                    summary.map_or((0, 0, None), |s| (s.added_bytes, s.files, Some(s.snapshot)));
+                self.finish(
+                    id,
+                    Finish::Ended {
+                        outcome: run.outcome.name(),
+                        bytes,
+                        files,
+                        unreadable: run.unreadable,
+                        snapshot,
+                        repository: None,
+                    },
+                );
+            }
+            Plan::Reprovision(target) => {
+                let result = self.runner.reprovision(&self.config, target);
+                // A reprovision records no run: the marker goes, the ledger is not touched.
+                if let Err(e) = marker.end() {
+                    log(&format!("a marker could not be removed: {}", p_reserve_core::text::for_log(&e.to_string())));
+                }
+                let (outcome, repository) = match result {
+                    Ok(state) => ("ok", Some(state)),
+                    Err(failure) => {
+                        log(&format!("reprovision {target}: {}", failure.detail));
+                        (failure.outcome.name(), None)
+                    }
+                };
+                self.finish(
+                    id,
+                    Finish::Ended { outcome, bytes: 0, files: 0, unreadable: 0, snapshot: None, repository },
+                );
+            }
+        }
+    }
+
+    fn set_running(&self, id: &str) {
+        let mut state = self.lock();
+        if let Some(i) = state.find(id)
+            && state.jobs[i].state == JobState::Queued
+        {
+            state.jobs[i].state = JobState::Running;
+            state.emit_job(i);
+        }
+    }
+
+    /// Whether the job may start the engine: not if a cancel came first. From here a cancel is late.
+    fn enter_engine(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        let Some(i) = state.find(id) else { return false };
+        if state.jobs[i].cancel_requested {
+            return false;
+        }
+        state.jobs[i].engine_started = true;
+        true
+    }
+
+    fn health_event(&self, ledger: &Ledger, pair: &Pair) {
+        let Ok(health) = assess_declared(&self.config, ledger, SystemTime::now()) else { return };
+        let Some(one) = health.pairs.iter().find(|p| p.source == pair.source && p.target == pair.target) else {
+            return;
+        };
+        if let Ok(value) = serde_json::to_value(one) {
+            self.lock().emit(Topic::Health, "pair", None, &value);
+        }
+    }
+
+    fn finish(&self, id: &str, how: Finish) {
+        let mut state = self.lock();
+        let Some(i) = state.find(id) else { return };
+        let job = &mut state.jobs[i];
+        match how {
+            Finish::Cancelled => job.outcome = Some("cancelled"),
+            Finish::Ended { outcome, bytes, files, unreadable, snapshot, repository } => {
+                job.outcome = Some(outcome);
+                job.bytes = bytes;
+                job.files = files;
+                job.unreadable = unreadable;
+                job.snapshot = snapshot;
+                job.repository = repository;
+                job.cancel_late = job.cancel_requested && job.engine_started;
+            }
+        }
+        job.state = JobState::Finished;
+        job.finished = Some(unix(SystemTime::now()));
+        let target = job.target.clone();
+        if state.holders.get(&target).is_some_and(|holder| holder == id) {
+            state.holders.remove(&target);
+        }
+        state.emit_job(i);
+        let finished = state.jobs.iter().filter(|j| j.state == JobState::Finished).count();
+        for _ in RECENT_JOBS..finished {
+            if let Some(oldest) = state.jobs.iter().position(|j| j.state == JobState::Finished) {
+                state.jobs.remove(oldest);
+            }
+        }
+    }
+}
+
+/// `answer`, or `too-large` where the result would not fit a message.
+fn answer_bytes(id: &str, result: Value) -> Vec<u8> {
+    let bytes = proto::answer(id, result);
+    if bytes.len() > MAX_MESSAGE + 1 { proto::error(Some(id), Code::TooLarge, None, None) } else { bytes }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::config::{PairConfig, SourceConfig, TargetConfig};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A runner that stays in the engine until the test lets it out: `entered` says the engine was started, `go`
+    /// ends it with a summary (`Ok`) or a failure (`Err`).
+    struct Gated {
+        entered: Mutex<Sender<()>>,
+        go: Mutex<Receiver<Result<BackupSummary, ()>>>,
+    }
+
+    impl Runner for Gated {
+        fn backup(&self, _config: &Config, _pair: &Pair) -> Result<BackupSummary, Failure> {
+            self.entered.lock().unwrap().send(()).unwrap();
+            match self.go.lock().unwrap().recv().unwrap() {
+                Ok(summary) => Ok(summary),
+                Err(()) => Err(crate::repo::plain("the repository said no")),
+            }
+        }
+
+        fn reprovision(&self, _config: &Config, _target: &str) -> Result<&'static str, Failure> {
+            Ok("initialised")
+        }
+    }
+
+    struct World {
+        _dir: tempfile::TempDir,
+        root: std::path::PathBuf,
+        daemon: Arc<Daemon>,
+        entered: Receiver<()>,
+        go: Sender<Result<BackupSummary, ()>>,
+    }
+
+    fn world_with(engine: bool) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let config = Config {
+            ledger: Some(root.join("state/ledger.prom")),
+            pair: ["a", "b"]
+                .map(|t| PairConfig { source: "home".into(), target: t.into(), freshness: Default::default() })
+                .into(),
+            target: ["a", "b"]
+                .map(|t| TargetConfig {
+                    name: t.into(),
+                    repository: "unused".into(),
+                    password_file: root.join("pw"),
+                    options: Default::default(),
+                })
+                .into(),
+            source: vec![SourceConfig { name: "home".into(), path: root.join("home") }],
+            ..Config::default()
+        };
+        let books = crate::write::open_books(&config, None).ok().unwrap();
+        let (entered_tx, entered) = channel();
+        let (go, go_rx) = channel();
+        let runner = Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx) };
+        World { _dir: dir, root, daemon: Arc::new(Daemon::new(config, books, Arc::new(runner), engine)), entered, go }
+    }
+
+    fn world() -> World {
+        world_with(true)
+    }
+
+    fn summary() -> BackupSummary {
+        BackupSummary { snapshot: "abc".into(), added_bytes: 10, unreadable: 0, files: 2 }
+    }
+
+    fn markers(w: &World) -> usize {
+        std::fs::read_dir(w.root.join("state/markers")).map_or(0, Iterator::count)
+    }
+
+    /// A client of the daemon without a socket: lines in, what was queued out.
+    struct Client {
+        daemon: Arc<Daemon>,
+        conn: u64,
+        session: Session,
+        out: Receiver<Vec<u8>>,
+    }
+
+    impl Client {
+        fn with_queue(daemon: &Arc<Daemon>, queue: usize) -> Client {
+            let (tx, out) = sync_channel(queue);
+            let conn = daemon.register(tx, None).unwrap();
+            let mut client = Client { daemon: Arc::clone(daemon), conn, session: Session::default(), out };
+            client.say(r#"{"schema_version":1,"type":"hello","client":"test"}"#);
+            client
+        }
+
+        fn new(daemon: &Arc<Daemon>) -> Client {
+            let client = Client::with_queue(daemon, QUEUE);
+            assert_eq!(client.next()["type"], "hello");
+            client
+        }
+
+        fn say(&mut self, line: &str) {
+            self.daemon.handle_line(self.conn, &mut self.session, line.as_bytes());
+        }
+
+        fn next(&self) -> Value {
+            serde_json::from_slice(&self.out.recv_timeout(WAIT).expect("a message")).unwrap()
+        }
+
+        fn ask(&mut self, line: &str) -> Value {
+            self.say(line);
+            self.next()
+        }
+
+        fn backup(&mut self, id: &str, target: &str) -> Value {
+            let line =
+                format!(r#"{{"schema_version":1,"type":"backup","id":"{id}","source":"home","target":"{target}"}}"#);
+            self.ask(&line)
+        }
+
+        fn job(&mut self, job: &str) -> Value {
+            let line = format!(r#"{{"schema_version":1,"type":"job","id":"j","job":"{job}"}}"#);
+            self.ask(&line)["result"]["job"].clone()
+        }
+
+        fn cancel(&mut self, job: &str) -> Value {
+            let line = format!(r#"{{"schema_version":1,"type":"cancel","id":"c","job":"{job}"}}"#);
+            self.ask(&line)
+        }
+
+        fn wait_finished(&mut self, job: &str) -> Value {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let record = self.job(job);
+                if record["state"] == "finished" {
+                    return record;
+                }
+                assert!(Instant::now() < deadline, "{record}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn accepted(reply: &Value) -> String {
+        assert_eq!(reply["result"]["accepted"], true, "{reply}");
+        reply["result"]["job"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_second_writing_job_on_a_repository_is_busy_and_names_the_job_that_holds_it() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let first = accepted(&client.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        let busy = client.backup("2", "a");
+        assert_eq!((busy["type"].clone(), busy["code"].clone()), ("error".into(), "busy".into()));
+        assert_eq!(busy["job"], first.as_str());
+        // another repository is free, and this one is again once its job has finished
+        let other = accepted(&client.backup("3", "b"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&first);
+        client.wait_finished(&other);
+        let again = accepted(&client.backup("4", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&again);
+    }
+
+    #[test]
+    fn a_subscriber_sees_the_whole_job_at_each_step_and_the_pairs_health_after_its_ledger_entry() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let sub = client.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["jobs","health"]}"#);
+        let seq = sub["result"]["seq"].as_u64().unwrap();
+        let reply = client.backup("1", "a");
+        assert_eq!(reply["type"], "answer");
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        let (mut steps, mut seqs) = (Vec::new(), Vec::new());
+        loop {
+            let event = client.next();
+            if event["topic"] == "health" {
+                // the entry is in the ledger before the event that says so
+                assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_some());
+                steps.push(format!("health:{}", event["pair"]["level"].as_str().unwrap()));
+            } else {
+                let job = &event["job"];
+                steps.push(job["state"].as_str().unwrap().to_owned());
+                if job["state"] == "finished" {
+                    assert_eq!(job["outcome"], "ok");
+                    assert_eq!(
+                        (job["bytes"].clone(), job["files"].clone(), job["snapshot"].clone()),
+                        (10.into(), 2.into(), "abc".into())
+                    );
+                    seqs.push(event["seq"].as_u64().unwrap());
+                    break;
+                }
+            }
+            seqs.push(event["seq"].as_u64().unwrap());
+        }
+        assert_eq!(steps, ["queued", "running", "health:ok", "finished"]);
+        assert!(seqs[0] > seq && seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seq} {seqs:?}");
+        assert_eq!(markers(&w), 0);
+    }
+
+    #[test]
+    fn a_cancel_before_the_engine_starts_stores_nothing_leaves_the_ledger_alone_and_frees_the_repository() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let plan = Plan::Backup(Pair::new("home", "a"));
+        let job = w.daemon.accept_job(&plan, None).unwrap();
+        let cancelled = client.cancel(&job);
+        assert_eq!(cancelled["result"]["job"]["state"], "cancelling", "{cancelled}");
+        w.daemon.spawn_job(&job, plan);
+        let done = client.wait_finished(&job);
+        assert_eq!(done["outcome"], "cancelled");
+        assert!(done.get("cancel_late").is_none() && done.get("snapshot").is_none(), "{done}");
+        assert!(w.entered.try_recv().is_err(), "the engine was started");
+        assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_none());
+        assert_eq!(markers(&w), 0);
+        let next = accepted(&client.backup("2", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&next);
+    }
+
+    #[test]
+    fn a_cancel_after_the_engine_started_ends_with_the_real_outcome_the_ledger_updated_and_cancel_late() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let job = accepted(&client.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        let cancelled = client.cancel(&job);
+        assert_eq!(cancelled["result"]["job"]["state"], "cancelling");
+        w.go.send(Ok(summary())).unwrap();
+        let done = client.wait_finished(&job);
+        assert_eq!((done["outcome"].clone(), done["cancel_late"].clone()), ("ok".into(), true.into()));
+        assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_some());
+        // a cancel of a finished job answers with its finished state; an unknown job is not found
+        assert_eq!(client.cancel(&job)["result"]["job"]["state"], "finished");
+        assert_eq!(client.cancel("j-nothing")["code"], "not-found");
+    }
+
+    #[test]
+    fn a_job_goes_on_when_its_connection_closes_and_a_failure_is_recorded_as_its_outcome() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let job = accepted(&client.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.daemon.unregister(client.conn);
+        drop(client);
+        w.go.send(Err(())).unwrap();
+        let mut other = Client::new(&w.daemon);
+        let done = other.wait_finished(&job);
+        assert_eq!(done["outcome"], "not-run");
+        let entry = *w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).unwrap();
+        assert_eq!(entry.last_outcome, Some(p_reserve_core::Outcome::NotRun));
+    }
+
+    #[test]
+    fn attach_gives_the_present_state_then_only_the_events_of_that_job() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let one = accepted(&client.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        let attached = client.ask(&format!(r#"{{"schema_version":1,"type":"attach","id":"t","job":"{one}"}}"#));
+        assert_eq!(attached["result"]["job"]["state"], "running", "{attached}");
+        assert_eq!(client.ask(r#"{"schema_version":1,"type":"attach","id":"t","job":"j-none"}"#)["code"], "not-found");
+        let two = accepted(&client.backup("2", "b"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        // events of `one` only, ending with its finish
+        loop {
+            let event = client.next();
+            if event["type"] == "answer" {
+                continue;
+            }
+            assert_eq!(event["job"]["job"], one.as_str(), "{event}");
+            if event["job"]["state"] == "finished" {
+                break;
+            }
+        }
+        client.wait_finished(&two);
+    }
+
+    #[test]
+    fn a_job_that_is_asked_for_but_cannot_be_done_is_refused_at_once() {
+        let none = world_with(false);
+        let mut client = Client::new(&none.daemon);
+        assert!(!none.daemon.can.contains(&"backup"));
+        assert_eq!(client.backup("1", "a")["code"], "unsupported");
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        assert_eq!(
+            client.ask(r#"{"schema_version":1,"type":"backup","id":"1","source":"home","target":"nope"}"#)["code"],
+            "not-found"
+        );
+        assert_eq!(
+            client.ask(r#"{"schema_version":1,"type":"reprovision","id":"1","target":"nope"}"#)["code"],
+            "not-found"
+        );
+        w.daemon.stop();
+        assert_eq!(client.backup("2", "a")["code"], "shutting-down");
+    }
+
+    #[test]
+    fn no_request_that_hands_a_peer_a_repositorys_contents_or_a_target_is_served_or_offered() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        for kind in
+            ["snapshots", "ls", "stat", "find", "read", "restore", "prune", "check", "verify", "target.from-site"]
+        {
+            let reply = client.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"1"}}"#));
+            assert_eq!(
+                (reply["type"].clone(), reply["code"].clone()),
+                ("error".into(), "unsupported".into()),
+                "{kind}"
+            );
+        }
+        for offered in ["browse", "restore", "prune", "check", "verify", "excludes", "schedule", "target.from-site"] {
+            assert!(!w.daemon.can.contains(&offered), "{offered}");
+        }
+    }
+
+    #[test]
+    fn a_line_before_hello_is_refused_and_a_second_hello_too() {
+        let w = world();
+        let mut raw = Client::with_queue(&w.daemon, QUEUE);
+        assert_eq!(raw.next()["type"], "hello");
+        let again = raw.ask(r#"{"schema_version":1,"type":"hello","client":"test"}"#);
+        assert_eq!((again["code"].clone(), again["reason"].clone()), ("bad-request".into(), "hello-again".into()));
+        // a connection that never said hello
+        let (tx, out) = sync_channel(QUEUE);
+        let conn = w.daemon.register(tx, None).unwrap();
+        let mut session = Session::default();
+        w.daemon.handle_line(conn, &mut session, br#"{"schema_version":1,"type":"status","id":"1"}"#);
+        let reply: Value = serde_json::from_slice(&out.recv_timeout(WAIT).unwrap()).unwrap();
+        assert_eq!((reply["code"].clone(), reply["reason"].clone()), ("bad-request".into(), "hello-first".into()));
+        // a hello of another version is unsupported and ends the connection
+        let mut other = Session::default();
+        w.daemon.handle_line(conn, &mut other, br#"{"schema_version":2,"type":"hello","client":"x"}"#);
+        let reply: Value = serde_json::from_slice(&out.recv_timeout(WAIT).unwrap()).unwrap();
+        assert_eq!(reply["code"], "unsupported");
+        assert!(other.close);
+    }
+
+    #[test]
+    fn status_says_what_the_daemon_can_do_the_health_of_the_pairs_the_jobs_and_the_event_number() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let status = client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"].clone();
+        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision"]));
+        assert_eq!(status["health"]["pairs"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            (status["health"]["level"].clone(), status["health"]["exit_code"].clone()),
+            ("critical".into(), 2.into())
+        );
+        assert_eq!(status["targets"], json!([{"name": "a", "open": false}, {"name": "b", "open": false}]));
+        assert_eq!(status["sources"][0]["name"], "home");
+        assert_eq!((status["seq"].clone(), status["jobs"].clone()), (0.into(), json!([])));
+        let health = client.ask(r#"{"schema_version":1,"type":"health","id":"2"}"#)["result"].clone();
+        assert_eq!(health, status["health"]);
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_is_dropped_and_the_others_and_the_jobs_are_not_held_up() {
+        let w = world();
+        let mut slow = Client::with_queue(&w.daemon, 1);
+        // the hello fills its queue of one; a subscription that then gets events is dropped, not waited for
+        slow.say(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["jobs"]}"#);
+        let mut fast = Client::new(&w.daemon);
+        let job = accepted(&fast.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        fast.wait_finished(&job);
+        assert!(w.daemon.lock().conns.contains_key(&fast.conn));
+        assert!(!w.daemon.lock().conns.contains_key(&slow.conn));
+    }
+
+    #[test]
+    fn only_the_last_hundred_finished_jobs_are_kept() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let first = accepted(&client.backup("0", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&first);
+        let mut last = first.clone();
+        for i in 1..=RECENT_JOBS {
+            last = accepted(&client.backup(&i.to_string(), "a"));
+            w.entered.recv_timeout(WAIT).unwrap();
+            w.go.send(Ok(summary())).unwrap();
+            client.wait_finished(&last);
+        }
+        let jobs = client.ask(r#"{"schema_version":1,"type":"jobs","id":"j"}"#)["result"]["jobs"].clone();
+        assert_eq!(jobs.as_array().unwrap().len(), RECENT_JOBS);
+        assert_eq!(jobs[RECENT_JOBS - 1]["job"], last.as_str());
+        assert_eq!(
+            client.ask(&format!(r#"{{"schema_version":1,"type":"job","id":"j","job":"{first}"}}"#))["code"],
+            "not-found"
+        );
+    }
+
+    #[test]
+    fn a_reprovision_is_a_job_that_names_what_it_found_and_records_no_run() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        let reply = client.ask(r#"{"schema_version":1,"type":"reprovision","id":"1","target":"a"}"#);
+        let job = accepted(&reply);
+        let done = client.wait_finished(&job);
+        assert_eq!((done["outcome"].clone(), done["repository"].clone()), ("ok".into(), "initialised".into()));
+        assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_none());
+        assert_eq!(markers(&w), 0);
+    }
+}

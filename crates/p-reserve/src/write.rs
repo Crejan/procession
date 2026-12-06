@@ -12,10 +12,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
-use p_reserve_core::marker::{Job, JobKind, MarkerDir};
-use p_reserve_core::textfile::Textfile;
-use p_reserve_core::{Ledger, Outcome, Pair, Run};
+use p_reserve_core::marker::{Job, JobKind};
+use p_reserve_core::{Outcome, Pair, Run};
 use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, read_secret};
@@ -117,36 +117,22 @@ fn emit<T: Serialize>(out: &mut impl Write, kind: &'static str, body: T) -> std:
     writeln!(out)
 }
 
-/// The configuration, the ledger, and the markers of one writing job's process.
+/// The configuration and the books (the ledger and the markers) of one writing job's process.
 struct Session {
     config: Config,
-    store: Textfile,
-    ledger: Ledger,
-    markers: MarkerDir,
+    books: Books,
 }
 
 impl Session {
-    /// Load the configuration and the ledger, make sure the ledger can be written before anything is backed up,
-    /// and turn the markers of jobs that never ended into `interrupted` entries.
+    /// Load the configuration, make sure the ledger can be written before anything is backed up, and turn the
+    /// markers of jobs that never ended into `interrupted` entries.
     fn open(options: &Options) -> Result<Session, Failure> {
         let config = Config::load(&options.config)
             .map_err(|e| plain(e.to_string()))?
             .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
-        let path = options.ledger.clone().unwrap_or_else(|| config.ledger_path().to_path_buf());
-        let store = Textfile::new(&path, config.prefix()).map_err(|e| plain(e.to_string()))?;
-        let mut ledger = store.load().map_err(|e| plain(e.to_string()))?;
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists()) {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o755)
-                .create(dir)
-                .map_err(|e| plain(format!("cannot make {}: {e}", dir.display())))?;
-        }
-        store.save(&ledger).map_err(|e| plain(format!("the ledger cannot be written: {e}")))?;
-        let markers = MarkerDir::new(config.marker_dir());
-        markers.recover(&mut ledger, &store).map_err(|e| plain(e.to_string()))?;
-        Ok(Session { config, store, ledger, markers })
+        let books = open_books(&config, options.ledger.as_deref())?;
+        books.recover().map_err(|e| plain(e.to_string()))?;
+        Ok(Session { config, books })
     }
 
     fn job(&self, kind: JobKind, pairs: Vec<Pair>) -> Job {
@@ -165,6 +151,15 @@ impl Session {
     }
 }
 
+/// The books of a configuration, with the ledger prepared (`ledger` replaces the configured path). Shared with the
+/// daemon, so that every program that runs a job keeps the books one way.
+pub(crate) fn open_books(config: &Config, ledger: Option<&std::path::Path>) -> Result<Books, Failure> {
+    let path = ledger.unwrap_or_else(|| config.ledger_path());
+    let books = Books::new(path, config.prefix(), config.marker_dir()).map_err(|e| plain(e.to_string()))?;
+    books.prepare().map_err(|e| plain(e.to_string()))?;
+    Ok(books)
+}
+
 /// How one pair ended, for the report.
 struct Done {
     pair: Pair,
@@ -176,7 +171,7 @@ struct Done {
 
 /// Back up one source into one target. The repository is opened for this pair alone: an engine's index does not hold
 /// what its own backup stored, so a second pair through it would store its blobs again.
-fn back_up(config: &Config, pair: &Pair) -> Result<BackupSummary, Failure> {
+pub(crate) fn back_up(config: &Config, pair: &Pair) -> Result<BackupSummary, Failure> {
     let source = config
         .source(&pair.source)
         .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
@@ -223,25 +218,24 @@ fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Res
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
-    let mut session = Session::open(options)?;
+    let session = Session::open(options)?;
     if session.config.pair.is_empty() {
         return Err(plain("the configuration declares no [[pair]]: there is nothing to back up"));
     }
     let pairs: Vec<Pair> = session.config.pair.iter().map(|p| Pair::new(&p.source, &p.target)).collect();
     let job = session.job(JobKind::Backup, pairs.clone());
-    let marker = session.markers.begin(&job).map_err(|e| plain(e.to_string()))?;
+    let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let mut done = Vec::new();
     for pair in pairs {
         let (run, snapshot, detail) = match back_up(&session.config, &pair) {
             Ok(summary) => (summary.run(), Some(summary.snapshot.clone()), None),
             Err(failure) => (Run::ended(failure.outcome), None, Some(failure.detail)),
         };
-        session.ledger.record(pair.clone(), run, SystemTime::now());
         // After every pair: a run that dies keeps what it had done, and the marker names the rest.
-        session.store.save(&session.ledger).map_err(|e| plain(format!("the ledger cannot be written: {e}")))?;
+        session.books.record(pair.clone(), run, SystemTime::now()).map_err(|e| plain(e.to_string()))?;
         done.push(Done { pair, run, snapshot, detail });
     }
-    marker.complete(&session.store, &session.ledger).map_err(|e| plain(e.to_string()))?;
+    marker.end().map_err(|e| plain(e.to_string()))?;
     let worst = Outcome::worst(done.iter().map(|d| d.run.outcome)).unwrap_or(Outcome::Ok);
     let code = match worst {
         Outcome::Ok | Outcome::Deferred => 0,
@@ -288,7 +282,7 @@ fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Res
 }
 
 #[cfg(feature = "engine-rustic")]
-fn initialise(target: &crate::config::TargetConfig, password: &str) -> Result<&'static str, Failure> {
+pub(crate) fn initialise(target: &crate::config::TargetConfig, password: &str) -> Result<&'static str, Failure> {
     use p_reserve_core::rustic::{Location, Reprovisioned, reprovision};
     let location = Location { repository: target.repository.clone(), options: target.options.clone() };
     Ok(match reprovision(&location, password)? {
@@ -298,7 +292,7 @@ fn initialise(target: &crate::config::TargetConfig, password: &str) -> Result<&'
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-fn initialise(_target: &crate::config::TargetConfig, _password: &str) -> Result<&'static str, Failure> {
+pub(crate) fn initialise(_target: &crate::config::TargetConfig, _password: &str) -> Result<&'static str, Failure> {
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
@@ -320,7 +314,7 @@ fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
         .filter(|p| p.target == target.name)
         .map(|p| Pair::new(&p.source, &p.target))
         .collect();
-    let marker = session.markers.begin(&session.job(JobKind::Reprovision, pairs)).map_err(|e| plain(e.to_string()))?;
+    let marker = session.books.begin(&session.job(JobKind::Reprovision, pairs)).map_err(|e| plain(e.to_string()))?;
     let result = initialise(target, &password);
     // Reprovision records no run: the marker goes, the ledger is not touched.
     marker.end().map_err(|e| plain(e.to_string()))?;

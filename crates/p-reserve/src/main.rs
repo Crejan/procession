@@ -1,11 +1,12 @@
 //! `preserve`: the command line of p-reserve.
 //!
-//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run` and
-//! `reprovision` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
+//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision` and
+//! `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
 
 mod config;
 mod health;
 mod repo;
+mod serve;
 mod write;
 
 use std::process::ExitCode;
@@ -20,8 +21,8 @@ struct Verb {
 const VERBS: &[Verb] = &[
     Verb {
         name: "serve",
-        summary: "run the daemon: scheduled backups, the socket the other front ends use",
-        implemented: false,
+        summary: "run the daemon: the socket the other front ends use, and its jobs",
+        implemented: true,
     },
     Verb { name: "run", summary: "back up the declared sources now", implemented: repo::HAS_ENGINE },
     Verb { name: "status", summary: "what is running, and what ran last", implemented: false },
@@ -104,6 +105,7 @@ fn main() -> ExitCode {
         ["restore", rest @ ..] => run_repo(repo::Verb::Restore, rest),
         ["run", rest @ ..] => run_write(write::Verb::Run, rest),
         ["reprovision", rest @ ..] => run_write(write::Verb::Reprovision, rest),
+        ["serve", rest @ ..] => ExitCode::from(serve::run(rest)),
         [verb, ..] if VERBS.iter().any(|known| known.name == *verb) => {
             eprintln!("preserve {verb}: not implemented yet");
             ExitCode::from(health::EXIT_USAGE)
