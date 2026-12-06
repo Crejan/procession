@@ -27,12 +27,25 @@ lists as chosen on this page.
 
 ## 2. Transport
 
+The same bytes cross one of two transports, and `config.json` says which
+([`../SPEC.md`](../SPEC.md) section 8)
+([`../adr/mac-holder-binds-each-request-to-pledge.md`](../adr/mac-holder-binds-each-request-to-pledge.md),
+"The transport"):
+
+| Transport | For |
+|---|---|
+| a socket to a child pledge starts | the holder in files, and the fake of the Mac holder |
+| XPC to the Mac holder's service | the key holder for a Mac |
+
+Sections 3 to 9 are version 1 over either.
+
+### The socket to a child
+
 - pledge starts the holder as a child process. Requests and replies cross one
   connection of a Unix stream socket that no path leads to: pledge writes a
   request to it, the holder writes the reply back. Nothing else carries a
   key, a signature or prompt words: no file, no argument, and no socket
-  another process can reach (`port-mg0`, plan section A, L1;
-  [`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md)).
+  another process can reach (`port-mg0`, plan section A, L1).
 - pledge makes the socket before it starts the holder, for each holder one of
   its own:
   1. it makes a directory of mode 0700 below its socket directory, under a
@@ -55,17 +68,41 @@ lists as chosen on this page.
   signature (chosen here).
 - The command line that starts a holder is not part of this protocol.
 - The holder in files checks no caller: its keys are files any program of the
-  account can read ([`../SPEC.md`](../SPEC.md) section 8).
-- A holder on a Mac reads the audit token the kernel gives for the connection
-  it accepted and serves the connection only if the process the token names
-  passes as pledge
-  ([`../adr/mac-holder-answers-only-an-allowed-caller.md`](../adr/mac-holder-answers-only-an-allowed-caller.md);
-  [`holder-for-a-mac.md`](holder-for-a-mac.md), "Who it answers"). Any other
-  connection it closes without a byte; the reason goes to standard error and
-  the holder ends with status 2, before it touches the keychain. pledge sees
-  the end of the connection before the version reply. **Built, not shown**,
-  and the kernel's published source says that the process a token names is
-  not always the one that made the connection (the same section).
+  account can read ([`../SPEC.md`](../SPEC.md) section 8). The fake answers
+  any caller. The key holder for a Mac does not take this transport.
+
+### XPC to the Mac holder's service
+
+- The holder is a `launchd` service of the person's session with two Mach
+  service names, `<holder identifier>.asking` and
+  `<holder identifier>.automatic`, one process each. pledge starts no
+  process: it connects to both.
+- **One frame per message.** Each XPC message is a dictionary with one key,
+  `frame`, whose value is data: exactly the bytes of one frame (section 3),
+  its length included. A message of any other form cancels the connection.
+  Both sides send with `xpc_connection_send_message`, never the reply form,
+  so that stop can follow a request; messages on one connection arrive in
+  order.
+- **The holder serves only messages XPC let through against pledge's
+  requirement**, which XPC checks against the sender of the message
+  (the ADR, "What identifies pledge"). A message that does not satisfy it is
+  never delivered, and the holder cancels that connection.
+- **pledge takes only what satisfies its requirement on the holder**, set on
+  each connection before anything is sent: its own team and the holder
+  identifier ([`../SPEC.md`](../SPEC.md) section 8). XPC checks what a side
+  receives, so pledge's first message, the version request, reaches whatever
+  serves the name; the reply of a program that does not satisfy the
+  requirement is dropped, and the connection ends.
+- pledge waits 10 seconds for the reply to the version request, in which
+  `launchd` starts the program. Where section 8 has pledge end the holder's
+  process, here it cancels the connection.
+- **The end of either side** is the connection's end, invalid or interrupted,
+  and section 7 holds: a holder that ended is a holder that died. pledge does
+  not connect to it again, although `launchd` would start the program again,
+  and sends nothing more on the connection.
+- The holder's lines of diagnosis go to its standard error and the unified
+  log, not through pledge. They never carry a private key, a key handle or a
+  signature.
 
 ## 3. Encoding
 

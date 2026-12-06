@@ -25,8 +25,9 @@ the site pins another release (section 4). The key holder for a Mac, with
 Secure Enclave keys and the presence check in hardware, is built
 ([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)), and so is the dialog
 program that shows a request ([`doc/dialog-for-a-mac.md`](doc/dialog-for-a-mac.md)).
-`pledge serve` starts them where `config.json` names them (section 8, "What
-`config.json` chooses"); without that it runs as before, with keys in files.
+`pledge serve` starts them, or reaches the holder's service, where
+`config.json` names them (section 8, "What `config.json` chooses"); without
+that it runs as before, with keys in files.
 Together they are checked only against the holder's fake and the dialog
 without a window: no approval has gone through pledge with a signed holder
 and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
@@ -740,7 +741,8 @@ limit, the directory and `--socket-dir`.
   a parser bug away from the keys. It does not protect against a reader that
   is taken over: the key holder signs what it is given.
 - **With a key holder that asks there are two of them** (ADR
-  `mac-process-split`): `pledge serve` starts the program twice, one process
+  `mac-process-split`): `pledge serve` starts the program twice, or connects
+  to the two services of the Mac holder (section 8), one process
   for the keys with a presence check and for the checks that end in no
   signature, one for the keys without. Each answers one call at a time, so a
   prompt that waits for the person holds up no automatic approval, no sign-in
@@ -918,14 +920,16 @@ release, and the commit.
 The first version of pledge with hardware keys is macOS: Secure Enclave
 (P-256), user presence (Touch ID or the login password) as the presence
 check, programs identified by code
-signature, native dialogs. That part is Swift, as separate programs: two key
-holders (one for the keys with a presence check, one for those without) and a
-dialog program in pledge's bundle that `pledge serve` starts, which holds no
-key and decides nothing (ADR `mac-process-split`). Key handles are kept in the
-keychain where only pledge's code signature, under the owner's developer
-identity, can read them (ADR
-`mac-key-handles-and-the-identity-on-the-same-mac`); every key is
-"after first unlock, this device only" (ADR `mac-keys-after-first-unlock`).
+signature, native dialogs. That part is Swift, as separate programs: a key
+holder in an app-like bundle with a Developer ID provisioning profile, run
+twice as a `launchd` service (one process for the keys with a presence check,
+one for those without, ADR `mac-process-split`), and a dialog program that
+`pledge serve` starts, which holds no key and decides nothing. The holder
+keeps its items in the data protection keychain under an access group of its
+own, which a program reaches only if the owner's developer identity signed it
+with that group and a profile that authorizes it (ADR
+`mac-holder-binds-each-request-to-pledge`); every key is "after first unlock,
+this device only" (ADR `mac-keys-after-first-unlock`).
 
 For development and for stage 1 of the approval system, pledge runs on Linux
 and macOS with keys in files, dialogs on a terminal, and programs identified
@@ -935,57 +939,93 @@ by path. That form protects nothing and says so when it starts.
 `pledge serve` uses is what `config.json` says, as it was read at the start:
 never a request, an argument of a client or a variable of the environment.
 
-| Member | Without it | With it |
-|---|---|---|
-| `key_holder` | the holder in files, `pledge key-holder`, and a presence check is a question on the terminal | that program, started twice (section 7), speaking [`doc/holder-protocol.md`](doc/holder-protocol.md) and saying that it asks |
-| `dialog` | a request is asked on the terminal | a request is shown by that program ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)); it needs `key_holder`, since the window can only decline |
+Without `key_holder` and `key_holder_service` the keys are in files, held by
+`pledge key-holder`, and a presence check is a question on the terminal.
 
-- Each is an absolute path, never looked up on a search path or beside
+| Member | With it |
+|---|---|
+| `key_holder` | that program, started twice (section 7), speaking [`doc/holder-protocol.md`](doc/holder-protocol.md) over a socket to a child and saying that it asks |
+| `key_holder_service` | a Mac only: the identifier of the Mac holder, whose two services pledge connects to (below); no program is started for a holder |
+| `dialog` | a request is shown by that program ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)) and not asked on the terminal; it needs `key_holder` or `key_holder_service`, since the window can only decline |
+
+- `key_holder_service` is a code signing identifier: letters, digits, dots and
+  hyphens. With `key_holder` as well, or on Linux, the start stops.
+- `key_holder` and `dialog` are each an absolute path, never looked up on a
+  search path or beside
   pledge. After its links are resolved the program is a regular file that can
   be run, owned by root and not writable by group or others, and so is every
   directory above it: the rule for `ssh-keygen` (section 3). So a program of
   the person's account can neither change what is started nor name one of its
   own making.
 - **What is named and cannot be used stops the start**: a program that is
-  missing or not trusted, a holder that does not start, speaks another
-  version or says that it asks nothing. pledge then serves nothing and never
+  missing or not trusted, a holder that does not start or cannot be reached,
+  speaks another version or says that it asks nothing. pledge then serves
+  nothing and never
   falls back to keys in files. A dialog program is looked at when pledge
   starts and started at the first request; if it cannot be started then, the
   request is refused (section 4, step 6).
-- Both programs are started without arguments and with an empty
-  environment.
-- With `key_holder` alone the dialogs stay on the terminal, for the owner
-  (ADR `mac-process-split`).
+- The programs `config.json` names are started without arguments and with an
+  empty environment.
+- With a holder and no `dialog` the dialogs stay on the terminal, for the
+  owner (ADR `mac-process-split`).
 - `config.json` is the person's file. A program that can write it can take
-  the two members out, and pledge then starts with keys in files, has none
+  these members out, and pledge then starts with keys in files, has none
   of the keys in the key holder, and says so at its start; it cannot make
-  pledge start a program of its own. Fixing the form in the build is not
-  built.
+  pledge start a program of its own, nor take a service that does not satisfy
+  pledge's requirement, which names pledge's own team. Fixing the form in the
+  build is not built.
 
-**Who the key holder answers** (ADR
-`mac-holder-answers-only-an-allowed-caller`, accepted 2026-12-03). pledge
-starts every holder with a listening Unix socket that no path leads to as
-its standard input, and speaks over the one connection the holder accepts
-([`doc/holder-protocol.md`](doc/holder-protocol.md) section 2). The holder in
-files takes that transport and checks no caller. The Mac holder takes it and
-serves the connection only if the process that the connection's audit token
-names passes as pledge: the holder's own uid, the holder's team and pledge's
-identifier (built into the holder, `CALLER_ID`), the hardened runtime, not
-ad-hoc signed, not debugged, none of the entitlements that let code in. Any
-other connection is closed without a byte and the holder ends with status 2,
-before the keychain. There is no list of other programs and no way to add
-one: another program is to reach a key only through pledge's sockets.
-**Built, not shown**: nothing of it has run on a Mac. And the kernel's
-published source says the token is that of the process that last used the
-connecting socket when the holder asks, not of the one that connected, so
-that a program that arranges this with an `exec` is expected to be answered
-([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md), "Who it answers");
-the operator decided on 2026-12-03 what binds the holder to pledge instead:
-on a Mac the holder becomes a `launchd` service reached over XPC, which
-checks each message against pledge's code signing requirement, and pledge
-checks the holder's the same way. The draft
-`mac-holder-binds-each-request-to-pledge` (proposed) works it out; it is not
-built, and the socket check above is replaced on a Mac when it is.
+**The Mac holder's service** (ADR `mac-holder-binds-each-request-to-pledge`,
+"pledge's side"). With `key_holder_service` `pledge serve` connects to
+`<identifier>.asking` and `<identifier>.automatic`; `launchd` starts the
+program at the first message.
+
+- At its start pledge reads its own team from its own signature. A pledge
+  without a team stops with `key_holder_service needs a pledge signed by a
+  team`.
+- On each of the two connections it sets, before anything is sent, the
+  requirement `anchor apple generic and certificate
+  leaf[field.1.2.840.113635.100.6.1.13] exists and certificate
+  leaf[subject.OU] = "<its own team>" and identifier "<holder identifier>"`.
+  So a service of the same name that another program of the account put there
+  is never taken for the holder. XPC checks what a side receives: the version
+  request, which carries nothing but the version, reaches such a service; its
+  reply is dropped and the start stops with `the key holder does not satisfy
+  its requirement`.
+- It sends version 1 on each and takes the reply within 10 seconds; the
+  holder must say that it asks.
+- Without the service (not installed, or pledge not in a session logged in at
+  the Mac, for example over `ssh`) pledge names it, says `the key holder
+  service is not there: it comes with the package, and is reached only from a
+  session logged in at the Mac`, and does not start.
+- A holder that ends while pledge runs is a holder that died
+  ([`doc/holder-protocol.md`](doc/holder-protocol.md) section 7): the pending
+  call fails, pledge does not connect again, and every later call fails until
+  `pledge serve` is started again.
+
+**Who the key holder answers** (the same ADR). Only pledge, with no list that
+grows and no way to add to it: another program is to reach a key only through
+pledge's sockets. XPC delivers the Mac holder only messages whose sender
+satisfies its requirement on pledge: a Developer ID Application certificate
+of the holder's team, pledge's identifier (built into the holder,
+`CALLER_ID`), and none of the entitlements that let code in; and the holder
+refuses a connection of another user. The requirement has no term for the
+hardened runtime, and by the operator's rule on notarization it does not ask
+for a notarized pledge: a pledge the team signed without the hardened runtime
+is answered. pledge is signed with it, and `ci/package/sign-mac.sh` refuses a
+pledge without it. The holder in files and the fake keep the socket pledge
+hands its child ([`doc/holder-protocol.md`](doc/holder-protocol.md) section 2)
+and check no caller.
+
+**Built, not shown.** pledge's side is built: the requirement, the
+connections, the frames, the end and the words above are tested on Linux
+against a model of libxpc, and the calls into libxpc and Security.framework
+(`src/holder_xpc.rs`) are only type-checked there for a Mac. None of it has
+run on a Mac. How far the holder's side is built,
+[`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md) says. The check counts as
+shown once the operator's hand test (piece 8 of the ADR's "The pieces to
+build, in order") is recorded; until then no automatic ceiling is raised on
+the strength of it.
 
 On a Linux server p-reserve logs in with a key file and pledge is not
 involved.
