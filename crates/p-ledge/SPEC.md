@@ -36,7 +36,7 @@ signature, a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, the command that takes the VPN certificate
 and, on a Mac, the profile it writes are built, and so is what ends the VPN key
-(sections 2 and 7); not built are the VPN key with a key holder and the renewal.
+(sections 2 and 7), under every form of keys; not built is the renewal.
 The profile has been checked on no Mac (section 7). The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
@@ -74,8 +74,10 @@ One key per purpose. A key is used for its purpose and nothing else.
 **The VPN key.** Beside these, a person whose site has a VPN has the key of
 their VPN certificate (`doc/approval-formats.md`, sections 12 and 14). With
 keys in files it is the one key pledge makes in its own process, not through
-the key holder: ECDSA P-256, kept as PKCS#8 in `vpn/key.pk8` in the state
+the key holder, under every form of keys, also where `config.json` names a key
+holder: ECDSA P-256, kept as PKCS#8 in `vpn/key.pk8` in the state
 directory (0600 in a directory of mode 0700, written atomically and synced).
+The key holder is never asked to make, keep or hand out it.
 It signs its own signing request and nothing else; the renewal, which is not
 built, will be its second use. On a Mac its bytes go into the PKCS#12 of the
 VPN profile (section 7), which is the only other place they are read for. Beside
@@ -87,9 +89,8 @@ first setup takes none that is there: see below). A
 `vpn/key.pk8` that is a symlink or no file, has another mode than 0600 or
 another owner, is no P-256 key in PKCS#8 or holds one of the four approval
 keys, or whose directory is not the person's alone, refuses a setup again
-(`bad-vpn-key`), and the terminal of `pledge serve` names it. With a key holder
-pledge makes none: where the VPN key lies there is open (ADR
-`vpn-profiles-on-a-mac`).
+(`bad-vpn-key`), and the terminal of `pledge serve` names it. A key holder
+changes none of this (ADR `vpn-profiles-on-a-mac`, "Where the VPN key lies").
 
 **What ends a VPN key.** An expiry ends none: a renewal keeps the key, and
 after a full expiry a setup again sends its request over the key pledge holds.
@@ -860,9 +861,7 @@ and not inside the JSON reader and the HMAC key.
    made (section 2, "Which keys are pledge's"; none: it goes on here, unless a
    `vpn/key.pk8` is there, which refuses a first setup, `already-exists`, section
    2 "What ends a VPN key"; each exactly one: "Setting pledge up again" below;
-   else refused, `already-exists`); for a bundle with `vpn`, whether there is a key holder,
-   in use or named in `config.json` as it lies there (`not-built`: where the
-   VPN key lies with one is open), and whether a `vpn/key.pk8` that is there
+   else refused, `already-exists`); for a bundle with `vpn`, whether a `vpn/key.pk8` that is there
    can be used (`bad-vpn-key`, section 2); whether the broker's TLS root and
    name can be used. `config.json` must not name another person, site, broker
    or anchor, must not be a symlink and must be readable. An anchor is
@@ -872,7 +871,8 @@ and not inside the JSON reader and the HMAC key.
    there is used (ADR `presence-for-acts-without-a-signature`). With keys in
    files it is the question on the terminal. With a holder that asks, the
    question comes first and the holder's check after it, with the words handed
-   in; neither alone is enough. Making the keys and signing the request ask
+   in; neither alone is enough. The holder's words name the four purposes only,
+   also for a bundle with `vpn`: the question names the VPN key. Making the keys and signing the request ask
    nothing more, since the connection key is one that does not ask;
 4. under the lock that every key is made and retired under: whether the command
    that asked is still there (else nothing is made), the keys as the holder
@@ -1006,8 +1006,8 @@ and prints the line that registers pact.
 of it. There is no command line for it yet. pledge serve, under the lock that a
 setup writes `vpn/` under:
 
-1. refuses with a key holder, in use or named in `config.json` as it lies there
-   (`not-built`: where the VPN key lies with one is open);
+1. asks nothing of a key holder, in use or named in `config.json`: the VPN key lies
+   in its file under every form of keys (section 2);
 2. reads `vpn/site.json` and the VPN key (`no-vpn` where there is no bundle's
    VPN or no VPN key; `bad-vpn-key` as in section 2);
 3. reads the file with `VpnCertificate::open`: the document, its site and

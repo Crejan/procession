@@ -8,7 +8,8 @@
 //! A pledge that is set up as the bundle says answers it with the keys there are ([`Case::Again`]).
 //!
 //! A bundle with `vpn` also gets a signing request over the VPN key (`vpn_key.rs`), which pledge makes where it holds
-//! none: the only key a setup again makes. With a key holder it is refused ([`Code::NotBuilt`]).
+//! none: the only key a setup again makes. It lies in `vpn/key.pk8` under every form of keys: the key holder is never
+//! asked to make, keep or hand out the VPN key.
 
 use std::fs;
 use std::io::Write as _;
@@ -108,8 +109,8 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     let file = STANDARD.decode(bundle).map_err(|_| Code::BadArguments)?;
     let bundle = SiteBundle::open(&file, &code).map_err(|e| code_of(&e))?;
     let content = bundle.content();
-    let (asked, members) = check(shared, content)?;
-    let asked_vpn = for_vpn(shared, content, &asked, &members)?;
+    let (asked, _) = check(shared, content)?;
+    let asked_vpn = for_vpn(shared, content, &asked)?;
     let plan = LinkPlan::new(&content.broker).map_err(|e| {
         say(&format!("the bundle's broker cannot be used: {e}"));
         Code::BadBundle
@@ -124,7 +125,7 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     }
     shared.reload_keys().map_err(|e| unavailable(&format!("the keys could not be listed: {e}")))?;
     let (case, members) = check(shared, content)?;
-    let vpn = for_vpn(shared, content, &case, &members)?;
+    let vpn = for_vpn(shared, content, &case)?;
     if case != asked || !vpn.same(&asked_vpn) {
         return Err(Code::Changed);
     }
@@ -134,15 +135,11 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     }
 }
 
-/// What the bundle's `vpn` comes to, with the configuration's members as they lie there; a refusal where pledge cannot
-/// make or use the VPN key. Nothing is made here.
-fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String, Value>) -> Result<ForVpn, Code> {
+/// What the bundle's `vpn` comes to, under every form of keys; a refusal where pledge cannot make or use the VPN key.
+/// Nothing is made here.
+fn for_vpn(shared: &Shared, content: &Content, case: &Case) -> Result<ForVpn, Code> {
     if content.vpn.is_none() {
         return Ok(ForVpn::No);
-    }
-    if shared.form != "files" || shared.holders.asks() || names_holder(members) {
-        say("the bundle has a VPN, and where the VPN key lies with a key holder is open: that is not built");
-        return Err(Code::NotBuilt);
     }
     if matches!(case, Case::Again(_)) {
         other_client_ca(shared, content)?;
@@ -175,23 +172,6 @@ fn other_client_ca(shared: &Shared, content: &Content) -> Result<(), Code> {
         "the bundle's VPN client CA is not the one pledge keeps for this person's VPN: retire the VPN key with `pledge keys retire vpn`, then set up again",
     );
     Err(Code::OtherAnchor)
-}
-
-/// Whether `config.json`'s members name a key holder.
-fn names_holder(members: &Map<String, Value>) -> bool {
-    ["key_holder", "key_holder_service"].iter().any(|member| members.get(*member).is_some_and(|value| !value.is_null()))
-}
-
-/// Whether the `config.json` that lies there names a key holder, which a pledge that runs with keys in files was not
-/// started with.
-pub(crate) fn names_a_holder(shared: &Shared) -> Result<bool, Code> {
-    let (members, running) = read_config(&shared.config_file())?;
-    let running_names = shared.approvals.config();
-    Ok(names_holder(&members)
-        || running.key_holder.is_some()
-        || running.key_holder_service.is_some()
-        || running_names.key_holder.is_some()
-        || running_names.key_holder_service.is_some())
 }
 
 /// Whether the key at `point` is `key`: the last part of a P-256 key's blob is its point.
@@ -412,8 +392,8 @@ pub(crate) fn words_again(person: &str, site: &str) -> String {
     format!("name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; none is made")
 }
 
-/// The words of the question, which say of the VPN key too whether it is made. With a `vpn` the keys are in files, so
-/// no holder is handed these.
+/// The words of the question, which say of the VPN key too whether it is made. A holder that asks is handed
+/// [`holder_words`] instead: its check is about the four keys.
 fn title(content: &Content, case: &Case, vpn: &ForVpn) -> String {
     let Content { person, site, .. } = content;
     match (case, vpn) {
@@ -435,8 +415,18 @@ fn title(content: &Content, case: &Case, vpn: &ForVpn) -> String {
     }
 }
 
+/// What the holder's own check is handed: the four keys only, as the holder knows no VPN key.
+fn holder_words(content: &Content, case: &Case) -> String {
+    let Content { person, site, .. } = content;
+    match case {
+        Case::First => words(person, site),
+        Case::Again(_) => words_again(person, site),
+    }
+}
+
 /// The one presence check of a setup (`adr/presence-for-acts-without-a-signature.md`). Keys in files: the question on
-/// the terminal is the check. A holder that asks: the question first, then the check with the words handed in.
+/// the terminal is the check. A holder that asks: the question first, which names the VPN key where the bundle has
+/// one, then the check with the words of [`holder_words`]; neither alone is enough.
 fn ask(
     shared: &Shared,
     content: &Content,
@@ -467,7 +457,7 @@ fn ask(
             Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
             Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),
         }
-        presence_within(shared, &words, &wait)
+        presence_within(shared, &holder_words(content, case), &wait)
     } else {
         presence_within(shared, question, &wait)
     }

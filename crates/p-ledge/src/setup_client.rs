@@ -49,9 +49,6 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
         "other-anchor" => {
             "an anchor in config.json (TLS root, approvals CA or SSH CA) is another one than the bundle's. Nothing was made, nothing was overwritten. The anchors say whom pledge believes: ask the administrator"
         }
-        "not-built" => {
-            "the bundle has a VPN, and where the VPN key lies with a key holder (on a Mac) is not decided: not built. Nothing was made. Ask the administrator for a bundle without a VPN"
-        }
         "bad-vpn-key" => {
             "vpn/key.pk8 in pledge's state directory cannot be used; the terminal of pledge serve says why. Nothing was made, and pledge makes no new key over it. Put the file back as pledge wrote it, or move it away and run the command again"
         }

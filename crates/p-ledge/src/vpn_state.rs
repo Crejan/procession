@@ -362,17 +362,13 @@ fn trust_for_vpn(shared: &Shared) -> std::result::Result<(), String> {
 ///
 /// # Errors
 ///
-/// A [`Code`]: `not-built` with a key holder, `no-vpn` where pledge holds no VPN of a bundle or no VPN key,
+/// A [`Code`]: `no-vpn` where pledge holds no VPN of a bundle or no VPN key,
 /// `bad-vpn-key`, `other-site`, `other-person`, `not-newer`, `bad-vpn-certificate` for any other check, `unavailable`
 /// where a file cannot be written.
 pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code> {
     let file = STANDARD.decode(args.file).map_err(|_| Code::BadArguments)?;
     // What a setup writes into `vpn/` it writes under this lock.
     let making = shared.making.lock().map_err(|_| Code::Unavailable)?;
-    if shared.form != "files" || shared.holders.asks() || crate::setup::names_a_holder(shared)? {
-        say("a key holder is in use, and where the VPN key lies with a key holder is open: that is not built");
-        return Err(Code::NotBuilt);
-    }
     let state = shared.state_dir();
     let unavailable = |what: &str, e: &dyn std::fmt::Display| {
         say(&format!("{what}: {e}"));

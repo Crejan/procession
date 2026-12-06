@@ -1136,7 +1136,6 @@ fn every_code_a_setup_is_refused_with_has_words_that_are_shown_whole() {
         Code::OtherSite,
         Code::OtherBroker,
         Code::OtherAnchor,
-        Code::NotBuilt,
         Code::BadVpnKey,
         Code::BadConfig,
         Code::PresenceDenied,
@@ -1245,18 +1244,30 @@ fn a_vpn_key_file_that_is_not_what_pledge_wrote_refuses_the_setup_and_stays() {
 }
 
 #[test]
-fn with_a_key_holder_a_bundle_with_a_vpn_is_not_built_and_makes_nothing() {
-    let (holder, _script) = ScriptedHolder::new();
+fn with_a_key_holder_the_vpn_key_lies_in_its_file_and_the_holder_is_asked_about_the_four_keys_only() {
+    let (holder, script) = ScriptedHolder::new();
     let asking = Rig::with_holder([YES], Box::new(holder));
-    // Keys in files at the start, and since then a holder named in the file.
+    script.push(Step::Yes);
+    // Keys in files at the start, and since then a holder named in the file: pledge serve runs as it started.
     let named = Rig::new([YES]);
     write_settings(&named.dir.path().join("config.json"), r#"{"key_holder":"/opt/p/holder"}"#);
-    for rig in [asking, named] {
-        let before = state(&rig);
-        assert_eq!(error(&setup(&rig, &vpn_bundle())), "not-built");
-        assert_eq!(state(&rig), before);
-        assert_eq!(rig.shown(), Vec::<String>::new());
+    for rig in [&asking, &named] {
+        let reply = setup(rig, &vpn_bundle());
+        assert_eq!(reply["result"], "ok", "{reply}");
+        stop(rig);
+        let file = rig.dir.path().join("vpn/key.pk8");
+        let meta = fs::metadata(&file).expect("the VPN key lies in its file");
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        let request = STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64");
+        assert_eq!(requested(&request), point_of(&file), "the request is over the key in the file");
+        assert!(rig.shown().iter().any(|text| text.contains("and the VPN key")), "{:?}", rig.shown());
+        assert!(rig.record().iter().any(|entry| entry["event"] == "vpn-key-created"));
     }
+    // The holder made the four keys and none other, and its own check names the four keys.
+    assert_eq!(asking.shared.keys.read().expect("keys").len(), 4);
+    let words =
+        "set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection";
+    assert_eq!(script.prompts(), [words]);
 }
 
 #[test]
@@ -1614,26 +1625,37 @@ fn an_older_certificate_is_not_taken_back_also_after_a_restart_and_a_failure_cha
 }
 
 #[test]
-fn without_a_vpn_of_a_bundle_or_with_a_key_holder_the_command_takes_nothing() {
+fn without_a_vpn_of_a_bundle_the_command_takes_nothing() {
     let file = br#"{"v":1,"type":"vpn-certificate","site":"harbor","person":"kim","chain":[]}"#.to_vec();
-    // Set up without a VPN.
     let rig = Rig::new([YES]);
     assert_eq!(setup(&rig, &bundle())["result"], "ok");
     stop(&rig);
     let before = state(&rig);
     assert_eq!(error(&take(&rig, &file)), "no-vpn");
     assert_eq!(state(&rig), before);
+}
 
-    // With a key holder, set up or named in the configuration.
-    let (holder, _script) = ScriptedHolder::new();
-    let asking = Rig::with_holder([YES], Box::new(holder));
-    let named = Rig::new([YES]);
-    write_settings(&named.dir.path().join("config.json"), r#"{"key_holder":"/opt/p/holder"}"#);
-    for rig in [asking, named] {
-        let before = state(&rig);
-        assert_eq!(error(&take(&rig, &file)), "not-built");
-        assert_eq!(state(&rig), before);
-    }
+#[test]
+fn with_a_key_holder_the_command_takes_the_certificate_for_the_key_in_the_file_and_writes_the_profile() {
+    let (holder, script) = ScriptedHolder::new();
+    let pki = Pki::new();
+    let host = FakeMac::a_mac();
+    let mut rig = Rig::with_holder([YES], Box::new(holder));
+    Arc::get_mut(&mut rig.shared).expect("not shared yet").host = Box::new(host.clone());
+    script.push(Step::Yes);
+    assert_eq!(setup(&rig, &vpn_bundle_of(&pki))["result"], "ok");
+    stop(&rig);
+    let key = rig.dir.path().join("vpn/key.pk8");
+    let reply = take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS, USERS]));
+    assert_eq!(reply["result"], "ok", "{reply}");
+    assert_eq!(
+        (&reply["data"]["profiles"], &reply["data"]["identities"]),
+        (&json!("written"), &json!([ADMINS, USERS]))
+    );
+    let profile = rig.dir.path().join("vpn/harbor.mobileconfig");
+    assert_eq!(fs::metadata(&profile).expect("the profile").permissions().mode() & 0o7777, 0o600);
+    assert!(rig.dir.path().join("vpn/certificate.json").exists());
+    assert!(host.log().iter().any(|line| line.starts_with("open ")), "{:?}", host.log());
 }
 
 /// A property list as pledge writes it, read back.

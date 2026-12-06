@@ -200,8 +200,6 @@ pub enum Code {
     OtherBroker,
     /// `setup`: an anchor in `config.json` is another one.
     OtherAnchor,
-    /// `setup`, `vpn.certificate`: pledge does not do that yet (with a key holder, a VPN).
-    NotBuilt,
     /// `setup`: what lies where the VPN key is kept cannot be used as it.
     BadVpnKey,
     /// `vpn.certificate`: pledge was not set up from a bundle with a VPN, or holds no VPN key.
@@ -252,7 +250,6 @@ impl Code {
             Self::OtherSite => "other-site",
             Self::OtherBroker => "other-broker",
             Self::OtherAnchor => "other-anchor",
-            Self::NotBuilt => "not-built",
             Self::BadVpnKey => "bad-vpn-key",
             Self::NoVpn => "no-vpn",
             Self::BadVpnCertificate => "bad-vpn-certificate",
