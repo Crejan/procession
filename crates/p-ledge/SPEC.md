@@ -1050,12 +1050,12 @@ Without `key_holder` and `key_holder_service` the keys are in files, held by
   empty environment.
 - With a holder and no `dialog` the dialogs stay on the terminal, for the
   owner (ADR `mac-process-split`).
-- `config.json` is the person's file. A program that can write it can take
-  these members out, and pledge then starts with keys in files, has none
-  of the keys in the key holder, and says so at its start; it cannot make
-  pledge start a program of its own, nor take a service that does not satisfy
-  pledge's requirement, which names pledge's own team. Fixing the form in the
-  build is not built.
+- `config.json` is the person's file. In a build from the checkout, a program
+  that can write it can take these members out, and pledge then starts with
+  keys in files, has none of the keys in the key holder, and says so at its
+  start; it cannot make pledge start a program of its own, nor take a service
+  that does not satisfy pledge's requirement, which names pledge's own team.
+  **The pledge of a release's package has the form fixed in its build** (below).
 
 **The Mac holder's service** (ADR `mac-holder-binds-each-request-to-pledge`,
 "pledge's side"). With `key_holder_service` `pledge serve` connects to
@@ -1085,6 +1085,25 @@ program at the first message.
   call fails, pledge does not connect again, and every later call fails until
   `pledge serve` is started again.
 
+**The package's form** (the operator's decision of 2026-12-02). A `pledge` that
+`ci/package/package.sh` built for a release on a Mac has the holder's identifier
+(`de.c-it-work.procession.pledge.holder`) and the dialog program's path
+(`/usr/local/libexec/pledge/pledge-dialog`) built in (`build.rs`:
+`PLEDGE_PACKAGE_HOLDER_ID` and `PLEDGE_PACKAGE_DIALOG`, both or neither, for a
+macOS target only; `src/package_form.rs`). It always uses the holder's two
+services and the dialog program, and does not start without them: the start
+stops as it does for a named holder or dialog that cannot be used (above), and
+never falls back to keys in files. `config.json` cannot turn that off or name
+another: `key_holder` in it, another `key_holder_service` or another `dialog`
+stops the start and names the member; the built-in value may stand there and
+changes nothing. The start says that the holder is the one built into the
+release. A build from the checkout, a build without a release and any other
+system have neither value, and `config.json` keeps the choice there. The
+package puts the programs there and loads the services
+([`doc/mvp-install.md`](../../doc/mvp-install.md), "What the package
+installs"). The unsigned archive's `pledge` has the form too, and has no team,
+so it does not start: the archive is what `sign-mac.sh` signs.
+
 **Who the key holder answers** (the same ADR). Only pledge, with no list that
 grows and no way to add to it: another program is to reach a key only through
 pledge's sockets. XPC delivers the Mac holder only messages whose sender
@@ -1103,7 +1122,11 @@ and check no caller.
 connections, the frames, the end and the words above are tested on Linux
 against a model of libxpc, and the calls into libxpc and Security.framework
 (`src/holder_xpc.rs`) are only type-checked there for a Mac. None of it has
-run on a Mac. How far the holder's side is built,
+run on a Mac. The package's form is tested on Linux (`src/package_form.rs`,
+`mac_form_tests.rs`: the built-in values, what `config.json` cannot do, the
+start that stops on a dialog that is not there); that a build for a Mac with
+`PLEDGE_PACKAGE_HOLDER_ID` set has them, and what the installed package does,
+is not shown. How far the holder's side is built,
 [`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md) says. The check counts as
 shown once the operator's hand test (piece 8 of the ADR's "The pieces to
 build, in order") is recorded; until then no automatic ceiling is raised on

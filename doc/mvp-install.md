@@ -349,15 +349,26 @@ workspace tests there first. The archive is unsigned, with the linker's
 ad-hoc signature only: no certificate and no Apple credential goes into
 GitHub. What a person's Mac takes is one of two:
 
-- **The signed package.** The operator signs copies of the three, with their
-  Developer ID and the hardened runtime, and makes one signed and notarized
-  package of them with `ci/package/sign-mac.sh` (below), published as the
-  release `mac-<tag>`. A person opens the package, and it installs the three
-  into `/usr/local/bin`.
+- **The signed package.** The operator signs copies of the three, the key
+  holder and the dialog program, with their Developer ID and the hardened
+  runtime, and makes one signed and notarized package of them with
+  `ci/package/sign-mac.sh` (below), published as the release `mac-<tag>`. A
+  person opens the package, and it installs the three into `/usr/local/bin`,
+  the key holder and the dialog program into `/usr/local/libexec/pledge` and
+  the property lists of the key holder's two launch agents into
+  `/Library/LaunchAgents` ("What the package installs", below).
 - **The unsigned archive**, as `build-mac.sh` made it, published as the
   release `mac-unsigned-<tag>`, which has the Mac wheel of the Python package
   `p_ermit` beside it ("The wheel", section 4). What is said below of the
   identifiers and of the keychain's trust holds for the signed programs only.
+
+The `pledge` of a release is built for the package: it has the key holder and
+the dialog program built in, and without them it does not start (below, "What
+the package installs"). That holds of the unsigned archive's `pledge` as well:
+it has no team, so `pledge serve` stops with `key_holder_service needs a pledge
+signed by a team`. The unsigned archive is what `sign-mac.sh` signs; a
+`pledge` to try without a package is built from the checkout, which keeps the
+choice with `config.json`.
 
 For one tag both can exist. `preserve` is built without its
 engine: `snapshots`, `ls` and `restore` answer that the build has no
@@ -402,7 +413,13 @@ team under another identifier meets the keychain's dialog
 so a release signed under another identifier would lose unasked access to
 the keys of the earlier one, and `preserve` its bound key and its Full Disk
 Access. The package has one of its own, `de.c-it-work.procession.pkg`, by
-which macOS knows another package of the three as the same one.
+which macOS knows another package of the three as the same one. The dialog
+program is signed under `de.c-it-work.procession.dialog`, and the key holder
+under `de.c-it-work.procession.pledge.holder`, which is the App ID of its
+profile and the name its two services carry (`.asking` and `.automatic`).
+These two never change either: the keys the holder makes lie in the keychain
+under the group `<team>.de.c-it-work.procession.pledge.holder`, and another
+identifier would lose them.
 
 **The digests.** Signing writes the signature into the file, so a signed
 binary's sha256 is not the one in the archive's `SHA256SUMS`. The
@@ -479,6 +496,44 @@ this one.
    If `rustc` is another version, install the one named
    (`rustup toolchain install <x.y.z> --profile minimal`) and start
    `build-mac.sh` with `RUSTUP_TOOLCHAIN=<x.y.z>` before `sh`.
+6. The key holder's App ID and profile, once (and again when the Developer ID
+   Application certificate is renewed, or the profile has expired: below). The
+   key holder is a program that only runs with a provisioning profile made for
+   its identifier, `de.c-it-work.procession.pledge.holder`. In a browser, at
+   `https://developer.apple.com/account`, signed in as the team's Account
+   Holder or an Admin: Certificates, Identifiers & Profiles.
+   - Identifiers, the plus button; App IDs, Continue; type App, Continue.
+     Description: `pledge holder release`. Bundle ID: Explicit, and
+     `de.c-it-work.procession.pledge.holder` typed out. Tick no capability.
+     Continue, Register. The list shows the identifier with ten characters
+     before it, the App ID prefix: it is the team's id. If it is another,
+     stop and tell the mayor.
+   - Profiles, the plus button. Under Distribution choose Developer ID (if it
+     asks for a platform, macOS), Continue. App ID: the one just made,
+     Continue. Certificate: the Developer ID Application certificate whose
+     name and expiry date are those of the identity that
+     `security find-identity -v -p codesigning` lists, Continue. Name:
+     `pledge holder release`. Generate, then Download. A file ending in
+     `.provisionprofile` is in the Downloads folder.
+   - Move it to a place that stays, in Terminal (this takes the newest such
+     file of Downloads; if you downloaded another since, move that one by
+     hand to the same path):
+
+     ```
+     HOLDER_PROFILE=$HOME/procession-archives/profiles/pledge-holder-release.provisionprofile
+     mkdir -p "$HOME/procession-archives/profiles"
+     mv "$(ls -t "$HOME"/Downloads/*.provisionprofile | head -n 1)" "$HOLDER_PROFILE"
+     ls -l "$HOLDER_PROFILE"
+     ```
+
+     Expect one line for the file, with its size. That path is what both
+     scripts take as `--holder-profile` (`<holder profile>` below). The profile is
+     not secret, and it is no part of the repository. `sign-mac.sh` reads it and
+     stops if it is another team's or has expired; the date it expires is the
+     last day a release can be signed with it, and a new one is made the same
+     way, with the same name and the same App ID.
+   Nothing else is made in the account: no device, no capability, no new
+   certificate.
 
 #### Per release
 
@@ -491,11 +546,14 @@ above. First the archive is built, then it is signed.
 **Building the archive.**
 
 ```
-sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name>
+sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --team <team> --holder-profile <holder profile>
 ```
 
 It publishes nothing, and builds nothing in `<main checkout>`: it clones the
 tag into `~/procession-archives/<tag>/mac-build/src` and builds there. The
+team and the profile go into the key holder it builds and the archive holds
+(`pledge-key-holder.app` with the profile in it, unsigned), beside the dialog
+program and the property lists of the two launch agents. The
 workspace tests and the three release builds take a while; how long is not
 measured. Expect, in this order:
 
@@ -514,12 +572,13 @@ measured. Expect, in this order:
    rustc <x.y.z> (...)
    <what cargo fetch prints, then the tests>
 == 6. in the clone: package.sh, then wheel.sh
-   <what package.sh prints: each build, then "packaged the commit <commit>" and the archive's entries>
+   <what package.sh prints: each build, then the build of the key holder and the dialog program ("== make program dialog release-agents ..."), then "packaged the commit <commit>" and the archive's entries>
    <maturin fetched from PyPI, its build, then the wheel's path; "SKIPPED: ... was not loaded" where the Mac's python3 is older than 3.12>
 == 7. what came out
    procession-<commit12>-arm64-darwin.tar.gz, both digests checked
    p_ermit-<version>+g<commit12>-cp312-abi3-macosx_<major>_<minor>_arm64.whl, its digest checked
-   BUILD-INFO: commit <commit>, release <tag>
+   BUILD-INFO: commit <commit>, release <tag>, package form: the key holder and the dialog built in
+   the key holder's bundle holds the profile <holder profile>
    pledge 0.0.0 (release <tag>, built from <commit12>)
 == 8. the unsigned archive of <tag>
    <home>/procession-archives/<tag>/mac-build/out/procession-<commit12>-arm64-darwin.tar.gz
@@ -550,7 +609,7 @@ workspace tests; `<name>` is what its result line shows after `test `, for
 example
 
 ```
-sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --skip-test a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open
+sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --team <team> --holder-profile <holder profile> --skip-test a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open
 ```
 
 It is for a test that cannot run on the Mac of the build and that the
@@ -581,7 +640,7 @@ fetched back from it, have the digests of step 8. To build once only, give `--pu
 **Signing.**
 
 ```
-sh <main checkout>/ci/package/sign-mac.sh <tag> --repo <owner>/<name> --team <team> --profile '<profile>'
+sh <main checkout>/ci/package/sign-mac.sh <tag> --repo <owner>/<name> --team <team> --profile '<profile>' --holder-profile <holder profile>
 ```
 
 It publishes nothing. Expect, in this order:
@@ -593,13 +652,18 @@ It publishes nothing. Expect, in this order:
    commit: <commit>
    archive: procession-<commit12>-arm64-darwin.tar.gz of <home>/procession-archives/<tag>/mac-build/out, both digests checked
    BUILD-INFO: that commit, release <tag>; built on this Mac, no attestation
+   the key holder: the profile in its bundle is <holder profile>, its entitlements are the release's three
 == 3. the identities of the team <team>
    programs: Developer ID Application: <company> (<team>)
    package:  Developer ID Installer: <company> (<team>)
-== 4. signing pledge pact preserve (codesign asks for the key of the first identity: Allow, never Always Allow)
+   the key holder's profile: team <team>, good until <date>
+== 4. signing pledge pact preserve, the dialog program and the key holder (codesign asks for the key of the first identity: Allow, never Always Allow)
    pledge: de.c-it-work.procession.pledge, team <team>, hardened runtime, timestamp <time>
    pact: de.c-it-work.procession.pact, team <team>, hardened runtime, timestamp <time>
    preserve: de.c-it-work.procession.preserve, team <team>, hardened runtime, timestamp <time>
+   pledge-dialog: de.c-it-work.procession.dialog, team <team>, hardened runtime, timestamp <time>
+   pledge-key-holder: de.c-it-work.procession.pledge.holder, team <team>, hardened runtime, timestamp <time>
+   pledge-key-holder: the release's three entitlements, the profile <holder profile> embedded
 == 5. what the signed pledge says it is
    pledge 0.0.0 (release <tag>, built from <commit12>)
 == 6. the package (pkgbuild asks for the key of the second identity: Allow, never Always Allow)
@@ -629,7 +693,7 @@ and Always Allow takes it away for good.
 
 | Who asks | When | For what |
 |---|---|---|
-| `codesign` | step 4, for each of the three programs | the private key of the Developer ID Application identity, to sign the program |
+| `codesign` | step 4, for each of the five (pledge, pact, preserve, the dialog program, the key holder) | the private key of the Developer ID Application identity, to sign the program |
 | `pkgbuild` | step 6 | the private key of the Developer ID Installer identity, to sign the package |
 | `notarytool` | step 7, if at all | the notary profile, which it stored itself |
 | `gh` | steps 2 and 9, if at all | its own login on GitHub |
@@ -694,6 +758,53 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 `package.sh` (`ci/package/README.md`). The first run of each, without
 `--publish`, is the hand check.
 
+#### What the package installs
+
+| Where | What | Owner, mode |
+|---|---|---|
+| `/usr/local/bin/pledge`, `pact`, `preserve` | the three programs, signed | root:wheel, 0755 |
+| `/usr/local/libexec/pledge/pledge-key-holder.app` | the key holder, a bundle with its profile in it, signed under `de.c-it-work.procession.pledge.holder` with the three entitlements | root:wheel, 0755 |
+| `/usr/local/libexec/pledge/pledge-dialog` | the dialog program, signed under `de.c-it-work.procession.dialog` | root:wheel, 0755 |
+| `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
+| `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
+
+`pledge` finds the holder through `launchd` by the two service names, and the
+dialog program by the path built into it; it looks at the dialog before it
+starts: root must own it and every directory above it, and neither group nor
+others may write there. `/usr/local` and `/usr/local/libexec` are root's on a
+Mac that has not been changed; where the person's account owns one of them,
+`pledge serve` stops with the directory named, and the owner of the Mac
+fixes that. The holder runs once per person who is logged in, in that
+person's session, and only when that person's `pledge` sends to it.
+
+At the installation the package's scripts run as root. `preinstall` ends the
+holder of an earlier release in the session of the person logged in at the
+Mac, and `postinstall` loads the two services there
+(`launchctl bootstrap gui/<uid> <property list>`); where nobody is logged in
+at the console, or loading fails, they say so and the services load at the
+next login. The scripts fail no installation.
+
+**Taking the package away.** In Terminal on that Mac:
+
+```
+sudo sh /usr/local/libexec/pledge/uninstall.sh
+```
+
+It ends the two services of the person logged in, removes the two property
+lists, the key holder, the dialog program and the three programs, and makes
+the system forget the package, and says `pledge package: removed.` It removes
+no key and no state: the person's keys stay in the keychain, where only a
+holder of this identifier reaches them, and pledge's state directory stays.
+
+**A new release** installs over the old one with the same two names, and the
+keys stay reached: the group is `<team>.de.c-it-work.procession.pledge.holder`
+and the profile of the new release is made for the same App ID. What an
+installed holder does once its profile has expired is not known: if the system
+then refuses to start it, `pledge serve` stops with `the key holder service is
+not there` or `the key holder closed the connection before the version reply`
+until a release with a new profile is installed. The date is in step 3 of
+`sign-mac.sh`'s output; make the new profile before it.
+
 #### What pledge and pact need there
 
 - pledge reads `config.json` in its state directory;
@@ -744,10 +855,20 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
   named and cannot be started stops it, and it never falls back to keys in
   files. The keys are then P-256 keys of the Secure Enclave, the three that
   ask need Touch ID or the login password at every signature, and a request
-  is approved by that touch, beside the window. The archive and the package
-  of a release do not hold the two programs yet, and the identifiers they
-  will be signed under are not fixed; until then they are built and signed by
-  hand ([`crates/p-ledge/doc/first-approval-on-a-mac.md`](../crates/p-ledge/doc/first-approval-on-a-mac.md)).
+  is approved by that touch, beside the window. That is the form of a build
+  from the checkout, whose choice `config.json` keeps; the first approval on
+  a Mac builds and signs the two programs by hand
+  ([`crates/p-ledge/doc/first-approval-on-a-mac.md`](../crates/p-ledge/doc/first-approval-on-a-mac.md)).
+  **A release's `pledge` has no such choice**: its key holder (the services of
+  `de.c-it-work.procession.pledge.holder`) and its dialog program
+  (`/usr/local/libexec/pledge/pledge-dialog`) are built into it. It always
+  uses them and does not start without them, and `config.json` cannot turn
+  that off: `key_holder` in it, another `key_holder_service` or another
+  `dialog` stops the start and names the member; the built-in values may stand
+  there and change nothing. The reason is that `config.json` is the person's
+  file, which any program of the same account can change: a `pledge` that
+  took its holder from it could be made to start with keys in files, which
+  any program of the account can read. "What the package installs", below.
 - The person makes the four keys with `pledge keys create delegation`,
   `confirmed`, `automatic` and `connection`, each answered in the terminal
   of `pledge serve`, or at the system's prompt where `key_holder` is set;

@@ -3,15 +3,21 @@
 # operator's Mac, in their own account, by hand, once per release, after ci/package/build-mac.sh built the archive there: the
 # keychain asks during it, and is answered with Allow, never with Always Allow. Nothing is built here. What the operator
 # does around it: doc/mvp-install.md, section 2.
-#   sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
+#   sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
 #   1. the work directory ~/procession-archives/TAG/mac, new or empty; nothing outside it is written by this script
 #   2. the archive build-mac.sh left in ~/procession-archives/TAG/mac-build/out, a copy of it: the digest, its own digests,
-#      its commit against the one GitHub's tag TAG points to, its release. It has no attestation: none is asked for
-#   3. the one Developer ID Application and the one Developer ID Installer identity of the team
-#   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back
+#      its commit against the one GitHub's tag TAG points to, its release, the package form of its pledge, and the key
+#      holder in it: its entitlements are the release's three and its profile is the file --holder-profile names.
+#      It has no attestation: none is asked for
+#   3. the one Developer ID Application and the one Developer ID Installer identity of the team; the key holder's profile is
+#      the team's and has not expired
+#   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back: pledge, pact, preserve,
+#      the dialog program, and the key holder's bundle with its entitlements, whose entitlements and profile are read back
 #   5. pledge --version of the signed copy names TAG
-#   6. the package of the three, signed, its signature read back
+#   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
+#      program in /usr/local/libexec/pledge, the two property lists of the holder's launch agents in /Library/LaunchAgents,
+#      and the scripts that load them at the installation
 #   7. the notary's Accepted, the staple, Gatekeeper's accepted
 #   8. the digest, taken after the staple, and the line for the site's pin
 #   9. only with --publish: the release mac-TAG with the package and its SHA256SUMS
@@ -27,6 +33,12 @@ export LC_ALL
 PROGRAMS="pledge pact preserve"
 # Never changed: the keychain trusts pledge by the team and this identifier.
 IDENTIFIERS=de.c-it-work.procession
+# What the package puts where pledge has it built in (crates/p-ledge/src/package_form.rs); ci/package/package.sh has the same lines
+# (ci/package/tests/run-tests.sh checks that they agree). The holder's code signing identifier is also its App ID's.
+HOLDER_ID=$IDENTIFIERS.pledge.holder
+DIALOG_ID=$IDENTIFIERS.dialog
+LIBEXEC=/usr/local/libexec/pledge
+HOLDER_PROGRAM=$LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
 WORKFLOW=.github/workflows/release.yml
 
 RC=2
@@ -47,11 +59,14 @@ trap 'stop "interrupted"' HUP INT TERM
 
 usage() {
   cat <<USAGE
-usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
+usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
   TAG                the release to sign: a tag release-* whose Mac archive ci/package/build-mac.sh built on this Mac
   --repo OWNER/NAME  the repository on GitHub that has the release
   --team TEAMID      the team of the two Developer ID identities in the keychain
   --profile NAME     the notary profile in the keychain (made once: xcrun notarytool store-credentials NAME)
+  --holder-profile PATH
+                     the Developer ID provisioning profile for the App ID of the key holder, the file build-mac.sh was given
+                     (doc/mvp-install.md, section 2): an absolute path
   --publish          publish the package as the release mac-TAG; without it nothing is published
   -h, --help         this text
 USAGE
@@ -100,13 +115,53 @@ field() { sed -n "s/^$1=//p" "$LOG/display" | head -n 1; }
 # json NAME: the string NAME of the notary's answer; empty if it has none.
 json() { plutil -extract "$1" raw -expect string -o - "$LOG/notary.json" 2> /dev/null || :; }
 
+# holder_entitlements FILE: the text plutil -p gives of the one property list the key holder carries: exactly its three
+# entitlements, every value built from the team and the holder's identifier (crates/p-ledge/adr/mac-holder-binds-each-request-to-pledge.md,
+# "The bundle and its profile"). Another entitlement, a missing one or another value makes it differ.
+holder_entitlements() {
+  group=$TEAM.$HOLDER_ID
+  plutil -p "$1" > "$LOG/entitlements.shown" 2>&1 || stop_with "$LOG/entitlements.shown" "$2: its entitlements are no property list"
+  cat > "$LOG/entitlements.wanted" <<WANTED
+{
+  "com.apple.application-identifier" => "$group"
+  "com.apple.developer.team-identifier" => "$TEAM"
+  "keychain-access-groups" => [
+    0 => "$group"
+  ]
+}
+WANTED
+  cmp -s "$LOG/entitlements.shown" "$LOG/entitlements.wanted" \
+    || stop_with "$LOG/entitlements.shown" "$2: its entitlements are not the release's three (com.apple.application-identifier and keychain-access-groups $group, com.apple.developer.team-identifier $TEAM)"
+}
+
+# read_back FILE NAME IDENTIFIER: the signature of FILE, read back: it verifies, and its identifier, team, authority, flags and
+# timestamp are the ones asked for. NAME is what the STOP lines call it, and the name of its logs.
+read_back() {
+  file=$1; p=$2; wanted=$3
+  codesign --verify --strict --verbose=2 "$file" > "$LOG/verify-$p" 2>&1 \
+    || stop_with "$LOG/verify-$p" "the signature of $p does not verify"
+  codesign --display --verbose=4 "$file" > "$LOG/display" 2>&1 || stop_with "$LOG/display" "codesign cannot show the signature of $p"
+  is=$(field Identifier)
+  [ "$is" = "$wanted" ] || stop_with "$LOG/display" "$p is signed under the identifier $is, not $wanted"
+  is=$(field TeamIdentifier)
+  [ "$is" = "$TEAM" ] || stop_with "$LOG/display" "$p is signed for the team $is, not $TEAM"
+  is=$(field Authority)
+  [ "$is" = "$APP_NAME" ] || stop_with "$LOG/display" "$p is signed by $is, not by $APP_NAME"
+  grep -q '^CodeDirectory .* flags=0x10000(runtime) ' "$LOG/display" \
+    || stop_with "$LOG/display" "$p is not signed with the hardened runtime and nothing else"
+  is=$(field Timestamp)
+  [ -n "$is" ] || stop_with "$LOG/display" "the signature of $p has no trusted timestamp"
+  echo "   $p: $wanted, team $TEAM, hardened runtime, timestamp $is"
+}
+
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' TEAM='' PROFILE='' PUBLISH=0
+TAG='' REPO='' TEAM='' PROFILE='' HOLDER_PROFILE='' PUBLISH=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
     --team) [ "$#" -ge 2 ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
     --profile) [ "$#" -ge 2 ] || stop "--profile needs a name"; PROFILE=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/sign-mac.sh --help)" ;;
@@ -114,7 +169,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$TAG" in
-  '') stop "which release? usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]" ;;
+  '') stop "which release? usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]" ;;
   *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
   release-?*) ;;
   *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
@@ -134,6 +189,11 @@ case "$PROFILE" in
   '') stop "--profile NAME is required" ;;
   -*|*[[:cntrl:]]*) stop "--profile takes the name of a notary profile" ;;
 esac
+case "$HOLDER_PROFILE" in
+  '') stop "--holder-profile PATH is required: the key holder's provisioning profile (doc/mvp-install.md, section 2)" ;;
+  /*) ;;
+  *) stop "--holder-profile takes an absolute path" ;;
+esac
 MAC=mac-$TAG
 
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
@@ -144,7 +204,7 @@ case "$GH" in /*) ;; *) stop "gh is not a program on the PATH" ;; esac
 # The system's tools only, never one of the same name from a directory of the account. gh was looked up before.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
-for tool in security codesign pkgbuild pkgutil xcrun spctl shasum plutil tar awk sed grep cut head cp cmp chmod mkdir ls; do
+for tool in security codesign pkgbuild pkgutil xcrun spctl shasum plutil tar awk sed grep cut head cp cmp chmod mkdir ls find date; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 for tool in notarytool stapler; do
@@ -152,6 +212,7 @@ for tool in notarytool stapler; do
 done
 case "${HOME:-}" in /*) ;; *) stop "HOME is not set" ;; esac
 [ -d "$HOME" ] || stop "HOME is not a directory"
+[ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
 
 # -- 1. the work directory ---------------------------------------------------------------------------------------------------
 WORK=$HOME/procession-archives/$TAG/mac
@@ -215,9 +276,32 @@ grep -qxF "commit: $COMMIT" "$UNPACKED/BUILD-INFO" \
   || stop "BUILD-INFO of $NAME.tar.gz does not name the commit GitHub's tag $TAG points to ($COMMIT); build it: $BUILD"
 grep -qxF "release: $TAG" "$UNPACKED/BUILD-INFO" \
   || stop "BUILD-INFO of $NAME.tar.gz does not say \"release: $TAG\": build-mac.sh did not make it; build it: $BUILD"
+# The pledge of a release has its key holder and its dialog program built in, and the archive holds both, unsigned.
+grep -qxF "package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog" "$UNPACKED/BUILD-INFO" \
+  || stop "BUILD-INFO of $NAME.tar.gz does not say \"package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog\": its pledge does not have them built in; build it: $BUILD"
+for f in libexec/pledge-key-holder.app/Contents/Info.plist libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder \
+  libexec/pledge-key-holder.app/Contents/embedded.provisionprofile libexec/pledge-key-holder.entitlements libexec/pledge-dialog \
+  libexec/agents/$HOLDER_ID.asking.plist libexec/agents/$HOLDER_ID.automatic.plist \
+  package/preinstall package/postinstall package/uninstall.sh; do
+  if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
+  grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
+done
+# The two things the operator made: the profile in the bundle is the file --holder-profile names, and the entitlements the
+# bundle will carry are the release's.
+cmp -s "$HOLDER_PROFILE" "$UNPACKED/libexec/pledge-key-holder.app/Contents/embedded.provisionprofile" \
+  || stop "the profile in the key holder's bundle is not the file $HOLDER_PROFILE: build the archive again with that file: $BUILD"
+holder_entitlements "$UNPACKED/libexec/pledge-key-holder.entitlements" "the key holder in $NAME.tar.gz"
+for role in asking automatic; do
+  plist=$UNPACKED/libexec/agents/$HOLDER_ID.$role.plist
+  [ "$(plutil -extract Label raw -expect string -o - "$plist" 2> /dev/null)" = "$HOLDER_ID.$role" ] \
+    && [ "$(plutil -extract Program raw -expect string -o - "$plist" 2> /dev/null)" = "$HOLDER_PROGRAM" ] \
+    && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = "$role" ] \
+    || stop "the property list of $HOLDER_ID.$role in $NAME.tar.gz does not name the label $HOLDER_ID.$role, the program $HOLDER_PROGRAM and the argument $role"
+done
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
 echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
+echo "   the key holder: the profile in its bundle is $HOLDER_PROFILE, its entitlements are the release's three"
 
 # -- 3. the identities -------------------------------------------------------------------------------------------------------
 LEFT="nothing was signed or published"
@@ -231,10 +315,20 @@ identity "Developer ID Installer" "$LOG/identities"
 PKG_IDENTITY=$ID_NAME
 echo "   programs: $APP_NAME"
 echo "   package:  $PKG_IDENTITY"
+# The key holder's profile is the team's and is good for a while longer: the system kills a holder whose profile it does not accept.
+security cms -D -i "$HOLDER_PROFILE" > "$LOG/holder-profile.plist" 2> "$LOG/holder-profile.err" \
+  || stop_with "$LOG/holder-profile.err" "security cannot read $HOLDER_PROFILE as a provisioning profile"
+is=$(plutil -extract TeamIdentifier.0 raw -expect string -o - "$LOG/holder-profile.plist" 2> /dev/null)
+[ "$is" = "$TEAM" ] || stop "the key holder's profile is of the team \"$is\", not $TEAM"
+EXPIRES=$(plutil -extract ExpirationDate raw -o - "$LOG/holder-profile.plist" 2> /dev/null)
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+awk -v e="$EXPIRES" -v n="$NOW" 'BEGIN { exit !(e ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ && e > n) }' \
+  || stop "the key holder's profile has expired or says no date (\"$EXPIRES\", now $NOW)"
+echo "   the key holder's profile: team $TEAM, good until $EXPIRES"
 
 # -- 4. the programs ---------------------------------------------------------------------------------------------------------
 LEFT="the programs are not all signed and checked; there is no package, and nothing was published"
-step 4 "signing $PROGRAMS (codesign asks for the key of the first identity: Allow, never Always Allow)"
+step 4 "signing $PROGRAMS, the dialog program and the key holder (codesign asks for the key of the first identity: Allow, never Always Allow)"
 for p in $PROGRAMS; do
   file=$WORK/signed/$p
   cp -X "$UNPACKED/bin/$p" "$file" || stop "cannot copy $p"
@@ -242,21 +336,28 @@ for p in $PROGRAMS; do
   # The hash, not the name: codesign takes a name that another identity's name contains.
   codesign --force --options runtime --timestamp --identifier "$IDENTIFIERS.$p" --sign "$APP_HASH" "$file" \
     > "$LOG/sign-$p" 2>&1 || stop_with "$LOG/sign-$p" "codesign did not sign $p"
-  codesign --verify --strict --verbose=2 "$file" > "$LOG/verify-$p" 2>&1 \
-    || stop_with "$LOG/verify-$p" "the signature of $p does not verify"
-  codesign --display --verbose=4 "$file" > "$LOG/display" 2>&1 || stop_with "$LOG/display" "codesign cannot show the signature of $p"
-  is=$(field Identifier)
-  [ "$is" = "$IDENTIFIERS.$p" ] || stop_with "$LOG/display" "$p is signed under the identifier $is, not $IDENTIFIERS.$p"
-  is=$(field TeamIdentifier)
-  [ "$is" = "$TEAM" ] || stop_with "$LOG/display" "$p is signed for the team $is, not $TEAM"
-  is=$(field Authority)
-  [ "$is" = "$APP_NAME" ] || stop_with "$LOG/display" "$p is signed by $is, not by $APP_NAME"
-  grep -q '^CodeDirectory .* flags=0x10000(runtime) ' "$LOG/display" \
-    || stop_with "$LOG/display" "$p is not signed with the hardened runtime and nothing else"
-  is=$(field Timestamp)
-  [ -n "$is" ] || stop_with "$LOG/display" "the signature of $p has no trusted timestamp"
-  echo "   $p: $IDENTIFIERS.$p, team $TEAM, hardened runtime, timestamp $is"
+  read_back "$file" "$p" "$IDENTIFIERS.$p"
 done
+# The dialog program, bare, under an identifier of its own.
+cp -X "$UNPACKED/libexec/pledge-dialog" "$WORK/signed/pledge-dialog" || stop "cannot copy pledge-dialog"
+chmod 0755 "$WORK/signed/pledge-dialog" || stop "cannot set the mode of pledge-dialog"
+codesign --force --options runtime --timestamp --identifier "$DIALOG_ID" --sign "$APP_HASH" "$WORK/signed/pledge-dialog" \
+  > "$LOG/sign-pledge-dialog" 2>&1 || stop_with "$LOG/sign-pledge-dialog" "codesign did not sign pledge-dialog"
+read_back "$WORK/signed/pledge-dialog" pledge-dialog "$DIALOG_ID"
+# The key holder's bundle, signed as a bundle with the entitlements the archive holds and the profile it carries: its
+# identifier is the holder's, which is also the App ID's.
+cp -R "$UNPACKED/libexec/pledge-key-holder.app" "$WORK/signed/pledge-key-holder.app" || stop "cannot copy the key holder's bundle"
+HOLDER=$WORK/signed/pledge-key-holder.app
+codesign --force --options runtime --timestamp --identifier "$HOLDER_ID" --entitlements "$UNPACKED/libexec/pledge-key-holder.entitlements" \
+  --sign "$APP_HASH" "$HOLDER" > "$LOG/sign-pledge-key-holder" 2>&1 || stop_with "$LOG/sign-pledge-key-holder" "codesign did not sign pledge-key-holder"
+read_back "$HOLDER" pledge-key-holder "$HOLDER_ID"
+# What the signature carries, not what was meant to go into it.
+codesign --display --entitlements :- "$HOLDER" > "$LOG/entitlements.signed" 2> "$LOG/entitlements.err" \
+  || stop_with "$LOG/entitlements.err" "codesign cannot show the entitlements of pledge-key-holder"
+holder_entitlements "$LOG/entitlements.signed" "the signed pledge-key-holder"
+cmp -s "$HOLDER_PROFILE" "$HOLDER/Contents/embedded.provisionprofile" \
+  || stop "the signed pledge-key-holder does not carry the profile $HOLDER_PROFILE"
+echo "   pledge-key-holder: the release's three entitlements, the profile $HOLDER_PROFILE embedded"
 
 # -- 5. the version ----------------------------------------------------------------------------------------------------------
 LEFT="there is no package, and nothing was published"
@@ -272,16 +373,35 @@ echo "   $SAYS"
 LEFT="there is no signed and checked package, and nothing was published"
 step 6 "the package (pkgbuild asks for the key of the second identity: Allow, never Always Allow)"
 BIN=$WORK/payload/usr/local/bin
-mkdir "$WORK/payload" "$WORK/payload/usr" "$WORK/payload/usr/local" "$BIN" || stop "cannot make $BIN"
+PAYLOAD_LIBEXEC=$WORK/payload$LIBEXEC
+AGENTS=$WORK/payload/Library/LaunchAgents
+mkdir "$WORK/payload" "$WORK/payload/usr" "$WORK/payload/usr/local" "$BIN" "$WORK/payload/usr/local/libexec" "$PAYLOAD_LIBEXEC" \
+  "$WORK/payload/Library" "$AGENTS" "$WORK/scripts" || stop "cannot make the payload"
 for p in $PROGRAMS; do
   cp -X "$WORK/signed/$p" "$BIN/$p" || stop "cannot copy the signed $p"
   chmod 0755 "$BIN/$p" || stop "cannot set the mode of the signed $p"
 done
-chmod 0755 "$WORK/payload" "$WORK/payload/usr" "$WORK/payload/usr/local" "$BIN" || stop "cannot set the modes of the payload"
+# The key holder and the dialog program where pledge has them built in, the property lists where launchd looks, and the
+# scripts that load the two services at the installation and take the package away.
+cp -X "$WORK/signed/pledge-dialog" "$PAYLOAD_LIBEXEC/pledge-dialog" || stop "cannot copy the signed pledge-dialog"
+cp -R "$WORK/signed/pledge-key-holder.app" "$PAYLOAD_LIBEXEC/pledge-key-holder.app" || stop "cannot copy the signed key holder"
+cp -X "$UNPACKED/package/uninstall.sh" "$PAYLOAD_LIBEXEC/uninstall.sh" || stop "cannot copy uninstall.sh"
+for role in asking automatic; do
+  cp -X "$UNPACKED/libexec/agents/$HOLDER_ID.$role.plist" "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot copy the property list of $role"
+  chmod 0644 "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot set the mode of the property list of $role"
+done
+for f in preinstall postinstall; do
+  cp -X "$UNPACKED/package/$f" "$WORK/scripts/$f" || stop "cannot copy $f"
+  chmod 0755 "$WORK/scripts/$f" || stop "cannot set the mode of $f"
+done
+chmod 0755 "$PAYLOAD_LIBEXEC/pledge-dialog" "$PAYLOAD_LIBEXEC/uninstall.sh" || stop "cannot set the modes of the libexec files"
+# Every directory of the payload: root's to write only (recommended gives them to root:wheel).
+find "$WORK/payload" -type d -exec chmod 0755 {} + || stop "cannot set the modes of the payload's directories"
 PKG=procession-$TAG-arm64.pkg
 FILE=$WORK/release/$PKG
-# recommended: root:wheel for what goes into the system. No --scripts: nothing runs at the installation.
-pkgbuild --root "$WORK/payload" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
+# recommended: root:wheel for what goes into the system. The scripts of the package: preinstall ends an earlier release's
+# holder, postinstall loads the two services into the session of the person who is logged in (crates/p-ledge/mac/package).
+pkgbuild --root "$WORK/payload" --scripts "$WORK/scripts" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
   --sign "$PKG_IDENTITY" --timestamp "$FILE" > "$LOG/pkgbuild" 2>&1 || stop_with "$LOG/pkgbuild" "pkgbuild did not make the package"
 pkgutil --check-signature "$FILE" > "$LOG/package" 2>&1 || stop_with "$LOG/package" "the signature of the package does not check"
 awk -v want="1. $PKG_IDENTITY" '{ sub(/^ +/, "") } $0 == want { found = 1 } END { exit !found }' "$LOG/package" \

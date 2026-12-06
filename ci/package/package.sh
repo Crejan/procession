@@ -12,7 +12,8 @@
 # and in the archive, under one directory of the same name:
 #   BUILD-INFO                      the commit, the release if it is one, each binary with its package and features and the settings keys it
 #                                   accepts, the toolchain, the machine; on darwin also macOS, Xcode, the SDK, the
-#                                   deployment target, and that the binaries carry only the linker's ad-hoc signature
+#                                   deployment target, and that the binaries carry only the linker's ad-hoc signature; for a
+#                                   release on darwin the line "package form: holder ..., dialog ...", which pledge has built in
 #   SHA256SUMS                      the digests of the files below
 #   bin/<binary>                    mode 0755
 #   contrib/<crate>/<file>          units and example files, under the crate they lie in, mode 0644
@@ -29,6 +30,14 @@ ALL_BINS="player page porter pledge pact probe prover p-usher place plumber pres
 LINUX_DEFAULT="player page preserve"
 # darwin: what the person's Mac runs; the default and the only binaries darwin takes.
 DARWIN_BINS="pledge pact preserve"
+# A release's pledge on a Mac has its key holder and its dialog program built in (crates/p-ledge/src/package_form.rs): the
+# holder identifier the release is signed under and the dialog's place, which ci/package/sign-mac.sh and the package keep
+# (sign-mac.sh has the same lines; ci/package/tests/run-tests.sh checks that they agree).
+MAC_CALLER_ID=de.c-it-work.procession.pledge
+MAC_HOLDER_ID=de.c-it-work.procession.pledge.holder
+MAC_LIBEXEC=/usr/local/libexec/pledge
+MAC_DIALOG=$MAC_LIBEXEC/pledge-dialog
+MAC_HOLDER_PROGRAM=$MAC_LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -44,6 +53,12 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
   --out DIR     where the archive and SHA256SUMS go (default: target/package in the checkout)
   --release TAG the release this is: a tag of the packaged commit (default: the tag release-* of that commit if it has
                 exactly one; none: the binaries say that they are no release)
+  --team TEAMID, --holder-profile PATH
+                for a release's pledge on a Mac, and only then, both: the team of the Developer ID the release is signed
+                with, and the Developer ID provisioning profile for the App ID of the key holder
+                ($MAC_HOLDER_ID). The archive then also holds the key holder (the bundle with that profile in it, its
+                entitlements), the dialog program and the property lists of the holder's two launch agents, which
+                sign-mac.sh signs and packs; pledge has them built in
   --offline     pass --offline to cargo (the crates are fetched already)
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
                 archive's name says the system
@@ -136,6 +151,14 @@ fact() {
   eval "$name=\$out"
 }
 
+# package_form SYSTEM RELEASE BINS: what the pledge of that build has built in (crates/p-ledge/src/package_form.rs), as one line,
+# the key holder's identifier and the dialog program's path; nothing where it has none. Only the pledge of a release on darwin
+# has them; a build without a release and a build for another system keeps the choice with config.json.
+package_form() {
+  [ "$1" = darwin ] && [ -n "$2" ] || return 0
+  case " $3 " in *" pledge "*) echo "$MAC_HOLDER_ID $MAC_DIALOG" ;; esac
+}
+
 # sum256 FILE...: "digest  name" lines, as sha256sum writes them.
 sum256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
@@ -146,12 +169,16 @@ OUT=
 OFFLINE=
 RELEASE=
 ANY_OS=0
+TEAM=
+HOLDER_PROFILE=
 BINS=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --out) [ "$#" -ge 2 ] || stop "--out needs a directory"; OUT=$2; shift 2 ;;
     --offline) OFFLINE=--offline; shift ;;
     --release) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--release needs a tag"; RELEASE=$2; shift 2 ;;
+    --team) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "unknown option: $1 (sh ci/package/package.sh --help)" ;;
@@ -212,6 +239,22 @@ for bin in $BINS; do
   for f in $CONTRIB; do [ -f "$f" ] || stop "the commit $SHORT has no $f, which ships with $bin"; done
 done
 RELEASE=$(release_of "$COMMIT" "$RELEASE") || exit 2
+# The package form: a release's pledge on a Mac always uses the key holder and the dialog program at their fixed places and
+# does not start without them; config.json cannot turn that off. A build without a release, and any other system, has
+# neither: the choice stays with config.json. The archive then holds the holder and the dialog program as well.
+FORM=$(package_form "$SYSTEM" "$RELEASE" "$BINS")
+FORM_HOLDER=${FORM% *} FORM_DIALOG=${FORM#* }
+if [ -n "$FORM_HOLDER" ]; then
+  [ -n "$TEAM" ] && [ -n "$HOLDER_PROFILE" ] \
+    || stop "the pledge of a release on a Mac has its key holder built in, and the archive holds it: give --team TEAMID and --holder-profile PATH"
+  printf '%s\n' "$TEAM" | LC_ALL=C grep -qx '[A-Z0-9]\{10\}' || stop "--team is the team's id: ten capital letters or digits"
+  case "$HOLDER_PROFILE" in /*) ;; *) stop "--holder-profile is an absolute path" ;; esac
+  [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] \
+    || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
+  for tool in make swiftc; do command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed: the key holder and the dialog program are built with it"; done
+else
+  [ -z "$TEAM$HOLDER_PROFILE" ] || stop "--team and --holder-profile are for the pledge of a release on a Mac, and none is built here"
+fi
 [ -n "$OUT" ] || OUT=$TOP/target/package
 mkdir -p "$OUT" || stop "cannot make $OUT"
 OUT=$(cd "$OUT" && pwd -P)
@@ -243,6 +286,7 @@ INFO=$WORK/$NAME/BUILD-INFO
   echo "cargo: $(cargo --version)"
   echo "profile: release, --locked"
   if [ "$SYSTEM" = darwin ]; then echo "signature: the linker's ad-hoc one only; sign before use (doc/mvp-install.md)"; fi
+  if [ -n "$FORM_HOLDER" ]; then echo "package form: holder $FORM_HOLDER, dialog $FORM_DIALOG"; fi
 } > "$INFO"
 for bin in $BINS; do
   spec "$bin"
@@ -251,8 +295,9 @@ for bin in $BINS; do
   [ -z "$FEATURES" ] || set -- "$@" --features "$FEATURES"
   echo "== cargo $*"
   # PROBE_BUILT_FROM: probe, page, player and pledge say which commit they were built from; given here so that it does not depend on git at build time.
-  # PLEDGE_RELEASE: the release pledge says it is; empty for none.
-  PROBE_BUILT_FROM=$SHORT PLEDGE_RELEASE=$RELEASE cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
+  # PLEDGE_RELEASE: the release pledge says it is; empty for none. PLEDGE_PACKAGE_*: the package form of pledge, empty for
+  # none, whatever the environment of this run holds.
+  PROBE_BUILT_FROM=$SHORT PLEDGE_RELEASE=$RELEASE PLEDGE_PACKAGE_HOLDER_ID=$FORM_HOLDER PLEDGE_PACKAGE_DIALOG=$FORM_DIALOG cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
   BAD=$(forbidden_in "$MESSAGES")
   [ -z "$BAD" ] || fail "the build of $bin has a feature that must not be packaged: $BAD"
   EXE=$(executable_in "$MESSAGES" "$bin") || fail "cannot tell where cargo put the binary $bin"
@@ -273,6 +318,27 @@ for bin in $BINS; do
   done
 done
 
+# -- the key holder and the dialog program of a release's pledge on a Mac: built from the commit's own files in a copy, so that
+# nothing is written in the checkout; unsigned, for sign-mac.sh --------------------------------------------------------------
+if [ -n "$FORM_HOLDER" ]; then
+  SRC=$WORK/mac-src
+  mkdir "$SRC" || fail "cannot make $SRC"
+  git -C "$TOP" archive --format=tar HEAD crates/p-ledge/mac | tar -xf - -C "$SRC" || fail "cannot take crates/p-ledge/mac of the commit"
+  MAC=$SRC/crates/p-ledge/mac
+  [ -d "$MAC/package" ] || fail "the commit has no crates/p-ledge/mac/package: the scripts of the package"
+  echo "== make program dialog release-agents (crates/p-ledge/mac of the commit, in a copy)"
+  make -C "$MAC" program dialog release-agents TEAM_ID="$TEAM" CALLER_ID="$MAC_CALLER_ID" HOLDER_ID="$MAC_HOLDER_ID" \
+    PROFILE="$HOLDER_PROFILE" INSTALLED_PROGRAM="$MAC_HOLDER_PROGRAM" || fail "the key holder and the dialog program were not built"
+  LIBEXEC=$WORK/$NAME/libexec
+  mkdir "$LIBEXEC" "$LIBEXEC/agents" "$WORK/$NAME/package" || fail "cannot make $LIBEXEC"
+  cp -R "$MAC/build/pledge-key-holder.app" "$LIBEXEC/" || fail "cannot copy the key holder's bundle"
+  cp "$MAC/build/pledge-key-holder.entitlements" "$MAC/build/pledge-dialog" "$LIBEXEC/" || fail "cannot copy the entitlements and the dialog program"
+  cp "$MAC/build/release/$MAC_HOLDER_ID.asking.plist" "$MAC/build/release/$MAC_HOLDER_ID.automatic.plist" "$LIBEXEC/agents/" \
+    || fail "cannot copy the property lists of the launch agents"
+  cp "$MAC/package/preinstall" "$MAC/package/postinstall" "$MAC/package/uninstall.sh" "$WORK/$NAME/package/" || fail "cannot copy the package's scripts"
+  echo "holder: pledge-key-holder.app (identifier $MAC_HOLDER_ID, the profile in it), dialog: pledge-dialog, unsigned" >> "$INFO"
+fi
+
 # -- the archive: sorted names, fixed modes, owner 0:0, the commit's time ----------------------------------------------------
 cd "$WORK" || fail "cannot enter $WORK"
 ( cd "$NAME" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sum256 "$f"; done ) \
@@ -282,6 +348,10 @@ STAMP=$(TZ=UTC git -C "$TOP" show -s --format=%cd --date=format-local:%Y%m%d%H%M
 find "$NAME" -type d -exec chmod 0755 {} + || fail "chmod failed"
 find "$NAME" -type f -exec chmod 0644 {} + || fail "chmod failed"
 chmod 0755 "$NAME"/bin/* || fail "chmod failed"
+if [ -n "$FORM_HOLDER" ]; then
+  chmod 0755 "$NAME/libexec/pledge-dialog" "$NAME/libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder" \
+    "$NAME/package/preinstall" "$NAME/package/postinstall" "$NAME/package/uninstall.sh" || fail "chmod failed"
+fi
 find "$NAME" -exec env TZ=UTC touch -t "$STAMP" {} + || fail "touch failed"
 find "$NAME" | LC_ALL=C sort > list || fail "cannot list the files"
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then OWNER="--owner=0 --group=0 --numeric-owner"; else OWNER="--uid 0 --gid 0 --numeric-owner"; fi

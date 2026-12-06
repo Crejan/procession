@@ -29,6 +29,11 @@
 #   FAKE_BUILT_RELEASE=tag   the release its BUILD-INFO names (default: what --release names; none: no such line)
 #   FAKE_PLEDGE=words        what its pledge says for --version (default: that release and commit)
 #   FAKE_BUILT=tampered      its pledge was changed after the archive's own digests were taken
+#   FAKE_PACKAGE_FORM=none   its BUILD-INFO has no line "package form: ..."
+#   FAKE_HOLDER_PROFILE=other  the profile in its key holder's bundle is not the file --holder-profile names
+#   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
+#   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
+#   FAKE_AGENT=other         the property list of the asking agent names another program
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
 TOOL=${0##*/}
@@ -51,6 +56,8 @@ case "$TOOL" in
     case "$*" in
       "find-identity -v -p codesigning") cat "$FAKE_STATE/identities-codesigning" ;;
       "find-identity -v") cat "$FAKE_STATE/identities" ;;
+      # The stand-in's profiles are property lists in plain text: there is no signature to take off.
+      "cms -D -i "*) fails cms && { echo "stand-in: not a profile" >&2; exit 1; }; cat "$4" ;;
       *) unknown "$@" ;;
     esac ;;
 
@@ -70,11 +77,18 @@ case "$TOOL" in
         if has --timestamp "$@"; then echo "Timestamp=Nov 30, 2026 at 15:00:00"; else echo "Signed Time=Nov 30, 2026 at 15:00:00"; fi
         echo "TeamIdentifier=${team%\)}"
       } > "$sig"
-      echo "# signed as $(after --identifier "$@")" >> "$file"
+      if [ -f "$file" ]; then echo "# signed as $(after --identifier "$@")" >> "$file"; fi
+      if has --entitlements "$@"; then cp "$(after --entitlements "$@")" "$FAKE_STATE/ent.${file##*/}" || exit 1; fi
     elif has --verify "$@"; then
       fails codesign-verify && { echo "stand-in: invalid signature"; exit 1; }
       has --strict "$@" || { echo "stand-in: not strict"; exit 1; }
       [ -f "$sig" ] || { echo "stand-in: not signed at all"; exit 1; }
+    elif has --display "$@" && has --entitlements "$@"; then
+      fails codesign-entitlements && exit 1
+      [ -f "$FAKE_STATE/ent.${file##*/}" ] || exit 1
+      if [ "${FAKE_SIGNED_ENT:-}" = extra ]; then
+        sed 's|^</dict>|<key>com.apple.security.get-task-allow</key><true/></dict>|' "$FAKE_STATE/ent.${file##*/}"
+      else cat "$FAKE_STATE/ent.${file##*/}"; fi
     elif has --display "$@"; then
       fails codesign-display && exit 1
       v=${FAKE_SIG:-none=}; k=${v%%=*}; v=${v#*=}
@@ -88,7 +102,8 @@ case "$TOOL" in
     fails pkgbuild && { echo "stand-in: pkgbuild fails"; exit 1; }
     root=$(after --root "$@"); out=$(last "$@")
     ( cd "$root" && find . -exec stat -f '%Lp %N' {} + | LC_ALL=C sort -k 2 ) > "$FAKE_STATE/payload"
-    for f in pledge pact preserve; do tail -n 1 "$root/usr/local/bin/$f"; done > "$FAKE_STATE/payload-signed"
+    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
+    ls "$(after --scripts "$@")" > "$FAKE_STATE/scripts"
     { echo "name=$(after --sign "$@")"; if has --timestamp "$@"; then echo stamp; fi; } > "$FAKE_STATE/pkg"
     { echo "a package"; cat "$root"/usr/local/bin/*; } > "$out" ;;
 
@@ -175,8 +190,51 @@ case "$TOOL" in
       printf '#!/bin/sh\necho "%s $*" >> "$FAKE_STATE/calls"\necho "%s"\n' "$p" "$says" > "$work/$name/bin/$p"
       chmod 0755 "$work/$name/bin/$p"
     done
-    { echo "commit: $commit"; if [ -n "$release" ]; then echo "release: $release"; fi; } > "$work/$name/BUILD-INFO"
-    ( cd "$work/$name" && shasum -a 256 BUILD-INFO bin/pact bin/pledge bin/preserve > SHA256SUMS ) || exit 1
+    holder=de.c-it-work.procession.pledge.holder; libexec=/usr/local/libexec/pledge
+    team=$(after --team "$@"); profile=$(after --holder-profile "$@")
+    { echo "commit: $commit"; if [ -n "$release" ]; then echo "release: $release"; fi
+      if [ -n "$team" ] && [ "${FAKE_PACKAGE_FORM:-}" != none ]; then echo "package form: holder $holder, dialog $libexec/pledge-dialog"; fi
+    } > "$work/$name/BUILD-INFO"
+    if [ -n "$team" ]; then
+      # What the real one makes of the holder, dialog and scripts: the bundle with the profile in it, entitlements, agents.
+      app=$work/$name/libexec/pledge-key-holder.app
+      mkdir -p "$app/Contents/MacOS" "$work/$name/libexec/agents" "$work/$name/package" || exit 1
+      echo "an Info.plist" > "$app/Contents/Info.plist"
+      printf '#!/bin/sh\necho holder\n' > "$app/Contents/MacOS/pledge-key-holder"; chmod 0755 "$app/Contents/MacOS/pledge-key-holder"
+      if [ "${FAKE_HOLDER_PROFILE:-}" = other ]; then echo "another profile" > "$app/Contents/embedded.provisionprofile"
+      else cp "$profile" "$app/Contents/embedded.provisionprofile" || exit 1; fi
+      extra=''; [ "${FAKE_ENTITLEMENTS:-}" = extra ] && extra='<key>com.apple.security.get-task-allow</key><true/>'
+      cat > "$work/$name/libexec/pledge-key-holder.entitlements" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>com.apple.application-identifier</key><string>$team.$holder</string>
+<key>com.apple.developer.team-identifier</key><string>$team</string>
+<key>keychain-access-groups</key><array><string>$team.$holder</string></array>
+$extra
+</dict>
+</plist>
+ENT
+      printf '#!/bin/sh\necho dialog\n' > "$work/$name/libexec/pledge-dialog"; chmod 0755 "$work/$name/libexec/pledge-dialog"
+      for role in asking automatic; do
+        program=$libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+        [ "$role${FAKE_AGENT:-}" = askingother ] && program=/Users/someone/holder
+        cat > "$work/$name/libexec/agents/$holder.$role.plist" <<AGENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>$holder.$role</string>
+<key>Program</key><string>$program</string>
+<key>ProgramArguments</key><array><string>$program</string><string>$role</string></array>
+</dict>
+</plist>
+AGENT
+      done
+      for f in preinstall postinstall uninstall.sh; do printf '#!/bin/sh\necho %s\n' "$f" > "$work/$name/package/$f"; chmod 0755 "$work/$name/package/$f"; done
+    fi
+    ( cd "$work/$name" && find BUILD-INFO bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1
     if [ "${FAKE_BUILT:-}" = tampered ]; then echo other >> "$work/$name/bin/pledge"; fi
     ( cd "$work" && tar -czf "$out/$name.tar.gz" "$name" ) || exit 1
     rm -rf "$work"

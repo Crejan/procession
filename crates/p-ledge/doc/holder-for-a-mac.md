@@ -15,6 +15,11 @@ not shown). For checks by hand `pledge-key-holder-drive` does what pledge does. 
 of an approval through pledge itself is
 [the first approval on a Mac](first-approval-on-a-mac.md).
 What the keys are protected by is [where the keys are on a Mac](keys-on-a-mac.md).
+The release's package puts the holder in `/usr/local/libexec/pledge`, signed under
+`de.c-it-work.procession.pledge.holder` with the release's profile, and loads its two
+services; the `pledge` of a release has that holder built in and takes no other
+(`../SPEC.md` section 8, "The package's form"; the hand check is
+[the package on a Mac](package-on-a-mac.md)).
 
 ## Building
 
@@ -23,6 +28,7 @@ In `crates/p-ledge/mac`, with the Command Line Tools (no Xcode, no SwiftPM):
 | Command | Makes |
 |---|---|
 | `make program TEAM_ID=... CALLER_ID=... PROFILE=...` | `mac/build/pledge-key-holder.app`, the real one in its bundle with the profile in it, and `mac/build/pledge-key-holder.entitlements`, for a build signed by that team under the holder identifier (`HOLDER_ID=...`; `CALLER_ID.holder` where it is not given), which answers the program of that team signed under `CALLER_ID` |
+| `make release-agents HOLDER_ID=... INSTALLED_PROGRAM=...` | for the package (`ci/package/package.sh`): `mac/build/release/HOLDER_ID.asking.plist` and `.automatic.plist`, the same property lists with the program where the package installs it and no log file |
 | `make agent HOLDER_ID=...` | for a check by hand: the property lists of its two launch agents, `mac/build/HOLDER_ID.asking.plist` and `mac/build/HOLDER_ID.automatic.plist`, and `mac/build/get-task-allow.plist` |
 | `make fake` | `mac/build/pledge-key-holder-fake`, with software keys |
 | `make drive TEAM_ID=... HOLDER_ID=...` | `mac/build/pledge-key-holder-drive`, which speaks to that team's holder by hand |

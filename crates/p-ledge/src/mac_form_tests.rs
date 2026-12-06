@@ -157,6 +157,13 @@ fn a_form_that_is_named_and_cannot_be_started_is_refused_and_keys_in_files_never
         ("the dialog is no program", naming(silent, Some(Path::new("/usr/bin"))), "dialog in config.json"),
         ("the dialog is not there", naming(silent, Some(Path::new("/nonexistent/dialog"))), "dialog in config.json"),
     ];
+    // A release's pledge: the built-in holder and dialog, and a dialog that is not there stops the start at once.
+    let built_in = crate::package_form::Fixed {
+        holder: "org.example.pledge.holder".into(),
+        dialog: PathBuf::from("/nonexistent/pledge-dialog"),
+    };
+    let release = crate::package_form::apply(Settings::default(), &built_in).expect("applies");
+    cases.push(("the release's dialog is not there", release, "dialog program built into this pledge"));
     if own_uid() != 0 {
         cases.push(("the person can change it", naming(&own, None), "not by root"));
         cases.push(("the person can change the dialog", naming(silent, Some(&own)), "not by root"));

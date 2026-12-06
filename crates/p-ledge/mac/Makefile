@@ -8,6 +8,10 @@
 #   make agent HOLDER_ID=...   the property lists of its two launch agents for a check by hand,
 #                              build/HOLDER_ID.asking.plist and build/HOLDER_ID.automatic.plist, and
 #                              build/get-task-allow.plist
+#   make release-agents HOLDER_ID=... INSTALLED_PROGRAM=/absolute/path/to/pledge-key-holder
+#                              build/release/HOLDER_ID.asking.plist and build/release/HOLDER_ID.automatic.plist, the property
+#                              lists of a package's two launch agents, naming the program where the package puts it;
+#                              they write no log file (the holder writes to the unified log as well)
 #   make fake                  build/pledge-key-holder-fake, with software keys, for the tests
 #   make drive TEAM_ID=... HOLDER_ID=...
 #                              build/pledge-key-holder-drive, which speaks to that team's holder by hand
@@ -31,6 +35,8 @@ CALLER_ID ?=
 HOLDER_ID ?=
 # The full path of the Developer ID provisioning profile for the App ID of the holder identifier. There is no default.
 PROFILE ?=
+# The absolute path of the holder's program where a package installs it (make release-agents). There is no default.
+INSTALLED_PROGRAM ?=
 
 B = build
 # Every warning is an error but a deprecation: a newer SDK deprecates calls without notice, and nothing builds this on
@@ -71,7 +77,7 @@ DIALOG_TESTS = $(CURDIR)/tests/Harness.swift $(wildcard $(CURDIR)/tests/dialog/*
 
 DIALOG = $(B)/pledge-dialog
 
-.PHONY: all program program-values agent fake drive dialog dialog-scripted dialog-drive test clean FORCE
+.PHONY: all program program-values agent release-agents fake drive dialog dialog-scripted dialog-drive test clean FORCE
 
 all: program fake drive dialog dialog-scripted dialog-drive
 
@@ -107,6 +113,19 @@ agent:
 	@cp $(SERVICE)/get-task-allow.plist $(B)/get-task-allow.plist
 	@chmod 644 $(B)/get-task-allow.plist
 	@echo 'wrote $(B)/$(HOLDER_ID).asking.plist, $(B)/$(HOLDER_ID).automatic.plist and $(B)/get-task-allow.plist'
+
+# For the package of a release (ci/package/sign-mac.sh): the same property list, with the program where the package installs
+# it. /Library/LaunchAgents is root's, and one file serves every person who logs in, so no log file of one person's.
+release-agents:
+	@case '$(HOLDER_ID)' in *[!A-Za-z0-9.-]*) echo 'HOLDER_ID is letters, digits, dots and hyphens'; exit 1 ;; *[A-Za-z]*) ;; *) echo 'HOLDER_ID is required'; exit 1 ;; esac
+	@case '$(INSTALLED_PROGRAM)' in /*[!A-Za-z0-9._/-]*|*..*) echo 'INSTALLED_PROGRAM is letters, digits, . _ - and / only'; exit 1 ;; /*) ;; *) echo 'INSTALLED_PROGRAM is required: an absolute path'; exit 1 ;; esac
+	@mkdir -p $(B)/release
+	@for role in asking automatic; do \
+		sed -e "s|@SERVICE@|$(HOLDER_ID).$$role|g" -e "s|@ROLE@|$$role|g" -e 's|@PROGRAM@|$(INSTALLED_PROGRAM)|g' \
+			-e 's|@LOG@|/dev/null|g' $(SERVICE)/agent.plist.in > $(B)/release/$(HOLDER_ID).$$role.plist \
+		&& chmod 644 $(B)/release/$(HOLDER_ID).$$role.plist || exit 1; \
+	done
+	@echo 'wrote $(B)/release/$(HOLDER_ID).asking.plist and $(B)/release/$(HOLDER_ID).automatic.plist'
 
 fake: $(PROGRAM)-fake
 drive: $(PROGRAM)-drive

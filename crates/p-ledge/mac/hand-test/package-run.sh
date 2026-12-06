@@ -1,0 +1,591 @@
+#!/bin/sh
+# The operator's hand test of the package of a release on a Mac as one run: the signed and notarized package that
+# ci/package/sign-mac.sh makes is installed, looked at, started against with the key holder and the dialog built into
+# pledge, and taken away again, with one record of it. ../../doc/package-on-a-mac.md says what each step runs and shows. The
+# commands and the expected words are listed below, and --check-pages holds each to the row of its step. It makes no key and
+# removes none. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from crates/p-ledge/mac:
+#   sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
+#   sh hand-test/package-run.sh --undo
+#   sh hand-test/package-run.sh --check-pages     (on any machine; runs nothing of the test)
+# Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
+# something is left, or the page and this script differ; 2 it could not start.
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+MAC=$(cd "$HERE/.." && pwd -P) || exit 2
+ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
+PAGE=$MAC/../doc/package-on-a-mac.md
+
+HOLDER_ID=de.c-it-work.procession.pledge.holder
+LIB=/usr/local/libexec/pledge
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29"
+BLOCK_HEADING='## The values and the state directory'
+
+# What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
+# page.
+words() {
+  cat <<'WORDS'
+1.run pkgutil --check-signature $PKG
+1.status Status: signed by a developer certificate issued by Apple for distribution
+1.installer Developer ID Installer:
+1.stamp Signed with a trusted timestamp on:
+2.run spctl --assess --type install --verbose $PKG
+2.accepted accepted
+2.source source=Notarized Developer ID
+3.run ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge
+3.none No such file or directory
+4.run sudo installer -pkg $PKG -target /
+4.done installer: The install was successful.
+5.run sudo grep 'pledge package:' /var/log/install.log
+5.asking pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user
+5.automatic pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user
+6.run ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /usr/local/bin/pledge
+6.owner root
+7.run codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app
+7.valid valid on disk
+7.satisfies satisfies its Designated Requirement
+8.run codesign --display --verbose=4 $LIB/pledge-key-holder.app
+8.identifier Identifier=
+8.team TeamIdentifier=
+8.flags flags=0x10000(runtime)
+8.authority Authority=Developer ID Application:
+8.timestamp Timestamp=
+9.run codesign --display --verbose=4 $LIB/pledge-dialog
+9.identifier Identifier=de.c-it-work.procession.dialog
+9.flags flags=0x10000(runtime)
+9.timestamp Timestamp=
+10.run codesign --display --verbose=4 /usr/local/bin/pledge
+10.identifier Identifier=de.c-it-work.procession.pledge
+10.flags flags=0x10000(runtime)
+10.timestamp Timestamp=
+11.run codesign --display --entitlements - $LIB/pledge-key-holder.app
+11.application com.apple.application-identifier
+11.groups keychain-access-groups
+11.team com.apple.developer.team-identifier
+11.never get-task-allow
+12.run cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile
+13.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
+13.idle state = not running
+13.program program =
+13.missing Could not find service
+14.run launchctl print gui/$(id -u)/$HOLDER_ID.automatic
+15.run /usr/local/bin/pledge --version
+15.says (release
+16.run /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+16.directories pledge: use these directories with every command:
+16.notice pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
+16.serving pledge: serving. SSH agent socket:
+17.run pgrep -fl pledge-key-holder
+17.asking pledge-key-holder asking
+17.automatic pledge-key-holder automatic
+18.run /usr/local/bin/pledge status --state-dir $R/state --socket-dir $R/run
+18.keys keys:
+19.run kill $SERVE_PID; sleep 2; pgrep -fl pledge-key-holder
+20.run printf '{"key_holder":"/usr/bin/true"}\n' > $R/state/config.json; chmod 600 $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+20.names key_holder in config.json: it names a key holder program
+20.cannot config.json cannot turn them off or name others
+21.run printf '{"key_holder_service":"org.example.other.holder"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+21.names key_holder_service in config.json: it names another key holder than the one built in
+22.run printf '{"dialog":"/usr/bin/true"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+22.names dialog in config.json: it names another dialog program than the one built in
+23.run rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+23.notthere the key holder service is not there: it comes with the package
+24.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist
+25.run sudo sh $LIB/uninstall.sh
+25.removed pledge package: removed.
+26.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist
+26.none No such file or directory
+27.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
+27.gone Could not find service
+28.run pkgutil --pkg-info de.c-it-work.procession.pkg
+28.none No receipt for 'de.c-it-work.procession.pkg' found at '/'.
+29.run rm -r $R
+WORDS
+}
+
+# w NAME: the words of NAME. A name this script uses and does not list is its fault.
+w() {
+  words | awk -v id="$1" '$1 == id { sub(/^[^ ]+ /, ""); print; found = 1 } END { exit !found }' && return
+  echo "package-run.sh: no words are listed as $1" >&2
+  kill -TERM $$
+}
+
+# rows: the rows of the steps, on the page.
+rows() { sed -n '/^## The steps$/,/^## What it leaves$/p' "$PAGE" | grep -E '^\| [0-9]+ \|'; }
+
+# block FILE HEADING: the lines of the first sh block under that heading.
+block() {
+  HEADING=$2 awk '$0 == ENVIRON["HEADING"] { under = 1; next }
+    under && /^```sh$/ { inside = 1; next }
+    inside && /^```$/ { exit }
+    inside' "$1"
+}
+
+# -- the check of the page --------------------------------------------------------------------------------------------------
+check_page() {
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/package-check.XXXXXX") || exit 2
+  : > "$tmp/bad"
+  on_page=$(rows | sed -E 's/^\| ([0-9]+) \|.*/\1/' | tr '\n' ' ')
+  [ "$on_page" = "$PLAN " ] || printf '%s\n' "the steps of $PAGE are: $on_page" "the script runs: $PLAN" >> "$tmp/bad"
+  for step in $PLAN; do
+    grep -q "^s_$step()" "$HERE/package-run.sh" || echo "the script has no step s_$step" >> "$tmp/bad"
+  done
+  words | awk '{ name = $1; sub(/^[^ ]+ /, ""); print name "\t" $0 }' > "$tmp/words"
+  cut -f 1 "$tmp/words" | sort | uniq -d | sed 's/^/listed twice: /' >> "$tmp/bad"
+  tab=$(printf '\t')
+  while IFS=$tab read -r name text; do
+    step=${name%%.*}
+    # A span on the page may end in a blank, as `program = ` does.
+    rows | grep -E "^\| $step \|" | grep -qF -e "\`$text\`" -e "\`$text \`" \
+      || echo "$name: the row of step $step has no \`$text\`" >> "$tmp/bad"
+    grep -qE "w $name([^A-Za-z0-9]|\$)" "$HERE/package-run.sh" || echo "$name: listed and not used" >> "$tmp/bad"
+  done < "$tmp/words"
+  grep -oE 'w [0-9]+\.[a-z0-9]+' "$HERE/package-run.sh" | cut -d ' ' -f 2 | sort -u > "$tmp/used"
+  while read -r name; do
+    cut -f 1 "$tmp/words" | grep -qxF "$name" || echo "$name: used and not listed" >> "$tmp/bad"
+  done < "$tmp/used"
+  [ -n "$(block "$PAGE" "$BLOCK_HEADING")" ] || echo "no sh block under \"$BLOCK_HEADING\"" >> "$tmp/bad"
+  if [ -s "$tmp/bad" ]; then
+    cat "$tmp/bad"
+    rm -rf "$tmp"
+    echo "the page and the script differ"
+    exit 1
+  fi
+  echo "the page and the script name the same steps, commands and words"
+  rm -rf "$tmp"
+  exit 0
+}
+
+# -- arguments -----------------------------------------------------------------------------------------------------------------
+usage() {
+  cat <<'USAGE'
+usage, from crates/p-ledge/mac:
+  sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
+      installs the package of the release TAG (the path sign-mac.sh printed), looks at it, starts pledge against it, takes
+      it away. It makes no key and removes none
+  sh hand-test/package-run.sh --undo
+      takes away what an earlier run left, and says what is still there
+  sh hand-test/package-run.sh --check-pages
+      compares the script with its page and runs nothing else
+  --holder-profile PATH   the file build-mac.sh and sign-mac.sh were given as --holder-profile
+  --team TEAM             the team's ten characters; --tag TAG: the release, a tag of this checkout
+USAGE
+}
+
+refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
+
+MODE=run PKG='' HOLDER_PROFILE='' TEAM='' TAG=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --package) [ "$#" -ge 2 ] || refuse "--package needs the package's path"; PKG=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] || refuse "--holder-profile needs a path"; HOLDER_PROFILE=$2; shift 2 ;;
+    --team) [ "$#" -ge 2 ] || refuse "--team needs the team's id"; TEAM=$2; shift 2 ;;
+    --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; shift 2 ;;
+    --undo) MODE=undo; shift ;;
+    --check-pages) check_page ;;
+    -h|--help) usage; exit 0 ;;
+    *) refuse "an argument this script does not have: $1" ;;
+  esac
+done
+
+[ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
+[ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
+RECORDS=$HOME/procession-archives/hand-checks
+STATE=$RECORDS/package.state
+mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
+
+if [ "$MODE" = run ]; then
+  case "$PKG" in /*.pkg) ;; *) refuse "--package takes the absolute path of a .pkg" ;; esac
+  [ -f "$PKG" ] && [ ! -L "$PKG" ] || refuse "$PKG is no file"
+  case "$HOLDER_PROFILE" in /*) ;; *) refuse "--holder-profile takes an absolute path" ;; esac
+  [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] || refuse "$HOLDER_PROFILE is no file"
+  printf '%s\n' "$TEAM" | grep -qx '[A-Z0-9]\{10\}' || refuse "--team is ten capital letters or digits"
+  case "$TAG" in release-?*) ;; *) refuse "--tag is a tag release-*" ;; esac
+  case "$TAG" in *[!A-Za-z0-9._-]*) refuse "--tag may hold letters, digits and . _ - only" ;; esac
+  COMMIT12=$(git -C "$ROOT" rev-parse --verify --short=12 "refs/tags/$TAG^{commit}" 2> /dev/null) || refuse "this checkout has no tag $TAG"
+  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh hand-test/package-run.sh --undo"
+  for tool in pkgutil spctl installer codesign launchctl pgrep cmp sudo mktemp; do
+    command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
+  done
+fi
+
+RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
+[ ! -e "$RECORD" ] || refuse "$RECORD is there already: start again"
+( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/package-run.XXXXXX") || refuse "cannot make a temporary directory"
+: > "$WORK/verdicts"
+
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVE_PID='' INSTALLED=0
+
+say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
+quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
+
+# The last line is the record's path.
+leave() {
+  trap - EXIT
+  rm -rf "$WORK"
+  say "the record, to send back:"
+  say "$RECORD"
+  exit "$1"
+}
+
+save() { { printf "R='%s'\nINSTALLED='%s'\nSERVE_PID='%s'\n" "$R" "$INSTALLED" "$SERVE_PID"; } > "$STATE"; }
+
+# run LINE: shows it as the page has it and runs it as the shell reads it; RC its status, what it printed in $WORK/out.
+run() {
+  say "+ $1"
+  : > "$WORK/out"
+  echo 255 > "$WORK/rc"
+  { ( eval "$1" ) < /dev/null 2>&1; echo "$?" > "$WORK/rc"; } | tee -a "$RECORD" "$WORK/out"
+  [ -z "$(tail -c 1 "$WORK/out")" ] || say ""
+  RC=$(cat "$WORK/rc")
+  say "(exit $RC)"
+}
+# run_tty LINE: the same for a command that asks for sudo's password: it reads the terminal, which stays the person's.
+run_tty() {
+  say "+ $1"
+  : > "$WORK/out"
+  echo 255 > "$WORK/rc"
+  { ( eval "$1" ) 2>&1; echo "$?" > "$WORK/rc"; } | tee -a "$RECORD" "$WORK/out"
+  [ -z "$(tail -c 1 "$WORK/out")" ] || say ""
+  RC=$(cat "$WORK/rc")
+  say "(exit $RC)"
+}
+
+begin() { STEP=$1; DIFF=0; : > "$WORK/seen"; say ""; say "== step $STEP"; }
+differ() { DIFF=1; DIFFS=$((DIFFS + 1)); say "differs: $*"; printf '%s: differs: %s\n' "$STEP" "$*" >> "$WORK/verdicts"; }
+see() { say "to see: $*"; printf '%s: to see: %s\n' "$STEP" "$*" >> "$WORK/seen"; }
+finish() {
+  if [ "$DIFF" = 0 ]; then say "as expected"; echo "$STEP: as expected" >> "$WORK/verdicts"; fi
+  cat "$WORK/seen" >> "$WORK/verdicts"
+  RAN="$RAN$STEP "
+  STEP=''
+}
+
+# stop WORDS: among the steps: then the undo, what was not run, status 1.
+stop() {
+  say "STOP: $*"
+  if [ "$STARTED" = 0 ]; then say "NOT DONE: nothing was run"; leave 1; fi
+  if [ -n "$STEP" ]; then
+    printf '%s: STOP: %s\n' "$STEP" "$*" >> "$WORK/verdicts"
+    cat "$WORK/seen" >> "$WORK/verdicts"
+    RAN="$RAN$STEP "
+  fi
+  abandon "$1"
+}
+
+# said: what the last command printed, on one line.
+said() {
+  if [ -s "$WORK/out" ]; then grep -v '^$' "$WORK/out" | tail -n 4 | awk 'NR > 1 { printf " / " } { printf "%s", $0 } END { print "" }'
+  else echo "nothing (exit $RC)"; fi
+}
+has() { grep -qF -- "$1" "$WORK/out"; }
+expect() { has "$1" || differ "expected \"$1\"; it said: $(said)"; }
+refuse_words() { ! has "$1" || differ "it said \"$1\": $(said)"; }
+expect_silent() { { [ "$RC" = 0 ] && [ ! -s "$WORK/out" ]; } || differ "expected no output; it said: $(said) (exit $RC)"; }
+# expect_count N WORDS: N lines hold WORDS.
+expect_count() {
+  found=$(grep -cF -- "$2" "$WORK/out")
+  [ "$found" = "$1" ] || differ "expected $1 lines with \"$2\", found $found; it said: $(said)"
+}
+# must: the last command has to have succeeded, since nothing after it could run.
+must() { [ "$RC" = 0 ] || stop "step $STEP failed (exit $RC): $(said)"; }
+
+# -- the serving pledge ---------------------------------------------------------------------------------------------------------
+# serve_start: pledge serve in the background; it has to say that it serves within 40 s (launchd starts the holders at its
+# first messages).
+serve_start() {
+  cmd=$(w 16.run)
+  say "+ $cmd &"
+  : > "$WORK/serve.out"
+  # exec: the background process is pledge itself, so that its id is the one to end.
+  ( eval "exec $cmd" ) < /dev/null > "$WORK/serve.out" 2>&1 &
+  SERVE_PID=$!
+  save
+  n=0
+  while [ "$n" -lt 40 ]; do
+    grep -qF "$(w 16.serving)" "$WORK/serve.out" && break
+    kill -0 "$SERVE_PID" 2> /dev/null || break
+    sleep 1; n=$((n + 1))
+  done
+  cp "$WORK/serve.out" "$WORK/out"
+  quote "$WORK/serve.out"
+}
+serve_stop() {
+  [ -n "$SERVE_PID" ] || return 0
+  kill "$SERVE_PID" 2> /dev/null
+  wait "$SERVE_PID" 2> /dev/null
+  SERVE_PID=''
+  save
+}
+
+# -- the steps -----------------------------------------------------------------------------------------------------------------
+s_1() {
+  begin 1
+  run "$(w 1.run)"
+  expect "$(w 1.status)"; expect "$(w 1.installer)"; expect "$(w 1.stamp)"
+  grep -i notari "$WORK/out" > /dev/null && see "the notarization line: $(grep -i notari "$WORK/out" | head -n 1)" || see "no line about the notarization"
+  [ "$DIFF" = 0 ] || stop "the package is not the signed one"
+  finish
+}
+s_2() {
+  begin 2
+  run "$(w 2.run)"
+  expect "$(w 2.accepted)"; expect "$(w 2.source)"
+  [ "$DIFF" = 0 ] || stop "Gatekeeper does not accept the package"
+  finish
+}
+s_3() {
+  begin 3
+  run "$(w 3.run)"
+  expect_count 3 "$(w 3.none)"
+  [ "$DIFF" = 0 ] || stop "something of an earlier installation is there: sudo sh $LIB/uninstall.sh first, or use another Mac"
+  finish
+}
+s_4() {
+  begin 4
+  INSTALLED=1; save
+  say "The installation asks for the password of sudo."
+  run_tty "$(w 4.run)"
+  expect "$(w 4.done)"
+  must
+  finish
+}
+s_5() {
+  begin 5
+  run_tty "$(w 5.run)"
+  has "$(w 5.asking)" && has "$(w 5.automatic)" || see "the scripts' lines are not in the log: $(said)"
+  finish
+}
+s_6() {
+  begin 6
+  run "$(w 6.run)"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 9 ] || differ "expected nine lines; it said: $(said)"
+  awk -v owner="$(w 6.owner)" '$3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w" { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
+  [ ! -s "$WORK/bad" ] || { differ "$(head -n 1 "$WORK/bad")"; stop "a path the package put there, or a directory above it, is not root's alone"; }
+  finish
+}
+s_7() {
+  begin 7
+  run "$(w 7.run)"
+  expect_count 5 "$(w 7.valid)"; expect_count 5 "$(w 7.satisfies)"
+  finish
+}
+s_8() {
+  begin 8
+  run "$(w 8.run)"
+  expect "$(w 8.identifier)$HOLDER_ID"; expect "$(w 8.team)$TEAM"; expect "$(w 8.flags)"; expect "$(w 8.authority)"; expect "$(w 8.timestamp)"
+  finish
+}
+s_9() {
+  begin 9
+  run "$(w 9.run)"
+  expect "$(w 9.identifier)"; expect "TeamIdentifier=$TEAM"; expect "$(w 9.flags)"; expect "$(w 9.timestamp)"
+  finish
+}
+s_10() {
+  begin 10
+  run "$(w 10.run)"
+  expect "$(w 10.identifier)"; expect "TeamIdentifier=$TEAM"; expect "$(w 10.flags)"; expect "$(w 10.timestamp)"
+  finish
+}
+s_11() {
+  begin 11
+  run "$(w 11.run)"
+  expect "$(w 11.application)"; expect "$(w 11.groups)"; expect "$(w 11.team)"; expect "$TEAM.$HOLDER_ID"
+  refuse_words "$(w 11.never)"
+  finish
+}
+s_12() {
+  begin 12
+  run "$(w 12.run)"
+  expect_silent
+  finish
+}
+service_state() {
+  # $1 the step's number, $2 the role
+  run "$(w 13.run | sed "s/asking/$2/")"
+  if has "$(w 13.missing)"; then
+    see "the service $2 is not loaded in this session: $(said)"
+  else
+    expect "$(w 13.program)$LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"
+    has "$(w 13.idle)" || see "the service $2 is not idle: $(grep -E 'state = ' "$WORK/out" | head -n 1)"
+  fi
+}
+s_13() { begin 13; service_state 13 asking; finish; }
+s_14() { begin 14; run "$(w 14.run)"; has "$(w 13.missing)" && see "the service automatic is not loaded in this session: $(said)" || { expect "$(w 13.program)$LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; has "$(w 13.idle)" || see "the service automatic is not idle"; }; finish; }
+s_15() {
+  begin 15
+  run "$(w 15.run)"
+  expect "$(w 15.says) $TAG, built from $COMMIT12)"
+  finish
+}
+s_16() {
+  begin 16
+  [ -n "$R" ] || stop "no state directory"
+  serve_start
+  has "$(w 16.directories)" || differ "no line \"$(w 16.directories)\""
+  has "$(w 16.notice)" || differ "no line \"$(w 16.notice)\""
+  has "$(w 16.serving)" || { differ "pledge did not serve: $(said)"; stop "pledge serve does not serve against the package's holder"; }
+  finish
+}
+s_17() {
+  begin 17
+  run "$(w 17.run)"
+  expect "$(w 17.asking)"; expect "$(w 17.automatic)"
+  finish
+}
+s_18() {
+  begin 18
+  run "$(w 18.run)"
+  expect "$(w 18.keys)"
+  finish
+}
+s_19() {
+  begin 19
+  serve_stop
+  run "sleep 2; $(w 19.run | sed 's/^kill \$SERVE_PID; //')"
+  [ ! -s "$WORK/out" ] || see "a holder is still there two seconds after pledge ended: $(said)"
+  finish
+}
+# refusing COMMAND WORDS [MORE]: the command writes config.json, and pledge serve must end at once with the words, and never
+# serve.
+refusing() {
+  run "$1"
+  expect "$2"
+  [ -z "${3:-}" ] || expect "$3"
+  refuse_words "$(w 16.serving)"
+  [ "$RC" != 0 ] || differ "pledge serve ended with status 0"
+}
+s_20() { begin 20; refusing "$(w 20.run)" "$(w 20.names)" "$(w 20.cannot)"; finish; }
+s_21() { begin 21; refusing "$(w 21.run)" "$(w 21.names)"; finish; }
+s_22() { begin 22; refusing "$(w 22.run)" "$(w 22.names)"; finish; }
+s_23() {
+  begin 23
+  run "$(w 23.run)"
+  expect "$(w 23.notthere)"
+  refuse_words "$(w 16.serving)"
+  refuse_words "development form"
+  see "the line pledge said: $(grep -F "$(w 23.notthere)" "$WORK/out" | head -n 1)"
+  finish
+}
+s_24() {
+  begin 24
+  run "$(w 24.run)"
+  expect_silent
+  finish
+}
+s_25() {
+  begin 25
+  say "The removal asks for the password of sudo, if it asks again."
+  run_tty "$(w 25.run)"
+  expect "$(w 25.removed)"
+  must
+  INSTALLED=0; save
+  finish
+}
+s_26() {
+  begin 26
+  run "$(w 26.run)"
+  expect_count 6 "$(w 26.none)"
+  finish
+}
+s_27() {
+  begin 27
+  run "$(w 27.run)"
+  expect "$(w 27.gone)"
+  finish
+}
+s_28() {
+  begin 28
+  run "$(w 28.run)"
+  expect "$(w 28.none)"
+  finish
+}
+s_29() {
+  begin 29
+  run "$(w 29.run)"
+  must
+  R=''; save
+  finish
+}
+
+# -- the end ---------------------------------------------------------------------------------------------------------------------
+summary() {
+  say ""
+  say "== result"
+  say "package: $PKG"
+  say "release: $TAG, commit $COMMIT12, team $TEAM"
+  say "macOS: $(sw_vers -productVersion 2> /dev/null) ($(sw_vers -buildVersion 2> /dev/null))"
+  quote "$WORK/verdicts"
+  say "differences: $DIFFS"
+  say "A dialog or prompt this script did not announce is not in the record: say so when you send it."
+}
+
+# undo: ends a pledge this run started, takes the package away if this run installed it, removes the directory.
+undo() {
+  STEP=undo
+  [ -z "$SERVE_PID" ] || serve_stop
+  if [ "$INSTALLED" = 1 ] || [ -e "$LIB/uninstall.sh" ]; then
+    say "the package is installed: taking it away (sudo)"
+    run_tty "sudo sh $LIB/uninstall.sh"
+    [ "$RC" = 0 ] && INSTALLED=0 || say "it did not go: in Terminal, sudo sh $LIB/uninstall.sh"
+  fi
+  if [ -n "$R" ] && [ -d "$R" ]; then rm -rf "$R" && R=''; fi
+  if [ "$INSTALLED" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; fi
+  STEP=''
+}
+
+abandon() {
+  trap '' HUP INT TERM
+  STARTED=0
+  rest=''
+  for step in $PLAN; do
+    case "$RAN" in *" $step "*) ;; *) rest="$rest $step" ;; esac
+  done
+  undo
+  summary
+  say "STOPPED: $1"
+  say "NOT DONE (steps):${rest:- nothing}"
+  leave 1
+}
+
+interrupted() { trap '' HUP INT TERM; stop "interrupted${STEP:+ in step $STEP}"; }
+at_exit() { if [ "$STARTED" = 1 ]; then stop "the script ended by itself, which is its fault"; fi; rm -rf "$WORK"; }
+
+if [ "$MODE" = undo ]; then
+  say "== undo"
+  if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
+  undo
+  if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ]; then
+    say "still there: $LIB or the property lists; in Terminal: sudo sh $LIB/uninstall.sh"
+    leave 1
+  fi
+  say "nothing of the package is left"
+  leave 0
+fi
+
+trap at_exit EXIT
+trap interrupted HUP INT TERM
+{
+  echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "commit of this checkout: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
+  echo "release tag $TAG: $(git -C "$ROOT" rev-parse "refs/tags/$TAG^{commit}" 2> /dev/null)"
+  echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+} | while IFS= read -r line; do say "$line"; done
+R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
+mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
+export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID LIB R
+STARTED=1
+save
+for n in $PLAN; do
+  # A step that ends the run through stop never comes back.
+  "s_$n"
+done
+STARTED=0
+summary
+if [ "$DIFFS" = 0 ]; then say "every step as expected, or to see"; leave 0; fi
+leave 1

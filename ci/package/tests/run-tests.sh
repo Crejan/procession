@@ -30,7 +30,18 @@ hasnot() { if grep -qF -- "$3" "$2" 2> /dev/null; then bad "$1: '$3' is in it"; 
 names() { ( cd "$1" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ' ); }
 
 echo "== syntax"
-for f in "$SIGN" "$BUILD" "$HERE/run-tests.sh" "$HERE/fake-mac-tools.sh"; do check "sh -n ${f##*/}" sh -n "$f"; done
+for f in "$SIGN" "$BUILD" "$HERE/../package.sh" "$HERE/run-tests.sh" "$HERE/fake-mac-tools.sh" "$HERE/../../../crates/p-ledge/mac/package/preinstall" \
+  "$HERE/../../../crates/p-ledge/mac/package/postinstall" "$HERE/../../../crates/p-ledge/mac/package/uninstall.sh"; do check "sh -n ${f##*/}" sh -n "$f"; done
+
+echo "== the package form's constants: package.sh and sign-mac.sh keep the same ones"
+PKGSH=$HERE/../package.sh
+same "the holder identifier is the signing identifier of pledge and .holder" "$(sed -n 's/^MAC_HOLDER_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").pledge.holder"
+same "the identifier of pledge, which the holder answers" "$(sed -n 's/^MAC_CALLER_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").pledge"
+same "the directory the package fixes" "$(sed -n 's/^MAC_LIBEXEC=//p' "$PKGSH")" "$(sed -n 's/^LIBEXEC=//p' "$SIGN")"
+same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MAC_LIBEXEC//p' "$PKGSH")" "$(sed -n 's/^HOLDER_PROGRAM=[$]LIBEXEC//p' "$SIGN")"
+same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
+check "sign-mac.sh looks for the line package.sh writes" grep -qF 'package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog' "$SIGN"
+check "package.sh writes that line" grep -qF 'package form: holder $FORM_HOLDER, dialog $FORM_DIALOG' "$PKGSH"
 
 TAG=release-2026-11-30
 MAC=mac-$TAG
@@ -43,6 +54,26 @@ INST="Developer ID Installer: Example Works ($TEAM)"
 APP_HASH=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 PROFILE="my notary profile"
 
+# The key holder's provisioning profile as the stand-ins read it: a property list in plain text (security cms is a stand-in).
+profile_file() {
+  cat > "$1" <<PROFILE_FILE
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Name</key><string>$2</string>
+<key>TeamIdentifier</key><array><string>$3</string></array>
+<key>ExpirationDate</key><date>$4</date>
+</dict>
+</plist>
+PROFILE_FILE
+}
+HP=$T/holder.provisionprofile
+profile_file "$HP" "pledge holder" "$TEAM" 2099-01-01T00:00:00Z
+profile_file "$T/other-team.provisionprofile" "pledge holder" OTHER12345 2099-01-01T00:00:00Z
+profile_file "$T/expired.provisionprofile" "pledge holder" "$TEAM" 2001-01-01T00:00:00Z
+HOLDER_ID=de.c-it-work.procession.pledge.holder
+LIBEXEC=/usr/local/libexec/pledge
 BIN=$T/bin
 mkdir "$BIN"
 for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl xcodebuild xcode-select cargo rustc mktemp package.sh wheel.sh; do
@@ -85,7 +116,8 @@ mkdir "$T/scratch"
 built() {
   dir=$1; shift
   rm -rf "$dir"; mkdir -p "$dir"
-  env FAKE_STATE="$T/scratch" FAKE_BUILT_COMMIT="$COMMIT" "$@" sh "$BIN/package.sh" --release "$TAG" --out "$dir" > /dev/null < /dev/null \
+  env FAKE_STATE="$T/scratch" FAKE_BUILT_COMMIT="$COMMIT" "$@" sh "$BIN/package.sh" --release "$TAG" --team "$TEAM" --holder-profile "${BUILT_WITH:-$HP}" \
+    --out "$dir" > /dev/null < /dev/null \
     || { echo "STOP: the stand-in for package.sh failed: nothing more is run"; exit 2; }
 }
 built "$T/built"
@@ -136,11 +168,12 @@ run() {
   esac
 }
 # sign: a run of sign-mac.sh with every option but --publish. publish [VARIABLE=VALUE...]: with it.
-sign() { run sh "$COPY" "$TAG" --repo "$REPO" --team "$TEAM" --profile "$PROFILE"; }
-publish() { run "$@" sh "$COPY" "$TAG" --repo "$REPO" --team "$TEAM" --profile "$PROFILE" --publish; }
+# PROFILE_FILE is the key holder's profile it is given (default: the one the archive was built with).
+sign() { run sh "$COPY" "$TAG" --repo "$REPO" --team "$TEAM" --profile "$PROFILE" --holder-profile "${PROFILE_FILE:-$HP}"; }
+publish() { run "$@" sh "$COPY" "$TAG" --repo "$REPO" --team "$TEAM" --profile "$PROFILE" --holder-profile "${PROFILE_FILE:-$HP}" --publish; }
 # make: a run of build-mac.sh without --publish. make_public [VARIABLE=VALUE...]: with it.
-make() { run sh "$MAKE" "$TAG" --repo "$REPO"; }
-make_public() { run "$@" sh "$MAKE" "$TAG" --repo "$REPO" --publish; }
+make() { run sh "$MAKE" "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$HP"; }
+make_public() { run "$@" sh "$MAKE" "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$HP" --publish; }
 # The calls by their names, one per line.
 order() {
   sed -E -n -e 's/^(gh|xcrun) \[([^]]*)\] \[([^]]*)\].*/\1 \2 \3/p' -e 's/^(codesign|xcodebuild|rustc|cargo) \[([^]]*)\].*/\1 \2/p' \
@@ -187,7 +220,8 @@ unpublished "without --publish nothing is published"
 has "the tests are the workspace's, locked and offline" "$S/calls" "cargo [test] [--workspace] [--locked] [--offline] [--no-fail-fast]"
 hasnot "without --skip-test no test is left out" "$S/calls" "[--skip]"
 hasnot "and nothing says that one was" "$SCREEN" "left out"
-has "package.sh is given the tag and the out directory" "$S/calls" "package.sh [--offline] [--release] [$TAG] [--out] [$M/out]"
+has "package.sh is given the tag, the team, the key holder's profile and the out directory" "$S/calls" \
+  "package.sh [--offline] [--release] [$TAG] [--team] [$TEAM] [--holder-profile] [$HP] [--out] [$M/out]"
 GIVEN="pwd=$M/src target=$M/src/target developer=$XCODE locale=${LC_ALL-unset} tmp=700 stdin=0"
 same "the build runs in the clone, builds there, with Xcode's directory, the locale of the start, the run's own TMPDIR (0700), no standard input" \
   "$(tr '\n' ';' < "$S/env")" "xcodebuild developer=$XCODE;cargo fetch $GIVEN;cargo test $GIVEN;package.sh $GIVEN;wheel.sh $GIVEN;wheel.sh $GIVEN;"
@@ -240,7 +274,12 @@ echo "== build-mac.sh: what does not start"
 start() { run sh "$MAKE" "$@"; }
 fresh; start v1 --repo "$REPO"; refused "the tag 'v1'" "TAG"
 fresh; start "$TAG"; refused "no --repo" "--repo"
-fresh; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "an option it does not have" "does not have"
+fresh; start "$TAG" --repo "$REPO" --token x; refused "an option it does not have" "does not have"
+fresh; start "$TAG" --repo "$REPO" --holder-profile "$HP"; refused "no --team" "--team"
+fresh; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "no --holder-profile" "--holder-profile"
+fresh; start "$TAG" --repo "$REPO" --team team1 --holder-profile "$HP"; refused "a team that is no team's id" "--team takes a team's id"
+fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile holder.provisionprofile; refused "a profile that is no absolute path" "absolute path"
+fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$T/none.provisionprofile"; refused "a profile that is not there" "no readable file"
 fresh; mkdir -p "$M"; echo old > "$M/old"; make
 refused "a work directory that is not empty" "is not empty"
 same "what lies in it is untouched" "$(ls "$M")" old
@@ -250,7 +289,7 @@ done
 fresh; start "$TAG" --repo "$REPO" --skip-test; refused "--skip-test without a name" "--skip-test needs"
 
 echo "== build-mac.sh: --skip-test"
-fresh; start "$TAG" --repo "$REPO" --skip-test a_test --skip-test of::a_module::tests::one
+fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$HP" --skip-test a_test --skip-test of::a_module::tests::one
 same "exit code 0" "$RC" 0
 [ "$RC" = 0 ] || sed 's/^/    | /' "$SCREEN"
 SAID="left out by --skip-test: a_test;left out by --skip-test: of::a_module::tests::one;"
@@ -260,14 +299,14 @@ same "it is said at the test step" "$(sed -n '/^== 5\./,/^== 6\./p' "$SCREEN" | 
 same "and again before the last line" "$(tail -n 3 "$SCREEN" | sed '$d' | tr '\n' ';')" "$SAID"
 same "and in the log, by itself and at the head of what the tests printed" \
   "$(tr '\n' ';' < "$M/log/left-out")$(head -n 2 "$M/log/test" | tr '\n' ';')" "$SAID$SAID"
-fresh; start "$TAG" --repo "$REPO" --skip-test a_test --publish
+fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$HP" --skip-test a_test --publish
 same "with --publish it is said before the address, which stays the last line" "$RC $(tail -n 2 "$SCREEN" | tr '\n' ';')" \
   "0 left out by --skip-test: a_test;   https://github.example/releases/tag/$UNSIGNED;"
 
 echo "== build-mac.sh: the tag and its release"
 fresh; echo "$TAG commit $OTHER" > "$S/repo/tags"; make_public
 stopped "the tag is another commit on GitHub" "they are not the same"; unbuilt "another commit on GitHub: nothing is built"
-fresh; start "$TAG-2" --repo "$REPO" --publish
+fresh; start "$TAG-2" --repo "$REPO" --team "$TEAM" --holder-profile "$HP" --publish
 stopped "a tag GitHub has and the checkout has not" "has no tag $TAG-2"; unbuilt "no tag in the checkout: nothing is built"
 fresh; rm -r "$S/repo/releases/$TAG"; make_public
 stopped "no release of the tag yet" "has no release $TAG"; unbuilt "no release yet: nothing is built"
@@ -302,6 +341,10 @@ fresh; make_public FAKE_BUILT_COMMIT="$OTHER"
 stopped "an archive of another commit" "does not hold exactly"
 fresh; make_public FAKE_BUILT_RELEASE=none
 stopped "an archive of no release" "does not say \"release: $TAG\""
+fresh; make_public FAKE_PACKAGE_FORM=none
+stopped "a pledge with no key holder built in" "has no line \"package form"
+fresh; make_public FAKE_HOLDER_PROFILE=other
+stopped "a key holder bundle with another profile than the file given" "is not the file $HP"
 fresh; make_public FAKE_PLEDGE="pledge 0.0.0 (release $TAG-2, built from $SHORT)"
 stopped "a pledge that says another release" "which is not the release $TAG"
 hasnot "a pledge that says another release: no digest is printed" "$SCREEN" "client_release"
@@ -326,11 +369,18 @@ same "exit code 0" "$RC" 0
 PROGRAM="codesign --force
 codesign --verify
 codesign --display"
+BUNDLE="codesign --force
+codesign --verify
+codesign --display
+codesign --display"
 UNTIL_SPCTL="security
+security
 security
 $PROGRAM
 $PROGRAM
 $PROGRAM
+$PROGRAM
+$BUNDLE
 pledge --version
 pkgbuild
 pkgutil
@@ -345,12 +395,21 @@ for p in pledge pact preserve; do
     "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.$p] [--sign] [$APP_HASH] [$W/signed/$p]"
 done
 has "pkgbuild: the package's identifier, the place, the owner, the Installer identity as one argument, a timestamp" "$S/calls" \
-  "pkgbuild [--root] [$W/payload] [--identifier] [de.c-it-work.procession.pkg] [--install-location] [/] [--ownership] [recommended] [--sign] [$INST] [--timestamp] [$PKG]"
-hasnot "no script goes into the package" "$S/calls" "[--scripts]"
-same "the payload: the three programs, mode 0755, and nothing else" "$(tr '\n' ';' < "$S/payload")" \
-  "755 .;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;"
+  "pkgbuild [--root] [$W/payload] [--scripts] [$W/scripts] [--identifier] [de.c-it-work.procession.pkg] [--install-location] [/] [--ownership] [recommended] [--sign] [$INST] [--timestamp] [$PKG]"
+has "the scripts of the package are the two that load and end the services" "$S/calls" "[--scripts] [$W/scripts]"
+same "and they are the two" "$(tr '\n' ' ' < "$S/scripts")" "postinstall preinstall "
+APP_IN=./usr/local/libexec/pledge/pledge-key-holder.app
+same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the two property lists, and nothing else" \
+  "$(tr '\n' ';' < "$S/payload")" \
+  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;"
 same "the programs in the package are the signed copies" "$(tr '\n' ';' < "$S/payload-signed")" \
-  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;"
+  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;"
+has "the dialog program is signed under its own identifier, hardened runtime, timestamp" "$S/calls" \
+  "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.dialog] [--sign] [$APP_HASH] [$W/signed/pledge-dialog]"
+has "the key holder's bundle is signed under the holder identifier with the entitlements the archive holds" "$S/calls" \
+  "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [$HOLDER_ID] [--entitlements] [$W/unpacked/$NAME/libexec/pledge-key-holder.entitlements] [--sign] [$APP_HASH] [$W/signed/pledge-key-holder.app]"
+has "what the signed bundle carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge-key-holder.app]"
+has "the profile read is the file given, through security" "$S/calls" "security [cms] [-D] [-i] [$HP]"
 has "the notary: the profile's name as one argument, --wait, JSON" "$S/calls" \
   "xcrun [notarytool] [submit] [$PKG] [--keychain-profile] [$PROFILE] [--wait] [--output-format] [json]"
 has "Gatekeeper is asked about the installation" "$S/calls" "spctl [--assess] [--type] [install] [--verbose] [$PKG]"
@@ -362,6 +421,8 @@ has "what pledge says is printed" "$SCREEN" "   pledge 0.0.0 (release $TAG, buil
 has "it says that this digest is not the one to pin" "$SCREEN" "pin that one"
 same "nothing is written outside the work directory" "$(cd "$H" && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort | tr '\n' ' ')" \
   "./procession-archives ./procession-archives/$TAG ./procession-archives/$TAG/mac ./procession-archives/$TAG/mac-build "
+has "it says what it read of the key holder" "$SCREEN" "   the key holder: the profile in its bundle is $HP, its entitlements are the release's three"
+has "and of its profile" "$SCREEN" "   the key holder's profile: team $TEAM, good until 2099-01-01T00:00:00Z"
 check "what build-mac.sh left is as it was" diff -r "$T/built" "$B"
 same "the work directory is the account's only" "$(stat -f %Lp "$W")" 700
 check "the unpacked archive still checks" sh -c "cd '$W/unpacked/$NAME' && shasum -a 256 -c SHA256SUMS"
@@ -397,6 +458,9 @@ done
 signable; start "$TAG" --team "$TEAM" --profile p; refused "no --repo" "--repo"
 signable; start "$TAG" --repo "$REPO" --profile p; refused "no --team" "--team"
 signable; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "no --profile" "--profile"
+signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p; refused "no --holder-profile" "--holder-profile"
+signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --holder-profile holder.provisionprofile; refused "a holder profile that is no absolute path" "absolute path"
+signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --holder-profile "$T/none.provisionprofile"; refused "a holder profile that is not there" "no readable file"
 signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --password hunter2
 refused "an option for a secret" "does not have"
 hasnot "and what was given for it is not printed" "$SCREEN" hunter2
@@ -434,6 +498,24 @@ signable; sed -i '' "/$APP_HASH/d" "$S/identities-codesigning"; publish
 stopped "no Application identity of the team" "has 0 identities"; unsigned "no Application identity: no other one is taken"
 signable; echo "  5) FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF \"$INST\"" >> "$S/identities"; publish
 stopped "two Installer identities of the team" "has 2 identities"; unsigned "two Installer identities: nothing is signed"
+
+echo "== sign-mac.sh: the key holder"
+signable; built "$B" FAKE_PACKAGE_FORM=none; publish
+stopped "a pledge with no key holder built in" "package form"; unsigned "no package form: nothing is signed"
+signable; built "$B" FAKE_HOLDER_PROFILE=other; publish
+stopped "a bundle with another profile than the file given" "is not the file $HP"; unsigned "another profile in the bundle: nothing is signed"
+signable; built "$B" FAKE_ENTITLEMENTS=extra; publish
+stopped "entitlements with one more than the release's three" "are not the release's three"; unsigned "one more entitlement: nothing is signed"
+signable; built "$B" FAKE_AGENT=other; publish
+stopped "a property list that names another program" "does not name the label"; unsigned "another program in a property list: nothing is signed"
+signable; BUILT_WITH=$T/other-team.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/other-team.provisionprofile; publish; PROFILE_FILE=''
+stopped "a profile of another team" "is of the team \"OTHER12345\""; unsigned "another team's profile: nothing is signed"
+signable; BUILT_WITH=$T/expired.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/expired.provisionprofile; publish; PROFILE_FILE=''
+stopped "a profile that has expired" "has expired"; unsigned "an expired profile: nothing is signed"
+signable; publish FAKE_FAIL=cms; stopped "a profile security cannot read" "cannot read"
+signable; publish FAKE_SIGNED_ENT=extra
+stopped "a signed bundle that carries one more entitlement than was meant" "the signed pledge-key-holder: its entitlements are not the release's three"
+hasnot "a signed bundle with one more entitlement: no package is made" "$S/calls" "pkgbuild "
 
 echo "== sign-mac.sh: the signatures read back"
 for s in "Identifier=de.c-it-work.procession.other" "TeamIdentifier=OTHER12345" "Authority=Developer ID Application: Other ($TEAM)" \
@@ -475,6 +557,7 @@ submit|the notary did not accept the package: status Accepted, exit code 1
 staple|the ticket was not stapled
 validate|the stapled ticket does not validate
 spctl|Gatekeeper does not accept the package
+codesign-entitlements|codesign cannot show the entitlements of pledge-key-holder
 CALLS
 
 echo "== sign-mac.sh: mac-TAG"

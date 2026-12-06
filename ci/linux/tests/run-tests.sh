@@ -796,5 +796,20 @@ refuse "a tag of another commit is refused" release_of "$TWO" release-1
 has "and the STOP line names both" "$T/release.err" "is of the commit $ONE, not of $TWO"
 same "a tag of an earlier commit does not make a later one a release" "$(release_of "$TWO" ""; echo $?)" "0"
 
+# -- the package script's package form, its own function: which pledge has the key holder and the dialog built in ----------
+echo "== package.sh: the package form of a release's pledge on a Mac"
+package_form() (
+  eval "$(grep '^MAC_HOLDER_ID=' "$PKG_SCRIPT")"
+  eval "$(grep '^MAC_LIBEXEC=' "$PKG_SCRIPT")"
+  eval "$(grep '^MAC_DIALOG=' "$PKG_SCRIPT")"
+  eval "$(sed -n '/^package_form() {/,/^}/p' "$PKG_SCRIPT")"
+  package_form "$@"
+)
+same "the pledge of a release on darwin has the holder and the dialog" "$(package_form darwin release-1 'pledge pact preserve')" \
+  "de.c-it-work.procession.pledge.holder /usr/local/libexec/pledge/pledge-dialog"
+same "a build of no release has none" "$(package_form darwin '' 'pledge pact preserve')" ""
+same "a release without pledge has none" "$(package_form darwin release-1 'pact preserve')" ""
+same "a release's pledge on Linux has none" "$(package_form linux release-1 'player pledge')" ""
+
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi

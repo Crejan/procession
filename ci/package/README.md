@@ -15,9 +15,9 @@ What is here:
   container ("In the container of `ci/linux`").
 - `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
   operator runs it on their Mac ("Building the Mac archive").
-- `sign-mac.sh` signs the Mac programs of that archive and makes their
-  notarized package; the operator runs it on their Mac ("Signing the Mac
-  programs").
+- `sign-mac.sh` signs the Mac programs of that archive (and the key holder and
+  the dialog program in it) and makes their notarized package; the operator
+  runs it on their Mac ("Signing the Mac programs").
 - `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
   tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
 
@@ -25,6 +25,7 @@ What is here:
 sh ci/package/package.sh                  # the default set of this system
 sh ci/package/package.sh player page pact # the binaries named
 sh ci/package/package.sh --out DIR --offline
+sh ci/package/package.sh --release TAG --team TEAMID --holder-profile PATH   # a Mac release: below
 sh ci/package/package.sh --help
 ```
 
@@ -126,6 +127,46 @@ that is not `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (the form a site bundle can
 name) stop the script with exit code 2. `build-mac.sh` gives `--release` and
 builds in a clone that has the tag. A clone made from a bundle of the commit
 alone has no tags (`build-in-container.sh`).
+
+## The pledge of a Mac release
+
+On darwin with a release (`--release`, or the commit's one tag `release-*`), a
+`pledge` in the set is built for the package: it has the key holder's
+identifier and the dialog program's path built in (`PLEDGE_PACKAGE_HOLDER_ID`
+and `PLEDGE_PACKAGE_DIALOG` for its build, `crates/p-ledge/build.rs`), always
+uses them and does not start without them, and `config.json` cannot turn that
+off (`crates/p-ledge/SPEC.md`, section 8). The values are `MAC_HOLDER_ID`
+(`de.c-it-work.procession.pledge.holder`) and `MAC_DIALOG`
+(`/usr/local/libexec/pledge/pledge-dialog`) at the top of `package.sh`;
+`sign-mac.sh` has the same ones, and `ci/package/tests/run-tests.sh` checks that
+they agree. Without a release, on Linux, or without `pledge` in the set, nothing is
+built in and `config.json` keeps the choice.
+
+Such an archive holds the key holder and the dialog program too, so the
+script needs two options and two tools: `--team TEAMID`, the team of the
+Developer ID the release is signed with (a team's ten characters go into the
+key holder, which answers only a `pledge` of its own team), and
+`--holder-profile PATH`, the Developer ID provisioning profile for the App ID
+of the holder (`doc/mvp-install.md`, section 2, "Once, on the signing Mac",
+point 6). Without either, or with them where no such `pledge` is built, it
+stops with exit code 2; `make` and `swiftc` must be there. It takes
+`crates/p-ledge/mac` from the commit into a copy of its own (so that nothing
+is written in the checkout) and runs `make program dialog release-agents`
+there. Unsigned, the archive then also has, beside `bin` and `contrib`:
+
+```
+libexec/pledge-key-holder.app/            the bundle, with Contents/embedded.provisionprofile (the file given)
+libexec/pledge-key-holder.entitlements    the three entitlements the bundle is signed with
+libexec/pledge-dialog                     the dialog program
+libexec/agents/<holder>.asking.plist      the property lists of the two launch agents, naming the program
+libexec/agents/<holder>.automatic.plist   where the package installs it
+package/preinstall, postinstall           the package's scripts (crates/p-ledge/mac/package)
+package/uninstall.sh                      what a person runs to take the package away
+```
+
+and `BUILD-INFO` has the lines `package form: holder <identifier>, dialog
+<path>` and `holder: pledge-key-holder.app (...), dialog: pledge-dialog,
+unsigned`.
 
 ## What it makes
 
@@ -283,12 +324,16 @@ runs it with docker on x86_64; the hand recipe on the node runs it too
 ## Building the Mac archive
 
 ```
-sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
+sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
 ```
 
 The operator's steps and what it prints: `doc/mvp-install.md`, section 2.
-`TAG` is a tag `release-*` of the checkout the script lies in; `--repo` is
-required and has no default. It runs on the operator's Mac (arm64), in their
+`TAG` is a tag `release-*` of the checkout the script lies in; `--repo`,
+`--team` and `--holder-profile` are required and have no default. The last two
+go to `package.sh`, which builds the key holder with them ("The pledge of a Mac
+release"); step 7 checks that `BUILD-INFO` has the line `package form: ...`,
+that the holder's bundle, entitlements and dialog program are in the archive
+and its `SHA256SUMS`, and that the profile in the bundle is the file given. It runs on the operator's Mac (arm64), in their
 own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
@@ -377,12 +422,14 @@ It stops, with a STOP line and a NOT DONE line, at:
 ## Signing the Mac programs
 
 ```
-sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME [--publish]
+sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
 ```
 
 The operator's steps, what it prints and what the keychain asks:
-`doc/mvp-install.md`, section 2. `--repo`, `--team` and `--profile` are
-required and have no default. It takes no secret: the notary's credential lies
+`doc/mvp-install.md`, section 2. `--repo`, `--team`, `--profile` and
+`--holder-profile` are required and have no default (`--profile` is the
+notary's, `--holder-profile` the key holder's provisioning profile, the file
+`build-mac.sh` was given). It takes no secret: the notary's credential lies
 in the keychain under the profile's name. It builds nothing and fetches no
 archive; it takes a copy of the archive `build-mac.sh` left in
 `~/procession-archives/TAG/mac-build/out`, writes only in
@@ -405,13 +452,33 @@ It stops, with a STOP line and a NOT DONE line, at:
   `SHA256SUMS` beside it that is not the one line of that archive; a file
   that the archive's own `SHA256SUMS` does not name; a `BUILD-INFO` of
   another commit or without `release: TAG`;
+- an archive whose `BUILD-INFO` lacks the line `package form: holder
+  <identifier>, dialog <path>` of this script's own values, or that lacks the
+  key holder's bundle, entitlements, dialog program, property lists or the
+  package's scripts (or has them off its `SHA256SUMS`); a profile in the
+  bundle that is not the file `--holder-profile` names; entitlements that are
+  not exactly the release's three (`com.apple.application-identifier` and the
+  one `keychain-access-groups` entry `TEAMID.<holder identifier>`, and
+  `com.apple.developer.team-identifier` `TEAMID`); a property list that does
+  not name its label, the program in the bundle where the package puts it and
+  its argument;
 - not exactly one `Developer ID Application: ... (TEAMID)` or not exactly one
-  `Developer ID Installer: ... (TEAMID)`, with the list;
-- a program whose signature does not verify, or whose identifier, team,
-  authority, flags or timestamp, read back, are not the ones asked for;
+  `Developer ID Installer: ... (TEAMID)`, with the list; a key holder's
+  profile (`security cms -D`) of another team or with a date that has passed;
+- a program (pledge, pact, preserve, the dialog program, the key holder's
+  bundle) whose signature does not verify, or whose identifier, team,
+  authority, flags or timestamp, read back, are not the ones asked for; a
+  signed bundle whose entitlements, shown by `codesign --display
+  --entitlements :-`, are not the release's three, or whose profile is not the
+  file given;
 - a signed `pledge` whose `--version` does not name `TAG` and the commit of the
   archive;
-- a package that is not signed by that Installer identity with a timestamp;
+- a package that is not signed by that Installer identity with a timestamp.
+  The package holds the three programs in `/usr/local/bin`, the key holder,
+  the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`, the
+  two property lists in `/Library/LaunchAgents`, and the scripts `preinstall`
+  and `postinstall` (`pkgbuild --scripts`), which end and load the two services
+  for the person logged in (`doc/mvp-install.md`, "What the package installs");
 - a notary's status other than `Accepted`, or an exit code other than 0 (the
   submission's id and the notary's log are shown); a staple that fails or does
   not validate; a Gatekeeper that does not say accepted, source=Notarized
@@ -426,8 +493,10 @@ The tests, on a Mac:
 sh ci/package/tests/run-tests.sh
 ```
 
-They run both scripts against stand-ins for `gh`, `security`, `codesign`,
-`pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc`,
+They also check that `package.sh` and `sign-mac.sh` keep the same holder
+identifier, directory and dialog path, and `sh -n` the package's scripts. They
+run both scripts against stand-ins for `gh`, `security` (also `security cms
+-D`), `codesign` (also what `--entitlements` shows), `pkgbuild`, `pkgutil`, `xcrun`, `spctl`, `xcodebuild`, `cargo`, `rustc`,
 `mktemp` (which makes the temporary directory in the tests' own directory,
 not under `/tmp`), `package.sh` and `wheel.sh`, and check what each refuses, in which
 order it calls what, with which arguments, what it prints, and that nothing is
@@ -448,6 +517,22 @@ Linux (Debian 13), outside the release container, with the pinned `maturin`
 installed by `uv`; not its `--fetch`, and never on a Mac.
 `package.sh` has not run on a Mac with a real Xcode, nor there with
 `--release`.
+
+The key holder's part (the pledge of a Mac release, `--team` and
+`--holder-profile`, the holder, dialog and agents in the archive and the
+package, `sign-mac.sh`'s reading back of the bundle's entitlements and profile,
+the package's scripts) has run nowhere on a Mac. What ran: `package_form`
+(which `pledge` gets the form) in `ci/linux/tests/run-tests.sh`; `make
+release-agents` and the Rust side (`crates/p-ledge/src/package_form.rs`) in the
+guest; and the tests of both scripts in a trial on Linux, with shims for the
+Mac's `uname`, `stat`, `shasum`, `plutil` (a Python stand-in for `-p` and
+`-extract`), `cp -X` and `sed -i ''`, which showed nothing of macOS. Not
+shown: that `swiftc` and `make program dialog` build in the copy, that the
+forms of `security cms -D`, `plutil -extract ExpirationDate raw`, `plutil -p`
+and `codesign --display --entitlements :-` are what the script reads, that
+`pkgbuild --scripts` makes a package whose scripts the installer runs with the
+effect the page says, and that the installer leaves `/Library` and
+`/Library/LaunchAgents` as they are.
 
 On the Mac, with `--any-os`, before darwin was a system of its own: the
 refusals (a changed file, an untracked file, an unknown name, an unknown

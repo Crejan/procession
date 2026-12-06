@@ -2,7 +2,7 @@
 # Builds the Mac archive of a release (pledge, pact, preserve, unsigned) from the release's tag. Run on the operator's Mac,
 # in their own account, by hand, once per release: GitHub builds the Linux archive only. What the operator does around it:
 # doc/mvp-install.md, section 2.
-#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
+#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
 #   1. the work directory ~/procession-archives/TAG/mac-build, new or empty, and a temporary directory /tmp/pb.XXXXXX of this
 #      run's own; nothing outside the two is written by this script
@@ -11,7 +11,8 @@
 #   3. Xcode answers xcodebuild -version
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
 #   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
-#   6. in the clone: ci/package/package.sh --offline --release TAG, into out; then ci/package/wheel.sh, into wheel, with
+#   6. in the clone: ci/package/package.sh --offline --release TAG --team TEAMID --holder-profile PATH, into out (the archive then
+#      also holds the key holder with that profile in it, the dialog program and the launch agents' property lists, unsigned); then ci/package/wheel.sh, into wheel, with
 #      its maturin from PyPI by digest
 #   7. what came out: the one archive, both digests, BUILD-INFO's commit and release, what the built pledge says it is,
 #      the one wheel of that commit and its digest
@@ -67,9 +68,13 @@ trap tidy EXIT
 
 usage() {
   cat <<USAGE
-usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]
+usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
   TAG                the release to build for: a tag release-* of this checkout, pushed, whose release has the Linux archive
   --repo OWNER/NAME  the repository on GitHub that has the release
+  --team TEAMID      the team of the Developer ID the release is signed with (sign-mac.sh gets the same)
+  --holder-profile PATH
+                     the Developer ID provisioning profile for the App ID of the key holder: an absolute path to the file
+                     (doc/mvp-install.md, section 2). It goes into the key holder's bundle; sign-mac.sh gets the same file
   --skip-test NAME   leave the test of that full name out of the workspace tests: one that cannot run on this Mac; may be
                      given more than once
   --publish          publish the archive and the wheel as the release mac-unsigned-TAG; without it nothing is published
@@ -124,7 +129,7 @@ build() {
 }
 
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' PUBLISH=0 SKIP=''
+TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
@@ -132,6 +137,8 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || stop "--skip-test needs the full name of a test"
       case "$2" in ''|*[!A-Za-z0-9_:]*) stop "--skip-test takes the full name of a test: letters, digits, _ and : only" ;; esac
       SKIP="$SKIP $2"; shift 2 ;;
+    --team) [ "$#" -ge 2 ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
@@ -139,7 +146,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$TAG" in
-  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME [--skip-test NAME]... [--publish]" ;;
+  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]" ;;
   *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
   release-?*) ;;
   *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
@@ -151,6 +158,16 @@ case "$REPO" in
   */*) ;;
   *) stop "--repo takes OWNER/NAME" ;;
 esac
+case "$TEAM" in
+  '') stop "--team TEAMID is required" ;;
+  *[!A-Z0-9]*) stop "--team takes a team's id: capital letters and digits only" ;;
+esac
+case "$HOLDER_PROFILE" in
+  '') stop "--holder-profile PATH is required: the key holder's provisioning profile (doc/mvp-install.md, section 2)" ;;
+  /*) ;;
+  *) stop "--holder-profile takes an absolute path" ;;
+esac
+[ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
 UNSIGNED=mac-unsigned-$TAG
 
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
@@ -310,7 +327,7 @@ build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
 # -- 6. the archive ----------------------------------------------------------------------------------------------------------
 LEFT="there is no archive, and nothing was published"
 step 6 "in the clone: package.sh, then wheel.sh"
-build package sh ci/package/package.sh --offline --release "$TAG" --out "$OUT" \
+build package sh ci/package/package.sh --offline --release "$TAG" --team "$TEAM" --holder-profile "$HOLDER_PROFILE" --out "$OUT" \
   || stop "package.sh did not make the archive; what it printed: $LOG/package"
 LEFT="there is no wheel; the archive in $OUT is not checked: it is not to be used; nothing was published"
 build maturin sh ci/package/wheel.sh --fetch "$SRC/target/maturin" \
@@ -338,6 +355,14 @@ for p in $PROGRAMS; do
 done
 grep -qxF "commit: $COMMIT" "$UNPACKED/BUILD-INFO" || stop "BUILD-INFO of $NAME.tar.gz does not name the commit of $TAG ($COMMIT)"
 grep -qxF "release: $TAG" "$UNPACKED/BUILD-INFO" || stop "BUILD-INFO of $NAME.tar.gz does not say \"release: $TAG\""
+# The pledge of a release has its key holder and dialog built in, and the archive holds both (package.sh).
+grep -q '^package form: holder [A-Za-z0-9.-]*, dialog /' "$UNPACKED/BUILD-INFO" || stop "BUILD-INFO of $NAME.tar.gz has no line \"package form: ...\": its pledge has no key holder built in"
+for f in libexec/pledge-key-holder.app/Contents/embedded.provisionprofile libexec/pledge-key-holder.entitlements libexec/pledge-dialog; do
+  [ ! -L "$UNPACKED/$f" ] && [ -f "$UNPACKED/$f" ] || stop "$NAME.tar.gz has no $f"
+  grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
+done
+cmp -s "$HOLDER_PROFILE" "$UNPACKED/libexec/pledge-key-holder.app/Contents/embedded.provisionprofile" \
+  || stop "the profile in the key holder's bundle is not the file $HOLDER_PROFILE"
 SAYS=$("$UNPACKED/bin/pledge" --version 2> "$LOG/version" < /dev/null) || stop_with "$LOG/version" "the built pledge does not say its version"
 VERSION=${SAYS#pledge }; VERSION=${VERSION%% *}
 # The site's pin compares this tag with the one the pin names (doc/approval-formats.md, section 10).
@@ -357,7 +382,8 @@ awk -v want="$WHEEL" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " wan
 WHEEL_DIGEST=$(cut -d ' ' -f 1 "$WHEELS/SHA256SUMS")
 echo "   $NAME.tar.gz, both digests checked"
 echo "   $WHEEL, its digest checked"
-echo "   BUILD-INFO: commit $COMMIT, release $TAG"
+echo "   BUILD-INFO: commit $COMMIT, release $TAG, package form: the key holder and the dialog built in"
+echo "   the key holder's bundle holds the profile $HOLDER_PROFILE"
 echo "   $SAYS"
 
 # -- 8. the digest -----------------------------------------------------------------------------------------------------------

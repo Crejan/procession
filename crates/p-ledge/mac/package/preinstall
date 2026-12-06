@@ -1,0 +1,16 @@
+#!/bin/sh
+# Run by the installer as root, before the files of the package are put in place (ci/package/sign-mac.sh makes the package
+# with it). An earlier release's key holder may be running in the session of the person who is logged in: it is told to
+# end, so that the new program is the one launchd starts at the next message of pledge. Nothing here is a failure of the
+# installation; what cannot be done is said, and the new holder is then started with the next login.
+# The labels are the holder identifier and a role (ci/package/package.sh: MAC_HOLDER_ID).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+HOLDER=de.c-it-work.procession.pledge.holder
+USER_ID=$(stat -f %u /dev/console 2> /dev/null)
+case "$USER_ID" in ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: nothing to end"; exit 0 ;; esac
+for role in asking automatic; do
+  if launchctl bootout "gui/$USER_ID/$HOLDER.$role" > /dev/null 2>&1; then
+    echo "pledge package: ended $HOLDER.$role of the user $USER_ID"
+  fi
+done
+exit 0

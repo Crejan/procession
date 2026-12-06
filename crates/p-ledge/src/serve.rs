@@ -63,8 +63,12 @@ pub struct Chosen {
 ///
 /// [`Error::Refused`], naming `member` and what is wrong.
 pub fn trusted_program(member: &str, path: &Path, owner: Owner) -> Result<PathBuf> {
-    let refused =
-        |why: String| Error::Refused(format!("{member} in config.json: {}", crate::outside::bounded(&why, 200)));
+    trusted_program_named(&format!("{member} in config.json"), path, owner)
+}
+
+/// [`trusted_program`], with `what` as the words that say which program it is, in front of what is wrong with it.
+fn trusted_program_named(what: &str, path: &Path, owner: Owner) -> Result<PathBuf> {
+    let refused = |why: String| Error::Refused(format!("{what}: {}", crate::outside::bounded(&why, 200)));
     let real = fs::canonicalize(path).map_err(|e| refused(format!("the program cannot be found: {}", e.kind())))?;
     let look = |at: &Path| fs::metadata(at).map_err(|e| refused(format!("{}: {}", at.display(), e.kind())));
     let meta = look(&real)?;
@@ -119,7 +123,11 @@ pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
 /// or reached: one that could never be shown is found now, not at a request.
 fn dialogs_of_a_holder(settings: &Settings, config: &Config) -> Result<Arc<dyn Dialogs>> {
     let Some(named) = &settings.dialog else { return Ok(Arc::clone(&config.dialogs)) };
-    let program = trusted_program("dialog", named, config.program_owner)?;
+    let program = if settings.fixed_by_package {
+        trusted_program_named("the dialog program built into this pledge", named, config.program_owner)?
+    } else {
+        trusted_program("dialog", named, config.program_owner)?
+    };
     Ok(Arc::new(ProcessDialogs::beside(program, Arc::clone(&config.dialogs))))
 }
 
@@ -148,7 +156,12 @@ pub const WARNING: &str = "pledge: development form: the keys are in files under
 identified by the path of its process. This protects nothing against anything that runs as your user, \
 and a presence check is a question on this terminal.";
 
-/// What is printed at start with a key holder that asks.
+/// What is printed at start by a release's pledge: its key holder is built in.
+pub const PACKAGE_NOTICE: &str = "pledge: the keys are held by the key holder built into this release, and a presence \
+check is its prompt. A program is still identified by the path of its process, and what is asked on this terminal \
+can be answered by whoever types here.";
+
+/// What is printed at start with a key holder that asks, from `config.json`.
 pub const HOLDER_NOTICE: &str = "pledge: the keys are held by the key holder that config.json names, and a presence \
 check is its prompt. A program is still identified by the path of its process, and what is asked on this terminal \
 can be answered by whoever types here.";
@@ -209,8 +222,21 @@ pub fn run(config: Config) -> Result<()> {
     check_socket_dir_fits(&config.paths.sockets)?;
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
+    let settings = match crate::package_form::built() {
+        Some(fixed) => crate::package_form::apply(settings, &fixed)?,
+        None => settings,
+    };
     let asks = settings.key_holder.is_some() || settings.key_holder_service.is_some();
-    eprintln!("{}", if asks { HOLDER_NOTICE } else { WARNING });
+    eprintln!(
+        "{}",
+        if settings.fixed_by_package {
+            PACKAGE_NOTICE
+        } else if asks {
+            HOLDER_NOTICE
+        } else {
+            WARNING
+        }
+    );
     ensure_socket_dir(&config.paths.sockets, settings.service_group.is_some())?;
     let (record, _) = Record::open(&config.paths.record(), system_clock())?;
     let agent_socket =

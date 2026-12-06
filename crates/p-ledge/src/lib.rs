@@ -57,6 +57,7 @@ pub mod mute;
 pub mod narrowing;
 pub mod outside;
 pub mod own_keys;
+pub mod package_form;
 pub mod paths;
 pub mod peer;
 pub mod policy;

@@ -140,6 +140,10 @@ pub struct Config {
     /// terminal.
     #[serde(default)]
     pub dialog: Option<PathBuf>,
+    /// Set by `package_form::apply`, never by the file: the holder and the dialog are the ones a release's package
+    /// built into this pledge.
+    #[serde(skip)]
+    pub fixed_by_package: bool,
 }
 
 /// Whether `name` is a service's name as a call and a bundle have it: `[a-z][a-z0-9-]*`.
