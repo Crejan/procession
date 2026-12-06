@@ -1,9 +1,10 @@
-// Where the keys are kept: keychain items of this program's own (ADR
-// mac-key-handles-and-the-identity-on-the-same-mac).
+// Where the keys are kept: items of the data protection keychain in the holder's access group (ADR
+// mac-holder-binds-each-request-to-pledge, "The data protection keychain").
 //
-// An item's access list keeps other programs from reading it, not from deleting it or putting another in its place.
-// So the holder keeps one secret of its own, and every item it makes for a key carries a tag made with it: an item
-// without a good tag is no key (ADR mac-holder-tags-its-own-keys).
+// The group keeps the items from every program the system does not let into it. A program the developer identity signs
+// with the group is let in. The holder keeps one secret of its own all the same, and every item it makes for a key
+// carries a tag made with it: an item without a good tag is no key (ADR mac-holder-tags-its-own-keys). The tag is a
+// second line against what the group does not hold, not against a program that is in it.
 //
 // A key is two items, both named by the SHA-256 of its public blob: its description with a tag, and its description
 // once more with its handle and a tag over both. Either one alone shows that the key is the holder's own; only both,

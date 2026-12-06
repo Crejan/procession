@@ -552,22 +552,43 @@ func holderTests() {
         expect(!dumped.contains("bytes"), "dumped as \(dumped)")
     }
 
-    Harness.test("a_build_without_the_identity_and_the_hardened_runtime_makes_and_uses_no_key") {
-        let good = CodeFacts(satisfies: true, flags: 0x1_0000, status: 0x1_0001, entitlements: [])
-        expect(BuildSignature.refusal(good) == nil, "a build as it should be")
-        let spoil: [(String, (inout CodeFacts) -> Void)] = [
+    Harness.test("a_build_without_the_identity_the_hardened_runtime_and_exactly_its_entitlements_makes_no_key") {
+        let team = "ABCDE12345"
+        let group = "ABCDE12345.de.example.holder"
+        let three: [String: Entitlement] = [
+            "com.apple.application-identifier": .text(group),
+            "com.apple.developer.team-identifier": .text(team),
+            "keychain-access-groups": .texts([group]),
+        ]
+        let good = CodeFacts(satisfies: true, flags: 0x1_0000, status: 0x1_0001, identifier: "de.example.holder", entitlements: three)
+        expect(BuildSignature.refusal(good, team: team) == nil, "a build as it should be")
+        var spoil: [(String, (inout CodeFacts) -> Void)] = [
             ("another identity", { $0.satisfies = false }),
             ("ad hoc", { $0.flags |= 0x2 }),
             ("no hardened runtime", { $0.flags = 0 }),
             ("no longer valid", { $0.status = 0x1_0000 }),
             ("a debugger", { $0.status |= 0x1000_0000 }),
-            ("an entitlement", { $0.entitlements = ["com.apple.security.get-task-allow"] }),
+            ("an identifier that does not read", { $0.identifier = nil }),
+            ("another identifier than the entitlements name", { $0.identifier = "de.example.holder.other" }),
             ("entitlements that do not read", { $0.entitlements = nil }),
+            ("no entitlement", { $0.entitlements = [:] }),
+            ("an entitlement more", { $0.entitlements?["com.apple.security.device.usb"] = .other }),
+            ("another application identifier", { $0.entitlements?["com.apple.application-identifier"] = .text("ABCDE12345.x") }),
+            ("another team", { $0.entitlements?["com.apple.developer.team-identifier"] = .text("ZZZZZ12345") }),
+            ("another group", { $0.entitlements?["keychain-access-groups"] = .texts(["ABCDE12345.x"]) }),
+            ("a second group", { $0.entitlements?["keychain-access-groups"] = .texts([group, "ABCDE12345.x"]) }),
+            ("the team's wildcard", { $0.entitlements?["keychain-access-groups"] = .texts(["ABCDE12345.*"]) }),
         ]
+        for name in three.keys {
+            spoil.append(("without \(name)", { $0.entitlements?[name] = nil }))
+        }
+        for name in PeerRequirement.letsCodeIn {
+            spoil.append((name, { $0.entitlements?[name] = .other }))
+        }
         for (what, change) in spoil {
             var facts = good
             change(&facts)
-            expect(BuildSignature.refusal(facts) != nil, what)
+            expect(BuildSignature.refusal(facts, team: team) != nil, what)
         }
         for team in ["", "ABCDE1234", "ABCDE123456", "abcde12345", "ABCDE1234\"", "ABCDE12\u{e9}4"] {
             expect(!BuildSignature.isTeam(team), "a team \(team)")

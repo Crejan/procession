@@ -66,20 +66,24 @@ func sourceTests() {
         let signer = "src/real/SecureEnclaveSigner.swift"
         expectEqual(occurrences(".userPresence", shipped), [signer: 1], "presence")
         expectEqual(occurrences(".privateKeyUsage", shipped), [signer: 1], "the key's use")
-        expectEqual(occurrences("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", shipped), [signer: 1], "the class")
-        expectEqual(occurrences("kSecAttrAccessible", shipped), [signer: 1], "no other class")
+        let keychain = "src/real/GroupKeychain.swift"
+        expectEqual(
+            occurrences("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", shipped), [signer: 1, keychain: 1], "the class")
+        // The attribute of an item names the word once more.
+        expectEqual(occurrences("kSecAttrAccessible", shipped), [signer: 1, keychain: 2], "no other class")
         expectEqual(occurrences("AllowableReuseDuration = 0", shipped), [signer: 1], "a touch is not reused")
     }
 
     Harness.test("no_handle_goes_anywhere_but_into_its_keychain_item") {
         for word in [
             "FileManager", "createFile", "forWriting", "fopen", "open(", ".write(to", "UserDefaults", "Archiver",
-            "Pasteboard", "NSLog", "os_log", "Logger", "print(", "dump(", "syslog", "base64", "URLSession", "socket(",
+            "Pasteboard", "NSLog", "os_log", "print(", "dump(", "syslog", "base64", "URLSession", "socket(",
         ] {
             expectEqual(occurrences(word, shipped), [:], "a way out: \(word)")
         }
-        expectEqual(occurrences("FileHandle", shipped), ["src/Holder.swift": 1], "standard error, for lines of diagnosis")
-        expectEqual(occurrences("Darwin.write(", shipped), ["src/Server.swift": 1], "the pipe")
+        expectEqual(occurrences("FileHandle", shipped), ["src/Log.swift": 1], "standard error, for lines of diagnosis")
+        expectEqual(occurrences("Logger(", shipped), ["src/real/SystemLog.swift": 1], "and the unified log")
+        expectEqual(occurrences("xpc_connection_send_message(", shipped), ["src/real/XpcService.swift": 1], "the connection")
         expectEqual(occurrences("dataRepresentation", shipped).keys.sorted(), ["src/real/SecureEnclaveSigner.swift"])
         expectEqual(occurrences("dataRepresentation", shipped).values.reduce(0, +), 2, "the handle, out of and into a key")
         let store = "src/KeyStore.swift"
@@ -88,39 +92,61 @@ func sourceTests() {
         expectEqual(occurrences("keychain.add(Service.secret", shipped), [store: 1], "with a key, never alone")
     }
 
-    Harness.test("an_item_is_made_only_with_the_access_list_of_this_program") {
-        let keychain = "src/real/LoginKeychain.swift"
+    Harness.test("every_item_lies_in_the_holders_group_of_the_data_protection_keychain") {
+        let keychain = "src/real/GroupKeychain.swift"
         expectEqual(occurrences("SecItemAdd(", shipped), [keychain: 1])
-        expectEqual(occurrences("kSecAttrAccess as", shipped), [keychain: 1], "the access list")
-        expectEqual(occurrences("SecTrustedApplicationCreateFromPath(nil,", shipped), [keychain: 1], "of this program")
-        expectEqual(occurrences("[program] as CFArray", shipped), [keychain: 1], "and nobody else")
-        expectEqual(occurrences("SecKeychainSetUserInteractionAllowed(false)", shipped), [keychain: 1], "no dialog")
-        for word in ["SecItemUpdate", "AccessGroup", "Synchronizable", "UserInteractionAllowed(true)"] {
+        expectEqual(occurrences("SecItemCopyMatching(", shipped), [keychain: 3])
+        expectEqual(occurrences("SecItemDelete(", shipped), [keychain: 1])
+        expectEqual(occurrences("kSecClass as String", shipped), [keychain: 1], "every query is made in one place")
+        expectEqual(occurrences("kSecUseDataProtectionKeychain as String: true", shipped), [keychain: 1], "which keychain")
+        expectEqual(occurrences("kSecAttrAccessGroup as String: group", shipped), [keychain: 1], "the group")
+        expectEqual(occurrences("kSecAttrSynchronizable as String: false", shipped), [keychain: 1], "never elsewhere")
+        for word in [
+            "SecItemUpdate", "SecKeychain", "SecAccessCreate", "SecTrustedApplication", "kSecAttrAccess as",
+            "kSecUseDataProtectionKeychain as String: false", "kSecAttrSynchronizableAny",
+        ] {
             expectEqual(occurrences(word, shipped), [:], word)
         }
-        expectEqual(occurrences("LoginKeychain(", real), ["src/real/Parts.swift": 1])
-        expectEqual(occurrences("let build = try SignedBuild(team: signingTeam)", real), ["src/real/Parts.swift": 1])
-        expectEqual(occurrences("LoginKeychain(build)", real), ["src/real/Parts.swift": 1],
+        expectEqual(occurrences("GroupKeychain(", real), ["src/real/main.swift": 1])
+        expectEqual(occurrences("GroupKeychain(build)", real), ["src/real/main.swift": 1],
                     "opened only by a build that has shown its signature")
+        expectEqual(occurrences("try SignedBuild(team: signingTeam)", real), ["src/real/main.swift": 1])
     }
 
-    Harness.test("the_keychain_is_opened_only_after_a_caller_passed") {
-        let main = fileText("src/main.swift")
-        let (accepted, opened) = (main.range(of: "Entry.accept("), main.range(of: "start.holder()"))
-        expect(accepted != nil && opened != nil && accepted!.upperBound < opened!.lowerBound, "the order in main.swift")
-        expectEqual(occurrences("start.holder()", shipped), ["src/main.swift": 1])
-        expectEqual(occurrences("Start(caller: caller) {", real), ["src/real/Parts.swift": 1], "the keychain is in holder")
-        expectEqual(occurrences("CallerSignature(team: signingTeam, identifier: callerIdentifier)", real),
-                    ["src/real/Parts.swift": 1], "the real program asks the token")
+    Harness.test("nothing_is_registered_before_the_build_and_the_argument_are_found_good") {
+        let main = fileText("src/real/main.swift")
+        let (signed, role) = (main.range(of: "try SignedBuild("), main.range(of: "Role(arguments:"))
+        let served = main.range(of: "XpcService.serve(")
+        expect(signed != nil && role != nil && served != nil, "the three in main.swift")
+        if let signed, let role, let served {
+            expect(signed.upperBound < role.lowerBound && role.upperBound < served.lowerBound, "the order")
+        }
+        expectEqual(occurrences("xpc_connection_create_mach_service(", shipped), ["src/real/XpcService.swift": 1])
+    }
+
+    Harness.test("xpc_has_the_requirement_on_pledge_before_anything_of_a_connection_is_delivered") {
+        let service = "src/real/XpcService.swift"
+        let text = fileText(service)
+        let accept = text.range(of: "private static func accept(").map { String(text[$0.lowerBound...]) } ?? ""
+        let required = accept.range(of: "xpc_connection_set_peer_code_signing_requirement(connection, requirement)")
+        let resumed = accept.range(of: "xpc_connection_resume(connection)")
+        expect(required != nil && resumed != nil && required!.upperBound < resumed!.lowerBound, "the order")
+        expectEqual(occurrences("xpc_connection_set_peer_code_signing_requirement(", shipped), [service: 1])
+        expectEqual(occurrences("service.delivered(", shipped), [service: 1], "messages come in one way")
+        expectEqual(occurrences("requirement: PeerRequirement.onPledge(", real), ["src/real/main.swift": 1])
     }
 
     Harness.test("nothing_at_run_time_chooses_the_fake_or_anything_else") {
-        for word in ["getenv", "environment", "ProcessInfo", "UserDefaults", "#if", "dlopen", "Bundle"] {
+        // Not the bare word: the name of an entitlement the requirement refuses holds it.
+        for word in ["getenv", ".environment", "environ[", "ProcessInfo", "UserDefaults", "#if", "dlopen", "Bundle"] {
             expectEqual(occurrences(word, all), [:], word)
         }
-        expectEqual(occurrences("CommandLine", all), ["src/main.swift": 1], "only to refuse arguments")
+        expectEqual(
+            occurrences("CommandLine", all), ["src/fake/main.swift": 1, "src/real/main.swift": 1], "only for the argument")
         expectEqual(occurrences("Fake", shipped), [:], "the fake outside its directory")
         expectEqual(occurrences("import LocalAuthentication", all).keys.sorted(), ["src/real/SecureEnclaveSigner.swift"])
-        expect(occurrences("import Security", all).keys.allSatisfy { $0.hasPrefix("src/real/") }, "Security outside real/")
+        for module in ["import Security", "import XPC", "import os"] {
+            expect(occurrences(module, all).keys.allSatisfy { $0.hasPrefix("src/real/") }, "\(module) outside real/")
+        }
     }
 }

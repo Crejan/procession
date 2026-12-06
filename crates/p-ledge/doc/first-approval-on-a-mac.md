@@ -2,6 +2,13 @@
 
 *Runbook.*
 
+**Not to be run on this build of the key holder**: the steps below have
+`pledge serve` start the holder as its child over a socket, which the holder
+for a Mac no longer takes ([`holder-for-a-mac.md`](holder-for-a-mac.md)). They
+are to be written anew for the holder as a service
+([`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md),
+"The pieces to build, in order", 7).
+
 A hand check for the owner, on their own Mac, in Terminal windows of the
 logged-in session (not over `ssh`), with the network up (a signature takes a
 timestamp). It is the first time `pledge serve` starts the signed key holder

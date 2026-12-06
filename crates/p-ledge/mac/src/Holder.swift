@@ -167,10 +167,3 @@ final class Holder<S: Signer>: Answering {
 
     private static func told(_ error: SystemError) -> String { "\(error.domain) \(error.code): \(error.text)" }
 }
-
-/// Lines of diagnosis, on standard error. Never a key, a handle, a signature or the words of a prompt.
-enum Log {
-    static func line(_ text: String) {
-        FileHandle.standardError.write(Data("pledge-key-holder: \(text)\n".utf8))
-    }
-}

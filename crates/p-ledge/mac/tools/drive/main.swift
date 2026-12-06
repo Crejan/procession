@@ -1,21 +1,24 @@
-// Speaks to a key holder by hand, for the checks only a person can make. It starts the program it is given as pledge
-// does (../../../doc/holder-protocol.md, section 2), says what it is told to and prints what comes back. It holds no key
-// and touches no keychain.
+// Speaks to a key holder by hand, for the checks only a person can make. It does what pledge does: it connects to the
+// service `HOLDER_ID.asking`, sets pledge's requirement on the holder and speaks version 1
+// (../../../doc/holder-protocol.md), says what it is told to and prints what comes back. It holds no key and touches no
+// keychain. `holderTeam` and `holderIdentifier` are written by the Makefile.
 
 import CryptoKit
 import Foundation
+import XPC
 
 let usage = """
-    usage: pledge-key-holder-drive PROGRAM VERB ...
+    usage: pledge-key-holder-drive VERB ...
       list                           every key, with the number the other verbs take
       create PURPOSE                 bound shared confirmed automatic delegation connection
       sign N [OPTIONS]               32 test bytes; --times K for K signatures
       sshsig N NAMESPACE FILE        FILE.sig, for `ssh-keygen -Y verify`
       check [OPTIONS]                a presence check without a signature
       retire N [OPTIONS]             only a key this tool made
+      wait SECONDS                   sends nothing: waits, then ends
     options: --words TEXT  --timeout MS  --stop-after MS
-    before PROGRAM: --exec-after-connect TOOL  makes the socket and the connection, then becomes TOOL by exec;
-      TOOL, this tool signed, starts PROGRAM and speaks over the connection
+    before VERB: --exec-after-send TOOL  connects, sends the first request of every VERB, the version, then becomes
+      `TOOL wait 10` by exec, in the same process
     """
 
 func say(_ text: String) {
@@ -30,98 +33,105 @@ func fail(_ text: String) -> Never {
 /// What marks a key as made by hand, in its description.
 let ours = "made by hand with pledge-key-holder-drive"
 
-typealias Ends = (listener: Int32, connection: Int32)
+let verbs = ["list", "create", "sign", "sshsig", "check", "retire"]
 
-/// A listening socket that no path leads to and the connection this process made to it, as pledge makes them.
-func privateSocket() -> Ends {
-    var template = Array("/tmp/pledge-drive.XXXXXX".utf8CString)
-    guard let made = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress!) }) else {
-        fail("no directory for the socket: errno \(errno)")
-    }
-    let directory = String(cString: made)
-    let path = directory + "/h.sock"
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
-    let length = socklen_t(MemoryLayout<sockaddr_un>.size)
-    let ends: Ends = (socket(AF_UNIX, SOCK_STREAM, 0), socket(AF_UNIX, SOCK_STREAM, 0))
-    withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            guard bind(ends.listener, $0, length) == 0, listen(ends.listener, 1) == 0,
-                connect(ends.connection, $0, length) == 0
-            else { fail("\(path): errno \(errno)") }
-        }
-    }
-    var pid: pid_t = 0
-    var size = socklen_t(MemoryLayout<pid_t>.size)
-    guard getsockopt(ends.connection, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid == getpid() else {
-        fail("the listener's process id is \(pid), not this one's \(getpid())")
-    }
-    guard unlink(path) == 0, rmdir(directory) == 0 else { fail("\(path) cannot be removed: errno \(errno)") }
-    return ends
-}
+/// Seconds for launchd to start the holder and the version reply to come, as pledge gives them.
+let versionLimit = 10.0
+/// Seconds for a reply to a request that asks nobody.
+let replyLimit = 30.0
 
-/// Makes the socket and the connection and, before any holder runs, becomes `tool`, which keeps both.
-func becomeAfterConnecting(_ tool: String, _ rest: [String]) -> Never {
-    let ends = privateSocket()
-    var argv: [UnsafeMutablePointer<CChar>?] =
-        ([tool, "--inherited", "\(ends.listener)", "\(ends.connection)"] + rest).map { strdup($0) }
-    argv.append(nil)
-    execv(tool, &argv)
-    fail("\(tool) cannot be run: errno \(errno)")
-}
+/// The connection to the holder. What comes on it waits in a list until it is taken.
+final class HolderConnection: @unchecked Sendable {
+    private enum Event {
+        case message(Data?)
+        case notTheHolder
+        case closed
+        case notThere(String)
+    }
 
-final class HolderProcess {
-    private let process = Process()
-    private let connection: Int32
+    let name = "\(holderIdentifier).asking"
+    private let connection: xpc_connection_t
+    private let came = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var events: [Event] = []
     private var agreed = false
 
-    /// `inherited`: the socket and the connection, where this process had them before it became this program.
-    init(_ program: String, _ inherited: Ends?) {
-        let ends = inherited ?? privateSocket()
-        connection = ends.connection
-        _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
-        process.executableURL = URL(fileURLWithPath: program)
-        process.standardInput = FileHandle(fileDescriptor: ends.listener, closeOnDealloc: false)
-        process.standardOutput = FileHandle.nullDevice
-        do { try process.run() } catch { fail("\(program) cannot be started: \(error.localizedDescription)") }
-        // While this process holds the listener too, a holder that ends before it accepts leaves the connection open.
-        close(ends.listener)
-        guard let version = call(.version(HolderProtocol.version)).flatMap(Reply.readVersion),
+    init() {
+        let queue = DispatchQueue(label: "pledge-key-holder-drive")
+        connection = xpc_connection_create_mach_service(name, queue, 0)
+        let requirement = PeerRequirement.onHolder(team: holderTeam, identifier: holderIdentifier)
+        let status = xpc_connection_set_peer_code_signing_requirement(connection, requirement)
+        guard status == 0 else { fail("the requirement on the holder is not taken: \(status)") }
+        xpc_connection_set_event_handler(connection) { [unowned self] event in
+            if holder_is_message(event) {
+                take(.message(XpcFrame.frame(event)))
+            } else if event === holder_requirement_error() {
+                take(.notTheHolder)
+            } else if event === holder_interrupted_error() {
+                take(.closed)
+            } else {
+                take(.notThere(XpcFrame.errorText(event)))
+            }
+        }
+        xpc_connection_resume(connection)
+    }
+
+    private func take(_ event: Event) {
+        lock.lock()
+        events.append(event)
+        lock.unlock()
+        came.signal()
+    }
+
+    func send(_ request: Request) {
+        xpc_connection_send_message(connection, XpcFrame.message(HolderProtocol.frame(request.message)))
+    }
+
+    /// Returns once what was sent so far is with the kernel.
+    func handedOver() {
+        let sent = DispatchSemaphore(value: 0)
+        xpc_connection_send_barrier(connection) { sent.signal() }
+        guard sent.wait(timeout: .now() + .seconds(10)) == .success else {
+            fail("the message was not handed to the kernel within 10 s")
+        }
+    }
+
+    private func next(within seconds: Double) -> Data {
+        guard came.wait(timeout: .now() + seconds) == .success else {
+            fail(agreed ? "no reply within \(seconds) s" : "no version reply within \(Int(seconds)) s")
+        }
+        lock.lock()
+        let event = events.removeFirst()
+        lock.unlock()
+        let before = agreed ? "" : " before the version reply"
+        switch event {
+        case .message(let frame):
+            guard let message = frame.flatMap(HolderProtocol.message(frame:)) else { fail("a message that is no frame") }
+            return message
+        case .notTheHolder: fail("the key holder does not satisfy its requirement")
+        case .closed: fail("the holder closed the connection\(before)")
+        case .notThere(let text): fail("the key holder service is not there: \(name)\n  \(text)")
+        }
+    }
+
+    /// Agrees the version, as the first thing on the connection.
+    func agree() {
+        send(.version(HolderProtocol.version))
+        guard let version = ok(next(within: versionLimit)).flatMap(Reply.readVersion),
             version.version == HolderProtocol.version
         else { fail("the holder does not speak version \(HolderProtocol.version)") }
         agreed = true
         print("version \(version.version), asks: \(version.asks)")
     }
 
-    private func read(_ count: Int) -> Data {
-        var bytes = Data(count: count)
-        var filled = 0
-        while filled < count {
-            let n = bytes.withUnsafeMutableBytes { Darwin.read(connection, $0.baseAddress! + filled, count - filled) }
-            if n < 0, errno == EINTR { continue }
-            // End of file, or a reset where the holder closed with a request unread.
-            if n <= 0 {
-                if !agreed { say("the holder closed the connection before the version reply") }
-                process.waitUntilExit()
-                fail("the holder ended (status \(process.terminationStatus))")
-            }
-            filled += n
-        }
-        return bytes
-    }
-
-    /// A holder that has gone makes this fail; the read that follows says so.
-    func send(_ request: Request) {
-        let frame = HolderProtocol.frame(request.message)
-        frame.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Void in
-            var written = 0
-            while written < bytes.count {
-                let n = Darwin.write(connection, bytes.baseAddress! + written, bytes.count - written)
-                if n < 0, errno == EINTR { continue }
-                if n <= 0 { return }
-                written += n
-            }
+    /// The ok body of a reply; nil after an error reply, which is printed.
+    private func ok(_ message: Data) -> Data? {
+        switch Reply(message: message) {
+        case .ok(let body)?: return body
+        case .error(let text)?:
+            print("error: \(text)")
+            return nil
+        case nil: fail("a reply that does not read")
         }
     }
 
@@ -135,18 +145,18 @@ final class HolderProcess {
                 self.send(.stop)
             }
         }
-        let length = read(4).reduce(0) { ($0 << 8) | Int($1) }
-        let reply = Reply(message: read(length))
-        if case .version = request {} else if case .list = request {} else {
+        let limit: Double
+        switch request {
+        case .sign(_, _, _, let timeout), .check(_, let timeout), .retire(_, _, let timeout):
+            limit = Double(timeout) / 1000 + 5
+        default:
+            limit = replyLimit
+        }
+        let reply = next(within: limit)
+        if case .list = request {} else {
             print(String(format: "after %.1f s:", Date().timeIntervalSince(started)), terminator: " ")
         }
-        switch reply {
-        case .ok(let body)?: return body
-        case .error(let text)?:
-            print("error: \(text)")
-            return nil
-        case nil: fail("a reply that does not read")
-        }
+        return ok(reply)
     }
 }
 
@@ -157,19 +167,19 @@ func next(_ what: String) -> String {
 }
 
 signal(SIGPIPE, SIG_IGN)
-if arguments.first == "--exec-after-connect" {
+var becomes: String?
+if arguments.first == "--exec-after-send" {
     arguments.removeFirst()
-    becomeAfterConnecting(next("TOOL"), arguments)
+    becomes = next("TOOL")
 }
-var inherited: Ends?
-// Only --exec-after-connect writes this.
-if arguments.first == "--inherited" {
-    arguments.removeFirst()
-    guard let listener = Int32(next("LISTENER")), let connection = Int32(next("CONNECTION")) else { fail(usage) }
-    inherited = (listener, connection)
-}
-let program = next("PROGRAM")
 let verb = next("VERB")
+if verb == "wait", becomes == nil {
+    guard let seconds = UInt32(next("SECONDS")), seconds <= 600, arguments.isEmpty else { fail(usage) }
+    say("waiting \(seconds) s, sending nothing")
+    sleep(seconds)
+    exit(0)
+}
+guard verbs.contains(verb) else { fail(usage) }
 var positional: [String] = []
 var words = "check the key holder by hand"
 var timeout: UInt32 = 60_000
@@ -190,7 +200,20 @@ func positional(_ index: Int, _ what: String) -> String {
     return positional[index]
 }
 
-let holder = HolderProcess(program, inherited)
+if let tool = becomes {
+    guard access(tool, X_OK) == 0 else { fail("\(tool) cannot be run: errno \(errno)") }
+    let unread = HolderConnection()
+    unread.send(.version(HolderProtocol.version))
+    unread.handedOver()
+    say("sent as the unsigned tool; becoming the signed one by exec")
+    var argv: [UnsafeMutablePointer<CChar>?] = [tool, "wait", "10"].map { (word: String) in strdup(word) }
+    argv.append(nil)
+    execv(tool, &argv)
+    fail("\(tool) cannot be run: errno \(errno)")
+}
+
+let holder = HolderConnection()
+holder.agree()
 
 func keys() -> [ListedKey] {
     guard let keys = holder.call(.list).flatMap(Reply.readList) else { fail("no list") }

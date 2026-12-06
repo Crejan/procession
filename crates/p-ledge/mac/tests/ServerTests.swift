@@ -1,7 +1,7 @@
 import Foundation
 
 /// Answers at once, or, for the words "wait", when its call is closed.
-private final class Stub: Answering {
+final class Stub: Answering {
     let asks = true
     let closed = DispatchSemaphore(value: 0)
     var listed: [ListedKey] = []

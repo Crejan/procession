@@ -1,22 +1,22 @@
 import Foundation
 import Security
 
-/// Items of the login keychain, each with an access list that names this program and nobody else (way A of the ADR).
-final class LoginKeychain: Keychain {
-    /// Only for a build that has shown its signature: an item made by another would name that one.
-    init(_: SignedBuild) throws {
-        // The keychain never asks the person for this program: what its access list does not allow is refused. A
-        // dialog of the keychain would end at no deadline and no stop.
-        let status = SecKeychainSetUserInteractionAllowed(false)
-        guard status == errSecSuccess else { throw SystemError(status: status) }
-    }
+/// Items of the data protection keychain in the holder's access group: the system gives them to a program it lets into
+/// that group and to no other (ADR mac-holder-binds-each-request-to-pledge, "The data protection keychain"). The
+/// file-based login keychain is never opened.
+final class GroupKeychain: Keychain {
+    private let group: String
+
+    /// Only for a build that has shown its signature, which names the group.
+    init(_ build: SignedBuild) { group = build.group }
 
     private func query(_ service: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            // The keychain in a file, whose items have an access list of programs.
-            kSecUseDataProtectionKeychain as String: false,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrAccessGroup as String: group,
+            kSecAttrSynchronizable as String: false,
         ]
     }
 
@@ -24,24 +24,9 @@ final class LoginKeychain: Keychain {
         query(service).merging([kSecAttrAccount as String: account]) { $1 }
     }
 
-    /// An access list of this program: the system takes the requirement from its signature.
-    private func thisProgramOnly(_ label: String) throws -> SecAccess {
-        var program: SecTrustedApplication?
-        var status = SecTrustedApplicationCreateFromPath(nil, &program)
-        guard status == errSecSuccess, let program else { throw SystemError(status: status) }
-        var access: SecAccess?
-        status = SecAccessCreate(label as CFString, [program] as CFArray, &access)
-        guard status == errSecSuccess, let access else { throw SystemError(status: status) }
-        return access
-    }
-
     func add(_ service: String, _ account: String, label: String, secret: Data) -> SystemError? {
         var item = query(service, account)
-        do {
-            item[kSecAttrAccess as String] = try thisProgramOnly(label)
-        } catch {
-            return error as? SystemError ?? SystemError(error)
-        }
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         item[kSecAttrLabel as String] = label
         item[kSecValueData as String] = secret
         return Self.error(SecItemAdd(item as CFDictionary, nil))

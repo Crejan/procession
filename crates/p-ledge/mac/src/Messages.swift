@@ -12,6 +12,15 @@ enum HolderProtocol {
         precondition((1...maxMessage).contains(message.count), "a message outside the limit")
         return Wire.string(message)
     }
+
+    /// The message in `frame`; nil unless the bytes are exactly one frame.
+    static func message(frame: Data) -> Data? {
+        var reader = Wire.Reader(frame)
+        guard let message = reader.string(), reader.remaining == 0, (1...maxMessage).contains(message.count) else {
+            return nil
+        }
+        return message
+    }
 }
 
 enum Protection: UInt8 {
