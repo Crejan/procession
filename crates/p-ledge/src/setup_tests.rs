@@ -370,6 +370,35 @@ fn another_person_site_broker_or_anchor_makes_nothing_and_changes_no_file() {
 }
 
 #[test]
+fn setup_again_refuses_another_vpn_client_ca() {
+    let (pki, other) = (Pki::new(), Pki::new());
+    let rig = Rig::new([YES, YES, YES]);
+    assert_eq!(setup(&rig, &vpn_bundle_of(&pki))["result"], "ok");
+    stop(&rig);
+    // Both questions show the VPN client CA, as the other anchors are shown.
+    let shown = rig.shown();
+    let line = |pem: &str| format!("VPN client CA: {}", crate::setup::certificate_fingerprint(pem));
+    assert!(shown[0].contains(&line(&pki.root)), "{shown:?}");
+
+    let site = rig.dir.path().join("vpn/site.json");
+    let kept = fs::read(&site).expect("kept");
+    let before = state(&rig);
+    // Another CA, before the question: nothing is asked and nothing is written.
+    assert_eq!(error(&setup(&rig, &vpn_bundle_of(&other))), "other-anchor");
+    assert_eq!((state(&rig), rig.shown()), (before, shown));
+    // A bundle without a VPN compares nothing and leaves the file; the same CA is answered and shown.
+    for (what, file) in [("no vpn", bundle()), ("the same CA", vpn_bundle_of(&pki))] {
+        let reply = setup(&rig, &file);
+        assert_eq!(reply["result"], "ok", "{what}: {reply}");
+        stop(&rig);
+        assert_eq!(fs::read(&site).expect("kept"), kept, "{what}");
+    }
+    let shown = rig.shown();
+    let question = shown.iter().rfind(|shown| shown.starts_with("confirm")).expect("question");
+    assert!(question.contains(&line(&pki.root)), "{question}");
+}
+
+#[test]
 fn a_purpose_that_has_a_key_makes_nothing() {
     for purpose in PURPOSES {
         let rig = Rig::new([YES]);

@@ -4,7 +4,8 @@
 //! Files in `vpn/` of the state directory, each 0600 in the directory of mode 0700, written atomically and synced:
 //!
 //! - `site.json`: the bundle's `vpn`, as a setup (and a setup again) from a bundle with `vpn` leaves it. The checks of a
-//!   certificate need its `client_ca` and `domain`.
+//!   certificate need its `client_ca` and `domain`. A setup again does not change `client_ca`; retiring the VPN key
+//!   deletes the file.
 //! - `certificate.json`: the chain and the point of the VPN key it is over, the certificate's start and its end. The
 //!   start is what point 6 compares with, so that an older certificate is not taken back after a restart.
 //! - `<site>.mobileconfig` and `profile.json`, on a Mac: the profile written for the certificate (`vpn_profile.rs`) and

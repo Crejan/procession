@@ -57,8 +57,9 @@ fn retiring_the_vpn_key_deletes_it_with_what_pledge_kept_for_it_asks_once_and_is
     assert_eq!(questions.len(), shown + 1, "{questions:?}");
     let question = questions.last().expect("question");
     assert!(question.contains("harbor") && question.contains("VPN key") && question.contains("deleted"), "{question}");
-    // Only the bundle's `site.json` stays; the four keys are where they were.
-    assert_eq!(vpn_files(&rig), ["site.json"]);
+    // The bundle's `site.json` goes with the key, so that a site that replaces its VPN CA reaches the person through a
+    // setup again; the four keys are where they were.
+    assert_eq!(vpn_files(&rig), Vec::<String>::new());
     assert_eq!(rig.shared.keys.read().expect("keys").len(), 4);
     let record = rig.record();
     let entry = record.last().expect("entry");

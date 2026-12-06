@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::paths::check_private;
 use crate::shared::Shared;
 use crate::vpn_key::{DIR_NAME, FILE_NAME, VpnKey, is_there};
-use crate::vpn_state::{CERTIFICATE_FILE, PROFILE_FILE, kept, site_of};
+use crate::vpn_state::{CERTIFICATE_FILE, PROFILE_FILE, SITE_FILE, kept, site_of};
 
 /// Whether a VPN key lies in the state directory `state`, whatever it is: a first setup takes none that is there.
 ///
@@ -63,10 +63,13 @@ fn unavailable(what: &str, e: &dyn std::fmt::Display) -> Code {
 }
 
 /// The names in `vpn/` that hold the key, what pledge kept for it and a profile written with it, with what status says
-/// of the profile. `site.json` is the bundle's, not the key's: it stays. The IPsec trust in `tls_root` stays too, and
-/// so does the copy of that root which `security` read.
+/// of the profile, and `site.json`, the bundle's `vpn` that the key's certificates are checked against: a site that
+/// replaces its VPN CA reaches a person through this and a setup again. The IPsec trust in `tls_root` stays, and so
+/// does the copy of that root which `security` read.
 fn ends_with_the_key(name: &str) -> bool {
-    name == CERTIFICATE_FILE
+    name == SITE_FILE
+        || name == format!("{SITE_FILE}.new")
+        || name == CERTIFICATE_FILE
         || name == format!("{CERTIFICATE_FILE}.new")
         || name == PROFILE_FILE
         || name == format!("{PROFILE_FILE}.new")
@@ -77,8 +80,8 @@ fn ends_with_the_key(name: &str) -> bool {
 /// The command: retires the VPN key, while `pledge serve` runs.
 ///
 /// After one presence check that names the site and says that the VPN key is deleted, and under the lock that every key
-/// is made and retired under, it deletes the certificate pledge keeps for the key and its start, the profile file, and
-/// last the key itself, so that a failure in between leaves a key that can be retired again. Then it records
+/// is made and retired under, it deletes the certificate pledge keeps for the key and its start, the profile file, the bundle's `vpn`
+/// (`site.json`), and last the key itself, so that a failure in between leaves a key that can be retired again. Then it records
 /// `vpn-key-retired`.
 ///
 /// # Errors
@@ -139,7 +142,7 @@ fn remove(dir: &Path) -> Result<()> {
 pub(crate) fn told(data: &Value) -> Vec<String> {
     let site = data["site"].as_str().map(crate::outside::text);
     let mut told = vec![format!(
-        "the VPN key is deleted{}, with the profile file and the certificate pledge kept for it",
+        "the VPN key is deleted{}, with the profile file, the certificate and the VPN settings of the bundle pledge kept for it",
         site.as_ref().map_or(String::new(), |site| format!(" for the site {site}"))
     )];
     if let Some(site) = &site {

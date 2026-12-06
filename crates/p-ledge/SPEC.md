@@ -112,7 +112,10 @@ again; then it records `vpn-key-retired` (section 6) and says, on the command's
 terminal, that the profile `<site> VPN` is to be removed in System Settings on a
 Mac, and to tell an administrator, since the certificate stays good at the
 gateway until it expires or the site revokes it. `vpn/site.json`, the bundle's
-`vpn`, stays. Where none is there: `not-found`, and no question. It is
+`vpn` that the key's certificates are checked against, is deleted with the key
+(after the certificate and the profile file, before the key), so that a site
+that replaces its VPN CA reaches a person through this command and a setup
+again. Where none is there: `not-found`, and no question. It is
 refused (`presence-denied`) without the person's yes, and nothing is deleted.
 `pledge keys list` and `keys.list` show the VPN key beside the keys, not among
 them: the member `vpn` of the answer, and one line `vpn` with whether a
@@ -685,7 +688,8 @@ command line sends names.
   parameter or the claim. What does not fit is refused, never cut (ADR
   `presence-prompt-names-what-is-asked-and-never-cuts`).
 - The question of a setup shows the site, the person, the broker's address and
-  TLS name, and the fingerprints of the three anchors as
+  TLS name, and the fingerprints of the anchors, the fourth being `vpn.client_ca`
+  for a bundle with `vpn` (field `VPN client CA`), as
   `openssl x509 -fingerprint -sha256` and `ssh-keygen -l` print them; where
   the keys there are are named again, also the four keys' fingerprints. The
   two questions begin with different words (`set up pledge for`,
@@ -897,8 +901,12 @@ and not inside the JSON reader and the HMAC key.
 (point 8, and in a setup again) pledge writes `vpn/site.json` beside it: the
 site, the person and the bundle's `vpn` members, of which the checks of a
 certificate need `client_ca` and `domain`. A setup again from a bundle that says
-the same writes nothing new; one that says another `vpn` replaces the file, and
-the new `client_ca` is not among what the question shows. Both files of `vpn/`
+the same writes nothing new; one whose `vpn.client_ca` is another certificate
+than the kept one, compared as the certificate it is, is refused
+(`other-anchor`) and nothing is written; one that says another `server`,
+`remote_id`, `domain` or `signer` replaces the file. A bundle without `vpn`
+compares nothing and leaves the file as it is, and a first setup compares
+nothing. Both files of `vpn/`
 are exactly 0600 in a directory of mode 0700, written atomically and synced; a
 file that is not as pledge wrote it, or a directory that is not the person's
 alone, is not used.
@@ -966,7 +974,11 @@ applies, when
   blocked by the broker (`key-ended`): a block ends a key (section 2), and
   naming it again is not the way back. A block of the person does not refuse
   it: pledge may not have heard that it was lifted, and the request widens
-  nothing by itself.
+  nothing by itself;
+- where `vpn/site.json` is there and the bundle has `vpn`, the bundle's
+  `vpn.client_ca` is the kept one (`other-anchor`): it is an anchor, and a setup
+  again does not change one. A site that replaces its VPN CA reaches a person
+  through `pledge keys retire vpn` and a setup again.
 
 Then: one presence check as in point 3, with words of its own, the anchors and
 the four keys' fingerprints; point 4, and the four keys must be exactly those

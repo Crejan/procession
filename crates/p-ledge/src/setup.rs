@@ -144,6 +144,9 @@ fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String
         say("the bundle has a VPN, and where the VPN key lies with a key holder is open: that is not built");
         return Err(Code::NotBuilt);
     }
+    if matches!(case, Case::Again(_)) {
+        other_client_ca(shared, content)?;
+    }
     let refused = |why: &str| {
         say(&format!("the VPN key cannot be used: {why}"));
         Code::BadVpnKey
@@ -157,6 +160,21 @@ fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String
         return Err(refused("vpn/key.pk8 holds one of the four approval keys"));
     }
     Ok(ForVpn::Held(Box::new(key)))
+}
+
+/// A refusal where the bundle's `vpn.client_ca` is another certificate than the one `vpn/site.json` keeps: it is an
+/// anchor like the three of the broker, and a setup again does not change one. Nothing is compared where no
+/// `vpn/site.json` is kept, or where it cannot be read (the setup then writes it anew, as it always did).
+fn other_client_ca(shared: &Shared, content: &Content) -> Result<(), Code> {
+    let Some(vpn) = &content.vpn else { return Ok(()) };
+    let Ok(Some(kept)) = crate::vpn_state::site_of(shared.state_dir()) else { return Ok(()) };
+    if certificates(&kept.vpn.client_ca) == certificates(&vpn.client_ca) {
+        return Ok(());
+    }
+    say(
+        "the bundle's VPN client CA is not the one pledge keeps for this person's VPN: retire the VPN key with `pledge keys retire vpn`, then set up again",
+    );
+    Err(Code::OtherAnchor)
 }
 
 /// Whether `config.json`'s members name a key holder.
@@ -361,7 +379,7 @@ fn certificates(pem: &str) -> Vec<Vec<u8>> {
 }
 
 /// A certificate's fingerprint as `openssl x509 -fingerprint -sha256` prints it.
-fn certificate_fingerprint(pem: &str) -> String {
+pub(crate) fn certificate_fingerprint(pem: &str) -> String {
     let der = certificates(pem).into_iter().next().unwrap_or_default();
     digest(&SHA256, &der).as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
@@ -433,6 +451,9 @@ fn ask(
         ("broker", format!("{} (TLS name {})", content.broker.address, content.broker.name())),
     ];
     fields.extend(anchors(&content.broker));
+    if let Some(vpn) = &content.vpn {
+        fields.push(("VPN client CA", certificate_fingerprint(&vpn.client_ca)));
+    }
     if let Case::Again(keys) = case {
         let labels = ["confirmed key", "automatic key", "delegation key", "connection key"];
         fields.extend(labels.into_iter().zip(keys.iter().map(|key| key.fingerprint.clone())));
