@@ -161,6 +161,25 @@ impl Chain {
     }
 }
 
+/// The connecting process itself, and nothing above it: what a rule of `control.sock` rests on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Direct {
+    /// The name (see [`Link::name`]).
+    pub name: String,
+    /// Whether its signature is worth being named by a rule ([`Link::worth`]); the chain of parents is not part
+    /// of it, since nothing is decided by a process that started this one.
+    pub worth: Result<(), Why>,
+}
+
+impl Chain {
+    /// The connecting process by its own signature. `None` if it cannot be read or has nothing to name it by.
+    #[must_use]
+    pub fn connecting(&self) -> Option<Direct> {
+        let link = self.hops.first()?.link.as_ref()?;
+        Some(Direct { name: link.name()?, worth: link.worth() })
+    }
+}
+
 impl Link {
     /// What a decision about this program is keyed to, and what is shown of it: for signed code its identity,
     /// for ad-hoc signed code its hash and path, and for what is signed by none that counts its path, as before.
@@ -290,6 +309,23 @@ pub fn who_is(pid: Option<i32>, path: Option<&str>) -> Option<Who> {
     {
         let _ = pid;
         by_path(path)
+    }
+}
+
+/// Who the connecting process `pid` is by its own signature, never by a process above it. On a Mac read from the
+/// signature; elsewhere its path, which is worth nothing (the development form protects nothing).
+#[must_use]
+pub fn connecting_is(pid: Option<i32>, path: Option<&str>) -> Option<Direct> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = path;
+        let pid = pid.filter(|pid| *pid > 0)?;
+        chain_of(pid).connecting()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        path.map(|path| Direct { name: path.to_owned(), worth: Err(Why::NotSigned) })
     }
 }
 
@@ -540,5 +576,24 @@ mod tests {
         let who = by_path(Some("/usr/bin/git")).expect("named");
         assert_eq!((who.name.as_str(), who.reach), ("/usr/bin/git", Reach::Generally));
         assert_eq!(by_path(None), None);
+    }
+
+    #[test]
+    fn a_rule_rests_on_the_connecting_process_alone_never_on_one_that_started_it() {
+        // Preserve's app runs Apple's `nc`, which connects: the program is Apple's tool, though `who` names the app.
+        let model = Model::default()
+            .with(10, LAUNCHD, Some(developer("de.example.preserve.app", "/Applications/p")))
+            .with(11, 10, Some(apple("nc")));
+        let chain = Chain::read(&model, 11);
+        assert_eq!(chain.who().expect("named").name, format!("signed:{TEAM}:de.example.preserve.app"));
+        let direct = chain.connecting().expect("read");
+        assert_eq!(direct.name, "apple:nc");
+        assert_eq!(direct.worth, Err(Why::AppleTool));
+        // A hardened Developer ID program connecting itself is worth a rule, whatever its chain.
+        let own = Chain::read(&Model::default().with(10, 77, Some(developer("de.example.p", "/p"))), 10);
+        assert!(!own.reaches_launchd);
+        assert_eq!(own.connecting().expect("read").worth, Ok(()));
+        // A process that cannot be read names nothing.
+        assert_eq!(Chain::read(&Model::default().with(10, LAUNCHD, None), 10).connecting(), None);
     }
 }

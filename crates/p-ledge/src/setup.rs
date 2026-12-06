@@ -49,6 +49,17 @@ pub struct SetupArgs {
     bundle: String,
     /// The one-time code, as it was typed.
     code: String,
+    /// Not bound to the connection: the reply is the job's identifier at once (`jobs.list` says how it ends).
+    #[serde(default)]
+    job: bool,
+}
+
+impl SetupArgs {
+    /// Whether the setup is asked for as a job that goes on without the connection.
+    #[must_use]
+    pub fn detached(&self) -> bool {
+        self.job
+    }
 }
 
 /// What a bundle that does not open is refused with. A wrong code and a changed document are one case: the tag says
@@ -101,8 +112,14 @@ impl ForVpn {
 /// # Errors
 ///
 /// A [`Code`]. Up to and including the person's no, nothing was made and no file changed.
-pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Sync)) -> Result<Value, Code> {
-    let SetupArgs { bundle, code: typed } = args;
+pub fn run(
+    shared: &Arc<Shared>,
+    args: SetupArgs,
+    job: &crate::jobs::Job,
+    gone: &(dyn Fn() -> bool + Sync),
+) -> Result<Value, Code> {
+    let SetupArgs { bundle, code: typed, job: _ } = args;
+    job.step(shared, "checking");
     let code = SetupCode::parse(&typed);
     wipe_string(typed);
     let code = code.map_err(|e| code_of(&e))?;
@@ -115,7 +132,9 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
         say(&format!("the bundle's broker cannot be used: {e}"));
         Code::BadBundle
     })?;
+    job.step(shared, "asking");
     ask(shared, content, &asked, &asked_vpn, gone)?;
+    job.step(shared, "making");
     // No key is made or retired beside this from here on, and what was true before the question is looked at again,
     // with the keys as the holder has them now.
     let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;

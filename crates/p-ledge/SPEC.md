@@ -272,9 +272,10 @@ running code valid, a debugger, and the entitlements `get-task-allow`,
   A process that `exec`s after it connected, or a connection another process holds the
   descriptor of, is named as the program that connected. This is the hole the ADR
   `mac-holder-answers-only-an-allowed-caller` describes; it is not closed here.
-- **Not built:** that a bound key can be made only for a name of Developer ID or ad-hoc
-  code (`control.sock` takes the program as given), the person's pick of another link, and
-  the rule per command and peer of `control.sock`.
+- **A bound key** is made over `control.sock` only for a name that a signature gives
+  (`signed:` or `adhoc:`) where this pledge is a release's (section 7, "The rule per command
+  and peer"); elsewhere the program is its path, as given.
+- **Not built:** the person's pick of another link.
 
 **Service URLs.** A service URL in `config.json` (or `--service`, or an `agents.start` argument) must keep the rules of the hand-over
 (`p_act::pact::bundle::check_url`): `https` naming a DNS name, never an IP literal, or plain `http` only to a loopback IP literal
@@ -867,7 +868,7 @@ limit, the directory and `--socket-dir`.
   command line and desktop app, checked by code signature; it has a rule per
   command and peer, by which p-reserve's Mac app is admitted for exactly
   `keys.create` of a bound key and `keys.list` (ADR
-  `mac-apps-from-atticus-behind-the-sockets`). `service.sock`
+  `mac-apps-from-atticus-behind-the-sockets`; below). `service.sock`
   takes requests from services on the same machine, in the broker's place;
   it exists for stage 1 and for a machine without a site. **All three drop a
   connection whose peer credentials cannot be read**: no request is handled
@@ -878,6 +879,71 @@ limit, the directory and `--socket-dir`.
   also drop a peer that is another user; `service.sock` takes any user the
   file mode lets in (a service runs under an account of its own).
 - pledge is started as a job of launchd in the person's session.
+
+**The rule per command and peer** (`src/control_rules.rs`). The program that connects to
+`control.sock` is the connecting process by its own code signature, never one that started it
+(section 3, "Who a program is"). Two cases, by the pledge that serves:
+
+- **A release's pledge**, signed with a Developer ID under the identifier
+  `de.c-it-work.procession.pledge`, admits only programs of its own team, by identifier, whose
+  signature the system holds valid with the hardened runtime and nothing that lets code in:
+  `de.c-it-work.procession.pledge` (the command line) and `de.c-it-work.procession.pledge.app`
+  may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list` and
+  `keys.create` of a bound key whose program is `signed:<team>:de.c-it-work.procession.preserve`,
+  and every other command, and every other `keys.create`, is `refused` before anything is asked.
+  Any other connection is dropped like one whose peer credentials cannot be read: one throttled
+  line on the standard error, nothing told to the peer. A bound key is made for a name that a
+  signature gives and for no path.
+- **Any other pledge** (the development form, a build from the checkout, one signed otherwise) keeps
+  the rule it had: every program of the person's own user may call every command. It says so at its
+  start.
+
+The rule is no approval: what widens something keeps its own check on the command, so the app's
+`keys.create` waits for the person's yes in pledge's own dialog or the holder's check, as anybody's
+does. For preserve's app `status` holds only `version`, `release`, `commit` and `protocol`.
+The table of commands is `control_rules::COMMANDS`; a command is in it with whether preserve's
+app may call it.
+
+A consequence that is not settled here: with the rule closed, a command has no client but pledge's
+command line and pledge's app, and `vpn.certificate` has no command line of its own yet. The hand
+test of the VPN (`mac/hand-test/vpn-run.sh`) calls it through Apple's `perl`, which a release's pledge
+drops; run against the package's pledge, its steps that take a certificate cannot pass until the
+command line has the verb or the script signs its client as pledge's command line.
+
+**What `control.sock` gives an app**, against the ten requirements of the ADR
+`mac-apps-from-atticus-behind-the-sockets`:
+
+- **`status`** gains `protocol`: `schema_version`, the `commands` this peer may call, whether it may
+  subscribe to `events`, the `jobs` it may start (`setup`) and the `record_page` limit. A front end
+  that is older or newer than its pledge reads it (point 9).
+- **`record`**, `{after?, limit?}`: the record's entries with `seq` above `after` (none given: from
+  the start of what is kept), at most `limit` (1 to 200, default 100) and about 64 KiB, as the
+  record holds them; `next` is the `seq` to give as `after` for the next page, null at the end.
+  With every page come `starts_at` (where the kept entries start, null if from the first),
+  `breaks` (up to 20 places where the chain does not hold, `line` and `problem`), `breaks_total`
+  and `clock_back`. An entry too large for a line is `{seq, too_large: true, bytes}`. The file is
+  read and verified for each page (20,000 entries, 10.7 MB: 59 ms in a release build). The path is
+  pledge's; no client names one (point 1).
+- **`events.subscribe`**: after the reply, whose `seq` is the last entry written before it, every
+  entry of the record as it is written, as `{type: "event", name, seq, data}` (`name` is the
+  entry's `event` or its `type`, `data` the entry as `record` gives it), and the changes of jobs as
+  `{type: "event", name: "job", data}` with no `seq`. Every fact in an event is also in a list or
+  the record: a front end reads state, subscribes, and after a gap reads `record` from the `seq` it
+  last saw (point 2). Events go to every subscriber (point 7). A subscriber with 256 events waiting
+  is dropped, never waited for: it gets `{name: "lost"}` after what was waiting, and may subscribe
+  again. A connection that does not read for ten seconds is closed.
+- **Jobs** (point 6): `setup` is a job. Bound to its connection, as it was, the reply comes when it
+  ends, holds what it always did and `job`, and closing the connection cancels it. With `job: true`
+  in its arguments the reply is `{job}` at once and the setup goes on without the connection.
+  `jobs.list` holds the running jobs and the last 16 that ended: `job`, `kind`, `state` (`running`,
+  `done`, `failed`, `cancelled`), `step` (`starting`, `checking`, `asking`, `making`) and, where it
+  ended, `data` or `error`. `jobs.cancel {job}` cancels a running one (`not-found` for one that
+  ended); the question it waits on closes and nothing is made. The table is in memory: a restart
+  of `pledge serve` ends every job.
+- **`keys.list`** gains `presence_by` for each key: `key` where the key enforces the check at each
+  signature (a front end can decline and never approve), `pledge` where pledge's own dialog asks
+  (a shared, confirmed or delegation key without that protection), `none` where nobody does
+  (point 4). `protection` stays.
 
 **Setting pledge up.** `pledge setup BUNDLE` is a command of `control.sock`,
 answered by the running `pledge serve` (ADR

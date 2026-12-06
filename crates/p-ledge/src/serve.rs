@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::agent::known_hosts::KnownHosts;
 use crate::config::Config as Settings;
+use crate::control_rules::Rules;
 use crate::dialog::Dialogs;
 use crate::dialog_process::ProcessDialogs;
 use crate::error::{Error, Result};
@@ -288,7 +289,8 @@ pub fn run(config: Config) -> Result<()> {
         path = config.paths.agent_socket().display()
     );
     let for_control = Arc::clone(&shared);
-    thread::spawn(move || accept_control(&for_control, &control_listener));
+    let rules = control_rules();
+    thread::spawn(move || accept_control(&for_control, &control_listener, &rules));
     accept_agent(&shared, &agent);
     Ok(())
 }
@@ -437,14 +439,38 @@ fn accept_agent(shared: &Arc<Shared>, listener: &UnixListener) {
     }
 }
 
-fn accept_control(shared: &Arc<Shared>, listener: &UnixListener) {
+/// The rule per peer of `control.sock`: closed, by code signature, where this is a release's pledge; open, as it was
+/// before, where it is not (`control_rules.rs`). Said once, at start.
+fn control_rules() -> Rules {
+    let own = crate::code_identity::connecting_is(Some(std::process::id().cast_signed()), None);
+    let rules = Rules::for_release(own.as_ref());
+    match rules.team() {
+        Some(team) => eprintln!(
+            "pledge: control socket: only programs signed by team {team} may use it, by their own code signature"
+        ),
+        None => {
+            eprintln!("pledge: control socket: every program of this user may use it (this is no release's pledge)")
+        }
+    }
+    rules
+}
+
+fn accept_control(shared: &Arc<Shared>, listener: &UnixListener, rules: &Rules) {
     let mut throttle = throttle();
     for stream in listener.incoming().flatten() {
-        if admitted(&stream, &Policy::OwnUser, "control socket", &mut throttle).is_none() {
-            continue;
-        }
+        let Some(peer) = admitted(&stream, &Policy::OwnUser, "control socket", &mut throttle) else { continue };
+        // Who the program is is read on this thread, before anything is read from the connection: a peer that
+        // is not admitted is dropped as one whose credentials cannot be read, and told nothing.
+        let who = crate::code_identity::connecting_is(peer.pid(), peer.program());
+        let access = match rules.admit(who.as_ref()) {
+            Ok(access) => access,
+            Err(why) => {
+                throttle.report(&format!("control socket: a connection was dropped: {why}"), &mut to_stderr);
+                continue;
+            }
+        };
         let shared = Arc::clone(shared);
-        thread::spawn(move || control::serve(&shared, stream));
+        thread::spawn(move || control::serve_as(&shared, stream, &access));
     }
 }
 

@@ -481,6 +481,91 @@ fn a_question_whose_asker_has_gone_closes_and_makes_nothing() {
     assert_eq!(state(&rig), before);
 }
 
+/// Sends one command on `stream` and reads the line that answers it: for a connection no events are read from.
+fn say(stream: &mut UnixStream, name: &str, args: &Value) -> Value {
+    let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": name, "args": args});
+    stream.write_all(format!("{line}\n").as_bytes()).expect("write");
+    stream.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+    let mut reply = String::new();
+    BufReader::new(&*stream).read_line(&mut reply).expect("a line within 15 s");
+    serde_json::from_str(&reply).expect("json")
+}
+
+/// The lines of a connection that events come on, read as they come.
+struct Events(BufReader<UnixStream>);
+
+impl Events {
+    fn next(&mut self) -> Value {
+        let mut line = String::new();
+        self.0.read_line(&mut line).expect("a line within 15 s");
+        serde_json::from_str(&line).expect("json")
+    }
+}
+
+#[test]
+fn a_setup_bound_to_its_connection_has_a_job_that_jobs_list_says_ended() {
+    let own = json!({
+        "hosts": [{"host": "a.example", "key": OTHER_KEY.trim()}],
+        "services": [{"host": "a.example", "name": "probe", "url": "http://127.0.0.1:8443/mcp"}],
+        "tls_root": TLS_ROOT, "deadline_seconds": 90, "max_waiting": 3,
+    });
+    let rig = rig_with([YES], &own);
+    let reply = setup(&rig, &bundle());
+    assert_eq!(reply["result"], "ok", "{reply}");
+    assert_eq!(reply["data"]["job"], "j1", "the identifier comes beside what the reply always held");
+    assert!(reply["data"]["enrolment"].is_string());
+    let jobs = call(&rig, "jobs.list", &json!({}));
+    let list = jobs["data"]["jobs"].as_array().expect("jobs");
+    assert_eq!(list.len(), 1, "{jobs}");
+    assert_eq!(
+        (list[0]["job"].as_str(), list[0]["kind"].as_str(), list[0]["state"].as_str()),
+        (Some("j1"), Some("setup"), Some("done"))
+    );
+    assert_eq!(list[0]["data"]["enrolment"], reply["data"]["enrolment"], "how it ended is not only an event");
+    // A job that ended cannot be cancelled, and nothing else can.
+    assert_eq!(error(&call(&rig, "jobs.cancel", &json!({"job": "j1"}))), "not-found");
+    assert_eq!(error(&call(&rig, "jobs.cancel", &json!({"job": "j99"}))), "not-found");
+}
+
+#[test]
+fn a_setup_as_a_job_goes_on_without_its_connection_reports_progress_and_is_cancelled_by_its_identifier() {
+    let rig = Rig::new([Outcome::Answer(Answer::Hold)]);
+    let before = state(&rig);
+    // A front end that listens.
+    let mut subscriber = connect(&rig);
+    assert_eq!(say(&mut subscriber, "events.subscribe", &json!({}))["result"], "ok");
+    subscriber.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+    let mut listener = Events(BufReader::new(subscriber));
+    // Another that asks for the setup as a job and leaves.
+    let mut asker = connect(&rig);
+    let reply = say(&mut asker, "setup", &json!({"bundle": STANDARD.encode(bundle()), "code": CODE, "job": true}));
+    assert_eq!(reply["data"], json!({"job": "j1"}), "{reply}");
+    drop(asker);
+    // Progress reaches the listener: running, then where it is, until it asks.
+    let mut steps = Vec::new();
+    while steps.last().map(String::as_str) != Some("asking") {
+        let event = listener.next();
+        assert_eq!((event["type"].as_str(), event["name"].as_str()), (Some("event"), Some("job")), "{event}");
+        assert_eq!((event["data"]["job"].as_str(), event["data"]["state"].as_str()), (Some("j1"), Some("running")));
+        steps.push(event["data"]["step"].as_str().expect("step").to_owned());
+    }
+    assert_eq!(steps, ["starting", "checking", "asking"]);
+    eventually("the question is open", || !rig.shown().is_empty());
+    // The asker is gone and the job is not.
+    thread::sleep(Duration::from_millis(200));
+    let jobs = say(&mut connect(&rig), "jobs.list", &json!({}));
+    assert_eq!(jobs["data"]["jobs"][0]["state"], "running", "{jobs}");
+    assert_eq!(jobs["data"]["jobs"][0]["step"], "asking");
+    assert_eq!(call(&rig, "jobs.cancel", &json!({"job": "j1"}))["result"], "ok");
+    let ended = listener.next();
+    assert_eq!(
+        (ended["data"]["state"].as_str(), ended["data"]["job"].as_str()),
+        (Some("cancelled"), Some("j1")),
+        "{ended}"
+    );
+    assert_eq!(state(&rig), before, "a cancelled setup made nothing");
+}
+
 #[test]
 fn what_changes_while_the_question_is_open_is_looked_at_again() {
     // A key of one of the purposes.

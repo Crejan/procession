@@ -168,6 +168,10 @@ pub struct Shared {
     pub making: Mutex<()>,
     /// How the renewal of the VPN certificate stands.
     pub renewal: crate::vpn_renew::Renewal,
+    /// Who is subscribed to events on `control.sock`.
+    pub bus: crate::events::Bus,
+    /// The long work `control.sock` was asked for.
+    pub jobs: crate::jobs::Jobs,
 }
 
 /// What a caller gives [`Shared::new`].
@@ -257,6 +261,8 @@ impl Shared {
             link: std::sync::OnceLock::new(),
             making: Mutex::new(()),
             renewal: crate::vpn_renew::Renewal::default(),
+            bus: crate::events::Bus::default(),
+            jobs: crate::jobs::Jobs::default(),
         };
         shared.load_programs()?;
         shared.reload_keys()?;
@@ -530,7 +536,14 @@ impl Shared {
         let mut record = self.record.lock().map_err(|_| Error::Refused("the record's lock is poisoned".into()))?;
         // The time is read with the lock held, so that an entry cannot be stamped before another writer's and written
         // after it (the record's check would call that a break).
-        record.append(self.now(), entry)
+        let line = record.append_line(self.now(), entry)?;
+        // Under the record's lock, so that the events come in the order of `seq`. Parsing is for those who listen.
+        if self.bus.active()
+            && let Ok(written) = serde_json::from_slice::<Value>(&line)
+        {
+            self.bus.publish(&crate::events::of_entry(written));
+        }
+        Ok(())
     }
 
     pub(crate) fn load_programs(&self) -> Result<()> {

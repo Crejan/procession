@@ -17,7 +17,10 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::io::AsRawFd as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -25,8 +28,10 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::text::is_showable;
 use crate::agents;
+use crate::control_rules::{Access, Class};
 use crate::delegations::{DelegatedService, Delegation};
 use crate::dialog::{Outcome, Wait};
+use crate::events::{self, Subscription};
 use crate::holder::{Ask, Ending, KeyType, Protection};
 use crate::policy::{Admission, Policy, Standing, login_use};
 use crate::setup::PURPOSES;
@@ -41,6 +46,12 @@ pub const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The `schema_version` of these messages.
 pub const SCHEMA_VERSION: u32 = 1;
+/// How long a write may take before the connection is given up: a front end that does not read is no front end.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most entries one `record` reply holds.
+pub const RECORD_PAGE_MAX: usize = 200;
+/// The most bytes of entries one `record` reply holds, so that a reply stays within [`MAX_LINE`].
+const RECORD_PAGE_BYTES: usize = 64 * 1024;
 
 /// Why a line could not be read.
 #[derive(Debug)]
@@ -266,45 +277,119 @@ impl Code {
     }
 }
 
-/// Serves one connection until it ends. The caller has checked that the peer
-/// is the person's own user.
+/// Serves one connection until it ends, every command allowed: the caller has checked that the peer is the
+/// person's own user and has no rule per peer ([`serve_as`]).
 pub fn serve(shared: &Arc<Shared>, stream: UnixStream) {
+    serve_as(shared, stream, &Access::open());
+}
+
+/// Serves one connection until it ends, with what `access` allows the peer.
+pub fn serve_as(shared: &Arc<Shared>, stream: UnixStream, access: &Access) {
     // Delegations started on this connection whose bundle was not reported
     // written: if the connection ends first, they are withdrawn.
     let mut pending: Vec<Delegation> = Vec::new();
-    serve_commands(shared, stream, &mut pending);
+    serve_commands(shared, stream, access, &mut pending);
     for delegation in pending {
         agents::abandoned(shared, &delegation.id);
         eprintln!("pledge: the bundle of {} was not reported written: the delegation never existed", delegation.id);
     }
 }
 
-fn serve_commands(shared: &Arc<Shared>, mut stream: UnixStream, pending: &mut Vec<Delegation>) {
+/// The writing end of a connection: replies and events are whole lines, one at a time.
+type Out = Arc<Mutex<UnixStream>>;
+
+fn send(out: &Out, message: &Value) -> io::Result<()> {
+    let mut stream = out.lock().map_err(|_| io::Error::other("the connection's lock is poisoned"))?;
+    write_line(&mut stream, message)
+}
+
+/// Tells the thread that pushes events that the connection is over.
+struct Closing(Arc<AtomicBool>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Writes what a subscription is handed until the connection ends, the subscriber is dropped, or a write fails;
+/// `ended` is set when it stops, so that the connection may subscribe again.
+fn push_events(out: &Out, closing: &AtomicBool, subscription: &Subscription, ended: &AtomicBool) {
+    push_until_done(out, closing, subscription, ended);
+    ended.store(true, Ordering::SeqCst);
+}
+
+fn push_until_done(out: &Out, closing: &AtomicBool, subscription: &Subscription, ended: &AtomicBool) {
+    loop {
+        match subscription.events.recv_timeout(Duration::from_secs(1)) {
+            Ok(event) => {
+                if send(out, &event).is_err() {
+                    return;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if closing.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                // What was waiting has been written. The subscriber reads the state again and subscribes again.
+                if subscription.lost.load(Ordering::SeqCst) {
+                    // Before the word goes out: a front end that answers it at once may subscribe again.
+                    ended.store(true, Ordering::SeqCst);
+                    let _ = send(out, &events::of_state("lost", json!({})));
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn serve_commands(shared: &Arc<Shared>, stream: UnixStream, access: &Access, pending: &mut Vec<Delegation>) {
     let Ok(mut lines) = LineReader::new(&stream) else { return };
-    let protocol_error = |stream: &mut UnixStream, error: &str| {
-        let _ = write_line(stream, &json!({"schema_version": SCHEMA_VERSION, "type": "error", "error": error}));
+    let Ok(writer) = stream.try_clone() else { return };
+    // The timeout belongs to the socket, not to the handle: it holds for the events' thread too.
+    let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+    let out: Out = Arc::new(Mutex::new(writer));
+    let closing = Closing(Arc::new(AtomicBool::new(false)));
+    // Set by the thread that pushes events when it stops.
+    let mut subscribed: Option<Arc<AtomicBool>> = None;
+    let protocol_error = |error: &str| {
+        let _ = send(&out, &json!({"schema_version": SCHEMA_VERSION, "type": "error", "error": error}));
     };
     loop {
         let mut line = match lines.next_line() {
             Ok(Some(line)) => line,
             Ok(None) | Err(LineError::Io(_) | LineError::Timeout) => return,
-            Err(LineError::TooLong) => return protocol_error(&mut stream, "line-too-long"),
+            Err(LineError::TooLong) => return protocol_error("line-too-long"),
         };
         let command = p_ermit::json::from_slice(&line);
         // `setup` carries a one-time code.
         wipe(&mut line);
         let command: Command = match command {
             Ok(command) => command,
-            Err(_) => return protocol_error(&mut stream, "malformed-line"),
+            Err(_) => return protocol_error("malformed-line"),
         };
         if command.schema_version != SCHEMA_VERSION {
-            return protocol_error(&mut stream, "unsupported-version");
+            return protocol_error("unsupported-version");
         }
         if command.message_type != "command" || !valid_reference(&command.reference) {
-            return protocol_error(&mut stream, "unknown-type");
+            return protocol_error("unknown-type");
         }
         let gone = || peer_gone(&stream);
-        let reply = match dispatch(shared, &command.name, command.args, pending, &gone) {
+        let mut started = None;
+        let result = match access.check(&command.name, &command.args) {
+            Err(code) => Err(code),
+            Ok(()) if command.name == "events.subscribe" => {
+                let active = subscribed.as_ref().is_some_and(|ended| !ended.load(Ordering::SeqCst));
+                subscribe(shared, command.args, active).map(|(data, subscription)| {
+                    started = Some(subscription);
+                    data
+                })
+            }
+            Ok(()) => dispatch(shared, access, &command.name, command.args, pending, &gone),
+        };
+        let reply = match result {
             Ok(data) => {
                 json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": command.reference, "result": "ok", "data": data})
             }
@@ -312,10 +397,31 @@ fn serve_commands(shared: &Arc<Shared>, mut stream: UnixStream, pending: &mut Ve
                 json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": command.reference, "result": "error", "error": code.as_str()})
             }
         };
-        if write_line(&mut stream, &reply).is_err() {
+        if send(&out, &reply).is_err() {
             return;
         }
+        // After the reply: no event comes before the answer to the command that asked for them.
+        if let Some(subscription) = started {
+            let (out, closing, ended) = (Arc::clone(&out), Arc::clone(&closing.0), Arc::new(AtomicBool::new(false)));
+            subscribed = Some(Arc::clone(&ended));
+            thread::spawn(move || push_events(&out, &closing, &subscription, &ended));
+        }
     }
+}
+
+/// `events.subscribe`: from the record's present end, so that the `seq` in the reply is the last entry that is not
+/// delivered as an event. The events start after the reply.
+fn subscribe(shared: &Shared, args: Value, active: bool) -> Result<(Value, Subscription), Code> {
+    arguments::<NoArgs>(args)?;
+    if active {
+        return Err(Code::AlreadyExists);
+    }
+    // Under the record's lock, which every entry is written and published under.
+    let (subscription, seq) = {
+        let record = shared.record.lock().map_err(|_| Code::Unavailable)?;
+        (shared.bus.subscribe(), record.last_seq())
+    };
+    Ok((json!({"seq": seq}), subscription))
 }
 
 /// Whether the other end has closed the connection. Anything it sent and nobody read yet says that it has not.
@@ -371,23 +477,24 @@ struct ProgramArgs {
 
 fn dispatch(
     shared: &Arc<Shared>,
+    access: &Access,
     name: &str,
     args: Value,
     pending: &mut Vec<Delegation>,
     gone: &(dyn Fn() -> bool + Sync),
 ) -> Result<Value, Code> {
     match name {
-        "status" => arguments::<NoArgs>(args).map(|_| crate::status::of(shared)),
+        "status" => arguments::<NoArgs>(args).map(|_| status(shared, access)),
         "services.list" => {
             let after = arguments::<AfterArgs>(args)?.after.map(|s| (s.host, s.name));
             Ok(shared.services.page(&shared.approvals.config(), after, shared.now()))
         }
-        "setup" => crate::setup::run(shared, arguments(args)?, gone),
+        "setup" => setup_job(shared, arguments(args)?, gone),
         "vpn.certificate" => crate::vpn_state::take(shared, arguments(args)?),
         "vpn.profile" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_state::profile(shared)),
         "vpn.retire" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_retire::retire(shared)),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
-        "keys.create" => keys_create(shared, arguments(args)?),
+        "keys.create" => keys_create(shared, access, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),
         "programs.list" => arguments::<NoArgs>(args).and_then(|_| programs_list(shared)),
         "programs.admit" => {
@@ -420,6 +527,9 @@ fn dispatch(
             Ok(agents::page(shared, after.as_deref()))
         }
         "agents.withdraw" => agents::withdraw(shared, &arguments::<DelegationArgs>(args)?.delegation),
+        "record" => record_page(shared, arguments(args)?),
+        "jobs.list" => arguments::<NoArgs>(args).map(|_| shared.jobs.list()),
+        "jobs.cancel" => shared.jobs.cancel(&arguments::<JobArgs>(args)?.job),
         _ => Err(Code::UnknownCommand),
     }
 }
@@ -440,8 +550,36 @@ struct AgentsAfterArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct JobArgs {
+    job: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordArgs {
+    #[serde(default)]
+    after: Option<u64>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DelegationArgs {
     delegation: String,
+}
+
+/// Who performs the presence check of a key at each signature, as a front end needs to know it: `key` where the
+/// key enforces it (Touch ID or the login password, which a front end can decline and never approve), `pledge` where
+/// pledge's own dialog asks, `none` where nobody does.
+fn presence_by(key: &KeyInfo) -> &'static str {
+    if key.protection == Protection::Presence {
+        return "key";
+    }
+    match key.meta.as_ref().map(|meta| meta.purpose.as_str()) {
+        Some("shared" | "confirmed" | "delegation") => "pledge",
+        _ => "none",
+    }
 }
 
 fn key_json(key: &KeyInfo) -> Value {
@@ -454,6 +592,7 @@ fn key_json(key: &KeyInfo) -> Value {
         "program": meta.and_then(|m| m.program.clone()),
         "use": meta.and_then(|m| m.use_.clone()),
         "protection": if key.protection == Protection::Presence { "presence" } else { "none" },
+        "presence_by": presence_by(key),
         "ended": key.ended,
         "own": key.own,
     })
@@ -509,7 +648,7 @@ fn is_fingerprint(text: &str) -> bool {
     })
 }
 
-fn keys_create(shared: &Shared, args: CreateArgs) -> Result<Value, Code> {
+fn keys_create(shared: &Shared, access: &Access, args: CreateArgs) -> Result<Value, Code> {
     let key_type = match args.key_type.as_deref() {
         None => shared.default_key_type(),
         Some(name) => KeyType::from_name(name).ok_or(Code::BadArguments)?,
@@ -528,6 +667,10 @@ fn keys_create(shared: &Shared, args: CreateArgs) -> Result<Value, Code> {
         "bound" => {
             let program =
                 args.program.as_deref().filter(|p| !p.is_empty() && is_showable(p)).ok_or(Code::BadArguments)?;
+            // Where programs are named by their signature, a key is bound to a name that is one.
+            if !access.names_a_program(program) {
+                return Err(Code::BadArguments);
+            }
             let user = plain(args.user.as_deref())?;
             // The host is fixed by its host key's fingerprint, always; a name is for showing only.
             let host_key = args.host_key.as_deref().filter(|f| is_fingerprint(f)).ok_or(Code::BadArguments)?;
@@ -603,6 +746,90 @@ fn keys_retire(shared: &Shared, fingerprint: &str) -> Result<Value, Code> {
         json!({"purpose": key.meta.as_ref().map(|m| m.purpose.clone()), "key_fingerprint": key.fingerprint}),
     );
     Ok(json!({}))
+}
+
+/// `status`: what this pledge is, and what this peer can do with it. A peer that may not see how pledge stands is
+/// told no more than its version and the commands it may call.
+fn status(shared: &Shared, access: &Access) -> Value {
+    let mut data = if access.class() == Class::Person {
+        crate::status::of(shared)
+    } else {
+        json!({"version": crate::version::VERSION, "release": crate::version::release(), "commit": crate::version::COMMIT})
+    };
+    data["protocol"] = json!({
+        "schema_version": SCHEMA_VERSION,
+        "commands": access.commands(),
+        "events": access.events(),
+        "jobs": if access.class() == Class::Person { vec!["setup"] } else { Vec::new() },
+        "record_page": RECORD_PAGE_MAX,
+    });
+    data
+}
+
+/// `setup`, as a job. Bound to the connection, the reply comes when it ends (with the job's identifier beside what
+/// it always held) and closing the connection cancels it. With `job`, the reply is the identifier at once and the
+/// work goes on; `jobs.list` says how it ends.
+fn setup_job(
+    shared: &Arc<Shared>,
+    args: crate::setup::SetupArgs,
+    gone: &(dyn Fn() -> bool + Sync),
+) -> Result<Value, Code> {
+    let job = shared.jobs.start(shared, "setup");
+    if args.detached() {
+        let (shared, running) = (Arc::clone(shared), Arc::clone(&job));
+        thread::spawn(move || {
+            let result = crate::setup::run(&shared, args, &running, &|| running.cancelled());
+            shared.jobs.finish(&shared, &running, &result);
+        });
+        return Ok(json!({"job": job.id()}));
+    }
+    let result = crate::setup::run(shared, args, &job, &|| gone() || job.cancelled());
+    shared.jobs.finish(shared, &job, &result);
+    result.map(|mut data| {
+        if let Value::Object(members) = &mut data {
+            members.insert("job".into(), job.id().into());
+        }
+        data
+    })
+}
+
+/// `record`: the entries after `after` (from the start of what is kept if none is given), at most `limit`, in pages
+/// that fit a line. `next` is what to ask `after` the next time, or null where there is no more. What the file says
+/// of itself comes with every page: where it starts, where its chain breaks.
+fn record_page(shared: &Shared, args: RecordArgs) -> Result<Value, Code> {
+    let limit = args.limit.unwrap_or(100);
+    if !(1..=RECORD_PAGE_MAX).contains(&limit) {
+        return Err(Code::BadArguments);
+    }
+    let report =
+        crate::record::read_and_verify(&shared.state_dir().join("record.jsonl")).map_err(|_| Code::Unavailable)?;
+    let after = args.after.unwrap_or(0);
+    let mut entries = Vec::new();
+    let (mut bytes, mut next) = (0, None);
+    for entry in report.entries.iter().filter(|entry| entry["seq"].as_u64().is_some_and(|seq| seq > after)) {
+        let size = entry.to_string().len();
+        if entries.len() == limit || (bytes + size > RECORD_PAGE_BYTES && !entries.is_empty()) {
+            next = entries.last().map(|last: &Value| last["seq"].clone());
+            break;
+        }
+        bytes += size;
+        // An entry that cannot go in a line is said to be there and how large it is.
+        entries.push(if size > RECORD_PAGE_BYTES / 2 {
+            json!({"seq": entry["seq"], "too_large": true, "bytes": size})
+        } else {
+            entry.clone()
+        });
+    }
+    let breaks: Vec<Value> =
+        report.breaks.iter().take(20).map(|b| json!({"line": b.line, "problem": b.problem})).collect();
+    Ok(json!({
+        "entries": entries,
+        "next": next,
+        "starts_at": report.starts_at,
+        "breaks": breaks,
+        "breaks_total": report.breaks.len(),
+        "clock_back": report.clock_back.len(),
+    }))
 }
 
 fn programs_list(shared: &Shared) -> Result<Value, Code> {
@@ -811,6 +1038,269 @@ mod tests {
         let events: Vec<_> = rig.record().iter().filter_map(|e| e["event"].as_str().map(str::to_owned)).collect();
         assert_eq!(events, ["key-created", "key-created", "key-retired"]);
         assert!(rig.shown()[0].contains("make a shared ed25519 key"), "{:?}", rig.shown());
+    }
+
+    const TEAM: &str = "TEAMTEAM01";
+    const HOST_KEY: &str = "SHA256:1T2d+o1uviO6G2bFXBL66gkeZjLHNtJDENGwH+Q0A+w";
+
+    /// A connection of a release's pledge from the program `identifier` of its team.
+    fn connect_from(rig: &Rig, identifier: &str) -> UnixStream {
+        use crate::code_identity::Direct;
+        use crate::control_rules::{PLEDGE, Rules};
+        let own = Direct { name: format!("signed:{TEAM}:{PLEDGE}"), worth: Ok(()) };
+        let peer = Direct { name: format!("signed:{TEAM}:{identifier}"), worth: Ok(()) };
+        let access = Rules::for_release(Some(&own)).admit(Some(&peer)).expect("admitted");
+        let (client, server) = UnixStream::pair().expect("pair");
+        let shared = Arc::clone(&rig.shared);
+        thread::spawn(move || serve_as(&shared, server, &access));
+        client
+    }
+
+    fn engine() -> String {
+        format!("signed:{TEAM}:{}", crate::control_rules::PRESERVE)
+    }
+
+    #[test]
+    fn preserves_app_is_given_its_bound_key_and_the_list_of_keys_and_every_other_command_is_refused_unasked() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(true)), Outcome::Answer(Answer::Yes(true))]);
+        let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
+        let status = call(&mut app, "status", json!({}));
+        assert_eq!(status["data"]["protocol"]["commands"], json!(["status", "keys.list", "keys.create"]));
+        assert_eq!(
+            (
+                status["data"]["protocol"]["events"].as_bool(),
+                status["data"]["protocol"]["jobs"].as_array().map(Vec::len)
+            ),
+            (Some(false), Some(0))
+        );
+        // What it may not see of how pledge stands is not told.
+        for hidden in ["person", "site", "broker", "agent_socket", "keys", "programs"] {
+            assert!(status["data"].get(hidden).is_none(), "{hidden}");
+        }
+        assert!(status["data"]["version"].is_string());
+        for (name, args) in [
+            ("programs.admit", json!({"program": "/bin/sh", "scope": "generally"})),
+            ("programs.block", json!({"program": "/bin/sh"})),
+            ("programs.list", json!({})),
+            ("keys.retire", json!({"fingerprint": HOST_KEY})),
+            ("record", json!({})),
+            ("jobs.list", json!({})),
+            ("events.subscribe", json!({})),
+            ("agents.list", json!({})),
+            ("vpn.retire", json!({})),
+            ("keys.create", json!({"purpose": "shared"})),
+            ("keys.create", json!({"purpose": "confirmed"})),
+            (
+                "keys.create",
+                json!({"purpose": "bound", "program": "signed:TEAMTEAM01:de.example.other", "user": "u1", "host_key": HOST_KEY}),
+            ),
+            ("keys.create", json!({"purpose": "bound", "program": "/usr/bin/ssh", "user": "u1", "host_key": HOST_KEY})),
+        ] {
+            let reply = call(&mut app, name, args);
+            assert_eq!(
+                (reply["result"].as_str(), reply["error"].as_str()),
+                (Some("error"), Some("refused")),
+                "{name} {reply}"
+            );
+        }
+        assert!(rig.shown().is_empty(), "nobody was asked for what was refused: {:?}", rig.shown());
+        // The one thing it is for: it asks, the person says yes in pledge's own dialog, the key is made, and it is listed.
+        let bound = json!({"purpose": "bound", "program": engine(), "user": "u1", "host_key": HOST_KEY});
+        let made = call(&mut app, "keys.create", bound.clone());
+        assert_eq!(made["result"], "ok", "{made}");
+        assert_eq!(made["data"]["program"], engine().as_str());
+        assert_eq!(made["data"]["presence_by"], "none", "a bound key signs without asking");
+        assert_eq!(rig.shown().len(), 1, "{:?}", rig.shown());
+        assert!(rig.shown()[0].contains(&engine()), "{:?}", rig.shown());
+        let listed = call(&mut app, "keys.list", json!({}));
+        assert_eq!(listed["data"]["keys"].as_array().map(Vec::len), Some(1));
+        // The app approves nothing: the person's no is the answer, as for anybody.
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(false))]);
+        let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
+        assert_eq!(call(&mut app, "keys.create", bound)["error"], "presence-denied");
+        assert_eq!(call(&mut app, "keys.list", json!({}))["data"]["keys"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn pledges_own_programs_may_say_everything_and_a_bound_key_is_for_a_name_that_a_signature_gives() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(true)), Outcome::Answer(Answer::Yes(true))]);
+        for identifier in [crate::control_rules::PLEDGE, crate::control_rules::PLEDGE_APP] {
+            let mut person = connect_from(&rig, identifier);
+            let status = call(&mut person, "status", json!({}));
+            assert_eq!(
+                status["data"]["protocol"]["commands"].as_array().map(Vec::len),
+                Some(crate::control_rules::COMMANDS.len())
+            );
+            assert_eq!(status["data"]["protocol"]["events"], true);
+            assert_eq!(status["data"]["protocol"]["jobs"], json!(["setup"]));
+            assert!(status["data"]["keys"].is_number(), "the whole status");
+        }
+        let mut person = connect_from(&rig, crate::control_rules::PLEDGE);
+        let bound = |program: &str| json!({"purpose": "bound", "program": program, "user": "u1", "host_key": HOST_KEY});
+        // A path is a name that anything can stand on.
+        assert_eq!(call(&mut person, "keys.create", bound("/usr/bin/ssh"))["error"], "bad-arguments");
+        assert_eq!(call(&mut person, "keys.create", bound("apple:com.apple.ssh"))["error"], "bad-arguments");
+        assert_eq!(call(&mut person, "keys.create", bound(&engine()))["result"], "ok");
+        assert_eq!(call(&mut person, "keys.create", bound("adhoc:aa11:/tmp/tool"))["result"], "ok");
+        // Another program of the team, or a program of no team, is not let in at all (`control_rules.rs`).
+    }
+
+    #[test]
+    fn every_command_of_the_table_is_dispatched_and_a_name_that_is_not_in_it_is_unknown() {
+        let rig = Rig::new([]);
+        let mut conn = connect(&rig);
+        for (name, _) in crate::control_rules::COMMANDS {
+            let reply = call(&mut conn, name, json!({"unknown_member": 1}));
+            assert_ne!(reply["error"], "unknown-command", "{name}");
+            assert_eq!(reply["type"], "reply", "{name}");
+        }
+        assert_eq!(call(&mut conn, "keys.no-such", json!({}))["error"], "unknown-command");
+    }
+
+    #[test]
+    fn a_key_says_who_performs_its_presence_check() {
+        let rig = Rig::new([]);
+        for purpose in ["shared", "confirmed", "delegation", "bound", "automatic", "connection"] {
+            rig.key(KeyMeta::of_purpose(purpose));
+        }
+        let mut conn = connect(&rig);
+        let listed = call(&mut conn, "keys.list", json!({}));
+        let by: std::collections::BTreeMap<String, String> = listed["data"]["keys"]
+            .as_array()
+            .expect("keys")
+            .iter()
+            .map(|key| {
+                (
+                    key["purpose"].as_str().expect("purpose").to_owned(),
+                    key["presence_by"].as_str().expect("by").to_owned(),
+                )
+            })
+            .collect();
+        for (purpose, expected) in [
+            ("shared", "pledge"),
+            ("confirmed", "pledge"),
+            ("delegation", "pledge"),
+            ("bound", "none"),
+            ("automatic", "none"),
+            ("connection", "none"),
+        ] {
+            assert_eq!(by[purpose], expected, "{purpose}");
+        }
+    }
+
+    #[test]
+    fn the_record_is_read_over_the_socket_in_pages_with_what_the_file_says_of_itself() {
+        let rig = Rig::new([]);
+        let mut conn = connect(&rig);
+        for n in 0..5 {
+            rig.shared.event("probe", json!({"n": n}));
+        }
+        let all = rig.record();
+        let first = call(&mut conn, "record", json!({"limit": 2}));
+        assert_eq!(first["data"]["entries"], json!(all[..2]), "{first}");
+        assert_eq!(first["data"]["next"], 2);
+        let rest = call(&mut conn, "record", json!({"after": 2, "limit": 10}));
+        assert_eq!(rest["data"]["entries"], json!(all[2..]));
+        assert_eq!(
+            (
+                rest["data"]["next"].is_null(),
+                rest["data"]["breaks_total"].as_u64(),
+                rest["data"]["starts_at"].is_null()
+            ),
+            (true, Some(0), true)
+        );
+        for bad in [json!({"limit": 0}), json!({"limit": 201}), json!({"after": "1"}), json!({"path": "/etc/passwd"})] {
+            assert_eq!(call(&mut conn, "record", bad)["error"], "bad-arguments");
+        }
+        // An entry too large for a line is said to be there; a page stays within what a line can hold.
+        rig.shared.event("big", json!({"text": "x".repeat(40 * 1024)}));
+        rig.shared.event("after-big", json!({}));
+        let page = call(&mut conn, "record", json!({"after": 5}));
+        assert_eq!(
+            page["data"]["entries"][0],
+            json!({"seq": 6, "too_large": true, "bytes": page["data"]["entries"][0]["bytes"]})
+        );
+        assert!(page["data"]["entries"][0]["bytes"].as_u64() > Some(40 * 1024));
+        assert_eq!(page["data"]["entries"][1]["event"], "after-big");
+        // Where the chain breaks the page says so, and keeps going.
+        let path = rig.dir.path().join("record.jsonl");
+        let mut text = std::fs::read_to_string(&path).expect("record");
+        text.push_str("not json\n");
+        std::fs::write(&path, text).expect("write");
+        let broken = call(&mut conn, "record", json!({"after": 100}));
+        assert_eq!(broken["data"]["breaks_total"], 1, "{broken}");
+        assert_eq!(broken["data"]["breaks"][0]["problem"], "not a JSON object");
+    }
+
+    /// The lines of one connection, read as they come: what a read takes beyond a line is kept for the next.
+    struct Lines(BufReader<UnixStream>);
+
+    impl Lines {
+        fn of(stream: &UnixStream) -> Self {
+            stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            Self(BufReader::new(stream.try_clone().expect("clone")))
+        }
+
+        fn next(&mut self) -> Value {
+            let mut line = String::new();
+            self.0.read_line(&mut line).expect("a line within 10 s");
+            serde_json::from_str(&line).expect("json")
+        }
+    }
+
+    #[test]
+    fn events_are_the_entries_of_the_record_from_the_reply_on_and_every_subscriber_gets_them() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(true))]);
+        rig.shared.event("before", json!({}));
+        let (mut first, mut second) = (connect(&rig), connect(&rig));
+        let (mut first_lines, mut second_lines) = (Lines::of(&first), Lines::of(&second));
+        let reply = call(&mut first, "events.subscribe", json!({}));
+        assert_eq!((reply["result"].as_str(), reply["data"]["seq"].as_u64()), (Some("ok"), Some(1)), "{reply}");
+        assert_eq!(call(&mut second, "events.subscribe", json!({}))["data"]["seq"], 1);
+        assert_eq!(call(&mut first, "events.subscribe", json!({}))["error"], "already-exists");
+        // A command's own entry arrives as an event, with its `seq`, the same entry that `record` gives.
+        let mut maker = connect(&rig);
+        assert_eq!(call(&mut maker, "keys.create", json!({"purpose": "shared"}))["result"], "ok");
+        for lines in [&mut first_lines, &mut second_lines] {
+            let event = lines.next();
+            assert_eq!(
+                (event["type"].as_str(), event["name"].as_str(), event["seq"].as_u64()),
+                (Some("event"), Some("key-created"), Some(2)),
+                "{event}"
+            );
+            assert_eq!(event["data"], rig.record()[1]);
+        }
+        // Commands and replies go on on a connection that is subscribed.
+        assert_eq!(call(&mut first, "keys.list", json!({}))["data"]["keys"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_subscriber_that_does_not_keep_up_is_told_it_lost_events_and_may_subscribe_again() {
+        let rig = Rig::new([]);
+        let mut slow = connect(&rig);
+        let mut lines = Lines::of(&slow);
+        assert_eq!(call(&mut slow, "events.subscribe", json!({}))["result"], "ok");
+        // Nobody reads: the socket buffer and the queue fill, and the subscriber is dropped, never waited for.
+        let padding = "x".repeat(8 * 1024);
+        let started = Instant::now();
+        for n in 0..(crate::events::QUEUE as u64 + 64) {
+            rig.shared.event("probe", json!({"n": n, "padding": padding}));
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "writing the record never waits for a front end");
+        let mut last = 0;
+        loop {
+            let event = lines.next();
+            if event["name"] == "lost" {
+                break;
+            }
+            assert!(event["seq"].as_u64() > Some(last), "in order");
+            last = event["seq"].as_u64().expect("seq");
+        }
+        // What it missed is in the record, from where it stopped.
+        let mut conn = connect(&rig);
+        let page = call(&mut conn, "record", json!({"after": last, "limit": 1}));
+        assert_eq!(page["data"]["entries"][0]["seq"].as_u64(), Some(last + 1));
+        assert_eq!(call(&mut slow, "events.subscribe", json!({}))["result"], "ok", "again");
     }
 
     #[test]

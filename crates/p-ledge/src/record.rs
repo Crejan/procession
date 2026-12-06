@@ -349,11 +349,26 @@ impl Record {
     /// [`Error::Io`] if the entry could not be written and flushed. Nothing
     /// may then be signed for it.
     pub fn append(&mut self, now: Timestamp, entry: Value) -> Result<()> {
+        self.append_line(now, entry).map(|_| ())
+    }
+
+    /// [`Record::append`], and the line as it was written (with its `\n`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Record::append`].
+    pub fn append_line(&mut self, now: Timestamp, entry: Value) -> Result<Vec<u8>> {
         let mut tip = self.tip.clone();
         let line = tip.line(now, entry)?;
         self.file.write_durably(&line).map_err(Error::io(format!("writing {}", self.path.display())))?;
         self.tip = tip;
-        Ok(())
+        Ok(line)
+    }
+
+    /// The `seq` of the last entry written; 0 where there is none.
+    #[must_use]
+    pub fn last_seq(&self) -> u64 {
+        self.tip.seq
     }
 }
 
