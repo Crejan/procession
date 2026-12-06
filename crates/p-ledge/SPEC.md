@@ -31,7 +31,9 @@ that it runs as before, with keys in files.
 Together they are checked only against the holder's fake and the dialog
 without a window: no approval has gone through pledge with a signed holder
 and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
-is the hand check for it). Not built: who a program is from its code
+is the hand check for it, and [`doc/setup-on-a-mac.md`](doc/setup-on-a-mac.md)
+the one for a person's setup from a site bundle with the installed package's
+holder: both are built, neither has been run). Not built: who a program is from its code
 signature, a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, the command that takes the VPN certificate

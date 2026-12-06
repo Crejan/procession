@@ -128,7 +128,10 @@ every form of keys, and puts its signing request into the enrolment file; the
 question and what the second terminal says name it. The same command later
 sends a request over the same key. A first setup where a VPN key is there is
 refused until `pledge keys retire vpn` has deleted it (a key kept across it
-could be another person's). On a Mac pledge writes the site's VPN profile when
+could be another person's). The VPN key lies in that file under every form of
+keys, also where `config.json` names a key holder (as the release for a Mac
+does): the holder makes the four approval keys and is never asked about the VPN
+key. On a Mac pledge writes the site's VPN profile when
 it takes the certificate that comes back, and writes it again after each
 renewal: at 40 of the certificate's 60 days `pledge serve` renews it at the
 site's signer, and its terminal says that a renewed profile waits. Run `pledge

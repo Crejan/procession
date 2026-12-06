@@ -15,3 +15,11 @@ fn the_hand_run_script_and_its_pages_name_the_same_steps_and_words() {
         run(Command::new("sh").args(["mac/hand-test/run.sh", "--check-pages"]).current_dir(env!("CARGO_MANIFEST_DIR")));
     assert!(out.status.success(), "the script and its pages differ:\n{}", text(&out));
 }
+
+#[test]
+fn the_setup_hand_script_and_its_page_name_the_same_steps_and_words() {
+    let out = run(Command::new("sh")
+        .args(["mac/hand-test/setup-run.sh", "--check-pages"])
+        .current_dir(env!("CARGO_MANIFEST_DIR")));
+    assert!(out.status.success(), "the script and its page differ:\n{}", text(&out));
+}

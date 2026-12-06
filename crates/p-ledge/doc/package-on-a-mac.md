@@ -108,6 +108,8 @@ could not, and says what is still there.
 
 ## What this page does not show
 
+- **A person's setup with the package's holder**: that is
+  [`setup-on-a-mac.md`](setup-on-a-mac.md), after this page.
 - **An approval with the package's holder**: the dialog, the prompt and a
   signature in the person's own group. The package is installed, and
   [`first-approval-on-a-mac.md`](first-approval-on-a-mac.md)'s steps from 14
