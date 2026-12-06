@@ -10,17 +10,19 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rustic_backend::BackendOptions;
 use rustic_core::repofile::{Node as RepoNode, NodeType};
 use rustic_core::{
-    Credentials, IndexedFullStatus, LocalDestination, LsOptions, Repository, RepositoryOptions, RestoreOptions,
-    RusticError,
+    Credentials, IndexedFullStatus, LocalDestination, LsOptions, Repository, RepositoryBackends, RepositoryOptions,
+    RestoreOptions, RusticError,
 };
 
 use crate::engine::{Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
 use crate::outcome::Outcome;
+use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
 
 /// Where a repository is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +70,26 @@ impl RusticEngine {
         let mut options = BackendOptions::default().repository(location.repository.as_str());
         options.options = location.options.clone();
         let backends = options.to_backends().map_err(|e| named(&e))?;
-        let repo = Repository::new(&RepositoryOptions::default(), &backends).map_err(|e| named(&e))?;
+        Self::open_backends(&backends, password)
+    }
+
+    /// Open the repository on an SFTP server through [`crate::sftp::SftpBackend`]: the host key is the
+    /// pinned one or the connection does not come up. A connection that does not come up is `not-run` where
+    /// an option was refused or `ssh` could not be started, and `failed` otherwise, with ssh's words.
+    pub fn open_sftp(options: &SftpOptions, password: &str) -> Result<RusticEngine, EngineError> {
+        let backend = SftpBackend::connect(options).map_err(|e| {
+            let outcome = match e.failure {
+                SftpFailure::Options | SftpFailure::Spawn => Outcome::NotRun,
+                _ => Outcome::Failed,
+            };
+            fail(outcome, e.to_string())
+        })?;
+        let backends = RepositoryBackends::new(Arc::new(backend), None);
+        Self::open_backends(&backends, password)
+    }
+
+    fn open_backends(backends: &RepositoryBackends, password: &str) -> Result<RusticEngine, EngineError> {
+        let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| named(&e))?;
         match repo.config_id() {
             Ok(Some(_)) => {}
             Ok(None) => return Err(fail(Outcome::NoRepository, "the location holds no repository")),

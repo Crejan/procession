@@ -17,6 +17,8 @@ pub mod marker;
 pub mod outcome;
 #[cfg(feature = "engine-rustic")]
 pub mod rustic;
+#[cfg(feature = "engine-rustic")]
+pub mod sftp;
 #[cfg(all(feature = "engine-rustic", any(test, feature = "testing")))]
 pub mod testing;
 pub mod text;

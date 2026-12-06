@@ -416,18 +416,33 @@ The rest was not tried.
 
 | Question | Known | Open |
 |---|---|---|
-| SFTP | `rustic_backend` reaches SFTP through OpenDAL, which drives the system `ssh` (the `openssh` crate). Unix only; no password login; host keys through a `known_hosts` strategy. | Run: a key file with strict checking works; an agent works with `key` naming the public half (`SSH_AUTH_SOCK` is inherited). Read: OpenDAL's sftp takes only `endpoint`, `root`, `user`, `key`, `known_hosts_strategy`. **A pinned `known_hosts` file cannot be passed**: strict checking fails unless the host key is in the real `~/.ssh/known_hosts` (run, A1/A2); no `-F`, no extra `-o`. Open: open time and memory (the run did not finish), and whether to pin through the real `known_hosts` or write a backend of our own that spawns `ssh -s sftp` (below). |
+| SFTP | `rustic_backend` reaches SFTP through OpenDAL, which drives the system `ssh` (the `openssh` crate). Unix only; no password login; host keys through a `known_hosts` strategy. | Run: a key file with strict checking works; an agent works with `key` naming the public half (`SSH_AUTH_SOCK` is inherited). Read: OpenDAL's sftp takes only `endpoint`, `root`, `user`, `key`, `known_hosts_strategy`. **A pinned `known_hosts` file cannot be passed**: strict checking fails unless the host key is in the real `~/.ssh/known_hosts` (run, A1/A2); no `-F`, no extra `-o`. Built: the backend of our own that spawns `ssh -s sftp` (below), so the pinned file is the only source of host keys. Open: open time and memory (the run did not finish). |
 | Maturity | `rustic_core` 0.13.0 and `rustic_backend` 0.7.0 (August 2026). rustic's own comparison page lists few tests against restic's coverage. | Its current stability statement; an older README advised against production use. |
 | Toolchain | `rustic_core` and `rustic_backend` state a minimum rustc of 1.91. | Decided: the workspace has one `rust-version` for all crates, raised to what its dependencies need (1.91). The dependency closure of `rustic_core` 0.14.0 and `rustic_backend` 0.8.0 (default features, OpenDAL included) builds offline from the unpacked registry; adding it took 4 min 17 s of a debug build on a loaded machine (about 700 crates in all), and a test build of the three p-reserve crates with optimised dependencies about 30 min on the same machine. Debug-build dependencies make the key derivation and the index load about 30 times slower (140 s against 4 s): the workspace wants `[profile.dev.package."*"] opt-level = 2` (requested from the orchestrator). |
 | Fresh snapshot mounts | restic needs `device-id-for-hardlinks`, or every run from a freshly mounted ZFS snapshot rewrites every tree. | Read from the source, not run: rustic's `set_devid` defaults to `hardlink` (the device id only for hardlinks), and its parent match compares size, mtime, ctime and inode, not the device. Run against a real fresh mount. |
 | macOS metadata | - | Extended attributes, ACLs, flags, resource forks, firmlinks, compared with restic. |
 | Index held open | Measured once, release build, a tiny local repository, on a machine with a load average of about 145: init and one snapshot 6.3 s, open and load the index 4.3 s (a debug build: 140 s, nearly all in dependencies, see the Toolchain row). Memory not measured. Observed with a repository written by restic 0.19.0 (local, temporary): the engine lists, reads and restores it with matching SHA-256; opening takes no lock and changes nothing; while a `restic backup` holds its lock the repository opens and reads normally (rustic neither waits nor refuses); a snapshot written after the open is listed at once (the list is read from the repository each time) but its data is not in the loaded index, so reading it fails with `failed` ("Tree ID ... not found in index") until the repository is opened again: the daemon must reopen when that happens, or when it learns of a new snapshot. | Memory of a loaded index for a large repository (the Atticus test repository: about 1.4 million files, 233 index files), and how the daemon learns that another writer changed the repository. |
 
-If SFTP through the predecessors' SSH setups does not work, the fallbacks
-are, in order: a backend of our own on `rustic_core`'s backend trait that
-spawns `ssh -s sftp` with the exact command line used today; or the restic
-command line behind the same `Engine` trait, which keeps the single core and
-loses the open index.
+OpenDAL's SFTP cannot be given a pinned `known_hosts`, so the first fallback
+is what preserve uses: `p_reserve_core::sftp::SftpBackend`, a backend of our own
+on `rustic_core`'s backend trait that spawns `ssh -s sftp` and speaks the
+protocol with `openssh-sftp-client` over its pipes (both already in the
+lockfile through OpenDAL). Its command line is `sftp::ssh_arguments`: no
+`ssh_config` (`-F /dev/null`), the pinned file as the only host keys
+(`UserKnownHostsFile`, `GlobalKnownHostsFile=/dev/null`), `StrictHostKeyChecking=yes`
+and `UpdateHostKeys=no` so that an unknown or changed key ends the connection and
+ssh never writes to the pinned file, `BatchMode`, nothing forwarded, and one
+named identity with `IdentitiesOnly`: a key file, or the public half of a key
+held by the agent on `agent_socket` (no agent given is no agent, never
+`SSH_AUTH_SOCK`). The layout is restic's; a file is written under a temporary
+name and renamed, with mode 0600, directories 0700 (best effort where a server
+refuses the mode). There is no reconnect: an operation on an ended connection
+fails and the repository is opened again. `RusticEngine::open_sftp` opens a
+repository through it. A `[[target]]` does not name it yet: the target
+configuration, and with it where the host key, the identity and the agent
+socket come from on a Mac, is the setup record's part. The other fallback
+remains: the restic command line behind the same `Engine` trait, which keeps the
+single core and loses the open index.
 
 ## Order of work
 
@@ -442,7 +457,9 @@ loses the open index.
    restore test (SHA-256 against the source snapshot) run through p-reserve.
    (Built and tested against local repositories in a temporary directory, one
    written by rustic and one by restic 0.19.0, with the SHA-256 restore test
-   against a source tree; not yet against SFTP. The engine tests are not in the
+   against a source tree. The SFTP backend is tested separately, against a local
+   `sshd` on a port of its own: `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core --features testing --offline --test sftp`.
+   Not run on a Mac, and not against an Atticus repository or a real site.) The engine tests are not in the
    default run: `cargo test -p p-reserve-core --features testing --offline --test engine`
    and `cargo test -p p-reserve --features engine-tests --offline`.)
 4. **The daemon and the socket**; `ls` answered from an open repository.

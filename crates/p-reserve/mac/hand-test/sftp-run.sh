@@ -1,0 +1,155 @@
+#!/bin/sh
+# The operator's hand test of preserve's SFTP backend on a Mac, as one run with one log: what only a Mac shows, which
+# is Apple's own ssh and sshd under the backend. It runs the backend's integration test (tests/sftp.rs of
+# p-reserve-core) against an sshd it starts as you, on a port of its own, in a work directory of its own, with
+# throwaway keys. Nothing is installed, nothing outside the work directory and the log is written, and your
+# ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
+# minutes, a few GB in the work directory); no other step needs a quiet machine.
+#
+# On the Mac, in Terminal, from the root of a checkout of the commit under test:
+#   sh crates/p-reserve/mac/hand-test/sftp-run.sh --commit COMMIT [--work DIR] [--log FILE] [--target-dir DIR] [--any-os]
+#   sh crates/p-reserve/mac/hand-test/sftp-run.sh --undo [--work DIR]
+# --work       default ${TMPDIR:-/tmp}/preserve-sftp-hand-test (the name must end so); everything the run makes is under it.
+# --log        default ${TMPDIR:-/tmp}/preserve-sftp-hand-test.log; the record of the run, kept by --undo.
+# --target-dir cargo's build directory; default WORK/target, so that --undo removes it too.
+# --any-os     run on a machine that is not a Mac (to try the script itself); the record then says so.
+# --undo       stops what the run started (sshd, ssh-agent, ssh under WORK) and removes WORK. A stopped run (Ctrl-C, a
+#              failed step) leaves WORK and maybe those processes; run --undo before the next try.
+# Prints one line per check, `ok` or `DIFFERS`, and the log holds the commands' own output.
+# Exit code: 0 every check as expected, or the undo is done; 1 a check differed or something is left; 2 it could not start.
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+COMMIT=
+WORK=${TMPDIR:-/tmp}
+WORK=${WORK%/}/preserve-sftp-hand-test
+LOG=${TMPDIR:-/tmp}
+LOG=${LOG%/}/preserve-sftp-hand-test.log
+TARGET=
+UNDO=0
+ANY=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) [ $# -ge 2 ] || { echo "--commit needs a value" >&2; exit 2; }; COMMIT=$2; shift 2 ;;
+    --work) [ $# -ge 2 ] || { echo "--work needs a value" >&2; exit 2; }; WORK=${2%/}; shift 2 ;;
+    --log) [ $# -ge 2 ] || { echo "--log needs a value" >&2; exit 2; }; LOG=$2; shift 2 ;;
+    --target-dir) [ $# -ge 2 ] || { echo "--target-dir needs a value" >&2; exit 2; }; TARGET=$2; shift 2 ;;
+    --undo) UNDO=1; shift ;;
+    --any-os) ANY=1; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+case $WORK in
+  /*preserve-sftp-hand-test) ;;
+  *) echo "--work must be an absolute path ending in preserve-sftp-hand-test: $WORK" >&2; exit 2 ;;
+esac
+[ -n "$TARGET" ] || TARGET=$WORK/target
+
+if [ "$UNDO" = 1 ]; then
+  # Only what runs from under WORK: the test's sshd and ssh-agent have WORK in their command line.
+  pkill -f "$WORK/" 2>/dev/null
+  sleep 1
+  pkill -9 -f "$WORK/" 2>/dev/null
+  if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
+    echo "$WORK exists and was not made by this script; left alone" >&2
+    exit 1
+  fi
+  rm -rf "$WORK"
+  if [ -e "$WORK" ] || pgrep -f "$WORK/" >/dev/null 2>&1; then
+    echo "something is left under $WORK" >&2
+    exit 1
+  fi
+  echo "undone: $WORK is gone and nothing runs from it; the log $LOG is kept"
+  exit 0
+fi
+
+[ -n "$COMMIT" ] || { echo "--commit COMMIT is required: the commit this run is for" >&2; exit 2; }
+ROOT=$(cd "$(dirname "$0")/../../../.." && pwd -P) || exit 2
+[ -f "$ROOT/crates/p-reserve-core/tests/sftp.rs" ] || { echo "not in a checkout that has the test: $ROOT" >&2; exit 2; }
+if [ -e "$WORK" ]; then
+  echo "$WORK exists: a run was stopped; run --undo first" >&2
+  exit 2
+fi
+mkdir -p "$WORK/tmp" || exit 2
+: >"$WORK/.made-by-sftp-run"
+: >"$LOG" || exit 2
+
+FAILED=0
+say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+note() { printf '%s\n' "$*" >>"$LOG"; }
+check() { # name, ok (0 or 1), what was seen
+  if [ "$2" = 0 ]; then say "ok      $1"; else say "DIFFERS $1: $3"; FAILED=1; fi
+}
+
+note "preserve SFTP backend, hand test of a Mac"
+note "date:        $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+note "work:        $WORK"
+note "target dir:  $TARGET"
+
+# 1. The machine.
+OS=$(uname -s)
+note "uname:       $(uname -a)"
+[ "$OS" = Darwin ] && note "sw_vers:     $(sw_vers 2>&1 | tr '\n' ' ')"
+if [ "$OS" = Darwin ] || [ "$ANY" = 1 ]; then r=0; else r=1; fi
+check "this is a Mac" "$r" "uname says $OS (--any-os runs it anyway)"
+
+# 2. The commit under test, and that the tree is it.
+HEAD_COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>&1)
+note "HEAD:        $HEAD_COMMIT"
+case $HEAD_COMMIT in "$COMMIT"*) r=0 ;; *) r=1 ;; esac
+check "the checkout is commit $COMMIT" "$r" "HEAD is $HEAD_COMMIT"
+DIRTY=$(git -C "$ROOT" status --porcelain -- crates Cargo.lock 2>&1)
+if [ -z "$DIRTY" ]; then r=0; else r=1; fi
+check "no change to crates or Cargo.lock in the checkout" "$r" "$(printf '%s' "$DIRTY" | head -n 3 | tr '\n' ' ')"
+
+# 3. The programs the test runs.
+note "ssh:         $(/usr/bin/ssh -V 2>&1)"
+for p in /usr/bin/ssh /usr/sbin/sshd /usr/bin/ssh-keygen /usr/bin/ssh-agent /usr/bin/ssh-add; do
+  if [ -x "$p" ]; then r=0; else r=1; fi
+  check "$p is there" "$r" "not executable"
+done
+if command -v cargo >/dev/null 2>&1; then r=0; note "cargo:       $(cargo --version 2>&1)"; else r=1; fi
+check "cargo is on the path" "$r" "no cargo; install the Rust toolchain of the workspace"
+
+# 4. Your own known_hosts is not touched by the run.
+KH=$HOME/.ssh/known_hosts
+if [ -f "$KH" ]; then BEFORE=$(shasum -a 256 <"$KH"); else BEFORE=absent; fi
+
+# 5. The test itself: with the strict mode, so that a test that could not run is a failure and not a pass.
+note "--- cargo test"
+(
+  cd "$ROOT" &&
+    PRESERVE_REQUIRE_SSHD=1 TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve-core --features testing --test sftp -- --test-threads=1 --nocapture
+) >"$WORK/cargo.out" 2>&1
+STATUS=$?
+cat "$WORK/cargo.out" >>"$LOG"
+note "--- end of cargo test (exit code $STATUS)"
+check "cargo test exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+for t in \
+  a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_key \
+  a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_stays_as_it_was \
+  an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_means_no_key \
+  the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one; do
+  if grep -q "^test $t \.\.\. ok" "$WORK/cargo.out"; then r=0; else r=1; fi
+  check "test $t" "$r" "did not pass"
+done
+if grep -q SKIPPED "$WORK/cargo.out"; then r=1; else r=0; fi
+check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" | head -n 2 | tr '\n' ' ')"
+
+# 6. What the run must not leave or change.
+if [ -f "$KH" ]; then AFTER=$(shasum -a 256 <"$KH"); else AFTER=absent; fi
+if [ "$BEFORE" = "$AFTER" ]; then r=0; else r=1; fi
+check "$KH is as it was" "$r" "it changed"
+sleep 1
+if pgrep -f "$WORK/" >/dev/null 2>&1; then r=1; else r=0; fi
+check "no sshd, ssh-agent or ssh of the run is still running" "$r" "run --undo"
+
+if [ "$FAILED" = 0 ]; then
+  say "all checks as expected, for commit $HEAD_COMMIT; the log is $LOG; now: sh $0 --undo"
+  exit 0
+fi
+say "a check differed; the log is $LOG; then: sh $0 --undo"
+exit 1

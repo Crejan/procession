@@ -3528,7 +3528,10 @@ dependencies = [
 name = "p-reserve-core"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "futures-util",
  "libc",
+ "openssh-sftp-client",
  "p-ermit",
  "rustic_backend",
  "rustic_core",
@@ -3537,6 +3540,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

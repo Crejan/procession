@@ -1,0 +1,772 @@
+//! The SFTP backend of our own: a repository on a server that offers SFTP,
+//! reached through an `ssh -s sftp` this module spawns.
+//!
+//! Why not OpenDAL's `sftp`: it cannot be given a pinned `known_hosts` file
+//! and no extra `ssh` option, so strict host key checking passes only with
+//! the key in the person's real `~/.ssh/known_hosts`. What a site hands out
+//! is a pinned host key, and what it asks for is strict checking against
+//! exactly that key (`crates/p-reserve/SPEC.md`, the SFTP row). Here the
+//! command line is ours, and it is written down in [`ssh_arguments`]:
+//!
+//! - the pinned file is the only source of host keys (`UserKnownHostsFile`
+//!   is it, `GlobalKnownHostsFile` is `/dev/null`) and ssh never writes to it
+//!   (`StrictHostKeyChecking=yes`, `UpdateHostKeys=no`); an unknown or
+//!   changed key ends the connection;
+//! - no `ssh_config` is read (`-F /dev/null`), no password or keyboard
+//!   prompt can happen (`BatchMode`), nothing is forwarded;
+//! - the one identity is named (`-i`, with `IdentitiesOnly`): a key file, or
+//!   the public half of a key an agent holds, reached on `agent_socket`.
+//!   Another key of the person's `~/.ssh` is never offered.
+//!
+//! The protocol is `openssh-sftp-client` over the child's pipes. The
+//! repository layout is restic's (`config`, `keys/`, `snapshots/`, `index/`,
+//! `data/<first two hex digits>/`), the one every backend of rustic writes.
+//!
+//! There is no reconnect: an operation on a connection that ended fails, and
+//! the caller opens the repository again.
+
+use std::ffi::OsString;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::StreamExt;
+use openssh_sftp_client::error::SftpErrorKind;
+use openssh_sftp_client::fs::Fs;
+use openssh_sftp_client::{Error as ClientError, Sftp, SftpOptions as ClientOptions};
+use rustic_core::{
+    ALL_FILE_TYPES, BytesList, ErrorKind, FileType, Id, ReadBackend, RusticError, RusticResult, WriteBackend,
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::process::{Child, Command};
+use tokio::runtime::{Builder, Runtime};
+
+/// Where the repository is and how to reach it. Every path is absolute.
+#[derive(Debug, Clone)]
+pub struct SftpOptions {
+    /// The host name or address; what the pinned file names.
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// The repository's directory on the server; empty is the login directory.
+    pub root: String,
+    /// The pinned `known_hosts`: the only host keys that are trusted.
+    pub known_hosts: PathBuf,
+    /// The identity: a private key file, or the public half of a key the
+    /// agent on `agent_socket` holds. Never defaulted.
+    pub identity: PathBuf,
+    /// The agent that signs. `None` is no agent at all, never the
+    /// environment's `SSH_AUTH_SOCK`.
+    pub agent_socket: Option<PathBuf>,
+    /// The `ssh` to run; `/usr/bin/ssh` on both Debian and macOS.
+    pub ssh_program: PathBuf,
+    /// How long the connection may take to come up, in seconds.
+    pub connect_timeout: u32,
+}
+
+impl SftpOptions {
+    pub fn new(
+        host: impl Into<String>,
+        port: u16,
+        user: impl Into<String>,
+        root: impl Into<String>,
+        known_hosts: impl Into<PathBuf>,
+        identity: impl Into<PathBuf>,
+    ) -> SftpOptions {
+        SftpOptions {
+            host: host.into(),
+            port,
+            user: user.into(),
+            root: root.into(),
+            known_hosts: known_hosts.into(),
+            identity: identity.into(),
+            agent_socket: None,
+            ssh_program: PathBuf::from("/usr/bin/ssh"),
+            connect_timeout: 20,
+        }
+    }
+
+    pub fn agent_socket(mut self, socket: impl Into<PathBuf>) -> SftpOptions {
+        self.agent_socket = Some(socket.into());
+        self
+    }
+}
+
+/// What went wrong with the connection, as a front end names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SftpFailure {
+    /// An option is not acceptable; nothing was started.
+    Options,
+    /// `ssh` could not be started.
+    Spawn,
+    /// The server's host key is not the pinned one, or none is pinned for it.
+    HostKey,
+    /// The server refused the identity.
+    Auth,
+    /// The server could not be reached in time.
+    Unreachable,
+    /// Anything else, with `ssh`'s own words.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SftpError {
+    pub failure: SftpFailure,
+    pub detail: String,
+}
+
+impl std::fmt::Display for SftpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.failure, self.detail)
+    }
+}
+
+impl std::error::Error for SftpError {}
+
+fn refuse(detail: impl Into<String>) -> SftpError {
+    SftpError { failure: SftpFailure::Options, detail: detail.into() }
+}
+
+/// A host, user or number that goes on the command line as an argument of its
+/// own: no leading `-` (ssh would take it for an option), no space or control
+/// character.
+fn word(what: &str, value: &str) -> Result<(), SftpError> {
+    if value.is_empty() {
+        return Err(refuse(format!("{what} is empty")));
+    }
+    if value.starts_with('-') {
+        return Err(refuse(format!("{what} starts with `-`")));
+    }
+    if value.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\' || c == '@') {
+        return Err(refuse(format!("{what} holds a character that does not belong in one")));
+    }
+    Ok(())
+}
+
+/// A path that goes into an `ssh -o Name="..."` value.
+fn option_path(what: &str, path: &Path) -> Result<String, SftpError> {
+    let text = path.to_str().ok_or_else(|| refuse(format!("{what} is not text")))?;
+    if !path.is_absolute() {
+        return Err(refuse(format!("{what} is not an absolute path")));
+    }
+    if text.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+        return Err(refuse(format!("{what} holds a quote, a backslash or a control character")));
+    }
+    Ok(text.to_owned())
+}
+
+/// The whole command line of the `ssh` that carries the connection (without
+/// the program). Everything that makes the connection strict is here.
+pub fn ssh_arguments(options: &SftpOptions) -> Result<Vec<OsString>, SftpError> {
+    word("host", &options.host)?;
+    word("user", &options.user)?;
+    if options.port == 0 {
+        return Err(refuse("port is 0"));
+    }
+    if options.connect_timeout == 0 {
+        return Err(refuse("connect_timeout is 0"));
+    }
+    let known_hosts = option_path("known_hosts", &options.known_hosts)?;
+    let identity = option_path("identity", &options.identity)?;
+    let agent = match &options.agent_socket {
+        Some(socket) => format!("IdentityAgent=\"{}\"", option_path("agent_socket", socket)?),
+        None => "IdentityAgent=none".to_owned(),
+    };
+    let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into()];
+    for line in [
+        "BatchMode=yes".to_owned(),
+        "StrictHostKeyChecking=yes".to_owned(),
+        format!("UserKnownHostsFile=\"{known_hosts}\""),
+        "GlobalKnownHostsFile=/dev/null".to_owned(),
+        "UpdateHostKeys=no".to_owned(),
+        "VerifyHostKeyDNS=no".to_owned(),
+        "IdentitiesOnly=yes".to_owned(),
+        // Not `-i`: ssh drops a `-i` file that is not there and then offers the person's default keys instead.
+        format!("IdentityFile=\"{identity}\""),
+        agent,
+        "PasswordAuthentication=no".to_owned(),
+        "KbdInteractiveAuthentication=no".to_owned(),
+        "ClearAllForwardings=yes".to_owned(),
+        "ForwardAgent=no".to_owned(),
+        "LogLevel=ERROR".to_owned(),
+        format!("ConnectTimeout={}", options.connect_timeout),
+        "ServerAliveInterval=15".to_owned(),
+        "ServerAliveCountMax=4".to_owned(),
+    ] {
+        args.push("-o".into());
+        args.push(line);
+    }
+    args.extend(["-p".to_owned(), options.port.to_string(), "-l".to_owned(), options.user.clone()]);
+    // `--` ends the options: a host can never be read as one.
+    args.extend(["-s".to_owned(), "--".to_owned(), options.host.clone(), "sftp".to_owned()]);
+    Ok(args.into_iter().map(OsString::from).collect())
+}
+
+/// What `ssh` said when it ended, as a failure.
+fn classify(stderr: &str) -> SftpFailure {
+    let s = stderr.to_ascii_lowercase();
+    if s.contains("host key verification failed")
+        || s.contains("remote host identification has changed")
+        || s.contains("no matching host key")
+        || s.contains("host key is not known")
+        || s.contains("no ed25519 host key is known")
+        || s.contains("no rsa host key is known")
+        || s.contains("no ecdsa host key is known")
+    {
+        SftpFailure::HostKey
+    } else if s.contains("permission denied") || s.contains("too many authentication failures") {
+        SftpFailure::Auth
+    } else if s.contains("connection refused")
+        || s.contains("timed out")
+        || s.contains("could not resolve")
+        || s.contains("no route to host")
+        || s.contains("network is unreachable")
+    {
+        SftpFailure::Unreachable
+    } else {
+        SftpFailure::Other
+    }
+}
+
+const STDERR_KEPT: usize = 8 * 1024;
+
+/// What ssh wrote to its stderr so far: all of it, for naming the failure, and its last three lines, escaped
+/// and bounded, for a person (the first lines may be a banner or a long warning, the cause is last).
+fn said(buffer: &Mutex<Vec<u8>>) -> (String, String) {
+    let bytes = buffer.lock().unwrap_or_else(|p| p.into_inner());
+    let all = String::from_utf8_lossy(&bytes).into_owned();
+    let lines: Vec<&str> = all.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let last = lines[lines.len().saturating_sub(3)..].join(" | ");
+    (all, crate::text::for_log(&last))
+}
+
+fn tail(buffer: &Mutex<Vec<u8>>) -> String {
+    said(buffer).1
+}
+
+/// A repository over SFTP: an open connection, and the directory it is in.
+pub struct SftpBackend {
+    // Declared before `rt`: dropped (by `Drop`) while the runtime still runs.
+    sftp: Option<Sftp>,
+    child: Mutex<Option<Child>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    root: String,
+    location: String,
+    rt: Runtime,
+}
+
+impl std::fmt::Debug for SftpBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpBackend").field("location", &self.location).finish_non_exhaustive()
+    }
+}
+
+static TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// The three ways the start of the connection ends badly, before the stderr
+/// of `ssh` is known.
+enum Start {
+    Spawn(String),
+    Hello(String),
+}
+
+fn timed_out() -> ClientError {
+    ClientError::IOError(std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer in time"))
+}
+
+impl SftpBackend {
+    /// Start `ssh -s sftp` and the protocol on its pipes. Returns once the
+    /// server has answered the protocol's hello, so a refused host key or
+    /// identity is an error here, not at the first operation.
+    pub fn connect(options: &SftpOptions) -> Result<SftpBackend, SftpError> {
+        let args = ssh_arguments(options)?;
+        for (what, path) in [("known_hosts", &options.known_hosts), ("identity", &options.identity)] {
+            if !path.is_file() {
+                return Err(refuse(format!(
+                    "{what} {} is not a file",
+                    crate::text::shown(&path.display().to_string())
+                )));
+            }
+        }
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| SftpError { failure: SftpFailure::Spawn, detail: format!("no runtime: {e}") })?;
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let mut command = Command::new(&options.ssh_program);
+        command
+            .args(&args)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        let patience = Duration::from_secs(u64::from(options.connect_timeout) + 10);
+        let program = options.ssh_program.display().to_string();
+        let sink = stderr.clone();
+        let started = rt.block_on(async move {
+            let mut child = command.spawn().map_err(|e| Start::Spawn(format!("could not start {program}: {e}")))?;
+            let stdin = child.stdin.take().expect("piped");
+            let stdout = child.stdout.take().expect("piped");
+            let mut err = child.stderr.take().expect("piped");
+            let drain = tokio::spawn(async move {
+                let mut chunk = [0u8; 1024];
+                while let Ok(n) = err.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut kept = sink.lock().unwrap_or_else(|p| p.into_inner());
+                    if kept.len() < STDERR_KEPT {
+                        kept.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            });
+            let hello = match tokio::time::timeout(patience, Sftp::new(stdin, stdout, ClientOptions::new())).await {
+                Ok(result) => result,
+                Err(_) => Err(timed_out()),
+            };
+            match hello {
+                Ok(sftp) => Ok((sftp, child)),
+                Err(e) => {
+                    // ssh says why it ended on its stderr: give it a moment to end and say it.
+                    if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
+                    Err(Start::Hello(e.to_string()))
+                }
+            }
+        });
+        match started {
+            Ok((sftp, child)) => {
+                let root = options.root.trim_end_matches('/').to_owned();
+                let root = if root.is_empty() && options.root.starts_with('/') { "/".to_owned() } else { root };
+                Ok(SftpBackend {
+                    sftp: Some(sftp),
+                    child: Mutex::new(Some(child)),
+                    stderr,
+                    location: format!("sftp://{}@{}:{}/{}", options.user, options.host, options.port, options.root),
+                    root,
+                    rt,
+                })
+            }
+            Err(Start::Spawn(detail)) => Err(SftpError { failure: SftpFailure::Spawn, detail }),
+            Err(Start::Hello(why)) => {
+                let (all, shown) = said(&stderr);
+                if all.trim().is_empty() {
+                    Err(SftpError { failure: SftpFailure::Other, detail: format!("the protocol did not start: {why}") })
+                } else {
+                    Err(SftpError { failure: classify(&all), detail: shown })
+                }
+            }
+        }
+    }
+
+    fn sftp(&self) -> &Sftp {
+        self.sftp.as_ref().expect("open until dropped")
+    }
+
+    /// `relative` under the repository's directory.
+    fn at(&self, relative: &str) -> String {
+        if self.root.is_empty() {
+            relative.to_owned()
+        } else if self.root == "/" {
+            format!("/{relative}")
+        } else {
+            format!("{}/{relative}", self.root)
+        }
+    }
+
+    fn path(&self, tpe: FileType, id: &Id) -> String {
+        let hex = id.to_hex();
+        match tpe {
+            FileType::Config => self.at("config"),
+            FileType::Pack => self.at(&format!("data/{}/{}", &hex[0..2], &hex[..])),
+            _ => self.at(&format!("{}/{}", tpe.dirname(), &hex[..])),
+        }
+    }
+
+    fn block<T>(&self, work: impl Future<Output = Result<T, ClientError>>) -> Result<T, ClientError> {
+        self.rt.block_on(work)
+    }
+
+    /// A backend error with what ssh said, if it said anything.
+    fn fail(&self, what: &'static str, path: &str, error: ClientError) -> Box<RusticError> {
+        let said = tail(&self.stderr);
+        let mut e = RusticError::with_source(ErrorKind::Backend, what, error).attach_context("path", path.to_owned());
+        if !said.is_empty() {
+            e = e.attach_context("ssh", said);
+        }
+        e
+    }
+}
+
+fn not_found(error: &ClientError) -> bool {
+    matches!(error, ClientError::SftpError(SftpErrorKind::NoSuchFile, _))
+}
+
+fn already_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::SftpError(SftpErrorKind::Failure, _))
+}
+
+/// The regular files of a directory with their sizes; a missing directory has none.
+async fn files(mut fs: Fs, dir: &str) -> Result<Vec<(String, u64)>, ClientError> {
+    let opened = match fs.open_dir(dir).await {
+        Ok(d) => d,
+        Err(e) if not_found(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut listing = Box::pin(opened.read_dir());
+    let mut found = Vec::new();
+    while let Some(entry) = listing.next().await {
+        let entry = entry?;
+        if entry.file_type().is_some_and(|t| t.is_file())
+            && let Some(name) = entry.filename().to_str()
+        {
+            found.push((name.to_owned(), entry.metadata().len().unwrap_or(0)));
+        }
+    }
+    Ok(found)
+}
+
+async fn subdirectories(mut fs: Fs, dir: &str) -> Result<Vec<String>, ClientError> {
+    let opened = match fs.open_dir(dir).await {
+        Ok(d) => d,
+        Err(e) if not_found(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut listing = Box::pin(opened.read_dir());
+    let mut found = Vec::new();
+    while let Some(entry) = listing.next().await {
+        let entry = entry?;
+        if entry.file_type().is_some_and(|t| t.is_dir())
+            && let Some(name) = entry.filename().to_str()
+            && name != "."
+            && name != ".."
+        {
+            found.push(name.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// `path` and every directory above it that is not there yet, each 0700.
+async fn make_directories(mut fs: Fs, path: &str) -> Result<(), ClientError> {
+    let mut at = String::new();
+    if path.starts_with('/') {
+        at.push('/');
+    }
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        if !at.is_empty() && !at.ends_with('/') {
+            at.push('/');
+        }
+        at.push_str(part);
+        match fs.create_dir(&at).await {
+            Ok(()) => {
+                // The mode is best effort: a server that refuses it still has the directory.
+                let _ = fs.set_permissions(&at, 0o700u16.into()).await;
+            }
+            Err(e) => {
+                // Already there (or a directory the person may not make but may use) is fine.
+                match fs.metadata(&at).await {
+                    Ok(m) if m.file_type().is_some_and(|t| t.is_dir()) => {}
+                    _ => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ReadBackend for SftpBackend {
+    fn location(&self) -> String {
+        self.location.clone()
+    }
+
+    fn list_with_size(&self, tpe: FileType) -> RusticResult<Vec<(Id, u32)>> {
+        let fs = self.sftp().fs();
+        let size = |name: &str, len: u64| -> RusticResult<u32> {
+            u32::try_from(len).map_err(|_| {
+                RusticError::new(
+                    ErrorKind::Backend,
+                    "The file `{name}` is larger than 4 GiB, which a repository never holds.",
+                )
+                .attach_context("name", name.to_owned())
+            })
+        };
+        if tpe == FileType::Config {
+            let path = self.at("config");
+            return match self.block({
+                let mut fs = fs.clone();
+                let path = path.clone();
+                async move { fs.metadata(&path).await }
+            }) {
+                Ok(m) if m.file_type().is_some_and(|t| t.is_file()) => {
+                    Ok(vec![(Id::default(), size("config", m.len().unwrap_or(0))?)])
+                }
+                Ok(_) => Ok(Vec::new()),
+                Err(e) if not_found(&e) => Ok(Vec::new()),
+                Err(e) => Err(self.fail("Looking for `config` failed in the backend.", &path, e)),
+            };
+        }
+        let dir = self.at(tpe.dirname());
+        let found = if tpe == FileType::Pack {
+            self.block({
+                let dir = dir.clone();
+                async move {
+                    let names = subdirectories(fs.clone(), &dir).await?;
+                    let lists = futures_util::stream::iter(names)
+                        .map(|name| {
+                            let fs = fs.clone();
+                            let sub = format!("{dir}/{name}");
+                            async move { files(fs, &sub).await }
+                        })
+                        .buffer_unordered(8)
+                        .collect::<Vec<_>>()
+                        .await;
+                    let mut all = Vec::new();
+                    for list in lists {
+                        all.extend(list?);
+                    }
+                    Ok(all)
+                }
+            })
+        } else {
+            self.block({
+                let dir = dir.clone();
+                async move { files(fs, &dir).await }
+            })
+        }
+        .map_err(|e| self.fail("Listing failed in the backend.", &dir, e))?;
+        let mut out = Vec::new();
+        for (name, len) in found {
+            if let Some(id) = Id::parse_some(&name, tpe) {
+                out.push((id, size(&name, len)?));
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_full(&self, tpe: FileType, id: &Id) -> RusticResult<Bytes> {
+        let path = self.path(tpe, id);
+        let mut fs = self.sftp().fs();
+        let read = path.clone();
+        self.block(async move { fs.read(&read).await })
+            .map(|b| b.freeze())
+            .map_err(|e| self.fail("Reading a file failed in the backend.", &path, e))
+    }
+
+    fn read_partial(&self, tpe: FileType, id: &Id, _cacheable: bool, offset: u32, length: u32) -> RusticResult<Bytes> {
+        let path = self.path(tpe, id);
+        let sftp = self.sftp();
+        let read = path.clone();
+        self.block(async move {
+            let mut file = sftp.open(&read).await?;
+            file.seek(std::io::SeekFrom::Start(u64::from(offset))).await?;
+            let got = file.read_all(length as usize, bytes::BytesMut::new()).await?;
+            file.close().await?;
+            Ok(got.freeze())
+        })
+        .map_err(|e| self.fail("Reading part of a file failed in the backend.", &path, e))
+    }
+
+    fn warmup_path(&self, tpe: FileType, id: &Id) -> String {
+        self.path(tpe, id)
+    }
+}
+
+impl WriteBackend for SftpBackend {
+    fn create(&self) -> RusticResult<()> {
+        let root = self.root.clone();
+        let fs = self.sftp().fs();
+        let mut dirs: Vec<String> =
+            ALL_FILE_TYPES.iter().filter(|t| **t != FileType::Config).map(|t| self.at(t.dirname())).collect();
+        dirs.extend((0..=255u8).map(|n| self.at(&format!("data/{n:02x}"))));
+        self.block(async move {
+            if !root.is_empty() {
+                make_directories(fs.clone(), &root).await?;
+            }
+            let made = futures_util::stream::iter(dirs)
+                .map(|dir| {
+                    let fs = fs.clone();
+                    async move { make_directories(fs, &dir).await }
+                })
+                .buffer_unordered(8)
+                .collect::<Vec<_>>()
+                .await;
+            made.into_iter().collect::<Result<Vec<_>, _>>().map(|_| ())
+        })
+        .map_err(|e| self.fail("Making the repository's directories failed in the backend.", &self.root, e))
+    }
+
+    fn write_bytes(&self, tpe: FileType, id: &Id, _cacheable: bool, content: BytesList) -> RusticResult<()> {
+        let path = self.path(tpe, id);
+        let temporary = format!("{path}.tmp-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
+        let sftp = self.sftp();
+        let chunks = content.into_vec();
+        let (target, partial) = (path.clone(), temporary.clone());
+        self.block(async move {
+            let mut fs = sftp.fs();
+            let mut opened = sftp.options().write(true).create_new(true).open(&partial).await;
+            if let Err(e) = &opened {
+                // A pack's directory made by someone else's `init` may be missing: make it, once.
+                if not_found(e)
+                    && let Some((dir, _)) = partial.rsplit_once('/')
+                {
+                    make_directories(fs.clone(), dir).await?;
+                    opened = sftp.options().write(true).create_new(true).open(&partial).await;
+                }
+            }
+            let mut file = opened?;
+            let written = async {
+                let _ = file.set_permissions(0o600u16.into()).await;
+                for chunk in &chunks {
+                    file.write_all(chunk).await?;
+                }
+                if sftp.support_fsync() {
+                    file.sync_all().await?;
+                }
+                Ok::<(), ClientError>(())
+            }
+            .await;
+            let closed = file.close().await;
+            let result = match (written, closed) {
+                (Ok(()), Ok(())) => fs.rename(&partial, &target).await,
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            };
+            if let Err(e) = result {
+                // The content is named by its hash: a file already there is the same file.
+                let there = fs.metadata(&target).await.ok().and_then(|m| m.len());
+                let _ = fs.remove_file(&partial).await;
+                if already_there(&e) && there == Some(chunks.iter().map(|c| c.len() as u64).sum()) {
+                    return Ok(());
+                }
+                return Err(e);
+            }
+            Ok(())
+        })
+        .map_err(|e| self.fail("Writing a file failed in the backend.", &path, e))
+    }
+
+    fn remove(&self, tpe: FileType, id: &Id, _cacheable: bool) -> RusticResult<()> {
+        let path = self.path(tpe, id);
+        let mut fs = self.sftp().fs();
+        let gone = path.clone();
+        self.block(async move { fs.remove_file(&gone).await })
+            .map_err(|e| self.fail("Removing a file failed in the backend.", &path, e))
+    }
+}
+
+impl Drop for SftpBackend {
+    fn drop(&mut self) {
+        let sftp = self.sftp.take();
+        let child = self.child.lock().unwrap_or_else(|p| p.into_inner()).take();
+        self.rt.block_on(async {
+            if let Some(sftp) = sftp {
+                let _ = tokio::time::timeout(Duration::from_secs(5), sftp.close()).await;
+            }
+            if let Some(mut child) = child
+                && tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err()
+            {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options() -> SftpOptions {
+        SftpOptions::new("backup.example", 22, "person", "/srv/repo", "/state/known_hosts", "/state/key.pub")
+    }
+
+    fn line(options: &SftpOptions) -> String {
+        ssh_arguments(options)
+            .expect("arguments")
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn the_ssh_command_line_trusts_only_the_pinned_file_reads_no_config_and_names_the_one_identity() {
+        let text = line(&options().agent_socket("/run/pledge/agent.sock"));
+        for needed in [
+            "-F /dev/null",
+            "StrictHostKeyChecking=yes",
+            "UserKnownHostsFile=\"/state/known_hosts\"",
+            "GlobalKnownHostsFile=/dev/null",
+            "UpdateHostKeys=no",
+            "BatchMode=yes",
+            "IdentitiesOnly=yes",
+            "IdentityAgent=\"/run/pledge/agent.sock\"",
+            "IdentityFile=\"/state/key.pub\"",
+            "ClearAllForwardings=yes",
+            "-s -- backup.example sftp",
+        ] {
+            assert!(text.contains(needed), "`{needed}` is missing from: {text}");
+        }
+        assert!(!text.contains("StrictHostKeyChecking=no") && !text.contains("accept-new"), "{text}");
+        assert!(line(&options()).contains("IdentityAgent=none"), "no agent given is no agent, not the environment's");
+    }
+
+    #[test]
+    fn a_value_that_ssh_could_read_as_an_option_or_a_second_value_is_refused() {
+        let refuse = |change: &dyn Fn(&mut SftpOptions)| {
+            let mut o = options();
+            change(&mut o);
+            assert_eq!(ssh_arguments(&o).expect_err("refused").failure, SftpFailure::Options);
+        };
+        refuse(&|o| o.host = "-oProxyCommand=true".into());
+        refuse(&|o| o.host = "host name".into());
+        refuse(&|o| o.user = "-l".into());
+        refuse(&|o| o.user = "a@b".into());
+        refuse(&|o| o.known_hosts = "relative/known_hosts".into());
+        refuse(&|o| o.known_hosts = "/state/\"x".into());
+        refuse(&|o| o.identity = "/state/key\npub".into());
+        refuse(&|o| o.agent_socket = Some("/run/a b\\c".into()));
+        refuse(&|o| o.port = 0);
+        // A path with a space is fine: it is quoted.
+        let mut spaced = options();
+        spaced.known_hosts = "/Users/a person/known_hosts".into();
+        assert!(line(&spaced).contains("UserKnownHostsFile=\"/Users/a person/known_hosts\""));
+    }
+
+    #[test]
+    fn an_identity_or_a_pinned_file_that_is_not_there_is_refused_before_ssh_is_started() {
+        // ssh would drop a missing identity and offer the person's own default keys instead.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let there = dir.path().join("there");
+        std::fs::write(&there, "x").expect("file");
+        let mut o = options();
+        o.ssh_program = "/nonexistent/ssh".into();
+        o.known_hosts = there.clone();
+        o.identity = dir.path().join("missing.pub");
+        assert_eq!(SftpBackend::connect(&o).expect_err("no identity").failure, SftpFailure::Options);
+        o.identity = there;
+        o.known_hosts = dir.path().join("missing");
+        assert_eq!(SftpBackend::connect(&o).expect_err("no pinned file").failure, SftpFailure::Options);
+    }
+
+    #[test]
+    fn what_ssh_says_when_it_ends_is_named() {
+        assert_eq!(classify("Host key verification failed.\n"), SftpFailure::HostKey);
+        assert_eq!(classify("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@"), SftpFailure::HostKey);
+        assert_eq!(classify("person@h: Permission denied (publickey)."), SftpFailure::Auth);
+        assert_eq!(classify("ssh: connect to host h port 22: Connection refused"), SftpFailure::Unreachable);
+        assert_eq!(classify("something else"), SftpFailure::Other);
+    }
+}
