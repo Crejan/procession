@@ -1200,13 +1200,14 @@ fn a_vpn_key_file_that_is_not_what_pledge_wrote_refuses_the_setup_and_stays() {
         ("a mode that is not 0600", &|file| put(file, &good(), 0o400)),
     ];
     for (what, damage) in cases {
-        for rig in [Rig::new([YES]), set_up([YES])] {
+        // A first setup is refused for a file there before it asks whether it can be used.
+        for (rig, refused) in [(Rig::new([YES]), "already-exists"), (set_up([YES]), "bad-vpn-key")] {
             let dir = rig.dir.path().join("vpn");
             fs::create_dir(&dir).expect("dir");
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
             damage(&dir.join("key.pk8"));
             let before = state(&rig);
-            assert_eq!(error(&setup(&rig, &vpn_bundle())), "bad-vpn-key", "{what}");
+            assert_eq!(error(&setup(&rig, &vpn_bundle())), refused, "{what}");
             assert_eq!(state(&rig), before, "{what}");
             assert_eq!(rig.shown(), Vec::<String>::new(), "{what}");
         }
@@ -1442,6 +1443,8 @@ fn with_vpn() -> (Rig, Pki, PathBuf) {
     let key = rig.dir.path().join("vpn/key.pk8");
     (rig, pki, key)
 }
+
+mod vpn_retire_tests;
 
 const ADMINS: &str = "kim@admins.vpn.harbor.example";
 const USERS: &str = "kim@users.vpn.harbor.example";

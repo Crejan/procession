@@ -64,7 +64,7 @@ pub fn usage() -> String {
         "\nserve    [--state-dir D] [--socket-dir D] [--known-hosts FILE]...\n\
          setup    BUNDLE\n\
          status   [--format json]\n\
-         keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT\n\
+         keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT | retire vpn\n\
          programs list | admit PROGRAM | block PROGRAM | forget PROGRAM\n\
          agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--narrow [name@host/]tool.position=value]... [--narrow-pattern [name@host/]tool.position=pattern]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
          history  [--type T] [--result R] [--format json] [--verify]\n\
@@ -315,6 +315,9 @@ pub(crate) fn keys_text(data: &Value) -> String {
         text.push_str(&format!("{:<7} {}  {}\n", show("purpose"), show("fingerprint"), show("public")));
         text.push_str(&format!("        {}, {stands}\n", show("protection")));
     }
+    if data["vpn"].is_object() {
+        text.push_str(&crate::vpn_retire::line(&data["vpn"]));
+    }
     text
 }
 
@@ -354,11 +357,18 @@ fn keys_verb(mut args: Vec<String>) -> Done {
             println!("{}", data["public"].as_str().map(outside::text).unwrap_or_default());
             Ok(0)
         }
+        (Some("retire"), Some("vpn"), None) => {
+            let done = client(&paths)?.call("vpn.retire", json!({}))?;
+            for line in crate::vpn_retire::told(&done) {
+                eprintln!("pledge: {line}");
+            }
+            Ok(0)
+        }
         (Some("retire"), Some(fingerprint), None) => {
             client(&paths)?.call("keys.retire", json!({"fingerprint": fingerprint}))?;
             Ok(0)
         }
-        _ => Err(Failure::Usage("keys list | create shared|bound ... | retire FINGERPRINT".into())),
+        _ => Err(Failure::Usage("keys list | create shared|bound ... | retire FINGERPRINT|vpn".into())),
     }
 }
 

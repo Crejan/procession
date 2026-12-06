@@ -77,6 +77,7 @@ pub mod version;
 pub mod vpn;
 pub mod vpn_certificate;
 mod vpn_key;
+mod vpn_retire;
 mod vpn_state;
 mod x509;
 

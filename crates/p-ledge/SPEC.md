@@ -35,8 +35,9 @@ is the hand check for it). Not built: who a program is from its code
 signature, a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, and the command that takes the VPN
-certificate up to the profiles are built (sections 2 and 7); not built are the
-VPN key with a key holder, the profiles (the next piece) and the renewal. The
+certificate up to the profiles are built, and so is what ends the VPN key
+(sections 2 and 7); not built are the VPN key with a key holder, the profiles
+(the next piece) and the renewal. The
 name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
@@ -81,13 +82,41 @@ built, will be its second use. Beside it pledge keeps two files of the VPN (the
 last paragraph of section 7). It is no purpose of `pledge keys`, is not in
 `own-keys.json`, is offered on no socket, and is never printed or copied. Its
 point is none of the four approval keys'. pledge makes it at a setup from a
-bundle with `vpn` where it holds none, and never over a file that is there: a
+bundle with `vpn` where it holds none, and never over a file that is there (a
+first setup takes none that is there: see below). A
 `vpn/key.pk8` that is a symlink or no file, has another mode than 0600 or
 another owner, is no P-256 key in PKCS#8 or holds one of the four approval
-keys, or whose directory is not the person's alone, refuses the setup
-(`bad-vpn-key`), and the terminal of `pledge serve` names it. No command
-retires it. With a key holder pledge makes none: where the VPN key lies there
-is open (ADR draft `vpn-profiles-on-a-mac`).
+keys, or whose directory is not the person's alone, refuses a setup again
+(`bad-vpn-key`), and the terminal of `pledge serve` names it. With a key holder
+pledge makes none: where the VPN key lies there is open (ADR
+`vpn-profiles-on-a-mac`).
+
+**What ends a VPN key.** An expiry ends none: a renewal keeps the key, and
+after a full expiry a setup again sends its request over the key pledge holds.
+A setup again keeps it. Retiring one of the four keys does not retire it. A
+first setup, where none of the four purposes has a key, is refused
+(`already-exists`) where a `vpn/key.pk8` is there, whether or not the bundle has
+`vpn` and whatever the file is, before the question; the words name the VPN key
+and `pledge keys retire vpn`. Why: a first setup can be for another person or
+site, and a key kept across it would carry one person's VPN identity into
+another's request; and pledge deletes no key by itself.
+
+`pledge keys retire vpn` (the command `vpn.retire` of `control.sock`, which takes
+no arguments) retires it, while `pledge serve` runs: after one presence check
+that names the site and says that the VPN key is deleted, and under the lock
+that every key is made and retired under, it deletes the certificate pledge
+keeps for it and its start (`vpn/certificate.json`), a profile file, and last
+`vpn/key.pk8`, so that a failure in between leaves a key that can be retired
+again; then it records `vpn-key-retired` (section 6) and says, on the command's
+terminal, that the profile `<site> VPN` is to be removed in System Settings on a
+Mac, and to tell an administrator, since the certificate stays good at the
+gateway until it expires or the site revokes it. `vpn/site.json`, the bundle's
+`vpn`, stays. Where none is there: `not-found`, and no question. It is
+refused (`presence-denied`) without the person's yes, and nothing is deleted.
+`pledge keys list` and `keys.list` show the VPN key beside the keys, not among
+them: the member `vpn` of the answer, and one line `vpn` with whether a
+certificate for the key is held and until when (`no certificate`; or that the
+key cannot be used, and why).
 
 Every SSHSIG namespace ending in `@procession` is reserved for the approval
 system (`doc/approval-formats.md`, section 1). The SSH agent socket refuses
@@ -697,6 +726,8 @@ that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
 `setup-again`, with the members of `setup`. A VPN key that a setup made and
 wrote has one event `vpn-key-created`, after the entry of the setup. A VPN
+key that was retired has one event `vpn-key-retired`: the site, where
+`vpn/site.json` names it, and whether a certificate was kept for it. A VPN
 certificate that was taken has one event `vpn-certificate-taken`: site, person,
 the fingerprint of the person's certificate as `openssl x509 -fingerprint
 -sha256` prints it, its start and end, and its identities. No entry holds the
@@ -818,9 +849,10 @@ and not inside the JSON reader and the HMAC key.
    changed bundle are one refusal (`tag-mismatch`): the tag tells no more;
 2. `expires` by its own clock; `config.json`, both as it was read at the start
    and as it lies there now; which of the four purposes has a key that pledge
-   made (section 2, "Which keys are pledge's"; none: it goes on here; each
-   exactly one: "Setting pledge up again" below; else refused,
-   `already-exists`); for a bundle with `vpn`, whether there is a key holder,
+   made (section 2, "Which keys are pledge's"; none: it goes on here, unless a
+   `vpn/key.pk8` is there, which refuses a first setup, `already-exists`, section
+   2 "What ends a VPN key"; each exactly one: "Setting pledge up again" below;
+   else refused, `already-exists`); for a bundle with `vpn`, whether there is a key holder,
    in use or named in `config.json` as it lies there (`not-built`: where the
    VPN key lies with one is open), and whether a `vpn/key.pk8` that is there
    can be used (`bad-vpn-key`, section 2); whether the broker's TLS root and
@@ -871,7 +903,8 @@ alone, is not used.
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
 some or all of the four keys, perhaps the VPN key, and a `config.json` that
 does not name the broker (`unfinished`). A VPN key that is there stays when
-the four are retired, and the next setup's request is over it. If in 9 only
+the four are retired, and a first setup after that is refused until it is
+retired too (section 2, "What ends a VPN key"). If in 9 only
 the directory's sync fails, after the rename, it is `unfinished` too, but
 `config.json` names the broker already: the running pledge does not take it, a
 restart does. After 9: a pledge that is set up, also if the reply is lost.

@@ -84,9 +84,9 @@ fn refused(code: &str) -> Failure {
 
 /// Setup replaces no key: which there are, all of them, and what to do.
 fn already_exists(control: &mut Client) -> Failure {
-    let there: Vec<String> = control
-        .call("keys.list", json!({}))
-        .ok()
+    let listed = control.call("keys.list", json!({})).ok();
+    let there: Vec<String> = listed
+        .as_ref()
         .and_then(|data| data["keys"].as_array().cloned())
         .into_iter()
         .flatten()
@@ -95,6 +95,12 @@ fn already_exists(control: &mut Client) -> Failure {
         .collect();
     for key in &there {
         eprintln!("pledge: there is a key already: {}", outside::bounded(key, 100));
+    }
+    // None of the four, and a VPN key: that is what a first setup is refused for.
+    if there.is_empty() && listed.is_some_and(|data| data["vpn"].is_object()) {
+        return Failure::Refused(
+            "a VPN key is there already (vpn/key.pk8 in pledge's state directory), and a first setup takes none: it can be for another person or site. Nothing was made. If it is not the one to go on with, retire it with `pledge keys retire vpn` (it is deleted; the certificate for it stays good at the gateway until it expires or the site revokes it) and run the command again".into(),
+        );
     }
     Failure::Refused(
         "there are keys already, and this pledge is not one that is set up (one key of each of the four purposes, and config.json with the person and the broker). setup replaces no key. Nothing was made. To begin anew, retire each of these keys (`pledge keys retire FINGERPRINT`) and run the command again".into(),

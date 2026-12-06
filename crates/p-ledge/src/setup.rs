@@ -303,6 +303,16 @@ fn check(shared: &Shared, content: &Content) -> Result<(Case, Map<String, Value>
     let made_for = |key: &KeyInfo, purpose| key.own && key.meta.as_ref().is_some_and(|meta| meta.purpose == purpose);
     let keys = PURPOSES.map(|purpose| keys.iter().filter(|key| made_for(key, purpose)).collect::<Vec<_>>());
     if keys.iter().all(Vec::is_empty) {
+        // A first setup takes no VPN key that is there, whether or not the bundle has `vpn`: it can be for another person
+        // or site, and pledge deletes no key by itself.
+        if crate::vpn_retire::is_held(shared.state_dir())
+            .map_err(|e| unavailable(&format!("the VPN key cannot be examined: {e}")))?
+        {
+            say(
+                "a first setup takes no VPN key, and vpn/key.pk8 is there: retire it with `pledge keys retire vpn`, then set up again",
+            );
+            return Err(Code::AlreadyExists);
+        }
         return Ok((Case::First, members));
     }
     let [[confirmed], [automatic], [delegation], [connection]] = keys.each_ref().map(Vec::as_slice) else {

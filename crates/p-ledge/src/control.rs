@@ -384,6 +384,7 @@ fn dispatch(
         }
         "setup" => crate::setup::run(shared, arguments(args)?, gone),
         "vpn.certificate" => crate::vpn_state::take(shared, arguments(args)?),
+        "vpn.retire" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_retire::retire(shared)),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),
@@ -463,7 +464,12 @@ fn keys_list(shared: &Shared) -> Result<Value, Code> {
         eprintln!("pledge: the keys could not be listed again: {e}");
     }
     let keys = shared.keys.read().map_err(|_| Code::Unavailable)?;
-    Ok(json!({"keys": keys.iter().map(key_json).collect::<Vec<_>>()}))
+    let mut listed = json!({"keys": keys.iter().map(key_json).collect::<Vec<_>>()});
+    // The VPN key is no purpose of the keys: a member of its own, where pledge holds one.
+    if let Some(vpn) = crate::vpn_retire::listed(shared.state_dir()) {
+        listed["vpn"] = vpn;
+    }
+    Ok(listed)
 }
 
 /// The presence check for an act that ends in no signature: by the holder where it can ask

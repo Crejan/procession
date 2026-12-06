@@ -90,6 +90,8 @@ pub(crate) struct Kept {
     pub(crate) key: [u8; POINT_BYTES],
     /// Its start.
     pub(crate) not_before: Timestamp,
+    /// Its end.
+    pub(crate) not_after: Timestamp,
 }
 
 fn private_dir(state: &Path) -> Result<Option<std::path::PathBuf>> {
@@ -185,7 +187,7 @@ pub(crate) fn kept(state: &Path) -> Result<Option<Kept>> {
     if file.v != 1 || file.chain.iter().any(|der| STANDARD.decode(der).is_err()) || not_after < not_before {
         return Err(corrupt());
     }
-    Ok(Some(Kept { key, not_before }))
+    Ok(Some(Kept { key, not_before, not_after }))
 }
 
 fn write_certificate(state: &Path, site: &Site, key: &[u8; POINT_BYTES], taken: &VpnCertificate) -> Result<()> {

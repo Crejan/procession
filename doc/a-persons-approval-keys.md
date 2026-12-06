@@ -126,7 +126,9 @@ section 7.
 VPN also makes the VPN key, where pledge holds none, in `vpn/key.pk8` of its
 state directory, and puts its signing request into the enrolment file; the
 question and what the second terminal says name it. The same command later
-sends a request over the same key. Where `config.json` names a key holder such
+sends a request over the same key. A first setup where a VPN key is there is
+refused until `pledge keys retire vpn` has deleted it (a key kept across it
+could be another person's). Where `config.json` names a key holder such
 a bundle is refused: that is not built. So far pledge cannot take the
 certificate that comes back.
 
