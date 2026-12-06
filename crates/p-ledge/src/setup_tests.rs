@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -864,7 +865,11 @@ fn whoever_goes_with_the_answer_on_its_way_gets_nothing_made_and_nothing_named()
         let args = json!({"bundle": STANDARD.encode(new_bundle()), "code": CODE});
         let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": "setup", "args": args});
         client.write_all(format!("{line}\n").as_bytes()).expect("write");
-        rig.dialogs.meanwhile(move || drop(client));
+        // A shutdown, not only a drop: a child another test forked holds a copy of the descriptor until its exec.
+        rig.dialogs.meanwhile(move || {
+            client.shutdown(Shutdown::Write).expect("shutdown");
+            drop(client);
+        });
         crate::control::serve(&rig.shared, server);
         assert_eq!(rig.shown().len(), 1, "it was asked and told nothing");
         assert_eq!(state(&rig), before);
