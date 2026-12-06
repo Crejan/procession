@@ -91,9 +91,11 @@ identity in the keychain and one VPN service per segment by hand; (C) the
 Personal VPN API, rejected above. Recommendation: A. Consequence of A: the VPN
 key is a software key, exportable from the login keychain, and each new
 profile is one approval in System Settings. Of B: a hand step per segment and
-change, and a renewal that may need the person in every service. Blocked: the
-profile part of pledge's VPN work and the renewal; not the format of the VPN
-certificate, the VPN key and the command that takes the file.
+change, and a renewal that may need the person in every service. Blocked:
+where the VPN key lies with a key holder (A needs its bytes for the PKCS#12
+payload, B keeps it in the keychain), the profile part of pledge's VPN work
+and the renewal; not the format of the VPN certificate, the VPN key with keys
+in files and its signing request, and the command that takes the file.
 
 ## Consequences
 
