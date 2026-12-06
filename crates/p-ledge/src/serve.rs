@@ -426,7 +426,14 @@ fn accept_agent(shared: &Arc<Shared>, listener: &UnixListener) {
     for stream in listener.incoming().flatten() {
         let Some(peer) = admitted(&stream, &Policy::OwnUser, "SSH agent socket", &mut throttle) else { continue };
         let shared = Arc::clone(shared);
-        thread::spawn(move || agent_conn::serve(&shared, stream, peer.program()));
+        // Who the program is is read on the connection's own thread: a Mac is asked about a chain of processes.
+        thread::spawn(move || {
+            let who = crate::code_identity::who_is(peer.pid(), peer.program());
+            match &who {
+                Some(who) => agent_conn::serve_with(&shared, stream, Some(&who.name), who.reach),
+                None => agent_conn::serve(&shared, stream, None),
+            }
+        });
     }
 }
 

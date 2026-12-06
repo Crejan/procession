@@ -16,6 +16,7 @@ use crate::agent::known_hosts::{HostName, KnownHosts};
 use crate::agent::message::{self, Identity, Message, read_message};
 use crate::agent::sign_content::SignContent;
 use crate::agent::text::is_showable;
+use crate::code_identity::Reach;
 use crate::dialog::{Description, Outcome, Wait, describe};
 use crate::holder::{Ask, Closed, Ending, Protection};
 use crate::mute::DECLINES;
@@ -26,12 +27,18 @@ use crate::shared::{KeyInfo, Shared};
 /// Serves one connection until it ends. `program` is who the connecting
 /// program is (its path in the development form), `None` if that could not
 /// be found out: then nothing is offered and nothing is signed.
-pub fn serve<S: Read + Write>(shared: &Shared, mut stream: S, program: Option<&str>) {
+pub fn serve<S: Read + Write>(shared: &Shared, stream: S, program: Option<&str>) {
+    serve_with(shared, stream, program, Reach::Generally);
+}
+
+/// [`serve`] with what the person may answer about the program (`code_identity.rs`): where the program's signature is
+/// not worth a decision that lasts, "admit generally" is taken as "admit once", whatever the dialog offered.
+pub fn serve_with<S: Read + Write>(shared: &Shared, mut stream: S, program: Option<&str>, reach: Reach) {
     let mut session = Session::new();
     while let Ok(Some(message)) = read_message(&mut stream) {
         let reply = match Message::parse(&message) {
             Ok(Message::ListIdentities) => list_identities(shared, program),
-            Ok(Message::Sign { key_blob, data, .. }) => sign(shared, program, &session, key_blob, data),
+            Ok(Message::Sign { key_blob, data, .. }) => sign(shared, program, reach, &session, key_blob, data),
             Ok(Message::Extension { name: EXTENSION_NAME, body }) => {
                 if session.bind(body) {
                     message::success_reply()
@@ -120,7 +127,14 @@ struct Attempt<'a> {
     what: Use,
 }
 
-fn sign(shared: &Shared, program: Option<&str>, session: &Session, key_blob: &[u8], data: &[u8]) -> Vec<u8> {
+fn sign(
+    shared: &Shared,
+    program: Option<&str>,
+    reach: Reach,
+    session: &Session,
+    key_blob: &[u8],
+    data: &[u8],
+) -> Vec<u8> {
     // A key that ended, or that pledge did not make, is none of pledge's keys here.
     let key =
         shared.keys.read().ok().and_then(|keys| keys.iter().find(|key| key.blob == key_blob && key.usable()).cloned());
@@ -179,8 +193,17 @@ fn sign(shared: &Shared, program: Option<&str>, session: &Session, key_blob: &[u
     }
     let description = describe(&content, verified.as_ref(), &names);
     let verified_fingerprint = verified.as_ref().map(|binding| binding.host_key.fingerprint());
-    let end =
-        decide(shared, program, key.as_ref(), &content, verified_fingerprint.as_deref(), &description, key_blob, data);
+    let end = decide(
+        shared,
+        program,
+        reach,
+        key.as_ref(),
+        &content,
+        verified_fingerprint.as_deref(),
+        &description,
+        key_blob,
+        data,
+    );
     finish(shared, &attempt, &end)
 }
 
@@ -188,6 +211,7 @@ fn sign(shared: &Shared, program: Option<&str>, session: &Session, key_blob: &[u
 fn decide(
     shared: &Shared,
     program: &str,
+    reach: Reach,
     key: Option<&KeyInfo>,
     content: &SignContent,
     verified_host: Option<&str>,
@@ -229,7 +253,7 @@ fn decide(
         Verdict::AskAdmission => match shared.dialogs.ask_admission(program, description, &wait) {
             Outcome::Timeout => Some(End::Expired),
             Outcome::Unavailable | Outcome::Cancelled => Some(End::Refused("unavailable")),
-            Outcome::Answer(answer) => admission(shared, program, answer).or_else(|| presence(shared)),
+            Outcome::Answer(answer) => admission(shared, program, reach, answer).or_else(|| presence(shared)),
         },
     };
     if let Some(end) = proceed {
@@ -258,7 +282,15 @@ fn prompt_words(content: &SignContent, verified_host: Option<&str>) -> String {
 
 /// Applies the person's answer about an unknown program. `None` if the
 /// signing request goes on to its presence check.
-fn admission(shared: &Shared, program: &str, answer: Admission) -> Option<End> {
+fn admission(shared: &Shared, program: &str, reach: Reach, answer: Admission) -> Option<End> {
+    // A program whose signature is not worth it is admitted for this request, never from now on.
+    let answer = match (answer, reach) {
+        (Admission::AdmitGenerally, Reach::Once(why)) => {
+            shared.dialogs.tell(&format!("{program} is admitted this once only: {}", why.words()));
+            Admission::AdmitOnce
+        }
+        _ => answer,
+    };
     let goes_on = shared.policy.lock().ok()?.admit(program, answer);
     match answer {
         Admission::Block => {
@@ -468,6 +500,24 @@ mod tests {
 
     fn fs_read(path: &Path) -> String {
         std::fs::read_to_string(path).expect("read")
+    }
+
+    #[test]
+    fn admit_generally_for_a_program_whose_signature_is_not_worth_it_is_admit_once_and_nothing_lasts() {
+        use crate::code_identity::{Reach, Why};
+        let rig = Rig::new([admit(Admission::AdmitGenerally), yes(), admit(Admission::AdmitGenerally), yes()]);
+        let key = rig.shared_key();
+        let data = sshsig("git");
+        let mut tool = rig.connect_with("/opt/homebrew/bin/tool", Reach::Once(Why::NotSigned));
+        assert_eq!(exchange(&mut tool, &sign_message(&key, &data)).0, SIGN_RESPONSE);
+        // Not admitted from now on: the next request is asked about again.
+        assert_eq!(exchange(&mut tool, &sign_message(&key, &data)).0, SIGN_RESPONSE);
+        let shown = rig.shown();
+        assert_eq!(shown.iter().filter(|line| line.starts_with("admission ")).count(), 2, "{shown:?}");
+        assert!(shown.iter().any(|line| line.contains("admitted this once only: it is not signed")), "{shown:?}");
+        assert!(!rig.record().iter().any(|e| e["event"] == "program-admitted"));
+        // Nothing was kept: the file of decisions is not even written.
+        assert!(!rig.dir.path().join("programs.json").exists());
     }
 
     #[test]

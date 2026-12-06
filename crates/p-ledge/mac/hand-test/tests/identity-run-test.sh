@@ -1,0 +1,133 @@
+#!/bin/sh
+# The flow of identity-run.sh, against stand-ins for cargo, codesign, security and the example it builds. It runs on any
+# system. It shows nothing of Security.framework, libproc or macOS: what those say is what the script is for. It shows that
+# the script compares what the example prints with the words it expects, says where they differ, refuses what it must
+# refuse and takes away what it made.
+#   sh crates/p-ledge/mac/hand-test/tests/identity-run-test.sh
+set -u
+LC_ALL=C
+export LC_ALL
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+SCRIPT=$HERE/../identity-run.sh
+T=$(mktemp -d "${TMPDIR:-/tmp}/identity-run-test.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+
+FAILS=0
+ok() { printf 'ok: %s\n' "$1"; }
+bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+# A checkout the script can look at: a git repository with the script in its place.
+mkdir -p "$T/repo/crates/p-ledge/mac/hand-test" "$T/home" "$T/stubs"
+cp "$SCRIPT" "$T/repo/crates/p-ledge/mac/hand-test/identity-run.sh"
+(
+  cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
+    && git add -A && git commit -q -m one
+) || exit 2
+COMMIT=$(git -C "$T/repo" rev-parse HEAD)
+IDENTITY=0123456789ABCDEF0123456789ABCDEF01234567
+
+# The example: what it prints is what the script expects of a Mac, said by a shell script. STUB_BAD=1 makes `dev` say it is
+# not worth a decision that lasts.
+cat > "$T/stubs/example" <<'EXAMPLE'
+#!/bin/sh
+v=$(basename "$0")
+ID=de.c-it-work.procession.identity-check
+reach=generally
+case "$v" in
+  adhoc) line="hop 0 pid=1 signing=ad-hoc team=- identifier=$ID.adhoc hash=aa runtime=no valid=yes debugged=no letting-in=- path=$0"
+         name="adhoc:aa:$0" ;;
+  dev) line="hop 0 pid=1 signing=developer-id team=TESTTEAM00 identifier=$ID.dev hash=bb runtime=yes valid=yes debugged=no letting-in=- path=$0"
+       name="signed:TESTTEAM00:$ID.dev"
+       [ "${STUB_BAD:-0}" = 0 ] || reach='once (it is signed without the hardened runtime)' ;;
+  plain) line="hop 0 pid=1 signing=developer-id team=TESTTEAM00 identifier=$ID.plain hash=cc runtime=no valid=yes debugged=no letting-in=- path=$0"
+         name="signed:TESTTEAM00:$ID.plain"; reach='once (it is signed without the hardened runtime)' ;;
+  open) line="hop 0 pid=1 signing=developer-id team=TESTTEAM00 identifier=$ID.open hash=dd runtime=yes valid=yes debugged=no letting-in=com.apple.security.get-task-allow path=$0"
+        name="signed:TESTTEAM00:$ID.open"; reach='once (a debugger or an entitlement lets other code into it)' ;;
+  other) line="hop 0 pid=1 signing=developer-id team=TESTTEAM00 identifier=$ID.other hash=ee runtime=yes valid=yes debugged=no letting-in=- path=$0"
+         name="signed:TESTTEAM00:$ID.other" ;;
+  *) line="hop 0 pid=1 signing=unsigned team=- identifier=- hash=- runtime=no valid=no debugged=no letting-in=- path=$0"
+     name="$0"; reach='once (it is not signed, so its path says nothing about what runs)' ;;
+esac
+case "$1" in
+  self) echo "$line"; echo "reaches-launchd yes"; echo "who reach=$reach lower=- name=$name" ;;
+  child) echo "hop 0 pid=2 signing=apple team=- identifier=com.apple.sleep hash=ff runtime=no valid=yes debugged=no letting-in=- path=/bin/sleep"
+         echo "$line" | sed 's/^hop 0/hop 1/'; echo "reaches-launchd yes"; echo "who reach=$reach lower=apple:com.apple.sleep name=$name" ;;
+  pid) echo "hop 0 pid=$2 signing=apple team=- identifier=com.apple.sleep hash=ff runtime=no valid=yes debugged=no letting-in=- path=/bin/sleep"
+       echo "reaches-launchd yes"; echo "who reach=once (it is a tool of Apple's and no program above it qualifies) lower=- name=apple:com.apple.sleep" ;;
+esac
+EXAMPLE
+chmod +x "$T/stubs/example"
+
+# cargo makes the example where --target-dir says; codesign signs nothing and says the team of a display; security lists the
+# identity; git is the real one.
+cat > "$T/stubs/cargo" <<'CARGO'
+#!/bin/sh
+dir=''
+while [ "$#" -gt 0 ]; do [ "$1" = --target-dir ] && dir=$2; shift; done
+mkdir -p "$dir/debug/examples" && cp "$(dirname "$0")/example" "$dir/debug/examples/program-identity"
+CARGO
+cat > "$T/stubs/codesign" <<'CODESIGN'
+#!/bin/sh
+case "$1" in
+  --display) echo "Identifier=x"; echo "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+1 location=embedded"; echo "TeamIdentifier=TESTTEAM00" ;;
+esac
+exit 0
+CODESIGN
+cat > "$T/stubs/security" <<SECURITY
+#!/bin/sh
+echo '  1) $IDENTITY "Developer ID Application: Test (TESTTEAM00)"'
+echo '     1 valid identities found'
+SECURITY
+chmod +x "$T/stubs/cargo" "$T/stubs/codesign" "$T/stubs/security"
+
+RUN="$T/repo/crates/p-ledge/mac/hand-test/identity-run.sh"
+go() { HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1; }
+
+go --commit "$COMMIT" --identity "$IDENTITY"
+check "this is no Mac: refused, nothing run" 'grep -q "this is no Mac" "$T/out"'
+go --any-os --identity "$IDENTITY"
+check "no commit: refused" 'grep -q "\-\-commit is needed" "$T/out"'
+go --any-os --commit "$COMMIT" --identity 123
+check "a short identity: refused" 'grep -q "40 hex digits" "$T/out"'
+go --any-os --commit "$COMMIT" --bogus
+check "an argument it does not have: refused" 'grep -q "an argument this script does not have" "$T/out"'
+
+go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+check "a run as the Mac would say: every step as expected, exit 0" 'test "$rc" -eq 0 && grep -q "every step as expected or to see" "$T/out"'
+check "it leaves no state file and no directory" '! test -e "$T/home/procession-archives/hand-checks/identity.state" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
+check "the record is named last" 'tail -n 1 "$T/out" | grep -q "procession-archives/hand-checks/identity-.*\.log"'
+
+STUB_BAD=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+check "a program that says another word than expected: the step differs, exit 1" \
+  'test "$rc" -eq 1 && grep -q "differs: expected \"who reach=generally lower=- name=signed:TESTTEAM00" "$T/out" && grep -q "steps differed" "$T/out"'
+check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/identity.state" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
+
+# Another commit than the checkout's.
+echo two > "$T/repo/crates/p-ledge/mac/hand-test/x"
+(cd "$T/repo" && git add -A && git commit -q -m two)
+go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+check "a checkout that is not on the commit named: stopped before any build, exit 1" \
+  'test "$rc" -eq 1 && grep -q "this checkout is on" "$T/out" && ! grep -q "step 2" "$T/out"'
+
+# An earlier run left a state file: refused until undone; undo takes the directory away and a process under it.
+mkdir -p "$T/identity-run.OLD"
+cp /bin/sleep "$T/identity-run.OLD/sleeper"
+"$T/identity-run.OLD/sleeper" 60 &
+SLEEPER=$!
+printf 'R=%s\n' "$T/identity-run.OLD" > "$T/home/procession-archives/hand-checks/identity.state"
+go --any-os --commit HEAD --identity "$IDENTITY"
+check "an earlier run left something: refused, and it names the undo" 'grep -q "identity-run.sh --undo" "$T/out"'
+go --any-os --undo
+# A child that was ended is reaped by wait with the status of the signal (143: SIGTERM).
+wait "$SLEEPER"; ended=$?
+check "undo ends the process under the directory and removes it" \
+  '! test -e "$T/identity-run.OLD" && test "$ended" -eq 143 && ! test -e "$T/home/procession-archives/hand-checks/identity.state"'
+printf 'R=%s\n' "/etc" > "$T/home/procession-archives/hand-checks/identity.state"
+go --any-os --undo
+check "undo does not remove a directory it did not make" 'test -d /etc && grep -q "did not make" "$T/out"'
+
+if [ "$FAILS" -eq 0 ]; then echo "all checks passed"; exit 0; fi
+echo "$FAILS checks failed"
+exit 1

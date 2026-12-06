@@ -33,8 +33,10 @@ without a window: no approval has gone through pledge with a signed holder
 and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
 is the hand check for it, and [`doc/setup-on-a-mac.md`](doc/setup-on-a-mac.md)
 the one for a person's setup from a site bundle with the installed package's
-holder: both are built, neither has been run). Not built: who a program is from its code
-signature, a native dialog for the questions that have a yes among their
+holder: both are built, neither has been run). Who a program is from its code
+signature is built (section 3, "As built") and checked against a model of the
+Mac's answers only; `mac/hand-test/identity-run.sh` is the hand check for it, not
+run yet. Not built: a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, the command that takes the VPN certificate
 and, on a Mac, the profile it writes are built, and so is what ends the VPN key
@@ -237,6 +239,40 @@ hardened runtime, and for an ad-hoc signed build by its hash, which lasts
 until the binary changes; Apple's own tools count only as a lower link of a
 chain whose upper link qualifies. Every other program gets only the two
 "once" answers (ADR `admit-generally-only-identified-code`).
+
+*As built* (`src/code_identity.rs`; on a Mac `src/code_signature_mac.rs` reads
+Security.framework and `libproc`; elsewhere a program is still its path and every
+answer is open). Read of each process of the chain: what it is signed with
+(Developer ID of a team, Apple, ad-hoc, another certificate, none), the identifier,
+the hash of the code directory, the hardened runtime, whether the system holds the
+running code valid, a debugger, and the entitlements `get-task-allow`,
+`disable-library-validation` and `allow-dyld-environment-variables`.
+
+- **The name** decisions are keyed to, and the `program` of the record and of a bound key:
+  `signed:<team>:<identifier>` for Developer ID code, `apple:<identifier>` for Apple's,
+  `adhoc:<hash>:<path>` for ad-hoc code, and the path for what is signed by none that
+  counts. A moved or updated Developer ID program keeps its name; a changed ad-hoc binary
+  does not.
+- **Which link names the program**, until the person can pick one in a window: the
+  connecting process, unless it is Apple's own, then the nearest link above that is not.
+  A chain of Apple's own alone names the connecting tool.
+- **"Admit generally" is possible** only if that link is Developer ID code with the
+  hardened runtime, valid, not debugged and without those three entitlements, or an
+  ad-hoc build with its hash, and the walk by parents from the connecting process ends
+  at `launchd` unbroken: no parent that cannot be read, no loop, at most 32 links, and
+  no link that cannot be read below the one that names the program. Links above it need not be
+  readable (`login` runs as root). A process whose parent ended is a child of `launchd`
+  and is not told from one started there.
+- **What the person answers** is enforced by the SSH agent socket, not by the dialog: an
+  "admit generally" about a program that does not qualify is taken as "admit once", the
+  person is told why, and nothing is kept. The dialog still offers all four answers.
+- **When it is read:** once, when the connection is accepted, for the whole connection.
+  A process that `exec`s after it connected, or a connection another process holds the
+  descriptor of, is named as the program that connected. This is the hole the ADR
+  `mac-holder-answers-only-an-allowed-caller` describes; it is not closed here.
+- **Not built:** that a bound key can be made only for a name of Developer ID or ad-hoc
+  code (`control.sock` takes the program as given), the person's pick of another link, and
+  the rule per command and peer of `control.sock`.
 
 **Service URLs.** A service URL in `config.json` (or `--service`, or an `agents.start` argument) must keep the rules of the hand-over
 (`p_act::pact::bundle::check_url`): `https` naming a DNS name, never an IP literal, or plain `http` only to a loopback IP literal
@@ -1334,9 +1370,10 @@ involved.
   holder is built ([`doc/holder-for-a-mac.md`](doc/holder-for-a-mac.md)), after
   the owner's Mac hand checks, the dialog program for a request, and that
   `pledge serve` starts both where `config.json` names them (section 8).
-  Open of step 4: who a program is, from its code signature; a native dialog
-  for the questions with a yes among their answers; the release's
-  identifiers and package for the two programs.
+  Open of step 4: a native dialog for the questions with a yes among their
+  answers (who a program is, from its code signature, is built and not shown on a
+  Mac: section 3, "As built"); the release's identifiers and package for the two
+  programs.
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).

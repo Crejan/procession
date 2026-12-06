@@ -372,6 +372,15 @@ mod rig {
             client
         }
 
+        /// [`connect`](Self::connect) with what the person may answer about the program.
+        pub fn connect_with(&self, program: &str, reach: crate::code_identity::Reach) -> UnixStream {
+            let (client, server) = UnixStream::pair().expect("pair");
+            let shared = Arc::clone(&self.shared);
+            let program = program.to_owned();
+            thread::spawn(move || crate::agent_conn::serve_with(&shared, server, Some(&program), reach));
+            client
+        }
+
         pub fn record(&self) -> Vec<Value> {
             let report = read_and_verify(&self.dir.path().join("record.jsonl")).expect("record");
             assert!(report.breaks.is_empty(), "{:?}", report.breaks);

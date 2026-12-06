@@ -37,6 +37,9 @@ pub mod broker_link;
 pub mod broker_state;
 pub mod certs;
 pub mod cli;
+pub mod code_identity;
+#[cfg(target_os = "macos")]
+mod code_signature_mac;
 pub mod config;
 pub mod control;
 pub mod delegations;
