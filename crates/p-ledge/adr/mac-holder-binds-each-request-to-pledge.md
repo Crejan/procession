@@ -826,7 +826,7 @@ profile", with the team and `$HOLDER_ID` in their values.
 | G | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $S`, then `$S list` | as F: pledge's identifier with `get-task-allow` is refused |
 | H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | under Q1 a: `version 1, asks: true`, the known limit (a pledge signed without the hardened runtime is answered); write it down. Under Q1 c with notarized: as C |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
-| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the prompt as B; then either the tool refuses the holder, `the key holder does not satisfy its requirement` (pledge's side of the check), or the system does not start a bundle whose identifier is not its profile's, and the tool says `the holder closed the connection before the version reply` with nothing new in `$LOG`. Both mean pledge does not take it; write down which. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and `launchctl kill SIGTERM $AGENT` |
+| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the keychain's prompt as B, or none; then `replacing existing signature`. The system starts the bundle although its identifier is not its profile's (E9), and the holder refuses its own signature, whose entitlements name `$HOLDER_ID`: new in `$LOG`, one or more lines `pledge-key-holder: this build makes and uses no key: ` with the reason, and no `serving a caller that passed as pledge`. The tool says `the holder closed the connection before the version reply`, or `no version reply within 10 s`; never `version 1`. Write down which, and how many lines `$LOG` gained. If nothing is new in `$LOG`, the system did not start the bundle: write that down; pledge does not take it either way. If the tool says `version 1`, write down every line: the holder's check of its own signature did not hold. This row shows the holder's check of itself, not pledge's check of the holder, which rests on the spike's step 8. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and, if `pgrep -fl pledge-key-holder` shows one running, `launchctl kill SIGTERM $AGENT` |
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
 
 **Under Q1 c with notarized** the signed tool passes only once it is
@@ -1406,3 +1406,18 @@ and headers as the designer knows them, not from source and not on a Mac:
 - that `xpc_connection_send_barrier` runs only after the message is with the
   kernel;
 - the cost of the pieces, which is the designer's estimate, not measured.
+
+## Corrections
+
+- 2026-12-06: under "The hand test", row J expected either that the tool
+  refuses the holder signed under `$HOLDER_ID.other` or that the system does
+  not start it, with nothing new in `$LOG`. Neither is what the record says
+  elsewhere: the holder serves the Mach service named by its own signing
+  identifier ("The holder as a launchd service"), so a holder signed so never
+  answers on `$HOLDER_ID.asking`; its check of its own signature refuses
+  entitlements whose values name another identifier, so it ends with status 2
+  and writes `this build makes and uses no key`; and E9 showed the system
+  starting such a bundle. Row J now expects the holder's own refusal and says
+  that pledge's check of the holder rests on the spike's step 8. The row was
+  modelled on step 8, whose listener named its service by its argument. The
+  decision is unchanged.

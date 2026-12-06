@@ -355,16 +355,11 @@ the record says `no prompt` and the step is judged by its other words.
 | G | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --entitlements $PWD/build/get-task-allow.plist --sign $IDENTITY $S`, then `$S list`, then `tail -n 1 $LOG` | as F: pledge's identifier with `get-task-allow` is refused |
 | H | `codesign --force --timestamp --identifier $CALLER_ID --sign $IDENTITY $S`, then `$S list` | `replacing existing signature`, then `version 1, asks: true`: the known limit, a pledge signed without the hardened runtime is answered; write it down |
 | I | `codesign --force --options runtime --timestamp --identifier $CALLER_ID --sign $IDENTITY $S` | as B. `$S`, signed so, is the tool of every later step |
-| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list; tail -n 1 $LOG` | `replacing existing signature` as B (`launchctl kill` may say that no process runs). A holder signed under another identifier is not taken: the tool says `the holder closed the connection before the version reply`, or **to see** `no version reply within 10 s`, and the log's line is `this build makes and uses no key: its entitlement com.apple.application-identifier has another value than its identifier gives`; where the system does not start such a bundle, the log gains nothing. Write down which. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5) and `launchctl kill SIGTERM $AGENT` |
+| J | `codesign --force --options runtime --timestamp --identifier $HOLDER_ID.other --entitlements $HENT --sign $IDENTITY $HAPP`, then `launchctl kill SIGTERM $AGENT; sleep 1; $S list` | the keychain's prompt as B, or none; then `replacing existing signature`. The system starts the bundle although its identifier is not its profile's (E9), and the holder refuses its own signature, whose entitlements name `$HOLDER_ID`: new in `$LOG`, one or more lines `pledge-key-holder: this build makes and uses no key: ` with the reason, and no `serving a caller that passed as pledge`. The tool says `the holder closed the connection before the version reply`, or `no version reply within 10 s`; never `version 1`. Write down which, and how many lines `$LOG` gained. If nothing is new in `$LOG`, the system did not start the bundle: write that down; pledge does not take it either way. If the tool says `version 1`, write down every line: the holder's check of its own signature did not hold. This row shows the holder's check of itself, not pledge's check of the holder, which rests on the spike's step 8. Then `codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP` (step 5 of the first signed run) and, if `pgrep -fl pledge-key-holder` shows one running, `launchctl kill SIGTERM $AGENT` |
 | K | `sleep 2; pgrep -fl pledge-key-holder` | nothing: the holder ended with its last connection |
 
-**Row J differs from the ADR's row.** The ADR also expects as one outcome that
-the tool refuses the holder, `the key holder does not satisfy its
-requirement`. That cannot happen with a holder signed under another
-identifier: it registers the service of its own identifier ("The holder as a
-launchd service"), never `HOLDER_ID.asking` of the good one, and it refuses
-itself first. So this row shows that such a holder does not serve; it does not
-show the tool's own requirement on the holder, which rests on spike step 8.
+The lines row J speaks of are read with `tail -n 5 $LOG`. pledge's own check
+of a holder under another identifier is shown by no step here.
 
 **A Stop at D or E ends the run**: no key is made on a build whose check of its
 caller failed. Then only: `launchctl bootout $AGENT`, `pgrep -fl
