@@ -70,7 +70,7 @@ fn the_example_certificate_is_taken_with_the_identities_under_the_vpns_domain() 
 fn each_refused_example_is_refused_for_its_one_fault() {
     let world = World::new();
     type Expected = fn(&Refused) -> bool;
-    let examples: [(&str, Expected); 15] = [
+    let examples: [(&str, Expected); 16] = [
         ("other-person", |r| matches!(r, Refused::OtherPerson)),
         ("other-key", |r| matches!(r, Refused::OtherKey)),
         ("another-login", |r| matches!(r, Refused::Name(n) if n == "kim@admins.vpn.lab.example")),
@@ -84,6 +84,7 @@ fn each_refused_example_is_refused_for_its_one_fault() {
         ("without-intermediate", |r| matches!(r, Refused::Document(_))),
         ("intermediate-no-ca", |r| matches!(r, Refused::NotACa)),
         ("intermediate-of-another-root", |r| matches!(r, Refused::Signature(Which::Intermediate))),
+        ("signed-by-another", |r| matches!(r, Refused::Signature(Which::Person))),
         ("persons-certificate-a-ca", |r| matches!(r, Refused::ACa)),
         // Good by itself: refused only beside the certificate it is older than (below).
         ("older", |r| matches!(r, Refused::NotNewer)),

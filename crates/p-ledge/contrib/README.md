@@ -45,6 +45,7 @@ All are judged as `eva-lab.vpn` is: by pledge set up with `eva-lab.pledge` for
 | `without-intermediate.vpn` | a chain of one |
 | `intermediate-no-ca.vpn` | the intermediate's basic constraints say no CA |
 | `intermediate-of-another-root.vpn` | the intermediate is under another root than `vpn.client_ca` |
+| `signed-by-another.vpn` | the person's certificate is not signed by the intermediate beside it |
 | `persons-certificate-a-ca.vpn` | the person's certificate says it is a CA's |
 
 ## Making them

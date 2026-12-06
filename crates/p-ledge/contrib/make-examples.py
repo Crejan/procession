@@ -129,6 +129,7 @@ def vpn_documents(tmp, intermediate, root):
     refused("without-intermediate", [leaf(good)])
     refused("intermediate-no-ca", [leaf(good, issuer="not-a-ca"), not_a_ca])
     refused("intermediate-of-another-root", [leaf(good, issuer="foreign"), foreign])
+    refused("signed-by-another", [leaf(good, issuer="foreign"), intermediate])
     refused("persons-certificate-a-ca", [leaf(good, extensions=CA), intermediate])
 
 

@@ -590,10 +590,10 @@ The site bundle with a `vpn`, `crates/p-ledge/contrib/eva-lab.pledge`:
 | | |
 |---|---|
 | label | `pledge-setup-v1@procession` |
-| document's length | 1801 bytes |
-| document's SHA-256 | `8485c4c992474aa19a33641ecdfb241ed306cf2496f1998caaf6cd5835bd05f0` |
-| tag in hex | `167797d8c529eb473fad3dd0f764c56c1af71a25821d21e7c3e8841114a79005` |
-| tag in base64, the form in the file's `mac` | `FneX2MUp60c/rT3Q92TFbBr3GiWCHSHnw+iEERSnkAU=` |
+| document's length | 1805 bytes |
+| document's SHA-256 | `a4c86bfa0bad11ab8c0a00421bc94172738a3542dae3591209e5757e7d6babe9` |
+| tag in hex | `ec09b146dc4536c2a2832b5c1947e7805bdd657177523b45e887c95c07942f84` |
+| tag in base64, the form in the file's `mac` | `7AmxRtxFNsKigytcGUfngFvdZXF3UjtF6IfJXAeUL4Q=` |
 
 The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enrolment`:
 
@@ -601,9 +601,9 @@ The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enro
 |---|---|
 | label | `enrolment-v1@procession` |
 | document's length | 973 bytes |
-| document's SHA-256 | `becca701e90020d838a8337f1952c34ee0bbc8c1dfa937608a3cc250e703156e` |
-| tag in hex | `1b82548c45a1573a23d9cfcc322103b75b772e3d47c729fc910153baf870f3e8` |
-| tag in base64, the form in the file's `mac` | `G4JUjEWhVzoj2c/MMiEDt1t3Lj1Hxyn8kQFTuvhw8+g=` |
+| document's SHA-256 | `f8d2245589afb444221149db67307d40b42a5ae8f28e60d32c743659a4cc197c` |
+| tag in hex | `c597ce784bde6e8ffc58dad9d1b52d2992538e668d017840e384369dd5d0ff8b` |
+| tag in base64, the form in the file's `mac` | `xZfOeEvebo/8WNrZ0bUtKZJTjmaNAXhA44Q2ndXQ/4s=` |
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 
