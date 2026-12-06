@@ -20,8 +20,9 @@
 //! - [`site_bundle`], [`setup_code`], [`enrolment`]: the formats of a person's
 //!   onboarding (`doc/approval-formats.md`, sections 10 to 12), and
 //!   [`setup`], which uses them. The service entry (section 13) is `p-act`'s;
-//!   [`known_services`] verifies and keeps it. [`vpn_certificate`] reads and
-//!   checks the certificate for a person's VPN (section 14).
+//!   [`known_services`] verifies and keeps it. `vpn_key` makes and keeps the
+//!   VPN key where the keys are in files; [`vpn_certificate`] reads and checks
+//!   the certificate for a person's VPN (section 14).
 //!
 //! Ratings and ceilings are in `p_act::rating`; the shared exchange's codec in
 //! `p_act::exchange`.
@@ -73,6 +74,7 @@ pub(crate) mod terminal;
 pub mod version;
 pub mod vpn;
 pub mod vpn_certificate;
+mod vpn_key;
 mod x509;
 
 #[cfg(test)]

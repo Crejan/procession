@@ -5,12 +5,13 @@
 use p_act::broker_tls::anchors_distinct;
 use p_act::sign::PublicKey;
 use p_act::url_rule::is_dns_name;
-use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1, EcdsaKeyPair, UnparsedPublicKey};
 
 use crate::strict::{FormatError, Members, wrong};
 use crate::x509::{
     BIT_STRING, CONTEXT_0, Certificate, Der, ECDSA_WITH_SHA256, INTEGER, OID, P256_INFO, POINT_BYTES, SEQUENCE, SET,
-    UTF8_STRING, pem_certificate,
+    UTF8_STRING, element, pem_certificate,
 };
 
 /// A signing request is at most this many bytes of DER.
@@ -99,6 +100,22 @@ impl VpnRequest {
         Ok(Self { der, point })
     }
 
+    /// The request of `person` for the key `key`, whose point is `point`: the one form [`read`](Self::read) takes,
+    /// signed by that key and read back.
+    ///
+    /// # Errors
+    /// [`FormatError::Wrong`]; the key did not sign, or what came of it is not a request.
+    pub(crate) fn sign(person: &str, point: &[u8; POINT_BYTES], key: &EcdsaKeyPair) -> Result<Self, FormatError> {
+        let failed = || wrong("vpn_request", "a signing request signed by its own key");
+        let info = info(person, point).ok_or_else(failed)?;
+        let signature = key.sign(&SystemRandom::new(), &info).map_err(|_| failed())?;
+        let der = element(BIT_STRING, &[&[0], signature.as_ref()])
+            .zip(element(SEQUENCE, &[ECDSA_WITH_SHA256]))
+            .and_then(|(signature, algorithm)| element(SEQUENCE, &[&info, &algorithm, &signature]))
+            .ok_or_else(failed)?;
+        Self::read(der, person)
+    }
+
     /// The point of its key: the VPN key, as a certificate over it holds it.
     #[must_use]
     pub fn point(&self) -> &[u8; POINT_BYTES] {
@@ -122,6 +139,14 @@ impl VpnRequest {
         // The last part of a P-256 key's blob is its point.
         blob.is_some_and(|blob| blob.ends_with(&self.point))
     }
+}
+
+/// The signed part of `person`'s request for the key at `point`: version 1, one common name, the key, no attribute.
+fn info(person: &str, point: &[u8; POINT_BYTES]) -> Option<Vec<u8>> {
+    let attribute = element(SEQUENCE, &[&element(OID, &[COMMON_NAME])?, &element(UTF8_STRING, &[person.as_bytes()])?])?;
+    let name = element(SEQUENCE, &[&element(SET, &[&attribute])?])?;
+    let key = element(SEQUENCE, &[P256_INFO, point])?;
+    element(SEQUENCE, &[&element(INTEGER, &[&[0]])?, &name, &key, &element(CONTEXT_0, &[])?])
 }
 
 /// The common name and the point of the request's key.

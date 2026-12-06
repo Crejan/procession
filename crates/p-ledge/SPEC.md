@@ -33,7 +33,10 @@ without a window: no approval has gone through pledge with a signed holder
 and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
 is the hand check for it). Not built: who a program is from its code
 signature, a native dialog for the questions that have a yes among their
-answers, and a site bundle's VPN. The name is a working name.
+answers. Of a site bundle's VPN, the VPN key with keys in files and its signing
+request in the enrolment request are built (sections 2 and 7); not built are
+the VPN key with a key holder, the command that takes the VPN certificate, the
+profiles and the renewal. The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -66,6 +69,23 @@ One key per purpose. A key is used for its purpose and nothing else.
 | automatic approval | approvals in mode `automatic` | never | none |
 | delegation | an agent's certificate | never on `agent.sock`; for issuing, pledge hands it to its own `ssh-keygen` child over a private socket | each signature |
 | connection | pledge's sign-in to the broker | never | none |
+
+**The VPN key.** Beside these, a person whose site has a VPN has the key of
+their VPN certificate (`doc/approval-formats.md`, sections 12 and 14). With
+keys in files it is the one key pledge makes in its own process, not through
+the key holder: ECDSA P-256, kept as PKCS#8 in `vpn/key.pk8` in the state
+directory (0600 in a directory of mode 0700, written atomically and synced).
+It signs its own signing request and nothing else; the renewal, which is not
+built, will be its second use. It is no purpose of `pledge keys`, is not in
+`own-keys.json`, is offered on no socket, and is never printed or copied. Its
+point is none of the four approval keys'. pledge makes it at a setup from a
+bundle with `vpn` where it holds none, and never over a file that is there: a
+`vpn/key.pk8` that is a symlink or no file, has another mode than 0600 or
+another owner, is no P-256 key in PKCS#8 or holds one of the four approval
+keys, or whose directory is not the person's alone, refuses the setup
+(`bad-vpn-key`), and the terminal of `pledge serve` names it. No command
+retires it. With a key holder pledge makes none: where the VPN key lies there
+is open (ADR draft `vpn-profiles-on-a-mac`).
 
 Every SSHSIG namespace ending in `@procession` is reserved for the approval
 system (`doc/approval-formats.md`, section 1). The SSH agent socket refuses
@@ -632,13 +652,14 @@ command line sends names.
   a delegation the person, the number of groups and the validity. Never a
   parameter or the claim. What does not fit is refused, never cut (ADR
   `presence-prompt-names-what-is-asked-and-never-cuts`).
-- The question of a setup shows the site, the person, the broker's address
-  and TLS name, and the fingerprints of the three anchors as `openssl x509
-  -fingerprint -sha256` and `ssh-keygen -l` print them; where the keys there
-  are are named again, also the four keys' fingerprints. The two questions
-  begin with different words (`set up pledge for`, `name the four existing keys
-  of`). It closes after 60 seconds, and when the command that asked for it is
-  gone.
+- The question of a setup shows the site, the person, the broker's address and
+  TLS name, and the fingerprints of the three anchors as
+  `openssl x509 -fingerprint -sha256` and `ssh-keygen -l` print them; where
+  the keys there are are named again, also the four keys' fingerprints. The
+  two questions begin with different words (`set up pledge for`,
+  `name the four existing keys of`). For a bundle with `vpn` the first line
+  says too whether the VPN key is made or the one there is used. It closes
+  after 60 seconds, and when the command that asked for it is gone.
 - A dialog for a request closes at the request's deadline, and the request
   is recorded as expired. A dialog for a login closes after 60 seconds, and
   the signing request is refused.
@@ -672,8 +693,9 @@ and one event `setup`: site, person, the invitation's id, the bundle's hash,
 the broker, the fingerprints of the three anchors and of the four keys. A setup
 that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
-`setup-again`, with the members of `setup`. No entry holds the one-time code or
-a tag made with it.
+`setup-again`, with the members of `setup`. A VPN key that a setup made and
+wrote has one event `vpn-key-created`, after the entry of the setup. No entry
+holds the one-time code or a tag made with it.
 
 A service entry that is taken has one event `service-entry-taken`: host, name,
 url, the fingerprints of the host's and the service's key, `at`, and the hash of
@@ -736,10 +758,11 @@ code 3) if the socket directory's path leaves no room for it, and names the
 limit, the directory and `--socket-dir`.
 
 - **The process that holds the keys parses nothing.** Signing requests and
-  requests are read and checked in a separate process without access to
-  keys; the key holder receives what to sign and with which key. This keeps
-  a parser bug away from the keys. It does not protect against a reader that
-  is taken over: the key holder signs what it is given.
+  requests are read and checked in a separate process without access to keys;
+  the key holder receives what to sign and with which key. This keeps a parser
+  bug away from the keys. It does not protect against a reader that is taken
+  over: the key holder signs what it is given. The one key the reader makes
+  and reads itself is the VPN key (section 2), during a setup.
 - **With a key holder that asks there are two of them** (ADR
   `mac-process-split`): `pledge serve` starts the program twice, or connects
   to the two services of the Mac holder (section 8), one process
@@ -790,30 +813,39 @@ and not inside the JSON reader and the HMAC key.
    changed bundle are one refusal (`tag-mismatch`): the tag tells no more;
 2. `expires` by its own clock; `config.json`, both as it was read at the start
    and as it lies there now; which of the four purposes has a key that pledge
-   made (section 2, "Which keys are pledge's"; none: it goes
-   on here; each exactly one: "Setting pledge up again" below; else refused,
-   `already-exists`); a `vpn` member (`not-built`); whether the broker's TLS root
-   and name can be used. `config.json` must not name another person, site,
-   broker or anchor, must not be a symlink and must be readable. An anchor is
+   made (section 2, "Which keys are pledge's"; none: it goes on here; each
+   exactly one: "Setting pledge up again" below; else refused,
+   `already-exists`); for a bundle with `vpn`, whether there is a key holder,
+   in use or named in `config.json` as it lies there (`not-built`: where the
+   VPN key lies with one is open), and whether a `vpn/key.pk8` that is there
+   can be used (`bad-vpn-key`, section 2); whether the broker's TLS root and
+   name can be used. `config.json` must not name another person, site, broker
+   or anchor, must not be a symlink and must be readable. An anchor is
    compared as the key or the certificates it is, not as text;
-3. one presence check, which names the site, the person and the four purposes
-   (ADR `presence-for-acts-without-a-signature`). With keys in files it is the
-   question on the terminal. With a holder that asks, the question comes first
-   and the holder's check after it, with the words handed in; neither alone is
-   enough. Making the keys and signing the request ask nothing more, since the
-   connection key is one that does not ask;
+3. one presence check, which names the site, the person and the four purposes,
+   and for a bundle with `vpn` says whether the VPN key is made or the one
+   there is used (ADR `presence-for-acts-without-a-signature`). With keys in
+   files it is the question on the terminal. With a holder that asks, the
+   question comes first and the holder's check after it, with the words handed
+   in; neither alone is enough. Making the keys and signing the request ask
+   nothing more, since the connection key is one that does not ask;
 4. under the lock that every key is made and retired under: whether the command
    that asked is still there (else nothing is made), the keys as the holder
-   lists them now, and everything of point 2 once more;
+   lists them now, and everything of point 2 once more; a VPN key that appeared,
+   went or became another while the question was open is refused (`changed`);
 5. the new configuration, written beside the old one and synced: what lies
    there with `person` and `broker` replaced, so that every other member stays.
    A configuration pledge would not start on is not written;
 6. the four keys, each through the holder of its protection, written down as
    pledge's own and with its event: Ed25519 with keys in files, P-256 from a
-   key holder that asks, which makes nothing else;
+   key holder that asks, which makes nothing else; for a bundle with `vpn`,
+   where pledge holds no VPN key, that one too (section 2), not yet written;
 7. the enrolment request, which names exactly the four keys that point 6's
-   `create` returned, signed by the connection key, read back;
-8. the record entry `setup`. Without it there is no setup;
+   `create` returned and, for a bundle with `vpn`, holds the VPN key's signing
+   request (`vpn_request`), signed by the connection key, read back;
+8. the record entry `setup`. Without it there is no setup. Then a VPN key that
+   was made is written, with the event `vpn-key-created`: no request goes out
+   over a key that is not kept;
 9. the new configuration in the old one's place by a rename, synced, 0600;
 10. the running pledge takes `person` and `broker` from it (its other members
     stay as they were read at the start), drops certificates kept for keys of
@@ -822,25 +854,26 @@ and not inside the JSON reader and the HMAC key.
 
 **What a failure leaves.** Up to and including point 5: nothing (a crash there
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
-some or all of the four keys, and a `config.json` that does not name the broker
-(`unfinished`). If in 9 only the directory's sync fails, after the rename, it is
-`unfinished` too, but `config.json` names the broker already: the running pledge
-does not take it, a restart does. After 9: a pledge that is set up, also if the
-reply is lost.
+some or all of the four keys, perhaps the VPN key, and a `config.json` that
+does not name the broker (`unfinished`). A VPN key that is there stays when
+the four are retired, and the next setup's request is over it. If in 9 only
+the directory's sync fails, after the rename, it is `unfinished` too, but
+`config.json` names the broker already: the running pledge does not take it, a
+restart does. After 9: a pledge that is set up, also if the reply is lost.
 From point 6 on pledge undoes nothing: it deletes no key by itself. After an
 unfinished setup a second one makes nothing and says which keys there are
 (`already-exists`); they are retired with `pledge keys retire`, while
 `pledge serve` runs, and the setup run again. (Where `config.json` names a
-broker and no connection key counts, `pledge serve` starts all the same, without
-the link to the broker: it records that at each such start
-(`broker-link-not-started`) and says on its terminal what to do. To pledge it is
-then a broker that cannot be reached. A setup starts the link on the running
-serve, point 10; a key that `pledge keys create connection` makes is used from
-the next start. A broker without a `person`, or a `broker` member pledge cannot
-use, still stops the start.) After
-9, also if the reply was lost, the same command answers the same bundle again
-with the keys that were made. If the request cannot be written into its file
-after all, the command prints it: it holds public keys and a tag.
+broker and no connection key counts, `pledge serve` starts all the same,
+without the link to the broker: it records that at each such start
+(`broker-link-not-started`) and says on its terminal what to do. To pledge it
+is then a broker that cannot be reached. A setup starts the link on the
+running serve, point 10; a key that `pledge keys create connection` makes is
+used from the next start. A broker without a `person`, or a `broker` member
+pledge cannot use, still stops the start.) After 9, also if the reply was
+lost, the same command answers the same bundle again with the keys that were
+made. If the request cannot be written into its file after all, the command
+prints it: it holds public keys and a tag.
 
 Afterwards the command says which file to send to the administrator, and says
 it when the site has pinned another release than this one. It prints the line
@@ -856,10 +889,13 @@ approvals -- pact stdio --socket <home>/.pact/work.sock`; else it prints the
 line. A failure there does not fail the setup.
 
 **Setting pledge up again.** The same command, for a bundle of the site pledge
-is set up for (after an expiry the person is enrolled again). It makes no key,
-replaces and retires none, and writes nothing but a record entry: `config.json`
-and the keys are byte for byte what they were. It is this case, and no other
-refusal of point 2 applies, when
+is set up for (after an expiry the person is enrolled again). It makes none of
+the four keys, replaces and retires none, and writes nothing but a record
+entry: `config.json` and the keys are byte for byte what they were. For a
+bundle with `vpn` its request is over the VPN key pledge holds; where it holds
+none, because the site added its VPN later, it makes and writes one, the only
+key a setup again makes. It is this case, and no other refusal of point 2
+applies, when
 
 - each of the four purposes has exactly one key that pledge made; a key a
   holder lists and pledge did not write down does not count and is never
@@ -884,7 +920,8 @@ the four keys' fingerprints; point 4, and the four keys must be exactly those
 the person was asked about, else it is refused (`changed`: also if a first setup
 was asked for and pledge was set up meanwhile, or the keys went); the request,
 signed by the connection key there is and read back; the record entry
-`setup-again`; what is told on pledge's terminal (nothing was made, the
+`setup-again`; a VPN key that was made is written, with its event; what is told
+on pledge's terminal (nothing was made, or the VPN key and no other; the
 administrator enrols again); the reply. The connection to the broker is left as
 it is. A failure anywhere leaves nothing but, from the entry on, the entry: then
 a request was made that may not have arrived, and the command can be run again.
@@ -892,10 +929,11 @@ a request was made that may not have arrived, and the command can be run again.
 The bundle need not be a new one: one that was answered already is answered
 again while it has not expired, so a lost request file costs no key. Whether
 the site takes it is the site's (it deletes the code once it took one). The
-command line is as above, the rule for the file included (a request's file that
-is still there is not replaced), and says that nothing was made and that the
-administrator enrols the person again. It prints the line for `~/.ssh/config`
-here too. It runs no `claude`, and prints the line that registers pact.
+command line is as above, the rule for the file included (a request's file
+that is still there is not replaced), and says that nothing was made, or that
+the VPN key was and no other, and that the administrator enrols the person
+again. It prints the line for `~/.ssh/config` here too. It runs no `claude`,
+and prints the line that registers pact.
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed

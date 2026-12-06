@@ -202,6 +202,8 @@ pub enum Code {
     OtherAnchor,
     /// `setup`: the bundle holds something this pledge does not do yet.
     NotBuilt,
+    /// `setup`: what lies where the VPN key is kept cannot be used as it.
+    BadVpnKey,
     /// `setup`: `config.json` cannot be read, or would not be.
     BadConfig,
     /// `setup`: it ended after it began to make keys.
@@ -244,6 +246,7 @@ impl Code {
             Self::OtherBroker => "other-broker",
             Self::OtherAnchor => "other-anchor",
             Self::NotBuilt => "not-built",
+            Self::BadVpnKey => "bad-vpn-key",
             Self::BadConfig => "bad-config",
             Self::Unfinished => "unfinished",
             Self::IncompleteConfig => "incomplete-config",

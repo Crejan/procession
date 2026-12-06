@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -273,6 +273,11 @@ impl Shared {
             let (person, ca) = (person.as_deref()?, ca.as_ref()?);
             crate::certs::check(self, line, person, ca, now).ok().map(|good| good.role.to_owned())
         })
+    }
+
+    /// The state directory.
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     /// Where `config.json` is.

@@ -6,6 +6,9 @@
 //! setup that fails there leaves keys, and a second one says so ([`Code::AlreadyExists`]). It never replaces a key.
 //!
 //! A pledge that is set up as the bundle says answers it with the keys there are ([`Case::Again`]).
+//!
+//! A bundle with `vpn` also gets a signing request over the VPN key (`vpn_key.rs`), which pledge makes where it holds
+//! none: the only key a setup again makes. With a key holder it is refused ([`Code::NotBuilt`]).
 
 use std::fs;
 use std::io::Write as _;
@@ -32,6 +35,7 @@ use crate::setup_code::{SetupCode, wipe_string};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
 use crate::site_bundle::{Content, SiteBundle};
 use crate::strict::FormatError;
+use crate::vpn_key::VpnKey;
 
 /// The purposes of the four keys a setup makes, in the order it makes them.
 pub const PURPOSES: [&str; 4] = ["confirmed", "automatic", "delegation", "connection"];
@@ -70,6 +74,27 @@ enum Case {
     Again(Box<[KeyInfo; 4]>),
 }
 
+/// What a setup does about the VPN key.
+enum ForVpn {
+    /// The bundle has no `vpn`.
+    No,
+    /// The request is over the key pledge holds.
+    Held(Box<VpnKey>),
+    /// pledge holds no VPN key: the setup makes it.
+    Make,
+}
+
+impl ForVpn {
+    /// Whether the two come to the same: what the person was asked about is what there is.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::No, Self::No) | (Self::Make, Self::Make) => true,
+            (Self::Held(a), Self::Held(b)) => a.point() == b.point(),
+            _ => false,
+        }
+    }
+}
+
 /// Runs the setup. `gone` says that whoever asked is no longer there: the question closes.
 ///
 /// # Errors
@@ -83,15 +108,13 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     let file = STANDARD.decode(bundle).map_err(|_| Code::BadArguments)?;
     let bundle = SiteBundle::open(&file, &code).map_err(|e| code_of(&e))?;
     let content = bundle.content();
-    let (asked, _) = check(shared, content)?;
-    if content.vpn.is_some() {
-        return Err(Code::NotBuilt);
-    }
+    let (asked, members) = check(shared, content)?;
+    let asked_vpn = for_vpn(shared, content, &asked, &members)?;
     let plan = LinkPlan::new(&content.broker).map_err(|e| {
         say(&format!("the bundle's broker cannot be used: {e}"));
         Code::BadBundle
     })?;
-    ask(shared, content, &asked, gone)?;
+    ask(shared, content, &asked, &asked_vpn, gone)?;
     // No key is made or retired beside this from here on, and what was true before the question is looked at again,
     // with the keys as the holder has them now.
     let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
@@ -101,13 +124,68 @@ pub fn run(shared: &Arc<Shared>, args: SetupArgs, gone: &(dyn Fn() -> bool + Syn
     }
     shared.reload_keys().map_err(|e| unavailable(&format!("the keys could not be listed: {e}")))?;
     let (case, members) = check(shared, content)?;
-    if case != asked {
+    let vpn = for_vpn(shared, content, &case, &members)?;
+    if case != asked || !vpn.same(&asked_vpn) {
         return Err(Code::Changed);
     }
     match case {
-        Case::First => first(shared, &bundle, &code, members, plan),
-        Case::Again(keys) => again(shared, &bundle, &code, &keys),
+        Case::First => first(shared, &bundle, &code, vpn, members, plan),
+        Case::Again(keys) => again(shared, &bundle, &code, vpn, &keys),
     }
+}
+
+/// What the bundle's `vpn` comes to, with the configuration's members as they lie there; a refusal where pledge cannot
+/// make or use the VPN key. Nothing is made here.
+fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String, Value>) -> Result<ForVpn, Code> {
+    if content.vpn.is_none() {
+        return Ok(ForVpn::No);
+    }
+    let names_a_holder = ["key_holder", "key_holder_service"]
+        .iter()
+        .any(|member| members.get(*member).is_some_and(|value| !value.is_null()));
+    if shared.form != "files" || shared.holders.asks() || names_a_holder {
+        say("the bundle has a VPN, and where the VPN key lies with a key holder is open: that is not built");
+        return Err(Code::NotBuilt);
+    }
+    let refused = |why: &str| {
+        say(&format!("the VPN key cannot be used: {why}"));
+        Code::BadVpnKey
+    };
+    let Some(key) = VpnKey::held(shared.state_dir()).map_err(|e| refused(&e.to_string()))? else {
+        return Ok(ForVpn::Make);
+    };
+    if let Case::Again(four) = case
+        && four.iter().any(|approval| is_the_key(approval, key.point()))
+    {
+        return Err(refused("vpn/key.pk8 holds one of the four approval keys"));
+    }
+    Ok(ForVpn::Held(Box::new(key)))
+}
+
+/// Whether the key at `point` is `key`: the last part of a P-256 key's blob is its point.
+fn is_the_key(key: &KeyInfo, point: &[u8]) -> bool {
+    key.blob.ends_with(point)
+}
+
+/// The VPN key this setup's request is over, if the bundle has `vpn`: the one pledge holds, or one made now, which is
+/// none of the four and not written yet.
+fn vpn_key(vpn: ForVpn, keys: &[KeyInfo; 4]) -> crate::error::Result<Option<Box<VpnKey>>> {
+    Ok(match vpn {
+        ForVpn::No => None,
+        ForVpn::Held(key) => Some(key),
+        ForVpn::Make => Some(Box::new(VpnKey::make(|point| keys.iter().any(|key| is_the_key(key, point)))?)),
+    })
+}
+
+/// Writes a VPN key that was made, and says so in the record; whether there was one. The request over it goes out only
+/// after this.
+fn keep(shared: &Shared, key: Option<&mut VpnKey>) -> crate::error::Result<bool> {
+    let Some(key) = key else { return Ok(false) };
+    let made = key.write(shared.state_dir())?;
+    if made {
+        shared.event("vpn-key-created", json!({}));
+    }
+    Ok(made)
 }
 
 /// Makes the keys, the configuration and the request.
@@ -115,6 +193,7 @@ fn first(
     shared: &Arc<Shared>,
     bundle: &SiteBundle,
     code: &SetupCode,
+    vpn: ForVpn,
     members: Map<String, Value>,
     plan: LinkPlan,
 ) -> Result<Value, Code> {
@@ -122,13 +201,16 @@ fn first(
     let path = shared.config_file();
     let prepared = Prepared::write(&path, &merged(members, content, &path)?)?;
     let keys = make_keys(shared)?;
-    let request = request(shared, bundle, code, &keys)
+    let mut vpn =
+        vpn_key(vpn, &keys).map_err(|e| unfinished(shared, &format!("the VPN key could not be made: {e}")))?;
+    let request = request(shared, bundle, code, &keys, vpn.as_deref())
         .map_err(|e| unfinished(shared, &format!("the enrolment request could not be made: {e}")))?;
     // No record, no setup: the entry is there before the configuration names the broker and before the request goes
     // out.
     shared
         .append(entry("setup", bundle, &keys))
         .map_err(|e| unfinished(shared, &format!("the setup could not be recorded: {e}")))?;
+    keep(shared, vpn.as_deref_mut()).map_err(|e| unfinished(shared, &format!("the VPN key could not be kept: {e}")))?;
     prepared.commit().map_err(|e| unfinished(shared, &format!("config.json could not be written: {e}")))?;
     shared.approvals.adopt(&content.person, &content.broker);
     // A certificate kept for a key of before is not the new key's.
@@ -141,18 +223,29 @@ fn first(
     Ok(json!({"enrolment": STANDARD.encode(request), "again": false}))
 }
 
-/// Answers the bundle with the keys there are. No record, no request; nothing else is written.
-fn again(shared: &Shared, bundle: &SiteBundle, code: &SetupCode, keys: &[KeyInfo; 4]) -> Result<Value, Code> {
-    let request = request(shared, bundle, code, keys)
+/// Answers the bundle with the keys there are. No record, no request; nothing else is written, but a VPN key where the
+/// bundle has `vpn` and pledge holds none: last, so that what fails before it leaves no key.
+fn again(
+    shared: &Shared,
+    bundle: &SiteBundle,
+    code: &SetupCode,
+    vpn: ForVpn,
+    keys: &[KeyInfo; 4],
+) -> Result<Value, Code> {
+    let mut vpn = vpn_key(vpn, keys).map_err(|e| unavailable(&format!("the VPN key could not be made: {e}")))?;
+    let request = request(shared, bundle, code, keys, vpn.as_deref())
         .map_err(|e| unavailable(&format!("the enrolment request could not be made: {e}")))?;
     shared
         .append(entry("setup-again", bundle, keys))
         .map_err(|e| unavailable(&format!("the enrolment request could not be recorded: {e}")))?;
+    let made =
+        keep(shared, vpn.as_deref_mut()).map_err(|e| unavailable(&format!("the VPN key could not be kept: {e}")))?;
     let Content { person, site, .. } = bundle.content();
+    let what = if made { "A VPN key was made, no other key" } else { "Nothing was made" };
     shared.dialogs.tell(&format!(
-        "an enrolment request names the four keys of {person} to the site {site} again. Nothing was made; the administrator enrols them again"
+        "an enrolment request names the four keys of {person} to the site {site} again. {what}; the administrator enrols them again"
     ));
-    Ok(json!({"enrolment": STANDARD.encode(request), "again": true}))
+    Ok(json!({"enrolment": STANDARD.encode(request), "again": true, "vpn_key_made": made}))
 }
 
 fn request(
@@ -160,6 +253,7 @@ fn request(
     bundle: &SiteBundle,
     code: &SetupCode,
     keys: &[KeyInfo; 4],
+    vpn: Option<&VpnKey>,
 ) -> Result<Vec<u8>, FormatError> {
     let public = |key: &KeyInfo| PublicKey::parse(&key.public_line());
     let [confirmed, automatic, delegation, connection] = keys;
@@ -169,7 +263,8 @@ fn request(
         delegation: public(delegation)?,
         connection: public(connection)?,
     };
-    Enrolment::write(bundle, code, &keys, shared.now(), &Connection { shared, key: connection })
+    let vpn = vpn.map(|key| key.request(&bundle.content().person)).transpose()?;
+    Enrolment::write(bundle, code, &keys, vpn.as_ref(), shared.now(), &Connection { shared, key: connection })
 }
 
 /// Everything of this pledge that a setup is refused for; else what it comes to, and the members of `config.json` as it
@@ -270,13 +365,39 @@ pub(crate) fn words_again(person: &str, site: &str) -> String {
     format!("name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; none is made")
 }
 
+/// The words of the question, which say of the VPN key too whether it is made. With a `vpn` the keys are in files, so
+/// no holder is handed these.
+fn title(content: &Content, case: &Case, vpn: &ForVpn) -> String {
+    let Content { person, site, .. } = content;
+    match (case, vpn) {
+        (Case::First, ForVpn::No) => words(person, site),
+        (Case::First, ForVpn::Make) => format!("{}, and the VPN key", words(person, site)),
+        (Case::First, ForVpn::Held(_)) => {
+            format!("{}; the VPN request is over the VPN key there is", words(person, site))
+        }
+        (Case::Again(_), ForVpn::No) => words_again(person, site),
+        (Case::Again(_), ForVpn::Held(_)) => {
+            format!("{}; the VPN request is over the VPN key there is", words_again(person, site))
+        }
+        (Case::Again(_), ForVpn::Make) => {
+            let [a, b, c, d] = PURPOSES;
+            format!(
+                "name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; only the VPN key is made"
+            )
+        }
+    }
+}
+
 /// The one presence check of a setup (`adr/presence-for-acts-without-a-signature.md`). Keys in files: the question on
 /// the terminal is the check. A holder that asks: the question first, then the check with the words handed in.
-fn ask(shared: &Shared, content: &Content, case: &Case, gone: &(dyn Fn() -> bool + Sync)) -> Result<(), Code> {
-    let words = match case {
-        Case::First => words(&content.person, &content.site),
-        Case::Again(_) => words_again(&content.person, &content.site),
-    };
+fn ask(
+    shared: &Shared,
+    content: &Content,
+    case: &Case,
+    vpn: &ForVpn,
+    gone: &(dyn Fn() -> bool + Sync),
+) -> Result<(), Code> {
+    let words = title(content, case, vpn);
     let mut fields = vec![
         ("site", content.site.clone()),
         ("person", content.person.clone()),

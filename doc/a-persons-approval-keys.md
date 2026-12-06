@@ -118,9 +118,17 @@ goes on showing it. It stops nothing.
 **What `pledge setup` does not do.** It replaces no key and overwrites no
 setting of another person, site, broker or anchor; the person's own members of
 `config.json` (`hosts`, `services`, `tls_root`, `deadline_seconds`,
-`max_waiting`, `service_group`) stay. Each refusal says what to do. A bundle
-with a VPN is refused: that is not built. The order of what it does, and what a
-failure leaves, is `crates/p-ledge/SPEC.md`, section 7.
+`max_waiting`, `service_group`) stay. Each refusal says what to do. The order
+of what it does, and what a failure leaves, is `crates/p-ledge/SPEC.md`,
+section 7.
+
+**A site with a VPN.** With keys in files, `pledge setup` from a bundle with a
+VPN also makes the VPN key, where pledge holds none, in `vpn/key.pk8` of its
+state directory, and puts its signing request into the enrolment file; the
+question and what the second terminal says name it. The same command later
+sends a request over the same key. Where `config.json` names a key holder such
+a bundle is refused: that is not built. So far pledge cannot take the
+certificate that comes back.
 
 ### After an expiry: the same command, the same keys
 

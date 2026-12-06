@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ring::rand::SystemRandom;
+use ring::signature::{
+    ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, EcdsaSigningAlgorithm, KeyPair as _,
+};
 use serde_json::{Value, json};
 
 use crate::broker_state::Applied;
@@ -33,6 +37,7 @@ use crate::shared::KeyMeta;
 use crate::site_bundle::SiteBundle;
 use crate::terminal::Typed;
 use crate::testing::{Rig, TestDir, write_settings};
+use crate::vpn::VpnRequest;
 
 const CODE: &str = "TEST-CODE-ONLY-2345";
 const EXAMPLE: &[u8] = include_bytes!("../contrib/kim-harbor.pledge");
@@ -278,7 +283,6 @@ fn a_bundle_or_a_code_that_is_not_good_makes_nothing_and_asks_nobody() {
         ("an unknown member under a good tag", with("extra", json!(1)), CODE, "bad-bundle"),
         ("the SSH CA is the approvals CA", with("ssh_ca", doc()["approvals_ca"].clone()), CODE, "bad-bundle"),
         ("expired this second", expired, CODE, "expired"),
-        ("a VPN", with("vpn", vpn()), CODE, "not-built"),
         ("a VPN that is a string", with("vpn", STANDARD.encode("x").into()), CODE, "bad-bundle"),
         (
             "a VPN without its CA",
@@ -633,7 +637,7 @@ fn a_set_up_pledge_names_its_keys_only_where_everything_is_the_bundles() {
     let rig = set_up([YES]);
     fs::remove_file(rig.dir.path().join("config.json")).expect("removed");
     assert_eq!(error(&setup(&rig, &new_bundle())), "already-exists");
-    // A bundle that is not good, or has a VPN, as in a first setup.
+    // A bundle that is not good, as in a first setup.
     let with = |member: &str, value: Value| {
         let mut doc = doc();
         doc[member] = value;
@@ -641,9 +645,7 @@ fn a_set_up_pledge_names_its_keys_only_where_everything_is_the_bundles() {
     };
     let rig = set_up([YES]);
     let before = state(&rig);
-    for (file, expected) in [(with("vpn", vpn()), "not-built"), (with("expires", at(0)), "expired")] {
-        assert_eq!(error(&setup(&rig, &file)), expected);
-    }
+    assert_eq!(error(&setup(&rig, &with("expires", at(0)))), "expired");
     assert_eq!(error(&setup_with(&rig, &new_bundle(), "TEST-CODE-ONLY-2346")), "tag-mismatch");
     assert_eq!(state(&rig), before);
     assert_eq!(rig.shown(), Vec::<String>::new());
@@ -1052,13 +1054,10 @@ fn a_request_file_that_is_there_is_never_replaced_and_then_nothing_is_made() {
 fn a_refusal_leaves_no_file_runs_nothing_and_says_what_to_do_without_the_code() {
     let mut expired = doc();
     expired["expires"] = at(-1);
-    let mut with_vpn = doc();
-    with_vpn["vpn"] = vpn();
     for (what, file, typed, answers, told) in [
         ("a wrong code", bundle(), "TEST-CODE-ONLY-2346", vec![YES], "do not belong together"),
         ("no code", bundle(), "TEST-CODE-0NLY-2345", vec![YES], "not a one-time code"),
         ("expired", seal(&expired), CODE, vec![YES], "has expired"),
-        ("a VPN", seal(&with_vpn), CODE, vec![YES], "has a VPN"),
         ("declined", bundle(), CODE, vec![NO], "did not say yes"),
     ] {
         let desk = Desk::new(answers);
@@ -1082,22 +1081,18 @@ fn a_refusal_leaves_no_file_runs_nothing_and_says_what_to_do_without_the_code() 
 
 #[test]
 fn what_cannot_be_set_up_is_not_sent_to_pledge_serve() {
-    let mut with_vpn = doc();
-    with_vpn["vpn"] = vpn();
     // Blank lines a PEM may end with: a good bundle, and longer than a line of control.sock.
     let mut long = doc();
     long["tls_root"] = format!("{TLS_ROOT}{}", "\n".repeat(80_000)).into();
-    for (file, kind, told) in [(with_vpn, "refused", "has a VPN"), (long, "failed", "too large to be sent")] {
-        let dir = TestDir::new("setup-unsent");
-        // Nobody is at the other end: a command that was sent would end otherwise.
-        let mut nobody = Client::from_stream(UnixStream::pair().expect("pair").0);
-        let around = Surroundings { home: None, path: None };
-        let path = dir.path().join("b.pledge");
-        let done = with_code(&mut nobody, &path, &seal(&file), Typed::of(CODE), &around, &mut Vec::new());
-        let (found, text) = message(&done);
-        assert!(found == kind && text.contains(told), "{found} {text}");
-        assert_eq!(files(dir.path()), Files::new());
-    }
+    let dir = TestDir::new("setup-unsent");
+    // Nobody is at the other end: a command that was sent would end otherwise.
+    let mut nobody = Client::from_stream(UnixStream::pair().expect("pair").0);
+    let around = Surroundings { home: None, path: None };
+    let path = dir.path().join("b.pledge");
+    let done = with_code(&mut nobody, &path, &seal(&long), Typed::of(CODE), &around, &mut Vec::new());
+    let (found, text) = message(&done);
+    assert!(found == "failed" && text.contains("too large to be sent"), "{found} {text}");
+    assert_eq!(files(dir.path()), Files::new());
 }
 
 #[test]
@@ -1112,6 +1107,7 @@ fn every_code_a_setup_is_refused_with_has_words_that_are_shown_whole() {
         Code::OtherBroker,
         Code::OtherAnchor,
         Code::NotBuilt,
+        Code::BadVpnKey,
         Code::BadConfig,
         Code::PresenceDenied,
         Code::Unavailable,
@@ -1122,6 +1118,113 @@ fn every_code_a_setup_is_refused_with_has_words_that_are_shown_whole() {
     ] {
         let words = crate::setup_client::words(code.as_str()).unwrap_or_else(|| panic!("{code:?} has no words"));
         assert_eq!(crate::outside::bounded(words, 300), words, "{code:?}");
+    }
+}
+
+/// [`bundle`] with a VPN.
+fn vpn_bundle() -> Vec<u8> {
+    let mut doc = doc();
+    doc["vpn"] = vpn();
+    seal(&doc)
+}
+
+/// The VPN key's point in the request `file`, as the enrolment reader and the request's reader take it.
+fn requested(file: &[u8]) -> Vec<u8> {
+    let request = Enrolment::open(file, &code()).expect("the enrolment reader");
+    assert!(request.answers(&SiteBundle::open(&vpn_bundle(), &code()).expect("bundle")), "{request:?}");
+    let vpn = request.vpn_request.expect("a signing request");
+    VpnRequest::read(vpn.der().to_vec(), "kim").expect("the request's reader").point().to_vec()
+}
+
+/// The point of the key in `file`, which is a P-256 key in PKCS#8.
+fn point_of(file: &Path) -> Vec<u8> {
+    let bytes = fs::read(file).expect("the key's file");
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &bytes, &SystemRandom::new());
+    pair.expect("P-256 in PKCS#8").public_key().as_ref().to_vec()
+}
+
+#[test]
+fn a_vpn_request_is_over_the_one_vpn_key_pledge_keeps_and_a_setup_again_makes_one_only_where_it_holds_none() {
+    let mut desk = Desk::new([YES, YES, YES]);
+    let (done, out) = desk.run(&vpn_bundle(), CODE);
+    assert_eq!(message(&done), ("done", ""), "{out}");
+    let first = requested(&fs::read(desk.enrolment()).expect("written"));
+    let (dir, file) = (desk.rig.dir.path().join("vpn"), desk.rig.dir.path().join("vpn/key.pk8"));
+    let mode = |path: &Path| fs::metadata(path).expect("meta").permissions().mode() & 0o7777;
+    assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+    assert_eq!(point_of(&file), first);
+    // None of pledge's keys: not listed, not offered, not among those pledge wrote down.
+    assert_eq!(desk.rig.shared.keys.read().expect("keys").len(), 4);
+    let own: Value =
+        serde_json::from_slice(&fs::read(desk.rig.dir.path().join("own-keys.json")).expect("read")).expect("json");
+    assert_eq!(own["keys"].as_array().expect("keys").len(), 4);
+    assert!(desk.rig.shown()[0].contains("connection, and the VPN key"), "{:?}", desk.rig.shown());
+
+    desk.rig.restart();
+    let kept = fs::read(&file).expect("read");
+    let again = |rig: &Rig, made: bool| {
+        let reply = setup(rig, &vpn_bundle());
+        assert_eq!((&reply["result"], &reply["data"]["vpn_key_made"]), (&json!("ok"), &json!(made)), "{reply}");
+        requested(&STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64"))
+    };
+    assert_eq!(again(&desk.rig, false), first);
+    assert_eq!(fs::read(&file).expect("read"), kept);
+    // Where it holds none, as where the site added its VPN later, a setup again makes it, and no other key.
+    fs::remove_file(&file).expect("removed");
+    let keys = files(&desk.rig.dir.path().join("keys"));
+    let made = again(&desk.rig, true);
+    assert!(made != first && made == point_of(&file));
+    assert_eq!(files(&desk.rig.dir.path().join("keys")), keys);
+}
+
+#[test]
+fn a_vpn_key_file_that_is_not_what_pledge_wrote_refuses_the_setup_and_stays() {
+    fn key(alg: &'static EcdsaSigningAlgorithm) -> Vec<u8> {
+        EcdsaKeyPair::generate_pkcs8(alg, &SystemRandom::new()).expect("a key").as_ref().to_vec()
+    }
+    fn put(path: &Path, bytes: &[u8], mode: u32) {
+        fs::write(path, bytes).expect("write");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    let good = || key(&ECDSA_P256_SHA256_ASN1_SIGNING);
+    type Damage<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Damage<'_>); 5] = [
+        ("no key", &|file| put(file, b"not a key", 0o600)),
+        ("a key on P-384", &|file| put(file, &key(&ECDSA_P384_SHA384_ASN1_SIGNING), 0o600)),
+        ("a symlink to a good key", &|file| {
+            let elsewhere = file.with_extension("elsewhere");
+            put(&elsewhere, &good(), 0o600);
+            symlink(&elsewhere, file).expect("symlink");
+        }),
+        ("a mode the group reads", &|file| put(file, &good(), 0o640)),
+        ("a mode that is not 0600", &|file| put(file, &good(), 0o400)),
+    ];
+    for (what, damage) in cases {
+        for rig in [Rig::new([YES]), set_up([YES])] {
+            let dir = rig.dir.path().join("vpn");
+            fs::create_dir(&dir).expect("dir");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+            damage(&dir.join("key.pk8"));
+            let before = state(&rig);
+            assert_eq!(error(&setup(&rig, &vpn_bundle())), "bad-vpn-key", "{what}");
+            assert_eq!(state(&rig), before, "{what}");
+            assert_eq!(rig.shown(), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn with_a_key_holder_a_bundle_with_a_vpn_is_not_built_and_makes_nothing() {
+    let (holder, _script) = ScriptedHolder::new();
+    let asking = Rig::with_holder([YES], Box::new(holder));
+    // Keys in files at the start, and since then a holder named in the file.
+    let named = Rig::new([YES]);
+    write_settings(&named.dir.path().join("config.json"), r#"{"key_holder":"/opt/p/holder"}"#);
+    for rig in [asking, named] {
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &vpn_bundle())), "not-built");
+        assert_eq!(state(&rig), before);
+        assert_eq!(rig.shown(), Vec::<String>::new());
     }
 }
 

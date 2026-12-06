@@ -211,13 +211,14 @@ fn a_request_pledge_writes_is_read_and_only_the_connection_key_can_sign_it() {
         connection: keygen(&dir, "connection"),
     };
     let at = Timestamp::from_unix(1_796_000_000).expect("a time");
-    let file = Enrolment::write(&bundle, &code(), &keys, at, &Signer::plain(dir.join("connection"))).expect("written");
+    let file =
+        Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("connection"))).expect("written");
     let request = Enrolment::open(&file, &code()).expect("read");
     assert_eq!((&request.keys, request.bundle, request.at), (&keys, bundle.hash(), at));
-    let by_another = Enrolment::write(&bundle, &code(), &keys, at, &Signer::plain(dir.join("confirmed")));
+    let by_another = Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("confirmed")));
     assert!(matches!(by_another, Err(FormatError::Signature(_))), "{by_another:?}");
     let twice = Keys { automatic: keys.confirmed.clone(), ..keys };
-    let twice = Enrolment::write(&bundle, &code(), &twice, at, &Signer::plain(dir.join("connection")));
+    let twice = Enrolment::write(&bundle, &code(), &twice, None, at, &Signer::plain(dir.join("connection")));
     assert!(matches!(twice, Err(FormatError::Wrong { member: "keys", .. })), "{twice:?}");
 }
 
@@ -431,6 +432,6 @@ fn the_vpns_key_is_none_of_the_four_and_pledge_writes_no_request_without_it() {
     let bundle = SiteBundle::open(VPN_BUNDLE, &code()).expect("the bundle");
     let keys = Enrolment::open(VPN_REQUEST, &code()).expect("the request").keys;
     let at = Timestamp::from_unix(1_796_000_000).expect("a time");
-    let written = Enrolment::write(&bundle, &code(), &keys, at, &Signer::plain(dir.join("connection")));
+    let written = Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("connection")));
     assert!(matches!(written, Err(FormatError::Missing("vpn_request"))), "{written:?}");
 }

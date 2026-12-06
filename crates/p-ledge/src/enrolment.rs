@@ -61,6 +61,8 @@ struct Doc<'a> {
     bundle: String,
     at: String,
     keys: DocKeys,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vpn_request: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -84,22 +86,26 @@ fn to_line(value: &impl Serialize) -> Result<Vec<u8>, FormatError> {
 
 impl Enrolment {
     /// Writes the file of the request that answers `bundle`, signed by `connection` (the key `keys.connection`) and
-    /// tagged under `code`. What it returns has been read back, so a signer that is another key is refused here.
+    /// tagged under `code`; `vpn_request` is the VPN key's, there exactly when the bundle has a VPN. What it returns has
+    /// been read back, so a signer that is another key is refused here.
     ///
     /// # Errors
     ///
     /// [`FormatError`]: the signing failed, or what came of it is not a request [`open`](Self::open) takes, or
-    /// `bundle` has a VPN, for which no signing request is made yet.
+    /// `vpn_request` is missing or too much for `bundle`.
     pub fn write(
         bundle: &SiteBundle,
         code: &SetupCode,
         keys: &Keys,
+        vpn_request: Option<&VpnRequest>,
         at: Timestamp,
         connection: &(impl SshsigSigner + ?Sized),
     ) -> Result<Vec<u8>, FormatError> {
         let content = bundle.content();
-        if content.vpn.is_some() {
-            return Err(FormatError::Missing("vpn_request"));
+        match (&content.vpn, vpn_request) {
+            (Some(_), None) => return Err(FormatError::Missing("vpn_request")),
+            (None, Some(_)) => return Err(wrong("vpn_request", "there only where the bundle has `vpn`")),
+            _ => {}
         }
         let doc = to_line(&Doc {
             v: 1,
@@ -115,6 +121,7 @@ impl Enrolment {
                 delegation: keys.delegation.to_string(),
                 connection: keys.connection.to_string(),
             },
+            vpn_request: vpn_request.map(|request| STANDARD.encode(request.der())),
         })?;
         let sig = sign_enrolment(connection, &doc)?;
         let mut file = to_line(&Envelope {

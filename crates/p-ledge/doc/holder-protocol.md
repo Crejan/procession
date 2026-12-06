@@ -15,8 +15,9 @@ lists as chosen on this page.
 
 ## 1. The parts
 
-- **pledge** (the reader) parses and decides; it holds no private key
-  ([`../SPEC.md`](../SPEC.md) section 7).
+- **pledge** (the reader) parses and decides; it holds no private key of this
+  protocol ([`../SPEC.md`](../SPEC.md) section 7; the VPN key with keys in
+  files, section 2 there, is none of it).
 - **The key holder** holds the keys, signs what it is given and parses
   nothing that pledge did not frame for it. It never looks inside the data it
   signs and never reads the description stored with a key (`meta`).

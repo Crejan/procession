@@ -50,7 +50,10 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
             "an anchor in config.json (TLS root, approvals CA or SSH CA) is another one than the bundle's. Nothing was made, nothing was overwritten. The anchors say whom pledge believes: ask the administrator"
         }
         "not-built" => {
-            "the bundle has a VPN, which this pledge cannot set up yet. Nothing was made. Ask the administrator for a bundle without one"
+            "the bundle has a VPN, and where the VPN key lies with a key holder (on a Mac) is not decided: not built. Nothing was made. Ask the administrator for a bundle without a VPN"
+        }
+        "bad-vpn-key" => {
+            "vpn/key.pk8 in pledge's state directory cannot be used; the terminal of pledge serve says why. Nothing was made, and pledge makes no new key over it. Put the file back as pledge wrote it, or move it away and run the command again"
         }
         "bad-config" => {
             "config.json cannot be used; the terminal of pledge serve says why. Nothing was made, nothing was overwritten"
@@ -190,9 +193,6 @@ pub(crate) fn with_code(
         .and_then(|code| SiteBundle::open(file, &code))
         .map_err(|e| refused(crate::setup::code_of(&e).as_str()))?;
     let content = bundle.content();
-    if content.vpn.is_some() {
-        return Err(refused(Code::NotBuilt.as_str()));
-    }
     let encoded = STANDARD.encode(file);
     // What is around it in the line is far below a kilobyte.
     if encoded.len() + 1024 > MAX_LINE {
@@ -228,8 +228,9 @@ pub(crate) fn with_code(
     // A closed standard output does not undo a setup.
     let mut say = |line: &str| drop(writeln!(out, "{line}").and_then(|()| out.flush()));
     if again {
+        let what = if data["vpn_key_made"] == true { "The VPN key was made, no other" } else { "Nothing was made" };
         say(&format!(
-            "Nothing was made: pledge is set up for {} at the site {} already, and the request names the four keys there are.",
+            "{what}: pledge is set up for {} at the site {} already, and the request names the four keys there are.",
             content.person, content.site
         ));
         say(&format!("Send this file to the administrator, who enrols you again: {path}"));

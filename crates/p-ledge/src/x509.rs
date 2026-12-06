@@ -87,6 +87,22 @@ impl<'a> Der<'a> {
     }
 }
 
+/// One element of DER with the tag `tag`, whose content is `parts` in this order; `None` if that is longer than the
+/// 64 KiB [`Der`] reads.
+pub(crate) fn element(tag: u8, parts: &[&[u8]]) -> Option<Vec<u8>> {
+    let content = parts.concat();
+    let length = u16::try_from(content.len()).ok()?;
+    let [high, low] = length.to_be_bytes();
+    let mut all = vec![tag];
+    match length {
+        0..=0x7f => all.push(low),
+        0x80..=0xff => all.extend([0x81, low]),
+        _ => all.extend([0x82, high, low]),
+    }
+    all.extend(content);
+    Some(all)
+}
+
 /// What pledge reads of a certificate.
 pub(crate) struct Certificate<'a> {
     /// The signed part, all of it: what the signature covers.

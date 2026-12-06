@@ -672,12 +672,14 @@ own clock is before the bundle's `expires`. It deletes the code after taking
 them: a second request finds none.
 
 The certificate that is issued comes back to pledge in the VPN certificate's
-document (section 14). pledge makes no signing request yet and writes no
-request for a bundle with `vpn`.
+document (section 14). pledge writes the signing request where its keys are in
+files; with a key holder it refuses a bundle with `vpn`
+(`crates/p-ledge/SPEC.md`, section 7).
 
 Examples: `crates/p-ledge/contrib/kim-harbor.enrolment` and, with a
 `vpn_request`, `eva-lab.enrolment`, each answering the bundle beside it.
-Written and read by `crates/p-ledge/src/enrolment.rs`.
+Written and read by `crates/p-ledge/src/enrolment.rs`, the signing request by
+`crates/p-ledge/src/vpn.rs`.
 
 ## 13. The service entry
 
@@ -917,6 +919,6 @@ beside `eva-lab.pledge` and `eva-lab.enrolment`, and the refused ones in
 `crates/p-ledge/contrib/vpn-refused/`, each with its fault in
 `crates/p-ledge/contrib/README.md`.
 
-Not built: the VPN key, the command that takes the file, the profiles and the
-renewal. They are p-ledge's (`crates/p-ledge/SPEC.md`, section 7); the
-document is written by the site project.
+Not built: the VPN key with a key holder, the command that takes the file, the
+profiles and the renewal. They are p-ledge's (`crates/p-ledge/SPEC.md`,
+sections 2 and 7); the document is written by the site project.
