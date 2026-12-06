@@ -6,8 +6,8 @@ The four things that are signed in the approval system
 ([`approvals.md`](approvals.md), whose terms this document uses): the call,
 the request, the approval, the clearance. Beside them, the forms a person's
 onboarding and the broker's list of services are made of: the site bundle,
-the one-time code and its tag, the enrolment request, the service entry
-(sections 10 to 13). Who sends what to whom over which connection is not
+the one-time code and its tag, the enrolment request, the service entry,
+the VPN certificate (sections 10 to 14). Who sends what to whom over which connection is not
 here; that is the next document.
 
 ## 1. Principles
@@ -481,6 +481,8 @@ checks the tag first and reads the document only then. The document:
 | `vpn.server` | string | the DNS name the client connects to |
 | `vpn.remote_id` | string | the DNS name the server authenticates as, with a certificate under `tls_root`. It need not be `server` |
 | `vpn.client_ca` | string | the root of the VPN's own CA, under which persons' VPN certificates are issued: exactly one PEM certificate, with basic constraints that say it is a CA's. Not `tls_root` |
+| `vpn.domain` | string | the DNS name under which the site names its segments' identities, `vpn.<base domain>`: a segment's identity is `<person>@<segment>.<vpn.domain>` (section 14) |
+| `vpn.signer` | string | where pledge renews the VPN certificate (section 14): the online signer's address, `https://<DNS name>` or `https://<DNS name>:<port>`, no path, no credentials |
 
 - **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
   space, no comment, nothing after it; Ed25519 or ECDSA P-256.
@@ -504,11 +506,20 @@ checks the tag first and reads the document only then. The document:
 - A bundle holds no hosts and no services: those come from the service
   entries (section 13), so that a new host needs no new bundle.
 - An absent `vpn` is left out, never `null`.
+- **Why `vpn.domain` is in the bundle** (2026-12-06): pledge makes a profile
+  per segment from the names in the certificate (section 14), and has to tell
+  a segment's identity from the person's mail, which stands beside it. The
+  bundle is the one document pledge gets with a tag; a member of the
+  certificate's document has none. `vpn.signer` is there for the same reason:
+  pledge sends its certificate to it.
 
 Examples: `crates/p-ledge/contrib/kim-harbor.pledge`, and `eva-lab.pledge`
 beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
 `vpn.rs`); `pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7). It
-refuses a bundle with a `vpn` member.
+refuses a bundle with a `vpn` member. Not built: `vpn.domain` and
+`vpn.signer`. `eva-lab.pledge` has neither, and the reader refuses both as
+unknown members until it, the example and its worked values in section 11
+change together.
 
 ## 11. The one-time code and its tag
 
@@ -663,9 +674,9 @@ made for, `vpn_request` is there exactly when that bundle has `vpn`, and its
 own clock is before the bundle's `expires`. It deletes the code after taking
 them: a second request finds none.
 
-How the certificate that is issued comes back to pledge is not specified yet.
-pledge makes no signing request yet and writes no request for a bundle with
-`vpn`.
+The certificate that is issued comes back to pledge in the VPN certificate's
+document (section 14). pledge makes no signing request yet and writes no
+request for a bundle with `vpn`.
 
 Examples: `crates/p-ledge/contrib/kim-harbor.enrolment` and, with a
 `vpn_request`, `eva-lab.enrolment`, each answering the bundle beside it.
@@ -789,3 +800,113 @@ Example: `crates/p-ledge/contrib/service-entry.json`. The entry lives in
 OpenSSH 10.5 on 2026-12-02: the example's signature verifies as written in
 point 2, its certificate is inside the signature, and it does not verify
 under `request-v1@procession`.
+
+## 14. The VPN certificate
+
+What the site project gives back for a `vpn_request` it has had signed
+(section 12): a file `<person>-<site>.vpn`, which the administrator sends the
+person by any channel, as the bundle went. pledge takes it with a command of
+`control.sock`. A certificate pledge gets at a renewal passes the same checks.
+fundament's record `vpn-segment-group-is-asked-at-issuance` (accepted
+2026-12-06) says what the certificate names; this section is what pledge
+reads of it.
+
+```json
+{"v":1,"type":"vpn-certificate","site":"lab","person":"eva","chain":["-----BEGIN CERTIFICATE-----\nMIIB...","-----BEGIN CERTIFICATE-----\nMIIB..."]}
+```
+
+The file is the document itself, one line; one line feed may end it. There
+is no envelope, no tag and no signature. None could be made, since the
+site's code is deleted when it takes the request (section 12), and none is
+needed: everything pledge acts on stands in the certificate, signed under the
+bundle's `vpn.client_ca`, over a key pledge holds. Whoever can change the file
+can withhold it, which leaves the person without a VPN, or send an older
+certificate of the person, which ends at point 6.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `v` | number | `1` |
+| `type` | string | `"vpn-certificate"` |
+| `site`, `person` | string | those of the bundle the request answered |
+| `chain` | array of two strings | the person's certificate, then the signer's intermediate that issued it, each exactly one PEM certificate. The root is not in it: pledge has it from the bundle |
+
+**When a certificate is good.** All of these. pledge takes none that fails
+one, and then changes nothing: the certificate it holds and the profiles stay.
+One function, for the document and for a renewal's answer.
+
+1. `site` and `person` are those pledge is set up for, with a bundle that has
+   `vpn`. (A renewal's answer has no document; this point is pledge's own
+   then.)
+2. The intermediate is signed by the key of `vpn.client_ca`, has basic
+   constraints that say it is a CA's, and is valid now.
+3. The person's certificate is signed by the intermediate's key, has no basic
+   constraints that say it is a CA's, and is valid now. Exactly this chain of
+   three: a certificate the root signs itself is refused.
+4. Its public key is the VPN key, compared as a P-256 point: the key of the
+   `vpn_request` pledge sent, or at a renewal the key it renews with.
+5. Its identities are as below, and there is at least one.
+6. Its start (`notBefore`) is later than that of the certificate pledge holds
+   for the key. pledge keeps that start across restarts, so an older
+   certificate is not taken back.
+
+"Valid now" allows the tolerated clock difference of section 13, point 4, at
+the start and none at the end.
+
+**The identities.** pledge reads the e-mail form names (`rfc822Name`) among
+the certificate's subject alternative names. A name whose domain is
+`vpn.domain` or ends with `.` and `vpn.domain` is an identity:
+
+- each is `<person>@<segment>.<vpn.domain>`: `<person>` letter for letter the
+  bundle's, `<segment>` one DNS label, `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`.
+  A name there of any other form (another login, two labels, upper case, the
+  domain itself) refuses the whole certificate, and pledge names it: the site
+  has issued what it must not;
+- no identity twice;
+- every other name, the person's mail among them, and every name of another
+  kind is read for nothing: it makes no profile and refuses nothing;
+- a certificate without an identity is refused: a site issues none to a
+  person no segment admits.
+
+**The profiles.** pledge writes one VPN profile per identity, from the
+identities alone: no member of the document names a segment, so a document
+cannot ask for a profile the certificate does not carry. A profile holds:
+
+| What | Value |
+|---|---|
+| the name the person sees | `<site> <segment>`, for example `lab admins` |
+| server | `vpn.server` |
+| remote identifier | `vpn.remote_id`; the server's certificate is checked under `tls_root` |
+| local identifier | the identity, `<person>@<segment>.<vpn.domain>` |
+| authentication | by certificate |
+| the identity used | the VPN key with the certificate pledge holds, one for all profiles of the site |
+
+- pledge touches only profiles it wrote, known by an identifier made of the
+  site and the segment.
+- When it takes a certificate it adds a profile for each identity that is
+  new, and removes the profile of each identity the certificate no longer
+  has, after the new certificate is in place. Names change only with a new
+  issue: a renewal keeps them (below). A person who leaves a segment's group
+  has their certificate revoked (fundament's record, Q2 a) and gets a new one
+  by enrolling again.
+- How a profile is written on a Mac and where the VPN key lies there is open:
+  the ADR draft `vpn-profiles-on-a-mac` of p-ledge (proposed).
+
+**Renewal.** At 40 of 60 days pledge renews at `vpn.signer` with the
+certificate itself, as step-ca renews: the same key, the same names, new
+dates. The answer passes points 2 to 6. What is replaced is the certificate;
+the key stays, and so do the profiles where macOS takes a renewed certificate
+over the same key without a new profile. Where it does not, pledge writes the
+site's profiles again after each renewal, as for a new certificate, and asks
+of the person what writing a profile asks (the draft says what). Which anchor
+the signer's own TLS certificate is checked under is open: fundament says
+whether it is `tls_root` or `vpn.client_ca`.
+
+**After a full expiry** the person is enrolled again (section 12, and
+`doc/a-persons-approval-keys.md`). The setup again sends a `vpn_request` over
+the VPN key pledge holds; where it holds none, because the site added its VPN
+later, it makes one, the only key a setup again makes. The answer is a
+document of this section.
+
+Not built: all of this section. The VPN key, the command that takes the file,
+the profiles and the renewal are p-ledge's (`crates/p-ledge/SPEC.md`, section
+7); the document is written by the site project.
