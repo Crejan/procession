@@ -58,17 +58,17 @@ const WORKED: [Worked; 4] = [
         file: VPN_BUNDLE,
         kind: Tagged::PledgeSetup,
         label: "pledge-setup-v1@procession",
-        length: 1739,
-        sha256: "8fcf73e16ce6b68585a2a80ac5078c43da6325019452037d4b241ba4907c6612",
-        tag: "135e12b2274f586fe061599d4ef5a20a9af8573495be1552fbcbfad5fbcd916d",
+        length: 1801,
+        sha256: "8485c4c992474aa19a33641ecdfb241ed306cf2496f1998caaf6cd5835bd05f0",
+        tag: "167797d8c529eb473fad3dd0f764c56c1af71a25821d21e7c3e8841114a79005",
     },
     Worked {
         file: VPN_REQUEST,
         kind: Tagged::Enrolment,
         label: "enrolment-v1@procession",
         length: 973,
-        sha256: "9382d74311555657875e95c93ffac5de93ecaef8a878e8a3d96d8ab225552867",
-        tag: "89368ed956e337b1275b66699620bb3c02d43e350e8600cbe32c33cd82c0d368",
+        sha256: "becca701e90020d838a8337f1952c34ee0bbc8c1dfa937608a3cc250e703156e",
+        tag: "1b82548c45a1573a23d9cfcc322103b75b772e3d47c729fc910153baf870f3e8",
     },
 ];
 
@@ -276,6 +276,16 @@ fn a_vpn_authority_is_a_ca_of_its_own() {
         ("an address", "server", "192.0.2.1".into()),
         ("a name with a port", "server", "vpn.lab.example:500".into()),
         ("no DNS name", "remote_id", "kim@example".into()),
+        ("no DNS name", "domain", "eva@vpn.lab.example".into()),
+        ("an address", "domain", "192.0.2.1".into()),
+        ("plain http", "signer", "http://signer.lab.example".into()),
+        ("no scheme", "signer", "signer.lab.example:9000".into()),
+        ("a path", "signer", "https://signer.lab.example/".into()),
+        ("credentials", "signer", "https://eva@signer.lab.example".into()),
+        ("an address", "signer", "https://192.0.2.1:9000".into()),
+        ("port 0", "signer", "https://signer.lab.example:0".into()),
+        ("no port after the colon", "signer", "https://signer.lab.example:".into()),
+        ("a signed port", "signer", "https://signer.lab.example:+9000".into()),
     ] {
         let mut doc = vpn_doc();
         doc["vpn"][member] = value.into();
@@ -287,6 +297,15 @@ fn a_vpn_authority_is_a_ca_of_its_own() {
         doc[anchor] = line.clone().into();
         let opened = SiteBundle::open(&sealed(&doc), &code());
         assert!(matches!(opened, Err(FormatError::Wrong { member: "client_ca", .. })), "{anchor}: {opened:?}");
+    }
+    let mut doc = vpn_doc();
+    doc["vpn"]["signer"] = "https://signer.lab.example".into();
+    assert!(SiteBundle::open(&sealed(&doc), &code()).is_ok(), "a signer without a port");
+    for missing in ["domain", "signer"] {
+        let mut doc = vpn_doc();
+        doc["vpn"].as_object_mut().expect("an object").remove(missing);
+        let opened = SiteBundle::open(&sealed(&doc), &code());
+        assert!(matches!(opened, Err(FormatError::Missing(m)) if m == missing), "{opened:?}");
     }
     let mut doc = vpn_doc();
     doc["vpn"]["key"] = "x".into();

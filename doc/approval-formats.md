@@ -516,10 +516,7 @@ checks the tag first and reads the document only then. The document:
 Examples: `crates/p-ledge/contrib/kim-harbor.pledge`, and `eva-lab.pledge`
 beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
 `vpn.rs`); `pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7). It
-refuses a bundle with a `vpn` member. Not built: `vpn.domain` and
-`vpn.signer`. `eva-lab.pledge` has neither, and the reader refuses both as
-unknown members until it, the example and its worked values in section 11
-change together.
+refuses a bundle with a `vpn` member.
 
 ## 11. The one-time code and its tag
 
@@ -593,10 +590,10 @@ The site bundle with a `vpn`, `crates/p-ledge/contrib/eva-lab.pledge`:
 | | |
 |---|---|
 | label | `pledge-setup-v1@procession` |
-| document's length | 1739 bytes |
-| document's SHA-256 | `8fcf73e16ce6b68585a2a80ac5078c43da6325019452037d4b241ba4907c6612` |
-| tag in hex | `135e12b2274f586fe061599d4ef5a20a9af8573495be1552fbcbfad5fbcd916d` |
-| tag in base64, the form in the file's `mac` | `E14SsidPWG/gYVmdTvWiCpr4VzSVvhVS+8v61fvNkW0=` |
+| document's length | 1801 bytes |
+| document's SHA-256 | `8485c4c992474aa19a33641ecdfb241ed306cf2496f1998caaf6cd5835bd05f0` |
+| tag in hex | `167797d8c529eb473fad3dd0f764c56c1af71a25821d21e7c3e8841114a79005` |
+| tag in base64, the form in the file's `mac` | `FneX2MUp60c/rT3Q92TFbBr3GiWCHSHnw+iEERSnkAU=` |
 
 The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enrolment`:
 
@@ -604,9 +601,9 @@ The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enro
 |---|---|
 | label | `enrolment-v1@procession` |
 | document's length | 973 bytes |
-| document's SHA-256 | `9382d74311555657875e95c93ffac5de93ecaef8a878e8a3d96d8ab225552867` |
-| tag in hex | `89368ed956e337b1275b66699620bb3c02d43e350e8600cbe32c33cd82c0d368` |
-| tag in base64, the form in the file's `mac` | `iTaO2VbjN7EnW2ZpliC7PALUPjUOhgDL4ywzzYLA02g=` |
+| document's SHA-256 | `becca701e90020d838a8337f1952c34ee0bbc8c1dfa937608a3cc250e703156e` |
+| tag in hex | `1b82548c45a1573a23d9cfcc322103b75b772e3d47c729fc910153baf870f3e8` |
+| tag in base64, the form in the file's `mac` | `G4JUjEWhVzoj2c/MMiEDt1t3Lj1Hxyn8kQFTuvhw8+g=` |
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 
@@ -815,7 +812,8 @@ reads of it.
 {"v":1,"type":"vpn-certificate","site":"lab","person":"eva","chain":["-----BEGIN CERTIFICATE-----\nMIIB...","-----BEGIN CERTIFICATE-----\nMIIB..."]}
 ```
 
-The file is the document itself, one line; one line feed may end it. There
+The file is the document itself, one line of at most 16 KiB; one line feed
+may end it. There
 is no envelope, no tag and no signature. None could be made, since the
 site's code is deleted when it takes the request (section 12), and none is
 needed: everything pledge acts on stands in the certificate, signed under the
@@ -828,7 +826,7 @@ certificate of the person, which ends at point 6.
 | `v` | number | `1` |
 | `type` | string | `"vpn-certificate"` |
 | `site`, `person` | string | those of the bundle the request answered |
-| `chain` | array of two strings | the person's certificate, then the signer's intermediate that issued it, each exactly one PEM certificate. The root is not in it: pledge has it from the bundle |
+| `chain` | array of two strings | the person's certificate, then the signer's intermediate that issued it, each exactly one PEM certificate, in which a line feed is allowed. The root is not in it: pledge has it from the bundle |
 
 **When a certificate is good.** All of these. pledge takes none that fails
 one, and then changes nothing: the certificate it holds and the profiles stay.
@@ -907,6 +905,18 @@ the VPN key pledge holds; where it holds none, because the site added its VPN
 later, it makes one, the only key a setup again makes. The answer is a
 document of this section.
 
-Not built: all of this section. The VPN key, the command that takes the file,
-the profiles and the renewal are p-ledge's (`crates/p-ledge/SPEC.md`, section
-7); the document is written by the site project.
+**Read by pledge** (`crates/p-ledge/src/vpn_certificate.rs`): the document and
+the checks of a certificate, as one function for both. The signatures it
+verifies are ECDSA, by a key on P-256 or P-384, with SHA-256 or SHA-384; a
+certificate signed otherwise fails point 2 or 3. Of a certificate it reads the
+signature, the validity, the key, the basic constraints and the e-mail form
+names, and nothing else.
+
+Examples, judged at 2026-12-10: `crates/p-ledge/contrib/eva-lab.vpn`, good
+beside `eva-lab.pledge` and `eva-lab.enrolment`, and the refused ones in
+`crates/p-ledge/contrib/vpn-refused/`, each with its fault in
+`crates/p-ledge/contrib/README.md`.
+
+Not built: the VPN key, the command that takes the file, the profiles and the
+renewal. They are p-ledge's (`crates/p-ledge/SPEC.md`, section 7); the
+document is written by the site project.

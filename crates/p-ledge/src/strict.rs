@@ -108,7 +108,21 @@ impl Members {
 
     /// A PEM block: a string whose line feeds are allowed.
     pub(crate) fn pem(&mut self, name: &'static str) -> Result<String, FormatError> {
-        self.text(name, |s| s.split('\n').all(|line| p_ermit::text::check(line).is_ok()))
+        self.text(name, clean_lines)
+    }
+
+    /// An array of exactly `N` strings, each as [`pem`](Self::pem) takes one.
+    pub(crate) fn pems<const N: usize>(&mut self, name: &'static str) -> Result<[String; N], FormatError> {
+        let rule = || wrong(name, "an array of the PEM certificates the format names, no more and no fewer");
+        let Value::Array(items) = self.take(name)? else { return Err(rule()) };
+        let items = items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(s) if clean_lines(&s) => Ok(s),
+                _ => Err(rule()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        items.try_into().map_err(|_| rule())
     }
 
     fn text(&mut self, name: &'static str, clean: impl Fn(&str) -> bool) -> Result<String, FormatError> {
@@ -164,6 +178,11 @@ impl Members {
             None => Ok(()),
         }
     }
+}
+
+/// Whether `text` is clean but for its line feeds.
+fn clean_lines(text: &str) -> bool {
+    text.split('\n').all(|line| p_ermit::text::check(line).is_ok())
 }
 
 /// Whether `name` is a site's name: `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`.
