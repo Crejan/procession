@@ -3,8 +3,9 @@
 //!
 //! `pledge serve` (the reader) reads, checks and decides. It starts a key
 //! holder as a child and talks to it over one connection of a Unix socket
-//! no path leads to (the holder's standard input is the listening end), in
-//! the protocol of `doc/holder-protocol.md`, whose examples are checked
+//! no path leads to (the holder's standard input is the listening end), or
+//! connects to the Mac holder's service (`holder_service.rs`), in the
+//! protocol of `doc/holder-protocol.md`, whose examples are checked
 //! against this code. The holder receives *what to sign, with which
 //! key, and which words to show* and signs it; it never looks inside the data.
 //! The reader never opens a key file.
@@ -717,6 +718,8 @@ pub struct HolderClient<W> {
     replies: Receiver<Option<Vec<u8>>>,
     output: W,
     child: Option<Child>,
+    /// Ends the connection to a holder that pledge did not start.
+    hang_up: Option<Box<dyn FnOnce() + Send>>,
     asks: bool,
     broken: bool,
 }
@@ -750,7 +753,7 @@ impl ChildHolder {
         let mut command = Command::new(program);
         command.arg("key-holder").arg("--keys-dir").arg(keys_dir);
         let mut client = Self::launch(command, program, sockets)?;
-        client.agree(false)?;
+        client.agree(false, None)?;
         Ok(client)
     }
 
@@ -765,7 +768,7 @@ impl ChildHolder {
         let mut command = Command::new(program);
         command.env_clear();
         let mut client = Self::launch(command, program, sockets)?;
-        client.agree(true)?;
+        client.agree(true, None)?;
         Ok(client)
     }
 
@@ -794,7 +797,27 @@ impl<W: Write> HolderClient<W> {
     /// [`Error::Holder`] if the holder does not speak this version or says that it asks.
     pub fn new<R: Read + Send + 'static>(input: R, output: W) -> Result<Self> {
         let mut client = Self::unagreed(input, output);
-        client.agree(false)?;
+        client.agree(false, None)?;
+        Ok(client)
+    }
+
+    /// A client of a holder pledge reaches without starting it (`holder_service.rs`): a holder that asks, whose
+    /// reply to the version request comes within `within`. `replies` gives each reply's message, then `None` at the
+    /// connection's end; `output` takes a request's frame up to each flush; `hang_up` ends the connection, when
+    /// the holder is taken as broken or the client is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Holder`] if no reply comes in time, or the holder does not speak this version or asks nothing.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn of_service(
+        replies: Receiver<Option<Vec<u8>>>,
+        output: W,
+        hang_up: Box<dyn FnOnce() + Send>,
+        within: Duration,
+    ) -> Result<Self> {
+        let mut client = Self { replies, output, child: None, hang_up: Some(hang_up), asks: false, broken: false };
+        client.agree(true, Some(within))?;
         Ok(client)
     }
 
@@ -809,17 +832,21 @@ impl<W: Write> HolderClient<W> {
                 }
             }
         });
-        Self { replies, output, child: None, asks: false, broken: false }
+        Self { replies, output, child: None, hang_up: None, asks: false, broken: false }
     }
 
-    /// The version exchange (protocol section 8): the holder must speak [`VERSION`] and ask as `asks`.
-    fn agree(&mut self, asks: bool) -> Result<()> {
+    /// The version exchange (protocol section 8): the holder must speak [`VERSION`] and ask as `asks`. With
+    /// `within`, no reply in that time breaks the holder.
+    fn agree(&mut self, asks: bool, within: Option<Duration>) -> Result<()> {
         let refuse = |client: &mut Self, why: String| {
             client.break_holder();
             Err(Error::Holder(why))
         };
-        let body = match self.call_frame(&Request::Version(VERSION).frame()) {
+        let body = match self.call_within(&Request::Version(VERSION).frame(), within) {
             Ok(body) => body,
+            Err(Error::Holder(why)) => {
+                return refuse(self, format!("the key holder speaks no version of the protocol: {why}"));
+            }
             Err(e) => return refuse(self, format!("the key holder speaks no version of the protocol: {e}")),
         };
         let mut reader = Reader::new(&body);
@@ -842,6 +869,9 @@ impl<W: Write> HolderClient<W> {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if let Some(hang_up) = self.hang_up.take() {
+            hang_up();
+        }
     }
 
     fn send(&mut self, frame: &[u8]) -> std::result::Result<(), Failure> {
@@ -856,8 +886,23 @@ impl<W: Write> HolderClient<W> {
     }
 
     fn call_frame(&mut self, frame: &[u8]) -> Result<Vec<u8>> {
+        self.call_within(frame, None)
+    }
+
+    fn call_within(&mut self, frame: &[u8], within: Option<Duration>) -> Result<Vec<u8>> {
         self.send(frame).map_err(|f| Error::Holder(f.text))?;
-        let Ok(Some(reply)) = self.replies.recv() else {
+        let reply = match within {
+            None => self.replies.recv().ok(),
+            Some(within) => match self.replies.recv_timeout(within) {
+                Ok(reply) => Some(reply),
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.break_holder();
+                    return Err(Error::Holder(format!("no reply within {} s", within.as_secs_f32())));
+                }
+            },
+        };
+        let Some(Some(reply)) = reply else {
             self.break_holder();
             return Err(Error::Holder("the key holder has gone".into()));
         };
@@ -1081,6 +1126,9 @@ impl<W> Drop for HolderClient<W> {
             // Do not leave a holder running, or a zombie.
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(hang_up) = self.hang_up.take() {
+            hang_up();
         }
     }
 }

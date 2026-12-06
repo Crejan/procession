@@ -43,6 +43,10 @@ pub mod enrolment;
 pub mod error;
 mod grant;
 pub mod holder;
+#[cfg(any(target_os = "macos", test))]
+mod holder_service;
+#[cfg(target_os = "macos")]
+mod holder_xpc;
 pub mod holders;
 pub mod issue;
 pub mod known_services;

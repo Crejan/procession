@@ -131,8 +131,13 @@ pub struct Config {
     /// twice, for the keys that ask and for those that do not. Without it the keys are in files.
     #[serde(default)]
     pub key_holder: Option<PathBuf>,
+    /// The Mac key holder's identifier (`adr/mac-holder-binds-each-request-to-pledge.md`): `pledge serve` connects
+    /// to its two services and starts no program. A Mac only, and never beside `key_holder`.
+    #[serde(default)]
+    pub key_holder_service: Option<String>,
     /// The program that shows a request (`doc/dialog-protocol.md`), by its absolute path. It can only decline, so it
-    /// needs a `key_holder`, whose prompt is the yes. Without it a request is asked on the terminal.
+    /// needs a `key_holder` or a `key_holder_service`, whose prompt is the yes. Without it a request is asked on the
+    /// terminal.
     #[serde(default)]
     pub dialog: Option<PathBuf>,
 }
@@ -142,6 +147,13 @@ pub struct Config {
 pub fn is_service_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `name` is a code signing identifier as the Mac key holder takes one: `[A-Za-z0-9.-]+`. It stands in
+/// quotes in the requirement pledge puts on the holder, which no such name can end.
+#[must_use]
+pub fn is_code_identifier(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 /// Whether `name` is a group's name a delegation may carry: `[A-Za-z0-9._-]+`, at most 64. A person's name is
@@ -230,10 +242,20 @@ impl Config {
                 return Err(format!("{member} is not an absolute path"));
             }
         }
-        if self.dialog.is_some() && self.key_holder.is_none() {
-            return Err(
-                "dialog needs key_holder: the dialog program can only decline, the holder's prompt is the yes".into()
-            );
+        if let Some(identifier) = &self.key_holder_service {
+            if self.key_holder.is_some() {
+                return Err("key_holder and key_holder_service are both set: pledge uses one of the two".into());
+            }
+            if !is_code_identifier(identifier) {
+                return Err(
+                    "key_holder_service is not a code signing identifier: letters, digits, dots, hyphens".into()
+                );
+            }
+        }
+        if self.dialog.is_some() && self.key_holder.is_none() && self.key_holder_service.is_none() {
+            return Err("dialog needs key_holder or key_holder_service: the dialog program can only decline, the \
+                        holder's prompt is the yes"
+                .into());
         }
         Ok(())
     }
@@ -451,6 +473,8 @@ mod tests {
         assert_eq!(config.key_holder.as_deref(), Some(Path::new("/opt/p/holder")));
         assert_eq!(config.dialog.as_deref(), Some(Path::new("/opt/p/dialog")));
         assert!(load(r#"{"key_holder":"/opt/p/holder"}"#).is_ok(), "the terminal's dialogs with the holder");
+        let service = load(r#"{"key_holder_service":"org.example.pledge-1.holder","dialog":"/opt/p/dialog"}"#);
+        assert_eq!(service.expect("loads").key_holder_service.as_deref(), Some("org.example.pledge-1.holder"));
         let empty = load("{}").expect("loads");
         assert!(empty.key_holder.is_none() && empty.dialog.is_none(), "the default: keys in files, the terminal");
         for (text, words) in [
@@ -458,6 +482,10 @@ mod tests {
             (r#"{"key_holder":"./secret-place/holder"}"#, "key_holder is not an absolute path"),
             (r#"{"key_holder":"/opt/p/holder","dialog":"secret-place/dialog"}"#, "dialog is not an absolute path"),
             (r#"{"dialog":"/opt/p/dialog"}"#, "dialog needs key_holder"),
+            (r#"{"key_holder":"/opt/p/holder","key_holder_service":"secret-place"}"#, "are both set"),
+            // It goes between quotes into the requirement on the holder: nothing may end them.
+            (r#"{"key_holder_service":"secret-place\" or anchor trusted"}"#, "not a code signing identifier"),
+            (r#"{"key_holder_service":""}"#, "not a code signing identifier"),
         ] {
             let Err(Error::Corrupt { problem, .. }) = load(text) else { panic!("{text} is refused") };
             assert!(problem.contains(words) && !problem.contains("secret-place"), "{text}: {problem}");

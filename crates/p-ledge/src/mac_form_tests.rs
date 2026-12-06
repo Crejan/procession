@@ -161,6 +161,10 @@ fn a_form_that_is_named_and_cannot_be_started_is_refused_and_keys_in_files_never
         cases.push(("the person can change it", naming(&own, None), "not by root"));
         cases.push(("the person can change the dialog", naming(silent, Some(&own)), "not by root"));
     }
+    if !cfg!(target_os = "macos") {
+        let service = Settings { key_holder_service: Some("org.example.pledge.holder".into()), ..Settings::default() };
+        cases.push(("there is no service but on a Mac", service, "key_holder_service in config.json"));
+    }
     for (what, settings, words) in cases {
         let nobody: Arc<dyn Dialogs> = Arc::new(crate::dialog::Scripted::new([]));
         let Err(error) = choose(&settings, &serve_config(&dir, nobody, Owner::Root)) else { panic!("{what}: started") };

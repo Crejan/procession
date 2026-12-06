@@ -36,6 +36,10 @@ thiserror = "2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
 
+# The event handler of a libxpc connection is a block (src/holder_xpc.rs, the Mac key holder's service).
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+
 [dev-dependencies]
 # A pseudo-terminal for the tests of what pledge does only on a terminal.
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "test-support"] }

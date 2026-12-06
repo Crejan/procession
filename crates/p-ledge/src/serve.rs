@@ -1,7 +1,7 @@
 //! `pledge serve`: the reader process, with its sockets.
 //!
-//! Starts the key holders as children, opens the record, binds `agent.sock` and
-//! `control.sock` in a directory only the person can enter, and serves them.
+//! Starts the key holders as children, or connects to the Mac holder's services, opens the record, binds
+//! `agent.sock` and `control.sock` in a directory only the person can enter, and serves them.
 //! `service.sock` is step 3.
 //!
 //! Which key holder and which dialogs it uses is what `config.json` says ([`choose`]), as it was read at the start:
@@ -83,17 +83,28 @@ pub fn trusted_program(member: &str, path: &Path, owner: Owner) -> Result<PathBu
     Ok(real)
 }
 
-/// Starts what `settings` names: without `key_holder` the holder in files and every question on the terminal, as
-/// before. With it the program is started twice, once for the keys that ask and once for the others
-/// (`adr/mac-process-split.md`); with `dialog` a request is shown by that program. What is named and cannot be
-/// used is an error: pledge then does not start, and never falls back to keys in files.
+/// Starts what `settings` names: without `key_holder` and `key_holder_service` the holder in files and every
+/// question on the terminal, as before. With `key_holder` the program is started twice, once for the keys that ask
+/// and once for the others (`adr/mac-process-split.md`); with `key_holder_service`, on a Mac, pledge connects to
+/// that holder's two services instead. With `dialog` a request is shown by that program. What is named and cannot
+/// be used is an error: pledge then does not start, and never falls back to keys in files.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] for a program that is not trusted, [`Error::Io`] or [`Error::Holder`] for a holder that
-/// cannot be started or does not agree.
+/// [`Error::Refused`] for a program that is not trusted, or a service where there is none to be had (not a Mac, a
+/// pledge no team signed); [`Error::Io`] or [`Error::Holder`] for a holder that cannot be started or reached or
+/// does not agree.
 pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
-    let Some(named) = &settings.key_holder else {
+    let (holders, dialogs) = if let Some(identifier) = &settings.key_holder_service {
+        let dialogs = dialogs_of_a_holder(settings, config)?;
+        (service_holders(identifier)?, dialogs)
+    } else if let Some(named) = &settings.key_holder {
+        let program = trusted_program("key_holder", named, config.program_owner)?;
+        let dialogs = dialogs_of_a_holder(settings, config)?;
+        let asking = ChildHolder::start(&program, &config.paths.sockets)?;
+        let quiet = ChildHolder::start(&program, &config.paths.sockets)?;
+        (Holders::two(Box::new(asking), Box::new(quiet)), dialogs)
+    } else {
         let holder = ChildHolder::spawn(&config.holder_program, &config.paths.keys(), &config.paths.sockets)?;
         return Ok(Chosen {
             holders: Holders::one(Box::new(holder)),
@@ -101,17 +112,29 @@ pub fn choose(settings: &Settings, config: &Config) -> Result<Chosen> {
             form: "files",
         });
     };
-    let program = trusted_program("key_holder", named, config.program_owner)?;
-    // Looked at before anything is started: a dialog that could never be shown is found now, not at a request.
-    let dialog = settings.dialog.as_ref().map(|named| trusted_program("dialog", named, config.program_owner));
-    let dialog = dialog.transpose()?;
-    let asking = ChildHolder::start(&program, &config.paths.sockets)?;
-    let quiet = ChildHolder::start(&program, &config.paths.sockets)?;
-    let dialogs: Arc<dyn Dialogs> = match dialog {
-        Some(program) => Arc::new(ProcessDialogs::beside(program, Arc::clone(&config.dialogs))),
-        None => Arc::clone(&config.dialogs),
-    };
-    Ok(Chosen { holders: Holders::two(Box::new(asking), Box::new(quiet)), dialogs, form: "holder" })
+    Ok(Chosen { holders, dialogs, form: "holder" })
+}
+
+/// How the person is asked beside a key holder that asks. A dialog program is looked at before a holder is started
+/// or reached: one that could never be shown is found now, not at a request.
+fn dialogs_of_a_holder(settings: &Settings, config: &Config) -> Result<Arc<dyn Dialogs>> {
+    let Some(named) = &settings.dialog else { return Ok(Arc::clone(&config.dialogs)) };
+    let program = trusted_program("dialog", named, config.program_owner)?;
+    Ok(Arc::new(ProcessDialogs::beside(program, Arc::clone(&config.dialogs))))
+}
+
+/// The two holders behind the services of the Mac holder `identifier`.
+#[cfg(target_os = "macos")]
+fn service_holders(identifier: &str) -> Result<Holders> {
+    crate::holder_service::start(&crate::holder_xpc::Mac, identifier, crate::holder_service::START_WAIT)
+}
+
+/// There is no such service but on a Mac.
+#[cfg(not(target_os = "macos"))]
+fn service_holders(_: &str) -> Result<Holders> {
+    Err(Error::Refused(
+        "key_holder_service in config.json: the key holder service is a Mac's; there is none here".into(),
+    ))
 }
 
 /// Seconds of wall clock between two trims of the record while `pledge serve` runs; start counts as one.
@@ -186,7 +209,8 @@ pub fn run(config: Config) -> Result<()> {
     check_socket_dir_fits(&config.paths.sockets)?;
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
-    eprintln!("{}", if settings.key_holder.is_some() { HOLDER_NOTICE } else { WARNING });
+    let asks = settings.key_holder.is_some() || settings.key_holder_service.is_some();
+    eprintln!("{}", if asks { HOLDER_NOTICE } else { WARNING });
     ensure_socket_dir(&config.paths.sockets, settings.service_group.is_some())?;
     let (record, _) = Record::open(&config.paths.record(), system_clock())?;
     let agent_socket =

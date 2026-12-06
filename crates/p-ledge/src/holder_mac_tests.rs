@@ -68,7 +68,7 @@ fn unagreed(program: &Path) -> ChildHolder {
 /// A client of a new holder, which says that it asks.
 fn holder() -> Option<ChildHolder> {
     let mut client = unagreed(&program()?);
-    client.agree(true).expect("the version and that it asks");
+    client.agree(true, None).expect("the version and that it asks");
     Some(client)
 }
 
@@ -83,10 +83,10 @@ fn system(domain: &str, code: i64, text: &str) -> Failure {
 #[test]
 fn a_holder_that_asks_is_used_only_where_one_is_expected() {
     let Some(program) = program() else { return };
-    assert!(unagreed(&program).agree(false).is_err(), "asks, and none that asks was expected");
+    assert!(unagreed(&program).agree(false, None).is_err(), "asks, and none that asks was expected");
     let mut client = unagreed(&program);
     assert!(client.list().is_err(), "before the version is agreed");
-    client.agree(true).expect("agreed");
+    client.agree(true, None).expect("agreed");
     for purpose in KeyPurpose::ALL.into_iter().filter(|p| *p != KeyPurpose::NotKept) {
         let other = if purpose.fitting() == Protection::None { Protection::Presence } else { Protection::None };
         assert!(client.create(KeyType::EcdsaP256, b"", other, purpose).is_err(), "{purpose:?} with {other:?}");
