@@ -8,8 +8,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,7 @@ use crate::site_bundle::SiteBundle;
 use crate::terminal::Typed;
 use crate::testing::{Rig, TestDir, write_settings};
 use crate::vpn::VpnRequest;
+use crate::vpn_profile::Host;
 
 const CODE: &str = "TEST-CODE-ONLY-2345";
 const EXAMPLE: &[u8] = include_bytes!("../contrib/kim-harbor.pledge");
@@ -1434,10 +1435,62 @@ fn take(rig: &Rig, file: &[u8]) -> Value {
     call(rig, "vpn.certificate", &json!({"file": STANDARD.encode(file)}))
 }
 
-/// A pledge set up from a bundle with a VPN: its key made, its bundle kept.
+/// The machine of a test, which logs what pledge asks of it.
+#[derive(Clone, Default)]
+struct FakeMac {
+    mac: bool,
+    refuse_trust: bool,
+    fail_open: bool,
+    log: Arc<Mutex<Vec<String>>>,
+    trusted: Arc<AtomicBool>,
+}
+
+impl FakeMac {
+    fn a_mac() -> Self {
+        Self { mac: true, ..Self::default() }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().expect("log").clone()
+    }
+}
+
+impl Host for FakeMac {
+    fn writes_profiles(&self) -> bool {
+        self.mac
+    }
+
+    fn ipsec_trusts(&self, _root: &Path) -> Result<bool, String> {
+        self.log.lock().expect("log").push("verify".into());
+        Ok(self.trusted.load(Ordering::SeqCst))
+    }
+
+    fn trust_for_ipsec(&self, root: &Path) -> Result<(), String> {
+        let file = fs::read_to_string(root).expect("the root's file");
+        self.log.lock().expect("log").push(format!("trust {file}"));
+        if self.refuse_trust {
+            return Err("authorization was denied".into());
+        }
+        self.trusted.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn open(&self, profile: &Path) -> Result<(), String> {
+        self.log.lock().expect("log").push(format!("open {}", profile.display()));
+        if self.fail_open { Err("no such application".into()) } else { Ok(()) }
+    }
+}
+
+/// A pledge set up from a bundle with a VPN, on a machine that is no Mac: its key made, its bundle kept.
 fn with_vpn() -> (Rig, Pki, PathBuf) {
+    with_vpn_on(FakeMac::default())
+}
+
+/// [`with_vpn`] on `host`.
+fn with_vpn_on(host: FakeMac) -> (Rig, Pki, PathBuf) {
     let pki = Pki::new();
-    let rig = Rig::new([YES]);
+    let mut rig = Rig::new([YES]);
+    Arc::get_mut(&mut rig.shared).expect("not shared yet").host = Box::new(host);
     assert_eq!(setup(&rig, &vpn_bundle_of(&pki))["result"], "ok");
     stop(&rig);
     let key = rig.dir.path().join("vpn/key.pk8");
@@ -1552,4 +1605,354 @@ fn without_a_vpn_of_a_bundle_or_with_a_key_holder_the_command_takes_nothing() {
         assert_eq!(error(&take(&rig, &file)), "not-built");
         assert_eq!(state(&rig), before);
     }
+}
+
+/// A property list as pledge writes it, read back.
+#[derive(Debug, Clone, PartialEq)]
+enum Plist {
+    Text(String),
+    Integer(i64),
+    Flag(bool),
+    Data(String),
+    Dict(Vec<(String, Plist)>),
+    Array(Vec<Plist>),
+}
+
+impl Plist {
+    fn get(&self, key: &str) -> &Plist {
+        let Self::Dict(members) = self else { panic!("not a dict: {self:?}") };
+        let found: Vec<&Plist> = members.iter().filter(|(name, _)| name == key).map(|(_, value)| value).collect();
+        assert_eq!(found.len(), 1, "{key} is there {} times in {self:?}", found.len());
+        found[0]
+    }
+
+    fn has(&self, key: &str) -> bool {
+        matches!(self, Self::Dict(members) if members.iter().any(|(name, _)| name == key))
+    }
+
+    fn text(&self) -> &str {
+        let Self::Text(text) = self else { panic!("not a string: {self:?}") };
+        text
+    }
+
+    fn items(&self) -> &[Plist] {
+        let Self::Array(items) = self else { panic!("not an array: {self:?}") };
+        items
+    }
+}
+
+/// Reads the property list in `text`: an error of its XML is a failure of the test.
+fn parse_plist(text: &str) -> Plist {
+    use quick_xml::events::Event;
+    enum Frame {
+        Dict(Vec<(String, Plist)>, Option<String>),
+        Array(Vec<Plist>),
+    }
+    let (mut reader, mut stack, mut root) = (quick_xml::Reader::from_str(text), Vec::<Frame>::new(), None);
+    let mut buffer = String::new();
+    let mut add = |stack: &mut Vec<Frame>, value: Plist| match stack.last_mut() {
+        Some(Frame::Dict(members, key)) => members.push((key.take().expect("a key before its value"), value)),
+        Some(Frame::Array(items)) => items.push(value),
+        None => root = Some(value),
+    };
+    loop {
+        match reader.read_event().expect("well-formed XML") {
+            Event::Eof => break,
+            Event::Start(e) => {
+                buffer.clear();
+                match e.name().into_inner() {
+                    "dict" => stack.push(Frame::Dict(Vec::new(), None)),
+                    "array" => stack.push(Frame::Array(Vec::new())),
+                    _ => {}
+                }
+            }
+            Event::Empty(e) => {
+                let flag = match e.name().into_inner() {
+                    "true" => true,
+                    "false" => false,
+                    other => panic!("an empty element {other:?}"),
+                };
+                add(&mut stack, Plist::Flag(flag));
+            }
+            Event::Text(t) => buffer.push_str(&t.into_inner()),
+            Event::End(e) => {
+                let name = e.name().into_inner().to_owned();
+                match name.as_str() {
+                    "key" => match stack.last_mut() {
+                        Some(Frame::Dict(_, key)) => *key = Some(buffer.clone()),
+                        _ => panic!("a key outside a dict"),
+                    },
+                    "string" => add(&mut stack, Plist::Text(buffer.clone())),
+                    "integer" => add(&mut stack, Plist::Integer(buffer.trim().parse().expect("an integer"))),
+                    "data" => add(&mut stack, Plist::Data(buffer.split_whitespace().collect())),
+                    "dict" => match stack.pop() {
+                        Some(Frame::Dict(members, None)) => add(&mut stack, Plist::Dict(members)),
+                        _ => panic!("a dict that does not end"),
+                    },
+                    "array" => match stack.pop() {
+                        Some(Frame::Array(items)) => add(&mut stack, Plist::Array(items)),
+                        _ => panic!("an array that does not end"),
+                    },
+                    _ => {}
+                }
+                buffer.clear();
+            }
+            _ => {}
+        }
+    }
+    assert!(stack.is_empty());
+    root.expect("a property list")
+}
+
+fn profile_of(rig: &Rig) -> (Plist, String) {
+    let text = fs::read_to_string(rig.dir.path().join("vpn/harbor.mobileconfig")).expect("the profile");
+    (parse_plist(&text), text)
+}
+
+#[test]
+fn on_a_mac_the_certificate_gets_one_profile_with_a_payload_per_identity_and_is_handed_over() {
+    let host = FakeMac::a_mac();
+    let (rig, pki, key) = with_vpn_on(host.clone());
+    let records = rig.record().len();
+    let reply = take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS, USERS]));
+    assert_eq!(reply["result"], "ok", "{reply}");
+    let data = &reply["data"];
+    let profile_file = rig.dir.path().join("vpn/harbor.mobileconfig");
+    assert_eq!(
+        (&data["profiles"], &data["profile_file"], &data["opened"], &data["trusted"]),
+        (&json!("written"), &json!(profile_file.to_str()), &json!(true), &json!(true))
+    );
+    let told = data["told"].as_array().expect("told").iter().map(|l| l.as_str().expect("line")).collect::<Vec<_>>();
+    assert!(told.iter().any(|line| line.contains("not verified")), "{told:?}");
+    assert!(told.iter().all(|line| !line.contains('\u{2014}')), "{told:?}");
+
+    // The server's root is trusted for the IPsec policy, once, before the person is shown the profile.
+    assert_eq!(
+        host.log(),
+        ["verify".to_owned(), format!("trust {TLS_ROOT}"), format!("open {}", profile_file.display())]
+    );
+
+    // What the profile says: the profile of the site, its identity, then a service per identity in the certificate's
+    // order, each of which names the identity and sends its own local identifier.
+    let (profile, text) = profile_of(&rig);
+    assert_eq!(fs::metadata(&profile_file).expect("meta").permissions().mode() & 0o7777, 0o600);
+    assert_eq!(
+        [
+            profile.get("PayloadType").text(),
+            profile.get("PayloadIdentifier").text(),
+            profile.get("PayloadScope").text(),
+            profile.get("PayloadDisplayName").text(),
+            profile.get("PayloadDescription").text()
+        ],
+        ["Configuration", "pledge.vpn.harbor", "User", "harbor VPN", "Written by pledge for kim at harbor."]
+    );
+    assert_eq!(profile.get("PayloadRemovalDisallowed"), &Plist::Flag(false));
+    let payloads = profile.get("PayloadContent").items();
+    assert_eq!(payloads.len(), 3);
+    let identity = &payloads[0];
+    assert_eq!(identity.get("PayloadType").text(), "com.apple.security.pkcs12");
+    assert_eq!(identity.get("PayloadIdentifier").text(), "pledge.vpn.harbor.identity");
+    assert_eq!(identity.get("PayloadCertificateFileName").text(), "kim-harbor.p12");
+    let password = identity.get("Password").text().to_owned();
+    assert!(password.len() == 32 && password.bytes().all(|b| b.is_ascii_alphanumeric()), "{password}");
+    let mut uuids = vec![profile.get("PayloadUUID").text().to_owned(), identity.get("PayloadUUID").text().to_owned()];
+    for (service, (name, segment)) in payloads[1..].iter().zip([(ADMINS, "admins"), (USERS, "users")]) {
+        let ike = service.get("IKEv2");
+        assert_eq!(
+            [
+                service.get("PayloadType").text(),
+                service.get("PayloadIdentifier").text(),
+                service.get("UserDefinedName").text(),
+                service.get("VPNType").text(),
+                ike.get("LocalIdentifier").text(),
+                ike.get("RemoteAddress").text(),
+                ike.get("RemoteIdentifier").text(),
+                ike.get("AuthenticationMethod").text(),
+                ike.get("CertificateType").text(),
+                ike.get("PayloadCertificateUUID").text(),
+            ],
+            [
+                "com.apple.vpn.managed",
+                &format!("pledge.vpn.harbor.segment.{segment}"),
+                &format!("harbor {segment}"),
+                "IKEv2",
+                name,
+                vpn()["server"].as_str().expect("server"),
+                vpn()["remote_id"].as_str().expect("remote_id"),
+                "Certificate",
+                "ECDSA256",
+                identity.get("PayloadUUID").text(),
+            ]
+        );
+        assert_eq!(ike.get("ExtendedAuthEnabled"), &Plist::Integer(0));
+        // The gateway's proposals are macOS's own, and no root is made trusted for everything.
+        assert!(!ike.has("IKESecurityAssociationParameters") && !ike.has("ChildSecurityAssociationParameters"));
+        assert!(!ike.has("ServerCertificateCommonName"));
+        uuids.push(service.get("PayloadUUID").text().to_owned());
+    }
+    assert!(!text.contains("com.apple.security.root") && !text.contains("BEGIN CERTIFICATE"), "{text}");
+    let distinct: std::collections::BTreeSet<_> = uuids.iter().collect();
+    assert_eq!(distinct.len(), 4, "{uuids:?}");
+
+    // The password is in the profile and nowhere else: not in the record, not in what status reads, not in the answer.
+    let record = rig.record();
+    assert_eq!(record.len(), records + 2);
+    assert_eq!(
+        (&record[records]["event"], &record[records + 1]["event"], &record[records + 1]["identities"]),
+        (&json!("vpn-certificate-taken"), &json!("vpn-profile-written"), &json!([ADMINS, USERS]))
+    );
+    let dir = rig.dir.path().join("vpn");
+    for name in ["profile.json", "certificate.json", "site.json", "tls-root.pem"] {
+        let kept = fs::read_to_string(dir.join(name)).expect("file");
+        assert!(!kept.contains(&password), "{name}");
+        assert_eq!(fs::metadata(dir.join(name)).expect("meta").permissions().mode() & 0o7777, 0o600, "{name}");
+    }
+    assert!(!record.iter().any(|entry| entry.to_string().contains(&password)));
+    assert!(!reply.to_string().contains(&password));
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["certificate.json", "harbor.mobileconfig", "key.pk8", "profile.json", "site.json", "tls-root.pem"]
+    );
+
+    // A later certificate replaces the profile whole, with new UUIDs and a new password; the root is trusted already.
+    let again = take(&rig, &pki.file(&key, "harbor", 12, &[USERS]));
+    assert_eq!(again["result"], "ok", "{again}");
+    let (second, _) = profile_of(&rig);
+    let services = second.get("PayloadContent").items();
+    assert_eq!(services.len(), 2, "the segment the certificate no longer names has no payload");
+    assert_eq!(services[1].get("PayloadIdentifier").text(), "pledge.vpn.harbor.segment.users");
+    assert_ne!(services[0].get("Password").text(), password);
+    assert_ne!(second.get("PayloadUUID").text(), uuids[0]);
+    assert_eq!(second.get("PayloadIdentifier").text(), "pledge.vpn.harbor");
+    assert_eq!(host.log().iter().filter(|call| call.starts_with("trust")).count(), 1);
+    assert_eq!(host.log().iter().filter(|call| call.starts_with("open")).count(), 2);
+
+    // What `pledge status` says: when it was written and for which certificate.
+    let status = call(&rig, "status", &json!({}))["data"].clone();
+    assert_eq!(status["vpn"]["profile"]["certificate_from"], json!("2027-01-12T00:00:00Z"), "{}", status["vpn"]);
+    assert_eq!(status["vpn"]["profile"]["identities"], json!([USERS]));
+    assert_eq!(status["vpn"]["certificate_from"], status["vpn"]["profile"]["certificate_from"]);
+    let line = crate::status::text(&status);
+    assert!(
+        line.lines().any(|l| l.starts_with("vpn: harbor: profile written ")
+            && l.ends_with("for the certificate from 2027-01-12T00:00:00Z: kim@users.vpn.harbor.example")),
+        "{line}"
+    );
+}
+
+/// The PKCS#12 in the profile opens with the password written beside it, and holds the key that the certificate is over.
+/// `PLEDGE_REQUIRE_OPENSSL=1` makes a missing `openssl` a failure.
+#[test]
+fn the_pkcs12_of_the_profile_opens_with_its_password_and_its_key_is_the_certificates() {
+    use std::process::{Command, Stdio};
+    let (rig, pki, key) = with_vpn_on(FakeMac::a_mac());
+    assert_eq!(take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS]))["result"], "ok");
+    let (profile, _) = profile_of(&rig);
+    let identity = &profile.get("PayloadContent").items()[0];
+    let (Plist::Data(encoded), password) = (identity.get("PayloadContent"), identity.get("Password").text()) else {
+        panic!("no data")
+    };
+    let work = rig.dir.path().join("p12");
+    fs::create_dir(&work).expect("dir");
+    fs::write(work.join("identity.p12"), STANDARD.decode(encoded).expect("base64")).expect("write");
+    let openssl = |args: &[&str]| {
+        Command::new("openssl")
+            .args(args)
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| out.stdout)
+    };
+    let pass = format!("pass:{password}");
+    let Some(keys) = openssl(&["pkcs12", "-in", "identity.p12", "-passin", &pass, "-nodes", "-nocerts"]) else {
+        assert!(std::env::var_os("PLEDGE_REQUIRE_OPENSSL").is_none(), "openssl is required and does not work");
+        eprintln!("SKIPPED: openssl is not there");
+        return;
+    };
+    fs::write(work.join("key.pem"), keys).expect("write");
+    let leaf = openssl(&["pkcs12", "-in", "identity.p12", "-passin", &pass, "-clcerts", "-nokeys"]).expect("the leaf");
+    fs::write(work.join("leaf.pem"), leaf).expect("write");
+    let all = openssl(&["pkcs12", "-in", "identity.p12", "-passin", &pass, "-nokeys"]).expect("the certificates");
+    assert_eq!(String::from_utf8_lossy(&all).matches("BEGIN CERTIFICATE").count(), 2, "the leaf and the intermediate");
+    let from_key = openssl(&["pkey", "-in", "key.pem", "-pubout"]).expect("the key's public half");
+    let from_certificate = openssl(&["x509", "-in", "leaf.pem", "-pubkey", "-noout"]).expect("the certificate's key");
+    assert_eq!(String::from_utf8_lossy(&from_key), String::from_utf8_lossy(&from_certificate));
+    // And that is the VPN key pledge holds.
+    let held = openssl(&["pkey", "-inform", "DER", "-in", key.to_str().expect("path"), "-pubout"]).expect("held");
+    assert_eq!(String::from_utf8_lossy(&held), String::from_utf8_lossy(&from_key));
+    // Another password opens nothing.
+    assert!(openssl(&["pkcs12", "-in", "identity.p12", "-passin", "pass:wrong", "-nodes"]).is_none());
+}
+
+#[test]
+fn a_profile_that_cannot_be_opened_or_trusted_is_told_to_the_person_and_the_certificate_stays_taken() {
+    let host = FakeMac { refuse_trust: true, fail_open: true, ..FakeMac::a_mac() };
+    let (rig, pki, key) = with_vpn_on(host.clone());
+    let reply = take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS]));
+    assert_eq!(reply["result"], "ok", "{reply}");
+    let data = &reply["data"];
+    assert_eq!(
+        (&data["profiles"], &data["opened"], &data["trusted"]),
+        (&json!("written"), &json!(false), &json!(false))
+    );
+    let told = data["told"].as_array().expect("told").iter().map(|l| l.as_str().expect("line")).collect::<Vec<_>>();
+    let path = rig.dir.path().join("vpn/harbor.mobileconfig");
+    assert!(told.iter().any(|l| l.contains("no such application") && l.contains("could not open")), "{told:?}");
+    assert!(told.iter().any(|l| l.contains(path.to_str().expect("path"))), "{told:?}");
+    assert!(told.iter().any(|l| l.contains("not trusted yet") && l.contains("authorization was denied")), "{told:?}");
+    // The profile and the certificate are there all the same.
+    assert!(path.exists());
+    assert_eq!(error(&take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS]))), "not-newer");
+}
+
+#[test]
+fn a_profile_that_cannot_be_written_leaves_the_certificate_untaken_so_that_the_same_file_can_be_taken_again() {
+    let (rig, pki, key) = with_vpn_on(FakeMac::a_mac());
+    let file = pki.file(&key, "harbor", 10, &[ADMINS]);
+    // A directory where the profile goes: the file cannot replace it.
+    let blocker = rig.dir.path().join("vpn/harbor.mobileconfig");
+    fs::create_dir(&blocker).expect("dir");
+    let before = files(&rig.dir.path().join("vpn"));
+    assert_eq!(error(&take(&rig, &file)), "unavailable");
+    assert_eq!(files(&rig.dir.path().join("vpn")), before);
+    assert!(!rig.dir.path().join("vpn/certificate.json").exists());
+    fs::remove_dir(&blocker).expect("removed");
+    assert_eq!(take(&rig, &file)["result"], "ok");
+    assert!(rig.dir.path().join("vpn/certificate.json").exists());
+}
+
+#[test]
+fn where_no_profile_is_written_the_certificate_is_kept_and_status_says_so() {
+    let host = FakeMac::default();
+    let (rig, pki, key) = with_vpn_on(host.clone());
+    let reply = take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS]));
+    assert_eq!((&reply["result"], &reply["data"]["profiles"]), (&json!("ok"), &json!("not-built")));
+    assert!(host.log().is_empty(), "nothing was asked of the machine: {:?}", host.log());
+    let names: Vec<String> = fs::read_dir(rig.dir.path().join("vpn"))
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|name| !name.ends_with(".mobileconfig") && name != "profile.json"), "{names:?}");
+    let line = crate::status::text(&call(&rig, "status", &json!({}))["data"]);
+    assert!(line.contains("vpn: harbor: profiles are written on a Mac only\n"), "{line}");
+}
+
+#[test]
+fn status_has_no_vpn_line_for_a_pledge_set_up_without_one_and_says_none_written_on_a_mac() {
+    let rig = Rig::new([YES]);
+    assert_eq!(setup(&rig, &bundle())["result"], "ok");
+    stop(&rig);
+    let data = call(&rig, "status", &json!({}))["data"].clone();
+    assert!(data["vpn"].is_null());
+    assert!(!crate::status::text(&data).contains("vpn:"));
+    let (rig, ..) = with_vpn_on(FakeMac::a_mac());
+    let line = crate::status::text(&call(&rig, "status", &json!({}))["data"]);
+    assert!(line.contains("vpn: harbor: no certificate taken yet\n"), "{line}");
 }

@@ -923,8 +923,10 @@ Built: the command `vpn.certificate` of `control.sock` takes the file, passes it
 through this function against the VPN key pledge holds and the bundle's `vpn`
 (which a setup keeps), keeps the chain and the start of the person's
 certificate in the state directory, so that point 6 holds across restarts, and
-answers that the profiles are not built (`crates/p-ledge/SPEC.md`, section 7).
-Not built: the VPN key with a key holder, the profiles (the next piece: a
-configuration profile per site) and the renewal. They are p-ledge's
+on a Mac writes the site's configuration profile for it and hands it to the
+person (`crates/p-ledge/SPEC.md`, section 7; not run on a Mac yet). A profile
+written for a certificate replaces the earlier one of the site, so the profile
+of an identity the certificate no longer has goes with it. Not built: the VPN
+key with a key holder, what ends a VPN key, and the renewal. They are p-ledge's
 (`crates/p-ledge/SPEC.md`, sections 2 and 7); the document is written by the
 site project.

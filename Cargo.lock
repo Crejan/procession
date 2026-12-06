@@ -3471,6 +3471,7 @@ dependencies = [
  "p-act",
  "p-age",
  "p-ermit",
+ "quick-xml",
  "rcgen",
  "ring",
  "rustls",

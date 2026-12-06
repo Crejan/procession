@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::paths::check_private;
 use crate::shared::Shared;
 use crate::vpn_key::{DIR_NAME, FILE_NAME, VpnKey, is_there};
-use crate::vpn_state::{CERTIFICATE_FILE, kept, site_of};
+use crate::vpn_state::{CERTIFICATE_FILE, PROFILE_FILE, kept, site_of};
 
 /// Whether a VPN key lies in the state directory `state`, whatever it is: a first setup takes none that is there.
 ///
@@ -62,11 +62,14 @@ fn unavailable(what: &str, e: &dyn std::fmt::Display) -> Code {
     Code::Unavailable
 }
 
-/// The names in `vpn/` that hold the key, what pledge kept for it and a profile written with it. `site.json` is the
-/// bundle's, not the key's: it stays. The IPsec trust in `tls_root` stays too.
+/// The names in `vpn/` that hold the key, what pledge kept for it and a profile written with it, with what status says
+/// of the profile. `site.json` is the bundle's, not the key's: it stays. The IPsec trust in `tls_root` stays too, and
+/// so does the copy of that root which `security` read.
 fn ends_with_the_key(name: &str) -> bool {
     name == CERTIFICATE_FILE
         || name == format!("{CERTIFICATE_FILE}.new")
+        || name == PROFILE_FILE
+        || name == format!("{PROFILE_FILE}.new")
         || name == format!("{FILE_NAME}.new")
         || name.contains(".mobileconfig")
 }

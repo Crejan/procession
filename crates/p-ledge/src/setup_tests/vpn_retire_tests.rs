@@ -32,9 +32,10 @@ fn vpn_files(rig: &Rig) -> Vec<String> {
 #[test]
 fn retiring_the_vpn_key_deletes_it_with_what_pledge_kept_for_it_asks_once_and_is_recorded() {
     let (rig, pki, key) = with_certificate([YES]);
-    // A profile file and the leftovers of a write that did not end: all of them hold or follow the key.
+    // A profile file, what status says of it and the leftovers of a write that did not end: all of them hold or follow
+    // the key.
     let dir = rig.dir.path().join("vpn");
-    for name in ["harbor.mobileconfig", "key.pk8.new"] {
+    for name in ["harbor.mobileconfig", "profile.json", "key.pk8.new"] {
         fs::write(dir.join(name), b"x").expect("write");
         fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o600)).expect("chmod");
     }

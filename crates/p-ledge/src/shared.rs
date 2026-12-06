@@ -149,6 +149,8 @@ pub struct Shared {
     pub dialog_timeout: Duration,
     /// The clock.
     pub clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
+    /// The machine, as far as a VPN profile needs it: whether profiles are written, `security` and `open`.
+    pub host: Box<dyn crate::vpn_profile::Host>,
     /// Requests, delegations, answers.
     pub approvals: Approvals,
     /// Where private temporary directories are made (for issuing): a directory only the person can enter.
@@ -243,6 +245,7 @@ impl Shared {
             known_hosts: parts.known_hosts,
             dialog_timeout: LOGIN_DIALOG,
             clock: Box::new(system_clock),
+            host: Box::new(crate::vpn_profile::System),
             approvals,
             work_dir: parts.work_dir,
             agent_socket: parts.agent_socket,

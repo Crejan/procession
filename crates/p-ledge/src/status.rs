@@ -35,8 +35,34 @@ pub fn of(shared: &Shared) -> Value {
         "agent_socket": shared.agent_socket.to_str(),
         "purposes": PURPOSES.map(|name| purpose(shared, name)),
         "delegations": {"active": active, "all": delegations.len()},
+        "vpn": vpn(shared),
         "keys": shared.keys.read().map_or(0, |keys| keys.len()),
         "programs": shared.policy.lock().map_or(0, |policy| policy.programs().count()),
+    })
+}
+
+/// The VPN of the bundle pledge was set up with, and the profile it wrote for it; `null` where it was set up with no
+/// VPN. What cannot be read is `problem`.
+fn vpn(shared: &Shared) -> Value {
+    let state = shared.state_dir();
+    let site = match crate::vpn_state::site_of(state) {
+        Ok(Some(site)) => site,
+        Ok(None) => return Value::Null,
+        Err(e) => return json!({"problem": e.to_string()}),
+    };
+    let profile = match crate::vpn_state::written(state) {
+        Ok(Some(w)) => json!({
+            "written": w.written.to_string(), "certificate_from": w.not_before.to_string(), "identities": w.identities,
+        }),
+        Ok(None) => Value::Null,
+        Err(e) => json!({"problem": e.to_string()}),
+    };
+    let certificate = crate::vpn_state::kept(state).ok().flatten().map(|held| held.not_before.to_string());
+    json!({
+        "site": site.site,
+        "writes_profiles": shared.host.writes_profiles(),
+        "certificate_from": certificate,
+        "profile": profile,
     })
 }
 
@@ -130,6 +156,7 @@ pub fn text(data: &Value) -> String {
         out.push_str(&line);
         out.push('\n');
     }
+    out.push_str(&vpn_text(&data["vpn"], &or));
     let services = data["services"].as_array().map_or(&[][..], Vec::as_slice);
     out.push_str(if services.is_empty() { "services of the site: none known\n" } else { "services of the site:\n" });
     for service in services {
@@ -152,4 +179,41 @@ pub fn text(data: &Value) -> String {
     }
     out.push_str(&format!("delegations: {} active of {}\n", data["delegations"]["active"], data["delegations"]["all"]));
     out
+}
+
+/// The line about the VPN, if the bundle had one.
+fn vpn_text(vpn: &Value, or: &dyn Fn(&Value, &str) -> String) -> String {
+    if vpn.is_null() {
+        return String::new();
+    }
+    if !vpn["problem"].is_null() {
+        return format!("vpn: cannot be read: {}\n", or(&vpn["problem"], "?"));
+    }
+    let site = or(&vpn["site"], "?");
+    let profile = &vpn["profile"];
+    if !profile["problem"].is_null() {
+        return format!("vpn: the profile record cannot be read: {}\n", or(&profile["problem"], "?"));
+    }
+    if profile.is_null() {
+        let why = if vpn["writes_profiles"] == true {
+            match vpn["certificate_from"].as_str() {
+                Some(_) => "none written for the certificate pledge holds",
+                None => "no certificate taken yet",
+            }
+        } else {
+            "profiles are written on a Mac only"
+        };
+        return format!("vpn: {site}: {why}\n");
+    }
+    let names: Vec<String> = profile["identities"].as_array().into_iter().flatten().map(|name| or(name, "?")).collect();
+    let from = or(&profile["certificate_from"], "?");
+    let stale = match vpn["certificate_from"].as_str() {
+        Some(held) if held != from => "; a later certificate was taken since, with no profile for it",
+        _ => "",
+    };
+    format!(
+        "vpn: {site}: profile written {} for the certificate from {from}: {}{stale}\n",
+        or(&profile["written"], "?"),
+        names.join(", ")
+    )
 }

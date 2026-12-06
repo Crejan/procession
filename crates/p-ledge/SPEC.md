@@ -34,11 +34,10 @@ and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
 is the hand check for it). Not built: who a program is from its code
 signature, a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
-request in the enrolment request, and the command that takes the VPN
-certificate up to the profiles are built, and so is what ends the VPN key
-(sections 2 and 7); not built are the VPN key with a key holder, the profiles
-(the next piece) and the renewal. The
-name is a working name.
+request in the enrolment request, the command that takes the VPN certificate
+and, on a Mac, the profile it writes are built, and so is what ends the VPN key
+(sections 2 and 7); not built are the VPN key with a key holder and the renewal.
+The profile has been checked on no Mac (section 7). The name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -78,8 +77,9 @@ keys in files it is the one key pledge makes in its own process, not through
 the key holder: ECDSA P-256, kept as PKCS#8 in `vpn/key.pk8` in the state
 directory (0600 in a directory of mode 0700, written atomically and synced).
 It signs its own signing request and nothing else; the renewal, which is not
-built, will be its second use. Beside it pledge keeps two files of the VPN (the
-last paragraph of section 7). It is no purpose of `pledge keys`, is not in
+built, will be its second use. On a Mac its bytes go into the PKCS#12 of the
+VPN profile (section 7), which is the only other place they are read for. Beside
+it pledge keeps files of the VPN (the last paragraph of section 7). It is no purpose of `pledge keys`, is not in
 `own-keys.json`, is offered on no socket, and is never printed or copied. Its
 point is none of the four approval keys'. pledge makes it at a setup from a
 bundle with `vpn` where it holds none, and never over a file that is there (a
@@ -105,7 +105,8 @@ another's request; and pledge deletes no key by itself.
 no arguments) retires it, while `pledge serve` runs: after one presence check
 that names the site and says that the VPN key is deleted, and under the lock
 that every key is made and retired under, it deletes the certificate pledge
-keeps for it and its start (`vpn/certificate.json`), a profile file, and last
+keeps for it and its start (`vpn/certificate.json`), a profile file and what
+status says of it (`vpn/profile.json`), and last
 `vpn/key.pk8`, so that a failure in between leaves a key that can be retired
 again; then it records `vpn-key-retired` (section 6) and says, on the command's
 terminal, that the profile `<site> VPN` is to be removed in System Settings on a
@@ -730,8 +731,11 @@ key that was retired has one event `vpn-key-retired`: the site, where
 `vpn/site.json` names it, and whether a certificate was kept for it. A VPN
 certificate that was taken has one event `vpn-certificate-taken`: site, person,
 the fingerprint of the person's certificate as `openssl x509 -fingerprint
--sha256` prints it, its start and end, and its identities. No entry holds the
-one-time code or a tag made with it, a certificate or a key.
+-sha256` prints it, its start and end, and its identities. On a Mac the profile
+written for it has one event `vpn-profile-written` after that one: site, person,
+the same fingerprint, the certificate's start, and the identities it names. No
+entry holds the one-time code or a tag made with it, a certificate, a key or the
+password of a profile.
 
 A service entry that is taken has one event `service-entry-taken`: host, name,
 url, the fingerprints of the host's and the service's key, `at`, and the hash of
@@ -999,18 +1003,74 @@ setup writes `vpn/` under:
    holds and the start of the certificate kept for that key. The answers are
    `other-site`, `other-person`, `not-newer` (check 6) and `bad-vpn-certificate`
    for any other fault; the terminal of `pledge serve` names the check;
-4. writes `vpn/certificate.json`, 0600, atomically and synced: the chain in
+4. on a Mac, writes the profile (below) first, so that a profile that cannot be
+   written leaves the certificate untaken and the same file can be taken again
+   (`unavailable`);
+5. writes `vpn/certificate.json`, 0600, atomically and synced: the chain in
    DER, base64, the point of the key, the start and the end. Then the event
    `vpn-certificate-taken` (section 6);
-5. answers `ok` with the site, the person, the start and end, the identities
-   and `"profiles": "not-built"`: no profile is written, and the answer says
-   so.
+6. on a Mac, keeps what `pledge status` says of the profile (`vpn/profile.json`),
+   makes the event `vpn-profile-written`, lets go of the lock, and hands the
+   profile over (below);
+7. answers `ok` with the site, the person, the start and end and the identities,
+   and `"profiles"`: `"not-built"` on a machine that is no Mac, where the
+   terminal says that profiles are written on a Mac only, else `"written"`
+   with `profile_file`, `opened`, `trusted` and `told`, the lines the person is
+   told, which the terminal of `pledge serve` shows too.
 
 A file that fails anything changes no file and makes no entry. The start is
 read from `vpn/certificate.json` at each command, so an older certificate is
 refused after a restart too, and a certificate kept for another key than the one
-pledge holds is not the one check 6 speaks of. Not built: the profiles, with
-which the answer will say what was written; the renewal.
+pledge holds is not the one check 6 speaks of. Not built: the renewal, and
+`pledge vpn profile`, which opens the file again.
+
+**The VPN profile (on a Mac).** After a certificate is taken pledge serve writes
+`vpn/<site>.mobileconfig`, 0600, atomically and synced, replaced whole at each
+write (`src/vpn_profile.rs`, `src/pkcs12.rs`; ADR `vpn-profiles-on-a-mac`,
+"The profile (P4)"): an unsigned property list with the profile, the identity as
+a PKCS#12 payload and one IKEv2 payload per identity of the certificate, in its
+order, whose `LocalIdentifier` is the identity, with new UUIDs at each write.
+The PKCS#12 holds the VPN key (read from `vpn/key.pk8`, with its mode checked as
+every read of it) and the person's certificate, with the intermediate beside
+them; both bags are `pbeWithSHAAnd3-KeyTripleDES-CBC`, the MAC SHA-1, 2048
+iterations. Its password is 32 characters of `[A-Za-z0-9]` from the system's
+random source, new at each write, written in the file and nowhere else, never
+printed, kept in no other file, and not in the record. The 3DES is `src/des.rs`:
+no crate that makes this form is in the workspace's lock file; it is held to the
+published block vector and to `openssl enc` and `openssl pkcs12` in its tests.
+
+Then pledge hands the profile over, with no lock held, since the first step asks
+the person: it writes the broker's `tls_root` to `vpn/tls-root.pem` and asks
+`/usr/bin/security verify-cert -c <that file> -p ipsec -q`; where the root is
+not trusted for the IPsec policy it runs `/usr/bin/security add-trusted-cert -r
+trustRoot -p ipsec -k ~/Library/Keychains/login.keychain-db <that file>`, which
+makes macOS ask the person, for at most five minutes. It trusts the root for
+the IPsec policy and no other. Then `/usr/bin/open <the profile>`, which lists
+it in System Settings. Programs run without a shell and with a time limit. A
+step that fails does not undo the others: the words name what failed and why
+(the trust is not given, or `open` did not list the profile and the file's
+path is given to double-click), and the certificate and the profile stay.
+
+`pledge status` shows `vpn`: the site, whether this machine writes profiles, the
+start of the certificate pledge holds, and the profile last written (when, the
+start of the certificate it was written for, its identities), read from
+`vpn/profile.json`; as a line `vpn: <site>: profile written <time> for the
+certificate from <start>: <identities>`, with a note where a later certificate
+has no profile. There is no line for a pledge set up without a VPN.
+
+*Not verified.* No Mac ran any of this. The property list, the PKCS#12 and the
+order of what is written are checked here, the PKCS#12 by `openssl` (strict mode
+`PLEDGE_REQUIRE_OPENSSL=1`, which makes a missing `openssl` a failure and not a
+skipped test) and the property list by an XML parser; the three programs of the
+Mac are run against a stand-in that logs the calls. The hand checks of the ADR
+that this piece's code is for: M1 (that `open` lists the profile, where in System
+Settings, which the words name as the places of macOS 13 to 15 by Apple's
+documentation; that the PKCS#12 with this password and a PKCS#8 key from ring
+installs), M2 and M5 (the services, the replaced profile), M3 (that the flags of
+`security` above do what the ADR says: `verify-cert` exits non-zero for a root
+not trusted for IPsec, `add-trusted-cert` with `-p ipsec` leaves every other
+policy alone, and the server is refused before and trusted after), M4, M7 and
+M8 (the keychain's copy).
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed

@@ -50,3 +50,5 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 # The VPN's CA, the signer's intermediate and a person's certificate over the VPN key pledge made, for the command that
 # takes the certificate. Already in the workspace's lock file.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Reads the VPN profile back, as a property list, to check what pledge wrote. Already in the workspace's lock file.
+quick-xml = "0.42"
