@@ -276,10 +276,10 @@ mod tests {
                 Served::LetsGo => self.link.deliver(Event::End(End::Interrupted)),
                 Served::Silent => {}
                 Served::Holder { team, identifier } => {
-                    let body = match Request::parse(&frame[4..]) {
-                        Some(Request::Version(_)) => version_body(VERSION, true),
-                        Some(Request::List) => list_body(&[]),
-                        other => panic!("not asked of this model: {other:?}"),
+                    let reply = match Request::parse(&frame[4..]) {
+                        Some(Request::Version(_)) => message::frame(0, &version_body(VERSION, true)),
+                        Some(Request::List) => message::frame(0, &list_body(&[])),
+                        _ => message::frame(1, b"not in this model"),
                     };
                     // The record's text, "pledge's side", for the signature this holder has.
                     let holds = format!(
@@ -287,7 +287,7 @@ mod tests {
                          certificate leaf[subject.OU] = \"{team}\" and identifier \"{identifier}\""
                     );
                     if self.link.requirement == holds {
-                        self.link.deliver(Event::Data(&message::frame(0, &body)));
+                        self.link.deliver(Event::Data(&reply));
                     } else {
                         self.link.deliver(Event::End(End::Requirement));
                     }
