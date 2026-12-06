@@ -813,13 +813,13 @@ reads of it.
 ```
 
 The file is the document itself, one line of at most 16 KiB; one line feed
-may end it. There
-is no envelope, no tag and no signature. None could be made, since the
-site's code is deleted when it takes the request (section 12), and none is
-needed: everything pledge acts on stands in the certificate, signed under the
-bundle's `vpn.client_ca`, over a key pledge holds. Whoever can change the file
-can withhold it, which leaves the person without a VPN, or send an older
-certificate of the person, which ends at point 6.
+may end it. There is no envelope, no tag and no signature. None could be
+made, since the site's code is deleted when it takes the request (section
+12), and none is needed: everything pledge acts on stands in the
+certificate, signed under the bundle's `vpn.client_ca`, over a key pledge
+holds. Whoever can change the file can withhold it, which leaves the person
+without a VPN, or send an older certificate of the person, which ends at
+point 6.
 
 | Member | Type | Meaning |
 |---|---|---|
