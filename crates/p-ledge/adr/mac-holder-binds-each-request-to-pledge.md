@@ -1,8 +1,8 @@
 ---
 id: mac-holder-binds-each-request-to-pledge
 title: On a Mac the key holder is a launchd service in an app-like bundle with a Developer ID provisioning profile, reached over XPC, and keeps its items in the data protection keychain; XPC delivers only what a sender satisfying pledge's code signing requirement sent, and pledge checks the holder's the same way
-date: 2026-12-03
-status: proposed
+date: 2026-12-06
+status: accepted
 supersedes: [mac-holder-answers-only-an-allowed-caller, mac-key-handles-and-the-identity-on-the-same-mac]
 ---
 
@@ -33,6 +33,10 @@ with a code signing requirement on the peer, the holder a `launchd`
 service). The designer recommended b, with c as the fallback.
 
 ### Decided
+
+The operator accepted this record on 2026-12-06, as the mayor relayed it:
+
+> Q1 a, the draft is accepted as it stands (procession 8c1be16)
 
 The operator decided on 2026-12-03, 19:09 UTC, verbatim:
 

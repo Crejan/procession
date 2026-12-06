@@ -2,7 +2,8 @@
 id: mac-holder-answers-only-an-allowed-caller
 title: On a Mac the key holder answers only pledge, identified by the audit token of the process that connects, with no list that grows
 date: 2026-12-03
-status: accepted
+status: superseded
+superseded-by: mac-holder-binds-each-request-to-pledge
 ---
 
 # On a Mac the key holder answers only pledge, identified by the audit token of the process that connects, with no list that grows
