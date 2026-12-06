@@ -22,10 +22,10 @@ License: MIT OR Apache-2.0.
 
 Status: `p-reserve-core` holds the named outcomes, the freshness bands, the
 ledger with its Prometheus textfile, the health rule, the start marker of a
-writing job, the engine trait and the read-only engine on `rustic_core`
-(`snapshots`, `list`, `dump`, `restore`; behind the cargo feature
+writing job, the engine trait and the engine on `rustic_core`
+(`snapshots`, `list`, `dump`, `restore`, `backup` of a tree, and `reprovision`; behind the cargo feature
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
-`preserve snapshots`, `ls` and `restore` work in a build with the engine, and
+`preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
 `preserve catalog` lists the verbs. No other verb does anything, the desktop
 app has no window.
 
@@ -126,7 +126,7 @@ Implemented, with tests:
   A failure keeps the last success so the pair ages; a deferred run is never
   a success, but it starts the grace period of a pair that has none yet; a
   pair leaves only when it is no longer declared.
-- **`Engine`**: an opened repository: `snapshots`, `list`, `dump` and `restore`.
+- **`Engine`**: an opened repository: `snapshots`, `list`, `dump`, `restore` and `backup` of a tree.
 - **`Run`**: how one run of one pair ended. A snapshot with unreadable files
   is `incomplete`, never `ok`, and `Run::stored` is the one place that says so;
   the run over several sources is the worst of its sources' outcomes
@@ -260,11 +260,58 @@ directory, whose contents are restored into it).
 | 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused) |
 | 4 | usage error |
 
+### Writing to a repository
+
+`preserve run` and `preserve reprovision` write to a repository. Like the reading verbs they open it
+themselves (no daemon), through `RusticEngine`, and read the password only from the target's `password_file`.
+Before either starts, the markers of jobs that began and never ended become `interrupted` ledger entries, and
+a marker of its own is written and locked for the life of the job (`p_reserve_core::marker`); the ledger is
+written once before anything is backed up, so that a ledger that cannot be written stops the run before it
+stores anything.
+
+The configuration gains `[[source]]` (`name`, by the same rule as every name, and `path`, an absolute
+directory without `..`) and `marker_dir` (an absolute path; by default `markers` next to the ledger). A
+`[[pair]]` names a declared source and a declared target; `run` backs up every declared pair, one after the
+other:
+
+- The engine's `backup` stores a snapshot of the directory, tagged with the source's name, and reports the
+  snapshot, the bytes it added, how many files it holds and how many entries it could not read. An entry that
+  cannot be read is left out and counted, and the snapshot is stored: the run is `incomplete`, never `ok`
+  (`Run::stored`). The latest snapshot of the same host and path is the parent, so a second backup stores
+  what changed.
+- The repository is opened for each pair. An engine's index is the one of its opening and does not hold what
+  its own backup stored, so a second backup through the same engine would store its blobs again: the engine
+  refuses it (`failed`), and `run` opens the repository again per pair.
+- Every pair gets a ledger entry, saved as soon as the pair is done. A pair that cannot start (a password
+  file that is refused, a repository that is not there, a wrong password, a tree that is not there) is
+  recorded with its outcome, keeps its last success so that it ages, and the next pair goes on. The marker
+  ends with the last of them.
+- Exit codes of `run`: 0 every pair stored a clean snapshot; 1 the worst is a snapshot with entries that
+  could not be read (`incomplete`); 3 some pair stored none, and the worst outcome is named; 4 usage error.
+  `--format json` gives one `run` record: the worst outcome and per pair `source`, `target`, `outcome`,
+  `added_bytes`, `unreadable` and the `snapshot` id when one was stored; the engine's own words go to
+  stderr in text output and never into the JSON.
+
+`preserve reprovision <target>` makes the repository of a target when it is **proven absent**, and
+otherwise writes nothing. Proven absent is all of: the repository's `config` is not there; no key, snapshot,
+index or pack file is there; the repository's directory holds nothing at all or is not there. A location
+that cannot be looked at is not proven absent: an unreachable server, a refused host key or key, a
+directory that cannot be read, a path that is no directory are `failed`, and nothing is made ("could not
+tell" is never "empty", as in fundament). A config lost beside surviving files, or a directory with
+other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
+opening it or trying the password. Restoring a seed is not built. The job's marker covers the
+declared pairs of the target and no ledger entry is written. Exit 0 for `initialised` and `exists`, 3 for a
+failure, 4 usage. Over SFTP the same rules are `p_reserve_core::rustic::reprovision_sftp`, tested against a
+local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
+
+Not built: a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
+server only through the library, not the command line, until the setup record's part is built), a lock
+that keeps two runs of one ledger apart, a deadline per pair, an exclude list, retention.
+
 To come, in the order of "Order of work":
 
-- The engine on `rustic_core`: open, snapshots, list, dump, restore; then
-  backup, forget and prune, check.
-- Sources: tree, snapshot (through a platform seam), dump command with a
+- The engine on `rustic_core`: forget and prune, check.
+- Sources: snapshot (through a platform seam), dump command with a
   guard file.
 - Policy: retention; the schedule and its gates. Every gate defaults to
   defer on ambiguous input.
@@ -467,7 +514,9 @@ single core and loses the open index.
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget
-   and prune; check. From here a repository can switch its writer.
+   and prune; check. From here a repository can switch its writer. (Backup of a tree,
+   `preserve run` and `reprovision` are built, tested against local repositories and, for the library,
+   against a local `sshd`; not run on a Mac.)
 7. **Schedule and gates.**
 8. **The desktop app**, read-only views first.
 9. Platform seams for secrets as each front end needs them; the bound key

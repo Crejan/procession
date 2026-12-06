@@ -1,8 +1,11 @@
 #!/bin/sh
-# The operator's hand test of preserve's SFTP backend on a Mac, as one run with one log: what only a Mac shows, which
-# is Apple's own ssh and sshd under the backend. It runs the backend's integration test (tests/sftp.rs of
-# p-reserve-core) against an sshd it starts as you, on a port of its own, in a work directory of its own, with
-# throwaway keys. Nothing is installed, nothing outside the work directory and the log is written, and your
+# The operator's hand test of preserve's SFTP backend and of its writing verbs on a Mac, as one run with one log: what
+# only a Mac shows, which is Apple's own ssh and sshd under the backend, and a tree of a Mac file system backed up,
+# recorded and restored. It runs the backend's integration test (tests/sftp.rs of p-reserve-core, which also makes a
+# repository and backs up a tree over SFTP) against an sshd it starts as you, on a port of its own, in a work
+# directory of its own, with throwaway keys; then `preserve run` and `preserve reprovision` as processes
+# (tests/run.rs of p-reserve) against a repository in the work directory. Nothing is installed, nothing outside the
+# work directory and the log is written, and your
 # ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
 # minutes, a few GB in the work directory); no other step needs a quiet machine.
 #
@@ -130,14 +133,35 @@ note "--- end of cargo test (exit code $STATUS)"
 check "cargo test exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
 for t in \
   a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_key \
+  a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where_absence_is_not_proven \
   a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_stays_as_it_was \
   an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_means_no_key \
   the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one; do
   if grep -q "^test $t \.\.\. ok" "$WORK/cargo.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
-if grep -q SKIPPED "$WORK/cargo.out"; then r=1; else r=0; fi
-check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" | head -n 2 | tr '\n' ' ')"
+# 5b. preserve run and preserve reprovision as processes, on this Mac's file system (the engine and its test helper).
+note "--- cargo test, preserve run and reprovision"
+(
+  cd "$ROOT" &&
+    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve --features engine-tests --test run -- --test-threads=1 --nocapture
+) >"$WORK/run.out" 2>&1
+STATUS=$?
+cat "$WORK/run.out" >>"$LOG"
+note "--- end of cargo test (exit code $STATUS)"
+check "cargo test of preserve run and reprovision exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+for t in \
+  a_run_stores_the_tree_records_the_pair_and_leaves_no_marker_and_what_it_stored_restores \
+  a_pair_that_fails_is_named_and_recorded_and_does_not_stop_the_others \
+  a_job_that_began_and_never_ended_is_found_at_the_next_run_and_recorded_as_interrupted \
+  reprovision_makes_the_repository_once_and_does_not_guess_where_it_cannot_tell; do
+  if grep -q "^test $t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
+  check "test $t" "$r" "did not pass"
+done
+
+if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out"; then r=1; else r=0; fi
+check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" | head -n 2 | tr '\n' ' ')"
 
 # 6. What the run must not leave or change.
 if [ -f "$KH" ]; then AFTER=$(shasum -a 256 <"$KH"); else AFTER=absent; fi

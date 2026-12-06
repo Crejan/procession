@@ -175,9 +175,9 @@ fn emit<T: Serialize>(out: &mut impl Write, kind: &'static str, body: T) -> std:
 }
 
 /// Why a verb did not finish: the outcome, in words for a log.
-struct Failure {
-    outcome: Outcome,
-    detail: String,
+pub(crate) struct Failure {
+    pub(crate) outcome: Outcome,
+    pub(crate) detail: String,
 }
 
 impl From<EngineError> for Failure {
@@ -186,7 +186,7 @@ impl From<EngineError> for Failure {
     }
 }
 
-fn plain(detail: impl Into<String>) -> Failure {
+pub(crate) fn plain(detail: impl Into<String>) -> Failure {
     Failure { outcome: Outcome::NotRun, detail: p_reserve_core::text::for_log(&detail.into()) }
 }
 
@@ -194,14 +194,14 @@ fn plain(detail: impl Into<String>) -> Failure {
 pub const HAS_ENGINE: bool = cfg!(feature = "engine-rustic");
 
 #[cfg(feature = "engine-rustic")]
-fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<dyn Engine>, Failure> {
+pub(crate) fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<dyn Engine>, Failure> {
     use p_reserve_core::rustic::{Location, RusticEngine};
     let location = Location { repository: target.repository.clone(), options: target.options.clone() };
     Ok(Box::new(RusticEngine::open(&location, password)?))
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-fn engine(_target: &crate::config::TargetConfig, _password: &str) -> Result<Box<dyn Engine>, Failure> {
+pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> Result<Box<dyn Engine>, Failure> {
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 

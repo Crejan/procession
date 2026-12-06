@@ -72,11 +72,31 @@ pub struct RestoreSummary {
     pub bytes: u64,
 }
 
+/// What a backup stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSummary {
+    /// The id of the snapshot that was stored.
+    pub snapshot: String,
+    /// Bytes the backup added to the repository (data and trees, before packing).
+    pub added_bytes: u64,
+    /// Files and directories of the tree that could not be read and are not in the snapshot.
+    pub unreadable: u64,
+    /// Files the snapshot holds.
+    pub files: u64,
+}
+
+impl BackupSummary {
+    /// The ledger's word for this backup: a snapshot with unreadable files is `incomplete`, never `ok`.
+    pub fn run(&self) -> crate::ledger::Run {
+        crate::ledger::Run::stored(self.added_bytes, self.unreadable)
+    }
+}
+
 /// An opened repository.
 ///
-/// Reading and restoring is all there is so far; backup, forget, prune and
-/// check join it as the engine behind them is built. A snapshot is named by
-/// its id, an unambiguous prefix of it, or `latest`.
+/// Reading, restoring and the backup of a tree; forget, prune and check join
+/// them as the engine behind them is built. A snapshot is named by its id, an
+/// unambiguous prefix of it, or `latest`.
 pub trait Engine {
     /// The snapshots, oldest first.
     fn snapshots(&self) -> Result<Vec<Snapshot>, EngineError>;
@@ -96,4 +116,14 @@ pub trait Engine {
     /// `destination` (which must not exist). `destination` must be absolute.
     /// Nothing existing is overwritten or deleted.
     fn restore(&self, snapshot: &str, path: &str, destination: &Path) -> Result<RestoreSummary, EngineError>;
+
+    /// Store a snapshot of the directory `tree` (absolute, on this machine) and tag it with `tags`. A later
+    /// backup of the same tree reads the latest snapshot of the same host and path as its parent, so only
+    /// what changed is stored again. The tree is read and never changed. A file that cannot be read is left
+    /// out of the snapshot and counted in `unreadable`; the snapshot is stored all the same.
+    ///
+    /// The engine's index is that of its opening: it does not hold what a backup stored, so a snapshot made
+    /// through an engine is read, and another backup is made, only after the repository is opened again. An
+    /// engine that has made a backup refuses another (`failed`).
+    fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
 }

@@ -386,6 +386,31 @@ impl SftpBackend {
         }
     }
 
+    /// How many entries the repository's directory holds, `.` and `..` not counted; `None` if there is no
+    /// such directory. Anything but "no such file" is an error: a directory that could not be looked at is
+    /// not an empty one.
+    pub fn entries_in_root(&self) -> RusticResult<Option<usize>> {
+        let dir = if self.root.is_empty() { ".".to_owned() } else { self.root.clone() };
+        let mut fs = self.sftp().fs();
+        let at = dir.clone();
+        self.block(async move {
+            let opened = match fs.open_dir(&at).await {
+                Ok(d) => d,
+                Err(e) if not_found(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let mut listing = Box::pin(opened.read_dir());
+            let mut count = 0usize;
+            while let Some(entry) = listing.next().await {
+                if !matches!(entry?.filename().to_str(), Some("." | "..")) {
+                    count += 1;
+                }
+            }
+            Ok(Some(count))
+        })
+        .map_err(|e| self.fail("Looking at the repository's directory failed in the backend.", &dir, e))
+    }
+
     fn path(&self, tpe: FileType, id: &Id) -> String {
         let hex = id.to_hex();
         match tpe {

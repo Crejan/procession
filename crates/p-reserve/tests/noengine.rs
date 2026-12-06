@@ -22,7 +22,13 @@ fn the_repository_verbs_say_this_build_has_no_engine() {
         &format!("[[target]]\nname = \"t\"\nrepository = \"/nowhere\"\npassword_file = \"{}\"\n", pw.display()),
         0o644,
     );
-    for args in [&["snapshots", "t"][..], &["ls", "t", "latest"], &["restore", "t", "latest", "/a", "--to", "/tmp/x"]] {
+    for args in [
+        &["snapshots", "t"][..],
+        &["ls", "t", "latest"],
+        &["restore", "t", "latest", "/a", "--to", "/tmp/x"],
+        &["run"],
+        &["reprovision", "t"],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_preserve"))
             .args(args)
             .args(["--config", config.to_str().unwrap()])

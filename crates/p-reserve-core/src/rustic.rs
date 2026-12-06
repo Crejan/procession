@@ -1,26 +1,28 @@
 //! The engine on `rustic_core`: one opened repository, answering many
 //! questions from the index it loaded once.
 //!
-//! Nothing here writes to a repository. Opening takes the repository's
-//! location (a local path, or a `rustic_backend` scheme with its options) and
-//! the password, which the caller reads from a 0600 file or the key store;
-//! this module never sees where it came from.
+//! Opening takes the repository's location (a local path, or a `rustic_backend` scheme with its options) and
+//! the password, which the caller reads from a 0600 file or the key store; this module never sees where it
+//! came from. What writes: [`Engine::backup`] stores a snapshot of a tree, and [`reprovision`] initialises
+//! a repository that is proven absent. Nothing else here writes to a repository.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use rustic_backend::BackendOptions;
 use rustic_core::repofile::{Node as RepoNode, NodeType};
 use rustic_core::{
-    Credentials, IndexedFullStatus, LocalDestination, LsOptions, Repository, RepositoryBackends, RepositoryOptions,
-    RestoreOptions, RusticError,
+    BackupOptions, ConfigOptions, Credentials, FileType, IndexedFullStatus, KeyOptions, LocalDestination, LsOptions,
+    PathList, ReadBackend, Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError,
+    SnapshotOptions,
 };
 
-use crate::engine::{Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
+use crate::engine::{BackupSummary, Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
 use crate::outcome::Outcome;
 use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
 
@@ -43,6 +45,8 @@ impl Location {
 /// An open repository with its index in memory.
 pub struct RusticEngine {
     repo: Repository<IndexedFullStatus>,
+    /// A backup was made through this engine: its index predates that backup's blobs and trees.
+    backed_up: AtomicBool,
 }
 
 impl std::fmt::Debug for RusticEngine {
@@ -53,6 +57,17 @@ impl std::fmt::Debug for RusticEngine {
 
 fn fail(outcome: Outcome, detail: impl AsRef<str>) -> EngineError {
     EngineError { outcome, detail: crate::text::for_log(detail.as_ref()) }
+}
+
+/// The connection of [`RusticEngine::open_sftp`] and [`reprovision_sftp`], its refusals named.
+fn connect(options: &SftpOptions) -> Result<SftpBackend, EngineError> {
+    SftpBackend::connect(options).map_err(|e| {
+        let outcome = match e.failure {
+            SftpFailure::Options | SftpFailure::Spawn => Outcome::NotRun,
+            _ => Outcome::Failed,
+        };
+        fail(outcome, e.to_string())
+    })
 }
 
 /// What a rustic error is called. Only the kinds that mean something to a
@@ -77,14 +92,7 @@ impl RusticEngine {
     /// pinned one or the connection does not come up. A connection that does not come up is `not-run` where
     /// an option was refused or `ssh` could not be started, and `failed` otherwise, with ssh's words.
     pub fn open_sftp(options: &SftpOptions, password: &str) -> Result<RusticEngine, EngineError> {
-        let backend = SftpBackend::connect(options).map_err(|e| {
-            let outcome = match e.failure {
-                SftpFailure::Options | SftpFailure::Spawn => Outcome::NotRun,
-                _ => Outcome::Failed,
-            };
-            fail(outcome, e.to_string())
-        })?;
-        let backends = RepositoryBackends::new(Arc::new(backend), None);
+        let backends = RepositoryBackends::new(Arc::new(connect(options)?), None);
         Self::open_backends(&backends, password)
     }
 
@@ -97,7 +105,7 @@ impl RusticEngine {
         }
         let repo =
             repo.open(&Credentials::password(password)).map_err(|e| named(&e))?.to_indexed().map_err(|e| named(&e))?;
-        Ok(RusticEngine { repo })
+        Ok(RusticEngine { repo, backed_up: AtomicBool::new(false) })
     }
 
     /// `snapshot` and `path` as rustic's `id:path`, with `path` made relative
@@ -187,6 +195,136 @@ impl Engine for RusticEngine {
         self.repo.restore(plan, &options, ls, &local).map_err(|e| named(&e))?;
         Ok(summary)
     }
+
+    fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
+        if self.backed_up.load(Ordering::Relaxed) {
+            return Err(fail(
+                Outcome::Failed,
+                "this engine has made a backup and its index does not hold what that stored: open the repository again",
+            ));
+        }
+        if !tree.is_absolute() || tree.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(fail(Outcome::Failed, "the tree must be an absolute path without `..`"));
+        }
+        match std::fs::metadata(tree) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(fail(Outcome::Failed, "the tree is not a directory")),
+            Err(e) => return Err(fail(Outcome::Failed, format!("cannot look at the tree: {e}"))),
+        }
+        let text = tree.to_str().ok_or_else(|| fail(Outcome::Failed, "the tree is not UTF-8"))?;
+        let paths = PathList::from_string(text)
+            .map_err(|e| named(&e))?
+            .sanitize()
+            .map_err(|e| fail(Outcome::Failed, e.to_string()))?;
+        let mut options = SnapshotOptions::default();
+        for tag in tags {
+            options = options.add_tags(tag).map_err(|e| named(&e))?;
+        }
+        let snapshot = options.to_snapshot().map_err(|e| named(&e))?;
+        // set before the backup, not after: one that fails half-way has stored blobs this index lacks as well
+        self.backed_up.store(true, Ordering::Relaxed);
+        let stored = self.repo.backup(&BackupOptions::default(), &paths, snapshot).map_err(|e| named(&e))?;
+        let summary =
+            stored.summary.as_ref().ok_or_else(|| fail(Outcome::Failed, "the stored snapshot has no summary"))?;
+        Ok(BackupSummary {
+            snapshot: stored.id.to_hex().to_string(),
+            added_bytes: summary.data_added,
+            unreadable: summary.error_count,
+            files: summary.total_files_processed,
+        })
+    }
+}
+
+/// What [`reprovision`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reprovisioned {
+    /// The location held nothing: a repository was made.
+    Initialised,
+    /// The location holds a repository's config already: nothing was written, and the password was not tried.
+    Exists,
+}
+
+/// How many entries a directory holds; `None` if it is not there. A directory that cannot be looked at is an
+/// error, never an empty one.
+fn entries_in(dir: &Path) -> Result<Option<usize>, EngineError> {
+    let listing = match std::fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(Outcome::Failed, format!("cannot look at the repository's directory: {e}"))),
+    };
+    let mut count = 0;
+    for entry in listing {
+        entry.map_err(|e| fail(Outcome::Failed, format!("cannot look at the repository's directory: {e}")))?;
+        count += 1;
+    }
+    Ok(Some(count))
+}
+
+/// Initialise the repository at `location` with `password`, only if it is proven absent: its `config` is not
+/// there, and neither is anything else of a repository (keys, snapshots, index, data), and its directory
+/// holds nothing at all or is not there. A location that cannot be looked at (unreachable, refused, not a
+/// directory) is not proven absent: it is `failed`, and nothing is written. Where a repository is there,
+/// nothing is written either ([`Reprovisioned::Exists`]).
+pub fn reprovision(location: &Location, password: &str) -> Result<Reprovisioned, EngineError> {
+    let mut options = BackendOptions::default().repository(location.repository.as_str());
+    options.options = location.options.clone();
+    let backends = options.to_backends().map_err(|e| named(&e))?;
+    // A plain path is a directory this process can look at itself; other schemes only through the backend.
+    let local = location.repository.starts_with('/').then(|| PathBuf::from(&location.repository));
+    let entries = local.map(|dir| move || entries_in(&dir));
+    reprovision_backends(&backends, password, entries.as_ref().map(|f| f as &dyn Fn() -> _))
+}
+
+/// [`reprovision`] on an SFTP server, through [`SftpBackend`]; the connection's refusals are named as
+/// [`RusticEngine::open_sftp`] names them.
+pub fn reprovision_sftp(options: &SftpOptions, password: &str) -> Result<Reprovisioned, EngineError> {
+    let backend = Arc::new(connect(options)?);
+    let probe = backend.clone();
+    let entries = move || probe.entries_in_root().map_err(|e| named(&e));
+    reprovision_backends(&RepositoryBackends::new(backend, None), password, Some(&entries))
+}
+
+fn reprovision_backends(
+    backends: &RepositoryBackends,
+    password: &str,
+    entries: Option<&dyn Fn() -> Result<Option<usize>, EngineError>>,
+) -> Result<Reprovisioned, EngineError> {
+    let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| named(&e))?;
+    match repo.config_id() {
+        Ok(Some(_)) => return Ok(Reprovisioned::Exists),
+        Ok(None) => {}
+        Err(e) => return Err(named(&e)),
+    }
+    let refuse = |what: &str, count: usize| {
+        fail(
+            Outcome::Failed,
+            format!(
+                "no repository config, but {count} {what}: a lost config beside surviving files, or the wrong \
+                 place. Nothing is initialised over it"
+            ),
+        )
+    };
+    let backend = backends.repository();
+    for (tpe, what) in [
+        (FileType::Key, "keys"),
+        (FileType::Snapshot, "snapshot files"),
+        (FileType::Index, "index files"),
+        (FileType::Pack, "pack files"),
+    ] {
+        let held = backend.list(tpe).map_err(|e| named(&e))?.len();
+        if held > 0 {
+            return Err(refuse(what, held));
+        }
+    }
+    if let Some(entries) = entries
+        && let Some(held) = entries()?
+        && held > 0
+    {
+        return Err(refuse("entries in its directory", held));
+    }
+    repo.init(&Credentials::password(password), &KeyOptions::default(), &ConfigOptions::default())
+        .map_err(|e| named(&e))?;
+    Ok(Reprovisioned::Initialised)
 }
 
 /// A destination is absolute, and either does not exist or is an empty
@@ -445,6 +583,183 @@ mod tests {
         engine.restore("latest", &inside(f, ""), &scratch.join("r")).unwrap();
         drop(engine);
         assert_eq!(tree_listing(&f.repo), before);
+    }
+
+    fn is_root() -> bool {
+        // SAFETY: `geteuid` has no arguments and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// A throwaway repository made through `reprovision`, opened for writing.
+    fn made(dir: &Path) -> (PathBuf, RusticEngine) {
+        let repo = dir.join("repo");
+        let location = Location::local(repo.to_str().unwrap());
+        assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
+        (repo, RusticEngine::open(&location, PASSWORD).unwrap())
+    }
+
+    #[test]
+    fn reprovision_makes_a_repository_where_there_is_none_and_leaves_one_that_is_there_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // not there, and an empty directory: both are proven absent
+        let empty = root.join("empty");
+        mkdir(&empty).unwrap();
+        for repo in [root.join("not-there-yet"), empty] {
+            let location = Location::local(repo.to_str().unwrap());
+            assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
+            assert!(RusticEngine::open(&location, PASSWORD).unwrap().snapshots().unwrap().is_empty());
+        }
+        // a repository that is there is not written to, and its password is not asked for
+        let repo = root.join("not-there-yet");
+        let before = tree_listing(&repo);
+        let location = Location::local(repo.to_str().unwrap());
+        assert_eq!(reprovision(&location, "not the password").unwrap(), Reprovisioned::Exists);
+        assert_eq!(tree_listing(&repo), before);
+    }
+
+    #[test]
+    fn reprovision_writes_nothing_where_absence_is_not_proven() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut cases: Vec<(&str, PathBuf)> = Vec::new();
+        // a config lost beside what survives of a repository
+        let lost = root.join("lost-config");
+        mkdir_all(lost.join("keys")).unwrap();
+        put(lost.join("keys").join("a".repeat(64)), "x").unwrap();
+        cases.push(("keys beside no config", lost));
+        // a directory that holds something else: the wrong place
+        let wrong = root.join("wrong-place");
+        mkdir(&wrong).unwrap();
+        put(wrong.join("notes.txt"), "mine").unwrap();
+        cases.push(("a stray file", wrong));
+        // not a directory at all
+        let file = root.join("a-file");
+        put(&file, "mine").unwrap();
+        cases.push(("a regular file", file));
+        // a directory that cannot be looked at is not an empty one
+        let closed = root.join("closed");
+        mkdir(&closed).unwrap();
+        let closed_at_all = !is_root();
+        if closed_at_all {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+            cases.push(("a directory nobody may read", closed.clone()));
+        } else {
+            eprintln!("SKIPPED the unreadable directory case: running as root reads any directory");
+        }
+        for (what, path) in &cases {
+            let err = reprovision(&Location::local(path.to_str().unwrap()), PASSWORD).unwrap_err();
+            assert_eq!(err.outcome, Outcome::Failed, "{what}: {err}");
+        }
+        if closed_at_all {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(fs::read(root.join("wrong-place/notes.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(root.join("a-file")).unwrap(), b"mine");
+        assert!(!root.join("wrong-place/config").exists() && !root.join("lost-config/config").exists());
+        assert_eq!(fs::read_dir(&closed).unwrap().count(), 0, "nothing was made in the closed directory");
+    }
+
+    #[test]
+    fn a_backup_stores_a_snapshot_that_restores_byte_for_byte_and_the_next_one_adds_only_what_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, engine) = made(&root);
+        let source = root.join("tree");
+        mkdir_all(source.join("d")).unwrap();
+        put(source.join("small.txt"), "small\n").unwrap();
+        // several chunks that do not compress away
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let big: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        put(source.join("d/big.bin"), &big).unwrap();
+
+        let first = engine.backup(&source, &["home".to_owned()]).unwrap();
+        assert_eq!((first.files, first.unreadable), (2, 0));
+        assert!(first.added_bytes >= big.len() as u64, "{first:?}");
+        assert_eq!(first.run().outcome, Outcome::Ok);
+        assert_eq!(first.snapshot.len(), 64);
+        let after_first = tree_listing(&repo);
+        let snapshots = engine.snapshots().unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].id, first.snapshot);
+        assert_eq!(snapshots[0].tags, vec!["home".to_owned()]);
+        assert_eq!(snapshots[0].paths, vec![source.to_str().unwrap().to_owned()]);
+
+        // the index of this engine predates the backup: a second one through it would store everything again, so it
+        // is refused
+        assert_eq!(engine.backup(&source, &[]).unwrap_err().outcome, Outcome::Failed);
+        assert_eq!(tree_listing(&repo), after_first, "the refused backup wrote nothing");
+
+        let open = || RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
+        // nothing changed: the parent is the first snapshot, and nothing is uploaded again
+        let again = open().backup(&source, &[]).unwrap();
+        assert!(again.added_bytes < 50_000, "{again:?}");
+        // one small file changed: the big one is not stored again
+        put(source.join("small.txt"), "changed\n").unwrap();
+        let third = open().backup(&source, &[]).unwrap();
+        assert!(third.added_bytes < 50_000, "{third:?}");
+
+        // what a person gets back, through an engine opened afresh
+        let reopened = open();
+        assert_eq!(reopened.snapshots().unwrap().len(), 3);
+        let into = root.join("restored");
+        reopened.restore("latest", source.to_str().unwrap(), &into).unwrap();
+        assert_eq!(fs::read(into.join("small.txt")).unwrap(), b"changed\n");
+        assert!(fs::read(into.join("d/big.bin")).unwrap() == big);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_counted_and_left_out_and_the_snapshot_is_stored_as_incomplete() {
+        if is_root() {
+            eprintln!("SKIPPED the unreadable file case: running as root reads any file");
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, engine) = made(&root);
+        let source = root.join("tree");
+        mkdir(&source).unwrap();
+        put(source.join("fine.txt"), "fine").unwrap();
+        put(source.join("secret.txt"), "secret").unwrap();
+        fs::set_permissions(source.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+        let summary = engine.backup(&source, &[]).unwrap();
+        assert_eq!((summary.files, summary.unreadable), (1, 1), "{summary:?}");
+        assert_eq!(summary.run().outcome, Outcome::Incomplete);
+        let reopened = RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
+        let names: Vec<_> = reopened
+            .list("latest", source.to_str().unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|n| String::from_utf8(n.name).unwrap())
+            .collect();
+        assert_eq!(names, vec!["fine.txt".to_owned()]);
+        fs::set_permissions(source.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn a_backup_of_what_is_no_tree_is_a_failure_and_the_repository_is_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, engine) = made(&root);
+        let file = root.join("file.txt");
+        put(&file, "x").unwrap();
+        let before = tree_listing(&repo);
+        for bad in [Path::new("relative/dir"), &root.join("missing"), &file, &root.join("tree/../x")] {
+            let err = engine.backup(bad, &[]).unwrap_err();
+            assert_eq!(err.outcome, Outcome::Failed, "{}", bad.display());
+        }
+        assert_eq!(tree_listing(&repo), before);
+        assert!(engine.snapshots().unwrap().is_empty());
     }
 
     /// Every file under `dir` with its length and content, sorted.

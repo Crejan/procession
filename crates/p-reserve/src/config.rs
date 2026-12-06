@@ -10,8 +10,8 @@
 //! The checks are p-ermit's (`p_ermit::settings`: `read_toml_optional` for this file,
 //! `read_secret_checked` for a password file), not copies.
 //!
-//! Provisional: the keys below are what `preserve health` needs. The full
-//! shape (sources, targets, schedule) is not designed yet.
+//! Provisional: the keys below are what `preserve health`, `snapshots`, `ls`, `restore`, `run` and `reprovision`
+//! need. The full shape (the schedule, a target that names its SFTP connection) is not designed yet.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,8 +41,21 @@ pub struct Config {
     /// The declared (source, target) pairs. Without any, `health` reports
     /// every pair the ledger has.
     pub pair: Vec<PairConfig>,
-    /// The repositories `snapshots`, `ls` and `restore` read.
+    /// The repositories `snapshots`, `ls`, `restore`, `run` and `reprovision` use.
     pub target: Vec<TargetConfig>,
+    /// The trees `run` backs up.
+    pub source: Vec<SourceConfig>,
+    /// Where the start markers of writing jobs are kept; by default `markers` next to the ledger.
+    pub marker_dir: Option<PathBuf>,
+}
+
+/// A tree that is backed up: a directory, named as a source is named in the ledger.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    pub name: String,
+    /// An absolute path of a directory on this machine.
+    pub path: PathBuf,
 }
 
 /// A repository. The password is never here: `password_file` names a file of
@@ -169,7 +182,30 @@ impl Config {
                 return Err("two targets have the same name".to_owned());
             }
         }
+        let mut seen = std::collections::BTreeSet::new();
+        for source in &self.source {
+            check_name("source", &source.name)?;
+            if !seen.insert(&source.name) {
+                return Err("two sources have the same name".to_owned());
+            }
+            if !source.path.is_absolute() || source.path.components().any(|c| c == std::path::Component::ParentDir) {
+                return Err("a source's path is absolute and has no `..`".to_owned());
+            }
+        }
+        if self.marker_dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
+            return Err("marker_dir is an absolute path".to_owned());
+        }
         Ok(())
+    }
+
+    /// The source called `name`.
+    pub fn source(&self, name: &str) -> Option<&SourceConfig> {
+        self.source.iter().find(|s| s.name == name)
+    }
+
+    /// The directory of the start markers: `marker_dir`, or `markers` next to the ledger.
+    pub fn marker_dir(&self) -> PathBuf {
+        self.marker_dir.clone().unwrap_or_else(|| self.ledger_path().parent().unwrap_or(Path::new(".")).join("markers"))
     }
 
     /// The target called `name`.
@@ -300,6 +336,28 @@ mod tests {
         let path = write(dir.path(), "[[pair]]\nsource = \"Home\"\ntarget = \"b\"\n", 0o600);
         let err = Config::load(&path).unwrap_err().to_string();
         assert!(err.contains("\"Home\"") && err.contains(NAME_RULE), "{err}");
+    }
+
+    #[test]
+    fn sources_are_named_by_the_rule_and_are_absolute_directories_and_the_marker_directory_defaults_to_the_ledgers() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let ok = load("ledger = \"/x/l.prom\"\n[[source]]\nname = \"home\"\npath = \"/Users/a\"\n").unwrap().unwrap();
+        assert_eq!(ok.source("home").unwrap().path, Path::new("/Users/a"));
+        assert_eq!(ok.marker_dir(), Path::new("/x/markers"));
+        assert_eq!(Config::default().marker_dir(), Path::new("/var/lib/p-reserve/markers"));
+        let set = load("marker_dir = \"/m\"").unwrap().unwrap();
+        assert_eq!(set.marker_dir(), Path::new("/m"));
+        for bad in [
+            "[[source]]\nname = \"Home\"\npath = \"/a\"",
+            "[[source]]\nname = \"h\"\npath = \"relative\"",
+            "[[source]]\nname = \"h\"\npath = \"/a/../b\"",
+            "[[source]]\nname = \"h\"\npath = \"/a\"\n[[source]]\nname = \"h\"\npath = \"/b\"",
+            "[[source]]\nname = \"h\"\npath = \"/a\"\nextra = 1",
+            "marker_dir = \"relative\"",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

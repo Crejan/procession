@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::Engine;
-use p_reserve_core::rustic::RusticEngine;
+use p_reserve_core::rustic::{Reprovisioned, RusticEngine, reprovision_sftp};
 use p_reserve_core::sftp::{SftpBackend, SftpFailure, SftpOptions};
 use rustic_core::{
     BackupOptions, ConfigOptions, Credentials, FileType, Id, KeyOptions, PathList, ReadBackend, Repository,
@@ -340,4 +340,73 @@ fn the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one() {
     assert_eq!(value("user"), ["person"], "{text}");
     assert_eq!(value("hostname"), ["backup.example"], "{text}");
     assert_eq!(value("forwardagent"), ["no"], "{text}");
+}
+
+#[test]
+fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where_absence_is_not_proven() {
+    let Some(server) = Sshd::start() else { return };
+    let source = server.dir.path().join("source");
+    fs::create_dir(&source).expect("source");
+    fs::write(source.join("small.txt"), b"a small file\n").expect("small");
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    fs::write(source.join("big.bin"), &big).expect("big");
+
+    // Where there is no repository, and no directory either, one is made; where there is one, it is left alone.
+    let repo = server.dir.path().join("repo");
+    let options = server.options(&repo);
+    assert_eq!(reprovision_sftp(&options, PASSWORD).expect("reprovision"), Reprovisioned::Initialised);
+    assert_eq!(mode(&repo), 0o700);
+    let config = fs::read(repo.join("config")).expect("config");
+    assert_eq!(reprovision_sftp(&options, "not the password").expect("again"), Reprovisioned::Exists);
+    assert_eq!(fs::read(repo.join("config")).expect("config"), config, "a repository that is there is not written to");
+
+    // A backup through the engine opened over SFTP; the snapshot is read back through an engine opened afresh.
+    let engine = RusticEngine::open_sftp(&options, PASSWORD).expect("open");
+    let summary = engine.backup(&source, &["home".to_owned()]).expect("backup");
+    assert_eq!((summary.files, summary.unreadable), (2, 0));
+    assert!(summary.added_bytes >= big.len() as u64, "{summary:?}");
+    drop(engine);
+    let engine = RusticEngine::open_sftp(&options, PASSWORD).expect("open again");
+    let snapshots = engine.snapshots().expect("snapshots");
+    assert_eq!((snapshots.len(), snapshots[0].tags.clone()), (1, vec!["home".to_owned()]));
+    let mut dumped = Vec::new();
+    engine.dump("latest", source.join("big.bin").to_str().expect("utf-8"), &mut dumped).expect("dump");
+    assert!(dumped == big, "the big file comes back byte for byte");
+    for file in tree(&repo) {
+        assert_eq!(mode(&repo.join(&file)) & 0o077, 0, "{} is the person's only", file.display());
+    }
+    // Another backup of the same tree through this engine (opened afresh, so it has made none yet) stores only what
+    // changed, and then it has made one and refuses a second.
+    let again = engine.backup(&source, &[]).expect("next");
+    assert!(again.added_bytes < 50_000, "only what changed is stored again: {again:?}");
+    assert!(engine.backup(&source, &[]).is_err(), "an engine that has made a backup does not make another");
+    drop(engine);
+
+    // A directory that holds something else, and files of a repository without its config, are not proven absent.
+    let stray = server.dir.path().join("stray");
+    fs::create_dir(&stray).expect("stray");
+    fs::write(stray.join("notes.txt"), b"mine").expect("notes");
+    let refused = reprovision_sftp(&server.options(&stray), PASSWORD).expect_err("a stray file");
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused}");
+    assert!(!stray.join("config").exists() && tree(&stray) == [PathBuf::from("notes.txt")], "nothing was made");
+    let lost = server.dir.path().join("lost");
+    fs::create_dir_all(lost.join("keys")).expect("lost");
+    fs::write(lost.join("keys").join("a".repeat(64)), b"x").expect("key");
+    let refused = reprovision_sftp(&server.options(&lost), PASSWORD).expect_err("keys without a config");
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused}");
+    assert!(!lost.join("config").exists());
+
+    // A server that cannot be told from the pinned one is not an empty place: nothing is made.
+    let other = server.dir.path().join("other_host_key");
+    keygen(&other);
+    let pinned = server.dir.path().join("pinned_known_hosts");
+    let line =
+        format!("[127.0.0.1]:{} {}", server.port, fs::read_to_string(other.with_extension("pub")).expect("pub").trim());
+    fs::write(&pinned, line).expect("pinned");
+    let new = server.dir.path().join("never-made");
+    let mut options = server.options(&new);
+    options.known_hosts = pinned;
+    let refused = reprovision_sftp(&options, PASSWORD).expect_err("a changed host key");
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused}");
+    assert!(!new.exists(), "nothing was made behind a refused host key");
 }
