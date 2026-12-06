@@ -47,3 +47,6 @@ p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "test-su
 p-age = { path = "../p-age", features = ["test-support"] }
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+# The VPN's CA, the signer's intermediate and a person's certificate over the VPN key pledge made, for the command that
+# takes the certificate. Already in the workspace's lock file.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

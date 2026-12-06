@@ -1,0 +1,307 @@
+//! What pledge keeps of a person's VPN beside the VPN key (`SPEC.md`, section 2), and the command that takes the
+//! certificate (`vpn.certificate`; `doc/approval-formats.md`, section 14).
+//!
+//! Two files in `vpn/` of the state directory, each 0600 in the directory of mode 0700, written atomically and synced:
+//!
+//! - `site.json`: the bundle's `vpn`, as a setup (and a setup again) from a bundle with `vpn` leaves it. The checks of a
+//!   certificate need its `client_ca` and `domain`.
+//! - `certificate.json`: the chain and the point of the VPN key it is over, the certificate's start and its end. The
+//!   start is what point 6 compares with, so that an older certificate is not taken back after a restart.
+//!
+//! Taking a certificate writes the second file or nothing: a certificate that fails a check changes no file.
+
+use std::fs;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use p_act::Timestamp;
+use p_act::url_rule::is_dns_name;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::control::Code;
+use crate::error::{Error, Result};
+use crate::paths::{check_private, ensure_private_dir};
+use crate::shared::Shared;
+use crate::vpn::Vpn;
+use crate::vpn_certificate::{Held, POINT_BYTES, Refused, VpnCertificate};
+use crate::vpn_key::{DIR_NAME, VpnKey, put, read};
+
+/// The bundle's VPN, kept.
+pub const SITE_FILE: &str = "site.json";
+/// The certificate that was taken, kept.
+pub const CERTIFICATE_FILE: &str = "certificate.json";
+/// Either file is far below this.
+const MAX_BYTES: usize = 16 * 1024;
+
+/// The arguments of `vpn.certificate`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeArgs {
+    /// The certificate's file, `<person>-<site>.vpn`, base64.
+    file: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SiteFile {
+    v: u32,
+    site: String,
+    person: String,
+    vpn: VpnMembers,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VpnMembers {
+    server: String,
+    remote_id: String,
+    client_ca: String,
+    domain: String,
+    signer: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateFile {
+    v: u32,
+    site: String,
+    person: String,
+    /// The point of the VPN key it is over, in hex.
+    key: String,
+    not_before: String,
+    not_after: String,
+    /// The person's certificate, then the intermediate, each in DER, base64.
+    chain: [String; 2],
+}
+
+/// The site a person's VPN is for, as the last setup from a bundle with `vpn` kept it.
+pub(crate) struct Site {
+    pub(crate) site: String,
+    pub(crate) person: String,
+    pub(crate) vpn: Vpn,
+}
+
+/// What pledge holds of the certificate for the VPN key.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// The point of the key it is over.
+    pub(crate) key: [u8; POINT_BYTES],
+    /// Its start.
+    pub(crate) not_before: Timestamp,
+}
+
+fn private_dir(state: &Path) -> Result<Option<std::path::PathBuf>> {
+    let dir = state.join(DIR_NAME);
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(format!("examining {}", dir.display()))(e)),
+    }
+    check_private(&dir, true)?;
+    Ok(Some(dir))
+}
+
+fn file_of<T: for<'de> Deserialize<'de>>(state: &Path, name: &str) -> Result<Option<T>> {
+    let Some(path) = private_dir(state)?.map(|dir| dir.join(name)) else { return Ok(None) };
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(format!("examining {}", path.display()))(e)),
+    }
+    let bytes = read(&path, MAX_BYTES)?;
+    p_ermit::json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| Error::Corrupt { path, problem: format!("is not what pledge writes: {e}") })
+}
+
+fn write_file<T: Serialize>(state: &Path, name: &str, content: &T) -> Result<()> {
+    let dir = state.join(DIR_NAME);
+    ensure_private_dir(&dir)?;
+    let path = dir.join(name);
+    let mut bytes = serde_json::to_vec_pretty(content).map_err(|e| Error::Refused(e.to_string()))?;
+    bytes.push(b'\n');
+    let temp = path.with_extension("json.new");
+    put(&temp, &path, &bytes).inspect_err(|_| drop(fs::remove_file(&temp)))?;
+    fs::File::open(&dir).and_then(|dir| dir.sync_all()).map_err(Error::io(format!("writing {}", path.display())))
+}
+
+/// Keeps the VPN of the bundle for `person` at `site`, where it is not kept as it is.
+///
+/// # Errors
+///
+/// [`Error`] if the directory is not the person's alone or a file cannot be written.
+pub(crate) fn keep_site(state: &Path, site: &str, person: &str, vpn: &Vpn) -> Result<()> {
+    let file = SiteFile {
+        v: 1,
+        site: site.to_owned(),
+        person: person.to_owned(),
+        vpn: VpnMembers {
+            server: vpn.server.clone(),
+            remote_id: vpn.remote_id.clone(),
+            client_ca: vpn.client_ca.clone(),
+            domain: vpn.domain.clone(),
+            signer: vpn.signer.clone(),
+        },
+    };
+    if matches!(site_of(state), Ok(Some(held)) if held.site == site && held.person == person && held.vpn == *vpn) {
+        return Ok(());
+    }
+    write_file(state, SITE_FILE, &file)
+}
+
+/// The site pledge keeps; `None` if no setup has kept one.
+///
+/// # Errors
+///
+/// [`Error`] if what lies there is not what pledge wrote, or its directory is not the person's alone.
+pub(crate) fn site_of(state: &Path) -> Result<Option<Site>> {
+    let Some(file) = file_of::<SiteFile>(state, SITE_FILE)? else { return Ok(None) };
+    let path = state.join(DIR_NAME).join(SITE_FILE);
+    let corrupt = |problem: &str| Error::Corrupt { path: path.clone(), problem: problem.into() };
+    if file.v != 1 || !crate::strict::is_site_name(&file.site) || !p_ermit::text::is_login(&file.person) {
+        return Err(corrupt("is not what pledge writes"));
+    }
+    let VpnMembers { server, remote_id, client_ca, domain, signer } = file.vpn;
+    if !is_dns_name(&domain) {
+        return Err(corrupt("names no domain"));
+    }
+    Ok(Some(Site { site: file.site, person: file.person, vpn: Vpn { server, remote_id, client_ca, domain, signer } }))
+}
+
+/// The certificate pledge holds; `None` if it holds none.
+///
+/// # Errors
+///
+/// [`Error`] if what lies there is not what pledge wrote, or its directory is not the person's alone.
+pub(crate) fn kept(state: &Path) -> Result<Option<Kept>> {
+    let Some(file) = file_of::<CertificateFile>(state, CERTIFICATE_FILE)? else { return Ok(None) };
+    let path = state.join(DIR_NAME).join(CERTIFICATE_FILE);
+    let corrupt = || Error::Corrupt { path: path.clone(), problem: "is not what pledge writes".into() };
+    let key = from_hex(&file.key).ok_or_else(corrupt)?;
+    let time = |text: &str| text.parse::<Timestamp>().map_err(|_| corrupt());
+    let (not_before, not_after) = (time(&file.not_before)?, time(&file.not_after)?);
+    if file.v != 1 || file.chain.iter().any(|der| STANDARD.decode(der).is_err()) || not_after < not_before {
+        return Err(corrupt());
+    }
+    Ok(Some(Kept { key, not_before }))
+}
+
+fn write_certificate(state: &Path, site: &Site, key: &[u8; POINT_BYTES], taken: &VpnCertificate) -> Result<()> {
+    let [person, intermediate] = &taken.chain;
+    write_file(
+        state,
+        CERTIFICATE_FILE,
+        &CertificateFile {
+            v: 1,
+            site: site.site.clone(),
+            person: site.person.clone(),
+            key: hex(key),
+            not_before: taken.not_before.to_string(),
+            not_after: taken.not_after.to_string(),
+            chain: [STANDARD.encode(person), STANDARD.encode(intermediate)],
+        },
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<[u8; POINT_BYTES]> {
+    let digits = text.as_bytes();
+    if digits.len() != POINT_BYTES * 2 {
+        return None;
+    }
+    let value = |d: u8| char::from(d).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    let mut out = [0_u8; POINT_BYTES];
+    for (byte, pair) in out.iter_mut().zip(digits.chunks(2)) {
+        *byte = value(pair[0])? << 4 | value(pair[1])?;
+    }
+    Some(out)
+}
+
+fn say(why: &str) {
+    eprintln!("pledge: vpn.certificate: {}", crate::outside::bounded(why, 300));
+}
+
+/// The code a refused certificate is answered with; the reason is said on pledge's terminal.
+fn code_of(refused: &Refused) -> Code {
+    match refused {
+        Refused::OtherSite => Code::OtherSite,
+        Refused::OtherPerson => Code::OtherPerson,
+        Refused::NotNewer => Code::NotNewer,
+        _ => Code::BadVpnCertificate,
+    }
+}
+
+/// The command: takes the certificate's file for the VPN key pledge holds, against the VPN the bundle named.
+///
+/// A certificate that passes every check is kept (the chain and its start), recorded, and answered with what it names
+/// and that the profiles are not written. One that fails a check changes nothing.
+///
+/// # Errors
+///
+/// A [`Code`]: `not-built` with a key holder, `no-vpn` where pledge holds no VPN of a bundle or no VPN key,
+/// `bad-vpn-key`, `other-site`, `other-person`, `not-newer`, `bad-vpn-certificate` for any other check.
+pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code> {
+    let file = STANDARD.decode(args.file).map_err(|_| Code::BadArguments)?;
+    // What a setup writes into `vpn/` it writes under this lock.
+    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    if shared.form != "files" || shared.holders.asks() || crate::setup::names_a_holder(shared)? {
+        say("a key holder is in use, and where the VPN key lies with a key holder is open: that is not built");
+        return Err(Code::NotBuilt);
+    }
+    let state = shared.state_dir();
+    let unavailable = |what: &str, e: &dyn std::fmt::Display| {
+        say(&format!("{what}: {e}"));
+        Code::Unavailable
+    };
+    let site =
+        site_of(state).map_err(|e| unavailable("the kept VPN of the bundle cannot be used", &e))?.ok_or_else(|| {
+            say("pledge was not set up from a bundle with a VPN");
+            Code::NoVpn
+        })?;
+    let key = VpnKey::held(state)
+        .map_err(|e| {
+            say(&format!("the VPN key cannot be used: {e}"));
+            Code::BadVpnKey
+        })?
+        .ok_or_else(|| {
+            say("pledge holds no VPN key: a setup again from the site's bundle makes one");
+            Code::NoVpn
+        })?;
+    let point = <[u8; POINT_BYTES]>::try_from(key.point()).map_err(|_| Code::BadVpnKey)?;
+    // The start of what pledge holds for this key; a certificate for another key is not the one point 6 speaks of.
+    let start = kept(state)
+        .map_err(|e| unavailable("the kept certificate cannot be used", &e))?
+        .filter(|held| held.key == point)
+        .map(|held| held.not_before);
+    let held = Held { person: &site.person, vpn: &site.vpn, key: &point, start };
+    let taken = VpnCertificate::open(&file, &site.site, &held, shared.now()).map_err(|refused| {
+        say(&format!("the certificate is refused: {refused}"));
+        code_of(&refused)
+    })?;
+    write_certificate(state, &site, &point, &taken)
+        .map_err(|e| unavailable("the certificate could not be kept", &e))?;
+    let identities: Vec<&str> = taken.identities.iter().map(|identity| identity.name.as_str()).collect();
+    shared.event(
+        "vpn-certificate-taken",
+        json!({
+            "site": site.site, "person": site.person, "fingerprint": fingerprint(&taken.chain[0]),
+            "not_before": taken.not_before.to_string(), "not_after": taken.not_after.to_string(),
+            "identities": identities,
+        }),
+    );
+    Ok(json!({
+        "site": site.site, "person": site.person, "not_before": taken.not_before.to_string(),
+        "not_after": taken.not_after.to_string(), "identities": identities, "profiles": "not-built",
+    }))
+}
+
+/// A certificate's fingerprint as `openssl x509 -fingerprint -sha256` prints it.
+fn fingerprint(der: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, der);
+    digest.as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}

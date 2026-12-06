@@ -22,7 +22,8 @@
 //!   [`setup`], which uses them. The service entry (section 13) is `p-act`'s;
 //!   [`known_services`] verifies and keeps it. `vpn_key` makes and keeps the
 //!   VPN key where the keys are in files; [`vpn_certificate`] reads and checks
-//!   the certificate for a person's VPN (section 14).
+//!   the certificate for a person's VPN (section 14), and `vpn_state` keeps
+//!   what the checks need and the certificate that was taken.
 //!
 //! Ratings and ceilings are in `p_act::rating`; the shared exchange's codec in
 //! `p_act::exchange`.
@@ -75,6 +76,7 @@ pub mod version;
 pub mod vpn;
 pub mod vpn_certificate;
 mod vpn_key;
+mod vpn_state;
 mod x509;
 
 #[cfg(test)]

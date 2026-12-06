@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
@@ -50,7 +50,7 @@ impl VpnKey {
         if !is_there(&path)? {
             return Ok(None);
         }
-        let mut bytes = read(&path)?;
+        let mut bytes = read(&path, MAX_BYTES)?;
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &bytes, &SystemRandom::new());
         wipe(&mut bytes);
         let pair = pair.map_err(|_| Error::Corrupt { path, problem: "is no ECDSA P-256 key in PKCS#8".into() })?;
@@ -125,9 +125,10 @@ fn is_there(path: &Path) -> Result<bool> {
     }
 }
 
-/// The bytes of the key's file, which is a plain file of this user with mode 0600, exactly.
-fn read(path: &PathBuf) -> Result<Vec<u8>> {
-    let unsafe_ = |problem| Error::Unsafe { path: path.clone(), problem };
+/// The bytes of a file in the VPN's directory, at most `max` of them, which is a plain file of this user with mode
+/// 0600, exactly.
+pub(crate) fn read(path: &Path, max: usize) -> Result<Vec<u8>> {
+    let unsafe_ = |problem| Error::Unsafe { path: path.to_owned(), problem };
     let context = || format!("reading {}", path.display());
     let found = fs::symlink_metadata(path).map_err(Error::io(context()))?;
     if found.file_type().is_symlink() {
@@ -154,17 +155,17 @@ fn read(path: &PathBuf) -> Result<Vec<u8>> {
         return Err(unsafe_("does not have mode 0600"));
     }
     // Large enough from the start: no copy of the key is left behind by growing.
-    let mut bytes = Vec::with_capacity(MAX_BYTES + 1);
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(Error::io(context()))?;
-    if bytes.len() > MAX_BYTES {
+    let mut bytes = Vec::with_capacity(max + 1);
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(Error::io(context()))?;
+    if bytes.len() > max {
         wipe(&mut bytes);
-        return Err(Error::Corrupt { path: path.clone(), problem: "is too large for a key".into() });
+        return Err(Error::Corrupt { path: path.to_owned(), problem: "is larger than pledge writes it".into() });
     }
     Ok(bytes)
 }
 
-/// `bytes` into `path`, by way of `temp`.
-fn put(temp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+/// `bytes` into `path`, by way of `temp`: 0600, synced.
+pub(crate) fn put(temp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let context = || format!("writing {}", path.display());
     match fs::remove_file(temp) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::io(context())(e)),

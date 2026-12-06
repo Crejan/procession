@@ -919,6 +919,12 @@ beside `eva-lab.pledge` and `eva-lab.enrolment`, and the refused ones in
 `crates/p-ledge/contrib/vpn-refused/`, each with its fault in
 `crates/p-ledge/contrib/README.md`.
 
-Not built: the VPN key with a key holder, the command that takes the file, the
-profiles and the renewal. They are p-ledge's (`crates/p-ledge/SPEC.md`,
-sections 2 and 7); the document is written by the site project.
+Built: the command `vpn.certificate` of `control.sock` takes the file, passes it
+through this function against the VPN key pledge holds and the bundle's `vpn`
+(which a setup keeps), keeps the chain and the start of the person's
+certificate in the state directory, so that point 6 holds across restarts, and
+answers that the profiles are not built (`crates/p-ledge/SPEC.md`, section 7).
+Not built: the VPN key with a key holder, the profiles (the next piece: a
+configuration profile per site) and the renewal. They are p-ledge's
+(`crates/p-ledge/SPEC.md`, sections 2 and 7); the document is written by the
+site project.

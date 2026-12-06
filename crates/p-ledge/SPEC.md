@@ -33,10 +33,11 @@ without a window: no approval has gone through pledge with a signed holder
 and a touch ([`doc/first-approval-on-a-mac.md`](doc/first-approval-on-a-mac.md)
 is the hand check for it). Not built: who a program is from its code
 signature, a native dialog for the questions that have a yes among their
-answers. Of a site bundle's VPN, the VPN key with keys in files and its signing
-request in the enrolment request are built (sections 2 and 7); not built are
-the VPN key with a key holder, the command that takes the VPN certificate, the
-profiles and the renewal. The name is a working name.
+answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
+request in the enrolment request, and the command that takes the VPN
+certificate up to the profiles are built (sections 2 and 7); not built are the
+VPN key with a key holder, the profiles (the next piece) and the renewal. The
+name is a working name.
 
 The approval system as a whole is [`doc/approvals.md`](../../doc/approvals.md).
 This document uses its terms (its section 1) and specifies only what pledge
@@ -76,7 +77,8 @@ keys in files it is the one key pledge makes in its own process, not through
 the key holder: ECDSA P-256, kept as PKCS#8 in `vpn/key.pk8` in the state
 directory (0600 in a directory of mode 0700, written atomically and synced).
 It signs its own signing request and nothing else; the renewal, which is not
-built, will be its second use. It is no purpose of `pledge keys`, is not in
+built, will be its second use. Beside it pledge keeps two files of the VPN (the
+last paragraph of section 7). It is no purpose of `pledge keys`, is not in
 `own-keys.json`, is offered on no socket, and is never printed or copied. Its
 point is none of the four approval keys'. pledge makes it at a setup from a
 bundle with `vpn` where it holds none, and never over a file that is there: a
@@ -694,8 +696,11 @@ the broker, the fingerprints of the three anchors and of the four keys. A setup
 that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
 `setup-again`, with the members of `setup`. A VPN key that a setup made and
-wrote has one event `vpn-key-created`, after the entry of the setup. No entry
-holds the one-time code or a tag made with it.
+wrote has one event `vpn-key-created`, after the entry of the setup. A VPN
+certificate that was taken has one event `vpn-certificate-taken`: site, person,
+the fingerprint of the person's certificate as `openssl x509 -fingerprint
+-sha256` prints it, its start and end, and its identities. No entry holds the
+one-time code or a tag made with it, a certificate or a key.
 
 A service entry that is taken has one event `service-entry-taken`: host, name,
 url, the fingerprints of the host's and the service's key, `at`, and the hash of
@@ -852,6 +857,16 @@ and not inside the JSON reader and the HMAC key.
     before, and starts the connection to the broker, unless one runs;
 11. the reply: the request's bytes.
 
+**What a setup keeps of the VPN.** For a bundle with `vpn`, after the VPN key
+(point 8, and in a setup again) pledge writes `vpn/site.json` beside it: the
+site, the person and the bundle's `vpn` members, of which the checks of a
+certificate need `client_ca` and `domain`. A setup again from a bundle that says
+the same writes nothing new; one that says another `vpn` replaces the file, and
+the new `client_ca` is not among what the question shows. Both files of `vpn/`
+are exactly 0600 in a directory of mode 0700, written atomically and synced; a
+file that is not as pledge wrote it, or a directory that is not the person's
+alone, is not used.
+
 **What a failure leaves.** Up to and including point 5: nothing (a crash there
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
 some or all of the four keys, perhaps the VPN key, and a `config.json` that
@@ -891,7 +906,8 @@ line. A failure there does not fail the setup.
 **Setting pledge up again.** The same command, for a bundle of the site pledge
 is set up for (after an expiry the person is enrolled again). It makes none of
 the four keys, replaces and retires none, and writes nothing but a record
-entry: `config.json` and the keys are byte for byte what they were. For a
+entry and, for a bundle with `vpn`, the VPN files below: `config.json` and the
+four keys are byte for byte what they were. For a
 bundle with `vpn` its request is over the VPN key pledge holds; where it holds
 none, because the site added its VPN later, it makes and writes one, the only
 key a setup again makes. It is this case, and no other refusal of point 2
@@ -934,6 +950,34 @@ that is still there is not replaced), and says that nothing was made, or that
 the VPN key was and no other, and that the administrator enrols the person
 again. It prints the line for `~/.ssh/config` here too. It runs no `claude`,
 and prints the line that registers pact.
+
+**Taking the VPN certificate.** `vpn.certificate` is a command of
+`control.sock` that takes the file `<person>-<site>.vpn`
+(`doc/approval-formats.md`, section 14) as `{"file": <base64>}`, at most 16 KiB
+of it. There is no command line for it yet. pledge serve, under the lock that a
+setup writes `vpn/` under:
+
+1. refuses with a key holder, in use or named in `config.json` as it lies there
+   (`not-built`: where the VPN key lies with one is open);
+2. reads `vpn/site.json` and the VPN key (`no-vpn` where there is no bundle's
+   VPN or no VPN key; `bad-vpn-key` as in section 2);
+3. reads the file with `VpnCertificate::open`: the document, its site and
+   person, and checks 2 to 6 of section 14, with the point of the VPN key it
+   holds and the start of the certificate kept for that key. The answers are
+   `other-site`, `other-person`, `not-newer` (check 6) and `bad-vpn-certificate`
+   for any other fault; the terminal of `pledge serve` names the check;
+4. writes `vpn/certificate.json`, 0600, atomically and synced: the chain in
+   DER, base64, the point of the key, the start and the end. Then the event
+   `vpn-certificate-taken` (section 6);
+5. answers `ok` with the site, the person, the start and end, the identities
+   and `"profiles": "not-built"`: no profile is written, and the answer says
+   so.
+
+A file that fails anything changes no file and makes no entry. The start is
+read from `vpn/certificate.json` at each command, so an older certificate is
+refused after a restart too, and a certificate kept for another key than the one
+pledge holds is not the one check 6 speaks of. Not built: the profiles, with
+which the answer will say what was written; the renewal.
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed

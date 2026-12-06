@@ -140,10 +140,7 @@ fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String
     if content.vpn.is_none() {
         return Ok(ForVpn::No);
     }
-    let names_a_holder = ["key_holder", "key_holder_service"]
-        .iter()
-        .any(|member| members.get(*member).is_some_and(|value| !value.is_null()));
-    if shared.form != "files" || shared.holders.asks() || names_a_holder {
+    if shared.form != "files" || shared.holders.asks() || names_holder(members) {
         say("the bundle has a VPN, and where the VPN key lies with a key holder is open: that is not built");
         return Err(Code::NotBuilt);
     }
@@ -160,6 +157,23 @@ fn for_vpn(shared: &Shared, content: &Content, case: &Case, members: &Map<String
         return Err(refused("vpn/key.pk8 holds one of the four approval keys"));
     }
     Ok(ForVpn::Held(Box::new(key)))
+}
+
+/// Whether `config.json`'s members name a key holder.
+fn names_holder(members: &Map<String, Value>) -> bool {
+    ["key_holder", "key_holder_service"].iter().any(|member| members.get(*member).is_some_and(|value| !value.is_null()))
+}
+
+/// Whether the `config.json` that lies there names a key holder, which a pledge that runs with keys in files was not
+/// started with.
+pub(crate) fn names_a_holder(shared: &Shared) -> Result<bool, Code> {
+    let (members, running) = read_config(&shared.config_file())?;
+    let running_names = shared.approvals.config();
+    Ok(names_holder(&members)
+        || running.key_holder.is_some()
+        || running.key_holder_service.is_some()
+        || running_names.key_holder.is_some()
+        || running_names.key_holder_service.is_some())
 }
 
 /// Whether the key at `point` is `key`: the last part of a P-256 key's blob is its point.
@@ -179,11 +193,15 @@ fn vpn_key(vpn: ForVpn, keys: &[KeyInfo; 4]) -> crate::error::Result<Option<Box<
 
 /// Writes a VPN key that was made, and says so in the record; whether there was one. The request over it goes out only
 /// after this.
-fn keep(shared: &Shared, key: Option<&mut VpnKey>) -> crate::error::Result<bool> {
+fn keep(shared: &Shared, key: Option<&mut VpnKey>, content: &Content) -> crate::error::Result<bool> {
     let Some(key) = key else { return Ok(false) };
     let made = key.write(shared.state_dir())?;
     if made {
         shared.event("vpn-key-created", json!({}));
+    }
+    // What the checks of the certificate that comes back need of the bundle.
+    if let Some(vpn) = &content.vpn {
+        crate::vpn_state::keep_site(shared.state_dir(), &content.site, &content.person, vpn)?;
     }
     Ok(made)
 }
@@ -210,7 +228,8 @@ fn first(
     shared
         .append(entry("setup", bundle, &keys))
         .map_err(|e| unfinished(shared, &format!("the setup could not be recorded: {e}")))?;
-    keep(shared, vpn.as_deref_mut()).map_err(|e| unfinished(shared, &format!("the VPN key could not be kept: {e}")))?;
+    keep(shared, vpn.as_deref_mut(), content)
+        .map_err(|e| unfinished(shared, &format!("the VPN key could not be kept: {e}")))?;
     prepared.commit().map_err(|e| unfinished(shared, &format!("config.json could not be written: {e}")))?;
     shared.approvals.adopt(&content.person, &content.broker);
     // A certificate kept for a key of before is not the new key's.
@@ -238,8 +257,8 @@ fn again(
     shared
         .append(entry("setup-again", bundle, keys))
         .map_err(|e| unavailable(&format!("the enrolment request could not be recorded: {e}")))?;
-    let made =
-        keep(shared, vpn.as_deref_mut()).map_err(|e| unavailable(&format!("the VPN key could not be kept: {e}")))?;
+    let made = keep(shared, vpn.as_deref_mut(), bundle.content())
+        .map_err(|e| unavailable(&format!("the VPN key could not be kept: {e}")))?;
     let Content { person, site, .. } = bundle.content();
     let what = if made { "A VPN key was made, no other key" } else { "Nothing was made" };
     shared.dialogs.tell(&format!(

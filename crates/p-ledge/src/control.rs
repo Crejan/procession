@@ -192,18 +192,25 @@ pub enum Code {
     BadBundle,
     /// `setup`: the bundle has expired.
     Expired,
-    /// `setup`: `config.json` is another person's.
+    /// `setup`: `config.json` is another person's. `vpn.certificate`: the certificate is for another person.
     OtherPerson,
-    /// `setup`: `config.json` is another site's.
+    /// `setup`: `config.json` is another site's. `vpn.certificate`: the certificate is for another site.
     OtherSite,
     /// `setup`: `config.json` names another broker.
     OtherBroker,
     /// `setup`: an anchor in `config.json` is another one.
     OtherAnchor,
-    /// `setup`: the bundle holds something this pledge does not do yet.
+    /// `setup`, `vpn.certificate`: pledge does not do that yet (with a key holder, a VPN).
     NotBuilt,
     /// `setup`: what lies where the VPN key is kept cannot be used as it.
     BadVpnKey,
+    /// `vpn.certificate`: pledge was not set up from a bundle with a VPN, or holds no VPN key.
+    NoVpn,
+    /// `vpn.certificate`: the file or the certificate fails a check of `doc/approval-formats.md`, section 14, other
+    /// than the ones with a code of their own; the terminal of `pledge serve` says which.
+    BadVpnCertificate,
+    /// `vpn.certificate`: the certificate does not start later than the one pledge holds.
+    NotNewer,
     /// `setup`: `config.json` cannot be read, or would not be.
     BadConfig,
     /// `setup`: it ended after it began to make keys.
@@ -247,6 +254,9 @@ impl Code {
             Self::OtherAnchor => "other-anchor",
             Self::NotBuilt => "not-built",
             Self::BadVpnKey => "bad-vpn-key",
+            Self::NoVpn => "no-vpn",
+            Self::BadVpnCertificate => "bad-vpn-certificate",
+            Self::NotNewer => "not-newer",
             Self::BadConfig => "bad-config",
             Self::Unfinished => "unfinished",
             Self::IncompleteConfig => "incomplete-config",
@@ -373,6 +383,7 @@ fn dispatch(
             Ok(shared.services.page(&shared.approvals.config(), after, shared.now()))
         }
         "setup" => crate::setup::run(shared, arguments(args)?, gone),
+        "vpn.certificate" => crate::vpn_state::take(shared, arguments(args)?),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),

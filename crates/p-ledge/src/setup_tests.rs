@@ -1374,3 +1374,179 @@ fn the_version_names_the_release_only_if_it_is_one() {
     assert_eq!(words("0.0.0", Some("release-1"), "0123456789ab"), "0.0.0 (release release-1, built from 0123456789ab)");
     assert_eq!(words("0.0.0", None, "0123456789ab"), "0.0.0 (no release, built from 0123456789ab)");
 }
+
+/// The VPN's PKI for a test: a root that is the bundle's `client_ca`, and an intermediate under it, which issues
+/// certificates over the VPN key pledge made.
+struct Pki {
+    root: String,
+    intermediate: rcgen::Issuer<'static, rcgen::KeyPair>,
+    intermediate_pem: String,
+}
+
+impl Pki {
+    fn new() -> Self {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let ca = |depth: BasicConstraints| {
+            let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+            params.is_ca = IsCa::Ca(depth);
+            params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+            params
+        };
+        let (root_key, root_params) = (KeyPair::generate().expect("key"), ca(BasicConstraints::Constrained(1)));
+        let root = root_params.self_signed(&root_key).expect("root");
+        let (key, params) = (KeyPair::generate().expect("key"), ca(BasicConstraints::Constrained(0)));
+        let certificate = params.clone().signed_by(&key, &Issuer::new(root_params, &root_key)).expect("intermediate");
+        Self { root: root.pem(), intermediate: Issuer::new(params, key), intermediate_pem: certificate.pem() }
+    }
+
+    /// The certificate document `file` for `person` at `site`: over the VPN key in `key_file`, starting at `from` (a
+    /// day of January 2027, the rig's clock being the 15th), with the e-mail names `names`.
+    fn file(&self, key_file: &Path, site: &str, from: u8, names: &[&str]) -> Vec<u8> {
+        use rcgen::{CertificateParams, KeyPair, SanType};
+        let der = fs::read(key_file).expect("the VPN key");
+        let key = KeyPair::try_from(der.as_slice()).expect("a P-256 key in PKCS#8");
+        let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+        params.not_before = rcgen::date_time_ymd(2027, 1, from);
+        params.not_after = rcgen::date_time_ymd(2027, 3, 1);
+        for name in names {
+            params.subject_alt_names.push(SanType::Rfc822Name((*name).try_into().expect("a name")));
+        }
+        let certificate = params.signed_by(&key, &self.intermediate).expect("certificate");
+        json!({"v": 1, "type": "vpn-certificate", "site": site, "person": "kim",
+               "chain": [certificate.pem(), self.intermediate_pem]})
+        .to_string()
+        .into_bytes()
+    }
+}
+
+/// A bundle of harbor with a VPN whose CA is `pki`'s root.
+fn vpn_bundle_of(pki: &Pki) -> Vec<u8> {
+    let mut doc = doc();
+    doc["vpn"] = vpn();
+    doc["vpn"]["client_ca"] = pki.root.clone().into();
+    doc["vpn"]["domain"] = "vpn.harbor.example".into();
+    seal(&doc)
+}
+
+fn take(rig: &Rig, file: &[u8]) -> Value {
+    call(rig, "vpn.certificate", &json!({"file": STANDARD.encode(file)}))
+}
+
+/// A pledge set up from a bundle with a VPN: its key made, its bundle kept.
+fn with_vpn() -> (Rig, Pki, PathBuf) {
+    let pki = Pki::new();
+    let rig = Rig::new([YES]);
+    assert_eq!(setup(&rig, &vpn_bundle_of(&pki))["result"], "ok");
+    stop(&rig);
+    let key = rig.dir.path().join("vpn/key.pk8");
+    (rig, pki, key)
+}
+
+const ADMINS: &str = "kim@admins.vpn.harbor.example";
+const USERS: &str = "kim@users.vpn.harbor.example";
+
+#[test]
+fn a_vpn_certificate_that_passes_the_checks_is_kept_recorded_and_answered_without_profiles() {
+    let (rig, pki, key) = with_vpn();
+    let dir = rig.dir.path().join("vpn");
+    let mode = |name: &str| fs::metadata(dir.join(name)).expect("meta").permissions().mode() & 0o7777;
+    // What the setup kept of the bundle: the anchor and the domain the checks need.
+    assert_eq!(mode("site.json"), 0o600);
+    let site: Value = serde_json::from_slice(&fs::read(dir.join("site.json")).expect("read")).expect("json");
+    assert_eq!(
+        (&site["site"], &site["vpn"]["domain"], &site["vpn"]["client_ca"]),
+        (&json!("harbor"), &json!("vpn.harbor.example"), &json!(pki.root))
+    );
+    let records = rig.record().len();
+
+    // A name that is not under the VPN's domain is read for nothing.
+    let file = pki.file(&key, "harbor", 10, &[ADMINS, USERS, "kim@mail.example"]);
+    let reply = take(&rig, &file);
+    assert_eq!(reply["result"], "ok", "{reply}");
+    let data = &reply["data"];
+    assert_eq!(data["identities"], json!([ADMINS, USERS]));
+    assert_eq!(
+        (&data["profiles"], &data["not_before"], &data["not_after"]),
+        (&json!("not-built"), &json!("2027-01-10T00:00:00Z"), &json!("2027-03-01T00:00:00Z"))
+    );
+    assert_eq!((mode("certificate.json"), mode("key.pk8")), (0o600, 0o600));
+    let record = rig.record();
+    assert_eq!(record.len(), records + 1);
+    let entry = &record[records];
+    assert_eq!(
+        (&entry["event"], &entry["site"], &entry["person"]),
+        (&json!("vpn-certificate-taken"), &json!("harbor"), &json!("kim"))
+    );
+    assert_eq!(entry["identities"], json!([ADMINS, USERS]));
+    assert_eq!(
+        (&entry["not_before"], &entry["not_after"]),
+        (&json!("2027-01-10T00:00:00Z"), &json!("2027-03-01T00:00:00Z"))
+    );
+    assert!(entry["fingerprint"].as_str().is_some_and(|f| f.len() == 95 && f.matches(':').count() == 31), "{entry}");
+    // No certificate and no key in the record.
+    assert!(!entry.to_string().contains("MII") && !entry.to_string().contains("BEGIN"), "{entry}");
+}
+
+#[test]
+fn an_older_certificate_is_not_taken_back_also_after_a_restart_and_a_failure_changes_nothing() {
+    let (mut rig, pki, key) = with_vpn();
+    assert_eq!(take(&rig, &pki.file(&key, "harbor", 10, &[ADMINS]))["result"], "ok");
+    let before = state(&rig);
+    let records = rig.record().len();
+
+    rig.restart();
+    let refused: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("older", pki.file(&key, "harbor", 5, &[ADMINS]), "not-newer"),
+        ("as old", pki.file(&key, "harbor", 10, &[USERS]), "not-newer"),
+        ("another site", pki.file(&key, "lab", 12, &[ADMINS]), "other-site"),
+        ("no identity", pki.file(&key, "harbor", 12, &["kim@mail.example"]), "bad-vpn-certificate"),
+        ("another login", pki.file(&key, "harbor", 12, &["eva@admins.vpn.harbor.example"]), "bad-vpn-certificate"),
+        ("not a certificate", b"{\"v\":1}".to_vec(), "bad-vpn-certificate"),
+        ("a certificate of another CA", Pki::new().file(&key, "harbor", 12, &[ADMINS]), "bad-vpn-certificate"),
+    ];
+    for (what, file, code) in refused {
+        let reply = take(&rig, &file);
+        assert_eq!((&reply["result"], error(&reply)), (&json!("error"), code), "{what}");
+        assert_eq!(files(rig.dir.path()), before.0, "{what}");
+    }
+    assert_eq!(rig.record().len(), records);
+
+    // A certificate over another key is no certificate for the key pledge holds.
+    let other = rig.dir.path().join("other.pk8");
+    fs::write(
+        &other,
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new()).expect("key").as_ref(),
+    )
+    .expect("write");
+    assert_eq!(error(&take(&rig, &pki.file(&other, "harbor", 12, &[ADMINS]))), "bad-vpn-certificate");
+    fs::remove_file(&other).expect("removed");
+
+    // A later one replaces it.
+    assert_eq!(take(&rig, &pki.file(&key, "harbor", 12, &[ADMINS]))["result"], "ok");
+    assert_ne!(files(rig.dir.path()), before.0);
+    assert_eq!(error(&take(&rig, &pki.file(&key, "harbor", 11, &[ADMINS]))), "not-newer");
+}
+
+#[test]
+fn without_a_vpn_of_a_bundle_or_with_a_key_holder_the_command_takes_nothing() {
+    let file = br#"{"v":1,"type":"vpn-certificate","site":"harbor","person":"kim","chain":[]}"#.to_vec();
+    // Set up without a VPN.
+    let rig = Rig::new([YES]);
+    assert_eq!(setup(&rig, &bundle())["result"], "ok");
+    stop(&rig);
+    let before = state(&rig);
+    assert_eq!(error(&take(&rig, &file)), "no-vpn");
+    assert_eq!(state(&rig), before);
+
+    // With a key holder, set up or named in the configuration.
+    let (holder, _script) = ScriptedHolder::new();
+    let asking = Rig::with_holder([YES], Box::new(holder));
+    let named = Rig::new([YES]);
+    write_settings(&named.dir.path().join("config.json"), r#"{"key_holder":"/opt/p/holder"}"#);
+    for rig in [asking, named] {
+        let before = state(&rig);
+        assert_eq!(error(&take(&rig, &file)), "not-built");
+        assert_eq!(state(&rig), before);
+    }
+}
