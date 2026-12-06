@@ -9,11 +9,11 @@ provisioning profile, and it keeps its items in the data protection keychain
 ([`../adr/mac-holder-binds-each-request-to-pledge.md`](../adr/mac-holder-binds-each-request-to-pledge.md)).
 It takes one argument, `asking` or `automatic`, and reads no setting and no
 environment variable. It takes no socket: a pledge that starts a holder as its
-child (`key_holder` in `config.json`) cannot use it. pledge is to reach it
-through its two services (the ADR, "pledge's side"; how far that is built is
-`../SPEC.md` section 8). For checks by hand `pledge-key-holder-drive` does what pledge does. The hand check
+child (`key_holder` in `config.json`) cannot use it. pledge reaches it through
+its two services, with `key_holder_service` (`../SPEC.md` section 8; built,
+not shown). For checks by hand `pledge-key-holder-drive` does what pledge does. The hand check
 of an approval through pledge itself is
-[the first approval on a Mac](first-approval-on-a-mac.md); its steps are
+[the first approval on a Mac](first-approval-on-a-mac.md); its steps are still
 those of the holder started as a child and are not yet written for this one.
 What the keys are protected by is [where the keys are on a Mac](keys-on-a-mac.md).
 
