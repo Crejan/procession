@@ -22,7 +22,7 @@ struct Verb {
 const VERBS: &[Verb] = &[
     Verb {
         name: "serve",
-        summary: "run the daemon: the socket the other front ends use, and its jobs",
+        summary: "run the daemon: the socket the other front ends use, its jobs and open repositories",
         implemented: true,
     },
     Verb { name: "run", summary: "back up the declared sources now", implemented: repo::HAS_ENGINE },

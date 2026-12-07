@@ -26,8 +26,8 @@ writing job, the engine trait and the engine on `rustic_core`
 (`snapshots`, `list`, `dump`, `restore`, `backup` of a tree, and `reprovision`; behind the cargo feature
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
 `preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
-`preserve serve` runs the daemon with the state, jobs and events of its socket and, where one is configured, its
-schedule (below); `preserve catalog` lists
+`preserve serve` runs the daemon with the state, jobs and events of its socket, reads snapshots from
+repositories it holds open and, where one is configured, keeps a schedule (below); `preserve catalog` lists
 the verbs. No other verb does anything, the desktop app has no window.
 
 ## Problem
@@ -359,19 +359,35 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
-`attach`, `cancel`, and the jobs `backup` and `reprovision` (the last two only in a build with the engine; `can`
-says which). Not built, answered `unsupported` and absent from `can`: `snapshots`, `ls`, `stat`, `find`, `read`,
-`restore`, `prune`, `check`, `verify`, `target.from-site`, the topic `targets`, a request that changes the
-schedule, an open repository and the measurement of one. The configuration is read once at start.
+`attach`, `cancel`, the jobs `backup` and `reprovision`, and `snapshots`, `ls` and `read` (the last five only in a
+build with the engine, and `ls` and `read` not on a Mac; `can` says which). Not built, answered `unsupported` and
+absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify`, `target.from-site` and a request that
+changes the schedule. The configuration is read once at start.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is
   `$XDG_RUNTIME_DIR/p-reserve` (Linux, a user), `/run/p-reserve` (Linux, root) or `~/Library/Application
   Support/p-reserve` (macOS). A socket that nobody answers on is replaced; one that answers is another daemon and
   the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
-  rests on a program's path or code signature. No request that this build serves hands a peer a repository's
-  contents or lets it name a target, which is why the requests that would are not served (the record
-  `what-widens-on-preserves-socket`, a draft, sets the check each of them gets when it is built).
+  rests on a program's path or code signature, and no request names a target's values. On Linux a peer of that
+  user can read what the daemon reads, and nothing is asked. On a Mac `ls` and `read` hand a peer what it could
+  not read itself and wait for the person's yes (the record `what-widens-on-preserves-socket`). The daemon cannot
+  ask for it yet, so a build for anything but Linux answers both `unsupported` and leaves `browse` out of `can`;
+  `snapshots`, which gives the configuration's paths and no file, is served. `preserve ls` on a Mac does not ask
+  either yet, which the record's point 3 requires of it.
+- **Browsing.** `snapshots {target, cursor?, limit?}`, `ls {target, snapshot, path, cursor?, limit?}` and
+  `read {target, snapshot, path, offset, length}`, from the repository the daemon holds open: opened at the first
+  request that needs it, shared by every connection, closed when the last connection that has read it is gone. A
+  connection's reads run one after another on a thread of their own and are dropped with it. A `path` is written
+  as an answer writes names (`p_ermit::text`: a backslash doubled, `\u{a}`, `\x{ff}`), so that a front end hands a
+  name back as it got it and reaches every name, those that are not UTF-8 included. A page holds at most 500
+  records and is cut earlier where it would not fit a message; `next` is the cursor of the following page, and the
+  cursor of `ls` keeps `latest` on the snapshot the first page was of. `read` gives at most 64 KiB, base64, with
+  the file's `size`. A snapshot's record has `unreadable` only where the snapshot says a count above zero: the
+  format does not tell "none" from "not counted". A read that fails while the repository's index files are not the
+  ones loaded opens the repository again, once, and asks again ("Reading a repository"). After the first try
+  to open it a target in `status` says `reachable`; the topic `targets` reports a target that was opened, closed
+  or could not be reached.
 - **Jobs.** A `backup` names a declared `source` and `target` and is one job for that pair; a `reprovision` names
   a declared `target`. The answer says `accepted` and carries the job, and comes before the first event about it.
   The job writes its start marker, runs, records the pair in the ledger (a backup; a reprovision records none),
@@ -390,7 +406,8 @@ schedule, an open repository and the measurement of one. The configuration is re
   numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) after its
   ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
   never covers an event whose entry it lacks.
-- **Limits.** 64 connections; 8 subscriptions per connection; the last 100 finished jobs; 256 messages queued
+- **Limits.** 64 connections; 32 reads waiting per connection; 8 subscriptions per connection; the last 100
+  finished jobs; 256 messages queued
   per connection, after which the client is dropped (it is right again at its next `status`); a line left
   unfinished for 30 s, or an answer not read for 10 s, drops the client; a request over 64 KiB ends the
   connection after `too-large`.
@@ -653,7 +670,7 @@ The rest was not tried.
 | Toolchain | `rustic_core` and `rustic_backend` state a minimum rustc of 1.91. | Decided: the workspace has one `rust-version` for all crates, raised to what its dependencies need (1.91). The dependency closure of `rustic_core` 0.14.0 and `rustic_backend` 0.8.0 (default features, OpenDAL included) builds offline from the unpacked registry; adding it took 4 min 17 s of a debug build on a loaded machine (about 700 crates in all), and a test build of the three p-reserve crates with optimised dependencies about 30 min on the same machine. Debug-build dependencies make the key derivation and the index load about 30 times slower (140 s against 4 s): the workspace wants `[profile.dev.package."*"] opt-level = 2` (requested from the orchestrator). |
 | Fresh snapshot mounts | restic needs `device-id-for-hardlinks`, or every run from a freshly mounted ZFS snapshot rewrites every tree. | Read from the source, not run: rustic's `set_devid` defaults to `hardlink` (the device id only for hardlinks), and its parent match compares size, mtime, ctime and inode, not the device. Run against a real fresh mount. |
 | macOS metadata | - | Extended attributes, ACLs, flags, resource forks, firmlinks, compared with restic. |
-| Index held open | Measured once, release build, a tiny local repository, on a machine with a load average of about 145: init and one snapshot 6.3 s, open and load the index 4.3 s (a debug build: 140 s, nearly all in dependencies, see the Toolchain row). Memory not measured. Observed with a repository written by restic 0.19.0 (local, temporary): the engine lists, reads and restores it with matching SHA-256; opening takes no lock and changes nothing; while a `restic backup` holds its lock the repository opens and reads normally (rustic neither waits nor refuses); a snapshot written after the open is listed at once (the list is read from the repository each time) but its data is not in the loaded index, so reading it fails with `failed` ("Tree ID ... not found in index") until the repository is opened again: the daemon must reopen when that happens, or when it learns of a new snapshot. | Memory of a loaded index for a large repository (the Atticus test repository: about 1.4 million files, 233 index files), and how the daemon learns that another writer changed the repository. |
+| Index held open | Measured once, release build, a tiny local repository, on a machine with a load average of about 145: init and one snapshot 6.3 s, open and load the index 4.3 s (a debug build: 140 s, nearly all in dependencies, see the Toolchain row). Memory not measured. Observed with a repository written by restic 0.19.0 (local, temporary): the engine lists, reads and restores it with matching SHA-256; opening takes no lock and changes nothing; while a `restic backup` holds its lock the repository opens and reads normally (rustic neither waits nor refuses); a snapshot written after the open is listed at once (the list is read from the repository each time) but its data is not in the loaded index, so reading it fails with `failed` ("Tree ID ... not found in index") until the repository is opened again: the daemon must reopen when that happens, or when it learns of a new snapshot. Measured through the daemon on 2026-12-07 (release build, Linux, a local repository made by preserve, one data blob per file, load average about 20): at 100 000, 500 000 and 1 000 000 blobs (index files 3.9, 19 and 39 MiB) opening and the first `ls` took 0.4, 0.4 and 0.4 to 0.5 s, a later `ls` of 500 entries 4 to 6 ms; resident memory with the repository open was about 30, 70 and 105 to 145 MiB (11 MiB before), the peak while opening 140, 140 and 180 to 210 MiB, and after closing 30, 50 and 60 to 100 MiB stayed with the process. The daemon learns of another writer when a read fails (the reopen rule). | A repository on a server, where the index files and every tree not yet cached cross the network; memory on a Mac; a repository written by restic over years (the Atticus test repository: about 1.4 million files, 233 index files). |
 
 OpenDAL's SFTP cannot be given a pinned `known_hosts`, so the first fallback
 is what preserve uses: `p_reserve_core::sftp::SftpBackend`, a backend of our own
@@ -698,7 +715,8 @@ single core and loses the open index.
    Measure open time and memory. (The daemon, its socket, state and jobs are built and tested as
    processes against a real repository in a temporary directory, not on a Mac: `hello`, `status`, `health`,
    the listings, `subscribe`, `jobs`, `attach`, `cancel`, `backup` and `reprovision`. Browsing from an open
-   repository and the measurement are not built.)
+   repository was built after them: `snapshots`, `ls`, `read`, the reopen rule, and open time and memory measured
+   on Linux ("Risks", index held open). `ls` and `read` on a Mac wait for the question of the person's yes.)
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget

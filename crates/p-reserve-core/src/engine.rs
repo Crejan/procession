@@ -25,6 +25,9 @@ pub struct Snapshot {
     pub host: String,
     pub paths: Vec<String>,
     pub tags: Vec<String>,
+    /// Files and directories that could not be read, where the snapshot says how many. `None` is "not known", never
+    /// zero: the repository's format records a count only when it is above zero, and another program none at all.
+    pub unreadable: Option<u64>,
 }
 
 /// What a directory entry in a snapshot is.
@@ -62,6 +65,24 @@ impl std::fmt::Display for EngineError {
 }
 
 impl std::error::Error for EngineError {}
+
+/// Why a question about what a snapshot holds has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowseError {
+    /// No such snapshot, or nothing of the asked kind at that path of it.
+    NotFound,
+    /// The repository did not give it.
+    Failed(EngineError),
+}
+
+/// A piece of a file of a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice {
+    /// The bytes from the asked offset, shorter than asked where the file ends.
+    pub bytes: Vec<u8>,
+    /// The size of the whole file.
+    pub size: u64,
+}
 
 /// What a restore wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -178,6 +199,21 @@ pub trait Engine {
     /// The direct children of `dir` in `snapshot`. `dir` is absolute within
     /// the snapshot; "/" is its root.
     fn list(&self, snapshot: &str, dir: &str) -> Result<Vec<Node>, EngineError>;
+
+    /// The full id of the one snapshot that `snapshot` names (`latest`, an id or a prefix of one).
+    fn resolve(&self, snapshot: &str) -> Result<String, BrowseError>;
+
+    /// The direct children of the directory at `path` of the snapshot with the full id `id`. `path` is the names'
+    /// bytes joined with `/` (empty or `/` is the root), so that a name that is not UTF-8 is reached too.
+    fn directory(&self, id: &str, path: &[u8]) -> Result<Vec<Node>, BrowseError>;
+
+    /// At most `length` bytes from `offset` of the regular file at `path` (as in [`Engine::directory`]) of the
+    /// snapshot with the full id `id`.
+    fn read_at(&self, id: &str, path: &[u8], offset: u64, length: usize) -> Result<Slice, BrowseError>;
+
+    /// Whether the repository's index is no longer the one this engine loaded, or that cannot be told. An engine
+    /// that is stale lists a newer snapshot and cannot read its data; opening the repository again can.
+    fn stale(&self) -> bool;
 
     /// The content of the file `path` of `snapshot`, written to `out`.
     /// Returns the number of bytes written. `path` must be a regular file.

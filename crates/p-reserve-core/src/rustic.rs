@@ -17,7 +17,7 @@ use std::time::SystemTime;
 
 use rustic_backend::BackendOptions;
 use rustic_core::jiff::{Span, Zoned};
-use rustic_core::repofile::{Node as RepoNode, NodeType};
+use rustic_core::repofile::{IndexId, Node as RepoNode, NodeType, SnapshotFile, SnapshotId};
 use rustic_core::{
     BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, ForgetGroups, Grouped, IndexedFullStatus,
     KeepOptions, KeyOptions, LocalDestination, LsOptions, PathList, PruneOptions, ReadBackend, ReadSubsetOption,
@@ -26,7 +26,8 @@ use rustic_core::{
 };
 
 use crate::engine::{
-    BackupSummary, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreSummary, Retention, Snapshot,
+    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreSummary,
+    Retention, Slice, Snapshot,
 };
 use crate::outcome::Outcome;
 use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
@@ -50,6 +51,8 @@ impl Location {
 /// An open repository with its index in memory.
 pub struct RusticEngine {
     repo: Repository<IndexedFullStatus>,
+    /// The repository's index files as they were just before the index was loaded, sorted.
+    index_files: Vec<IndexId>,
     /// A backup was made through this engine: its index predates that backup's blobs and trees.
     backed_up: AtomicBool,
 }
@@ -108,9 +111,45 @@ impl RusticEngine {
             Ok(None) => return Err(fail(Outcome::NoRepository, "the location holds no repository")),
             Err(e) => return Err(named(&e)),
         }
-        let repo =
-            repo.open(&Credentials::password(password)).map_err(|e| named(&e))?.to_indexed().map_err(|e| named(&e))?;
-        Ok(RusticEngine { repo, backed_up: AtomicBool::new(false) })
+        let repo = repo.open(&Credentials::password(password)).map_err(|e| named(&e))?;
+        // Listed before the index is loaded: a file written in between makes the engine look stale, never fresh.
+        let mut index_files: Vec<IndexId> = repo.list::<IndexId>().map_err(|e| named(&e))?.collect();
+        index_files.sort_unstable();
+        let repo = repo.to_indexed().map_err(|e| named(&e))?;
+        Ok(RusticEngine { repo, index_files, backed_up: AtomicBool::new(false) })
+    }
+
+    /// The snapshot file of the full id `id`; one that the repository does not list is `NotFound`.
+    fn snapshot_file(&self, id: &str) -> Result<SnapshotFile, BrowseError> {
+        self.repo.get_snapshot_from_str(id, |_| true).map_err(|e| match self.snapshot_ids() {
+            Ok(ids) if !ids.iter().any(|known| known == id) => BrowseError::NotFound,
+            Ok(_) => BrowseError::Failed(named(&e)),
+            Err(listing) => BrowseError::Failed(listing),
+        })
+    }
+
+    fn snapshot_ids(&self) -> Result<Vec<String>, EngineError> {
+        Ok(self.repo.list::<SnapshotId>().map_err(|e| named(&e))?.map(|id| id.to_hex().to_string()).collect())
+    }
+
+    fn tree_nodes(&self, id: &rustic_core::TreeId) -> Result<Vec<RepoNode>, BrowseError> {
+        Ok(self.repo.get_tree(id).map_err(|e| BrowseError::Failed(named(&e)))?.nodes)
+    }
+
+    /// The node at `path` of the snapshot `id`, `None` for the root. Walked here, name by name as bytes, so that a
+    /// name that is not there is told apart from a tree that cannot be read.
+    fn walk(&self, id: &str, path: &[u8]) -> Result<(SnapshotFile, Option<RepoNode>), BrowseError> {
+        let snapshot = self.snapshot_file(id)?;
+        let mut found: Option<RepoNode> = None;
+        for name in path.split(|b| *b == b'/').filter(|n| !n.is_empty() && *n != b".") {
+            let tree = match &found {
+                None => snapshot.tree,
+                Some(node) => node.subtree.filter(|_| node.is_dir()).ok_or(BrowseError::NotFound)?,
+            };
+            let next = self.tree_nodes(&tree)?.into_iter().find(|n| n.name().as_bytes() == name);
+            found = Some(next.ok_or(BrowseError::NotFound)?);
+        }
+        Ok((snapshot, found))
     }
 
     /// `snapshot` and `path` as rustic's `id:path`, with `path` made relative
@@ -135,6 +174,15 @@ fn system_time(ts: rustic_core::jiff::Timestamp) -> SystemTime {
     SystemTime::from(ts)
 }
 
+fn entry(node: &RepoNode) -> Node {
+    Node {
+        name: node.name().as_bytes().to_vec(),
+        kind: kind(node),
+        size: node.meta.size,
+        mtime: node.meta.mtime.map(system_time),
+    }
+}
+
 fn kind(node: &RepoNode) -> NodeKind {
     match node.node_type {
         NodeType::File => NodeKind::File,
@@ -156,6 +204,7 @@ impl Engine for RusticEngine {
                 host: s.hostname.clone(),
                 paths: s.paths.iter().map(ToString::to_string).collect(),
                 tags: s.tags.iter().map(ToString::to_string).collect(),
+                unreadable: s.summary.as_ref().map(|sum| sum.error_count).filter(|n| *n > 0),
             })
             .collect())
     }
@@ -166,16 +215,65 @@ impl Engine for RusticEngine {
             return Err(fail(Outcome::Failed, "not a directory"));
         };
         let tree = self.repo.get_tree(&tree_id).map_err(|e| named(&e))?;
-        Ok(tree
-            .nodes
-            .iter()
-            .map(|n| Node {
-                name: n.name().as_bytes().to_vec(),
-                kind: kind(n),
-                size: n.meta.size,
-                mtime: n.meta.mtime.map(system_time),
-            })
-            .collect())
+        Ok(tree.nodes.iter().map(entry).collect())
+    }
+
+    fn resolve(&self, snapshot: &str) -> Result<String, BrowseError> {
+        if snapshot == "latest" {
+            return match self.repo.get_snapshot_from_str(snapshot, |_| true) {
+                Ok(found) => Ok(found.id.to_hex().to_string()),
+                Err(e) => match self.snapshot_ids() {
+                    Ok(ids) if ids.is_empty() => Err(BrowseError::NotFound),
+                    Ok(_) => Err(BrowseError::Failed(named(&e))),
+                    Err(listing) => Err(BrowseError::Failed(listing)),
+                },
+            };
+        }
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        if snapshot.is_empty() || snapshot.len() > 64 || !snapshot.bytes().all(hex) {
+            return Err(BrowseError::NotFound);
+        }
+        // A full id names itself: its file is looked for when it is read.
+        if snapshot.len() == 64 {
+            return Ok(snapshot.to_owned());
+        }
+        let ids = self.snapshot_ids().map_err(BrowseError::Failed)?;
+        let mut matching = ids.into_iter().filter(|id| id.starts_with(snapshot));
+        match (matching.next(), matching.next()) {
+            (Some(one), None) => Ok(one),
+            _ => Err(BrowseError::NotFound),
+        }
+    }
+
+    fn directory(&self, id: &str, path: &[u8]) -> Result<Vec<Node>, BrowseError> {
+        let (snapshot, node) = self.walk(id, path)?;
+        let tree = match node {
+            None => snapshot.tree,
+            Some(node) => node.subtree.filter(|_| node.is_dir()).ok_or(BrowseError::NotFound)?,
+        };
+        Ok(self.tree_nodes(&tree)?.iter().map(entry).collect())
+    }
+
+    fn read_at(&self, id: &str, path: &[u8], offset: u64, length: usize) -> Result<Slice, BrowseError> {
+        let (_, node) = self.walk(id, path)?;
+        let node = node.filter(RepoNode::is_file).ok_or(BrowseError::NotFound)?;
+        let size = node.meta.size;
+        let failed = |e: Box<RusticError>| BrowseError::Failed(named(&e));
+        let bytes = match usize::try_from(offset) {
+            Ok(start) if offset < size => {
+                let file = self.repo.open_file(&node).map_err(failed)?;
+                self.repo.read_file_at(&file, start, length).map_err(failed)?.to_vec()
+            }
+            _ => Vec::new(),
+        };
+        Ok(Slice { bytes, size })
+    }
+
+    fn stale(&self) -> bool {
+        let Ok(now) = self.repo.list::<IndexId>() else { return true };
+        let mut now: Vec<IndexId> = now.collect();
+        now.sort_unstable();
+        now != self.index_files
     }
 
     fn dump(&self, snapshot: &str, path: &str, out: &mut dyn Write) -> Result<u64, EngineError> {

@@ -11,7 +11,9 @@
 # (tests/serve.rs of p-reserve): its socket and directory on a Mac's file system (modes 0600 and 0700, a dead
 # daemon's socket replaced, a live one not), the peer read of the kernel through `getpeereid` and `LOCAL_PEERPID`
 # (every request of the test passes through it), the conversation of the protocol, and a backup and a reprovision
-# as jobs that go on when their client leaves. The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
+# as jobs that go on when their client leaves; and what a Mac build answers to browsing: the snapshots are listed,
+# `ls` and `read` are `unsupported` and `browse` is not in `can`, because the question for the person's yes is not
+# built. The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
 # Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test.
 # Nothing is installed, nothing outside the
 # work directory and the log is written, and your
@@ -220,7 +222,10 @@ for t in \
   the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_connection \
   a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon_serves \
   with_the_engine::a_backup_asked_over_the_socket_is_a_job_that_stores_the_tree_and_records_the_pair \
-  with_the_engine::a_job_goes_on_when_the_client_that_asked_for_it_is_gone; do
+  with_the_engine::a_job_goes_on_when_the_client_that_asked_for_it_is_gone \
+  with_the_engine::what_a_snapshot_holds_is_read_from_the_open_repository_and_a_name_is_handed_back_as_it_was_given \
+  with_the_engine::a_snapshot_stored_after_the_repository_was_opened_is_read_after_one_reopen \
+  with_the_engine::a_wrong_password_and_a_repository_that_is_not_there_are_named; do
   if grep -q "^test $t \.\.\. ok" "$WORK/serve.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done

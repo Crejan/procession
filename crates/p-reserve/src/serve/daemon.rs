@@ -1,5 +1,6 @@
 //! The daemon's state and what it does with a request: the connections and their subscriptions, the jobs, the
-//! schedule's view of the pairs, and the one counter of events. Nothing here reads a socket; the connections of `conn` hand it lines, and what it says goes
+//! schedule's view of the pairs, the open repositories (`browse`), and the one counter of events. Nothing here reads a
+//! socket; the connections of `conn` hand it lines, and what it says goes
 //! into each connection's queue.
 //!
 //! **One lock.** The jobs, the subscriptions and the sequence number are behind one mutex, and an answer or an event
@@ -26,11 +27,13 @@ use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
 use p_reserve_core::{Ledger, Pair};
 use serde_json::{Value, json};
 
-use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
+use super::proto::{self, Browse, Code, Line, MAX_MESSAGE, Request, Topic};
 use crate::config::Config;
 use crate::health::assess_declared;
-use crate::repo::Failure;
+use crate::repo::{Failure, OpenedEngine};
 use crate::write::Stopped;
+
+mod browse;
 
 /// The jobs kept in memory once they are finished.
 pub const RECENT_JOBS: usize = 100;
@@ -43,13 +46,24 @@ pub const QUEUE: usize = 256;
 /// How often the schedule looks, when nothing else makes it look sooner.
 const TICK: Duration = Duration::from_secs(60);
 
-/// What a job does against a repository. The daemon's own code is the real one ([`Engine`]); a test supplies another.
+/// What the daemon does with a repository. Its own code is the real one ([`Engine`]); a test supplies another.
 pub trait Runner: Send + Sync {
     /// Back up the source of `pair` into its target: the repository is opened, one snapshot stored. Where none is, the
     /// run the ledger records, with its cause.
     fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Stopped>;
     /// Make the repository of `target` where it is proven absent: `initialised` or `exists`.
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure>;
+    /// Open the repository of `target` to read it: connect and load its index.
+    fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure>;
+}
+
+/// The target `name` of the configuration and its password.
+fn secret_of<'a>(config: &'a Config, name: &str) -> Result<(&'a crate::config::TargetConfig, String), Failure> {
+    let target = config
+        .target(name)
+        .ok_or_else(|| crate::repo::plain(format!("no target called {name:?} in the configuration")))?;
+    let password = crate::config::read_secret(&target.password_file).map_err(|e| crate::repo::plain(e.to_string()))?;
+    Ok((target, password))
 }
 
 /// The real runner: the commands' own functions.
@@ -72,12 +86,13 @@ impl Runner for Engine {
     }
 
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure> {
-        let target = config
-            .target(target)
-            .ok_or_else(|| crate::repo::plain(format!("no target called {:?} in the configuration", target)))?;
-        let password =
-            crate::config::read_secret(&target.password_file).map_err(|e| crate::repo::plain(e.to_string()))?;
+        let (target, password) = secret_of(config, target)?;
         crate::write::initialise(target, &password)
+    }
+
+    fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure> {
+        let (target, password) = secret_of(config, target)?;
+        Ok(Arc::from(crate::repo::engine(target, &password)?))
     }
 }
 
@@ -231,6 +246,8 @@ struct Conn {
     kill: Option<UnixStream>,
     subs: Vec<Sub>,
     next_sub: u64,
+    /// The queue of this connection's reading thread, once it has asked to read.
+    reads: Option<SyncSender<(String, Browse)>>,
 }
 
 #[derive(Default)]
@@ -247,26 +264,37 @@ struct State {
     standing: Vec<Standing>,
     /// When a pair's last backup job ended without a snapshot (a cancelled one leaves no ledger entry).
     gave_up: HashMap<Pair, SystemTime>,
+    /// The repositories that have been read, by target.
+    targets: HashMap<String, browse::Held>,
 }
 
 impl State {
     /// Forget a connection. With `kill` its socket is shut at once (a client that does not read); without, what is
     /// queued is still written and the writer closes the socket after it.
     fn drop_conn(&mut self, conn: u64, kill: bool) {
-        if let Some(gone) = self.conns.remove(&conn)
-            && let Some(stream) = gone.kill.filter(|_| kill)
-        {
+        let Some(gone) = self.conns.remove(&conn) else { return };
+        if let Some(stream) = gone.kill.filter(|_| kill) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        self.release(conn);
     }
 
     /// Queue `bytes` for `conn` without waiting; a connection whose queue is full or gone is dropped.
     fn send(&mut self, conn: u64, bytes: Vec<u8>) {
-        let failed = match self.conns.get(&conn) {
-            None => return,
-            Some(c) => matches!(c.out.try_send(bytes), Err(TrySendError::Full(_) | TrySendError::Disconnected(_))),
-        };
-        if failed {
+        if !self.queue(conn, bytes) {
+            self.drop_slow(conn);
+        }
+    }
+
+    /// Whether `bytes` are queued for `conn`, or there is no such connection to queue them for.
+    fn queue(&self, conn: u64, bytes: Vec<u8>) -> bool {
+        self.conns.get(&conn).is_none_or(|c| {
+            !matches!(c.out.try_send(bytes), Err(TrySendError::Full(_) | TrySendError::Disconnected(_)))
+        })
+    }
+
+    fn drop_slow(&mut self, conn: u64) {
+        if self.conns.contains_key(&conn) {
             log("a client that does not read its answers was dropped");
             self.drop_conn(conn, true);
         }
@@ -287,8 +315,11 @@ impl State {
                 }
             }
         }
-        for (id, line) in lines {
-            self.send(id, line);
+        // Dropping a client can itself be news (a repository nobody reads any more is closed), so the slow ones go
+        // only once everybody has this event: the later event is queued after it.
+        let slow: Vec<u64> = lines.into_iter().filter_map(|(id, line)| (!self.queue(id, line)).then_some(id)).collect();
+        for id in slow {
+            self.drop_slow(id);
         }
     }
 
@@ -364,6 +395,10 @@ pub struct Daemon {
     schedule: Option<Scheduled>,
     /// A job ended: the schedule looks again without waiting for its next minute.
     look_again: AtomicBool,
+    /// Whether this build can read and write a repository.
+    engine: bool,
+    /// Held while the repository of a target is being opened, one per declared target.
+    opening: HashMap<String, Mutex<()>>,
     stop: AtomicBool,
     /// One writer of the ledger at a time (a record is a read, an addition and a save).
     books_lock: Mutex<()>,
@@ -380,13 +415,19 @@ fn unix(time: SystemTime) -> u64 {
 }
 
 impl Daemon {
-    /// A daemon over `config` and `books`. `engine` says whether jobs that write to a repository can run at all.
-    pub fn new(config: Config, books: Books, runner: Arc<dyn Runner>, engine: bool) -> Daemon {
+    /// A daemon over `config` and `books`. `engine` says whether a repository can be read or written at all.
+    /// `needs_yes` says that handing a peer a repository's contents needs the person's yes on this machine (a Mac);
+    /// the daemon has no way to ask for it yet, so it then serves no request that does.
+    pub fn new(config: Config, books: Books, runner: Arc<dyn Runner>, engine: bool, needs_yes: bool) -> Daemon {
         let now = SystemTime::now();
         let mut can = vec!["jobs"];
         if engine {
             can.extend(["backup", "reprovision"]);
         }
+        if engine && !needs_yes {
+            can.push("browse");
+        }
+        let opening = config.target.iter().map(|t| (t.name.clone(), Mutex::new(()))).collect();
         Daemon {
             config,
             books,
@@ -396,6 +437,8 @@ impl Daemon {
             can,
             schedule: None,
             look_again: AtomicBool::new(false),
+            engine,
+            opening,
             stop: AtomicBool::new(false),
             books_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
@@ -530,11 +573,11 @@ impl Daemon {
         }
         state.next_conn += 1;
         let id = state.next_conn;
-        state.conns.insert(id, Conn { out, kill, subs: Vec::new(), next_sub: 0 });
+        state.conns.insert(id, Conn { out, kill, subs: Vec::new(), next_sub: 0, reads: None });
         Some(id)
     }
 
-    /// The connection is over: its subscriptions end with it (a job it started goes on).
+    /// The connection is over: its subscriptions and its reads end with it (a job it started goes on).
     pub fn unregister(&self, conn: u64) {
         self.lock().drop_conn(conn, false);
     }
@@ -596,9 +639,9 @@ impl Daemon {
                 Err(()) => self.refuse(conn, Some(&id), Code::Failed, None),
             },
             Request::Targets => {
-                let targets: Vec<Value> =
-                    self.config.target.iter().map(|t| json!({"name": t.name, "open": false})).collect();
-                self.reply(conn, &id, json!({"targets": targets}));
+                let mut state = self.lock();
+                let targets = self.targets(&state);
+                state.send(conn, answer_bytes(&id, json!({"targets": targets})));
             }
             Request::Sources => self.reply(conn, &id, json!({"sources": self.sources()})),
             Request::Jobs => {
@@ -649,8 +692,13 @@ impl Daemon {
                 let plan = self.config.target(&target).map(|_| Plan::Reprovision(target));
                 self.start_reply(conn, &id, plan);
             }
+            Request::Browse(asked) => self.browse(conn, &id, asked),
             Request::Unserved(_) => self.refuse(conn, Some(&id), Code::Unsupported, None),
         }
+    }
+
+    fn targets(&self, state: &State) -> Vec<Value> {
+        self.config.target.iter().map(|t| state.target_json(&t.name)).collect()
     }
 
     fn start_reply(self: &Arc<Self>, conn: u64, id: &str, plan: Option<Plan>) {
@@ -699,7 +747,7 @@ impl Daemon {
             return;
         };
         let jobs: Vec<Value> = state.jobs.iter().map(JobRecord::json).collect();
-        let targets: Vec<Value> = self.config.target.iter().map(|t| json!({"name": t.name, "open": false})).collect();
+        let targets = self.targets(&state);
         let mut result = json!({
             "daemon": {"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": self.started},
             "can": self.can,
@@ -1022,10 +1070,15 @@ fn answer_bytes(id: &str, result: Value) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
     use std::time::{Duration, Instant};
 
     use p_reserve_core::Outcome;
+    use p_reserve_core::engine::{
+        BrowseError, CheckSummary, EngineError, Node, NodeKind, PruneSummary, RestoreSummary, Retention, Slice,
+        Snapshot,
+    };
     use p_reserve_core::platform::Fixed;
 
     use super::*;
@@ -1038,6 +1091,7 @@ mod tests {
     struct Gated {
         entered: Mutex<Sender<()>>,
         go: Mutex<Receiver<Result<BackupSummary, ()>>>,
+        reads: Arc<Reads>,
     }
 
     impl Runner for Gated {
@@ -1052,6 +1106,79 @@ mod tests {
         fn reprovision(&self, _config: &Config, _target: &str) -> Result<&'static str, Failure> {
             Ok("initialised")
         }
+
+        fn open(&self, _config: &Config, _target: &str) -> Result<Arc<OpenedEngine>, Failure> {
+            self.reads.opens.fetch_add(1, Ordering::SeqCst);
+            Ok(Arc::clone(&self.reads) as Arc<OpenedEngine>)
+        }
+    }
+
+    /// A repository in memory: what it holds, how often it was opened, and whether reading it fails.
+    #[derive(Default)]
+    struct Reads {
+        opens: AtomicUsize,
+        asked: AtomicUsize,
+        /// This many questions fail before one is answered.
+        failures: AtomicUsize,
+        stale: AtomicBool,
+        entries: Mutex<Vec<Node>>,
+    }
+
+    const SNAPSHOT: &str = "5f3a000000000000000000000000000000000000000000000000000000000001";
+
+    impl Reads {
+        fn answer<T>(&self, value: T) -> Result<T, BrowseError> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.failures.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                let error = EngineError { outcome: p_reserve_core::Outcome::Failed, detail: "not in index".into() };
+                return Err(BrowseError::Failed(error));
+            }
+            Ok(value)
+        }
+    }
+
+    impl p_reserve_core::engine::Engine for Reads {
+        fn snapshots(&self) -> Result<Vec<Snapshot>, EngineError> {
+            Ok(Vec::new())
+        }
+        fn list(&self, _: &str, _: &str) -> Result<Vec<Node>, EngineError> {
+            unreachable!("the daemon lists by bytes")
+        }
+        fn resolve(&self, _: &str) -> Result<String, BrowseError> {
+            Ok(SNAPSHOT.to_owned())
+        }
+        fn directory(&self, _: &str, _: &[u8]) -> Result<Vec<Node>, BrowseError> {
+            self.answer(self.entries.lock().unwrap().clone())
+        }
+        fn read_at(&self, _: &str, _: &[u8], _: u64, _: usize) -> Result<Slice, BrowseError> {
+            self.answer(Slice { bytes: b"hi".to_vec(), size: 2 })
+        }
+        fn stale(&self) -> bool {
+            self.stale.load(Ordering::SeqCst)
+        }
+        fn dump(&self, _: &str, _: &str, _: &mut dyn std::io::Write) -> Result<u64, EngineError> {
+            unreachable!("not read by the daemon")
+        }
+        fn restore(&self, _: &str, _: &str, _: &std::path::Path) -> Result<RestoreSummary, EngineError> {
+            unreachable!("not served")
+        }
+        fn backup(&self, _: &std::path::Path, _: &[String]) -> Result<BackupSummary, EngineError> {
+            unreachable!("a backup opens its own")
+        }
+        fn backup_as(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: &[String],
+        ) -> Result<BackupSummary, EngineError> {
+            unreachable!("a backup opens its own")
+        }
+        fn prune(&self, _: &Retention, _: bool) -> Result<PruneSummary, EngineError> {
+            unreachable!("not served")
+        }
+        fn check(&self, _: Option<(u32, u32)>) -> Result<CheckSummary, EngineError> {
+            unreachable!("not served")
+        }
     }
 
     struct World {
@@ -1060,6 +1187,7 @@ mod tests {
         daemon: Arc<Daemon>,
         entered: Receiver<()>,
         go: Sender<Result<BackupSummary, ()>>,
+        reads: Arc<Reads>,
     }
 
     /// The machine as the gates see it, changeable while the daemon runs.
@@ -1078,11 +1206,11 @@ mod tests {
         }
     }
 
-    fn world_with(engine: bool) -> World {
-        world_scheduled(engine, None)
+    fn world_with(engine: bool, needs_yes: bool) -> World {
+        world_scheduled(engine, needs_yes, None)
     }
 
-    fn world_scheduled(engine: bool, schedule: Option<(Policy, Arc<Machine>)>) -> World {
+    fn world_scheduled(engine: bool, needs_yes: bool, schedule: Option<(Policy, Arc<Machine>)>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = Config {
@@ -1106,16 +1234,17 @@ mod tests {
         let books = crate::write::open_books(&config, None).ok().unwrap();
         let (entered_tx, entered) = channel();
         let (go, go_rx) = channel();
-        let runner = Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx) };
-        let mut daemon = Daemon::new(config, books, Arc::new(runner), engine);
+        let reads = Arc::new(Reads::default());
+        let runner = Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx), reads: Arc::clone(&reads) };
+        let mut daemon = Daemon::new(config, books, Arc::new(runner), engine, needs_yes);
         if let Some((policy, machine)) = schedule {
             daemon = daemon.with_schedule(policy, machine);
         }
-        World { _dir: dir, root, daemon: Arc::new(daemon), entered, go }
+        World { _dir: dir, root, daemon: Arc::new(daemon), entered, go, reads }
     }
 
     fn world() -> World {
-        world_with(true)
+        world_with(true, false)
     }
 
     fn summary() -> BackupSummary {
@@ -1354,7 +1483,7 @@ mod tests {
 
     #[test]
     fn a_job_that_is_asked_for_but_cannot_be_done_is_refused_at_once() {
-        let none = world_with(false);
+        let none = world_with(false, false);
         let mut client = Client::new(&none.daemon);
         assert!(!none.daemon.can.contains(&"backup"));
         assert_eq!(client.backup("1", "a")["code"], "unsupported");
@@ -1373,22 +1502,107 @@ mod tests {
     }
 
     #[test]
-    fn no_request_that_hands_a_peer_a_repositorys_contents_or_a_target_is_served_or_offered() {
+    fn where_reading_needs_the_persons_yes_no_request_hands_a_peer_a_repositorys_contents() {
+        // a Mac: the question is not built, so nothing that would need it is served
+        let w = world_with(true, true);
+        let mut client = Client::new(&w.daemon);
+        for line in [
+            ls("1", "latest", None, 500),
+            r#"{"schema_version":1,"type":"read","id":"1","target":"a","snapshot":"latest","path":"/f","offset":0,"length":1}"#
+                .to_owned(),
+        ] {
+            assert_eq!(client.ask(&line)["code"], "unsupported", "{line}");
+        }
+        for kind in ["stat", "find", "restore", "target.from-site"] {
+            let reply = client.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"1"}}"#));
+            assert_eq!(reply["code"], "unsupported", "{kind}");
+        }
+        assert!(!w.daemon.can.contains(&"browse") && !w.daemon.can.contains(&"restore"));
+        assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0, "a repository was opened for contents");
+        // the list of snapshots is the configuration's own and is served
+        let listed = client.ask(r#"{"schema_version":1,"type":"snapshots","id":"2","target":"a"}"#);
+        assert_eq!(listed["result"]["snapshots"], json!([]), "{listed}");
+    }
+
+    fn ls(id: &str, snapshot: &str, cursor: Option<&str>, limit: u64) -> String {
+        let mut line = json!({"schema_version": 1, "type": "ls", "id": id, "target": "a", "snapshot": snapshot,
+            "path": "/", "limit": limit});
+        if let Some(cursor) = cursor {
+            line["cursor"] = json!(cursor);
+        }
+        line.to_string()
+    }
+
+    fn open_of(client: &mut Client) -> Value {
+        client.ask(r#"{"schema_version":1,"type":"targets","id":"t"}"#)["result"]["targets"][0].clone()
+    }
+
+    #[test]
+    fn a_repository_is_opened_once_held_while_a_connection_that_read_it_is_there_and_then_closed() {
+        let w = world();
+        let mut one = Client::new(&w.daemon);
+        let mut two = Client::new(&w.daemon);
+        let mut watching = Client::new(&w.daemon);
+        watching.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["targets"]}"#);
+        assert_eq!(one.ask(&ls("1", "latest", None, 500))["type"], "answer");
+        assert_eq!(two.ask(&ls("2", "latest", None, 500))["type"], "answer");
+        assert_eq!(one.ask(&ls("3", "latest", None, 500))["type"], "answer");
+        assert_eq!(w.reads.opens.load(Ordering::SeqCst), 1);
+        assert_eq!(watching.next()["target"], json!({"name": "a", "open": true, "reachable": true}));
+        w.daemon.unregister(one.conn);
+        assert_eq!(open_of(&mut two)["open"], true);
+        w.daemon.unregister(two.conn);
+        assert_eq!(watching.next()["target"], json!({"name": "a", "open": false, "reachable": true}));
+        // nothing holds it: the daemon's own pointer and the test's are the only ones left
+        assert_eq!(Arc::strong_count(&w.reads), 2);
+    }
+
+    #[test]
+    fn a_read_that_fails_on_a_changed_index_reopens_the_repository_once_and_reports_a_second_failure() {
         let w = world();
         let mut client = Client::new(&w.daemon);
-        for kind in
-            ["snapshots", "ls", "stat", "find", "read", "restore", "prune", "check", "verify", "target.from-site"]
-        {
-            let reply = client.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"1"}}"#));
-            assert_eq!(
-                (reply["type"].clone(), reply["code"].clone()),
-                ("error".into(), "unsupported".into()),
-                "{kind}"
-            );
+        let read = r#"{"schema_version":1,"type":"read","id":"r","target":"a","snapshot":"latest","path":"/f","offset":0,"length":9}"#;
+        let counts = || (w.reads.opens.load(Ordering::SeqCst), w.reads.asked.load(Ordering::SeqCst));
+        w.reads.stale.store(true, Ordering::SeqCst);
+        w.reads.failures.store(1, Ordering::SeqCst);
+        let answered = client.ask(read);
+        assert_eq!((answered["result"]["data"].clone(), answered["result"]["size"].clone()), ("aGk=".into(), 2.into()));
+        assert_eq!(counts(), (2, 2));
+        w.reads.failures.store(9, Ordering::SeqCst);
+        assert_eq!(client.ask(read)["code"], "failed");
+        assert_eq!(counts(), (3, 4), "one reopen and one more try, no more");
+        // an index that has not changed: reopening would load the same one, so the failure is reported at once
+        w.reads.stale.store(false, Ordering::SeqCst);
+        assert_eq!(client.ask(read)["code"], "failed");
+        assert_eq!(counts(), (3, 5));
+    }
+
+    #[test]
+    fn a_long_directory_comes_in_pages_that_fit_a_message_and_hold_every_entry_once() {
+        let w = world();
+        // names of four bytes a character, as long as a record shows: 500 of them do not fit one message
+        let name = |i: usize| format!("{i:04}{}", "\u{1f600}".repeat(1000)).into_bytes();
+        *w.reads.entries.lock().unwrap() =
+            (0..700).map(|i| Node { name: name(i), kind: NodeKind::File, size: 1, mtime: None }).collect();
+        let mut client = Client::new(&w.daemon);
+        let (mut cursor, mut names, mut pages) = (None::<String>, Vec::new(), 0);
+        loop {
+            let reply = client.ask(&ls("1", "latest", cursor.as_deref(), 500));
+            assert_eq!(reply["type"], "answer", "{}", reply["code"]);
+            let entries = reply["result"]["entries"].as_array().unwrap();
+            assert!(!entries.is_empty() && entries.len() <= 500);
+            names.extend(entries.iter().map(|e| e["name"].as_str().unwrap()[..4].to_owned()));
+            pages += 1;
+            match reply["result"]["next"].as_str() {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => break,
+            }
         }
-        for offered in ["browse", "restore", "prune", "check", "verify", "excludes", "schedule", "target.from-site"] {
-            assert!(!w.daemon.can.contains(&offered), "{offered}");
-        }
+        assert!(pages > 2, "{pages} pages: the size of a message did not cut a page of 500");
+        assert_eq!(names, (0..700).map(|i| format!("{i:04}")).collect::<Vec<_>>());
+        // a cursor goes with the snapshot it was given for
+        let other = client.ask(&ls("2", "abc", cursor.as_deref(), 500));
+        assert_eq!((other["code"].clone(), other["reason"].clone()), ("bad-request".into(), "cursor".into()));
     }
 
     #[test]
@@ -1418,7 +1632,7 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let status = client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"].clone();
-        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision"]));
+        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision", "browse"]));
         assert_eq!(status["health"]["pairs"].as_array().unwrap().len(), 2);
         assert_eq!(
             (status["health"]["level"].clone(), status["health"]["exit_code"].clone()),
@@ -1499,7 +1713,7 @@ mod tests {
     fn scheduled() -> (World, Arc<Machine>) {
         let machine = Arc::new(Machine::default());
         *machine.0.lock().unwrap() = Fixed { idle: Some(HOUR), external_power: Some(true), network: Some(true) };
-        (world_scheduled(true, Some((policy(), Arc::clone(&machine)))), machine)
+        (world_scheduled(true, false, Some((policy(), Arc::clone(&machine)))), machine)
     }
 
     fn schedule_of(client: &mut Client) -> Value {

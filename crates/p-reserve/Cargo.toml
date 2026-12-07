@@ -36,10 +36,13 @@ p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml"] }
 # The framing of the daemon's socket (`p_act::exchange::LineBuffer`), shared with the other sockets.
 p-act = { path = "../p-act", version = "0.0.0" }
 libc = "0.2"
+# The bytes of a preview in an answer of the daemon.
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
 
 [dev-dependencies]
+base64 = "0.23"
 tempfile = "3"
 serde_json = "1"

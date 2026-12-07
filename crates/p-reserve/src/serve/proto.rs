@@ -11,9 +11,16 @@ pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 /// The longest identifier a client chooses for a request, in bytes.
 pub const MAX_ID: usize = 64;
+/// The most records of one page of `snapshots` or `ls`.
+pub const MAX_PAGE: u64 = 500;
+/// The most bytes one `read` asks for.
+pub const MAX_READ: u64 = 64 * 1024;
+/// The longest cursor, in bytes: one is what the daemon gave as `next`.
+pub const MAX_CURSOR: usize = 128;
 
-/// The closed list of codes of an `error`. The outcomes of a job (`no-repository`, `locked`, `wrong-password`,
-/// `timed-out`, `failed`) are named by the job; a request itself fails with these.
+/// The closed list of codes of an `error`. The outcomes of a job are named by the job; a request that reads a
+/// repository fails with the outcome's name where it is one of `no-repository`, `locked`, `wrong-password`,
+/// `timed-out` or `failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Code {
     BadRequest,
@@ -23,7 +30,11 @@ pub enum Code {
     TooLarge,
     Refused,
     ShuttingDown,
-    /// The daemon could not read its own ledger.
+    NoRepository,
+    Locked,
+    WrongPassword,
+    TimedOut,
+    /// The daemon could not read its own ledger, or a repository did not give what was asked.
     Failed,
 }
 
@@ -37,6 +48,10 @@ impl Code {
             Code::TooLarge => "too-large",
             Code::Refused => "refused",
             Code::ShuttingDown => "shutting-down",
+            Code::NoRepository => "no-repository",
+            Code::Locked => "locked",
+            Code::WrongPassword => "wrong-password",
+            Code::TimedOut => "timed-out",
             Code::Failed => "failed",
         }
     }
@@ -75,8 +90,31 @@ pub enum Request {
     Reprovision {
         target: String,
     },
+    /// A request that reads a repository; it is answered when it has been read.
+    Browse(Browse),
     /// A request of the protocol that this daemon does not do (it is not in its `can`): the name, for the log.
     Unserved(&'static str),
+}
+
+/// What is asked of a repository. A `path` is the bytes the request's escape form stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Browse {
+    Snapshots { target: String, cursor: Option<String>, limit: u64 },
+    Ls { target: String, snapshot: String, path: Vec<u8>, cursor: Option<String>, limit: u64 },
+    Read { target: String, snapshot: String, path: Vec<u8>, offset: u64, length: u64 },
+}
+
+impl Browse {
+    pub fn target(&self) -> &str {
+        match self {
+            Browse::Snapshots { target, .. } | Browse::Ls { target, .. } | Browse::Read { target, .. } => target,
+        }
+    }
+
+    /// Whether the answer holds names or bytes from inside a snapshot.
+    pub fn contents(&self) -> bool {
+        !matches!(self, Browse::Snapshots { .. })
+    }
 }
 
 /// What a subscription follows.
@@ -86,6 +124,7 @@ pub enum Topic {
     Health,
     /// Served only by a daemon that keeps a schedule.
     Schedule,
+    Targets,
 }
 
 impl Topic {
@@ -94,15 +133,13 @@ impl Topic {
             Topic::Jobs => "jobs",
             Topic::Health => "health",
             Topic::Schedule => "schedule",
+            Topic::Targets => "targets",
         }
     }
 }
 
-/// The requests of the protocol page that this daemon does not serve yet. Each one that reads the contents of a
-/// repository (`ls`, `stat`, `find`, `read`, `restore`) or names a target (`target.from-site`) widens what a peer can
-/// do on a Mac and has a check of its own that is not built; none is served until it is.
-const UNSERVED: &[&str] =
-    &["snapshots", "ls", "stat", "find", "read", "restore", "prune", "check", "verify", "target.from-site"];
+/// The requests of the protocol page that this daemon does not serve yet.
+const UNSERVED: &[&str] = &["stat", "find", "restore", "prune", "check", "verify", "target.from-site"];
 
 /// Why a line was refused: the code, a fixed word for the reason, and the request's id where it could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +185,9 @@ shape!(SubscriptionArg { subscription: String });
 shape!(TopicsArg { topics: Vec<String> });
 shape!(BackupArgs { source: String, target: String });
 shape!(TargetArg { target: String });
+shape!(SnapshotsArgs { target: String, cursor: Option<String>, limit: Option<u64> });
+shape!(LsArgs { target: String, snapshot: String, path: String, cursor: Option<String>, limit: Option<u64> });
+shape!(ReadArgs { target: String, snapshot: String, path: String, offset: u64, length: u64 });
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value, id: &Option<String>) -> Result<T, Refusal> {
     serde_json::from_value(value).map_err(|_| bad(id, "bad-member"))
@@ -222,12 +262,57 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
             }
             Request::Reprovision { target: args.target }
         }
+        "snapshots" => {
+            let args: SnapshotsArgs = typed(value, &id)?;
+            if !short(&args.target) {
+                return Err(bad(&id, "bad-member"));
+            }
+            let (cursor, limit) = page(args.cursor, args.limit, &id)?;
+            Request::Browse(Browse::Snapshots { target: args.target, cursor, limit })
+        }
+        "ls" => {
+            let args: LsArgs = typed(value, &id)?;
+            if !short(&args.target) || !short(&args.snapshot) {
+                return Err(bad(&id, "bad-member"));
+            }
+            let (cursor, limit) = page(args.cursor, args.limit, &id)?;
+            let path = inside(&args.path, &id)?;
+            Request::Browse(Browse::Ls { target: args.target, snapshot: args.snapshot, path, cursor, limit })
+        }
+        "read" => {
+            let args: ReadArgs = typed(value, &id)?;
+            if !short(&args.target) || !short(&args.snapshot) || !(1..=MAX_READ).contains(&args.length) {
+                return Err(bad(&id, "bad-member"));
+            }
+            let path = inside(&args.path, &id)?;
+            let (offset, length) = (args.offset, args.length);
+            Request::Browse(Browse::Read { target: args.target, snapshot: args.snapshot, path, offset, length })
+        }
         other => match UNSERVED.iter().find(|name| **name == other) {
             Some(name) => Request::Unserved(name),
             None => return Err(bad(&id, "unknown-type")),
         },
     };
     Ok(Line { id, request })
+}
+
+/// The `cursor` and `limit` of a page; without a `limit` a page is as long as one may be.
+fn page(cursor: Option<String>, limit: Option<u64>, id: &Option<String>) -> Result<(Option<String>, u64), Refusal> {
+    let limit = limit.unwrap_or(MAX_PAGE);
+    if !(1..=MAX_PAGE).contains(&limit) || cursor.as_ref().is_some_and(|c| c.is_empty() || c.len() > MAX_CURSOR) {
+        return Err(bad(id, "bad-member"));
+    }
+    Ok((cursor, limit))
+}
+
+/// A path inside a snapshot, in the form the daemon's answers have (`p_ermit::text`), so that a name is handed back
+/// as it was given: the bytes it stands for, with no `..` among its names.
+fn inside(path: &str, id: &Option<String>) -> Result<Vec<u8>, Refusal> {
+    let bytes = p_ermit::text::unescape_bytes(path).ok_or_else(|| bad(id, "bad-member"))?;
+    if bytes.split(|b| *b == b'/').any(|name| name == b"..") {
+        return Err(bad(id, "bad-member"));
+    }
+    Ok(bytes)
 }
 
 fn bare(value: Value, id: &Option<String>, request: Request) -> Result<Request, Refusal> {
@@ -240,8 +325,7 @@ fn job_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
     if short(&args.job) { Ok(args.job) } else { Err(bad(id, "bad-member")) }
 }
 
-/// The topics of a `subscribe`: one to four names, none twice. `targets` is in the protocol and not served by this
-/// daemon (nothing opens a repository for it to report): `unsupported`.
+/// The topics of a `subscribe`: one to four names, none twice. A daemon that keeps no schedule refuses `schedule`.
 fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> {
     if names.is_empty() || names.len() > 4 {
         return Err(bad(id, "bad-member"));
@@ -252,7 +336,7 @@ fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> 
             "jobs" => Topic::Jobs,
             "health" => Topic::Health,
             "schedule" => Topic::Schedule,
-            "targets" => return Err(Refusal { id: id.clone(), code: Code::Unsupported, reason: "topic" }),
+            "targets" => Topic::Targets,
             _ => return Err(bad(id, "bad-member")),
         };
         if out.contains(&topic) {
@@ -373,8 +457,20 @@ mod tests {
             let line = read(&format!(r#"{{"schema_version":1,"type":"{name}","id":"1"}}"#)).unwrap();
             assert_eq!(line.request, Request::Unserved(name));
         }
-        let refused = read(r#"{"schema_version":1,"type":"subscribe","id":"1","topics":["targets"]}"#).unwrap_err();
-        assert_eq!(refused.code, Code::Unsupported);
+    }
+
+    #[test]
+    fn a_path_of_a_request_is_the_escape_form_of_its_bytes_and_never_leaves_the_snapshot() {
+        let ls = |path: &str| {
+            let line = json!({"schema_version": 1, "type": "ls", "id": "1", "target": "a", "snapshot": "latest",
+                "path": path});
+            read(&line.to_string()).map(|line| line.request)
+        };
+        let Ok(Request::Browse(Browse::Ls { path, limit, .. })) = ls(r"/a\\b/\x{ff}\u{a}") else { panic!() };
+        assert_eq!((path.as_slice(), limit), (b"/a\\b/\xff\n".as_slice(), MAX_PAGE));
+        for bad in [r"/a\b", "/a/../b", "..", r"/\u{2e}\u{2e}/x"] {
+            assert_eq!(ls(bad).unwrap_err().reason, "bad-member", "{bad}");
+        }
     }
 
     #[test]

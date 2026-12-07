@@ -218,7 +218,9 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
     let can: Vec<&str> = hello["can"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
     assert_eq!(can.contains(&"backup"), cfg!(feature = "engine-tests"));
-    assert!(can.contains(&"jobs") && !can.contains(&"restore") && !can.contains(&"browse"));
+    assert!(can.contains(&"jobs") && !can.contains(&"restore"));
+    // contents are handed out where the peer could read them without the daemon, which is Linux
+    assert_eq!(can.contains(&"browse"), cfg!(all(feature = "engine-tests", target_os = "linux")));
     // what the protocol forbids is a bad-request with the request's id, and the connection stays
     for (line, reason) in [
         (r#"{"schema_version":1,"type":"status","id":"7","extra":1}"#, "bad-member"),
@@ -237,13 +239,14 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     let status = client.request("status", json!({}));
     assert_eq!(status["type"], "answer", "{status}");
     assert_eq!(status["result"]["health"]["pairs"][0]["source"], "home");
-    // requests that read a repository's contents or name a target are not served
-    for kind in ["ls", "read", "restore", "target.from-site"] {
+    // requests that are not built, or would name a target, are not served
+    for kind in ["stat", "restore", "target.from-site"] {
         assert_eq!(client.request(kind, json!({}))["code"], "unsupported", "{kind}");
     }
     // a request longer than 64 KiB ends the connection, after one word of why
     let long = format!(r#"{{"schema_version":1,"type":"status","id":"1","pad":"{}"}}"#, "x".repeat(70_000));
-    client.send(&long);
+    // the daemon may end the connection while the rest of the line is still being written
+    let _ = client.stream.write_all(format!("{long}\n").as_bytes());
     let refused = client.next().expect("too-large");
     assert_eq!(refused["code"], "too-large");
     assert!(client.next().is_none(), "the connection should have ended");
@@ -253,6 +256,19 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     let mut old = Client::connect(&daemon.socket);
     assert_eq!(old.ask(r#"{"schema_version":9,"type":"hello","client":"old"}"#)["code"], "unsupported");
     assert!(old.next().is_none());
+}
+
+/// A process another test starts holds a copy of every descriptor of this one until it has executed its program, the
+/// lock of a marker dropped meanwhile included, and the daemon would take that marker for a running job's.
+fn wait_until_nobody_holds(marker: &Path) {
+    let file = fs::File::open(marker).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while file.try_lock().is_err() {
+        assert!(Instant::now() < deadline, "the marker stays locked");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // by name, not by closing: a process started right now holds a copy of this descriptor too
+    file.unlock().unwrap();
 }
 
 #[test]
@@ -267,6 +283,7 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
     };
     drop(MarkerDir::new(w.root.join("state/markers")).begin(&job).unwrap());
     assert_eq!(w.markers(), 1);
+    wait_until_nobody_holds(&w.root.join("state/markers/killed-1.marker"));
     let daemon = w.serve();
     assert_eq!(w.markers(), 0);
     let health = Client::hello(&daemon.socket).request("health", json!({}))["result"].clone();
@@ -341,6 +358,130 @@ mod with_the_engine {
         assert_eq!(status["health"]["level"], "ok");
         assert!(status["seq"].as_u64().unwrap() >= 5);
         assert_eq!(status["jobs"].as_array().unwrap().last().unwrap()["outcome"], "ok");
+    }
+
+    /// Make the repository and store the tree in it with the one-shot command line, beside whatever daemon runs.
+    fn stored(w: &World) {
+        for verb in [&["reprovision", "good"][..], &["run"][..]] {
+            let out = run_command(w, verb);
+            assert!(out.status.success(), "{out:?}");
+        }
+    }
+
+    /// The names of a listing's entries.
+    fn names(reply: &Value) -> Vec<String> {
+        let entries = reply["result"]["entries"].as_array().unwrap_or_else(|| panic!("{reply}"));
+        entries.iter().map(|e| e["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// The directory of the tree inside a snapshot, in the form of a request: its absolute path.
+    fn tree(w: &World) -> String {
+        w.root.join("home").to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn what_a_snapshot_holds_is_read_from_the_open_repository_and_a_name_is_handed_back_as_it_was_given() {
+        let w = World::new();
+        // a name with a backslash and one with a line break: both are shown in the escape form
+        write_mode(&w.root.join("home/back\\slash"), "b\n", 0o644);
+        write_mode(&w.root.join("home/two\nlines"), "t\n", 0o644);
+        stored(&w);
+        let daemon = w.serve();
+        let mut client = Client::hello(&daemon.socket);
+        let listed = client.request("snapshots", json!({"target": "good"}));
+        let snapshot = &listed["result"]["snapshots"][0];
+        assert_eq!((snapshot["tags"][0].clone(), listed["result"]["next"].clone()), ("home".into(), Value::Null));
+        let id = snapshot["id"].as_str().unwrap().to_owned();
+        let path = tree(&w);
+        let ls = |client: &mut Client, path: &str| {
+            client.request("ls", json!({"target": "good", "snapshot": "latest", "path": path}))
+        };
+        let read = |client: &mut Client, path: String, offset: u64, length: u64| {
+            let members = json!({"target": "good", "snapshot": &id[..12], "path": path, "offset": offset,
+                "length": length});
+            client.request("read", members)
+        };
+        if !cfg!(target_os = "linux") {
+            // contents would need the person's yes, which the daemon cannot ask for yet
+            assert_eq!(ls(&mut client, &path)["code"], "unsupported");
+            assert_eq!(read(&mut client, format!("{path}/a.txt"), 0, 9)["code"], "unsupported");
+            return;
+        }
+        let here = ls(&mut client, &path);
+        assert_eq!(here["result"]["snapshot"], id.as_str(), "{here}");
+        assert_eq!(names(&here), ["a.txt", "back\\\\slash", "d", "two\\u{a}lines"]);
+        for name in [&names(&here)[1], &names(&here)[3]] {
+            assert_eq!(read(&mut client, format!("{path}/{name}"), 0, 9)["result"]["size"], 2, "{name}");
+        }
+        // "hello\n" from its second byte, three bytes: "ell"
+        let piece = read(&mut client, format!("{path}/a.txt"), 1, 3);
+        assert_eq!((piece["result"]["data"].clone(), piece["result"]["size"].clone()), ("ZWxs".into(), 6.into()));
+        assert_eq!(read(&mut client, format!("{path}/a.txt"), 6, 9)["result"]["data"], "");
+        // a piece across the chunks of a larger file is the file's own
+        let big = fs::read(w.root.join("home/d/big.bin")).unwrap();
+        let piece = read(&mut client, format!("{path}/d/big.bin"), 200_000, 65_536);
+        let data = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            piece["result"]["data"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data, big[200_000..265_536]);
+        // what is not there is not-found, what is not a request is bad-request, and the connection stays
+        assert_eq!(ls(&mut client, &format!("{path}/none"))["code"], "not-found");
+        assert_eq!(ls(&mut client, &format!("{path}/a.txt"))["code"], "not-found");
+        assert_eq!(read(&mut client, format!("{path}/d"), 0, 1)["code"], "not-found");
+        assert_eq!(ls(&mut client, &format!("{path}/../x"))["code"], "bad-request");
+        assert_eq!(read(&mut client, format!("{path}/a.txt"), 0, 65_537)["code"], "bad-request");
+        let none = client.request("ls", json!({"target": "good", "snapshot": "0000", "path": "/"}));
+        assert_eq!(none["code"], "not-found", "{none}");
+        assert_eq!(client.request("snapshots", json!({"target": "nope"}))["code"], "not-found");
+        let targets = client.request("targets", json!({}))["result"]["targets"].clone();
+        assert_eq!(targets, json!([{"name": "good", "open": true, "reachable": true}]));
+    }
+
+    #[test]
+    fn a_snapshot_stored_after_the_repository_was_opened_is_read_after_one_reopen() {
+        let w = World::new();
+        stored(&w);
+        let daemon = w.serve();
+        let mut client = Client::hello(&daemon.socket);
+        let mut ls = || {
+            let members = json!({"target": "good", "snapshot": "latest", "path": tree(&w)});
+            client.request(if cfg!(target_os = "linux") { "ls" } else { "snapshots" }, members_of(members))
+        };
+        let before = ls();
+        assert_eq!(before["type"], "answer", "{before}");
+        // another program stores a new tree while the daemon holds the repository open
+        write_mode(&w.root.join("home/new.txt"), "later\n", 0o644);
+        let out = run_command(&w, &["run"]);
+        assert!(out.status.success(), "{out:?}");
+        let after = ls();
+        if cfg!(target_os = "linux") {
+            assert_eq!(names(&after), ["a.txt", "d", "new.txt"]);
+            let log = fs::read_to_string(w.root.join(format!("serve-{}.log", std::process::id()))).unwrap();
+            assert_eq!(log.matches("it is opened again").count(), 1, "{log}");
+        } else {
+            assert_eq!(after["result"]["snapshots"].as_array().map(Vec::len), Some(2), "{after}");
+        }
+    }
+
+    /// The members of a `snapshots` request among those of an `ls`.
+    fn members_of(ls: Value) -> Value {
+        if cfg!(target_os = "linux") { ls } else { json!({"target": ls["target"]}) }
+    }
+
+    #[test]
+    fn a_wrong_password_and_a_repository_that_is_not_there_are_named() {
+        let w = World::new();
+        let daemon = w.serve();
+        let mut client = Client::hello(&daemon.socket);
+        let absent = client.request("snapshots", json!({"target": "good"}));
+        assert_eq!(absent["code"], "no-repository", "{absent}");
+        stored(&w);
+        write_mode(&w.root.join("good.pw"), "not-the-password\n", 0o600);
+        let refused = client.request("snapshots", json!({"target": "good"}));
+        assert_eq!(refused["code"], "wrong-password", "{refused}");
+        assert!(refused.get("detail").is_none() && refused.get("reason").is_none(), "{refused}");
     }
 
     #[test]

@@ -1,16 +1,16 @@
 //! `preserve serve`: the daemon and its socket (`doc/socket-protocol.md`).
 //!
 //! What it does in this build: `hello` with `can`, `status`, `health`, the listings, `subscribe`, `jobs`, `attach` and
-//! `cancel`, and the jobs `backup` and `reprovision` that the commands `run` and `reprovision` also do, kept by one
-//! rule (`p_reserve_core::books`). With a `[schedule]` it starts the backups that are due itself
-//! (`p_reserve_core::schedule`). It does not browse a repository, restore, prune, check, verify or hold a repository
-//! open; those requests answer `unsupported` and are not in `can`.
+//! `cancel`; the jobs `backup` and `reprovision` that the commands `run` and `reprovision` also do, kept by one
+//! rule (`p_reserve_core::books`); and `snapshots`, `ls` and `read` from repositories it holds open. With a
+//! `[schedule]` it starts the backups that are due itself (`p_reserve_core::schedule`). It does not restore, prune,
+//! check or verify; those requests answer `unsupported` and are not in `can`.
 //!
 //! **Who may connect.** A peer of the daemon's own user and no other (`p_ermit::peer::Policy::OwnUser`), read at
-//! accept from the kernel. Nothing rests on a program's code signature. Every request this build serves only does,
-//! to the configured targets, what the schedule or the command line does for that user, or only reads names and
-//! counts; the requests that would hand a peer a repository's contents or let it name a target are not served (see
-//! `proto::Request::Unserved`), because on a Mac they widen what the peer can do and their check is not built.
+//! accept from the kernel. Nothing rests on a program's code signature. On a Mac the daemon holds what the peer does
+//! not, so there `ls` and `read`, which hand out a repository's contents, wait for the person's yes; the daemon
+//! cannot ask for it yet and serves neither (the record `what-widens-on-preserves-socket`). No request names a
+//! target's values.
 //!
 //! Exit codes: 0 stopped by a signal, 3 could not start, 4 usage error. A signal ends the daemon at once: the jobs
 //! that were running leave their markers, and the next start records them as interrupted.
@@ -176,11 +176,15 @@ fn serve(options: &Options) -> Result<(), String> {
     let listener = bind(&path)?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     catch_signals();
+    // On Linux a peer of the daemon's user can read what the daemon reads without it. On a Mac it cannot, so handing
+    // out a repository's contents needs the person's yes there; elsewhere nobody has judged it.
+    let needs_yes = !cfg!(target_os = "linux");
     let mut daemon = Daemon::new(
         config,
         books,
         Arc::new(Engine { machine: p_reserve_core::snapshot::machine::Machine::system }),
         HAS_ENGINE,
+        needs_yes,
     );
     if let Some(policy) = schedule {
         if !HAS_ENGINE {

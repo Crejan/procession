@@ -261,3 +261,21 @@ daemon does not list them in `can`, and no front end reads a file instead.
     the topic is `unsupported`.
   - A scheduled backup is a job like any other; nothing in the job says who asked for it.
   - No request changes the schedule yet: it is the configuration's, read once at start.
+- 2026-12-07: browsing. `snapshots`, `ls` and `read` are served, from a repository held open while a connection
+  that has read it is there. What the page left open, and nothing of a decision of the records changes.
+  - **Who may read.** The record `what-widens-on-preserves-socket` is accepted (the entry above calls it a draft).
+    The question it asks on a Mac is not built, so a build for anything but Linux answers `ls` and `read`
+    `unsupported` and has no `browse` in `can`; `snapshots` is served. `stat`, `find` and `restore` are not built.
+  - **Paths of a request** are written as the names of an answer are (a backslash doubled, `\u{...}`, `\x{..}`), so
+    that a name is handed back as it was given. A path that is not in that form, or has `..`, is `bad-request`.
+  - **Pages.** `snapshots` takes `cursor` and `limit` as `ls` does. A page has at most 500 records and fewer where
+    they would not fit a message; `next` is null at the end. A cursor is the daemon's own word, for the same
+    request; one that does not go with it is `bad-request` with the reason `cursor`.
+  - **Answers.** `snapshots`: `{target, snapshots, next}`, each record as `preserve snapshots --format json` writes
+    it, with `unreadable` only where the snapshot says a count above zero. `ls`: `{target, snapshot, entries, next}`
+    and `read`: `{target, snapshot, offset, size, data}`, where `snapshot` is the full id that was read. `length`
+    is 1 to 65536; an offset at or past the end gives empty `data`.
+  - **Errors** of a read: `not-found` (no such target, snapshot, or nothing of the asked kind at the path),
+    `no-repository`, `wrong-password`, `failed`; `refused` with the reason `too-many-requests`.
+  - **Targets.** A target is `{name, open}` and, after the first try to open it, `reachable`. The topic `targets`
+    is served; its event carries `target`, whole.

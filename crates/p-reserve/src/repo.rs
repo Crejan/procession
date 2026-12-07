@@ -133,7 +133,7 @@ impl Shown {
 /// A snapshot as written to JSON. `escaped` is true if any of host, paths or tags held a character the rule refuses;
 /// `clipped` if any was cut at its bound.
 #[derive(Serialize)]
-struct SnapshotRecord<'a> {
+pub(crate) struct SnapshotRecord<'a> {
     id: &'a str,
     time: u64,
     host: String,
@@ -146,7 +146,7 @@ struct SnapshotRecord<'a> {
 /// A directory entry as written to JSON: `name` is the escape form of the name's bytes, `escaped` says whether anything
 /// was escaped and `clipped` whether the name was cut.
 #[derive(Serialize)]
-struct NodeRecord {
+pub(crate) struct NodeRecord {
     name: String,
     kind: NodeKind,
     size: u64,
@@ -190,22 +190,25 @@ pub(crate) fn plain(detail: impl Into<String>) -> Failure {
     Failure { outcome: Outcome::NotRun, detail: p_reserve_core::text::for_log(&detail.into()) }
 }
 
+/// An opened repository that the daemon can share between its threads.
+pub(crate) type OpenedEngine = dyn Engine + Send + Sync;
+
 /// Whether this build can read a repository at all.
 pub const HAS_ENGINE: bool = cfg!(feature = "engine-rustic");
 
 #[cfg(feature = "engine-rustic")]
-pub(crate) fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<dyn Engine>, Failure> {
+pub(crate) fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<OpenedEngine>, Failure> {
     use p_reserve_core::rustic::{Location, RusticEngine};
     let location = Location { repository: target.repository.clone(), options: target.options.clone() };
     Ok(Box::new(RusticEngine::open(&location, password)?))
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> Result<Box<dyn Engine>, Failure> {
+pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> Result<Box<OpenedEngine>, Failure> {
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
-fn open(options: &Options) -> Result<(String, Box<dyn Engine>), Failure> {
+fn open(options: &Options) -> Result<(String, Box<OpenedEngine>), Failure> {
     let config = Config::load(&options.config)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
@@ -339,7 +342,7 @@ fn shown_path(path: &Path) -> String {
     show_bytes(path.as_os_str().as_bytes(), PATH_CHARS).line()
 }
 
-fn snapshot_record(s: &Snapshot) -> SnapshotRecord<'_> {
+pub(crate) fn snapshot_record(s: &Snapshot) -> SnapshotRecord<'_> {
     let host = show(&s.host, HOST_CHARS);
     let paths: Vec<Shown> = s.paths.iter().map(|p| show(p, PATH_CHARS)).collect();
     let tags: Vec<Shown> = s.tags.iter().map(|t| show(t, TAG_CHARS)).collect();
@@ -356,7 +359,7 @@ fn snapshot_record(s: &Snapshot) -> SnapshotRecord<'_> {
     }
 }
 
-fn node_record(n: &Node) -> NodeRecord {
+pub(crate) fn node_record(n: &Node) -> NodeRecord {
     let name = show_bytes(&n.name, NAME_CHARS);
     NodeRecord {
         name: name.text,
