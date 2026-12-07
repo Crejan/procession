@@ -104,6 +104,8 @@ are its three parts, and `p-act` is what they share.
   `docslint generate`.
 - `ci/`: the sweep (`ci/sweep/sweep.sh`) and the Linux test run
   ([`ci/linux/README.md`](ci/linux/README.md)).
+- `mac/apps/`: the Mac front ends, one Swift package
+  ([`mac/apps/README.md`](mac/apps/README.md)).
 
 ## Build
 
