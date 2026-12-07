@@ -2,10 +2,15 @@
 id: a-tree-that-has-backed-up-passes-a-reprovision-that-cannot-look
 title: A tree pair with a success in the ledger passes a reprovision whose repository cannot be looked at; a pair without one fails it
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # A tree pair with a success in the ledger passes a reprovision whose repository cannot be looked at; a pair without one fails it
+
+Accepted: decided by the mayor, 2026-12-07, option C, as working out the
+mayor's rule for a guarded dump.
+
+Sources are `path:line` on procession `agent/main` at `8be3a86`.
 
 ## Context
 
@@ -94,7 +99,7 @@ stored anything in it.
 
 ### Recommendation
 
-C. It answers the question the guard answers for a dump ("has this host
+The draft recommended C. It answers the question the guard answers for a dump ("has this host
 something in that repository?") from the one record preserve already keeps of
 it, adds no state, and every way it can be wrong ends in a failed converge, not
 in a host without a backup. The hours before a first `run` that D would cover
@@ -103,7 +108,7 @@ what the mayor's rule accepts for a dump.
 
 ### The rule
 
-Proposed: C.
+Option C.
 
 - `reprovision` of a target that cannot be looked at passes, exit 0, with
   `repository` `unknown`, every dump `kept` with `seed` false, and nothing
@@ -150,7 +155,7 @@ there. No option lets reprovision write over an unknown state.
 
 ## Consequences
 
-- If accepted: the SPEC's sentence "a target of trees alone fails as before"
+- On acceptance the SPEC's sentence "a target of trees alone fails as before"
   (`crates/p-reserve/SPEC.md:650-652`) is replaced by the rule above, and
   reprovision reads the ledger's last successes of the target's pairs.
 - The host's file names `ledger` (fundament renders it,

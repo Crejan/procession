@@ -559,10 +559,12 @@ are.
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
   The units run `preserve run`, `prune`, `check` and `verify` with `--config <file>`, `run` also with
   `--ledger <textfile dir>/fundament_backup_<entry>.prom`; `metric_prefix = "fundament_"` keeps the three
-  families' names. At converge the role runs `preserve reprovision <target> --format json` for every entry and,
-  after a seed, `preserve snapshots <target>`, whose output stays empty for an empty repository. Exit codes stay
-  what the units read: 0 done, nonzero failed, 75 a lock not had. Everything runs as root, no `[schedule]` is
-  rendered and no `preserve serve` is started on a host.
+  families' names. At converge the role runs `preserve reprovision <target> --config <file> --format json` for every
+  entry (the file names the target, and as `ledger` the textfile `run` writes), shows exit 0 with `repository`
+  `unknown` as no change with a warning that names the entry and the target, and, after a seed, runs
+  `preserve snapshots <target>`, whose output stays empty for an empty repository. Exit codes stay what the units
+  read: 0 done, nonzero failed, 75 a lock not had. Everything runs as root, no `[schedule]` is rendered and no
+  `preserve serve` is started on a host.
 - **What stays as it is.** The key, password and `known_hosts` files, their owners, modes and delivery; the
   register file, its exporter, the hand legs and the alerts; the textfile directory. Only the program that reads
   them changes.
@@ -655,10 +657,14 @@ identity = "/etc/fundament/backup/chat.key"
   "Cannot be looked at" is: the server or the repository's directory gave no answer, and for a repository whose
   config is there, it could not be opened (a wrong password included) or its snapshots not listed. `repository` is
   then `unknown` in the first case and `exists` in the second, every instance `kept` with `seed` false, and stderr
-  says why. It passes only where the target has a dump source and every one of them has its guard; a target of
-  trees alone fails as before. A config lost beside surviving files, a directory that holds something else, a
-  refused option or password file and an initialisation that failed fail whatever the guards say. A guard path that
-  holds no regular file fails. The daemon's reprovision job makes the repository only.
+  says why. It passes only where the target has a declared pair and every declared pair of it is established
+  (`adr/a-tree-that-has-backed-up-passes-a-reprovision-that-cannot-look.md`): a dump source by its guard, a tree by a
+  last success (an `ok` or `incomplete` run) in the ledger the verb uses (`--ledger`, else the file's `ledger`, else
+  the default). Otherwise it fails, and stderr also names each pair that is not established. A ledger that is gone
+  holds no success; one that cannot be read fails the verb before the repository is looked at. A config lost beside
+  surviving files, a directory that holds something else, a refused option or password file and an initialisation
+  that failed fail whatever the guards and the ledger say. A guard path that holds no regular file fails. The
+  daemon's reprovision job makes the repository only.
 - **`verify` of a dump source** (P5): the newest snapshot of the source is restored into `scratch` (removed
   first, made 0700, removed afterwards), `{path}` in each argument of `verify` becomes the restored dump's path,
   and the command's exit 0 makes the pair `verified`, anything else `failed`; no snapshot of the source is
