@@ -1,8 +1,8 @@
 #!/bin/sh
 # Run by the installer as root, after the files of the package are in place (ci/package/sign-mac.sh makes the package with
 # it). The four property lists in /Library/LaunchAgents name the key holder's two services, `pledge serve` and
-# `preserve serve`; launchd loads them into the session of every person who logs in. For the person who is logged in now they are loaded here, so that
-# pledge finds the services without a new login: the holder's two first, since pledge serve connects to them as it starts,
+# `preserve serve`; launchd loads them into the session of every person who logs in. For the person who is logged in now
+# they are loaded here, so that pledge finds the services without a new login: the holder's two first, since pledge serve connects to them as it starts,
 # and preserve serve last, which asks pledge.
 # launchd starts the holder's program itself at pledge's first message, and pledge serve at once. A person logged in at
 # another session, or nobody, gets them at the next login. A failure here is said and is no failure of the installation.
