@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use block2::{Block, RcBlock};
 
-use super::{Accept, ClientCalls, Connection, End, Event, Handler, Peer};
+use super::{Accept, ClientCalls, Connection, End, Event, Handler, OwnTeam, Peer, SignatureCalls, TeamMember};
 
 /// `xpc_object_t`, `xpc_connection_t`, `dispatch_queue_t` and every CoreFoundation reference.
 type Object = *mut c_void;
@@ -79,39 +79,51 @@ const SIGNING_INFORMATION: u32 = 1 << 1;
 /// `kCFStringEncodingUTF8`.
 const UTF8: u32 = 0x0800_0100;
 
-/// The team identifier of this program's own signature; `None` where it has none or it cannot be read.
+/// The team identifier of this program's own signature, or that it names none, or that it could not be read.
 #[must_use]
-pub fn own_team() -> Option<String> {
-    let mut code: Object = ptr::null_mut();
-    // SAFETY: `code` is a place for the reference the call gives, which is released below.
-    if unsafe { SecCodeCopySelf(0, &raw mut code) } != SUCCESS || code.is_null() {
-        return None;
+pub fn own_team() -> OwnTeam {
+    super::read_own_team(&Security)
+}
+
+/// The calls of the read of this program's own signature.
+struct Security;
+
+impl SignatureCalls for Security {
+    fn signing_information(&self) -> Result<TeamMember, (&'static str, i32)> {
+        let mut code: Object = ptr::null_mut();
+        // SAFETY: `code` is a place for the reference the call gives, which is released below.
+        let status = unsafe { SecCodeCopySelf(0, &raw mut code) };
+        if status != SUCCESS || code.is_null() {
+            return Err(("SecCodeCopySelf", status));
+        }
+        let mut information: Object = ptr::null_mut();
+        // SAFETY: `code` is a live code object, which this call takes as it takes a static one; `information` is a
+        // place for the dictionary the call gives.
+        let status = unsafe { SecCodeCopySigningInformation(code, SIGNING_INFORMATION, &raw mut information) };
+        // SAFETY: `code` is a reference this function owns, used no more.
+        unsafe { CFRelease(code) };
+        if status != SUCCESS || information.is_null() {
+            return Err(("SecCodeCopySigningInformation", status));
+        }
+        // SAFETY: `information` is a live dictionary and the key a constant of the framework.
+        let team = unsafe { CFDictionaryGetValue(information, kSecCodeInfoTeamIdentifier.cast_const()) };
+        let mut text = [0_u8; 64];
+        // SAFETY: `team` is looked at only if it is there, and read as a string only if it is one; the buffer is as
+        // long as the call is told. It is borrowed from `information`, which still lives.
+        let read = !team.is_null()
+            && unsafe {
+                CFGetTypeID(team) == CFStringGetTypeID()
+                    && CFStringGetCString(team, text.as_mut_ptr().cast(), 64, UTF8) != 0
+            };
+        let absent = team.is_null();
+        // SAFETY: `information` is a reference this function owns, used no more; `team` is not used after it.
+        unsafe { CFRelease(information) };
+        if absent {
+            return Ok(TeamMember::Absent);
+        }
+        let text = read.then(|| CStr::from_bytes_until_nul(&text).ok()?.to_str().ok().map(str::to_owned)).flatten();
+        Ok(text.map_or(TeamMember::Unreadable, TeamMember::Text))
     }
-    let mut information: Object = ptr::null_mut();
-    // SAFETY: `code` is a live code object, which this call takes as it takes a static one; `information` is a
-    // place for the dictionary the call gives.
-    let status = unsafe { SecCodeCopySigningInformation(code, SIGNING_INFORMATION, &raw mut information) };
-    // SAFETY: `code` is a reference this function owns, used no more.
-    unsafe { CFRelease(code) };
-    if status != SUCCESS || information.is_null() {
-        return None;
-    }
-    // SAFETY: `information` is a live dictionary and the key a constant of the framework.
-    let team = unsafe { CFDictionaryGetValue(information, kSecCodeInfoTeamIdentifier.cast_const()) };
-    let mut text = [0_u8; 64];
-    // SAFETY: `team` is looked at only if it is there, and read as a string only if it is one; the buffer is as
-    // long as the call is told. It is borrowed from `information`, which still lives.
-    let read = !team.is_null()
-        && unsafe {
-            CFGetTypeID(team) == CFStringGetTypeID()
-                && CFStringGetCString(team, text.as_mut_ptr().cast(), 64, UTF8) != 0
-        };
-    // SAFETY: `information` is a reference this function owns, used no more.
-    unsafe { CFRelease(information) };
-    if !read {
-        return None;
-    }
-    CStr::from_bytes_until_nul(&text).ok()?.to_str().ok().map(str::to_owned)
 }
 
 /// A connection to the Mach service `name`, on which `requirement` is set before anything can be sent, and whose

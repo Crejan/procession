@@ -314,18 +314,30 @@ order"); `[site]` is refused elsewhere.
   `de.c-it-work.procession.pledge` set on the connection before anything is
   sent: no socket, path or environment takes part, and what another program
   answers under that name is not delivered (ADR
-  `preserve-asks-pledge-for-its-target-over-xpc` in `doc/adr/`). One whose
-  signature names no team has no requirement to set: it asks on pledge's
+  `preserve-asks-pledge-for-its-target-over-xpc` in `doc/adr/`). A build
+  from the checkout whose signature was read and names no team has no
+  requirement to set: it asks on pledge's
   `control.sock` in the user's temporary directory as the system gives it,
   never as the environment or an argument says, and says on its standard
   error at each question that nothing proves that pledge answers there. The
   daemon's reads ask when they open the repository, which they then hold.
+- Whether a p-reserve is a release's is built into it:
+  `ci/package/package.sh` sets `PRESERVE_PACKAGE_RELEASE` for a Mac release.
+  A release's p-reserve whose signature names no team, or none that is a team
+  identifier, and any p-reserve whose signature cannot be read, which is not
+  the same as naming no team, asks nobody: it opens neither pledge's sockets
+  nor a connection to its services, says why on its standard error, and every
+  verb that needs the target ends `failed` with the cause `own-signature`
+  (`health` and the daemon's `status` have no limits then, as without an
+  answer; ADR `a-release-build-never-takes-the-development-form` in
+  `doc/adr/`).
 - Without a usable answer a verb ends `failed` with a cause: `no-backup`
   (pledge keeps none), `unavailable` (pledge cannot give it, or gave a value
   that cannot be used), `refused` (pledge says no, or closes the connection
   because it does not admit this program) or `pledge-unreachable` (nothing
   answers, or what answers does not satisfy the requirement on pledge, which
-  the words say). The cause is in the
+  the words say); `own-signature` where nobody was asked (above). The cause is
+  in the
   ledger of a pair, in the `error` and `pair` records and in a
   daemon's job.
 - preserve's state directory there is `~/Library/Application Support/p-reserve`,
@@ -956,8 +968,9 @@ and, with a real `ssh`, `sshd` and `ssh-agent`, never on a Mac:
   within 30 seconds.
 - Without an answer the connection to `ssh` is closed, `ssh` is refused by
   the server, and the failure says what pledge's service did.
-- A preserve whose signature names no team has no requirement to set: its
-  `ssh` is given pledge's `agent.sock`, and a line on stderr says so. A pledge
+- A build from the checkout whose signature names no team has no requirement
+  to set: its `ssh` is given pledge's `agent.sock`, and a line on stderr says
+  so. A pledge
   that is not a release's offers the bound key there; a release's does not.
   A release's preserve never uses `agent.sock`, so against a pledge that is
   not a release's it has no way to the key.

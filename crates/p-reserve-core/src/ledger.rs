@@ -65,11 +65,14 @@ pub enum Cause {
     Refused,
     /// Nothing that answers as pledge is there.
     PledgeUnreachable,
+    /// On a Mac, preserve's own code signature could not be read, or does not read as the one of a release's preserve
+    /// that was built as one: it asked nobody for the target.
+    OwnSignature,
 }
 
 impl Cause {
     /// Every cause, as the ledger knows them.
-    pub const ALL: [Cause; 9] = [
+    pub const ALL: [Cause; 10] = [
         Cause::Interrupted,
         Cause::NoFileAccess,
         Cause::HelperUnreachable,
@@ -79,6 +82,7 @@ impl Cause {
         Cause::Unavailable,
         Cause::Refused,
         Cause::PledgeUnreachable,
+        Cause::OwnSignature,
     ];
 
     pub fn name(self) -> &'static str {
@@ -92,6 +96,7 @@ impl Cause {
             Cause::Unavailable => "unavailable",
             Cause::Refused => "refused",
             Cause::PledgeUnreachable => "pledge-unreachable",
+            Cause::OwnSignature => "own-signature",
         }
     }
 

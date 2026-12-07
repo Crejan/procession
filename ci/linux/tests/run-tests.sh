@@ -826,6 +826,14 @@ same "the pledge of a release on darwin has the holder and the dialog" "$(packag
 same "a build of no release has none" "$(package_form darwin '' 'pledge pact preserve')" ""
 same "a release without pledge has none" "$(package_form darwin release-1 'pact preserve')" ""
 same "a release's pledge on Linux has none" "$(package_form linux release-1 'player pledge')" ""
+preserve_form() (
+  eval "$(sed -n '/^preserve_form() {/,/^}/p' "$PKG_SCRIPT")"
+  preserve_form "$@"
+)
+same "the preserve of a release on darwin is built as one" "$(preserve_form darwin release-1 'pledge pact preserve')" "release-1"
+same "a preserve of no release is not" "$(preserve_form darwin '' 'pledge pact preserve')" ""
+same "a preserve for Linux is not" "$(preserve_form linux release-1 'player preserve')" ""
+check "package.sh gives the build that value" grep -qF 'PRESERVE_PACKAGE_RELEASE=$PRESERVE_FORM cargo' "$PKG_SCRIPT"
 
 # -- the package script's builds, its own function: preserve has its repository engine on Linux and none on darwin ----------
 echo "== package.sh: preserve's engine"

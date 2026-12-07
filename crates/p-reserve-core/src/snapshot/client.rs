@@ -28,11 +28,14 @@ impl Helper {
     ///
     /// # Errors
     ///
-    /// Why there is no connection: this program has no team, or libxpc gives none.
+    /// Why there is no connection: this program has no team or its signature cannot be read, or libxpc gives none.
     pub fn connect() -> Result<Helper, HelperError> {
-        let team =
-            xpc::own_team().ok_or_else(|| HelperError::Unreachable("this program is signed by no team".to_owned()))?;
-        Helper::connect_for(&team, REPLY)
+        let unreachable = |why: String| Err(HelperError::Unreachable(why));
+        match xpc::own_team() {
+            xpc::OwnTeam::Team(team) => Helper::connect_for(&team, REPLY),
+            xpc::OwnTeam::NoTeam => unreachable("this program is signed by no team".to_owned()),
+            xpc::OwnTeam::NotRead(why) => unreachable(format!("this program's own signature could not be read: {why}")),
+        }
     }
 
     /// As [`Helper::connect`] for the helper of `team`, and with a reply that may take `reply` at most. For the hand

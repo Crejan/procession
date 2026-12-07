@@ -14,7 +14,11 @@ use super::tools::Tools;
 /// Serves until the last connection ends, then ends the process with status 0; ends it with status 2 and a line on
 /// standard error where it cannot start.
 pub fn run() -> ! {
-    let Some(team) = xpc::own_team() else { stop("this helper is signed by no team") };
+    let team = match xpc::own_team() {
+        xpc::OwnTeam::Team(team) => team,
+        xpc::OwnTeam::NoTeam => stop("this helper is signed by no team"),
+        xpc::OwnTeam::NotRead(why) => stop(&format!("its own signature could not be read: {why}")),
+    };
     let Some(requirement) = xpc::developer_id_requirement(&team, PRESERVE_IDENTIFIER) else {
         stop("the team in its own signature is not a team identifier")
     };

@@ -200,3 +200,10 @@ commit, macOS version and result.
   the holder's: a copy the team's identity signs under preserve's identifier
   without the hardened runtime lets code in, and with it the bound key. The
   decision is unchanged.
+- 2026-12-07: point 5 keeps its development form for a build from the
+  checkout only. Whether a pledge or a preserve is a release's is built into
+  it: a release's pledge whose own signature does not close its sockets does
+  not serve, and a release's preserve whose signature does not read as one, or
+  any preserve whose signature cannot be read, is given no `agent.sock`
+  (`a-release-build-never-takes-the-development-form`). The decision is
+  unchanged.

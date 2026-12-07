@@ -150,6 +150,18 @@ off (`crates/p-ledge/SPEC.md`, section 8). The values are `MAC_HOLDER_ID`
 they agree. Without a release, on Linux, or without `pledge` in the set, nothing is
 built in and `config.json` keeps the choice.
 
+**The form of a release is built in.** A pledge built as above is a release's
+whatever its signature reads as: where that does not read as a release's, it
+does not serve. For the same release `preserve` is built with
+`PRESERVE_PACKAGE_RELEASE`, the release's tag (`crates/p-reserve/build.rs`;
+`BUILD-INFO` has the line `preserve's form: release <tag>`), and then never
+takes the development form
+(`doc/adr/a-release-build-never-takes-the-development-form.md`). A build from
+the checkout, and any build without a release, is the development form where
+no team signed it and says so: pledge at its start, preserve at each question
+to pledge. The archive's programs are unsigned: until `sign-mac.sh` has signed
+them, neither works as a release's.
+
 Such an archive holds the key holder and the dialog program too, so the
 script needs two options and two tools: `--team TEAMID`, the team of the
 Developer ID the release is signed with (a team's ten characters go into the

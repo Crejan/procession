@@ -945,7 +945,13 @@ limit, the directory and `--socket-dir`.
   Any other connection is dropped like one whose peer credentials cannot be read: one throttled
   line on the standard error, nothing told to the peer. A bound key is made for a name that a
   signature gives and for no path.
-- **Any other pledge** (the development form, a build from the checkout, one signed otherwise) keeps
+  Whether a pledge is a release's is also built into it (section 8, "The package's form"): such a
+  pledge whose own signature cannot be read, or does not read as above, does not serve. It ends at
+  its start with one line on its standard error, before it makes a directory or a socket, so that no
+  result of that read gives a release the development form (ADR
+  `a-release-build-never-takes-the-development-form` in `doc/adr/`).
+- **Any other pledge** (the development form: a build from the checkout, or one signed otherwise,
+  that was not built as a release's) keeps
   the rule it had: every program of the person's own user may call every command. It says so at its
   start.
 

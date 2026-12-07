@@ -77,6 +77,10 @@ pub fn explain(cause: Cause) -> Option<&'static str> {
         Cause::Unavailable => Some("pledge has no backup target it can give: ask pledge, whose log says why"),
         Cause::Refused => Some("pledge does not give preserve its backup target"),
         Cause::PledgeUnreachable => Some("pledge does not answer: it is not running"),
+        Cause::OwnSignature => Some(
+            "preserve's own code signature does not read as a release's or could not be read: install the release's \
+             package again",
+        ),
         Cause::HelperRefused | Cause::Interrupted => None,
     }
 }

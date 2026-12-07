@@ -344,3 +344,7 @@ daemon does not list them in `can`, and no front end reads a file instead.
   - **Health.** `health`, and so `status`, has `targets`: `{target, level, reasons, prune?, check?, verify?}`, a job
     `{at, result, last_success?, cause?}`, `reasons` of `prune-failed`, `check-failed`, `verify-failed`. The `health`
     topic's event for one carries `target`, whole.
+- 2026-12-07: a finished job's `cause` may also be `own-signature`, for a Mac's target: the daemon's own code signature
+  does not read as a release's or could not be read, so pledge was not asked (ADR
+  `a-release-build-never-takes-the-development-form`). `target.from-site` and the reads of the site's repository end
+  `failed` then. Nothing of a decision changes.

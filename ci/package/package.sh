@@ -174,6 +174,14 @@ package_form() {
   case " $3 " in *" pledge "*) echo "$MAC_HOLDER_ID $MAC_DIALOG" ;; esac
 }
 
+# preserve_form SYSTEM RELEASE BINS: what the preserve of that build has built in (crates/p-reserve/build.rs), the release it
+# is: a Mac release's preserve never takes the development form (doc/adr/a-release-build-never-takes-the-development-form.md).
+# Nothing for a build without a release and for another system: that is the build from the checkout.
+preserve_form() {
+  [ "$1" = darwin ] && [ -n "$2" ] || return 0
+  case " $3 " in *" preserve "*) echo "$2" ;; esac
+}
+
 # sum256 FILE...: "digest  name" lines, as sha256sum writes them.
 sum256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
@@ -259,6 +267,7 @@ RELEASE=$(release_of "$COMMIT" "$RELEASE") || exit 2
 # neither: the choice stays with config.json. The archive then holds the holder and the dialog program as well.
 FORM=$(package_form "$SYSTEM" "$RELEASE" "$BINS")
 FORM_HOLDER=${FORM% *} FORM_DIALOG=${FORM#* }
+PRESERVE_FORM=$(preserve_form "$SYSTEM" "$RELEASE" "$BINS")
 if [ -n "$FORM_HOLDER" ]; then
   [ -n "$TEAM" ] && [ -n "$HOLDER_PROFILE" ] \
     || stop "the pledge of a release on a Mac has its key holder built in, and the archive holds it: give --team TEAMID and --holder-profile PATH"
@@ -302,6 +311,7 @@ INFO=$WORK/$NAME/BUILD-INFO
   echo "profile: release, --locked"
   if [ "$SYSTEM" = darwin ]; then echo "signature: the linker's ad-hoc one only; sign before use (doc/mvp-install.md)"; fi
   if [ -n "$FORM_HOLDER" ]; then echo "package form: holder $FORM_HOLDER, dialog $FORM_DIALOG"; fi
+  if [ -n "$PRESERVE_FORM" ]; then echo "preserve's form: release $PRESERVE_FORM"; fi
 } > "$INFO"
 for bin in $BINS; do
   spec "$bin"
@@ -311,8 +321,9 @@ for bin in $BINS; do
   echo "== cargo $*"
   # PROBE_BUILT_FROM: probe, page, player and pledge say which commit they were built from; given here so that it does not depend on git at build time.
   # PLEDGE_RELEASE: the release pledge says it is; empty for none. PLEDGE_PACKAGE_*: the package form of pledge, empty for
-  # none, whatever the environment of this run holds.
-  PROBE_BUILT_FROM=$SHORT PLEDGE_RELEASE=$RELEASE PLEDGE_PACKAGE_HOLDER_ID=$FORM_HOLDER PLEDGE_PACKAGE_DIALOG=$FORM_DIALOG cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
+  # none, whatever the environment of this run holds. PRESERVE_PACKAGE_RELEASE: the same for preserve's form.
+  PROBE_BUILT_FROM=$SHORT PLEDGE_RELEASE=$RELEASE PLEDGE_PACKAGE_HOLDER_ID=$FORM_HOLDER PLEDGE_PACKAGE_DIALOG=$FORM_DIALOG \
+    PRESERVE_PACKAGE_RELEASE=$PRESERVE_FORM cargo "$@" > "$MESSAGES" || fail "the build of $bin failed"
   BAD=$(forbidden_in "$MESSAGES")
   [ -z "$BAD" ] || fail "the build of $bin has a feature that must not be packaged: $BAD"
   EXE=$(executable_in "$MESSAGES" "$bin") || fail "cannot tell where cargo put the binary $bin"

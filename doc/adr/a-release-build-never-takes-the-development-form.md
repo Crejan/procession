@@ -2,10 +2,16 @@
 id: a-release-build-never-takes-the-development-form
 title: On a Mac a release's pledge and preserve know from their build that they are a release's, and stop where their own signature does not read as one; only a build from the checkout takes the development form
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # On a Mac a release's pledge and preserve know from their build that they are a release's, and stop where their own signature does not read as one; only a build from the checkout takes the development form
+
+Accepted on 2026-12-07 by the mayor, option B with A, as working out the
+release's closed form, the bound key record's point 3, the target record's
+point 5 and the rule to fail closed on unreadable credentials; the two checks
+on Linux are durable. Entered on acceptance: `crates/p-ledge/SPEC.md`,
+`crates/p-reserve/SPEC.md` and the `## Corrections` of the two records.
 
 Sources are `path:line` on procession `agent/main` at `eb848c5`; the
 builder's branch of the target service is named as `ae45336`. Nothing was

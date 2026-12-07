@@ -215,3 +215,13 @@ within preserve's first backup and restore.
 - Not a question to the operator: A works out the mayor's bound with the
   operator's own choice for the same kind of finding. C would be a risk only
   the operator can accept.
+
+## Corrections
+
+- 2026-12-07: point 5 speaks of "a preserve whose signature names no team".
+  That is only a build from the checkout whose signature was read: whether a
+  preserve is a release's is built into it, and a release's preserve whose own
+  signature does not read as a release's, or any preserve whose signature
+  cannot be read, asks nobody and opens no socket of pledge's
+  (`a-release-build-never-takes-the-development-form`). The decision is
+  unchanged.

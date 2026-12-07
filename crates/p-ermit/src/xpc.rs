@@ -71,6 +71,48 @@ pub trait Peer: Send + Sync {
 /// Makes the handler of each connection a listener accepts. It is called on libxpc's serial queue.
 pub type Accept = Box<dyn Fn(Arc<dyn Peer>) -> Handler + Send + Sync>;
 
+/// What the read of this program's own code signature gave ([`own_team`]). That a signature names no team and that it
+/// could not be read are two answers: a caller never takes the second for the first (ADR
+/// `a-release-build-never-takes-the-development-form` in `doc/adr/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnTeam {
+    /// The signature names this team identifier, as it stands; [`is_team`] says whether it is one.
+    Team(String),
+    /// The signature was read and names no team.
+    NoTeam,
+    /// The signature could not be read: why, in words for a log.
+    NotRead(String),
+}
+
+/// What [`own_team`] needs of Security.framework.
+#[cfg(any(target_os = "macos", test))]
+trait SignatureCalls {
+    /// `SecCodeCopySelf` and `SecCodeCopySigningInformation`: what this program's signature says of its team. `Err`:
+    /// the call that gave no success, and its status.
+    fn signing_information(&self) -> Result<TeamMember, (&'static str, i32)>;
+}
+
+/// The member `kSecCodeInfoTeamIdentifier` of the signing information.
+#[cfg(any(target_os = "macos", test))]
+enum TeamMember {
+    /// The information holds none.
+    Absent,
+    /// It is there and does not read as a string.
+    Unreadable,
+    Text(String),
+}
+
+/// [`own_team`] on the calls of `calls`. Only a success whose information holds no team is [`OwnTeam::NoTeam`].
+#[cfg(any(target_os = "macos", test))]
+fn read_own_team(calls: &impl SignatureCalls) -> OwnTeam {
+    match calls.signing_information() {
+        Ok(TeamMember::Text(team)) => OwnTeam::Team(team),
+        Ok(TeamMember::Absent) => OwnTeam::NoTeam,
+        Ok(TeamMember::Unreadable) => OwnTeam::NotRead("its team identifier does not read as a string".to_owned()),
+        Err((call, status)) => OwnTeam::NotRead(format!("{call} gave no result, status {status}")),
+    }
+}
+
 /// A team identifier: ten capital letters or digits.
 #[must_use]
 pub fn is_team(team: &str) -> bool {
@@ -179,6 +221,32 @@ mod tests {
     use super::*;
 
     /// libxpc and libdispatch as far as references go: what was made and not let go yet, and the order of the calls.
+    /// Security.framework, giving one result.
+    struct Signature(fn() -> Result<TeamMember, (&'static str, i32)>);
+
+    impl SignatureCalls for Signature {
+        fn signing_information(&self) -> Result<TeamMember, (&'static str, i32)> {
+            (self.0)()
+        }
+    }
+
+    #[test]
+    fn unread_signature_is_not_no_team() {
+        let read = |gives| read_own_team(&Signature(gives));
+        for gives in [
+            (|| Err(("SecCodeCopySelf", -67062))) as fn() -> _,
+            || Err(("SecCodeCopySigningInformation", 100_024)),
+            // A call that says success and gives no object.
+            || Err(("SecCodeCopySigningInformation", 0)),
+            || Ok(TeamMember::Unreadable),
+        ] {
+            let got = read(gives);
+            assert!(matches!(got, OwnTeam::NotRead(_)), "{got:?}");
+        }
+        assert_eq!(read(|| Ok(TeamMember::Absent)), OwnTeam::NoTeam);
+        assert_eq!(read(|| Ok(TeamMember::Text("ABCDE12345".to_owned()))), OwnTeam::Team("ABCDE12345".to_owned()));
+    }
+
     #[derive(Clone, Default)]
     struct Library {
         calls: Arc<Mutex<Vec<String>>>,

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use p_ermit::xpc::{Accept, Connection};
+use p_ermit::xpc::{Accept, Connection, OwnTeam};
 
 use crate::bound_service;
 use crate::code_identity::Direct;
@@ -14,7 +14,7 @@ use crate::holder_service::{Inbox, System};
 pub(crate) struct Mac;
 
 impl System for Mac {
-    fn own_team(&self) -> Option<String> {
+    fn own_team(&self) -> OwnTeam {
         p_ermit::xpc::own_team()
     }
 

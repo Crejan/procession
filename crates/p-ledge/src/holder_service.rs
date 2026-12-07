@@ -14,7 +14,7 @@ use crate::agent::message::read_message;
 use crate::error::{Error, Result};
 use crate::holder::HolderClient;
 use crate::holders::Holders;
-use p_ermit::xpc::{Connection, End, Event};
+use p_ermit::xpc::{Connection, End, Event, OwnTeam};
 
 /// How long pledge waits for the reply to its version request: `launchd` starts the program at that message.
 #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "`serve` passes it on a Mac"))]
@@ -30,8 +30,8 @@ const ANOTHER_ERROR: &str = "libxpc gave an error on the connection before the v
 
 /// What pledge needs of a Mac for the service.
 pub(crate) trait System {
-    /// The team identifier of this program's own signature.
-    fn own_team(&self) -> Option<String>;
+    /// What this program's own signature reads as.
+    fn own_team(&self) -> OwnTeam;
 
     /// A connection to the Mach service `name` on which `requirement` is set before anything can be sent, and whose
     /// events go to `inbox`. `Err`: why there is none.
@@ -134,15 +134,19 @@ fn connect(system: &dyn System, name: &str, requirement: &str, within: Duration)
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] for a pledge that no team signed; [`Error::Holder`], naming the service, if it is not there,
-/// does not satisfy the requirement, gives no version reply within `within`, or does not agree.
+/// [`Error::Refused`] for a pledge that no team signed or whose signature cannot be read; [`Error::Holder`], naming the
+/// service, if it is not there, does not satisfy the requirement, gives no version reply within `within`, or does not
+/// agree.
 pub(crate) fn start(system: &dyn System, identifier: &str, within: Duration) -> Result<Holders> {
     // What pledge demands of the holder: a Developer ID Application certificate of its own team and the holder's
     // identifier. Neither string can end the quotes it stands in (`p_ermit::xpc::developer_id_requirement`).
-    let team = system
-        .own_team()
-        .filter(|team| p_ermit::xpc::is_team(team))
-        .ok_or_else(|| Error::Refused(NEEDS_A_TEAM.to_owned()))?;
+    let team = match system.own_team() {
+        OwnTeam::Team(team) if p_ermit::xpc::is_team(&team) => team,
+        OwnTeam::Team(_) | OwnTeam::NoTeam => return Err(Error::Refused(NEEDS_A_TEAM.to_owned())),
+        OwnTeam::NotRead(why) => {
+            return Err(Error::Refused(format!("pledge cannot read its own signature: {why}")));
+        }
+    };
     let requirement = p_ermit::xpc::developer_id_requirement(&team, identifier).ok_or_else(|| {
         Error::Holder(format!("key_holder_service in config.json: {identifier}: not a code identifier"))
     })?;
@@ -260,8 +264,8 @@ mod tests {
     }
 
     impl System for Arc<World> {
-        fn own_team(&self) -> Option<String> {
-            self.team.map(str::to_owned)
+        fn own_team(&self) -> OwnTeam {
+            self.team.map_or(OwnTeam::NoTeam, |team| OwnTeam::Team(team.to_owned()))
         }
 
         fn connect(

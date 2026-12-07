@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::agent::known_hosts::KnownHosts;
+use crate::code_identity::Direct;
 use crate::config::Config as Settings;
 use crate::control_rules::Rules;
 use crate::dialog::Dialogs;
@@ -218,12 +219,20 @@ fn check_socket_dir_fits(sockets: &Path) -> Result<()> {
 /// directory that is not private, a record another pledge serve holds, a key
 /// that cannot be loaded.
 pub fn run(config: Config) -> Result<()> {
+    let own = crate::code_identity::connecting_is(Some(std::process::id().cast_signed()), None);
+    run_as(config, crate::package_form::built(), own.as_ref())
+}
+
+/// [`run`] for a pledge that has `fixed` built into it, a release's, or nothing, and whose own signature reads as `own`.
+fn run_as(config: Config, fixed: Option<crate::package_form::Fixed>, own: Option<&Direct>) -> Result<()> {
+    // Before anything is made or served: a release's pledge that its signature does not close does not start.
+    let rules = Rules::of_this_pledge(fixed.is_some(), own).map_err(|why| Error::Refused(why.to_owned()))?;
     // Every signature is checked, and every delegation issued, by one ssh-keygen: the system's, at its fixed path.
     p_act::keygen::Keygen::system().map_err(|e| Error::Refused(e.to_string()))?;
     check_socket_dir_fits(&config.paths.sockets)?;
     ensure_private_dir(&config.paths.state)?;
     let settings = Settings::load(&config.paths.state.join("config.json"))?;
-    let settings = match crate::package_form::built() {
+    let settings = match fixed {
         Some(fixed) => crate::package_form::apply(settings, &fixed)?,
         None => settings,
     };
@@ -254,9 +263,7 @@ pub fn run(config: Config) -> Result<()> {
         agent_socket,
         form,
     })?);
-    // Read before anything is served: the SSH agent socket of a release's pledge keeps some bound keys back.
-    let rules =
-        Rules::for_release(crate::code_identity::connecting_is(Some(std::process::id().cast_signed()), None).as_ref());
+    // Set before anything is served: the SSH agent socket of a release's pledge keeps some bound keys back.
     if let Some(team) = rules.team() {
         let _ = shared.release_team.set(team.to_owned());
     }
@@ -520,6 +527,36 @@ mod tests {
     use crate::paths::ensure_socket_dir;
     use crate::testing::TestDir;
     use p_act::peer::own_uid;
+
+    /// With the release's values built in, whatever the read of its own signature gives that is not a release's (not
+    /// read at all, no team, signed otherwise) ends the start, and no directory and no socket of it is made.
+    #[test]
+    fn release_build_never_takes_the_development_form() {
+        use crate::code_identity::Why;
+        let fixed = || crate::package_form::Fixed {
+            holder: "org.example.pledge.holder".into(),
+            dialog: PathBuf::from("/usr/local/libexec/pledge/pledge-dialog"),
+        };
+        let unsigned = Direct { name: "/usr/local/bin/pledge".into(), worth: Err(Why::NotSigned) };
+        let other = Direct { name: "signed:TEAMTEAM01:de.example.other".into(), worth: Ok(()) };
+        for (own, why) in [
+            (None, "could not be read"),
+            (Some(unsigned), "does not read as a release's"),
+            (Some(other), "does not read as a release's"),
+        ] {
+            let dir = TestDir::new("serve-release-form");
+            let config = Config {
+                paths: Paths { state: dir.path().join("state"), sockets: dir.path().join("run") },
+                holder_program: PathBuf::from("/nonexistent/pledge"),
+                known_hosts: Vec::new(),
+                dialogs: Arc::new(crate::dialog::Scripted::new([])),
+                program_owner: Owner::Root,
+            };
+            let said = run_as(config, Some(fixed()), own.as_ref()).expect_err("does not serve").to_string();
+            assert!(said.contains("its own code signature") && said.contains(why), "{said}");
+            assert!(!dir.path().join("run").exists() && !dir.path().join("state").exists());
+        }
+    }
 
     #[test]
     fn a_socket_is_bound_private_and_a_live_one_is_not_replaced() {

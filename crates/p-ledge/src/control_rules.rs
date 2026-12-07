@@ -164,6 +164,27 @@ impl Rules {
         Self { team }
     }
 
+    /// The rule of the pledge that serves, built as a Mac release's (`release`) or not, whose own signature reads as
+    /// `own`; `None`: it could not be read. A release's pledge serves only with closed rules: no result of that read
+    /// gives it the development form (ADR `a-release-build-never-takes-the-development-form` in `doc/adr/`).
+    ///
+    /// # Errors
+    ///
+    /// For a release's pledge whose own signature does not give closed rules: why it does not serve.
+    pub fn of_this_pledge(release: bool, own: Option<&Direct>) -> Result<Self, &'static str> {
+        let rules = Self::for_release(own);
+        if !release || rules.closed() {
+            return Ok(rules);
+        }
+        Err(match own {
+            None => "this pledge is a release's and its own code signature could not be read: it does not serve",
+            Some(_) => {
+                "this pledge is a release's and its own code signature does not read as a release's (a valid \
+                 Developer ID signature under pledge's identifier, with the hardened runtime): it does not serve"
+            }
+        })
+    }
+
     /// Whether programs are admitted by their signature.
     #[must_use]
     pub fn closed(&self) -> bool {

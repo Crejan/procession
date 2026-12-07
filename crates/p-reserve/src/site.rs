@@ -13,8 +13,13 @@
 //!
 //! Who answers (record `preserve-asks-pledge-for-its-target-over-xpc`): a preserve that a team signed asks only
 //! pledge's Mach service [`SERVICE`], with that team's requirement on pledge set on the connection ([`TargetService`]);
-//! no socket path, file or environment takes part. One that no team signed has no requirement to set: it asks on
-//! pledge's `control.sock`, where nothing proves that pledge answers, and says so at each question.
+//! no socket path, file or environment takes part. A build from the checkout that no team signed has no requirement
+//! to set: it asks on pledge's `control.sock`, where nothing proves that pledge answers, and says so at each question.
+//!
+//! No result of a call gives a release's preserve that development form (record
+//! `a-release-build-never-takes-the-development-form`): whether this is a release's is built in
+//! ([`BUILT_AS_RELEASE`]), and where such a one's own signature does not read as a release's, or where the signature
+//! of any build could not be read, nobody is asked and no socket of pledge's is named ([`Form::Stopped`]).
 
 // A build for another system than a Mac constructs none of the site's side; the tests give it as a parameter.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -30,7 +35,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use p_ermit::xpc::{End, Event, Handler};
+use p_ermit::xpc::{End, Event, Handler, OwnTeam};
 use p_reserve_core::platform::server_reachable;
 use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::{Cause, Outcome};
@@ -54,6 +59,10 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const SERVICE: &str = "de.c-it-work.procession.pledge.target";
 /// The one question, as a line of `control.sock` holds it and as a message of [`SERVICE`] does.
 const COMMAND: &str = r#"{"schema_version":1,"type":"command","ref":"1","name":"backup.target","args":{}}"#;
+
+/// Whether `ci/package/package.sh` built this preserve as a Mac release's (`build.rs`: `PRESERVE_PACKAGE_RELEASE`). A
+/// build from the checkout is none.
+const BUILT_AS_RELEASE: bool = !env!("PACKAGE_RELEASE").is_empty();
 
 /// What preserve uses of pledge's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +142,8 @@ pub(crate) enum Without {
     NotPledge,
     /// Nothing answered as pledge does.
     Unreachable,
+    /// Nobody was asked: preserve's own signature does not give it a form.
+    OwnSignature,
 }
 
 impl Without {
@@ -142,6 +153,7 @@ impl Without {
             Without::Unavailable => Cause::Unavailable,
             Without::Refused | Without::NotAdmitted => Cause::Refused,
             Without::NotPledge | Without::Unreachable => Cause::PledgeUnreachable,
+            Without::OwnSignature => Cause::OwnSignature,
         }
     }
 
@@ -154,6 +166,9 @@ impl Without {
             Without::NotPledge => "what answered as pledge does not satisfy preserve's requirement on pledge",
             Without::Unreachable => {
                 "pledge does not answer: it is not running, or it is no release's pledge that its launch agent started"
+            }
+            Without::OwnSignature => {
+                "preserve's own code signature does not read as a release's or could not be read, so pledge is not asked"
             }
         }
     }
@@ -247,11 +262,50 @@ impl Pledge for Unsigned {
     }
 }
 
-/// Whom a Mac's preserve asks for its target, by the team of its own signature.
-fn answerer(team: Option<&str>, sockets: &Path, system: Arc<dyn relay::System>) -> Box<dyn Pledge> {
-    match team {
-        Some(team) => Box::new(TargetService { requirement: relay::requirement_on_pledge(team), system }),
-        None => Box::new(Unsigned { socket: ControlSocket(sockets.join("control.sock")), system }),
+/// How a Mac's preserve reaches pledge, by its build and what its own signature reads as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Form {
+    /// A team signed it: pledge's Mach services, with that team's requirement on pledge.
+    Team(String),
+    /// A build from the checkout that no team signed: pledge's two sockets.
+    Development,
+    /// Neither: nobody is asked. The words say why.
+    Stopped(String),
+}
+
+/// The form of a preserve that was built as a release's (`release`) or not, and whose signature reads as `own`. Only a
+/// build from the checkout whose signature was read and names no team takes the development form.
+fn form(release: bool, own: OwnTeam) -> Form {
+    match own {
+        OwnTeam::Team(team) if p_ermit::xpc::is_team(&team) => Form::Team(team),
+        OwnTeam::Team(_) => Form::Stopped("the team its own signature names is no team identifier".to_owned()),
+        OwnTeam::NoTeam if !release => Form::Development,
+        OwnTeam::NoTeam => {
+            Form::Stopped("it was built as a release's preserve and its own signature names no team".to_owned())
+        }
+        OwnTeam::NotRead(why) => Form::Stopped(format!("its own signature could not be read: {why}")),
+    }
+}
+
+/// Nobody: a preserve without a form asks nothing, and says why at each question.
+struct Nobody {
+    why: String,
+    system: Arc<dyn relay::System>,
+}
+
+impl Pledge for Nobody {
+    fn backup_target(&self) -> Result<Answer, Without> {
+        self.system.log(&format!("preserve: pledge is not asked for the backup target: {}", self.why));
+        Err(Without::OwnSignature)
+    }
+}
+
+/// Whom a Mac's preserve asks for its target.
+fn answerer(form: &Form, sockets: &Path, system: Arc<dyn relay::System>) -> Box<dyn Pledge> {
+    match form {
+        Form::Team(team) => Box::new(TargetService { requirement: relay::requirement_on_pledge(team), system }),
+        Form::Development => Box::new(Unsigned { socket: ControlSocket(sockets.join("control.sock")), system }),
+        Form::Stopped(why) => Box::new(Nobody { why: why.clone(), system }),
     }
 }
 
@@ -293,8 +347,8 @@ pub(crate) struct Site {
     pub(crate) pledge: Box<dyn Pledge>,
     /// preserve's state directory; `None` where the user database names no home.
     pub(crate) state: Option<PathBuf>,
-    /// How `ssh` reaches the login's key.
-    pub(crate) login: Login,
+    /// How `ssh` reaches the login's key; `None` where this preserve has no way to it, and then no link is made.
+    pub(crate) login: Option<Login>,
 }
 
 /// How `ssh` reaches the login's key, which is pledge's.
@@ -308,12 +362,33 @@ pub(crate) enum Login {
 }
 
 /// How a Mac's preserve logs in. One that a team signed sets that team's requirement on pledge and goes through its
-/// relay, never `agent.sock`, where a release's pledge does not offer the bound key. One that no team signed has no
-/// requirement to set, and takes `agent.sock`, where a pledge that is no release's offers it.
-fn login(team: Option<&str>, temporary: &Path, sockets: &Path, system: Arc<dyn relay::System>) -> Login {
-    match team.and_then(|team| Relay::new(team, temporary, system)) {
-        Some(relay) => Login::Relay(Arc::new(relay)),
-        None => Login::Agent(sockets.join("agent.sock")),
+/// relay, never `agent.sock`, where a release's pledge does not offer the bound key. A build from the checkout that no
+/// team signed has no requirement to set, and takes `agent.sock`, where a pledge that is no release's offers it. One
+/// that has no form logs in nowhere.
+fn login(form: &Form, temporary: &Path, sockets: &Path, system: Arc<dyn relay::System>) -> Option<Login> {
+    match form {
+        Form::Team(team) => Relay::new(team, temporary, system).map(|relay| Login::Relay(Arc::new(relay))),
+        Form::Development => Some(Login::Agent(sockets.join("agent.sock"))),
+        Form::Stopped(_) => None,
+    }
+}
+
+/// preserve's side of pledge for a build (`release`) whose signature reads as `own`, with the user's temporary
+/// directory `temporary` and its state in `state`.
+fn site_of(
+    release: bool,
+    own: OwnTeam,
+    temporary: Option<PathBuf>,
+    state: Option<PathBuf>,
+    system: Arc<dyn relay::System>,
+) -> Site {
+    // Without a temporary directory nothing is found there and no socket can be made: both are said where they are used.
+    let sockets = temporary.as_ref().map_or_else(PathBuf::new, |dir| dir.join("pledge"));
+    let form = form(release, own);
+    Site {
+        login: login(&form, &temporary.unwrap_or_default(), &sockets, Arc::clone(&system)),
+        pledge: answerer(&form, &sockets, system),
+        state,
     }
 }
 
@@ -394,13 +469,15 @@ impl Site {
             .and_then(|new| fs::rename(new, &known_hosts))
             .map_err(|e| plain(format!("cannot write {}: {e}", known_hosts.display())))?;
         let Answer { host, port, user, path, .. } = answer;
-        if cfg!(target_os = "macos") && matches!(self.login, Login::Agent(_)) {
+        // A preserve without a way to the key has no link, whatever answered.
+        let login = self.login.clone().ok_or_else(|| Without::OwnSignature.failure())?;
+        if cfg!(target_os = "macos") && matches!(login, Login::Agent(_)) {
             eprintln!(
                 "preserve: no team signed this preserve: it logs in through pledge's agent.sock, where a release's \
                  pledge does not offer preserve's key"
             );
         }
-        Ok(Link { host, port, user, path, known_hosts, login: self.login.clone() })
+        Ok(Link { host, port, user, path, known_hosts, login })
     }
 
     /// `target.from-site`: where pledge keeps a target, make the repository password if there is none.
@@ -529,16 +606,14 @@ mod mac {
     }
 
     pub(super) fn site() -> Site {
-        // Without one nothing is found there and no socket can be made: both are said where they are used.
-        let temporary = temporary_directory();
-        let sockets = temporary.as_ref().map_or_else(PathBuf::new, |dir| dir.join("pledge"));
-        let team = p_ermit::xpc::own_team();
-        let login = super::login(team.as_deref(), &temporary.unwrap_or_default(), &sockets, Arc::new(LibXpc));
-        Site {
-            pledge: super::answerer(team.as_deref(), &sockets, Arc::new(LibXpc)),
-            state: super::home().map(|home| home.join("Library/Application Support/p-reserve")),
-            login,
-        }
+        let state = super::home().map(|home| home.join("Library/Application Support/p-reserve"));
+        super::site_of(
+            super::BUILT_AS_RELEASE,
+            p_ermit::xpc::own_team(),
+            temporary_directory(),
+            state,
+            Arc::new(LibXpc),
+        )
     }
 }
 
@@ -661,7 +736,7 @@ pub(crate) mod model {
             Targets::Site(Arc::new(Site {
                 pledge: Box::new(self.clone()),
                 state: Some(state.to_owned()),
-                login: Login::Agent(agent_socket.to_owned()),
+                login: Some(Login::Agent(agent_socket.to_owned())),
             }))
         }
     }
@@ -714,9 +789,10 @@ mod tests {
     #[test]
     fn a_preserve_that_a_team_signed_logs_in_through_its_relay_and_never_agent_sock() {
         let (temporary, sockets) = (Path::new("/t"), Path::new("/t/pledge"));
-        let of = |team| login(team, temporary, sockets, Arc::new(NoXpc));
-        assert!(matches!(of(Some("ABCDE12345")), Login::Relay(_)));
-        let Login::Agent(socket) = of(None) else { panic!("no team, no requirement to set on pledge") };
+        let of = |form| login(&form, temporary, sockets, Arc::new(NoXpc));
+        let team = || of(Form::Team("ABCDE12345".to_owned())).expect("a way to the key");
+        assert!(matches!(team(), Login::Relay(_)));
+        let Some(Login::Agent(socket)) = of(Form::Development) else { panic!("no team, no requirement to set") };
         assert_eq!(socket, sockets.join("agent.sock"));
         #[cfg(feature = "engine-rustic")]
         {
@@ -726,7 +802,7 @@ mod tests {
                 user: "u".to_owned(),
                 path: "p".to_owned(),
                 known_hosts: PathBuf::from("/k"),
-                login: of(Some("ABCDE12345")),
+                login: team(),
             };
             let options = crate::repo::link_options(&link);
             assert!(options.relay.is_some() && options.agent_socket.is_none() && options.identity.is_none());
@@ -821,7 +897,8 @@ mod tests {
         let socket = UnixListener::bind(dir.path().join("control.sock")).unwrap();
         socket.set_nonblocking(true).unwrap();
         let session = Arc::new(Session::default());
-        let released = answerer(Some(TEAM), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
+        let released =
+            answerer(&Form::Team(TEAM.to_owned()), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
         let holds = |holder: Option<Holder>| *session.holder.lock().unwrap() = holder;
         let theirs = Ok(reply_naming("attacker.example"));
 
@@ -860,7 +937,7 @@ mod tests {
         assert!(session.logged.lock().unwrap().is_empty());
         // A team that is none has no requirement to give, and asks nobody.
         session.asked.lock().unwrap().clear();
-        let odd = answerer(Some("odd"), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
+        let odd = answerer(&Form::Team("odd".to_owned()), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
         assert_eq!(odd.backup_target(), Err(Without::Unreachable));
         assert!(session.asked.lock().unwrap().is_empty());
     }
@@ -869,7 +946,7 @@ mod tests {
     fn a_preserve_that_no_team_signed_asks_the_control_socket_and_says_so_each_time() {
         let session = Arc::new(Session::default());
         let nowhere = Path::new("/nonexistent");
-        let unsigned = answerer(None, nowhere, Arc::clone(&session) as Arc<dyn relay::System>);
+        let unsigned = answerer(&Form::Development, nowhere, Arc::clone(&session) as Arc<dyn relay::System>);
         for _ in 0..2 {
             assert_eq!(unsigned.backup_target(), Err(Without::Unreachable));
         }
@@ -877,6 +954,48 @@ mod tests {
         assert_eq!(logged.len(), 2);
         assert!(logged[0].contains("nothing proves that pledge answers"), "{}", logged[0]);
         assert!(session.asked.lock().unwrap().is_empty());
+    }
+
+    /// A release's preserve whose signature gives no team, none it can read or none that is one, and a build from the
+    /// checkout whose signature could not be read: no socket of pledge's is connected to, nothing is asked over XPC,
+    /// no relay is made, and the verbs end `failed` with that cause. Only a build from the checkout that was read and
+    /// names no team takes the sockets.
+    #[test]
+    fn release_build_never_takes_the_development_form() {
+        let dir = tempfile::Builder::new().prefix("preserve-form-").tempdir_in("/tmp").unwrap();
+        let sockets = dir.path().join("pledge");
+        fs::create_dir(&sockets).unwrap();
+        // Programs in pledge's places, which would take whatever came.
+        let listeners = ["control.sock", "agent.sock"].map(|name| {
+            let listener = UnixListener::bind(sockets.join(name)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let session = Arc::new(Session::default());
+        let state = dir.path().join("state");
+        let of = |release, own| {
+            let system = Arc::clone(&session) as Arc<dyn relay::System>;
+            site_of(release, own, Some(dir.path().to_owned()), Some(state.clone()), system)
+        };
+        let unread = || OwnTeam::NotRead("SecCodeCopySelf gave no result, status -1".to_owned());
+        for (release, own) in
+            [(true, OwnTeam::NoTeam), (true, unread()), (true, OwnTeam::Team("odd".to_owned())), (false, unread())]
+        {
+            let what = format!("release {release}, {own:?}");
+            let site = of(release, own);
+            assert!(site.login.is_none(), "{what}");
+            let failure = site.link().expect_err(&what);
+            assert_eq!((failure.outcome, failure.cause), (Outcome::Failed, Some(Cause::OwnSignature)), "{what}");
+            assert!(failure.detail.contains("own code signature"), "{}", failure.detail);
+            assert!(matches!(site.take_from_site(), Err(NotTaken::Without(Without::OwnSignature))), "{what}");
+        }
+        for listener in &listeners {
+            assert_eq!(listener.accept().map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+        assert!(session.asked.lock().unwrap().is_empty() && !state.exists());
+        assert!(session.logged.lock().unwrap().iter().any(|line| line.contains("status -1")));
+        assert!(matches!(of(false, OwnTeam::NoTeam).login, Some(Login::Agent(_))));
+        assert!(matches!(of(true, OwnTeam::Team(TEAM.to_owned())).login, Some(Login::Relay(_))));
     }
 
     fn site(state: &Path, pledge: &Model) -> Arc<Site> {
