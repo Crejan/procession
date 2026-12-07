@@ -248,9 +248,29 @@ repository themselves (no daemon), through `RusticEngine` on `rustic_core`;
 `--format json` carries `schema_version` and one record type per verb
 (`snapshots`, `ls`, `restore`, and `error` with the outcome's name). Nothing
 here writes to a repository. A snapshot is `latest`, an id or a prefix of one.
-A target is a `[[target]]` of the configuration: `name`, `repository` (a local
-path, or `opendal:sftp`, `rest:...`) or `[target.sftp]` (below, "On a host"; not
-built), `password_file`, optional `options`.
+A target is a `[[target]]` of the configuration: `name`, `password_file`, and
+where its repository is, in one of two forms, never both: `repository` (a local
+path, or `opendal:sftp`, `rest:...`; not empty) with optional `options`, or the
+table `[target.sftp]`:
+
+```toml
+[target.sftp]
+host = "backup.example"            # as the pinned file names it
+port = 22                          # 22 when left out
+user = "chat"
+path = "chat"                      # absolute, or relative to the account's home
+known_hosts = "/etc/backup/known_hosts"  # the only host keys that are trusted
+identity = "/etc/backup/chat.key"  # a private key file
+```
+
+Every key of the table but `port` is required. Every verb that opens a repository, the
+daemon's jobs and reads included, opens such a target through
+`p_reserve_core::sftp::SftpBackend` (see "Risks, and what is known"): no agent,
+`/usr/bin/ssh`, 20 seconds for the connection to come up. The values are judged
+when the repository is opened: one that is refused, or a `known_hosts` or
+`identity` that is not a file, is `not-run`; a connection that does not come up
+(an unreachable server, a host key that is not the pinned one, a refused key) is
+`failed`.
 On macOS a `[[target]]` in the configuration is refused at load, with the
 rule named: on a Mac a target comes from the site. There preserve has one
 target, `site`; every verb that opens a repository, in the daemon and on the
@@ -313,8 +333,7 @@ tell" is never "empty", as in fundament). A config lost beside surviving files, 
 other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
 opening it or trying the password. Restoring a dump source into a fresh instance is not built ("On a host" below). The job's marker covers the
 declared pairs of the target and no ledger entry is written. Exit 0 for `initialised` and `exists`, 3 for a
-failure, 4 usage. Over SFTP the same rules are `p_reserve_core::rustic::reprovision_sftp`, tested against a
-local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
+failure, 4 usage. For a `[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
 
 ### Snapshots as the source on a Mac
 
@@ -462,9 +481,7 @@ read_groups = 12         # split the data into N parts; each check reads one
   failed, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
-Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
-server only through the library, not the command line, until the setup record's part is built; `prune`, `check`
-and `verify` reach a repository by the same command line and the library only), a lock
+Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
 that keeps two runs of one ledger apart, a deadline per pair, an exclude list, a metric or ledger entry for
 the result of a check or a restore test, a restore test of a source that is an APFS snapshot (the file is
 then compared with the snapshot, not with a tree that is read live).
@@ -491,9 +508,9 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
   from then it is forced. A pair that never had a snapshot is forced from the start.
 - **Gates.** Network, power and the target hold a run, forced or not. Every gate defaults to defer on ambiguous
   input: a seam that cannot tell holds the run as a "no" does. The target gate asks only whether a directory is
-  there or a server takes a TCP connection (a directory, `opendal:sftp` with an `endpoint`, a `rest:` URL); a
-  target of another form is refused at load where `reachable` is set, since no run to it could ever start. A name
-  that does not resolve is "cannot tell".
+  there or a server takes a TCP connection (a directory, `[target.sftp]` at its host and port, `opendal:sftp` with
+  an `endpoint`, a `rest:` URL); a target of another form is refused at load where `reachable` is set, since no run
+  to it could ever start. A name that does not resolve is "cannot tell".
 - **Deferred.** A held run is `deferred` and is looked at again within a minute. The ledger says `deferred` where it
   said `ok` or nothing, and starts the grace period of a pair that never succeeded; a failure or an `incomplete`
   stays, so that waiting lifts no warning, and the time of the last attempt does not move. A backup of the pair
@@ -520,8 +537,8 @@ To come, in the order of "Order of work":
 Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)): on a Linux
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
-`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Nothing of this section is built; the keys
-below are fixed so that fundament can render them before they are.
+`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]` is
+built and nothing else; the keys below are fixed so that fundament can render them before they are.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
@@ -564,11 +581,11 @@ known_hosts = "/etc/fundament/backup/known_hosts"
 identity = "/etc/fundament/backup/chat.key"
 ```
 
-- **`[target.sftp]`** (P1). Every verb that opens a repository opens such a target through
+- **`[target.sftp]`** (P1, built: "Reading a repository" above). Every verb that opens a repository opens such a target through
   `p_reserve_core::sftp::SftpBackend` (above, "Repositories and restic"): `ssh` at its fixed path, the pinned
   `known_hosts` as the only host keys, the key file as the one identity. A target has `repository` or
-  `[target.sftp]`, never both. A relative `path` with `SftpBackend` was never run; the piece runs it against the
-  local `sshd`. On macOS a `[[target]]` stays refused.
+  `[target.sftp]`, never both. A relative `path` is run against a local OpenSSH `sshd` only, not against a
+  provider. On macOS a `[[target]]` stays refused.
 - **`lock_file`** (P2), an absolute path per target, and **`--lock-wait <seconds>`** on every verb that opens a
   repository (left out: the lock is tried once). The verb holds an exclusive `flock` on the file for its whole
   life and writes its holder into the file while it holds it, truncating it on release, as fundament's locks do,
@@ -793,9 +810,11 @@ held by the agent on `agent_socket` (no agent given is no agent, never
 name and renamed, with mode 0600, directories 0700 (best effort where a server
 refuses the mode). There is no reconnect: an operation on an ended connection
 fails and the repository is opened again. `RusticEngine::open_sftp` opens a
-repository through it. A `[[target]]` does not name it yet: the target
-configuration, and with it where the host key, the identity and the agent
-socket come from on a Mac, is the setup record's part. The other fallback
+repository through it, and a `[target.sftp]` of the configuration names it with
+a key file. Where the host key, the identity and the agent socket come from on a
+Mac is the setup record's part. Tested against a local `sshd` only
+(`crates/p-reserve-core/tests/sftp.rs`, and as processes with a relative `path`
+`crates/p-reserve/tests/sftp.rs`); not run against a provider. The other fallback
 remains: the restic command line behind the same `Engine` trait, which keeps the
 single core and loses the open index.
 
@@ -813,7 +832,8 @@ single core and loses the open index.
    (Built and tested against local repositories in a temporary directory, one
    written by rustic and one by restic 0.19.0, with the SHA-256 restore test
    against a source tree. The SFTP backend is tested separately, against a local
-   `sshd` on a port of its own: `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core --features testing --offline --test sftp`.
+   `sshd` on a port of its own: `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core --features testing --offline --test sftp`,
+   and the verbs on a `[target.sftp]` with `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve --features engine-tests --offline --test sftp`.
    Not run on a Mac, and not against an Atticus repository or a real site.) The engine tests are not in the
    default run: `cargo test -p p-reserve-core --features testing --offline --test engine`
    and `cargo test -p p-reserve --features engine-tests --offline`.)

@@ -355,9 +355,12 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
 
 #[cfg(feature = "engine-rustic")]
 pub(crate) fn initialise(target: &crate::config::TargetConfig, password: &str) -> Result<&'static str, Failure> {
-    use p_reserve_core::rustic::{Location, Reprovisioned, reprovision};
-    let location = Location { repository: target.repository.clone(), options: target.options.clone() };
-    Ok(match reprovision(&location, password)? {
+    use p_reserve_core::rustic::{Reprovisioned, reprovision, reprovision_sftp};
+    let found = match &target.sftp {
+        Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password)?,
+        None => reprovision(&crate::repo::location(target), password)?,
+    };
+    Ok(match found {
         Reprovisioned::Initialised => "initialised",
         Reprovisioned::Exists => "exists",
     })

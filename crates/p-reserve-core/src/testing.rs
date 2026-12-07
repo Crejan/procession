@@ -1,8 +1,13 @@
-//! A throwaway repository for tests. This is the only code in the crate that
-//! writes to a repository, and it is only built for tests (`cfg(test)` or the
-//! `testing` feature); it must never be pointed at a real one.
+//! A throwaway repository and a throwaway `sshd` for tests. [`make_repository`] is the only code here that
+//! writes to a repository. Only built for tests (`cfg(test)` or the `testing` feature); never to be pointed at
+//! anything real.
 
-use std::path::Path;
+use std::fs;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
@@ -27,4 +32,86 @@ pub fn make_repository(repo: &Path, password: &str, source: &Path) {
         PathList::from_string(source.to_str().expect("utf-8 path")).expect("paths").sanitize().expect("sanitize");
     let snapshot = SnapshotOptions::default().to_snapshot().expect("snapshot options");
     repository.backup(&BackupOptions::default(), &paths, snapshot).expect("backup");
+}
+
+/// An `sshd` on a port of 127.0.0.1 of its own, run as the person running the test (no root, nothing installed, no
+/// file outside its directory). It is killed and reaped when dropped. Its keys are made for this one run.
+pub struct Sshd {
+    pub port: u16,
+    daemon: Child,
+    /// The pinned file with the server's host key, as a person's bundle would carry it.
+    pub known_hosts: PathBuf,
+    /// The private key that is authorized.
+    pub key: PathBuf,
+    pub user: String,
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+impl Sshd {
+    /// Keys, `known_hosts` and configuration in `dir`. `login`: the directory an SFTP session starts in, from which
+    /// a relative path is taken; `None` is the home of the person running the test.
+    ///
+    /// # Errors
+    /// Why no server can run here (no `sshd`, no local TCP port): the test says that it was skipped.
+    ///
+    /// # Panics
+    /// On any other failure: it is a test helper.
+    pub fn start(dir: &Path, login: Option<&Path>) -> Result<Sshd, String> {
+        let probe = TcpListener::bind("127.0.0.1:0")
+            .map_err(|_| "binding a local TCP port is not allowed here, so no sshd can run".to_owned())?;
+        let port = probe.local_addr().expect("addr").port();
+        drop(probe);
+        let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+            .ok_or_else(|| "no sshd found".to_owned())?;
+        let at = |name: &str| dir.join(name);
+        for key in ["host_key", "user_key"] {
+            let made = Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+                .arg(at(key))
+                .stdin(Stdio::null())
+                .status()
+                .expect("ssh-keygen");
+            assert!(made.success(), "ssh-keygen {key}");
+        }
+        let host_pub = fs::read_to_string(at("host_key.pub")).expect("host pub");
+        fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
+        fs::copy(at("user_key.pub"), at("authorized_keys")).expect("authorized_keys");
+        let login = login.map_or(String::new(), |d| format!(" -d {}", d.display()));
+        fs::write(
+            at("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
+                 PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp{login}\nLogLevel ERROR\n",
+                at("host_key").display(),
+                at("sshd.pid").display(),
+                at("authorized_keys").display(),
+            ),
+        )
+        .expect("config");
+        let daemon = Command::new(sshd)
+            .args(["-D", "-e", "-f"])
+            .arg(at("sshd_config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sshd");
+        let id = Command::new("id").arg("-un").output().expect("id");
+        let user = String::from_utf8(id.stdout).expect("user").trim().to_owned();
+        let server = Sshd { port, daemon, known_hosts: at("known_hosts"), key: at("user_key"), user };
+        let started = Instant::now();
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10), "sshd did not listen on {port}");
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(server)
+    }
 }

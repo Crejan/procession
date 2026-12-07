@@ -1,0 +1,138 @@
+#![cfg(feature = "engine-tests")]
+//! The command line on a `[target.sftp]`: every verb that opens a repository, as a process, against a local `sshd` on
+//! a port of its own with keys made for the run. Not part of the default test run:
+//!
+//! `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve --features engine-tests --offline --test sftp`
+//!
+//! Where no `sshd` can run it says SKIPPED and does nothing; with `PRESERVE_REQUIRE_SSHD=1` that is a failure.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use p_reserve_core::testing::Sshd;
+
+fn write_mode(path: &Path, text: &str, mode: u32) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+struct World {
+    sshd: Sshd,
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl World {
+    /// A tree `home`, and a server whose login directory is `login`.
+    fn start() -> Option<World> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["home", "login", "me"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        write_mode(&root.join("home/a.txt"), "hello\n", 0o644);
+        write_mode(&root.join("pw"), "pw-for-the-sftp-test\n", 0o600);
+        match Sshd::start(&root, Some(&root.join("login"))) {
+            Ok(sshd) => Some(World { sshd, _dir: dir, root }),
+            Err(why) => {
+                eprintln!("SKIPPED sftp test: {why}");
+                assert!(std::env::var_os("PRESERVE_REQUIRE_SSHD").is_none(), "PRESERVE_REQUIRE_SSHD is set: {why}");
+                None
+            }
+        }
+    }
+
+    /// A configuration whose one target is a `[target.sftp]`, its `path` relative to the login directory, as a host's
+    /// file has it.
+    fn config(&self, name: &str, repository: &str, known_hosts: &Path) -> PathBuf {
+        let at = |name: &str| self.root.join(name).display().to_string();
+        let text = format!(
+            "ledger = \"{}\"\n\n[[source]]\nname = \"home\"\npath = \"{}\"\n\n\
+             [[target]]\nname = \"off\"\npassword_file = \"{}\"\n\
+             [target.sftp]\nhost = \"127.0.0.1\"\nport = {}\nuser = \"{}\"\npath = \"{repository}\"\n\
+             known_hosts = \"{}\"\nidentity = \"{}\"\n\
+             [target.retention]\nkeep_last = 1\n[target.check]\nread_groups = 1\n\n\
+             [[pair]]\nsource = \"home\"\ntarget = \"off\"\n",
+            at("state/ledger.prom"),
+            at("home"),
+            at("pw"),
+            self.sshd.port,
+            self.sshd.user,
+            known_hosts.display(),
+            self.sshd.key.display(),
+        );
+        let config = self.root.join(name);
+        write_mode(&config, &text, 0o644);
+        config
+    }
+
+    /// `preserve` with a home of its own, so that the engine's cache stays in the test's directory.
+    fn preserve(&self, config: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_preserve"))
+            .args(args)
+            .arg("--config")
+            .arg(config)
+            .env("HOME", self.root.join("me"))
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("SSH_AUTH_SOCK")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// The JSON of a verb that has to end with 0.
+    fn json(&self, config: &Path, args: &[&str]) -> serde_json::Value {
+        let out = self.preserve(config, &[args, &["--format", "json"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    }
+}
+
+#[test]
+fn every_verb_that_opens_a_repository_reaches_it_over_sftp_with_the_pinned_host_key() {
+    let Some(w) = World::start() else { return };
+    let config = w.config("p-reserve.toml", "chat", &w.sshd.known_hosts);
+    let home = w.root.join("home");
+    let home = home.to_str().unwrap();
+
+    assert_eq!(w.json(&config, &["reprovision", "off"])["result"], "initialised");
+    assert!(w.root.join("login/chat/config").is_file(), "the repository is below the login directory");
+    assert_eq!(w.json(&config, &["reprovision", "off"])["result"], "exists");
+
+    assert_eq!(w.json(&config, &["run"])["outcome"], "ok");
+    write_mode(&w.root.join("home/b.txt"), "more\n", 0o644);
+    assert_eq!(w.json(&config, &["run"])["outcome"], "ok");
+
+    let listed = w.json(&config, &["snapshots", "off"]);
+    assert_eq!(listed["snapshots"].as_array().unwrap().len(), 2, "{listed}");
+    let entries = w.json(&config, &["ls", "off", "latest", home]);
+    assert_eq!(entries["entries"].as_array().unwrap().len(), 2, "{entries}");
+    let into = w.root.join("restored");
+    w.json(&config, &["restore", "off", "latest", home, "--to", into.to_str().unwrap()]);
+    assert_eq!(fs::read(into.join("b.txt")).unwrap(), b"more\n");
+
+    w.json(&config, &["verify"]);
+    w.json(&config, &["check", "off"]);
+    let pruned = w.json(&config, &["prune", "off"]);
+    assert_eq!(pruned["forgotten"].as_array().unwrap().len(), 1, "{pruned}");
+    assert_eq!(w.json(&config, &["snapshots", "off"])["snapshots"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty() {
+    let Some(w) = World::start() else { return };
+    // The pinned file names another key for this address: that of the user, which is a well-formed one.
+    let other = fs::read_to_string(w.sshd.key.with_extension("pub")).unwrap();
+    let pinned = w.root.join("other_known_hosts");
+    write_mode(&pinned, &format!("[127.0.0.1]:{} {}", w.sshd.port, other.trim()), 0o644);
+    let config = w.config("pinned.toml", "chat", &pinned);
+
+    for args in [&["reprovision", "off"][..], &["snapshots", "off"], &["run"]] {
+        let out = w.preserve(&config, args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("HostKey"), "{args:?}: {out:?}");
+    }
+    assert!(!w.root.join("login/chat").exists(), "nothing was made behind a refused host key");
+}

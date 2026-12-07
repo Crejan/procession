@@ -11,14 +11,14 @@
 //! `read_secret_checked` for a password file), not copies.
 //!
 //! Provisional: the keys below are what `preserve health`, `snapshots`, `ls`, `restore`, `run` and `reprovision`
-//! need; `[schedule]` is what `preserve serve` keeps a schedule by. The full shape (a target that names its SFTP
-//! connection) is not designed yet.
+//! need; `[schedule]` is what `preserve serve` keeps a schedule by. A target names its repository by `repository`,
+//! or, on an SFTP server with a pinned host key, by `[target.sftp]`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use p_reserve_core::engine::Retention;
-use p_reserve_core::platform::can_ask;
+use p_reserve_core::platform::{can_ask, reachable, server_reachable};
 use p_reserve_core::schedule::Policy;
 use p_reserve_core::snapshot::source::Mode;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
@@ -101,24 +101,73 @@ impl SourceConfig {
 }
 
 /// A repository. The password is never here: `password_file` names a file of
-/// mode 0600 that holds it.
+/// mode 0600 that holds it. Where it is: `repository` (with `options`), or `sftp`; never both and never neither.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TargetConfig {
     pub name: String,
     /// A local path, or `opendal:sftp`, `rest:https://...`.
-    pub repository: String,
+    #[serde(default)]
+    pub repository: Option<String>,
     pub password_file: PathBuf,
     /// The backend's options (for `opendal:sftp`: `endpoint`, `root`, `user`,
     /// `key`, `known_hosts_strategy`).
     #[serde(default)]
     pub options: std::collections::BTreeMap<String, String>,
+    /// A repository on an SFTP server, reached with a pinned host key and a key file.
+    #[serde(default)]
+    pub sftp: Option<SftpConfig>,
     /// What `prune` keeps; without it `prune` of this target is refused.
     #[serde(default)]
     pub retention: Option<RetentionConfig>,
     /// How `check` reads this repository back; without it `check` looks at the structure only.
     #[serde(default)]
     pub check: Option<CheckConfig>,
+}
+
+/// `[target.sftp]`: a repository on an SFTP server, opened through `p_reserve_core::sftp::SftpBackend`. Every key but
+/// `port` is required. The values are judged when the repository is opened (`p_reserve_core::sftp::ssh_arguments`), which
+/// refuses with the key's name.
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SftpConfig {
+    /// The host name or address, as the pinned file names it.
+    pub host: String,
+    /// 22 when left out.
+    #[serde(default = "ssh_port")]
+    pub port: u16,
+    pub user: String,
+    /// The repository's directory on the server; a relative one is below the login directory.
+    pub path: String,
+    /// The pinned `known_hosts` file: the only host keys that are trusted.
+    pub known_hosts: PathBuf,
+    /// The private key file.
+    pub identity: PathBuf,
+}
+
+fn ssh_port() -> u16 {
+    22
+}
+
+impl TargetConfig {
+    /// The `repository` of a target that is not `[target.sftp]`; a configuration that loaded has one of the two.
+    pub fn backend(&self) -> &str {
+        self.repository.as_deref().unwrap_or_default()
+    }
+
+    /// Whether the schedule's target gate knows what to ask about this target.
+    fn can_ask(&self) -> bool {
+        self.sftp.is_some() || can_ask(self.backend(), self.options.get("endpoint").map(String::as_str))
+    }
+
+    /// Whether the target answers (`p_reserve_core::platform::reachable`); for `[target.sftp]`, whether its server
+    /// takes a TCP connection on its port.
+    pub fn reachable(&self) -> Option<bool> {
+        match &self.sftp {
+            Some(sftp) => server_reachable(&sftp.host, sftp.port),
+            None => reachable(self.backend(), self.options.get("endpoint").map(String::as_str)),
+        }
+    }
 }
 
 /// The retention policy of a target: how many snapshots of each tree to keep, by the rules of
@@ -265,6 +314,16 @@ impl Config {
             if !seen.insert(&target.name) {
                 return Err("two targets have the same name".to_owned());
             }
+            if target.repository.is_some() == target.sftp.is_some() {
+                return Err("a target has `repository` or `[target.sftp]`, one of the two".to_owned());
+            }
+            // an empty `repository` would be the working directory of whoever runs the verb
+            if target.repository.as_deref() == Some("") {
+                return Err("a target's `repository` is not empty".to_owned());
+            }
+            if target.sftp.is_some() && !target.options.is_empty() {
+                return Err("`options` belong to `repository`; a `[target.sftp]` target has none".to_owned());
+            }
             if let Some(retention) = &target.retention {
                 let policy = retention.policy();
                 if policy.is_empty() || policy.has_zero() {
@@ -319,11 +378,11 @@ impl Config {
             // A gate that could never get an answer would hold every run for good.
             for pair in &self.pair {
                 if let Some(target) = self.target(&pair.target)
-                    && !can_ask(&target.repository, target.options.get("endpoint").map(String::as_str))
+                    && !target.can_ask()
                 {
                     return Err(
-                        "schedule.reachable cannot ask about a pair's target: only a directory, `opendal:sftp` \
-                                with an `endpoint`, or a `rest:` URL"
+                        "schedule.reachable cannot ask about a pair's target: only a directory, `[target.sftp]`, \
+                                `opendal:sftp` with an `endpoint`, or a `rest:` URL"
                             .to_owned(),
                     );
                 }
@@ -526,6 +585,40 @@ mod tests {
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_target_names_its_repository_one_way_and_the_target_gate_asks_an_sftp_server_at_its_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let target = "[[target]]\nname = \"t\"\npassword_file = \"/p\"\n";
+        let sftp = |port: u16| {
+            format!(
+                "[target.sftp]\nhost = \"127.0.0.1\"\nport = {port}\nuser = \"u\"\npath = \"chat\"\n\
+                 known_hosts = \"/k\"\nidentity = \"/i\"\n"
+            )
+        };
+        for bad in [
+            target.to_owned(),
+            format!("{target}repository = \"\"\n"),
+            format!("{target}repository = \"/r\"\n{}", sftp(22)),
+            format!("{target}options = {{ key = \"/k\" }}\n{}", sftp(22)),
+            format!("{target}{}", sftp(22).replace("user = \"u\"\n", "")),
+            format!("{target}{}agent_socket = \"/a\"\n", sftp(22)),
+        ] {
+            assert!(load(&bad).is_err(), "{bad}");
+        }
+        let unnamed = load(&format!("{target}{}", sftp(22).replace("port = 22\n", ""))).unwrap().unwrap();
+        assert_eq!(unnamed.target("t").unwrap().sftp.as_ref().unwrap().port, 22);
+        // A gate that could not ask would hold every run: it asks the server at the port the table names.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let text =
+            format!("[schedule]\nreachable = true\n[[pair]]\nsource = \"a\"\ntarget = \"t\"\n{target}{}", sftp(port));
+        let config = load(&text).unwrap().unwrap();
+        assert_eq!(config.target("t").unwrap().reachable(), Some(true));
+        drop(listener);
+        assert_eq!(config.target("t").unwrap().reachable(), Some(false));
     }
 
     #[test]

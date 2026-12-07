@@ -198,9 +198,30 @@ pub const HAS_ENGINE: bool = cfg!(feature = "engine-rustic");
 
 #[cfg(feature = "engine-rustic")]
 pub(crate) fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<OpenedEngine>, Failure> {
-    use p_reserve_core::rustic::{Location, RusticEngine};
-    let location = Location { repository: target.repository.clone(), options: target.options.clone() };
-    Ok(Box::new(RusticEngine::open(&location, password)?))
+    use p_reserve_core::rustic::RusticEngine;
+    Ok(Box::new(match &target.sftp {
+        Some(sftp) => RusticEngine::open_sftp(&sftp_options(sftp), password)?,
+        None => RusticEngine::open(&location(target), password)?,
+    }))
+}
+
+/// Where the backend of a target that is not `[target.sftp]` is.
+#[cfg(feature = "engine-rustic")]
+pub(crate) fn location(target: &crate::config::TargetConfig) -> p_reserve_core::rustic::Location {
+    p_reserve_core::rustic::Location { repository: target.backend().to_owned(), options: target.options.clone() }
+}
+
+/// The connection of a `[target.sftp]`: the pinned file and the key file, no agent.
+#[cfg(feature = "engine-rustic")]
+pub(crate) fn sftp_options(sftp: &crate::config::SftpConfig) -> p_reserve_core::sftp::SftpOptions {
+    p_reserve_core::sftp::SftpOptions::new(
+        &sftp.host,
+        sftp.port,
+        &sftp.user,
+        &sftp.path,
+        &sftp.known_hosts,
+        &sftp.identity,
+    )
 }
 
 #[cfg(not(feature = "engine-rustic"))]

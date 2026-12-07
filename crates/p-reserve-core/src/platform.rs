@@ -206,11 +206,14 @@ pub fn reachable(repository: &str, endpoint: Option<&str>) -> Option<bool> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
             Err(_) => None,
         },
-        Location::Server { host, port } => {
-            let addresses = (host, port).to_socket_addrs().ok()?;
-            Some(addresses.take(ADDRESSES).any(|a| TcpStream::connect_timeout(&a, CONNECT_DEADLINE).is_ok()))
-        }
+        Location::Server { host, port } => server_reachable(host, port),
     }
+}
+
+/// Whether the server takes a TCP connection on `port`; `None` where the name does not resolve.
+pub fn server_reachable(host: &str, port: u16) -> Option<bool> {
+    let addresses = (host, port).to_socket_addrs().ok()?;
+    Some(addresses.take(ADDRESSES).any(|a| TcpStream::connect_timeout(&a, CONNECT_DEADLINE).is_ok()))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 //! `PRESERVE_REQUIRE_SSHD=1` in the environment not running is a failure, so that a pass means it ran.
 
 use std::fs;
-use std::net::{TcpListener, TcpStream};
+use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +21,7 @@ use p_reserve_core::Outcome;
 use p_reserve_core::engine::Engine;
 use p_reserve_core::rustic::{Reprovisioned, RusticEngine, reprovision_sftp};
 use p_reserve_core::sftp::{SftpBackend, SftpFailure, SftpOptions};
+use p_reserve_core::testing;
 use rustic_core::{
     BackupOptions, ConfigOptions, Credentials, FileType, Id, KeyOptions, PathList, ReadBackend, Repository,
     RepositoryBackends, RepositoryOptions, SnapshotOptions, WriteBackend,
@@ -57,69 +58,30 @@ fn keygen(file: &Path) {
     run(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(file));
 }
 
-struct Sshd {
+/// A running [`testing::Sshd`] and the temporary directory it lives in.
+struct Server {
+    sshd: testing::Sshd,
     dir: tempfile::TempDir,
-    port: u16,
-    daemon: Child,
-    /// The pinned file with the server's host key, as a person's bundle would carry it.
-    known_hosts: PathBuf,
-    /// The private key that is authorized.
-    key: PathBuf,
-    user: String,
 }
 
-impl Drop for Sshd {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
+impl Deref for Server {
+    type Target = testing::Sshd;
+
+    fn deref(&self) -> &testing::Sshd {
+        &self.sshd
     }
 }
 
-impl Sshd {
-    fn start() -> Option<Sshd> {
-        let Ok(probe) = TcpListener::bind("127.0.0.1:0") else {
-            skipped("binding a local TCP port is not allowed here, so no sshd can run");
-            return None;
-        };
-        let port = probe.local_addr().expect("addr").port();
-        drop(probe);
-        let Some(sshd) = ["/usr/sbin/sshd", "/usr/bin/sshd"].into_iter().find(|p| Path::new(p).exists()) else {
-            skipped("no sshd found");
-            return None;
-        };
+impl Server {
+    fn start() -> Option<Server> {
         let dir = tempfile::tempdir().expect("tempdir");
-        let at = |name: &str| dir.path().join(name);
-        keygen(&at("host_key"));
-        keygen(&at("user_key"));
-        let host_pub = fs::read_to_string(at("host_key.pub")).expect("host pub");
-        fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
-        fs::copy(at("user_key.pub"), at("authorized_keys")).expect("authorized_keys");
-        fs::write(
-            at("sshd_config"),
-            format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
-                 PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp\nLogLevel ERROR\n",
-                at("host_key").display(),
-                at("sshd.pid").display(),
-                at("authorized_keys").display(),
-            ),
-        )
-        .expect("config");
-        let daemon = Command::new(sshd)
-            .args(["-D", "-e", "-f"])
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("sshd");
-        let started = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(started.elapsed() < Duration::from_secs(10), "sshd did not listen on {port}");
-            thread::sleep(Duration::from_millis(50));
+        match testing::Sshd::start(dir.path(), None) {
+            Ok(sshd) => Some(Server { sshd, dir }),
+            Err(why) => {
+                skipped(&why);
+                None
+            }
         }
-        let user = String::from_utf8(run(Command::new("id").arg("-un")).stdout).expect("user").trim().to_owned();
-        Some(Sshd { port, daemon, known_hosts: at("known_hosts"), key: at("user_key"), user, dir })
     }
 
     /// Options for a repository in `repo` (a path on this machine, which the server sees too), with the key file.
@@ -159,7 +121,7 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_key() {
-    let Some(server) = Sshd::start() else { return };
+    let Some(server) = Server::start() else { return };
     let source = server.dir.path().join("source");
     fs::create_dir(&source).expect("source");
     fs::write(source.join("small.txt"), b"a small file\n").expect("small");
@@ -238,7 +200,7 @@ fn a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_k
 
 #[test]
 fn a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_stays_as_it_was() {
-    let Some(server) = Sshd::start() else { return };
+    let Some(server) = Server::start() else { return };
     // A pinned file that holds some other host's key for this address: what a person sees when the server is
     // not the one the site named.
     let other = server.dir.path().join("other_host_key");
@@ -262,7 +224,7 @@ fn a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_
 
 #[test]
 fn an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_means_no_key() {
-    let Some(server) = Sshd::start() else { return };
+    let Some(server) = Server::start() else { return };
     let socket = server.dir.path().join("agent.sock");
     let agent = Command::new("ssh-agent")
         .arg("-D")
@@ -344,7 +306,7 @@ fn the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one() {
 
 #[test]
 fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where_absence_is_not_proven() {
-    let Some(server) = Sshd::start() else { return };
+    let Some(server) = Server::start() else { return };
     let source = server.dir.path().join("source");
     fs::create_dir(&source).expect("source");
     fs::write(source.join("small.txt"), b"a small file\n").expect("small");

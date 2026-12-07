@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
 use p_reserve_core::marker::{Job, JobKind};
-use p_reserve_core::platform::{Platform, reachable};
+use p_reserve_core::platform::Platform;
 use p_reserve_core::schedule::{Due, Hold, Policy};
 use p_reserve_core::snapshot::fda::Access;
 use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
@@ -525,10 +525,8 @@ impl Daemon {
             Due::Later { next } => return Some(Stand::Later { next: unix(next) }),
             Due::Now { forced } => forced,
         };
-        let mut holds = schedule.policy.holds(forced, schedule.platform.as_ref(), || {
-            let target = self.config.target(&pair.target)?;
-            reachable(&target.repository, target.options.get("endpoint").map(String::as_str))
-        });
+        let mut holds =
+            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config.target(&pair.target)?.reachable());
         if holds.is_empty() {
             match self.start_job(Plan::Backup(pair.clone()), None) {
                 Ok(_) => return Some(Stand::Running),
@@ -1221,9 +1219,10 @@ mod tests {
             target: ["a", "b"]
                 .map(|t| TargetConfig {
                     name: t.into(),
-                    repository: "unused".into(),
+                    repository: Some("unused".into()),
                     password_file: root.join("pw"),
                     options: Default::default(),
+                    sftp: None,
                     retention: None,
                     check: None,
                 })
