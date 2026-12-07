@@ -266,7 +266,7 @@ question ([the ADR](../../doc/adr/what-widens-on-preserves-socket.md), point 3).
 target and the program that started preserve. It comes after the arguments and the configuration are accepted and
 before the password is read and the target's lock is taken. Without the yes the verb ends `not-run` and opens
 nothing. `snapshots` asks nothing, and a build without the engine has nothing to ask for. Linux asks nothing. Not run
-on a Mac.
+on a Mac. `check` and `verify` ask there too ("Keeping a repository in order").
 A target is a `[[target]]` of the configuration: `name`, `password_file`, and
 where its repository is, in one of two forms, never both: `repository` (a local
 path, or `opendal:sftp`, `rest:...`; not empty) with optional `options`, or the
@@ -589,6 +589,15 @@ read_groups = 12         # split the data into N parts; each check reads one
   failed or the register's line could not be written, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
+On macOS `check` and `verify` can show names from a repository (a finding of a damaged one, the file read back),
+so they ask for the device owner's yes before they open one, as `ls` does ("Reading a repository"; ADR
+`on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`): one question a run, before pledge is asked, a
+password read or a lock taken. Without the yes the verb ends `not-run`, opens nothing, and `verify` writes no line
+into the register. `prune` asks nothing. Linux asks nothing: a host's units run both unattended. Tested on Linux
+with the person faked, not run on a Mac. The daemon runs neither yet; when it runs them by itself it asks nothing,
+and what it gives is the result, counts and a cause, never a finding's text, a path or a byte of a file (the same
+ADR).
+
 Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
 that keeps two runs of one ledger apart, a deadline per pair, an exclude list, a metric or ledger entry for
 the result of a check or a restore test, a restore test of a source that is an APFS snapshot (the file is
@@ -728,7 +737,9 @@ identity = "/etc/fundament/backup/chat.key"
   that does not begin with a program, a path that is not absolute or has `..`, a `path` directly in `/`, a `guard`
   at or inside `path`, two dump sources whose paths are equal or one inside the other, a `staging` or `scratch`
   directly in `/`, a `guard` of any dump source at or inside a `staging` or `scratch`, and a `scratch` of one that
-  is a `path` or `staging` of any, or holds one or lies in one.
+  is a `path` or `staging` of any, or holds one or lies in one. On macOS every `[source.dump]` is refused at load:
+  a source there is a snapshot, and a command from the file would run with what macOS grants preserve (ADR
+  `on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`).
 - **`reprovision` of a dump source** (P4), for each dump source paired with the target, as fundament's kit does
   it today: the instance is fresh when its `guard` is absent. A fresh instance on a repository that holds a
   snapshot of the source gets `latest` of it restored into `staging` (removed first, made 0700), then `stop`
@@ -1031,8 +1042,8 @@ single core and loses the open index.
    processes against a real repository in a temporary directory, not on a Mac: `hello`, `status`, `health`,
    the listings, `subscribe`, `jobs`, `attach`, `cancel`, `backup` and `reprovision`. Browsing from an open
    repository was built after them: `snapshots`, `ls`, `read`, the reopen rule, and open time and memory measured
-   on Linux ("Risks", index held open). The question of the person's yes on a Mac, for these and for `preserve ls` and
-   `restore`, is built, tested on Linux with the person faked, and not compiled or run on a Mac. The job `restore`
+   on Linux ("Risks", index held open). The question of the person's yes on a Mac, for these and for `preserve ls`,
+   `restore`, `check` and `verify`, is built, tested on Linux with the person faked, and not compiled or run on a Mac. The job `restore`
    was built after it, tested on Linux against a real repository.)
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)

@@ -120,9 +120,9 @@ impl Mac {
             "restore" => repo::run_on(repo::Verb::Restore, &all, t, &Reading::Free, &mut out, &mut err),
             "run" => write::run_on(write::Verb::Run, &all, t, machine, &mut out, &mut err),
             "reprovision" => write::run_on(write::Verb::Reprovision, &all, t, machine, &mut out, &mut err),
-            "prune" => maintain::run_on(maintain::Verb::Prune, &all, t, &mut out, &mut err),
-            "check" => maintain::run_on(maintain::Verb::Check, &all, t, &mut out, &mut err),
-            "verify" => maintain::run_on(maintain::Verb::Verify, &all, t, &mut out, &mut err),
+            "prune" => maintain::run_on(maintain::Verb::Prune, &all, t, &Reading::Free, &mut out, &mut err),
+            "check" => maintain::run_on(maintain::Verb::Check, &all, t, &Reading::Free, &mut out, &mut err),
+            "verify" => maintain::run_on(maintain::Verb::Verify, &all, t, &Reading::Free, &mut out, &mut err),
             other => panic!("{other}"),
         };
         let records = String::from_utf8(out)

@@ -2,6 +2,10 @@
 //!
 //! Like the others they work without a daemon and read the password only from the target's `password_file`.
 //!
+//! On a Mac `check` and `verify` can show names from a repository (a finding of a damaged one, the file read back), so
+//! they ask for the device owner's yes before they open one, as `ls` does (`crate::owner`). `prune` shows no name and
+//! asks nothing.
+//!
 //! - `prune <target> [--dry-run]` forgets the snapshots the target's `[target.retention]` does not keep, then
 //!   prunes what no snapshot uses. A target without a policy is refused: nothing is forgotten without one. It is a
 //!   writing job: a start marker with the target's pairs is written first and ends with the job, and the markers of
@@ -35,7 +39,8 @@ use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
-use crate::repo::{ErrorBody, Failure, HAS_ENGINE, lock, lock_wait, plain};
+use crate::owner::Reading;
+use crate::repo::{ErrorBody, Failure, HAS_ENGINE, consent, lock, lock_wait, plain};
 use crate::site::{self, Located, Targets};
 use crate::write::Session;
 
@@ -145,11 +150,18 @@ fn unix_now() -> u64 {
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
-    run_on(verb, args, &Targets::of_this_system(), out, err)
+    run_on(verb, args, &Targets::of_this_system(), &Reading::of_this_system(), out, err)
 }
 
-/// [`run`] on a system whose targets come from `from`.
-pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
+/// [`run`] on a system whose targets come from `from` and where `reading` is what showing names of a repository takes.
+pub(crate) fn run_on(
+    verb: Verb,
+    args: &[&str],
+    from: &Targets,
+    reading: &Reading,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     let options = match parse(verb, args) {
         Ok(options) => options,
         Err(message) => {
@@ -162,8 +174,8 @@ pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl W
     } else {
         match verb {
             Verb::Prune => prune(&options, from, out),
-            Verb::Check => check(&options, from, out, err),
-            Verb::Verify => verify(&options, from, out, err),
+            Verb::Check => check(&options, from, reading, out, err),
+            Verb::Verify => verify(&options, from, reading, out, err),
         }
     };
     match result {
@@ -268,9 +280,19 @@ fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, 
     Ok(0)
 }
 
-fn check(options: &Options, from: &Targets, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn check(
+    options: &Options,
+    from: &Targets,
+    reading: &Reading,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<u8, Failure> {
     let name = options.target.as_deref().unwrap_or_default();
     let session = Session::open(&options.config, from, options.ledger.as_deref())?;
+    // Before pledge is asked, the password is read and the lock is taken; an unknown target asks nobody.
+    if session.config.target(name).is_some() {
+        consent("check files", &[name], reading)?;
+    }
     let (target, at, password) = target_of(&session.config, name)?;
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "check")?;
@@ -377,14 +399,25 @@ fn record(file: &Path, config: &Config, done: &[(Pair, Tested)], took: Duration)
     register::append(file, &run.line(&date)).map_err(|e| e.to_string())
 }
 
-fn verify(options: &Options, from: &Targets, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
-    let began = Instant::now();
+fn verify(
+    options: &Options,
+    from: &Targets,
+    reading: &Reading,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<u8, Failure> {
     let config = Config::load(&options.config, from)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     if config.pair.is_empty() {
         return Err(plain("the configuration declares no [[pair]]: there is nothing to verify"));
     }
+    // one yes for the run, for every target it opens, before the first lock; a run without it is no restore test and
+    // writes no line into the register
+    let named: std::collections::BTreeSet<&str> = config.pair.iter().map(|p| p.target.as_str()).collect();
+    consent("read back a file", &named.into_iter().collect::<Vec<_>>(), reading)?;
+    // the person's answer is no part of the time the test takes
+    let began = Instant::now();
     // every lock before the first pair, in the order of the files, so that two verbs ask for them in one order
     let mut targets: Vec<_> = config.pair.iter().filter_map(|p| config.target(&p.target)).collect();
     targets.sort_by_key(|target| &target.lock_file);
@@ -503,4 +536,61 @@ fn verify(options: &Options, from: &Targets, out: &mut impl Write, err: &mut imp
         }
     }
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::owner::Owner;
+    use crate::owner::fake::Person;
+    use crate::site::model::{Model, answer};
+
+    #[test]
+    fn check_and_verify_ask_on_a_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("p-reserve.toml");
+        let text = format!(
+            "ledger = \"{0}/ledger.prom\"\n[[source]]\nname = \"home\"\npath = \"{0}\"\n\
+             [[pair]]\nsource = \"home\"\ntarget = \"site\"\n",
+            dir.path().display()
+        );
+        std::fs::write(&config, text).unwrap();
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        // a Mac that was not set up: whatever passes the question asks pledge and ends at the missing password
+        let pledge = Model::new(Ok(answer()));
+        let from = pledge.mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
+        let person = Arc::new(Person::default());
+        let mac = Reading::Asks(Arc::clone(&person) as Arc<dyn Owner>);
+        let register = dir.path().join("register");
+        let ended = |verb: Verb, args: &[&str], reading: &Reading| {
+            let args = [args, &["--config", config.to_str().unwrap()]].concat();
+            let options = parse(verb, &args).unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let result = match verb {
+                Verb::Check => check(&options, &from, reading, &mut out, &mut err),
+                _ => verify(&options, &from, reading, &mut out, &mut err),
+            };
+            assert!(out.is_empty());
+            result.unwrap_err().detail
+        };
+        let verbs: [(Verb, &[&str]); 2] =
+            [(Verb::Check, &["site"]), (Verb::Verify, &["--register", register.to_str().unwrap()])];
+        for (verb, args) in verbs {
+            let asked = pledge.asked();
+            person.say(Some(false));
+            assert!(ended(verb, args, &mac).contains("yes was not given"), "{verb:?}");
+            assert!(ended(verb, args, &Reading::Never).contains("not handed out"), "{verb:?}");
+            assert_eq!(pledge.asked(), asked, "{verb:?}: without the yes nothing of the target is looked up");
+            person.say(Some(true));
+            assert!(ended(verb, args, &mac).contains("no repository password"), "{verb:?}: with the yes it goes on");
+            assert!(pledge.asked() > asked, "{verb:?}");
+        }
+        assert!(!register.exists(), "a run without the yes is no restore test");
+        let asked = person.asked.lock().unwrap();
+        assert_eq!(asked.len(), 4, "one question a run");
+        assert!(asked[0].starts_with("check files in the backups of site (asked by the program "), "{}", asked[0]);
+        assert!(asked[2].starts_with("read back a file in the backups of site (asked by the program "), "{}", asked[2]);
+    }
 }

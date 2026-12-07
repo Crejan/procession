@@ -15,7 +15,9 @@
 //! or, on an SFTP server with a pinned host key, by `[target.sftp]`.
 //!
 //! Where targets come from the site ([`Targets::Site`], a Mac), a `[[target]]` is refused: the one target is `site`,
-//! and `[site]` holds what the file may say of it, its retention and its check.
+//! and `[site]` holds what the file may say of it, its retention and its check. A `[source.dump]` is refused there
+//! too: its commands would run with what macOS grants preserve (the record
+//! `on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -450,6 +452,9 @@ impl Config {
             Targets::Site(_) if !self.target.is_empty() => {
                 Err("`[[target]]` is refused on a Mac: here a target comes from the site (its name is `site`)"
                     .to_owned())
+            }
+            Targets::Site(_) if self.source.iter().any(|source| source.dump.is_some()) => {
+                Err("`[source.dump]` is refused on a Mac: here a source is a snapshot (`path`)".to_owned())
             }
             Targets::Site(_) if self.pair.iter().any(|pair| pair.target != site::NAME) => {
                 Err("a pair's target on a Mac is `site`, the site's".to_owned())
@@ -916,6 +921,19 @@ mod tests {
         // Linux is as it was
         assert!(load(&format!("{source}{local}"), &Targets::Configured).is_ok());
         assert!(load("[site]\n", &Targets::Configured).is_err());
+    }
+
+    #[test]
+    fn mac_configuration_names_no_dump_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = Model::new(Ok(answer())).mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
+        let load = |from: &Targets, text: &str| Config::load(&write(dir.path(), text, 0o600), from);
+        // a dump source that loads on a host, paired or not
+        let dump = "[[source]]\nname = \"db\"\n[source.dump]\ncommand = [\"/usr/bin/pg_dumpall\"]\n\
+                    path = \"/var/backup/db.sql\"\nguard = \"/var/lib/db/PG_VERSION\"\n";
+        assert!(load(&Targets::Configured, dump).is_ok());
+        let refused = load(&mac, dump).unwrap_err().to_string();
+        assert!(refused.contains("a source is a snapshot"), "{refused}");
     }
 
     #[test]

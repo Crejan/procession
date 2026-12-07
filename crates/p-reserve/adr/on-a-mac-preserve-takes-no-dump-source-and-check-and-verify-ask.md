@@ -2,10 +2,14 @@
 id: on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask
 title: On a Mac preserve refuses a dump source at load, and check and verify ask the person's yes as ls does
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # On a Mac preserve refuses a dump source at load, and check and verify ask the person's yes as ls does
+
+Accepted: decided by the mayor, 2026-12-07, option a (A below), with `verify`
+and `check` asking on macOS, as working out requirement 8 and point 3 of
+[`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md).
 
 Sources are `path:line` on procession `agent/main` at `70ca9af`. Nothing was
 built or run on a Mac. Each point says whether it **works out** an accepted

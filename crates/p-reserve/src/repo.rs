@@ -318,28 +318,20 @@ pub(crate) fn engine(_at: &Located<'_>, _password: &str) -> Result<Box<OpenedEng
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
-/// The device owner's yes for `ls` and `restore`, where `reading` needs one; `snapshots` gives the configuration's
-/// paths and no file. A build without an engine can hand out nothing and asks nothing.
-fn consent(verb: Verb, target: &str, reading: &Reading, engine: bool) -> Result<(), Failure> {
-    let what = match verb {
-        Verb::Snapshots => return Ok(()),
-        Verb::Ls => "list files",
-        Verb::Restore => "restore files",
-    };
-    if !engine {
-        return Ok(());
-    }
+/// The device owner's yes before `what` is done in the backups of `targets`, where `reading` needs one: for the verbs
+/// that show or write names or bytes of a repository (`ls`, `restore`, `check`, `verify`).
+pub(crate) fn consent(what: &str, targets: &[&str], reading: &Reading) -> Result<(), Failure> {
     match reading {
         Reading::Free => Ok(()),
         Reading::Never => Err(plain("this system has no way to ask for the person's yes: contents are not handed out")),
         Reading::Asks(asked) => {
             // SAFETY: `getppid` has no preconditions.
             let parent = p_ermit::peer::program_path(unsafe { libc::getppid() });
-            let reason = owner::reason(what, &[target], parent.as_deref());
+            let reason = owner::reason(what, targets, parent.as_deref());
             if owner::wait_for(asked.as_ref(), &reason, owner::DEADLINE) {
                 Ok(())
             } else {
-                Err(plain("refused: the person's yes was not given, and the repository was not opened"))
+                Err(plain("refused: the person's yes was not given, and no repository was opened"))
             }
         }
     }
@@ -357,8 +349,16 @@ fn open(
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     let name = &options.positional[0];
     let target = config.target(name).ok_or_else(|| plain(format!("no target called {name:?} in the configuration")))?;
+    // `snapshots` gives the configuration's paths and no file; a build without an engine can hand out nothing.
+    let what = match verb {
+        Verb::Snapshots => None,
+        Verb::Ls => Some("list files"),
+        Verb::Restore => Some("restore files"),
+    };
     // Before the password is read and before the lock is taken, so that a person who is slow holds up no backup.
-    consent(verb, name, reading, built)?;
+    if let Some(what) = what.filter(|_| built) {
+        consent(what, &[name], reading)?;
+    }
     let at = config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     let mut locks = Locks::default();

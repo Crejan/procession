@@ -187,7 +187,8 @@ for t in \
   if grep -q "^test $t \.\.\. ok" "$WORK/cargo.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
-# 5b. The site's side of preserve: the configuration rule, every verb on the site's target, the daemon's request. TMPDIR is
+# 5b. The site's side of preserve: the configuration rules, every verb on the site's target, the daemon's request, and
+# the question before check and verify (with a model of the person: macOS shows nothing). TMPDIR is
 # the work directory itself, which keeps the test's agent socket within the length a Mac allows a socket's path.
 note "--- cargo test, the site's target"
 (
@@ -201,6 +202,8 @@ note "--- end of cargo test (exit code $STATUS)"
 check "cargo test of the site's target exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
 for t in \
   mac_configuration_names_no_target \
+  mac_configuration_names_no_dump_source \
+  check_and_verify_ask_on_a_mac \
   on_a_mac_the_target_gate_asks_the_server_that_pledge_names_now \
   on_a_mac_every_verb_takes_the_sites_target_from_pledge_before_it_opens_the_repository \
   on_a_mac_the_daemon_takes_the_target_from_pledge_and_gives_the_new_password_in_one_answer \

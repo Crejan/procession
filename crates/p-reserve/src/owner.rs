@@ -1,6 +1,6 @@
 //! The yes of the device owner, which a Mac asks for before a repository's contents are handed out (the record
 //! `what-widens-on-preserves-socket`, point 3): the seam, what a yes is worth and for how long, and what the prompt
-//! says. The daemon and the command line (`ls`, `restore`) ask through this one place.
+//! says. The daemon and the command line (`ls`, `restore`, `check`, `verify`) ask through this one place.
 //!
 //! macOS draws the prompt (Touch ID, or the login password). Its side is `mac/owner.m`, a small Objective-C part
 //! linked into `preserve`. Nothing else answers a prompt: there is no setting, variable or request that says yes.
