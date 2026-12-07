@@ -39,7 +39,7 @@ Mac's answers only; `mac/hand-test/identity-run.sh` is the hand check for it, no
 run yet. Not built: a native dialog for the questions that have a yes among their
 answers. Of a site bundle's VPN, the VPN key with keys in files, its signing
 request in the enrolment request, the command that takes the VPN certificate
-and, on a Mac, the profile it writes are built, and so is what ends the VPN key
+(`pledge vpn take FILE`) and, on a Mac, the profile it writes are built, and so is what ends the VPN key
 (sections 2 and 7), under every form of keys, and the renewal of the VPN
 certificate with the profile written again and `pledge vpn profile` (section 7).
 The profile and the renewal have been checked on no Mac (section 7); the hand checks M1 to M8 of the
@@ -911,11 +911,10 @@ does. For preserve's app `status` holds only `version`, `release`, `commit` and 
 The table of commands is `control_rules::COMMANDS`; a command is in it with whether preserve's
 app may call it.
 
-A consequence that is not settled here: with the rule closed, a command has no client but pledge's
-command line and pledge's app, and `vpn.certificate` has no command line of its own yet. The hand
-test of the VPN (`mac/hand-test/vpn-run.sh`) calls it through Apple's `perl`, which a release's pledge
-drops; run against the package's pledge, its steps that take a certificate cannot pass until the
-command line has the verb or the script signs its client as pledge's command line.
+With the rule closed, a command has no client but pledge's command line and pledge's app, so
+every command a person needs has a verb: `vpn.certificate` is `pledge vpn take FILE` (section 7). The hand
+test of the VPN (`mac/hand-test/vpn-run.sh`) takes its certificates with that verb, as a person does; its
+one program of its own, `mac/hand-test/chain-pem.pl`, reads a file and opens no socket.
 
 **What `control.sock` gives an app**, against the ten requirements of the ADR
 `mac-apps-from-atticus-behind-the-sockets`:
@@ -1121,7 +1120,7 @@ and prints the line that registers pact.
 **Taking the VPN certificate.** `vpn.certificate` is a command of
 `control.sock` that takes the file `<person>-<site>.vpn`
 (`doc/approval-formats.md`, section 14) as `{"file": <base64>}`, at most 16 KiB
-of it. There is no command line for it yet. pledge serve, under the lock that a
+of it. Its command line is `pledge vpn take FILE`, below. pledge serve, under the lock that a
 setup writes `vpn/` under:
 
 1. asks nothing of a key holder, in use or named in `config.json`: the VPN key lies
@@ -1187,6 +1186,20 @@ section 14 is a state of its own too (`unusable`): said, not tried again until a
 start, nothing changed. How the signer will bound a renewal beyond a revocation
 is fundament's work, which has not landed; where that reason is read is
 `verdict`. The state of the renewal is in memory only.
+
+**`pledge vpn take FILE`** is the command line of `vpn.certificate`. It reads FILE, which has to be a regular
+file of at most 16 KiB (else it ends with 3 and says so, and sends nothing), sends it as the command reads it, and
+says what came back in the terms of the terminal. On standard output, one `name: value` to a line, as
+`pledge status` does: `site`, `person`, `valid: from START until END`, one `identity` for each name of the
+certificate, in its order, `profile: written` with `opened` and `trusted` (`yes` or `no`) or `profile: not written`.
+On standard error, each line after `pledge: `, the words `pledge serve` tells the person (the profile waits in
+System Settings and how to install it, and where the root is not trusted yet, that `pledge vpn profile` asks again),
+or, where no profile is written, that profiles are written on a Mac only. It ends with 0 where the certificate was
+taken, also where the profile is not opened or its root not trusted: the lines say so, and `pledge vpn profile` goes
+on from there. A refusal ends with 4 and says in words which check the file failed and that nothing was changed
+(`no-vpn`, `bad-vpn-key`, `other-site`, `other-person`, `not-newer`, `bad-vpn-certificate`, `unavailable`,
+`bad-arguments`; the terminal of `pledge serve` names the check); no answer from `pledge serve` ends with 3.
+Like every command but `serve` it takes `--state-dir` and `--socket-dir`.
 
 **`pledge vpn profile`** is the command `vpn.profile` of `control.sock`: it hands
 the profile of the site to the system as the command that takes a certificate

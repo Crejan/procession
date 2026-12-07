@@ -43,7 +43,7 @@ pub const VERBS: &[Verb] = &[
     Verb { name: "status", summary: "who and what this pledge is set up for, and how it stands with the broker" },
     Verb {
         name: "vpn",
-        summary: "open the VPN profile pledge wrote for the site in System Settings again (after a renewal it waits there)",
+        summary: "take the .vpn file the administrator returned (pledge writes the profile), or open the VPN profile again (after a renewal it waits)",
     },
     Verb { name: "keys", summary: "list the keys with their protection and how each stands, make one, retire one" },
     Verb { name: "programs", summary: "list the local programs and admit, block or forget one" },
@@ -68,7 +68,7 @@ pub fn usage() -> String {
         "\nserve    [--state-dir D] [--socket-dir D] [--known-hosts FILE]...\n\
          setup    BUNDLE\n\
          status   [--format json]\n\
-         vpn      profile\n\
+         vpn      take FILE | profile\n\
          keys     list | create shared|confirmed|automatic|delegation|connection [--type T] | create bound --program P --user U --host-key SHA256:... [--type T] | retire FINGERPRINT | retire vpn\n\
          programs list | admit PROGRAM | block PROGRAM | forget PROGRAM\n\
          agents   start [--groups A,B] [--automatic E,D,S] [--ask E,D,S] [--valid 8h] [--label L] [--service host/name=url | --service name@host]... [--narrow [name@host/]tool.position=value]... [--narrow-pattern [name@host/]tool.position=pattern]... [--tls-root FILE] [--deadline S] [--output FILE] | list | withdraw ID\n\
@@ -330,15 +330,18 @@ pub(crate) fn keys_text(data: &Value) -> String {
 fn vpn_verb(mut args: Vec<String>) -> Done {
     let paths = paths(&mut args)?;
     let mut words = args.iter().map(String::as_str);
-    match (words.next(), words.next()) {
-        (Some("profile"), None) => {
+    match (words.next(), words.next(), words.next()) {
+        (Some("profile"), None, None) => {
             let done = client(&paths)?.call("vpn.profile", json!({}))?;
             for line in done["told"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 eprintln!("pledge: {}", outside::text(line));
             }
             Ok(0)
         }
-        _ => Err(Failure::Usage("vpn profile".into())),
+        (Some("take"), Some(file), None) if !file.starts_with('-') => {
+            crate::vpn_take::run(&mut client(&paths)?, Path::new(file), &mut io::stdout(), &mut io::stderr())
+        }
+        _ => Err(Failure::Usage("vpn take FILE | profile".into())),
     }
 }
 

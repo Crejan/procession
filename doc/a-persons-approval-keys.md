@@ -131,8 +131,9 @@ refused until `pledge keys retire vpn` has deleted it (a key kept across it
 could be another person's). The VPN key lies in that file under every form of
 keys, also where `config.json` names a key holder (as the release for a Mac
 does): the holder makes the four approval keys and is never asked about the VPN
-key. On a Mac pledge writes the site's VPN profile when
-it takes the certificate that comes back, and writes it again after each
+key. The administrator returns the certificate as `<person>-<site>.vpn`: run
+`pledge vpn take FILE` with `pledge serve` running, and pledge checks it and keeps it. On a Mac it writes the
+site's VPN profile then, and writes it again after each
 renewal: at 40 of the certificate's 60 days `pledge serve` renews it at the
 site's signer, and its terminal says that a renewed profile waits. Run `pledge
 vpn profile` to open it in System Settings and install it there; `pledge status`

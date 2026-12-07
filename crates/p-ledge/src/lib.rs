@@ -89,6 +89,7 @@ pub mod vpn_profile;
 mod vpn_renew;
 mod vpn_retire;
 mod vpn_state;
+mod vpn_take;
 mod x509;
 
 #[cfg(test)]

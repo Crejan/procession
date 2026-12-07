@@ -21,7 +21,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 MAC=$(cd "$HERE/.." && pwd -P) || exit 2
 ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE=$MAC/../doc/vpn-on-a-mac.md
-CALL=hand-test/control-call.pl
+PEM=hand-test/chain-pem.pl
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 LIB=/usr/local/libexec/pledge
@@ -70,13 +70,12 @@ words() {
 10.run ls -l $R/$PERSON-$SITE.enrolment
 10.mode -rw-------
 11.run mkdir $R/in; chmod 700 $R/in; cp $FILE $R/in/$PERSON-$SITE.vpn; chmod 600 $R/in/$PERSON-$SITE.vpn
-12.run perl $CALL $R/run/control.sock vpn.certificate $R/in/$PERSON-$SITE.vpn
-12.result result: ok
-12.profiles profiles: written
-12.identity identities: $PERSON@
+12.run $PLEDGE vpn take $R/in/$PERSON-$SITE.vpn --state-dir $R/state --socket-dir $R/run
+12.profiles profile: written
+12.identity identity: $PERSON@
 12.waits waits in System Settings
-12.untrusted trusted: false
-12.trusted trusted: true
+12.untrusted trusted: no
+12.trusted trusted: yes
 12.keep cp $R/state/vpn/tls-root.pem $R/tls-root.pem
 13.run ls -l $R/state/vpn/$SITE.mobileconfig
 13.mode -rw-------
@@ -113,20 +112,19 @@ words() {
 23.done already, and the request names the four keys there are.
 23.send Send this file to the administrator, who enrols you again: $R/second/$PERSON-$SITE.enrolment
 24.run mkdir $R/in2; chmod 700 $R/in2; cp $FILE2 $R/in2/$PERSON-$SITE.vpn; chmod 600 $R/in2/$PERSON-$SITE.vpn
-24.take perl $CALL $R/run/control.sock vpn.certificate $R/in2/$PERSON-$SITE.vpn
-24.result result: ok
-24.profiles profiles: written
-24.identity identities: $PERSON@$SEGA.
+24.take $PLEDGE vpn take $R/in2/$PERSON-$SITE.vpn --state-dir $R/state --socket-dir $R/run
+24.profiles profile: written
+24.identity identity: $PERSON@$SEGA.
 24.count plutil -extract PayloadContent raw -o - $R/state/vpn/$SITE.mobileconfig
 25.run scutil --nc list
 25.run2 security find-identity
 25.stop scutil --nc stop "$SITE $SEGA"
 25.connect scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
-26.held perl $CALL --chain-pem $R/state/vpn/certificate.json > $R/held.pem
+26.held perl $PEM $R/state/vpn/certificate.json > $R/held.pem
 26.heldprint openssl x509 -in $R/held.pem -noout -fingerprint -sha1
 26.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
 26.waits renewed, and waits for you to install it
-27.pem perl $CALL --chain-pem $R/state/vpn/certificate.json > $R/renewed.pem
+27.pem perl $PEM $R/state/vpn/certificate.json > $R/renewed.pem
 27.print openssl x509 -in $R/renewed.pem -noout -fingerprint -sha1
 27.delete security delete-certificate -Z $OLDHASH $KEYCHAIN
 27.import security import $R/renewed.pem -k $KEYCHAIN
@@ -202,7 +200,7 @@ check_page() {
     cut -f 1 "$tmp/words" | grep -qxF "$name" || echo "$name: used and not listed" >> "$tmp/bad"
   done < "$tmp/used"
   [ -n "$(block "$PAGE" "$BLOCK_HEADING")" ] || echo "no sh block under \"$BLOCK_HEADING\"" >> "$tmp/bad"
-  [ -f "$HERE/control-call.pl" ] || echo "no hand-test/control-call.pl" >> "$tmp/bad"
+  [ -f "$HERE/chain-pem.pl" ] || echo "no hand-test/chain-pem.pl" >> "$tmp/bad"
   if [ -s "$tmp/bad" ]; then
     cat "$tmp/bad"
     rm -rf "$tmp"
@@ -290,8 +288,8 @@ if [ "$MODE" = run ]; then
   for tool in codesign launchctl pgrep pkill mkfifo mktemp awk sed grep find tee stty security scutil plutil openssl perl; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
-  perl -MJSON::PP -MIO::Socket::UNIX -MMIME::Base64 -e 1 2> /dev/null || refuse "perl lacks JSON::PP, IO::Socket::UNIX or MIME::Base64"
-  [ -f "$CALL" ] || refuse "no $CALL: run this from crates/p-ledge/mac"
+  perl -MJSON::PP -MMIME::Base64 -e 1 2> /dev/null || refuse "perl lacks JSON::PP or MIME::Base64"
+  [ -f "$PEM" ] || refuse "no $PEM: run this from crates/p-ledge/mac"
   # setup registers pact with Claude Code where it finds `claude`; this run must not touch that.
   [ -z "$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v claude 2> /dev/null)" ] || refuse "a claude is on the path this run gives pledge setup: it would register pact with it"
 fi
@@ -750,7 +748,8 @@ s_12() {
   say "Cancel that dialog: M3 shows that the server is refused before that trust is given. Allow it only if you cannot cancel,"
   say "and the run says so."
   run "$(wv 12.run)"
-  expect "$(w 12.result)"; expect "$(w 12.profiles)"; expect "$(wv 12.identity)$SEGA."; expect "$(wv 12.identity)$SEGB."; expect "$(w 12.waits)"
+  [ "$RC" = 0 ] || differ "exit $RC, not 0; it said: $(said)"
+  expect "$(w 12.profiles)"; expect "$(wv 12.identity)$SEGA."; expect "$(wv 12.identity)$SEGB."; expect "$(w 12.waits)"
   serve_show
   [ "$DIFF" = 0 ] || stop "the certificate was not taken or no profile was written"
   if has "$(w 12.trusted)"; then
@@ -923,7 +922,8 @@ s_24() {
     expect_silent
     must
     run "$(wv 24.take)"
-    expect "$(w 24.result)"; expect "$(w 24.profiles)"; expect "$(wv 24.identity)"
+    [ "$RC" = 0 ] || differ "exit $RC, not 0; it said: $(said)"
+    expect "$(w 24.profiles)"; expect "$(wv 24.identity)"
     refuse_words "$PERSON@$SEGB."
     serve_show
     [ "$DIFF" = 0 ] || stop "the second certificate was not taken or no profile was written for it"
@@ -1205,7 +1205,7 @@ trap interrupted HUP INT TERM
 } | while IFS= read -r line; do say "$line"; done
 R=$(mktemp -d /tmp/pledge-vpn.XXXXXX) || stop "cannot make the state directory"
 mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
-export PLEDGE BUNDLE BUNDLE2 PERSON SITE SEGA SEGB TAG BROKER COMMIT12 HOLDER_ID LIB R CALL KEYCHAIN
+export PLEDGE BUNDLE BUNDLE2 PERSON SITE SEGA SEGB TAG BROKER COMMIT12 HOLDER_ID LIB R PEM KEYCHAIN
 STARTED=1
 save
 for n in $PLAN; do
