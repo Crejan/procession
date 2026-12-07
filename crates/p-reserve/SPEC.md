@@ -181,6 +181,15 @@ hour. They are provisional and **assume a daily schedule**; the file's
 `[freshness]` changes them for every pair, and a `[[pair]]` sets its own (a
 weekly pair is not judged by a daily one).
 
+On a Mac `fresh_within` and `stale_after` are the site's, from pledge's answer
+to `backup.target` ("Reading a repository"), for every pair; a configuration
+that sets either is refused at load, and `first_run_grace` stays the file's.
+Where no answer gives them (pledge does not answer, keeps no target, refuses,
+or states numbers that are not two limits of 1 to 8760 hours with the second
+above the first), the pairs are judged by the built-in 26 and 72 hours, each
+carries the reason `limits-unknown` and none is better than a warning. The
+numbers do not decide whether a repository is opened.
+
 The configuration (`/etc/p-reserve.toml`, TOML because a person writes it) is
 read as strictly as the JSON settings files: a regular file, owned by root or
 the running user (`p_act::settings::check_owner_and_mode`, not a copy), no group
@@ -325,8 +334,8 @@ order"); `[site]` is refused elsewhere.
 
 Built and tested on Linux against a model of pledge's answer and a local
 `sshd`, type-checked for macOS, never run on a Mac. The site's freshness limits
-(`fresh_within_hours`, `stale_after_hours`) are not taken from the answer: not
-built.
+(`fresh_within_hours`, `stale_after_hours`) are taken from the same answer, by
+`preserve health` and the daemon's `status` and `health` each time ("Health").
 The password is only ever in the file named by `password_file`, which must be a
 regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the

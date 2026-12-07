@@ -38,6 +38,8 @@ pub enum Reason {
     Unreadable(u64),
     /// The pair is declared but the ledger has no record of it.
     NeverRun,
+    /// The limits that judge the pair are stated elsewhere and could not be had, so it is judged by others.
+    LimitsUnknown,
 }
 
 /// One pair's health.
@@ -66,6 +68,16 @@ impl Health {
     /// The exit code of `preserve health`: 0 ok, 1 warnings, 2 critical.
     pub fn exit_code(&self) -> u8 {
         self.level.exit_code()
+    }
+
+    /// The pairs were judged by limits that stand in for ones that could not be had: no pair is `ok` on them.
+    pub fn limits_unknown(mut self) -> Health {
+        for pair in &mut self.pairs {
+            pair.level = pair.level.max(Level::Warning);
+            pair.reasons.push(Reason::LimitsUnknown);
+        }
+        self.level = self.pairs.iter().map(|pair| pair.level).fold(self.level, Level::max);
+        self
     }
 }
 

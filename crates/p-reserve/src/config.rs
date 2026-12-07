@@ -454,6 +454,13 @@ impl Config {
             Targets::Site(_) if self.pair.iter().any(|pair| pair.target != site::NAME) => {
                 Err("a pair's target on a Mac is `site`, the site's".to_owned())
             }
+            Targets::Site(_)
+                if std::iter::once(&self.freshness)
+                    .chain(self.pair.iter().map(|pair| &pair.freshness))
+                    .any(|own| own.fresh_within.is_some() || own.stale_after.is_some()) =>
+            {
+                Err("`fresh_within` and `stale_after` are refused on a Mac: here the site states them".to_owned())
+            }
             Targets::Site(_) => {
                 let kept = self.site.as_ref();
                 check_keeping(kept.and_then(|s| s.retention.as_ref()), kept.and_then(|s| s.check.as_ref()))
@@ -897,6 +904,14 @@ mod tests {
         assert!(site.repository.is_none() && site.sftp.is_none() && site.options.is_empty());
         assert_eq!(site.retention.unwrap().keep_daily, Some(7));
         assert_eq!(site.check.unwrap().read_groups, Some(4));
+
+        // nor does it say when the last backup is too old: the site does
+        let limit = "[freshness]\nfresh_within = \"2days\"\n";
+        let own = format!("{pair}[pair.freshness]\nstale_after = \"9days\"\n");
+        for bad in [format!("{source}{pair}{limit}"), format!("{source}{own}")] {
+            assert!(load(&bad, &mac).unwrap_err().to_string().contains("the site states them"), "{bad}");
+        }
+        assert!(load("[freshness]\nfirst_run_grace = \"2h\"\n", &mac).is_ok());
 
         // Linux is as it was
         assert!(load(&format!("{source}{local}"), &Targets::Configured).is_ok());

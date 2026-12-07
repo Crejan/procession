@@ -33,7 +33,7 @@ use crate::config::Config;
 use crate::health::assess_declared;
 use crate::owner::{DEADLINE, Reading, Yes};
 use crate::repo::{Failure, OpenedEngine};
-use crate::site::Targets;
+use crate::site::{Limits, Targets};
 use crate::write::Stopped;
 
 mod browse;
@@ -672,7 +672,7 @@ impl Daemon {
         match request {
             Request::Hello { .. } => {}
             Request::Status => self.status(conn, &id),
-            Request::Health => match self.health(&self.books.load()) {
+            Request::Health => match self.health(&self.books.load(), self.config.from.limits()) {
                 Ok(health) => self.reply(conn, &id, health),
                 Err(()) => self.refuse(conn, Some(&id), Code::Failed, None),
             },
@@ -773,11 +773,15 @@ impl Daemon {
 
     /// The health answer for `ledger`, or `Err` (the cause is logged) where the ledger cannot be read or the
     /// configuration's limits are not usable.
-    fn health(&self, ledger: &Result<Ledger, p_reserve_core::books::BooksError>) -> Result<Value, ()> {
+    fn health(
+        &self,
+        ledger: &Result<Ledger, p_reserve_core::books::BooksError>,
+        site: Option<Option<Limits>>,
+    ) -> Result<Value, ()> {
         let ledger = ledger.as_ref().map_err(|e| {
             log(&format!("the ledger cannot be read: {}", p_reserve_core::text::for_log(&e.to_string())))
         })?;
-        let health = assess_declared(&self.config, ledger, SystemTime::now())
+        let health = assess_declared(&self.config, ledger, SystemTime::now(), site)
             .map_err(|e| log(&format!("the limits are not usable: {}", p_reserve_core::text::for_log(&e))))?;
         let mut value = serde_json::to_value(&health).map_err(|_| ())?;
         value["exit_code"] = json!(health.exit_code());
@@ -785,9 +789,11 @@ impl Daemon {
     }
 
     fn status(&self, conn: u64, id: &str) {
+        // Asked before the lock: pledge may take its time.
+        let site = self.config.from.limits();
         // The ledger is read while the lock is held: whatever event the answer's `seq` covers has its entry in it.
         let mut state = self.lock();
-        let Ok(health) = self.health(&self.books.load()) else {
+        let Ok(health) = self.health(&self.books.load(), site) else {
             state.send(conn, proto::error(Some(id), Code::Failed, None, None));
             return;
         };
@@ -1050,7 +1056,8 @@ impl Daemon {
     }
 
     fn health_event(&self, ledger: &Ledger, pair: &Pair) {
-        let Ok(health) = assess_declared(&self.config, ledger, SystemTime::now()) else { return };
+        let site = self.config.from.limits();
+        let Ok(health) = assess_declared(&self.config, ledger, SystemTime::now(), site) else { return };
         let Some(one) = health.pairs.iter().find(|p| p.source == pair.source && p.target == pair.target) else {
             return;
         };

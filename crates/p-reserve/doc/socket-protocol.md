@@ -308,3 +308,6 @@ daemon does not list them in `can`, and no front end reads a file instead.
     the same codes where pledge gives no answer, and says nothing about `reachable` then.
   - A finished job may carry `cause`, a ledger cause: for a Mac's target `no-backup`, `unavailable`, `refused` or
     `pledge-unreachable`.
+- 2026-12-07: the health of a Mac's pairs is judged by the site's two limits (`SPEC.md`, "Health"). Where pledge gives
+  none, every pair carries the reason `limits-unknown` and is at least a warning. `status` and `health` ask pledge each
+  time.

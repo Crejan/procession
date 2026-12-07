@@ -59,6 +59,28 @@ pub(crate) struct Answer {
     pub(crate) path: String,
     /// The server's host key, one key line.
     pub(crate) host_key: String,
+    /// The site's limits for the last backup; `None` where the answer's two numbers are not usable. Opening the
+    /// repository does not depend on them.
+    pub(crate) limits: Option<Limits>,
+}
+
+/// The site's two limits for the age of the last backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    pub(crate) fresh_within: Duration,
+    pub(crate) stale_after: Duration,
+}
+
+/// The most hours a limit may be, as pledge bounds it: a year.
+const MAX_HOURS: u64 = 8760;
+
+impl Limits {
+    pub(crate) fn of_hours(fresh_within: u64, stale_after: u64) -> Option<Limits> {
+        let hours = |n: u64| Duration::from_secs(n * 3600);
+        (1..=MAX_HOURS).contains(&fresh_within).then_some(())?;
+        (fresh_within < stale_after && stale_after <= MAX_HOURS)
+            .then(|| Limits { fresh_within: hours(fresh_within), stale_after: hours(stale_after) })
+    }
 }
 
 impl Answer {
@@ -190,6 +212,10 @@ fn read_reply(line: &[u8]) -> Result<Answer, Without> {
         user: text("user")?,
         path: text("path")?,
         host_key: data.get("host_key").and_then(Value::as_str).ok_or(Without::Unavailable)?.to_owned(),
+        limits: data["fresh_within_hours"]
+            .as_u64()
+            .zip(data["stale_after_hours"].as_u64())
+            .and_then(|(fresh, stale)| Limits::of_hours(fresh, stale)),
     })
 }
 
@@ -387,6 +413,15 @@ impl Targets {
         }
     }
 
+    /// The site's limits as pledge states them now: `None` where limits are the configuration's, and `Some(None)`
+    /// where the site states them and no answer gives them.
+    pub(crate) fn limits(&self) -> Option<Option<Limits>> {
+        match self {
+            Targets::Configured => None,
+            Targets::Site(site) => Some(site.answer().ok().and_then(|answer| answer.limits)),
+        }
+    }
+
     /// Whether `target`'s server or directory answers; `None` where it cannot be told, which for the site's target is
     /// also where pledge gives no answer.
     pub(crate) fn reachable(&self, target: &TargetConfig) -> Option<bool> {
@@ -577,6 +612,7 @@ pub(crate) mod model {
             user: "kim".to_owned(),
             path: "restic/kim".to_owned(),
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFRlc3QvK2tleQ==".to_owned(),
+            limits: super::Limits::of_hours(26, 72),
         }
     }
 }
@@ -737,6 +773,10 @@ mod tests {
         let (got, command) = served(Some(&data));
         let got = got.unwrap();
         assert_eq!((got.host.as_str(), got.port, got.path.as_str()), ("backup.example", 22, "restic/kim"));
+        assert_eq!(got.limits, Limits::of_hours(26, 72));
+        // limits that cannot be limits are not taken, and do not stop a backup
+        let odd = data.replace("\"stale_after_hours\":72", "\"stale_after_hours\":26");
+        assert_eq!(served(Some(&odd)).0.unwrap().limits, None);
         let command: Value = serde_json::from_str(&command).unwrap();
         assert_eq!(
             command,

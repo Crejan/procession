@@ -14,6 +14,7 @@ use p_reserve_core::textfile::Textfile;
 use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG};
+use crate::site::Limits;
 
 pub const EXIT_FAILED: u8 = 3;
 pub const EXIT_USAGE: u8 = 4;
@@ -108,24 +109,40 @@ fn health(options: &Options) -> Result<Health, String> {
     let config = match Config::load(&options.config, &from).map_err(|e| e.to_string())? {
         Some(config) => config,
         None if explicit => return Err(format!("{} does not exist", options.config.display())),
-        None => Config::default(),
+        None => Config { from: from.clone(), ..Config::default() },
     };
     let path = options.ledger.as_deref().unwrap_or(config.ledger_path());
     let file = Textfile::new(path, config.prefix()).map_err(|e| e.to_string())?;
     let ledger = file.load().map_err(|e| e.to_string())?;
     let now = options.now.map_or_else(SystemTime::now, |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
-    assess_declared(&config, &ledger, now)
+    assess_declared(&config, &ledger, now, config.from.limits())
 }
 
 /// The health of the declared pairs (every pair of the ledger where none is declared), by the one rule: `preserve
 /// health` and the daemon's `health` and `status` both come through here.
-pub fn assess_declared(config: &Config, ledger: &p_reserve_core::Ledger, now: SystemTime) -> Result<Health, String> {
+///
+/// `site` is [`Targets::limits`](crate::site::Targets::limits), asked by the caller (pledge may take its time): on a
+/// Mac the site's two limits judge every pair; where no answer gives them, the built-in ones do and every pair says so
+/// and is at least a warning.
+pub(crate) fn assess_declared(
+    config: &Config,
+    ledger: &p_reserve_core::Ledger,
+    now: SystemTime,
+    site: Option<Option<Limits>>,
+) -> Result<Health, String> {
     let mut declared = config.declared()?;
     if declared.is_empty() {
         let limits = config.default_limits()?;
         declared = ledger.pairs().map(|(pair, _)| (pair.clone(), limits)).collect();
     }
-    Ok(assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now))
+    if let Some(Some(site)) = site {
+        for (_, limits) in &mut declared {
+            limits.fresh_within = site.fresh_within;
+            limits.stale_after = site.stale_after;
+        }
+    }
+    let health = assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now);
+    Ok(if site == Some(None) { health.limits_unknown() } else { health })
 }
 
 fn level_word(level: Level) -> &'static str {
@@ -148,6 +165,7 @@ fn reason_words(reason: &Reason) -> String {
         },
         Reason::Unreadable(count) => format!("{count} files could not be read"),
         Reason::NeverRun => "no run on record".to_owned(),
+        Reason::LimitsUnknown => "the site's limits are not known: judged by the built-in ones".to_owned(),
     }
 }
 
@@ -170,4 +188,43 @@ fn text(health: &Health, out: &mut impl Write) -> std::io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use p_reserve_core::ledger::Run;
+    use p_reserve_core::{Ledger, Pair};
+
+    use super::*;
+    use crate::site::Without;
+    use crate::site::model::{Model, answer};
+
+    #[test]
+    fn on_a_mac_the_sites_limits_judge_the_last_backup_and_without_them_no_pair_is_ok() {
+        let pledge = Model::new(Ok(answer()));
+        let from = pledge.mac(Path::new("/nonexistent"), Path::new("/nonexistent/agent.sock"));
+        let config = Config { from, ..Config::default() };
+        let done = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut ledger = Ledger::default();
+        ledger.record(Pair::new("home", "site"), Run::stored(1, 0), done);
+        // the answer's: fresh within 26 hours, stale after 72; another site's: an hour and two
+        let judged = |after: u64| {
+            let health =
+                assess_declared(&config, &ledger, done + Duration::from_secs(after * 3600), config.from.limits())
+                    .unwrap();
+            (health.level, health.pairs[0].reasons.clone())
+        };
+        assert_eq!(judged(25), (Level::Ok, Vec::new()));
+        assert_eq!(judged(27), (Level::Warning, vec![Reason::Overdue]));
+        let mut short = answer();
+        short.limits = crate::site::Limits::of_hours(1, 2);
+        pledge.says(Ok(short));
+        assert_eq!(judged(3), (Level::Critical, vec![Reason::Stale]));
+
+        pledge.says(Err(Without::Unreachable));
+        assert_eq!(judged(1), (Level::Warning, vec![Reason::LimitsUnknown]));
+        assert_eq!(judged(73), (Level::Critical, vec![Reason::Stale, Reason::LimitsUnknown]));
+    }
 }
