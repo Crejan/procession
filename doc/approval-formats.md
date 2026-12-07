@@ -483,6 +483,14 @@ checks the tag first and reads the document only then. The document:
 | `vpn.client_ca` | string | the root of the VPN's own CA, under which persons' VPN certificates are issued: exactly one PEM certificate, with basic constraints that say it is a CA's. Not `tls_root` |
 | `vpn.domain` | string | the DNS name under which the site names its segments' identities, `vpn.<base domain>`: a segment's identity is `<person>@<segment>.<vpn.domain>` (section 14) |
 | `vpn.signer` | string | where pledge renews the VPN certificate (section 14): the online signer's address, `https://<DNS name>` or `https://<DNS name>:<port>`, no path, no credentials |
+| `backup` | object, optional | where this person's Mac backs up. It holds no key of the person and no password |
+| `backup.host` | string | the provider's DNS name |
+| `backup.port` | number | the SSH port, 1 to 65535 |
+| `backup.user` | string | the account at the provider for this person, a plain word: no space and no `@`, as the user of a bound key is |
+| `backup.path` | string | the repository's path in the account: relative, `/`-separated, no empty segment, no `.` or `..` |
+| `backup.host_key` | string | the provider's host key, one key line |
+| `backup.fresh_within_hours` | number | the hours within which this Mac's last backup counts as fresh, 1 to 8760 |
+| `backup.stale_after_hours` | number | the hours after which it is stale, above `fresh_within_hours`, at most 8760 |
 
 - **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
   space, no comment, nothing after it; Ed25519 or ECDSA P-256.
@@ -505,7 +513,19 @@ checks the tag first and reads the document only then. The document:
   services as a host of the other.
 - A bundle holds no hosts and no services: those come from the service
   entries (section 13), so that a new host needs no new bundle.
-- An absent `vpn` is left out, never `null`.
+- An absent `vpn` is left out, never `null`, and so is an absent `backup`.
+- **The backup's host key is no anchor, and never one of them** (ADR
+  `a-mac-gets-its-backup-target-from-the-site-bundle`). It vouches for the one
+  server of `backup.host` and certifies nothing: the provider's host has no
+  certificate of `ssh_ca`, so the key itself is pinned. A bundle in which it is
+  the same key as `ssh_ca`, `approvals_ca`, the key of `tls_root` or of
+  `vpn.client_ca` is refused.
+- **`backup.user` and `backup.path` are this person's;** the rest of `backup`
+  is the site's. The two freshness limits travel with the target, so that the
+  Mac and any check of the site judge by the same values.
+- **A reader that does not know `backup` refuses the whole bundle**, as it does
+  every unknown member. The site project writes it only where the release it
+  pins (`release.tag`) reads it.
 - **Why `vpn.domain` is in the bundle** (2026-12-06): pledge makes a profile
   per segment from the names in the certificate (section 14), and has to tell
   a segment's identity from the person's mail, which stands beside it. The
@@ -513,10 +533,10 @@ checks the tag first and reads the document only then. The document:
   certificate's document has none. `vpn.signer` is there for the same reason:
   pledge sends its certificate to it.
 
-Examples: `crates/p-ledge/contrib/kim-harbor.pledge`, and `eva-lab.pledge`
-beside it with a `vpn`. Read by pledge (`crates/p-ledge/src/site_bundle.rs`,
-`vpn.rs`); `pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7). It
-refuses a bundle with a `vpn` member.
+Examples: `crates/p-ledge/contrib/kim-harbor.pledge`, `eva-lab.pledge`
+beside it with a `vpn`, and `noa-lab.pledge` with a `vpn` and a `backup`. Read
+by pledge (`crates/p-ledge/src/site_bundle.rs`, `vpn.rs`, `backup.rs`);
+`pledge setup` uses it (`crates/p-ledge/SPEC.md`, section 7).
 
 ## 11. The one-time code and its tag
 
@@ -557,7 +577,7 @@ of one SSHSIG namespace per document type (section 1), for tags. The zero
 byte ends the label: no label holds one, so no label and document run
 together into another pair. A verifier compares in constant time.
 
-**Worked examples**, from the four files in `crates/p-ledge/contrib`. The code
+**Worked examples**, from five files in `crates/p-ledge/contrib`. The code
 is a test value and is of no use anywhere else.
 
 | | |
@@ -604,6 +624,22 @@ The enrolment request with a `vpn_request`, `crates/p-ledge/contrib/eva-lab.enro
 | document's SHA-256 | `f8d2245589afb444221149db67307d40b42a5ae8f28e60d32c743659a4cc197c` |
 | tag in hex | `c597ce784bde6e8ffc58dad9d1b52d2992538e668d017840e384369dd5d0ff8b` |
 | tag in base64, the form in the file's `mac` | `xZfOeEvebo/8WNrZ0bUtKZJTjmaNAXhA44Q2ndXQ/4s=` |
+
+The site bundle with a `vpn` and a `backup`, `crates/p-ledge/contrib/noa-lab.pledge`:
+
+| | |
+|---|---|
+| label | `pledge-setup-v1@procession` |
+| document's length | 2033 bytes |
+| document's SHA-256 | `041de4fae970508d390cb5a0215df93674450a266ce147dffc01989031fa2b68` |
+| tag in hex | `b379567e9898e627eca5ff6910ff9445fcce6bf17c5802518aff502098b57d47` |
+| tag in base64, the form in the file's `mac` | `s3lWfpiY5ifspf9pEP+URfzOa/F8WAJRiv9QIJi1fUc=` |
+
+Its `backup`:
+
+```json
+{"host":"backup.lab.example","port":22,"user":"mac-noa","path":"restic/noa","host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMN2nBPfPHggGSMOV3/sx8mIBJllK84hSk2c9qsw5B54","fresh_within_hours":72,"stale_after_hours":336}
+```
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 

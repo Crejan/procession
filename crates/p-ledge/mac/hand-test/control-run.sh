@@ -1,7 +1,8 @@
 #!/bin/sh
 # The operator's hand check of the rule per command and peer of pledge's control.sock, on a Mac, as one run: a pledge signed as a
 # release's reads its own team from its own signature, admits on control.sock only programs of that team by their code
-# signature, and gives preserve's app exactly status, keys.list and keys.create of a bound key for preserve's engine. The rule
+# signature, gives preserve's app exactly status, keys.list, keys.create of a bound key for preserve's engine and
+# backup.target, and preserve's engine (its daemon and command line) backup.target only. The rule
 # is tested in the Linux guest against a model of what a Mac says of a process; this shows that a Mac says it. One record of it.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), in the checkout that is on the commit to
 # check, with a Developer ID Application identity in the login keychain, from the root of the checkout:
@@ -27,7 +28,7 @@
 #       cli       ID.pledge          pledge's command line
 #       app       ID.pledge.app      pledge's app
 #       pres      ID.preserve.app    preserve's app
-#       engine    ID.preserve        preserve's engine: no client of this socket
+#       engine    ID.preserve        preserve's engine: a client of backup.target only
 #       other     ID.control-check.other   a program of the team that is none of them
 #       plain     ID.preserve.app, without the hardened runtime
 #       adhoc     ID.preserve.app, ad-hoc (codesign --sign -)
@@ -35,9 +36,10 @@
 #       it says on its standard error that only programs signed by team TEAM may use control.sock (it read its own team)
 #   5 who is let in, with the example as each program, control-peer send SOCKET status:
 #       cli app     the reply, ok, with protocol.commands of every command (record among them)
-#       pres        the reply, ok, with protocol.commands exactly ["status","keys.list","keys.create"], events false, and no
-#                   person, broker or keys in it
-#       engine other plain adhoc   `dropped`, and pledge says on its standard error that a connection was dropped, with why
+#       pres        the reply, ok, with protocol.commands exactly ["status","keys.list","keys.create","backup.target"], events
+#                   false, and no person, broker or keys in it
+#       engine      error refused: let in, and status is none of its commands
+#       other plain adhoc   `dropped`, and pledge says on its standard error that a connection was dropped, with why
 #       pres via /usr/bin/nc  `dropped`: the connecting process is Apple's nc, though preserve's app started it
 #   6 what preserve's app may say, as pres:
 #       keys.list           ok, keys []
@@ -45,12 +47,16 @@
 #       keys.create shared, and bound for another program or for a path   error refused
 #       keys.create bound for signed:TEAM:ID.preserve   error unavailable: let in, and the person's question found no terminal;
 #                           nothing was made
+#       backup.target       error no-backup: let in, and this pledge was set up from no bundle
+#     and as engine: backup.target error no-backup; keys.list, record, and keys.create bound for itself   error refused
 #   7 what pledge's own programs may say, as cli: record ok with entries, jobs.list ok, events.subscribe ok with seq,
-#     keys.create bound for /usr/bin/ssh error bad-arguments (a name that a signature gives, not a path), keys.list keys []
+#     keys.create bound for /usr/bin/ssh error bad-arguments (a name that a signature gives, not a path), keys.list keys [],
+#     backup.target error no-backup
 #   8 pledge is ended, and nothing of the run is left
 # WHAT THIS DOES NOT SHOW: the person's yes (the question on a terminal, the key holder's check): a key is never made here;
-# preserve's app and pledge's app themselves (they are not built); a signature of another kind than these. The identity is read
-# when the connection is accepted. Valid for the commit it names.
+# preserve's app, its daemon and pledge's app themselves (not signed here); a backup target that is answered (no setup is run
+# here: what a setup keeps and backup.target answers is tested in the Linux guest and is no code of a Mac's own); a signature
+# of another kind than these. The identity is read when the connection is accepted. Valid for the commit it names.
 set -u
 umask 022
 LC_ALL=C
@@ -296,9 +302,11 @@ ok; expect '"record"'; expect '"commands":["status",'
 ask app status
 ok; expect '"record"'
 ask pres status
-ok; expect '"commands":["status","keys.list","keys.create"]'; expect '"events":false'
+ok; expect '"commands":["status","keys.list","keys.create","backup.target"]'; expect '"events":false'
 refute '"person"'; refute '"broker"'; refute '"agent_socket"'; refute '"keys":'
-for v in engine other plain adhoc; do
+ask engine status
+refused
+for v in other plain adhoc; do
   ask "$v" status
   dropped
 done
@@ -311,7 +319,7 @@ grep "a connection was dropped" "$R/serve.log" | tee -a "$RECORD" > "$WORK/out"
 finish
 
 # -- 6 what preserve's app may say ------------------------------------------------------------------------------------------------
-begin 6 "what preserve's app may say"
+begin 6 "what preserve's app and its engine may say"
 ask pres keys.list
 ok; expect '"keys":[]'
 for name in record programs.list events.subscribe jobs.list; do
@@ -328,7 +336,17 @@ ask pres keys.create '{"purpose":"bound","program":"/usr/bin/ssh","user":"u1","h
 refused
 ask pres keys.create "{\"purpose\":\"bound\",\"program\":\"signed:$TEAM:$ID.preserve\",\"user\":\"u1\",\"host_key\":\"SHA256:1T2d+o1uviO6G2bFXBL66gkeZjLHNtJDENGwH+Q0A+w\"}"
 expect '"error":"unavailable"'
-see "the last one was let in and asked the person, who is on no terminal here; the rule passed it, and nothing was made"
+see "that one was let in and asked the person, who is on no terminal here; the rule passed it, and nothing was made"
+ask pres backup.target
+expect '"error":"no-backup"'
+ask engine backup.target
+expect '"error":"no-backup"'
+for name in keys.list record; do
+  ask engine "$name"
+  refused
+done
+ask engine keys.create "{\"purpose\":\"bound\",\"program\":\"signed:$TEAM:$ID.preserve\",\"user\":\"u1\",\"host_key\":\"SHA256:1T2d+o1uviO6G2bFXBL66gkeZjLHNtJDENGwH+Q0A+w\"}"
+refused
 finish
 
 # -- 7 what pledge's own programs may say ----------------------------------------------------------------------------------------
@@ -343,6 +361,8 @@ ask cli keys.create '{"purpose":"bound","program":"/usr/bin/ssh","user":"u1","ho
 expect '"error":"bad-arguments"'
 ask cli keys.list
 ok; expect '"keys":[]'
+ask cli backup.target
+expect '"error":"no-backup"'
 finish
 
 # -- 8 what is left ---------------------------------------------------------------------------------------------------------------

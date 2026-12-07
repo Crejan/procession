@@ -14,6 +14,9 @@ examples are throwaways whose private halves were deleted; their `tls_root` is
   P-256 key for confirmed approvals. `openssl` made the VPN's CA and the
   signing request; the other anchors are those of the first pair. The VPN CA's
   private half was deleted too: it is a new CA each time the examples are made.
+- `noa-lab.pledge`: a site bundle for the person `noa` of the site `lab` with a
+  backup target (the bundle's `backup`), and eva's anchors and VPN. The
+  provider's host key is a throwaway whose private half was deleted.
 - `eva-lab.vpn`: the VPN certificate that answers `eva-lab.enrolment`
   (section 14), with the identities of the segments `admins` and `users`, the
   person's mail and a DNS name. Its certificate runs from 2026-12-01 to
@@ -52,7 +55,8 @@ All are judged as `eva-lab.vpn` is: by pledge set up with `eva-lab.pledge` for
 
 `make-examples.py` makes all of them again, with new throwaway keys each
 time, from `ssh-keygen`, `openssl` (3.4 or later) and Python; with `vpn` only
-those of `eva` and `lab`. It keeps the approvals CA that is there and
+those of `eva` and `lab` (`noa-lab.pledge` among them), with `backup` only
+`noa-lab.pledge`. It keeps the approvals CA that is there and
 `testdata/tls_root.pem`. Not made with pledge. `tests/onboarding_examples.rs`
 and `tests/vpn_certificate.rs` read them; section 11 gives the four tags as
 worked examples. A change to a file changes both.

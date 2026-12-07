@@ -785,7 +785,9 @@ is `expired`; earlier it is `cancelled`.
 
 A setup has one event `key-created` for each key, as `pledge keys create` has,
 and one event `setup`: site, person, the invitation's id, the bundle's hash,
-the broker, the fingerprints of the three anchors and of the four keys. A setup
+the broker, the fingerprints of the three anchors and of the four keys,
+`backup` (whether the bundle had it) and, where it had,
+`backup_host_key` (the fingerprint of its host key). A setup
 that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
 `setup-again`, with the members of `setup`. A VPN key that a setup made and
@@ -883,8 +885,8 @@ limit, the directory and `--socket-dir`.
   every SSH client works unchanged. `control.sock` is for pledge's own
   command line and desktop app, checked by code signature; it has a rule per
   command and peer, by which p-reserve's Mac app is admitted for exactly
-  `keys.create` of a bound key, `keys.list`, `status` and, once built,
-  `backup.target`, and the p-reserve daemon for `backup.target` only (ADRs
+  `keys.create` of a bound key, `keys.list`, `status` and `backup.target`,
+  and the p-reserve daemon for `backup.target` only (ADRs
   `mac-apps-from-atticus-behind-the-sockets` with its correction,
   `a-mac-gets-its-backup-target-from-the-site-bundle`; below). `service.sock`
   takes requests from services on the same machine, in the broker's place;
@@ -907,13 +909,12 @@ limit, the directory and `--socket-dir`.
   `de.c-it-work.procession.pledge`, admits only programs of its own team, by identifier, whose
   signature the system holds valid with the hardened runtime and nothing that lets code in:
   `de.c-it-work.procession.pledge` (the command line) and `de.c-it-work.procession.pledge.app`
-  may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list` and
+  may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list`,
   `keys.create` of a bound key whose program is `signed:<team>:de.c-it-work.procession.preserve`,
-  and every other command, and every other `keys.create`, is `refused` before anything is asked.
-  Not built: `backup.target` for `de.c-it-work.procession.preserve.app`, and for
-  `de.c-it-work.procession.preserve` (the daemon and its command line) `backup.target` and no
-  other command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`, point 4, and
-  `what-widens-on-preserves-socket`, point 5).
+  and `backup.target`; `de.c-it-work.procession.preserve` (the daemon and its command line) may call
+  `backup.target` and no other command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`,
+  point 4, and `what-widens-on-preserves-socket`, point 5). Every other command of these two, and
+  every other `keys.create`, is `refused` before anything is asked.
   Any other connection is dropped like one whose peer credentials cannot be read: one throttled
   line on the standard error, nothing told to the peer. A bound key is made for a name that a
   signature gives and for no path.
@@ -924,8 +925,8 @@ limit, the directory and `--socket-dir`.
 The rule is no approval: what widens something keeps its own check on the command, so the app's
 `keys.create` waits for the person's yes in pledge's own dialog or the holder's check, as anybody's
 does. For preserve's app `status` holds only `version`, `release`, `commit` and `protocol`.
-The table of commands is `control_rules::COMMANDS`; a command is in it with whether preserve's
-app may call it.
+The table of commands is `control_rules::COMMANDS`; a command is in it with which of preserve's
+programs may call it.
 
 With the rule closed, a command has no client but pledge's command line and pledge's app, so
 every command a person needs has a verb: `vpn.certificate` is `pledge vpn take FILE` (section 7). The hand
@@ -966,6 +967,14 @@ one program of its own, `mac/hand-test/chain-pem.pl`, reads a file and opens no 
   signature (a front end can decline and never approve), `pledge` where pledge's own dialog asks
   (a shared, confirmed or delegation key without that protection), `none` where nobody does
   (point 4). `protection` stays.
+
+**`backup.target`**, no arguments: where this person's Mac backs up, as the last setup from a
+bundle with `backup` kept it (ADR `a-mac-gets-its-backup-target-from-the-site-bundle`): `site`,
+`person`, the seven members of the bundle's `backup` (`doc/approval-formats.md`, section 10) and
+`host_key_fingerprint` (`SHA256:...`, the form the host of a bound key is fixed in). Where pledge
+keeps none: `no-backup`. Where what lies there is not what pledge wrote: `unavailable`, and a line
+on the terminal of `pledge serve` says why. It asks nothing, makes nothing, writes no record entry
+and names no file. It has no command-line verb: its clients are p-reserve's programs.
 
 **Setting pledge up.** `pledge setup BUNDLE` is a command of `control.sock`,
 answered by the running `pledge serve` (ADR
@@ -1021,7 +1030,8 @@ and not inside the JSON reader and the HMAC key.
 7. the enrolment request, which names exactly the four keys that point 6's
    `create` returned and, for a bundle with `vpn`, holds the VPN key's signing
    request (`vpn_request`), signed by the connection key, read back;
-8. the record entry `setup`. Without it there is no setup. Then a VPN key that
+8. the record entry `setup`. Without it there is no setup. Then, for a bundle
+   with `backup`, the backup target is kept (below), and a VPN key that
    was made is written, with the event `vpn-key-created`: no request goes out
    over a key that is not kept;
 9. the new configuration in the old one's place by a rename, synced, 0600;
@@ -1043,6 +1053,19 @@ nothing. Both files of `vpn/`
 are exactly 0600 in a directory of mode 0700, written atomically and synced; a
 file that is not as pledge wrote it, or a directory that is not the person's
 alone, is not used.
+
+**What a setup keeps of the backup.** For a bundle with `backup`, after the
+record entry of a setup or a setup again and before the VPN key, pledge writes
+`backup/site.json`: the site, the person and the bundle's `backup` members,
+exactly 0600 in a directory of mode 0700, written atomically and synced; a file
+that is not as pledge wrote it, or a directory that is not the person's alone,
+is not used. A setup again from a bundle that says the same writes nothing; one
+that says something else replaces the file, and its entry `setup-again` names
+the host key. A bundle without `backup` leaves the file as it is. pledge makes
+no key and no repository password for the backup: the bound key is made later,
+on `keys.create`, and the password is p-reserve's. A `backup/` that is there and
+is not the person's alone refuses a bundle with `backup` before anything is
+asked (`unavailable`). The question of a setup does not name the backup.
 
 **What a failure leaves.** Up to and including point 5: nothing (a crash there
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
@@ -1084,7 +1107,8 @@ line. A failure there does not fail the setup.
 **Setting pledge up again.** The same command, for a bundle of the site pledge
 is set up for (after an expiry the person is enrolled again). It makes none of
 the four keys, replaces and retires none, and writes nothing but a record
-entry and, for a bundle with `vpn`, the VPN files below: `config.json` and the
+entry, for a bundle with `backup` the file above, and, for a bundle with `vpn`,
+the VPN files below: `config.json` and the
 four keys are byte for byte what they were. For a
 bundle with `vpn` its request is over the VPN key pledge holds; where it holds
 none, because the site added its VPN later, it makes and writes one, the only
@@ -1485,7 +1509,8 @@ involved.
   of p-reserve); it reaches no socket of pledge.
 - A Mac's backup target comes from the site bundle: pledge keeps its
   `backup` object and answers `backup.target` (ADR
-  `a-mac-gets-its-backup-target-from-the-site-bundle`; not built).
+  `a-mac-gets-its-backup-target-from-the-site-bundle`; section 7). What
+  p-reserve does with it is p-reserve's.
 
 ## 10. Order of work
 

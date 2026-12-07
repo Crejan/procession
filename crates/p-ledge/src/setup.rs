@@ -127,6 +127,10 @@ pub fn run(
     let bundle = SiteBundle::open(&file, &code).map_err(|e| code_of(&e))?;
     let content = bundle.content();
     let (asked, _) = check(shared, content)?;
+    if content.backup.is_some() {
+        crate::backup::can_keep(shared.state_dir())
+            .map_err(|e| unavailable(&format!("the backup target could not be kept: {e}")))?;
+    }
     let asked_vpn = for_vpn(shared, content, &asked)?;
     let plan = LinkPlan::new(&content.broker).map_err(|e| {
         say(&format!("the bundle's broker cannot be used: {e}"));
@@ -208,6 +212,15 @@ fn vpn_key(vpn: ForVpn, keys: &[KeyInfo; 4]) -> crate::error::Result<Option<Box<
     })
 }
 
+/// Keeps the bundle's backup target; a bundle without one leaves what is kept. After the entry of the setup, and before
+/// the VPN key, so that what fails here leaves no key more.
+fn keep_backup(shared: &Shared, content: &Content) -> crate::error::Result<()> {
+    content
+        .backup
+        .as_ref()
+        .map_or(Ok(()), |backup| crate::backup::keep(shared.state_dir(), &content.site, &content.person, backup))
+}
+
 /// Writes a VPN key that was made, and says so in the record; whether there was one. The request over it goes out only
 /// after this.
 fn keep(shared: &Shared, key: Option<&mut VpnKey>, content: &Content) -> crate::error::Result<bool> {
@@ -245,6 +258,8 @@ fn first(
     shared
         .append(entry("setup", bundle, &keys))
         .map_err(|e| unfinished(shared, &format!("the setup could not be recorded: {e}")))?;
+    keep_backup(shared, content)
+        .map_err(|e| unfinished(shared, &format!("the backup target could not be kept: {e}")))?;
     keep(shared, vpn.as_deref_mut(), content)
         .map_err(|e| unfinished(shared, &format!("the VPN key could not be kept: {e}")))?;
     prepared.commit().map_err(|e| unfinished(shared, &format!("config.json could not be written: {e}")))?;
@@ -259,8 +274,9 @@ fn first(
     Ok(json!({"enrolment": STANDARD.encode(request), "again": false}))
 }
 
-/// Answers the bundle with the keys there are. No record, no request; nothing else is written, but a VPN key where the
-/// bundle has `vpn` and pledge holds none: last, so that what fails before it leaves no key.
+/// Answers the bundle with the keys there are. No record, no request; nothing else is written, but the backup target
+/// where the bundle has `backup`, and a VPN key where it has `vpn` and pledge holds none: that one last, so that what
+/// fails before it leaves no key.
 fn again(
     shared: &Shared,
     bundle: &SiteBundle,
@@ -274,6 +290,8 @@ fn again(
     shared
         .append(entry("setup-again", bundle, keys))
         .map_err(|e| unavailable(&format!("the enrolment request could not be recorded: {e}")))?;
+    keep_backup(shared, bundle.content())
+        .map_err(|e| unavailable(&format!("the backup target could not be kept: {e}")))?;
     let made = keep(shared, vpn.as_deref_mut(), bundle.content())
         .map_err(|e| unavailable(&format!("the VPN key could not be kept: {e}")))?;
     let Content { person, site, .. } = bundle.content();
@@ -515,14 +533,16 @@ fn entry(event: &str, bundle: &SiteBundle, keys: &[KeyInfo; 4]) -> Value {
     let anchors = anchors(&content.broker).map(|(_, fingerprint)| fingerprint);
     let keys: Map<String, Value> =
         PURPOSES.iter().zip(keys).map(|(p, key)| ((*p).to_owned(), key.fingerprint.clone().into())).collect();
-    crate::shared::event_entry(
-        event,
-        json!({
-            "site": content.site, "person": content.person, "invite": content.invite, "bundle": bundle.hash().to_string(),
-            "broker": content.broker.address, "server_name": content.broker.name(),
-            "tls_root": anchors[0], "approvals_ca": anchors[1], "ssh_ca": anchors[2], "keys": keys,
-        }),
-    )
+    let mut members = json!({
+        "site": content.site, "person": content.person, "invite": content.invite, "bundle": bundle.hash().to_string(),
+        "broker": content.broker.address, "server_name": content.broker.name(),
+        "tls_root": anchors[0], "approvals_ca": anchors[1], "ssh_ca": anchors[2], "keys": keys,
+        "backup": content.backup.is_some(),
+    });
+    if let Some(fingerprint) = content.backup.as_ref().and_then(crate::backup::Backup::fingerprint) {
+        members["backup_host_key"] = fingerprint.into();
+    }
+    crate::shared::event_entry(event, members)
 }
 
 /// The connection key, signing the request.

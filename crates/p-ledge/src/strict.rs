@@ -102,6 +102,11 @@ impl Members {
         }
     }
 
+    /// A whole number that is not negative.
+    pub(crate) fn number(&mut self, name: &'static str) -> Result<u64, FormatError> {
+        self.take(name)?.as_u64().ok_or_else(|| wrong(name, "a whole number"))
+    }
+
     pub(crate) fn string(&mut self, name: &'static str) -> Result<String, FormatError> {
         self.text(name, |s| p_ermit::text::check(s).is_ok())
     }

@@ -1,8 +1,9 @@
 //! Who may say what on `control.sock`: the rule per command and peer (ADR `mac-apps-from-atticus-behind-the-sockets`).
 //!
 //! A release's pledge (the one signed under its own identifier with a Developer ID) admits on `control.sock` only
-//! programs of its own team: pledge's command line and pledge's app for every command, and preserve's app for exactly
-//! `keys.list`, `keys.create` of a bound key for preserve's engine, and `status`. A program is the connecting process
+//! programs of its own team: pledge's command line and pledge's app for every command, preserve's app for exactly
+//! `keys.list`, `keys.create` of a bound key for preserve's engine, `status` and `backup.target`, and preserve's engine
+//! (its daemon and command line) for `backup.target` only. A program is the connecting process
 //! by its own code signature, never one that started it ([`crate::code_identity::Direct`]); a process that is not
 //! signed so, or not held valid, is dropped like one whose credentials cannot be read. Any other pledge (the
 //! development form, a build from the checkout, anything not a release) keeps the rule it had: every program of the
@@ -20,36 +21,47 @@ use crate::control::Code;
 pub const PLEDGE: &str = "de.c-it-work.procession.pledge";
 /// The identifier of pledge's app.
 pub const PLEDGE_APP: &str = "de.c-it-work.procession.pledge.app";
-/// The identifier of preserve's engine, the program a bound key made by preserve's app is for.
+/// The identifier of preserve's engine, the program a bound key made by preserve's app is for, and of its daemon.
 pub const PRESERVE: &str = "de.c-it-work.procession.preserve";
 /// The identifier of preserve's app.
 pub const PRESERVE_APP: &str = "de.c-it-work.procession.preserve.app";
 
-/// Every command of `control.sock`, and whether preserve's app may call it (the arguments of `keys.create` are
-/// checked as well: [`Access::check`]).
-pub const COMMANDS: &[(&str, bool)] = &[
-    ("status", true),
-    ("services.list", false),
-    ("setup", false),
-    ("vpn.certificate", false),
-    ("vpn.profile", false),
-    ("vpn.retire", false),
-    ("keys.list", true),
-    ("keys.create", true),
-    ("keys.retire", false),
-    ("programs.list", false),
-    ("programs.admit", false),
-    ("programs.block", false),
-    ("programs.forget", false),
-    ("agents.start", false),
-    ("agents.delivered", false),
-    ("agents.failed", false),
-    ("agents.list", false),
-    ("agents.withdraw", false),
-    ("record", false),
-    ("events.subscribe", false),
-    ("jobs.list", false),
-    ("jobs.cancel", false),
+/// Which of preserve's programs may call a command; pledge's own may call every one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preserve {
+    /// Neither.
+    No,
+    /// The app (the arguments of `keys.create` are checked as well: [`Access::check`]).
+    App,
+    /// The app and the engine.
+    AppAndEngine,
+}
+
+/// Every command of `control.sock`, and which of preserve's programs may call it.
+pub const COMMANDS: &[(&str, Preserve)] = &[
+    ("status", Preserve::App),
+    ("services.list", Preserve::No),
+    ("setup", Preserve::No),
+    ("vpn.certificate", Preserve::No),
+    ("vpn.profile", Preserve::No),
+    ("vpn.retire", Preserve::No),
+    ("keys.list", Preserve::App),
+    ("keys.create", Preserve::App),
+    ("keys.retire", Preserve::No),
+    ("backup.target", Preserve::AppAndEngine),
+    ("programs.list", Preserve::No),
+    ("programs.admit", Preserve::No),
+    ("programs.block", Preserve::No),
+    ("programs.forget", Preserve::No),
+    ("agents.start", Preserve::No),
+    ("agents.delivered", Preserve::No),
+    ("agents.failed", Preserve::No),
+    ("agents.list", Preserve::No),
+    ("agents.withdraw", Preserve::No),
+    ("record", Preserve::No),
+    ("events.subscribe", Preserve::No),
+    ("jobs.list", Preserve::No),
+    ("jobs.cancel", Preserve::No),
 ];
 
 /// What a connecting program is to `control.sock`.
@@ -59,6 +71,18 @@ pub enum Class {
     Person,
     /// Preserve's app.
     PreserveApp,
+    /// Preserve's engine: its daemon and its command line.
+    PreserveEngine,
+}
+
+impl Class {
+    fn may(self, who: Preserve) -> bool {
+        match self {
+            Class::Person => true,
+            Class::PreserveApp => who != Preserve::No,
+            Class::PreserveEngine => who == Preserve::AppAndEngine,
+        }
+    }
 }
 
 /// What one connection may do.
@@ -86,7 +110,7 @@ impl Access {
     /// The commands this peer may call, in the order of [`COMMANDS`].
     #[must_use]
     pub fn commands(&self) -> Vec<&'static str> {
-        COMMANDS.iter().filter(|(_, app)| self.class == Class::Person || *app).map(|(name, _)| *name).collect()
+        COMMANDS.iter().filter(|(_, who)| self.class.may(*who)).map(|(name, _)| *name).collect()
     }
 
     /// Whether this peer may subscribe to events.
@@ -101,11 +125,11 @@ impl Access {
     ///
     /// [`Code::Refused`].
     pub fn check(&self, name: &str, args: &Value) -> Result<(), Code> {
-        let Some((_, app)) = COMMANDS.iter().find(|(known, _)| *known == name) else { return Ok(()) };
+        let Some((_, who)) = COMMANDS.iter().find(|(known, _)| *known == name) else { return Ok(()) };
         if self.class == Class::Person {
             return Ok(());
         }
-        if !app {
+        if !self.class.may(*who) {
             return Err(Code::Refused);
         }
         // The one thing preserve's app makes: the bound key of its engine, for its one setup flow.
@@ -189,6 +213,7 @@ impl Rules {
         let class = match identifier {
             PLEDGE | PLEDGE_APP => Class::Person,
             PRESERVE_APP => Class::PreserveApp,
+            PRESERVE => Class::PreserveEngine,
             _ => return Err("it is no program that may use this socket"),
         };
         Ok(Access { class, team: Some(team.clone()) })
@@ -237,11 +262,11 @@ mod tests {
         assert_eq!(class(&signed(TEAM, PLEDGE)), Ok(Class::Person));
         assert_eq!(class(&signed(TEAM, PLEDGE_APP)), Ok(Class::Person));
         assert_eq!(class(&signed(TEAM, PRESERVE_APP)), Ok(Class::PreserveApp));
-        // The engine is the program a bound key is for, not a client of this socket.
-        assert!(class(&signed(TEAM, PRESERVE)).is_err());
+        assert_eq!(class(&signed(TEAM, PRESERVE)), Ok(Class::PreserveEngine));
         assert!(class(&signed(TEAM, "de.example.other")).is_err());
         // The same identifier under another team is another program.
         assert!(class(&signed("OTHERTEAM1", PRESERVE_APP)).is_err());
+        assert!(class(&signed("OTHERTEAM1", PRESERVE)).is_err());
         assert!(class(&signed("OTHERTEAM1", PLEDGE)).is_err());
     }
 
@@ -266,11 +291,11 @@ mod tests {
     }
 
     #[test]
-    fn preserves_app_may_call_exactly_status_keys_list_and_keys_create_of_a_bound_key_for_its_engine() {
+    fn preserves_app_may_call_exactly_status_backup_target_and_keys_list_and_its_engines_bound_key() {
         let access = app();
-        assert_eq!(access.commands(), ["status", "keys.list", "keys.create"]);
+        assert_eq!(access.commands(), ["status", "keys.list", "keys.create", "backup.target"]);
         assert!(!access.events());
-        for name in ["status", "keys.list"] {
+        for name in ["status", "keys.list", "backup.target"] {
             assert_eq!(access.check(name, &json!({})), Ok(()));
         }
         let bound =
@@ -286,8 +311,20 @@ mod tests {
         ] {
             assert_eq!(access.check("keys.create", &refused), Err(Code::Refused), "{refused}");
         }
-        for (name, _) in COMMANDS.iter().filter(|(name, app)| !app && *name != "keys.create") {
+        for (name, _) in COMMANDS.iter().filter(|(_, who)| *who == Preserve::No) {
             assert_eq!(access.check(name, &json!({})), Err(Code::Refused), "{name}");
+        }
+    }
+
+    #[test]
+    fn preserves_engine_may_call_backup_target_and_nothing_else() {
+        let access = release().admit(Some(&signed(TEAM, PRESERVE))).expect("admitted");
+        assert_eq!(access.commands(), ["backup.target"]);
+        assert!(!access.events());
+        assert_eq!(access.check("backup.target", &json!({})), Ok(()));
+        let own_key = json!({"purpose": "bound", "program": format!("signed:{TEAM}:{PRESERVE}")});
+        for (name, _) in COMMANDS.iter().filter(|(name, _)| *name != "backup.target") {
+            assert_eq!(access.check(name, &own_key), Err(Code::Refused), "{name}");
         }
     }
 

@@ -8,6 +8,7 @@ use p_act::sign::PublicKey;
 use p_act::url_rule::is_dns_name;
 use p_act::{CallId, DocumentHash, Timestamp};
 
+use crate::backup::Backup;
 use crate::config::BrokerEntry;
 use crate::setup_code::{SetupCode, Tagged};
 use crate::strict::{FormatError, Members, is_site_name, wrong};
@@ -47,6 +48,8 @@ pub struct Content {
     pub release: Release,
     /// The site's VPN, if it has one for persons.
     pub vpn: Option<Vpn>,
+    /// Where this person's Mac backs up, if the site says.
+    pub backup: Option<Backup>,
 }
 
 /// A bundle whose tag verified.
@@ -113,6 +116,7 @@ fn read(doc: &[u8]) -> Result<Content, FormatError> {
     let sha256 = r.parsed("sha256", "a digest, sha256:<64 hex digits>", |s| s.parse().ok())?;
     r.finish()?;
     let vpn = m.has("vpn").then(|| m.object("vpn")).transpose()?;
+    let backup = m.has("backup").then(|| m.object("backup")).transpose()?;
     m.finish()?;
 
     if tls_root.matches("-----BEGIN CERTIFICATE-----").count() != 1 {
@@ -130,5 +134,6 @@ fn read(doc: &[u8]) -> Result<Content, FormatError> {
     broker.ssh_ca = Some(ssh_ca.to_string());
     broker.check().map_err(|_| wrong("ssh_ca", "another key than the approvals CA's and the TLS root's"))?;
     let vpn = vpn.map(|m| Vpn::read(m, &broker.tls_root, &approvals_ca, &ssh_ca)).transpose()?;
-    Ok(Content { site, person, invite, expires, broker, ssh_ca, release: Release { tag, sha256 }, vpn })
+    let backup = backup.map(|m| Backup::read(m, &broker.tls_root, &approvals_ca, &ssh_ca, vpn.as_ref())).transpose()?;
+    Ok(Content { site, person, invite, expires, broker, ssh_ca, release: Release { tag, sha256 }, vpn, backup })
 }

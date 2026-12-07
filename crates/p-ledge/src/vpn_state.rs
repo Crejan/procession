@@ -25,7 +25,6 @@ use serde_json::{Value, json};
 
 use crate::control::Code;
 use crate::error::{Error, Result};
-use crate::paths::{check_private, ensure_private_dir};
 use crate::pkcs12;
 use crate::setup_code::wipe;
 use crate::shared::Shared;
@@ -42,8 +41,6 @@ pub const CERTIFICATE_FILE: &str = "certificate.json";
 pub const PROFILE_FILE: &str = "profile.json";
 /// The site's TLS root, for `security`.
 const TLS_ROOT_FILE: &str = "tls-root.pem";
-/// Either JSON file is far below this.
-const MAX_BYTES: usize = 16 * 1024;
 
 /// The arguments of `vpn.certificate`.
 #[derive(Deserialize)]
@@ -106,39 +103,12 @@ pub(crate) struct Kept {
     pub(crate) chain: [Vec<u8>; 2],
 }
 
-fn private_dir(state: &Path) -> Result<Option<std::path::PathBuf>> {
-    let dir = state.join(DIR_NAME);
-    match fs::symlink_metadata(&dir) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(format!("examining {}", dir.display()))(e)),
-    }
-    check_private(&dir, true)?;
-    Ok(Some(dir))
-}
-
 fn file_of<T: for<'de> Deserialize<'de>>(state: &Path, name: &str) -> Result<Option<T>> {
-    let Some(path) = private_dir(state)?.map(|dir| dir.join(name)) else { return Ok(None) };
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(format!("examining {}", path.display()))(e)),
-    }
-    let bytes = read(&path, MAX_BYTES)?;
-    p_ermit::json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| Error::Corrupt { path, problem: format!("is not what pledge writes: {e}") })
+    crate::kept_file::read(state, DIR_NAME, name)
 }
 
 fn write_file<T: Serialize>(state: &Path, name: &str, content: &T) -> Result<()> {
-    let dir = state.join(DIR_NAME);
-    ensure_private_dir(&dir)?;
-    let path = dir.join(name);
-    let mut bytes = serde_json::to_vec_pretty(content).map_err(|e| Error::Refused(e.to_string()))?;
-    bytes.push(b'\n');
-    let temp = path.with_extension("json.new");
-    put(&temp, &path, &bytes).inspect_err(|_| drop(fs::remove_file(&temp)))?;
-    fs::File::open(&dir).and_then(|dir| dir.sync_all()).map_err(Error::io(format!("writing {}", path.display())))
+    crate::kept_file::write(state, DIR_NAME, name, content)
 }
 
 /// Keeps the VPN of the bundle for `person` at `site`, where it is not kept as it is.

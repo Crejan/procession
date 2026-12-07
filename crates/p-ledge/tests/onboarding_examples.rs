@@ -23,6 +23,7 @@ const BUNDLE: &[u8] = include_bytes!("../contrib/kim-harbor.pledge");
 const REQUEST: &[u8] = include_bytes!("../contrib/kim-harbor.enrolment");
 const VPN_BUNDLE: &[u8] = include_bytes!("../contrib/eva-lab.pledge");
 const VPN_REQUEST: &[u8] = include_bytes!("../contrib/eva-lab.enrolment");
+const BACKUP_BUNDLE: &[u8] = include_bytes!("../contrib/noa-lab.pledge");
 const ENTRY: &[u8] = include_bytes!("../contrib/service-entry.json");
 
 // The worked examples' values, as the document writes them.
@@ -37,7 +38,7 @@ struct Worked {
     tag: &'static str,
 }
 
-const WORKED: [Worked; 4] = [
+const WORKED: [Worked; 5] = [
     Worked {
         file: BUNDLE,
         kind: Tagged::PledgeSetup,
@@ -69,6 +70,14 @@ const WORKED: [Worked; 4] = [
         length: 973,
         sha256: "f8d2245589afb444221149db67307d40b42a5ae8f28e60d32c743659a4cc197c",
         tag: "c597ce784bde6e8ffc58dad9d1b52d2992538e668d017840e384369dd5d0ff8b",
+    },
+    Worked {
+        file: BACKUP_BUNDLE,
+        kind: Tagged::PledgeSetup,
+        label: "pledge-setup-v1@procession",
+        length: 2033,
+        sha256: "041de4fae970508d390cb5a0215df93674450a266ce147dffc01989031fa2b68",
+        tag: "b379567e9898e627eca5ff6910ff9445fcce6bf17c5802518aff502098b57d47",
     },
 ];
 
@@ -114,6 +123,22 @@ fn the_examples_are_read_and_answer_each_other() {
     assert_eq!(entry.service_cert.issuer, entry.host_key.fingerprint());
     assert!(entry.host_cert.principals.contains(&entry.service.host));
     entry.verify(HostTrust::SshCa(&content.ssh_ca), None, entry.at).expect("good, under the bundle's SSH CA");
+}
+
+#[test]
+fn the_example_with_a_backup_is_read_as_it_is_documented() {
+    let content = SiteBundle::open(BACKUP_BUNDLE, &code()).expect("the bundle").content().clone();
+    let backup = content.backup.expect("a backup");
+    assert_eq!(
+        (content.person.as_str(), backup.host.as_str(), backup.port, backup.user.as_str(), backup.path.as_str()),
+        ("noa", "backup.lab.example", 22, "mac-noa", "restic/noa")
+    );
+    assert_eq!((backup.fresh_within_hours, backup.stale_after_hours), (72, 336));
+    // The document of section 11 gives the member as the file holds it.
+    let doc = String::from_utf8(member(BACKUP_BUNDLE, "doc")).expect("UTF-8");
+    let written = include_str!("../../../doc/approval-formats.md");
+    let given = written.lines().find(|line| line.starts_with("{\"host\":")).expect("the member in the document");
+    assert!(doc.ends_with(&format!("\"backup\":{given}}}")), "{given}");
 }
 
 #[test]

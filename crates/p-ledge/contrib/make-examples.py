@@ -3,11 +3,14 @@
 
 Run: python3 -I crates/p-ledge/contrib/make-examples.py        all of them
      python3 -I crates/p-ledge/contrib/make-examples.py vpn    those of eva and lab only
+     python3 -I crates/p-ledge/contrib/make-examples.py backup noa-lab.pledge only
 Needs ssh-keygen and openssl 3.4 or later. Private keys live in a 0700
 directory under $TMPDIR that is removed at the end. Kept from the files already
 here: the approvals CA (the public part in eva-lab.pledge) and, with `vpn`, the
 SSH CA; the TLS root is testdata/tls_root.pem. Every other key is new each
 time, the VPN's CA among them: its private half signs the VPN certificates.
+noa-lab.pledge takes the anchors and the `vpn` of the eva-lab.pledge that is
+there; the provider's host key in it is new, and only its public half is kept.
 """
 import base64, hashlib, hmac, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -41,6 +44,19 @@ def sign(tmp, key, namespace, doc):
     return run("ssh-keygen", "-Y", "sign", "-f", str(tmp / key), "-n", namespace, input=doc)
 
 
+def seal(name, doc):
+    (HERE / name).write_text(json.dumps({"doc": b64(doc), "mac": b64(tag("pledge-setup-v1@procession", doc))}, separators=(",", ":")) + "\n")
+
+
+def with_backup(tmp):
+    """The bundle of noa at lab: eva's anchors and VPN, and a backup target."""
+    doc = json.loads(base64.b64decode(json.loads((HERE / "eva-lab.pledge").read_text())["doc"]))
+    doc.update(person="noa", invite="9a3e1c58-7d24-4b0e-8c6a-51f2d9b7e043")
+    doc["backup"] = {"host": "backup.lab.example", "port": 22, "user": "mac-noa", "path": "restic/noa",
+                     "host_key": keygen(tmp, "provider"), "fresh_within_hours": 72, "stale_after_hours": 336}
+    seal("noa-lab.pledge", compact(doc))
+
+
 def bundle(tmp, person, site, invite, ssh_ca, vpn):
     doc = {"v": 1, "type": "pledge-setup", "site": site, "person": person, "invite": invite, "expires": EXPIRES,
            "broker": BROKER, "tls_root": (HERE.parent / "testdata/tls_root.pem").read_text(), "approvals_ca": ANCHORS["approvals_ca"],
@@ -49,7 +65,7 @@ def bundle(tmp, person, site, invite, ssh_ca, vpn):
         doc["vpn"] = {"server": f"vpn.{site}.example", "remote_id": f"gate.{site}.example", "client_ca": vpn,
                       "domain": f"vpn.{site}.example", "signer": f"https://signer.{site}.example:9000"}
     doc = compact(doc)
-    (HERE / f"{person}-{site}.pledge").write_text(json.dumps({"doc": b64(doc), "mac": b64(tag("pledge-setup-v1@procession", doc))}, separators=(",", ":")) + "\n")
+    seal(f"{person}-{site}.pledge", doc)
     return doc
 
 
@@ -147,13 +163,17 @@ def service(tmp, ca, host, name, url, at):
 
 
 only_vpn = sys.argv[1:] == ["vpn"]
-if sys.argv[1:] and not only_vpn:
-    sys.exit("usage: make-examples.py [vpn]")
+only_backup = sys.argv[1:] == ["backup"]
+if sys.argv[1:] and not (only_vpn or only_backup):
+    sys.exit("usage: make-examples.py [vpn | backup]")
 old = json.loads(base64.b64decode(json.loads((HERE / "eva-lab.pledge").read_text())["doc"]))
 ANCHORS = {"approvals_ca": old["approvals_ca"]}
 tmp = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
 try:
     os.chmod(tmp, 0o700)
+    if only_backup:
+        with_backup(tmp)
+        sys.exit()
     ssh_ca = old["ssh_ca"] if only_vpn else keygen(tmp, "ssh_ca")
     root = authority(tmp, "root", None, "lab VPN CA")
     intermediate = authority(tmp, "intermediate", "root", "lab VPN signer", SIGNER)
@@ -164,6 +184,7 @@ try:
         doc = bundle(tmp, person, site, invite, ssh_ca, vpn)
         enrolment(tmp, person, site, invite, doc, at, vpn)
     vpn_documents(tmp, intermediate, root)
+    with_backup(tmp)
     if not only_vpn:
         service(tmp, "ssh_ca", "player.example", "player", "https://player.harbor.example:8444/mcp", "2026-11-30T12:00:00Z")
         config = HERE / "config.json"

@@ -222,6 +222,8 @@ pub enum Code {
     NotNewer,
     /// `vpn.profile`: pledge has written no profile: it holds no certificate yet, or this is no Mac.
     NoProfile,
+    /// `backup.target`: pledge keeps no backup target: no setup was from a bundle with `backup`.
+    NoBackup,
     /// `setup`: `config.json` cannot be read, or would not be.
     BadConfig,
     /// `setup`: it ended after it began to make keys.
@@ -268,6 +270,7 @@ impl Code {
             Self::BadVpnCertificate => "bad-vpn-certificate",
             Self::NotNewer => "not-newer",
             Self::NoProfile => "no-profile",
+            Self::NoBackup => "no-backup",
             Self::BadConfig => "bad-config",
             Self::Unfinished => "unfinished",
             Self::IncompleteConfig => "incomplete-config",
@@ -496,6 +499,7 @@ fn dispatch(
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, access, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),
+        "backup.target" => arguments::<NoArgs>(args).and_then(|_| crate::backup::target(shared)),
         "programs.list" => arguments::<NoArgs>(args).and_then(|_| programs_list(shared)),
         "programs.admit" => {
             let args: ProgramArgs = arguments(args)?;
@@ -637,7 +641,7 @@ pub(crate) fn presence_within(shared: &Shared, question: &str, wait: &Wait<'_>) 
 /// A word of a bound key's description: shown as it is, so it must be
 /// showable, and it cannot hold a space or `@` that would make `user@host`
 /// ambiguous.
-fn plain(word: Option<&str>) -> Result<&str, Code> {
+pub(crate) fn plain(word: Option<&str>) -> Result<&str, Code> {
     word.filter(|w| !w.is_empty() && is_showable(w) && !w.contains([' ', '@'])).ok_or(Code::BadArguments)
 }
 
@@ -1065,7 +1069,10 @@ mod tests {
         let rig = Rig::new([Outcome::Answer(Answer::Yes(true)), Outcome::Answer(Answer::Yes(true))]);
         let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
         let status = call(&mut app, "status", json!({}));
-        assert_eq!(status["data"]["protocol"]["commands"], json!(["status", "keys.list", "keys.create"]));
+        assert_eq!(
+            status["data"]["protocol"]["commands"],
+            json!(["status", "keys.list", "keys.create", "backup.target"])
+        );
         assert_eq!(
             (
                 status["data"]["protocol"]["events"].as_bool(),
@@ -1119,6 +1126,18 @@ mod tests {
         let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
         assert_eq!(call(&mut app, "keys.create", bound)["error"], "presence-denied");
         assert_eq!(call(&mut app, "keys.list", json!({}))["data"]["keys"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn preserves_engine_gets_backup_target_and_nothing_else() {
+        let rig = Rig::new([]);
+        let mut daemon = connect_from(&rig, crate::control_rules::PRESERVE);
+        // Let in and answered: this pledge keeps no target.
+        assert_eq!(call(&mut daemon, "backup.target", json!({}))["error"], "no-backup");
+        for name in ["status", "keys.list", "keys.create", "record", "events.subscribe"] {
+            assert_eq!(call(&mut daemon, name, json!({}))["error"], "refused", "{name}");
+        }
+        assert!(rig.shown().is_empty(), "{:?}", rig.shown());
     }
 
     #[test]

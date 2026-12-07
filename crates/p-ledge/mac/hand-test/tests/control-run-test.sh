@@ -60,7 +60,10 @@ case "$v:$name" in
   cli:events.subscribe) echo '{"data":{"seq":1},"result":"ok"}' ;;
   cli:keys.create) echo '{"error":"bad-arguments","result":"error"}' ;;
   cli:keys.list) echo '{"data":{"keys":[]},"result":"ok"}' ;;
-  pres:status) echo '{"data":{"version":"0","protocol":{"commands":["status","keys.list","keys.create"],"events":false}},"result":"ok"}' ;;
+  cli:backup.target|pres:backup.target) echo '{"error":"no-backup","result":"error"}' ;;
+  engine:backup.target) if [ "${STUB_NO_ENGINE:-0}" = 1 ]; then echo dropped; else echo '{"error":"no-backup","result":"error"}'; fi ;;
+  engine:*) echo '{"error":"refused","result":"error"}' ;;
+  pres:status) echo '{"data":{"version":"0","protocol":{"commands":["status","keys.list","keys.create","backup.target"],"events":false}},"result":"ok"}' ;;
   pres:keys.list) echo '{"data":{"keys":[]},"result":"ok"}' ;;
   pres:keys.create)
     case "$4" in *'"purpose":"bound","program":"signed:TESTTEAM00:de.c-it-work.procession.preserve"'*) echo '{"error":"unavailable","result":"error"}' ;;
@@ -113,6 +116,11 @@ check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-c
 STUB_WIDE=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
 check "preserve's app let in further than it may be: the step differs, exit 1" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"refused\\\"\"" "$T/out"'
+check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
+
+STUB_NO_ENGINE=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+check "preserve's engine is not let in for backup.target: the step differs, exit 1" \
+  'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"no-backup\\\"\"" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
 
 # An earlier run left a state file: refused until undone; undo ends the process under the directory and removes it.

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1627,6 +1627,7 @@ fn with_vpn_on(host: FakeMac) -> (Rig, Pki, PathBuf) {
     (rig, pki, key)
 }
 
+mod backup_tests;
 mod vpn_renew_tests;
 mod vpn_retire_tests;
 mod vpn_take_tests;
