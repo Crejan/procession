@@ -478,13 +478,12 @@ this one.
    published `mac-<tag>` or `mac-unsigned-<tag>` can then not be replaced: a
    wrong one means a new `<tag>`.
 5. For the build: Xcode, and the Rust the release is built with. In
-   Terminal, with `<main checkout>` the directory of the main checkout of
-   procession:
+   Terminal, in the root of the checkout of procession:
 
    ```
    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version
    rustc --version
-   grep '^RUST=' <main checkout>/ci/linux/run.sh
+   grep '^RUST=' ci/linux/run.sh
    ```
 
    Expect `Xcode <version>` and `Build version <build>` from the first, and
@@ -531,8 +530,8 @@ this one.
      ls -l "$HOLDER_PROFILE"
      ```
 
-     Expect one line for the file, with its size. That path is what both
-     scripts take as `--holder-profile` (`<holder profile>` below). The profile is
+     Expect one line for the file, with its size. Both scripts find it at that
+     path (`<holder profile>` below is that path). The profile is
      not secret, and it is no part of the repository. `sign-mac.sh` reads it and
      stops if it is another team's or has expired; the date it expires is the
      last day a release can be signed with it, and a new one is made the same
@@ -543,26 +542,53 @@ this one.
 #### Per release
 
 When the release `<tag>` is published with its Linux archive (section 4), in
-Terminal on that Mac, in the operator's own account. `<main checkout>` is the
-directory of the main checkout of procession, which has the tag `<tag>`;
-`<owner>/<name>` is the repository on GitHub, `<team>` and `<profile>` as
-above. First the archive is built, then it is signed.
+Terminal on that Mac, in the operator's own account, in the root of the
+checkout of procession with the release's commit checked out. First the
+archive is built, then it is signed, each with one command that is typed as it
+stands. In what the scripts print, `<tag>`, `<owner>/<name>`, `<team>` and
+`<profile>` stand for what they found.
+
+**What the scripts find.** No value is typed with a command
+(`ci/package/mac-values.sh`):
+
+- the release `<tag>`: the one tag `release-*` on the checked-out commit.
+  None, or more than one, is a STOP that names the tags;
+- the repository `<owner>/<name>`: the one repository on github.com that a
+  remote of the checkout names. None, or more than one, is a STOP;
+- the operator's own values, from
+  `~/procession-archives/mac-release.values`, a file in no checkout, of mode
+  0600, with the lines `team=`, `holder_profile=` and `notary_profile=`. A
+  value it lacks is found or asked for, once, and written there: the team is
+  that of the keychain's `Developer ID Application` identity (a number is asked
+  for where there is more than one team); the profile is the file of point 6,
+  and where that is not there it is dragged into Terminal; the notary
+  profile's name of point 2 is typed (`sign-mac.sh` only).
+
+An option (`<tag>` as the first argument, `--repo`, `--team`,
+`--holder-profile`, `--profile`) wins over what is found, and is not written
+down. A wrong value in the file: take its line out, and the next run finds or
+asks for it again.
 
 **Building the archive.**
 
 ```
-sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --team <team> --holder-profile <holder profile>
+sh ci/package/build-mac.sh
 ```
 
-It publishes nothing, and builds nothing in `<main checkout>`: it clones the
+It publishes nothing, and builds nothing in the checkout: it clones the
 tag into `~/procession-archives/<tag>/mac-build/src` and builds there. The
 team and the profile go into the key holder it builds and the archive holds
 (`pledge-key-holder.app` with the profile in it, unsigned), beside the dialog
 program and the property lists of the two launch agents. The
 workspace tests and the three release builds take a while; how long is not
-measured. Expect, in this order:
+measured. Expect, in this order (the two `written to` lines in the first run
+only):
 
 ```
+   release <tag>: the tag on the checked-out commit <commit12>
+   repository <owner>/<name>: the checkout's remote on GitHub
+   team: written to <home>/procession-archives/mac-release.values
+   holder_profile: written to <home>/procession-archives/mac-release.values
 == 1. the work directory
    <home>/procession-archives/<tag>/mac-build
    /tmp/pb.<6 characters>: the TMPDIR of the builds and the tests, removed when this run ends
@@ -571,7 +597,7 @@ measured. Expect, in this order:
    release <tag> of <owner>/<name>: published, with procession-<commit12>-x86_64-linux.tar.gz and p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl
 == 3. Xcode
    Xcode <version>, DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-== 4. a clone of the tag, from <main checkout>
+== 4. a clone of the tag, from <checkout>
    <home>/procession-archives/<tag>/mac-build/src: at <commit>, no file changed
 == 5. in the clone: cargo fetch --locked, then the workspace tests (they take a while)
    rustc <x.y.z> (...)
@@ -614,7 +640,7 @@ workspace tests; `<name>` is what its result line shows after `test `, for
 example
 
 ```
-sh <main checkout>/ci/package/build-mac.sh <tag> --repo <owner>/<name> --team <team> --holder-profile <holder profile> --skip-test a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open
+sh ci/package/build-mac.sh --skip-test a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open
 ```
 
 It is for a test that cannot run on the Mac of the build and that the
@@ -626,8 +652,14 @@ again before the last line, and in
 as a whole: one that no test has leaves nothing out, and the line is
 printed all the same. Without the option nothing is left out.
 
-**Publishing the unsigned archive.** The same command with `--publish` at its
-end; after an earlier run the directory is moved away first (below). It does
+**Publishing the unsigned archive.**
+
+```
+sh ci/package/build-mac.sh --publish
+```
+
+After an earlier run it first stops and prints the command that moves that
+run's directory away (below). It does
 everything again, so the archive and its digest are new: what a site pins is
 what **this** run prints in step 8, and `sign-mac.sh`, run after it, signs
 this build. It stops in step 2 if there is a release (a draft too) or a tag
@@ -645,12 +677,18 @@ fetched back from it, have the digests of step 8. To build once only, give `--pu
 **Signing.**
 
 ```
-sh <main checkout>/ci/package/sign-mac.sh <tag> --repo <owner>/<name> --team <team> --profile '<profile>' --holder-profile <holder profile>
+sh ci/package/sign-mac.sh
 ```
 
-It publishes nothing. Expect, in this order:
+It publishes nothing. It takes the archive of the newest build of `<tag>`, the
+one in `~/procession-archives/<tag>/mac-build/out`. In the first run it asks
+for the notary profile's name before step 1. Expect, in this order:
 
 ```
+   release <tag>: the tag on the checked-out commit <commit12>
+   repository <owner>/<name>: the checkout's remote on GitHub
+The name of the notary profile in the keychain (the name given to xcrun notarytool store-credentials), then return:
+   notary_profile: written to <home>/procession-archives/mac-release.values
 == 1. the work directory
    <home>/procession-archives/<tag>/mac
 == 2. the archive of <tag> that build-mac.sh made: checked
@@ -726,20 +764,20 @@ no step is skipped. What the tools printed lies in
 directory there, `mac-build` or `mac`, to be new or empty. A `build-mac.sh`
 that stopped before its step 4 has cloned and built nothing and has taken
 `mac-build` away again itself: give the command again. After any other
-stop, and after a run that ended, the directory is moved away before the
-next one:
-
-```
-mv ~/procession-archives/<tag>/mac-build ~/procession-archives/<tag>/mac-build-1
-mv ~/procession-archives/<tag>/mac ~/procession-archives/<tag>/mac-1
-```
-
-The first line before another `build-mac.sh`, the second before another
-`sign-mac.sh`. If `build-mac.sh` stops because Xcode does not answer, it
+stop, and after a run that ended, the next start of that script stops, and its
+STOP line ends with the command that moves the directory to a free name beside
+it (`mv '...' '...-1'`): give that command, then the script's again. Nothing
+is deleted. If `build-mac.sh` stops because Xcode does not answer, it
 prints the licence command of "Once, on the signing Mac", point 5.
 
-**Publishing the package.** Move `mac` away as above, then give the
-`sign-mac.sh` command with `--publish` at its end. It does everything again, with the same dialogs,
+**Publishing the package.**
+
+```
+sh ci/package/sign-mac.sh --publish
+```
+
+After an earlier run it first stops and prints the command that moves `mac`
+away (above). It does everything again, with the same dialogs,
 so the package and its digest are new: what a site pins is what **this** run
 prints in step 8. It stops in step 2 if there is a release (a draft too) or a
 tag `mac-<tag>` already; `mac-unsigned-<tag>` does not stand in its way.

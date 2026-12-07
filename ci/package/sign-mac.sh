@@ -3,13 +3,16 @@
 # operator's Mac, in their own account, by hand, once per release, after ci/package/build-mac.sh built the archive there: the
 # keychain asks during it, and is answered with Allow, never with Always Allow. Nothing is built here. What the operator
 # does around it: doc/mvp-install.md, section 2.
-#   sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
+#   sh ci/package/sign-mac.sh [--publish]                      from the root of the checkout on the release's tag
+# It takes no value: it finds the tag, the repository and the operator's own values itself (mac-values.sh, which says where
+# from, and where it writes what it found or asked for). TAG, --repo, --team, --profile and --holder-profile give one instead.
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
-#   1. the work directory ~/procession-archives/TAG/mac, new or empty; nothing outside it is written by this script
-#   2. the archive build-mac.sh left in ~/procession-archives/TAG/mac-build/out, a copy of it: the digest, its own digests,
-#      its commit against the one GitHub's tag TAG points to, its release, the package form of its pledge, that its preserve
-#      has its engine and the release's form, and the key
-#      holder in it: its entitlements are the release's three and its profile is the file --holder-profile names.
+#   1. the work directory ~/procession-archives/TAG/mac, new or empty; nothing outside it is written by this script, but the
+#      file of the operator's values (mac-values.sh)
+#   2. the archive of the newest build of TAG, which build-mac.sh left in ~/procession-archives/TAG/mac-build/out, a copy
+#      of it: the digest, its own digests, its commit against the one GitHub's tag TAG points to, its release, the package
+#      form of its pledge, that its preserve has its engine and the release's form, and the key holder in it: its
+#      entitlements are the release's three and its profile is the key holder's profile of this run.
 #      It has no attestation: none is asked for
 #   3. the one Developer ID Application and the one Developer ID Installer identity of the team; the key holder's profile is
 #      the team's and has not expired
@@ -75,14 +78,20 @@ trap 'stop "interrupted"' HUP INT TERM
 
 usage() {
   cat <<USAGE
-usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
-  TAG                the release to sign: a tag release-* whose Mac archive ci/package/build-mac.sh built on this Mac
-  --repo OWNER/NAME  the repository on GitHub that has the release
-  --team TEAMID      the team of the two Developer ID identities in the keychain
-  --profile NAME     the notary profile in the keychain (made once: xcrun notarytool store-credentials NAME)
+usage: sh ci/package/sign-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--profile NAME] [--holder-profile PATH] [--publish]
+Without an option for it, each value is found:
+  TAG                the release to sign: the one tag release-* on the checked-out commit. ci/package/build-mac.sh built
+                     its Mac archive on this Mac
+  --repo OWNER/NAME  the repository on GitHub that has the release: the one the checkout's remotes name
+  --team TEAMID      the team of the two Developer ID identities in the keychain: from
+                     ~/procession-archives/mac-release.values, else the team of the Developer ID Application identity,
+                     else asked
+  --profile NAME     the notary profile in the keychain (made once: xcrun notarytool store-credentials): from the same
+                     file, else asked
   --holder-profile PATH
-                     the Developer ID provisioning profile for the App ID of the key holder, the file build-mac.sh was given
-                     (doc/mvp-install.md, section 2): an absolute path
+                     the Developer ID provisioning profile for the App ID of the key holder, the file build-mac.sh took
+                     (doc/mvp-install.md, section 2), an absolute path: from the same file, else the one kept in
+                     ~/procession-archives/profiles, else asked
   --publish          publish the package as the release mac-TAG; without it nothing is published
   -h, --help         this text
 USAGE
@@ -174,44 +183,16 @@ read_back() {
 TAG='' REPO='' TEAM='' PROFILE='' HOLDER_PROFILE='' PUBLISH=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
-    --team) [ "$#" -ge 2 ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
-    --profile) [ "$#" -ge 2 ] || stop "--profile needs a name"; PROFILE=$2; shift 2 ;;
-    --holder-profile) [ "$#" -ge 2 ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
+    --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
+    --team) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
+    --profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--profile needs a name"; PROFILE=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/sign-mac.sh --help)" ;;
     *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
   esac
 done
-case "$TAG" in
-  '') stop "which release? usage: sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]" ;;
-  *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
-  release-?*) ;;
-  *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
-esac
-[ "${#TAG}" -le 64 ] || stop "TAG has more than 64 characters: no site could pin it"
-case "$REPO" in
-  '') stop "--repo OWNER/NAME is required" ;;
-  */*/*|/*|*/|-*|*/-*|*[!A-Za-z0-9._/-]*) stop "--repo takes OWNER/NAME" ;;
-  */*) ;;
-  *) stop "--repo takes OWNER/NAME" ;;
-esac
-case "$TEAM" in
-  '') stop "--team TEAMID is required" ;;
-  *[!A-Za-z0-9]*) stop "--team takes a team's id: letters and digits only" ;;
-esac
-case "$PROFILE" in
-  '') stop "--profile NAME is required" ;;
-  -*|*[[:cntrl:]]*) stop "--profile takes the name of a notary profile" ;;
-esac
-case "$HOLDER_PROFILE" in
-  '') stop "--holder-profile PATH is required: the key holder's provisioning profile (doc/mvp-install.md, section 2)" ;;
-  /*) ;;
-  *) stop "--holder-profile takes an absolute path" ;;
-esac
-MAC=mac-$TAG
-
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || stop "this is no Mac"
 [ "$(id -u)" != 0 ] || stop "run this in your own account, not as root"
@@ -220,7 +201,7 @@ case "$GH" in /*) ;; *) stop "gh is not a program on the PATH" ;; esac
 # The system's tools only, never one of the same name from a directory of the account. gh was looked up before.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
-for tool in security codesign pkgbuild pkgutil xcrun spctl shasum plutil tar awk sed grep cut head cp cmp chmod mkdir ls find date; do
+for tool in git security codesign pkgbuild pkgutil xcrun spctl shasum plutil tar awk sed grep cut head tr cp cmp chmod mkdir mv rm ls find date dirname sort; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 for tool in notarytool stapler; do
@@ -228,14 +209,26 @@ for tool in notarytool stapler; do
 done
 case "${HOME:-}" in /*) ;; *) stop "HOME is not set" ;; esac
 [ -d "$HOME" ] || stop "HOME is not a directory"
-[ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
+TOP=$(cd "$(dirname "$0")/../.." && pwd -P) || stop "cannot find the checkout of this script"
+[ "$(git -C "$TOP" rev-parse --show-toplevel 2> /dev/null)" = "$TOP" ] || stop "$TOP is not the top of a git checkout"
+
+# -- the values: given, found or asked for -----------------------------------------------------------------------------------
+. "$TOP/ci/package/mac-values.sh" || stop "cannot read $TOP/ci/package/mac-values.sh"
+# The build-mac.sh command that goes with this run: with the tag and the repository only where they were given here.
+BUILD="cd '$TOP' && sh ci/package/build-mac.sh${TAG:+ $TAG}${REPO:+ --repo $REPO}"
+tag_value
+repo_value
+team_value
+holder_profile_value
+notary_value
+MAC=mac-$TAG
 
 # -- 1. the work directory ---------------------------------------------------------------------------------------------------
 WORK=$HOME/procession-archives/$TAG/mac
 step 1 "the work directory"
 if [ -L "$WORK" ] || [ -e "$WORK" ]; then
   if [ -L "$WORK" ] || [ ! -d "$WORK" ]; then stop "$WORK is not a directory"; fi
-  [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again"
+  [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again: $(away "$WORK")"
 else
   mkdir -p "$HOME/procession-archives/$TAG" || stop "cannot make $HOME/procession-archives/$TAG"
   mkdir "$WORK" || stop "cannot make $WORK"
@@ -249,7 +242,6 @@ echo "   $WORK"
 # -- 2. the archive ----------------------------------------------------------------------------------------------------------
 LEFT="the archive is not checked; nothing was signed or published"
 BUILT=$HOME/procession-archives/$TAG/mac-build/out
-BUILD="sh ci/package/build-mac.sh $TAG --repo $REPO"
 step 2 "the archive of $TAG that build-mac.sh made: checked"
 [ "$PUBLISH" = 0 ] || mac_tag_is_free
 ref_of "$TAG"
@@ -308,8 +300,8 @@ for f in libexec/pledge-key-holder.app/Contents/Info.plist libexec/pledge-key-ho
   if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
   grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
 done
-# The two things the operator made: the profile in the bundle is the file --holder-profile names, and the entitlements the
-# bundle will carry are the release's.
+# The two things the operator made: the profile in the bundle is the key holder's profile of this run, and the entitlements
+# the bundle will carry are the release's.
 cmp -s "$HOLDER_PROFILE" "$UNPACKED/libexec/pledge-key-holder.app/Contents/embedded.provisionprofile" \
   || stop "the profile in the key holder's bundle is not the file $HOLDER_PROFILE: build the archive again with that file: $BUILD"
 holder_entitlements "$UNPACKED/libexec/pledge-key-holder.entitlements" "the key holder in $NAME.tar.gz"
@@ -491,7 +483,7 @@ SUBMISSION=$(json id)
 case "$SUBMISSION" in *[!0-9A-Fa-f-]*|-*) SUBMISSION='' ;; esac
 if [ "$NOTARY_RC" != 0 ] || [ "$STATUS" != Accepted ]; then
   sed 's/^/    | /' "$LOG/notary.json" "$LOG/notary.err" >&2
-  [ -n "$SUBMISSION" ] || stop "the notary did not accept the package (exit code $NOTARY_RC, no submission id)"
+  [ -n "$SUBMISSION" ] || stop "the notary did not accept the package (exit code $NOTARY_RC, no submission id); the notary profile's name is from $PROFILE_FROM"
   echo "   submission: $SUBMISSION" >&2
   xcrun notarytool log "$SUBMISSION" --keychain-profile "$PROFILE" > "$LOG/notary-log" 2>&1 < /dev/null || :
   stop_with "$LOG/notary-log" "the notary did not accept the package: status ${STATUS:-none}, exit code $NOTARY_RC"

@@ -18,6 +18,8 @@ What is here:
 - `sign-mac.sh` signs the Mac programs of that archive (and the key holder and
   the dialog program in it) and makes their notarized package; the operator
   runs it on their Mac ("Signing the Mac programs").
+- `mac-values.sh` is what the two find themselves, so that no value is typed
+  ("The values the Mac scripts find").
 - `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
   tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
 
@@ -372,16 +374,17 @@ runs it with docker on x86_64; the hand recipe on the node runs it too
 ## Building the Mac archive
 
 ```
-sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
+sh ci/package/build-mac.sh [--publish]
+sh ci/package/build-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--holder-profile PATH] [--skip-test NAME]... [--publish]
 ```
 
 The operator's steps and what it prints: `doc/mvp-install.md`, section 2.
-`TAG` is a tag `release-*` of the checkout the script lies in; `--repo`,
-`--team` and `--holder-profile` are required and have no default. The last two
-go to `package.sh`, which builds the key holder with them ("The pledge of a Mac
+It needs no value ("The values the Mac scripts find", below). `TAG` is a tag
+`release-*` of the checkout the script lies in. The team and the profile go
+to `package.sh`, which builds the key holder with them ("The pledge of a Mac
 release"); step 7 checks that `BUILD-INFO` has the line `package form: ...`,
 that the holder's bundle, entitlements and dialog program are in the archive
-and its `SHA256SUMS`, and that the profile in the bundle is the file given. It runs on the operator's Mac (arm64), in their
+and its `SHA256SUMS`, and that the profile in the bundle is the file it took. It runs on the operator's Mac (arm64), in their
 own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
@@ -441,8 +444,9 @@ the licence: `sudo env DEVELOPER_DIR=<that directory> xcodebuild -license accept
 
 It stops, with a STOP line and a NOT DONE line, at:
 
-- a `TAG` that is not `release-...` of letters, digits and `. _ -`, at most 64
-  characters; a missing or misshapen `--repo`; a `--skip-test` name with
+- no value or a misshapen one ("The values the Mac scripts find"); a `TAG`
+  that is not `release-...` of letters, digits and `. _ -`, at most 64
+  characters; a `--skip-test` name with
   another character than letters, digits, `_` and `:`; an option it does not
   have; a system that is no arm64 Mac; the account root; a tool that is missing; a
   script that does not lie in a git checkout (all exit code 2);
@@ -470,14 +474,15 @@ It stops, with a STOP line and a NOT DONE line, at:
 ## Signing the Mac programs
 
 ```
-sh ci/package/sign-mac.sh TAG --repo OWNER/NAME --team TEAMID --profile NAME --holder-profile PATH [--publish]
+sh ci/package/sign-mac.sh [--publish]
+sh ci/package/sign-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--profile NAME] [--holder-profile PATH] [--publish]
 ```
 
 The operator's steps, what it prints and what the keychain asks:
-`doc/mvp-install.md`, section 2. `--repo`, `--team`, `--profile` and
-`--holder-profile` are required and have no default (`--profile` is the
-notary's, `--holder-profile` the key holder's provisioning profile, the file
-`build-mac.sh` was given). It takes no secret: the notary's credential lies
+`doc/mvp-install.md`, section 2. It needs no value ("The values the Mac
+scripts find", below; `--profile` is the notary's, `--holder-profile` the key
+holder's provisioning profile, the file `build-mac.sh` took). It takes no
+secret: the notary's credential lies
 in the keychain under the profile's name. It builds nothing and fetches no
 archive; it takes a copy of the archive `build-mac.sh` left in
 `~/procession-archives/TAG/mac-build/out`, writes only in
@@ -489,8 +494,9 @@ is looked up on it.
 
 It stops, with a STOP line and a NOT DONE line, at:
 
-- a `TAG` that is not `release-...` of letters, digits and `. _ -`, at most 64
-  characters; a missing or misshapen `--repo`, `--team` or `--profile`; an
+- no value or a misshapen one ("The values the Mac scripts find"); a `TAG`
+  that is not `release-...` of letters, digits and `. _ -`, at most 64
+  characters; an
   option it does not have; a system that is no Mac; the account root; a tool
   that is missing (all exit code 2);
 - a work directory that is not empty or a link (exit code 2);
@@ -548,7 +554,28 @@ It stops, with a STOP line and a NOT DONE line, at:
   and again before the publishing), and a package in the draft that is not the
   one whose digest was printed. The release is a draft until then.
 
-The tests, on a Mac:
+## The values the Mac scripts find
+
+`mac-values.sh`, sourced by `build-mac.sh` and `sign-mac.sh`. An option given
+wins and is not written down.
+
+| Value | Without its option |
+|---|---|
+| `TAG` | the one tag `release-*` on the checked-out commit; none or more than one is a STOP that names tags |
+| `--repo` | the one repository on github.com that a remote of the checkout names; none or more than one is a STOP. A remote's URL is never printed: it can hold a token |
+| `--team` | `team=` of the values file; else the one team of the keychain's `Developer ID Application` identities, a number asked for among several, the id asked for where there is none |
+| `--holder-profile` | `holder_profile=` of the file; else `~/procession-archives/profiles/pledge-holder-release.provisionprofile`; else asked for (a file dragged into Terminal) |
+| `--profile` (`sign-mac.sh`) | `notary_profile=` of the file; else asked for |
+
+The values file is `~/procession-archives/mac-release.values`, in no checkout,
+a line `key=value` each, of mode 0600; a link or another mode is a STOP. What
+a run finds or is told it writes there once it is checked, so the next run asks
+nothing. A work directory of an earlier run is a STOP whose line ends with the
+`mv` command that moves it to a free name.
+
+## The tests of the Mac scripts
+
+On a Mac:
 
 ```
 sh ci/package/tests/run-tests.sh
@@ -562,7 +589,8 @@ run both scripts against stand-ins for `gh`, `security` (also `security cms
 not under `/tmp`), `package.sh` and `wheel.sh`, and check what each refuses, in which
 order it calls what, with which arguments, what it prints, and that nothing is
 published after a stop. `build-mac.sh` runs there in a git repository the
-tests make, with the tag, which it really clones; `git` is the real one. Each
+tests make, with the tag, which it really clones; `sign-mac.sh` lies there too,
+and `git` is the real one. Each
 run of a script is held to 1 MiB per file and
 10 s of CPU, so the kernel ends a run that loops, and that case fails. **The
 stand-ins do not model Apple, GitHub, cargo or the real `package.sh`, so the
@@ -573,7 +601,10 @@ made on the Mac, is seen in the operator's first run.
 ## What has run
 
 `build-mac.sh` and `sign-mac.sh`: their tests, on a Mac, and nothing else;
-not since `build-mac.sh` builds the wheel. `wheel.sh`: its build on x86_64
+not since `build-mac.sh` builds the wheel. Since the two find their values
+(`mac-values.sh`), their tests ran only in a trial on Linux with shims for the
+Mac's tools: not shown there is what macOS's `security find-identity`, `ls -ld`,
+`sed` and `git` give them, nor a file dragged into Terminal. `wheel.sh`: its build on x86_64
 Linux (Debian 13), outside the release container, with the pinned `maturin`
 installed by `uv`; not its `--fetch`, and never on a Mac.
 `package.sh` has not run on a Mac with a real Xcode, nor there with

@@ -103,7 +103,7 @@ paths_of() {
   asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
   case $1 in
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
-    package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
+    package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
     backup) echo "$s/backup.rs $s/bound_service.rs $s/enrolment.rs $s/setup.rs $s/own_keys.rs" ;;
     approval) echo "$s/approvals.rs $asking $l/mac/src $l/mac/dialog :(exclude)$l/mac/dialog/scripted" ;;

@@ -2,10 +2,12 @@
 # Builds the Mac archive of a release (pledge, pact, preserve, unsigned) from the release's tag. Run on the operator's Mac,
 # in their own account, by hand, once per release: GitHub builds the Linux archive only. What the operator does around it:
 # doc/mvp-install.md, section 2.
-#   sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
+#   sh ci/package/build-mac.sh [--publish]                     from the root of the checkout on the release's tag
+# It takes no value: it finds the tag, the repository and the operator's own values itself (mac-values.sh, which says where
+# from, and where it writes what it found or asked for). TAG, --repo, --team and --holder-profile give one instead.
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
 #   1. the work directory ~/procession-archives/TAG/mac-build, new or empty, and a temporary directory /tmp/pb.XXXXXX of this
-#      run's own; nothing outside the two is written by this script
+#      run's own; nothing outside the two is written by this script, but the file of the operator's values (mac-values.sh)
 #   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
 #      Linux archive and wheel of that commit
 #   3. Xcode answers xcodebuild -version
@@ -68,13 +70,17 @@ trap tidy EXIT
 
 usage() {
   cat <<USAGE
-usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]
-  TAG                the release to build for: a tag release-* of this checkout, pushed, whose release has the Linux archive
-  --repo OWNER/NAME  the repository on GitHub that has the release
-  --team TEAMID      the team of the Developer ID the release is signed with (sign-mac.sh gets the same)
+usage: sh ci/package/build-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--holder-profile PATH] [--skip-test NAME]... [--publish]
+Without an option for it, each value is found:
+  TAG                the release to build for: the one tag release-* on the checked-out commit. It is pushed, and its
+                     release has the Linux archive
+  --repo OWNER/NAME  the repository on GitHub that has the release: the one the checkout's remotes name
+  --team TEAMID      the team of the Developer ID the release is signed with: from ~/procession-archives/mac-release.values,
+                     else the team of the keychain's Developer ID Application identity, else asked
   --holder-profile PATH
-                     the Developer ID provisioning profile for the App ID of the key holder: an absolute path to the file
-                     (doc/mvp-install.md, section 2). It goes into the key holder's bundle; sign-mac.sh gets the same file
+                     the Developer ID provisioning profile for the App ID of the key holder (doc/mvp-install.md, section 2),
+                     an absolute path: from the same file, else the one kept in ~/procession-archives/profiles, else asked.
+                     It goes into the key holder's bundle; sign-mac.sh takes the same file
   --skip-test NAME   leave the test of that full name out of the workspace tests: one that cannot run on this Mac; may be
                      given more than once
   --publish          publish the archive and the wheel as the release mac-unsigned-TAG; without it nothing is published
@@ -132,44 +138,19 @@ build() {
 TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repo) [ "$#" -ge 2 ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
+    --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
     --skip-test)
       [ "$#" -ge 2 ] || stop "--skip-test needs the full name of a test"
       case "$2" in ''|*[!A-Za-z0-9_:]*) stop "--skip-test takes the full name of a test: letters, digits, _ and : only" ;; esac
       SKIP="$SKIP $2"; shift 2 ;;
-    --team) [ "$#" -ge 2 ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
-    --holder-profile) [ "$#" -ge 2 ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
+    --team) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
     *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
   esac
 done
-case "$TAG" in
-  '') stop "which release? usage: sh ci/package/build-mac.sh TAG --repo OWNER/NAME --team TEAMID --holder-profile PATH [--skip-test NAME]... [--publish]" ;;
-  *[!A-Za-z0-9._-]*) stop "TAG may hold letters, digits and . _ - only" ;;
-  release-?*) ;;
-  *) stop "TAG is a tag release-* (what starts $WORKFLOW)" ;;
-esac
-[ "${#TAG}" -le 64 ] || stop "TAG has more than 64 characters: no site could pin it"
-case "$REPO" in
-  '') stop "--repo OWNER/NAME is required" ;;
-  */*/*|/*|*/|-*|*/-*|*[!A-Za-z0-9._/-]*) stop "--repo takes OWNER/NAME" ;;
-  */*) ;;
-  *) stop "--repo takes OWNER/NAME" ;;
-esac
-case "$TEAM" in
-  '') stop "--team TEAMID is required" ;;
-  *[!A-Z0-9]*) stop "--team takes a team's id: capital letters and digits only" ;;
-esac
-case "$HOLDER_PROFILE" in
-  '') stop "--holder-profile PATH is required: the key holder's provisioning profile (doc/mvp-install.md, section 2)" ;;
-  /*) ;;
-  *) stop "--holder-profile takes an absolute path" ;;
-esac
-[ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
-UNSIGNED=mac-unsigned-$TAG
-
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || stop "this is no Mac"
 [ "$(uname -m)" = arm64 ] || stop "this Mac is not arm64, and the archive is for arm64"
@@ -186,7 +167,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
 # Nothing of the account's environment says how or where the build is made.
 unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in git xcodebuild shasum tar tee env dirname awk sed grep cut cat cmp chmod cp mkdir mktemp rm ls sort; do
+for tool in git security xcodebuild shasum tar tee env dirname awk sed grep cut head tr cat cmp chmod cp mkdir mktemp mv rm ls sort; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 BUILD_PATH=$PATH:${CARGO%/*}
@@ -198,12 +179,20 @@ TOP=$(cd "$(dirname "$0")/../.." && pwd -P) || stop "cannot find the checkout of
 XCODE=${DEVELOPER_DIR:-}
 if [ -z "$XCODE" ] && [ -d "$XCODE_APP" ]; then XCODE=$XCODE_APP; fi
 
+# -- the values: given, found or asked for -----------------------------------------------------------------------------------
+. "$TOP/ci/package/mac-values.sh" || stop "cannot read $TOP/ci/package/mac-values.sh"
+tag_value
+repo_value
+team_value
+holder_profile_value
+UNSIGNED=mac-unsigned-$TAG
+
 # -- 1. the work directory ---------------------------------------------------------------------------------------------------
 WORK=$HOME/procession-archives/$TAG/mac-build
 step 1 "the work directory"
 if [ -L "$WORK" ] || [ -e "$WORK" ]; then
   if [ -L "$WORK" ] || [ ! -d "$WORK" ]; then stop "$WORK is not a directory"; fi
-  [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again"
+  [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again: $(away "$WORK")"
 else
   mkdir -p "$HOME/procession-archives/$TAG" || stop "cannot make $HOME/procession-archives/$TAG"
   mkdir "$WORK" || stop "cannot make $WORK"

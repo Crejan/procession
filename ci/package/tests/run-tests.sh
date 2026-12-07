@@ -2,13 +2,13 @@
 # Tests of build-mac.sh's and sign-mac.sh's own flow, on a Mac, against stand-ins for Apple's tools, gh, cargo, rustc, mktemp,
 # package.sh and wheel.sh (fake-mac-tools.sh):
 #   sh ci/package/tests/run-tests.sh
-# What each refuses, in which order it calls what, with which arguments, what it prints, and that nothing is published after a
+# What each finds itself when it is given no value (mac-values.sh), what each refuses, in which order it calls what, with which arguments, what it prints, and that nothing is published after a
 # STOP. WHAT THIS DOES NOT TEST: anything of Apple, GitHub, cargo or the real package.sh. The stand-ins do not model them: that
 # xcodebuild, codesign, pkgbuild, the notary, the stapler, Gatekeeper, gh or cargo take these arguments and answer like this,
 # and that the workspace builds and packs on a Mac, is shown by the operator's first run only.
 # Each script runs as a copy in which the one line that fixes its PATH puts the stand-ins first, so that none of the real
-# tools is reached. git, shasum, plutil, tar, awk, sed and the like are the real ones. build-mac.sh's copy lies in a
-# repository made here, which it clones: its package.sh and wheel.sh are the stand-in.
+# tools is reached. git, shasum, plutil, tar, awk, sed and the like are the real ones. The copies lie in a repository made
+# here, which build-mac.sh clones: its package.sh and wheel.sh are the stand-in.
 # It writes only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +30,7 @@ hasnot() { if grep -qF -- "$3" "$2" 2> /dev/null; then bad "$1: '$3' is in it"; 
 names() { ( cd "$1" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ' ); }
 
 echo "== syntax"
-for f in "$SIGN" "$BUILD" "$HERE/../package.sh" "$HERE/run-tests.sh" "$HERE/fake-mac-tools.sh" "$HERE/../../../crates/p-ledge/mac/package/preinstall" \
+for f in "$SIGN" "$BUILD" "$HERE/../mac-values.sh" "$HERE/../../../crates/p-ledge/mac/hand-test/found.sh" "$HERE/../package.sh" "$HERE/run-tests.sh" "$HERE/fake-mac-tools.sh" "$HERE/../../../crates/p-ledge/mac/package/preinstall" \
   "$HERE/../../../crates/p-ledge/mac/package/postinstall" "$HERE/../../../crates/p-ledge/mac/package/uninstall.sh"; do check "sh -n ${f##*/}" sh -n "$f"; done
 
 echo "== the package form's constants: package.sh and sign-mac.sh keep the same ones"
@@ -95,20 +95,22 @@ for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl x
   cp "$HERE/fake-mac-tools.sh" "$BIN/$tool"; chmod 0755 "$BIN/$tool"
 done
 SYSTEM=/usr/bin:/bin:/usr/sbin:/sbin
-COPY=$T/sign-mac.sh
-sed "s|^PATH=$SYSTEM\$|PATH=$BIN:$SYSTEM|" "$SIGN" > "$COPY"
-same "sign-mac.sh: the tools come from the system's directories only, and the copy differs in that one line" "$(diff "$SIGN" "$COPY" | grep -c '^>')" 1
-# The checkout build-mac.sh lies in: the tag on its first commit, a later commit checked out, a file that is in no commit.
+# The checkout the scripts lie in: the tag on its first commit, a later commit checked out, a file that is in no commit.
 CHECKOUT=$T/checkout
 MAKE=$CHECKOUT/ci/package/build-mac.sh
-mkdir -p "$CHECKOUT/ci/package" "$CHECKOUT/ci/linux"
+COPY=$CHECKOUT/ci/package/sign-mac.sh
+mkdir -p "$CHECKOUT/ci/package" "$CHECKOUT/ci/linux" "$CHECKOUT/crates/p-ledge/mac/hand-test"
+cp "$HERE/../mac-values.sh" "$CHECKOUT/ci/package/mac-values.sh"
+cp "$HERE/../../../crates/p-ledge/mac/hand-test/found.sh" "$CHECKOUT/crates/p-ledge/mac/hand-test/found.sh"
+sed "s|^PATH=$SYSTEM\$|PATH=$BIN:$SYSTEM|" "$SIGN" > "$COPY"
+same "sign-mac.sh: the tools come from the system's directories only, and the copy differs in that one line" "$(diff "$SIGN" "$COPY" | grep -c '^>')" 1
 sed "s|^PATH=$SYSTEM\$|PATH=$BIN:$SYSTEM|" "$BUILD" > "$MAKE"
 same "build-mac.sh: the same, and cargo's directory comes after them" "$(diff "$BUILD" "$MAKE" | grep -c '^>') $(grep -c "^BUILD_PATH=[$]PATH:" "$BUILD")" "1 1"
 cp "$HERE/fake-mac-tools.sh" "$CHECKOUT/ci/package/package.sh"
 cp "$HERE/fake-mac-tools.sh" "$CHECKOUT/ci/package/wheel.sh"
 echo "RUST=1.97.0" > "$CHECKOUT/ci/linux/run.sh"
 g() { git -C "$CHECKOUT" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
-if ! { g -c init.defaultBranch=agent/test init -q . && g add ci && g commit -q -m "the release" && g tag "$TAG" \
+if ! { g -c init.defaultBranch=agent/test init -q . && g add ci crates && g commit -q -m "the release" && g tag "$TAG" \
   && echo later > "$CHECKOUT/later" && g add later && g commit -q -m later && echo untracked > "$CHECKOUT/untracked"; }; then
   echo "STOP: cannot make the test's repository with its tag: nothing more is run"; exit 2
 fi
@@ -168,14 +170,15 @@ fresh() {
   PKG=$W/release/procession-$TAG-arm64.pkg
 }
 signable() { fresh; mkdir -p "$M"; cp -R "$T/built" "$B"; }
-# run [VARIABLE=VALUE...] COMMAND...: one run; its output in SCREEN, its exit code in RC, a typed line on its standard input.
+# run [VARIABLE=VALUE...] COMMAND...: one run; its output in SCREEN, its exit code in RC, a typed line on its standard input
+# (the file TYPED names, where it is set).
 # The kernel ends a run that loops: no file over 1 MiB (macOS's /bin/sh counts -f in KiB), no process over 10 s of CPU. Such a
 # run is a failed case.
 echo "typed at the terminal" > "$T/typed"
 run() {
   SCREEN=$T/$N/screen
   # shellcheck disable=SC3045 # -t is not POSIX; the /bin/sh of macOS, where this runs, has it.
-  ( ulimit -f 1024 && ulimit -t 10 || exit 99; exec env PATH="$BIN:$SYSTEM" HOME="$H" FAKE_STATE="$S" "$@" ) > "$SCREEN" 2>&1 < "$T/typed"
+  ( ulimit -f 1024 && ulimit -t 10 || exit 99; exec env PATH="$BIN:$SYSTEM" HOME="$H" FAKE_STATE="$S" "$@" ) > "$SCREEN" 2>&1 < "${TYPED:-$T/typed}"
   RC=$?
   case "$RC" in
     99) echo "STOP: the limits of a run cannot be set: nothing more is run"; exit 2 ;;
@@ -246,7 +249,7 @@ has "and builds with it, offline, into a directory of its own" "$S/calls" \
 has "the temporary directory is asked for under /tmp, with a short name" "$S/calls" "mktemp [-d] [/tmp/pb.XXXXXX]"
 tmp_gone "and it is removed at the end"
 same "the clone is at the tag's commit, not at the checkout's" "$(git -C "$M/src" rev-parse HEAD)" "$COMMIT"
-same "and holds nothing of the checkout that is not in that commit" "$(names "$M/src")" ".git ci "
+same "and holds nothing of the checkout that is not in that commit" "$(names "$M/src")" ".git ci crates "
 same "nothing is written in the checkout" "$(git -C "$CHECKOUT" status --porcelain | tr '\n' ' ')" "?? untracked "
 DIGEST=$(shasum -a 256 < "$M/out/$NAME.tar.gz" | cut -d ' ' -f 1)
 has "the archive's path is printed" "$SCREEN" "   $M/out/$NAME.tar.gz"
@@ -288,10 +291,8 @@ same "sign-mac.sh takes that archive, and its mac-TAG stands beside mac-unsigned
 echo "== build-mac.sh: what does not start"
 start() { run sh "$MAKE" "$@"; }
 fresh; start v1 --repo "$REPO"; refused "the tag 'v1'" "TAG"
-fresh; start "$TAG"; refused "no --repo" "--repo"
+fresh; start "$TAG"; refused "no --repo and no remote on GitHub" "names a repository on github.com"
 fresh; start "$TAG" --repo "$REPO" --token x; refused "an option it does not have" "does not have"
-fresh; start "$TAG" --repo "$REPO" --holder-profile "$HP"; refused "no --team" "--team"
-fresh; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "no --holder-profile" "--holder-profile"
 fresh; start "$TAG" --repo "$REPO" --team team1 --holder-profile "$HP"; refused "a team that is no team's id" "--team takes a team's id"
 fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile holder.provisionprofile; refused "a profile that is no absolute path" "absolute path"
 fresh; start "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$T/none.provisionprofile"; refused "a profile that is not there" "no readable file"
@@ -474,10 +475,7 @@ start() { run sh "$COPY" "$@"; }
 for t in v1 mac-release-1 release- release-a/b 'release-a b' "release-$(printf '%060d' 1)"; do
   signable; start "$t" --repo "$REPO" --team "$TEAM" --profile p; refused "the tag '$t'" "TAG"
 done
-signable; start "$TAG" --team "$TEAM" --profile p; refused "no --repo" "--repo"
-signable; start "$TAG" --repo "$REPO" --profile p; refused "no --team" "--team"
-signable; start "$TAG" --repo "$REPO" --team "$TEAM"; refused "no --profile" "--profile"
-signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p; refused "no --holder-profile" "--holder-profile"
+signable; start "$TAG" --team "$TEAM" --profile p; refused "no --repo and no remote on GitHub" "names a repository on github.com"
 signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --holder-profile holder.provisionprofile; refused "a holder profile that is no absolute path" "absolute path"
 signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --holder-profile "$T/none.provisionprofile"; refused "a holder profile that is not there" "no readable file"
 signable; start "$TAG" --repo "$REPO" --team "$TEAM" --profile p --password hunter2
@@ -497,9 +495,9 @@ stopped "no such tag" "has no tag $TAG"; unsigned "no such tag: nothing is signe
 signable; publish FAKE_FAIL=gh-tags
 stopped "the tags cannot be read" "cannot read the tags"
 fresh; publish
-stopped "no archive: build-mac.sh has not run" "sh ci/package/build-mac.sh $TAG --repo $REPO"; unsigned "no archive: nothing is signed"
+stopped "no archive: build-mac.sh has not run" "ci/package/build-mac.sh $TAG --repo $REPO"; unsigned "no archive: nothing is signed"
 signable; built "$B" FAKE_BUILT_COMMIT="$OTHER"; publish
-stopped "an archive of another commit" "sh ci/package/build-mac.sh $TAG --repo $REPO"; unsigned "an archive of another commit: nothing is signed"
+stopped "an archive of another commit" "ci/package/build-mac.sh $TAG --repo $REPO"; unsigned "an archive of another commit: nothing is signed"
 signable; echo "$TAG commit $ALMOST" > "$S/repo/tags"; publish
 stopped "a BUILD-INFO of another commit than GitHub's tag names" "BUILD-INFO"; unsigned "a BUILD-INFO of another commit: nothing is signed"
 signable; built "$B" FAKE_BUILT_RELEASE=none; publish
@@ -611,6 +609,88 @@ same "and the draft stays a draft" "$(cat "$S/repo/releases/$MAC/draft")" true
 signable; publish FAKE_FAIL=gh-edit
 has "the publishing fails: it says that the outcome is not known" "$SCREEN" "NOT DONE: whether $MAC is published is not known"
 has "the publishing fails: that is what the STOP line says" "$SCREEN" "STOP: the draft was not published"
+
+# -- no value typed (mac-values.sh) ------------------------------------------------------------------------------------------
+echo "== no value typed: the tag, the repository and the operator's values are found, asked for once, and kept"
+g remote add origin "https://someone:s3cret-token@github.com/$REPO.git"
+g checkout -q --detach "$TAG" || { echo "STOP: cannot check the tag out: nothing more is run"; exit 2; }
+# one_team: the keychain's Developer ID Application identities are of one team. kept_profile: the key holder's profile is
+# where doc/mvp-install.md keeps it. values: the file of the operator's values in this run's home.
+one_team() { grep -v 'Developer ID Application: Example Works (OTHER12345)' "$T/state/identities-codesigning" > "$S/identities-codesigning"; }
+kept_profile() { KP=$H/procession-archives/profiles/pledge-holder-release.provisionprofile; mkdir -p "${KP%/*}"; cp "$HP" "$KP"; }
+values() { V=$H/procession-archives/mac-release.values; }
+lines() { grep -v '^#' "$V" 2> /dev/null | tr '\n' ';'; }
+
+fresh; values; one_team; kept_profile; run sh "$MAKE"
+same "build-mac.sh with no argument: exit code 0" "$RC" 0
+[ "$RC" = 0 ] || sed 's/^/    | /' "$SCREEN"
+has "the tag on the checked-out commit, the remote's repository" "$S/calls" "gh [release] [view] [$TAG] [--repo] [$REPO]"
+has "the team of the keychain's identity and the profile where it is kept" "$S/calls" \
+  "package.sh [--offline] [--release] [$TAG] [--team] [$TEAM] [--holder-profile] [$KP]"
+hasnot "nothing is asked" "$SCREEN" "then return"
+hasnot "the token in the remote's URL is not printed" "$SCREEN" "s3cret-token"
+same "the two are written down, and no notary profile, which a build does not need" "$(lines)" "team=$TEAM;holder_profile=$KP;"
+same "the file is the account's only" "$(stat -f %Lp "$V")" 600
+printf '%s\n' "$PROFILE" > "$T/answers"
+TYPED=$T/answers; run sh "$COPY"; TYPED=''
+same "sign-mac.sh with no argument, the notary profile's name typed: exit code 0" "$RC" 0
+[ "$RC" = 0 ] || sed 's/^/    | /' "$SCREEN"
+same "one question" "$(grep -o 'then return: ' "$SCREEN" | wc -l | tr -d ' ')" 1
+has "the notary is given the name typed" "$S/calls" "[--keychain-profile] [$PROFILE]"
+same "and it is written down beside the others" "$(lines)" "team=$TEAM;holder_profile=$KP;notary_profile=$PROFILE;"
+hasnot "the name is not printed" "$SCREEN" "$PROFILE"
+run sh "$COPY"
+same "a second run does not start" "$RC" 2
+MOVE=$(sed -n 's/^STOP: .*then start again: //p' "$SCREEN")
+check "and gives the command that moves the first one's directory away" sh -c "$MOVE"
+TYPED=/dev/null; run sh "$COPY"; TYPED=''
+same "after it, a run asks nothing and passes" "$RC $(grep -c 'then return' "$SCREEN")" "0 0"
+
+fresh; values; mkdir -p "${V%/*}"; printf 'team=WRONG00000\nholder_profile=/nowhere\n' > "$V"; chmod 600 "$V"
+run sh "$MAKE" --team "$TEAM" --holder-profile "$HP"
+same "a value on the command line wins over the file" "$RC" 0
+has "it is the one package.sh gets" "$S/calls" "[--team] [$TEAM] [--holder-profile] [$HP]"
+same "and the file stays as it was" "$(lines)" "team=WRONG00000;holder_profile=/nowhere;"
+fresh; values; mkdir -p "${V%/*}"; echo "team=$TEAM" > "$V"; chmod 644 "$V"; run sh "$MAKE"
+refused "a values file that others can read" "chmod 600"
+
+fresh; values; kept_profile; echo 2 > "$T/answers"
+TYPED=$T/answers; run sh "$MAKE"; TYPED=''
+same "two teams in the keychain: one is chosen by its number" "$RC $(lines)" "0 team=$TEAM;holder_profile=$KP;"
+fresh; values; one_team; mkdir "$T/$N/a dir"; cp "$HP" "$T/$N/a dir/holder.provisionprofile"
+printf '%s\n' "$T/$N/a\\ dir/holder.provisionprofile " > "$T/answers"
+TYPED=$T/answers; run sh "$MAKE"; TYPED=''
+same "no profile where it is kept: the file dragged into Terminal is taken" "$RC $(lines)" \
+  "0 team=$TEAM;holder_profile=$T/$N/a dir/holder.provisionprofile;"
+fresh; values; one_team; echo holder.provisionprofile > "$T/answers"
+TYPED=$T/answers; run sh "$MAKE"; TYPED=''
+same "an answer that is no absolute path stops, and is not written down" "$RC $(lines)" "2 team=$TEAM;"
+fresh; values; one_team; TYPED=/dev/null; run sh "$MAKE"; TYPED=''
+same "no answer stops" "$RC $(grep -c '^STOP: no answer to' "$SCREEN")" "2 1"
+unbuilt "no answer: nothing is built"
+
+echo "== no value typed: the tag and the repository are never guessed"
+g tag "$TAG-b" "$TAG" && fresh && run sh "$MAKE"
+refused "two release tags on the commit" "more than one tag release-*"
+has "each is named with its command" "$SCREEN" "build-mac.sh $TAG-b"
+g tag -d "$TAG-b" > /dev/null
+g checkout -q agent/test; fresh; run sh "$MAKE"
+refused "no release tag on the commit" "no tag release-* is on the checked-out commit"
+has "the checkout's release tags are named" "$SCREEN" "$TAG"
+g checkout -q --detach "$TAG"
+g remote add other git@github.com:another/things.git; fresh; run sh "$MAKE"
+refused "remotes of two repositories on GitHub" "more than one repository on GitHub"
+hasnot "and no URL is printed" "$SCREEN" "s3cret-token"
+g remote remove other
+for url in "git@github.com:$REPO.git" "ssh://git@github.com/$REPO" "https://github.com/$REPO"; do
+  g remote set-url origin "$url"
+  # A work directory that is not empty ends the run right after the values.
+  fresh; mkdir -p "$M"; echo old > "$M/old"
+  run sh "$MAKE" --team "$TEAM" --holder-profile "$HP"
+  has "a remote $url" "$SCREEN" "repository $REPO: the checkout's remote on GitHub"
+done
+g checkout -q agent/test
+g remote remove origin
 
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a tool of Apple's, gh, cargo or the real package.sh."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi

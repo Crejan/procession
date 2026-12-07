@@ -12,8 +12,16 @@ are in `crates/p-ledge/mac/hand-test/`.
 
 What only a person at a Mac can show is gathered into one command, run on the
 Mac, in Terminal of the logged-in session, from the root of the checkout on the
-candidate, once the candidate's package is made (`doc/mvp-install.md`,
-section 2):
+candidate, once the candidate's package is made. That is two commands before it,
+from the same directory, which find their values themselves
+(`doc/mvp-install.md`, section 2):
+
+```
+sh ci/package/build-mac.sh
+sh ci/package/sign-mac.sh
+```
+
+Then the session:
 
 ```
 sh ci/hand-test/session.sh
