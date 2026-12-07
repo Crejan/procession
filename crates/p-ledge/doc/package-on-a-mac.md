@@ -172,8 +172,9 @@ that names no run, and that stays: `uninstall.sh` removes no state.
 
 - **pledge's app in use**: steps 39 and 40 look at where it lies and at its
   signature, and nothing starts it. That a release's `pledge` admits it is shown
-  by no check yet; what a person sees of it is
-  [`app-on-a-mac.md`](app-on-a-mac.md), against a `pledge` of the checkout.
+  by no check yet; what a person sees of it is in
+  [`../mac/hand-test/app-run.sh`](../mac/hand-test/app-run.sh), against a `pledge`
+  of the checkout.
 - **A backup by the installed `preserve`**: step 38 shows only that its
   daemon runs. Its first backup and restore have a hand check of their own,
   which is not written yet.
