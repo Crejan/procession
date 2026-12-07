@@ -32,6 +32,8 @@ pub enum Reason {
     LastRun(Outcome),
     /// The last run began and never ended (found at the next start).
     Interrupted,
+    /// The last run failed for a cause that says what to do about it (not `interrupted`, which has its own).
+    Cause(Cause),
     /// The last successful run could not read this many files.
     Unreadable(u64),
     /// The pair is declared but the ledger has no record of it.
@@ -104,6 +106,9 @@ fn assess_pair(ledger: &Ledger, pair: &Pair, now: SystemTime, limits: &Threshold
     }
     if known.last_cause == Some(Cause::Interrupted) {
         raise(Level::Warning, Reason::Interrupted);
+    }
+    if let Some(cause) = known.last_cause.filter(|cause| *cause != Cause::Interrupted) {
+        raise(Level::Warning, Reason::Cause(cause));
     }
     if known.last_unreadable > 0 {
         raise(Level::Warning, Reason::Unreadable(known.last_unreadable));

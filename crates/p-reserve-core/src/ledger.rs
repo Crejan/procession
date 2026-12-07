@@ -46,17 +46,46 @@ pub enum Cause {
     /// The run began and never ended: the program died, or the machine did.
     /// Found at the next start from a start marker with no end.
     Interrupted,
+    /// On a Mac, preserve does not hold Full Disk Access: the run did not start, so that no source is backed up with
+    /// gaps the person did not choose.
+    NoFullDiskAccess,
+    /// The snapshot helper is not there or did not answer (not installed, not signed as preserve expects, ended).
+    HelperUnreachable,
+    /// The helper answered that it needs Full Disk Access itself (`helper-needs-full-disk-access`).
+    HelperNeedsFullDiskAccess,
+    /// The helper refused or failed with any other code (`busy`, `snapshot-failed`, `mount-failed`, ...).
+    HelperRefused,
 }
 
 impl Cause {
+    /// Every cause, as the ledger knows them.
+    pub const ALL: [Cause; 5] = [
+        Cause::Interrupted,
+        Cause::NoFullDiskAccess,
+        Cause::HelperUnreachable,
+        Cause::HelperNeedsFullDiskAccess,
+        Cause::HelperRefused,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Cause::Interrupted => "interrupted",
+            Cause::NoFullDiskAccess => "no-full-disk-access",
+            Cause::HelperUnreachable => "helper-unreachable",
+            Cause::HelperNeedsFullDiskAccess => "helper-needs-full-disk-access",
+            Cause::HelperRefused => "helper-refused",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Cause> {
-        [Cause::Interrupted].into_iter().find(|cause| cause.name() == name)
+        Cause::ALL.into_iter().find(|cause| cause.name() == name)
+    }
+}
+
+impl Run {
+    /// A run that failed for `cause`: `failed`, because of it.
+    pub fn failed_because(cause: Cause) -> Run {
+        Run { cause: Some(cause), ..Run::ended(Outcome::Failed) }
     }
 }
 

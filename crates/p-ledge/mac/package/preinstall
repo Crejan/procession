@@ -6,7 +6,14 @@
 # done is said, and the new ones are then started with the next login.
 # The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
 # MAC_SERVE_ID).
+# preserve's snapshot helper is a launch daemon of the system, not of a person: an earlier one is ended, which is the end of
+# every snapshot it holds (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md). It is ended before all of the above,
+# whoever is logged in.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+PRESERVE_HELPER=de.c-it-work.procession.preserve.helper
+if launchctl bootout "system/$PRESERVE_HELPER" > /dev/null 2>&1; then
+  echo "pledge package: ended $PRESERVE_HELPER"
+fi
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)

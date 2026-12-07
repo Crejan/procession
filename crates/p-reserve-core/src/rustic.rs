@@ -201,7 +201,7 @@ impl Engine for RusticEngine {
         Ok(summary)
     }
 
-    fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
+    fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
         if self.backed_up.load(Ordering::Relaxed) {
             return Err(fail(
                 Outcome::Failed,
@@ -210,6 +210,11 @@ impl Engine for RusticEngine {
         }
         if !tree.is_absolute() || tree.components().any(|c| matches!(c, Component::ParentDir)) {
             return Err(fail(Outcome::Failed, "the tree must be an absolute path without `..`"));
+        }
+        if !recorded_as.is_absolute()
+            || recorded_as.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        {
+            return Err(fail(Outcome::Failed, "the path to record must be absolute, without `..` and `.`"));
         }
         match std::fs::metadata(tree) {
             Ok(meta) if meta.is_dir() => {}
@@ -228,7 +233,11 @@ impl Engine for RusticEngine {
         let snapshot = options.to_snapshot().map_err(|e| named(&e))?;
         // set before the backup, not after: one that fails half-way has stored blobs this index lacks as well
         self.backed_up.store(true, Ordering::Relaxed);
-        let stored = self.repo.backup(&BackupOptions::default(), &paths, snapshot).map_err(|e| named(&e))?;
+        let mut backup_options = BackupOptions::default();
+        if recorded_as != tree {
+            backup_options.as_path = Some(recorded_as.to_path_buf());
+        }
+        let stored = self.repo.backup(&backup_options, &paths, snapshot).map_err(|e| named(&e))?;
         let summary =
             stored.summary.as_ref().ok_or_else(|| fail(Outcome::Failed, "the stored snapshot has no summary"))?;
         Ok(BackupSummary {
@@ -801,6 +810,47 @@ mod tests {
         reopened.restore("latest", source.to_str().unwrap(), &into).unwrap();
         assert_eq!(fs::read(into.join("small.txt")).unwrap(), b"changed\n");
         assert!(fs::read(into.join("d/big.bin")).unwrap() == big);
+    }
+
+    #[test]
+    fn a_tree_read_from_one_place_is_recorded_under_another_and_the_next_backup_of_that_path_has_the_first_as_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, engine) = made(&root);
+        // A mount of a snapshot and the path its files have on the volume.
+        let mount = root.join("mount/Users/a");
+        let recorded = Path::new("/Users/a");
+        mkdir_all(&mount).unwrap();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let big: Vec<u8> = (0..1024 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        put(mount.join("big.bin"), &big).unwrap();
+
+        let first = engine.backup_as(&mount, recorded, &["home".to_owned()]).unwrap();
+        assert_eq!(first.files, 1);
+        let snapshots = engine.snapshots().unwrap();
+        assert_eq!(snapshots[0].paths, vec!["/Users/a".to_owned()], "never the mount's path");
+        let open = || RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
+        // The mount is another one on the next run, as a new snapshot's is; the recorded path is the same.
+        let mount2 = root.join("mount2/Users/a");
+        mkdir_all(&mount2).unwrap();
+        put(mount2.join("big.bin"), &big).unwrap();
+        let again = open().backup_as(&mount2, recorded, &[]).unwrap();
+        assert!(again.added_bytes < 50_000, "the first snapshot is the parent: {again:?}");
+
+        let reopened = open();
+        let into = root.join("restored");
+        reopened.restore("latest", "/Users/a", &into).unwrap();
+        assert!(fs::read(into.join("big.bin")).unwrap() == big);
+        for bad in ["relative", "/Users/../etc"] {
+            assert_eq!(open().backup_as(&mount, Path::new(bad), &[]).unwrap_err().outcome, Outcome::Failed, "{bad}");
+        }
     }
 
     #[test]

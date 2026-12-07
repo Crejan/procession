@@ -13,11 +13,12 @@
 #   3. the one Developer ID Application and the one Developer ID Installer identity of the team; the key holder's profile is
 #      the team's and has not expired
 #   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back: pledge, pact, preserve,
-#      the dialog program, and the key holder's bundle with its entitlements, whose entitlements and profile are read back
+#      preserve's snapshot helper (identifier de.c-it-work.procession.preserve.helper), the dialog program, and the key holder's bundle with its entitlements, whose entitlements and profile are read back
 #   5. pledge --version of the signed copy names TAG
 #   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
-#      program in /usr/local/libexec/pledge, the property lists of the holder's two launch agents and of the launch agent of
-#      `pledge serve` in /Library/LaunchAgents, and the scripts that load them at the installation
+#      program in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the property lists of the
+#      holder's two launch agents and of the launch agent of `pledge serve` in /Library/LaunchAgents, the helper's launch
+#      daemon in /Library/LaunchDaemons, and the scripts that load them at the installation
 #   7. the notary's Accepted, the staple, Gatekeeper's accepted
 #   8. the digest, taken after the staple, and the line for the site's pin
 #   9. only with --publish: the release mac-TAG with the package and its SHA256SUMS
@@ -42,6 +43,11 @@ PLEDGE_PROGRAM=/usr/local/bin/pledge
 DIALOG_ID=$IDENTIFIERS.dialog
 LIBEXEC=/usr/local/libexec/pledge
 HOLDER_PROGRAM=$LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+# preserve's snapshot helper (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md): a launch daemon of the system under
+# an identifier of its own, which never changes; ci/package/package.sh has the same lines.
+PRESERVE_HELPER_ID=$IDENTIFIERS.preserve.helper
+PRESERVE_LIBEXEC=/usr/local/libexec/preserve
+PRESERVE_HELPER_PROGRAM=$PRESERVE_LIBEXEC/preserve-helper
 WORKFLOW=.github/workflows/release.yml
 
 RC=2
@@ -308,6 +314,15 @@ plist=$UNPACKED/libexec/agents/$SERVE_ID.plist
   && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = serve ] \
   && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
   || stop "the property list of $SERVE_ID in $NAME.tar.gz does not name the label $SERVE_ID, the program $PLEDGE_PROGRAM and the one argument serve"
+# preserve's snapshot helper and its launch daemon's property list, unsigned.
+for f in bin/preserve-helper libexec/daemons/$PRESERVE_HELPER_ID.plist; do
+  if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
+  grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
+done
+daemon=$UNPACKED/libexec/daemons/$PRESERVE_HELPER_ID.plist
+[ "$(plutil -extract Label raw -expect string -o - "$daemon" 2> /dev/null)" = "$PRESERVE_HELPER_ID" ] \
+  && [ "$(plutil -extract Program raw -expect string -o - "$daemon" 2> /dev/null)" = "$PRESERVE_HELPER_PROGRAM" ] \
+  || stop "the property list of $PRESERVE_HELPER_ID in $NAME.tar.gz does not name the label $PRESERVE_HELPER_ID and the program $PRESERVE_HELPER_PROGRAM"
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
 echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
@@ -338,7 +353,7 @@ echo "   the key holder's profile: team $TEAM, good until $EXPIRES"
 
 # -- 4. the programs ---------------------------------------------------------------------------------------------------------
 LEFT="the programs are not all signed and checked; there is no package, and nothing was published"
-step 4 "signing $PROGRAMS, the dialog program and the key holder (codesign asks for the key of the first identity: Allow, never Always Allow)"
+step 4 "signing $PROGRAMS, the snapshot helper, the dialog program and the key holder (codesign asks for the key of the first identity: Allow, never Always Allow)"
 for p in $PROGRAMS; do
   file=$WORK/signed/$p
   cp -X "$UNPACKED/bin/$p" "$file" || stop "cannot copy $p"
@@ -348,6 +363,12 @@ for p in $PROGRAMS; do
     > "$LOG/sign-$p" 2>&1 || stop_with "$LOG/sign-$p" "codesign did not sign $p"
   read_back "$file" "$p" "$IDENTIFIERS.$p"
 done
+# The snapshot helper of preserve, bare, under the identifier its Mach service and its peers know it by.
+cp -X "$UNPACKED/bin/preserve-helper" "$WORK/signed/preserve-helper" || stop "cannot copy preserve-helper"
+chmod 0755 "$WORK/signed/preserve-helper" || stop "cannot set the mode of preserve-helper"
+codesign --force --options runtime --timestamp --identifier "$PRESERVE_HELPER_ID" --sign "$APP_HASH" "$WORK/signed/preserve-helper" \
+  > "$LOG/sign-preserve-helper" 2>&1 || stop_with "$LOG/sign-preserve-helper" "codesign did not sign preserve-helper"
+read_back "$WORK/signed/preserve-helper" preserve-helper "$PRESERVE_HELPER_ID"
 # The dialog program, bare, under an identifier of its own.
 cp -X "$UNPACKED/libexec/pledge-dialog" "$WORK/signed/pledge-dialog" || stop "cannot copy pledge-dialog"
 chmod 0755 "$WORK/signed/pledge-dialog" || stop "cannot set the mode of pledge-dialog"
@@ -384,9 +405,11 @@ LEFT="there is no signed and checked package, and nothing was published"
 step 6 "the package (pkgbuild asks for the key of the second identity: Allow, never Always Allow)"
 BIN=$WORK/payload/usr/local/bin
 PAYLOAD_LIBEXEC=$WORK/payload$LIBEXEC
+PAYLOAD_PRESERVE=$WORK/payload$PRESERVE_LIBEXEC
 AGENTS=$WORK/payload/Library/LaunchAgents
+DAEMONS=$WORK/payload/Library/LaunchDaemons
 mkdir "$WORK/payload" "$WORK/payload/usr" "$WORK/payload/usr/local" "$BIN" "$WORK/payload/usr/local/libexec" "$PAYLOAD_LIBEXEC" \
-  "$WORK/payload/Library" "$AGENTS" "$WORK/scripts" || stop "cannot make the payload"
+  "$PAYLOAD_PRESERVE" "$WORK/payload/Library" "$AGENTS" "$DAEMONS" "$WORK/scripts" || stop "cannot make the payload"
 for p in $PROGRAMS; do
   cp -X "$WORK/signed/$p" "$BIN/$p" || stop "cannot copy the signed $p"
   chmod 0755 "$BIN/$p" || stop "cannot set the mode of the signed $p"
@@ -402,6 +425,12 @@ for role in asking automatic; do
   cp -X "$UNPACKED/libexec/agents/$HOLDER_ID.$role.plist" "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot copy the property list of $role"
   chmod 0644 "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot set the mode of the property list of $role"
 done
+# The snapshot helper where its property list names it, and the property list where launchd looks for the system's daemons; the
+# installer gives them to root:wheel (--ownership recommended), which launchd demands of a daemon's program and property list.
+cp -X "$WORK/signed/preserve-helper" "$PAYLOAD_PRESERVE/preserve-helper" || stop "cannot copy the signed preserve-helper"
+chmod 0755 "$PAYLOAD_PRESERVE/preserve-helper" || stop "cannot set the mode of preserve-helper"
+cp -X "$UNPACKED/libexec/daemons/$PRESERVE_HELPER_ID.plist" "$DAEMONS/$PRESERVE_HELPER_ID.plist" || stop "cannot copy the property list of the helper"
+chmod 0644 "$DAEMONS/$PRESERVE_HELPER_ID.plist" || stop "cannot set the mode of the property list of the helper"
 for f in preinstall postinstall; do
   cp -X "$UNPACKED/package/$f" "$WORK/scripts/$f" || stop "cannot copy $f"
   chmod 0755 "$WORK/scripts/$f" || stop "cannot set the mode of $f"

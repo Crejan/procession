@@ -2,7 +2,7 @@
 //! owner and mode ([`settings`]), a socket's peer by its credentials ([`peer`]), and the characters that may be shown or
 //! logged ([`text`], on any system).
 //!
-//! libc only by default. The feature `toml` adds a reader for TOML settings files (`toml` 0.9 and `serde`).
+//! libc only by default (on macOS also `block2`, for [`xpc`]). The feature `toml` adds a reader for TOML settings files (`toml` 0.9 and `serde`).
 //! Unix only: on another system the crate is empty.
 
 /// A JSON reader that refuses a repeated key at every depth.
@@ -22,3 +22,6 @@ pub mod settings;
 #[cfg(unix)]
 pub mod socket;
 pub mod text;
+/// libxpc for macOS: a client of a Mach service, a listener, and the events and peers both talk about.
+#[cfg(unix)]
+pub mod xpc;

@@ -7,7 +7,21 @@
 # another session, or nobody, gets them at the next login. A failure here is said and is no failure of the installation.
 # The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
 # MAC_SERVE_ID).
+# preserve's snapshot helper is loaded first, into the system's launchd, for everyone, whoever is logged in; launchd starts the
+# program itself at the first message of preserve. A failure there is said and is no failure of the installation either.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+PRESERVE_HELPER=de.c-it-work.procession.preserve.helper
+helper_plist=/Library/LaunchDaemons/$PRESERVE_HELPER.plist
+if [ -f "$helper_plist" ]; then
+  launchctl bootout "system/$PRESERVE_HELPER" > /dev/null 2>&1
+  if launchctl bootstrap system "$helper_plist"; then
+    echo "pledge package: loaded $PRESERVE_HELPER"
+  else
+    echo "pledge package: could not load $PRESERVE_HELPER: preserve cannot take snapshots until it is loaded (sudo launchctl bootstrap system $helper_plist)"
+  fi
+else
+  echo "pledge package: $helper_plist is not there"
+fi
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)

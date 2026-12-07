@@ -5,7 +5,7 @@
 #   sh ci/package/package.sh [OPTIONS] [BINARY...]
 # The binaries per system; a name the system does not take is refused:
 #   linux   default player page preserve; takes any of ALL_BINS
-#   darwin  default pledge pact preserve; takes these three only
+#   darwin  default pledge pact preserve preserve-helper; takes these four only
 # It makes, in the output directory:
 #   procession-<commit, 12 characters>-<architecture>-<system>.tar.gz     (system: linux or darwin)
 #   SHA256SUMS                      the digest of that archive (a line of another archive in it is kept)
@@ -29,7 +29,7 @@ ALL_BINS="player page porter pledge pact probe prover p-usher place plumber pres
 # Linux: what the MVP's guests run, and preserve; any of ALL_BINS may be named instead.
 LINUX_DEFAULT="player page preserve"
 # darwin: what the person's Mac runs; the default and the only binaries darwin takes.
-DARWIN_BINS="pledge pact preserve"
+DARWIN_BINS="pledge pact preserve preserve-helper"
 # A release's pledge on a Mac has its key holder and its dialog program built in (crates/p-ledge/src/package_form.rs): the
 # holder identifier the release is signed under and the dialog's place, which ci/package/sign-mac.sh and the package keep
 # (sign-mac.sh has the same lines; ci/package/tests/run-tests.sh checks that they agree).
@@ -41,6 +41,10 @@ MAC_HOLDER_PROGRAM=$MAC_LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-
 # The launch agent that runs `pledge serve` in the person's session: its label, and the pledge the package installs.
 MAC_SERVE_ID=$MAC_CALLER_ID.serve
 MAC_PLEDGE_PROGRAM=/usr/local/bin/pledge
+# preserve's snapshot helper on a Mac (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md): its code signing identifier
+# and where the package puts it; its launch daemon's property list lies in the archive under libexec/daemons.
+MAC_PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
+MAC_PRESERVE_HELPER_PROGRAM=/usr/local/libexec/preserve/preserve-helper
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -101,6 +105,8 @@ spec() {
     plumber) PKG=p-lumber ;;
     # Default features, so without its engine (engine-rustic). Nothing under contrib, no keys.
     preserve) PKG=p-reserve ;;
+    # The root helper of a Mac: another binary of the same package, packaged for darwin only.
+    preserve-helper) PKG=p-reserve ;;
     *) return 1 ;;
   esac
 }
@@ -342,6 +348,22 @@ if [ -n "$FORM_HOLDER" ]; then
   cp "$MAC/package/preinstall" "$MAC/package/postinstall" "$MAC/package/uninstall.sh" "$WORK/$NAME/package/" || fail "cannot copy the package's scripts"
   echo "holder: pledge-key-holder.app (identifier $MAC_HOLDER_ID, the profile in it), dialog: pledge-dialog, unsigned" >> "$INFO"
 fi
+
+# -- the launch daemon of preserve's snapshot helper on a Mac: the property list of the commit's own files, which names the
+# helper where the package puts it; the helper itself is bin/preserve-helper, unsigned, for sign-mac.sh ----------------------
+case " $BINS " in
+  *" preserve-helper "*)
+    DAEMON_SRC=$WORK/preserve-mac-src
+    DAEMON_PLIST=$MAC_PRESERVE_HELPER_ID.plist
+    mkdir -p "$DAEMON_SRC" "$WORK/$NAME/libexec/daemons" || fail "cannot make libexec/daemons"
+    git -C "$TOP" archive --format=tar HEAD crates/p-reserve/mac/package | tar -xf - -C "$DAEMON_SRC" || fail "cannot take crates/p-reserve/mac/package of the commit"
+    [ -f "$DAEMON_SRC/crates/p-reserve/mac/package/$DAEMON_PLIST" ] || fail "the commit has no crates/p-reserve/mac/package/$DAEMON_PLIST"
+    grep -qF "<string>$MAC_PRESERVE_HELPER_PROGRAM</string>" "$DAEMON_SRC/crates/p-reserve/mac/package/$DAEMON_PLIST" \
+      || fail "the property list of the helper does not name $MAC_PRESERVE_HELPER_PROGRAM, where the package puts it"
+    cp "$DAEMON_SRC/crates/p-reserve/mac/package/$DAEMON_PLIST" "$WORK/$NAME/libexec/daemons/" || fail "cannot copy the property list of the helper"
+    echo "helper: preserve-helper (identifier $MAC_PRESERVE_HELPER_ID, launch daemon libexec/daemons/$DAEMON_PLIST), unsigned" >> "$INFO"
+    ;;
+esac
 
 # -- the archive: sorted names, fixed modes, owner 0:0, the commit's time ----------------------------------------------------
 cd "$WORK" || fail "cannot enter $WORK"

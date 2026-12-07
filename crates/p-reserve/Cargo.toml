@@ -14,6 +14,12 @@ publish = false
 name = "preserve"
 path = "src/main.rs"
 
+# The root helper of a Mac that takes, mounts and removes APFS snapshots for preserve; on any other system it only says so
+# (`p_reserve_core::snapshot`).
+[[bin]]
+name = "preserve-helper"
+path = "src/helper.rs"
+
 [features]
 # The repository engine (rustic_core). Off by default: the verbs that read a repository then say that this build has
 # no engine.

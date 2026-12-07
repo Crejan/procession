@@ -419,7 +419,12 @@ under `de.c-it-work.procession.pledge.holder`, which is the App ID of its
 profile and the name its two services carry (`.asking` and `.automatic`).
 These two never change either: the keys the holder makes lie in the keychain
 under the group `<team>.de.c-it-work.procession.pledge.holder`, and another
-identifier would lose them.
+identifier would lose them. preserve's snapshot helper is signed under
+`de.c-it-work.procession.preserve.helper`, which is also the name of its Mach
+service; it never changes either, because the helper answers only a program
+signed as preserve, and preserve answers only a helper signed as that
+identifier, both under the same team
+([`mac-snapshots-through-a-root-helper`](../crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md)).
 
 **The digests.** Signing writes the signature into the file, so a signed
 binary's sha256 is not the one in the archive's `SHA256SUMS`. The
@@ -768,6 +773,8 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 | `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit | root:wheel, 0644 |
+| `/usr/local/libexec/preserve/preserve-helper` | preserve's snapshot helper, signed under `de.c-it-work.procession.preserve.helper`, hardened runtime: it takes, mounts and removes APFS snapshots for preserve | root:wheel, 0755 |
+| `/Library/LaunchDaemons/de.c-it-work.procession.preserve.helper.plist` | the helper's launch daemon: root, its one Mach service, started by launchd at the first message, no `RunAtLoad`, no `KeepAlive` | root:wheel, 0644 |
 
 `pledge` finds the holder through `launchd` by the two service names, and the
 dialog program by the path built into it; it looks at the dialog before it
@@ -792,7 +799,11 @@ logged in at the Mac, and `postinstall` loads the holder's two services there an
 then `pledge serve`, which connects to them as it starts
 (`launchctl bootstrap gui/<uid> <property list>`); where nobody is logged in
 at the console, or loading fails, they say so and the services load at the
-next login. The scripts fail no installation.
+next login. The same scripts end the snapshot helper of an earlier release
+(`launchctl bootout system/de.c-it-work.procession.preserve.helper`, which
+releases every snapshot it holds) and load the new one
+(`launchctl bootstrap system <property list>`), whoever is logged in. The
+scripts fail no installation.
 
 **Taking the package away.** In Terminal on that Mac:
 
@@ -805,6 +816,24 @@ three property lists, the key holder, the dialog program and the three programs,
 the system forget the package, and says `pledge package: removed.` It removes
 no key and no state: the person's keys stay in the keychain, where only a
 holder of this identifier reaches them, and pledge's state directory stays.
+It also ends preserve's snapshot helper, unmounts and removes every snapshot
+the helper's record still names, by its exact name (never Time Machine's own),
+removes the record, the mount directory, the helper's property list and the
+helper, and resets Full Disk Access of `de.c-it-work.procession.preserve` and
+of the helper (`tccutil reset SystemPolicyAllFiles`); each of these says if it
+fails and stops nothing.
+
+**Full Disk Access for preserve.** A backup without it has gaps the person did
+not choose, so `preserve run`, and `preserve serve` before each backup, check
+first (they open one file that macOS shields, and close it unread) and, where
+the grant is missing, back up nothing and record the pair as `failed` with the
+cause `no-full-disk-access`.
+The person grants it once: System Settings, Privacy and Security, Full Disk
+Access, add `/usr/local/bin/preserve`. The grant follows the team and the
+identifier, so it outlives a release. Whether the helper needs it too is
+measured on a Mac (hand check H3 of the record); if it does, the run says
+`helper-needs-full-disk-access` and the helper
+(`/usr/local/libexec/preserve/preserve-helper`) is added the same way.
 
 **A new release** installs over the old one with the same two names, and the
 keys stay reached: the group is `<team>.de.c-it-work.procession.pledge.holder`

@@ -141,6 +141,10 @@ fn reason_words(reason: &Reason) -> String {
         Reason::Stale => "stale".to_owned(),
         Reason::LastRun(outcome) => format!("last run {}", outcome.name()),
         Reason::Interrupted => "the last run began and never ended".to_owned(),
+        Reason::Cause(cause) => match p_reserve_core::snapshot::fda::explain(*cause) {
+            Some(words) => format!("the last run failed, {}: {words}", cause.name()),
+            None => format!("the last run failed: {}", cause.name()),
+        },
         Reason::Unreadable(count) => format!("{count} files could not be read"),
         Reason::NeverRun => "no run on record".to_owned(),
     }

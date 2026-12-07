@@ -18,7 +18,7 @@ of conventions, and the realtime tools one library.
 | `p-ledge` | `pledge` | Holds a person's keys on their own machine: an SSH agent with a rule per program, and the person's end of the approval system | [`crates/p-ledge/SPEC.md`](crates/p-ledge/SPEC.md) |
 | `p-lumber` | `plumber` | A plumber for zero-copy IPC: lists iceoryx2 services, decodes their samples by pattern, measures rate, jitter and loss | [`crates/p-lumber/SPEC.md`](crates/p-lumber/SPEC.md) |
 | `p-orter` | `porter` | A general command service of the approval system: compiled catalogues of rated commands, each run under its own account by one sudo rule; the city mail is the first | [`crates/p-orter/SPEC.md`](crates/p-orter/SPEC.md) |
-| `p-reserve` | `preserve` | Backups of a host or a workstation into a restic-format repository: runs them, keeps them fresh, browses and restores them | [`crates/p-reserve/SPEC.md`](crates/p-reserve/SPEC.md) |
+| `p-reserve` | `preserve`, `preserve-helper` | Backups of a host or a workstation into a restic-format repository: runs them, keeps them fresh, browses and restores them | [`crates/p-reserve/SPEC.md`](crates/p-reserve/SPEC.md) |
 | `p-reserve-core` | - | Library behind p-reserve: named outcomes, freshness, the ledger and the engine seam | - |
 | `p-reserve-gui` | `preserve-gui` | Desktop app of p-reserve: the tray icon and the window onto the daemon | - |
 | `p-robe` | `probe` | Diagnostics of a host as a fixed table of rated verbs, offered to agents as a service that asks before it acts | [`crates/p-robe/SPEC.md`](crates/p-robe/SPEC.md) |

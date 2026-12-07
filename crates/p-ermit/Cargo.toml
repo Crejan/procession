@@ -29,5 +29,9 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"], optional = true }
 
+# The event handler of a libxpc connection is a block (`p_ermit::xpc`). Already in the workspace's lock file.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+
 [dev-dependencies]
 tempfile = "3"

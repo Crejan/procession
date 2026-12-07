@@ -176,7 +176,12 @@ fn serve(options: &Options) -> Result<(), String> {
     let listener = bind(&path)?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     catch_signals();
-    let mut daemon = Daemon::new(config, books, Arc::new(Engine), HAS_ENGINE);
+    let mut daemon = Daemon::new(
+        config,
+        books,
+        Arc::new(Engine { machine: p_reserve_core::snapshot::machine::Machine::system }),
+        HAS_ENGINE,
+    );
     if let Some(policy) = schedule {
         if !HAS_ENGINE {
             log("this build has no repository engine: no schedule is kept");

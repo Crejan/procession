@@ -37,6 +37,8 @@ echo "== the package form's constants: package.sh and sign-mac.sh keep the same 
 PKGSH=$HERE/../package.sh
 same "the holder identifier is the signing identifier of pledge and .holder" "$(sed -n 's/^MAC_HOLDER_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").pledge.holder"
 same "the identifier of pledge, which the holder answers" "$(sed -n 's/^MAC_CALLER_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").pledge"
+same "the identifier of preserve's snapshot helper" "$(sed -n 's/^MAC_PRESERVE_HELPER_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").preserve.helper"
+same "where the package puts preserve's snapshot helper" "$(sed -n 's/^MAC_PRESERVE_HELPER_PROGRAM=//p' "$PKGSH")" "/usr/local/libexec/preserve/preserve-helper"
 same "the directory the package fixes" "$(sed -n 's/^MAC_LIBEXEC=//p' "$PKGSH")" "$(sed -n 's/^LIBEXEC=//p' "$SIGN")"
 same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MAC_LIBEXEC//p' "$PKGSH")" "$(sed -n 's/^HOLDER_PROGRAM=[$]LIBEXEC//p' "$SIGN")"
 same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
@@ -383,6 +385,7 @@ $PROGRAM
 $PROGRAM
 $PROGRAM
 $PROGRAM
+$PROGRAM
 $BUNDLE
 pledge --version
 pkgbuild
@@ -397,16 +400,19 @@ for p in pledge pact preserve; do
   has "$p is signed under its own identifier, with the hardened runtime and a timestamp, by the identity's hash" "$S/calls" \
     "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.$p] [--sign] [$APP_HASH] [$W/signed/$p]"
 done
+has "the snapshot helper is signed under its own identifier, with the hardened runtime and a timestamp, by the identity's hash" "$S/calls" \
+  "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.preserve.helper] [--sign] [$APP_HASH] [$W/signed/preserve-helper]"
 has "pkgbuild: the package's identifier, the place, the owner, the Installer identity as one argument, a timestamp" "$S/calls" \
   "pkgbuild [--root] [$W/payload] [--scripts] [$W/scripts] [--identifier] [de.c-it-work.procession.pkg] [--install-location] [/] [--ownership] [recommended] [--sign] [$INST] [--timestamp] [$PKG]"
 has "the scripts of the package are the two that load and end the services" "$S/calls" "[--scripts] [$W/scripts]"
 same "and they are the two" "$(tr '\n' ' ' < "$S/scripts")" "postinstall preinstall "
 APP_IN=./usr/local/libexec/pledge/pledge-key-holder.app
-same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the three property lists, and nothing else" \
+PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
+same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the three property lists of the agents and the one of the helper's daemon, and nothing else" \
   "$(tr '\n' ';' < "$S/payload")" \
-  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;"
+  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;755 ./Library/LaunchDaemons;644 ./Library/LaunchDaemons/$PRESERVE_HELPER_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;755 ./usr/local/libexec/preserve;755 ./usr/local/libexec/preserve/preserve-helper;"
 same "the programs in the package are the signed copies" "$(tr '\n' ';' < "$S/payload-signed")" \
-  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;"
+  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;# signed as de.c-it-work.procession.preserve.helper;"
 has "the dialog program is signed under its own identifier, hardened runtime, timestamp" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.dialog] [--sign] [$APP_HASH] [$W/signed/pledge-dialog]"
 has "the key holder's bundle is signed under the holder identifier with the entitlements the archive holds" "$S/calls" \

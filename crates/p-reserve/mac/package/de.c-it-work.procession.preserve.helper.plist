@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The launch daemon of preserve's snapshot helper (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md, point 1):
+     root, one Mach service, started by launchd at the first message and ended by the helper when it holds nothing and no
+     connection is open; nothing here starts it by itself. The package puts it in /Library/LaunchDaemons, root's. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>de.c-it-work.procession.preserve.helper</string>
+	<key>Program</key>
+	<string>/usr/local/libexec/preserve/preserve-helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/preserve/preserve-helper</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>de.c-it-work.procession.preserve.helper</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

@@ -20,6 +20,7 @@ use std::time::Duration;
 use p_reserve_core::engine::Retention;
 use p_reserve_core::platform::can_ask;
 use p_reserve_core::schedule::Policy;
+use p_reserve_core::snapshot::source::Mode;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
 use p_reserve_core::{Pair, Thresholds};
 use serde::Deserialize;
@@ -85,6 +86,18 @@ pub struct SourceConfig {
     pub name: String,
     /// An absolute path of a directory on this machine.
     pub path: PathBuf,
+    /// Whether it is read from a snapshot (`required`, `preferred`, `never`). Left out: `required` on a Mac, where the
+    /// root helper takes snapshots, and `never` on any other system. Only a source on a Mac's Data volume is ever read
+    /// from one.
+    #[serde(default)]
+    pub snapshot: Option<Mode>,
+}
+
+impl SourceConfig {
+    /// How this source is read, with the default of this system where the configuration says nothing.
+    pub fn mode(&self) -> Mode {
+        self.snapshot.unwrap_or_else(Mode::here)
+    }
 }
 
 /// A repository. The password is never here: `password_file` names a file of

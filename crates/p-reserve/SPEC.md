@@ -313,6 +313,48 @@ declared pairs of the target and no ledger entry is written. Exit 0 for `initial
 failure, 4 usage. Over SFTP the same rules are `p_reserve_core::rustic::reprovision_sftp`, tested against a
 local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
 
+### Snapshots as the source on a Mac
+
+Built as the record [`mac-snapshots-through-a-root-helper`](adr/mac-snapshots-through-a-root-helper.md) has it,
+modelled and type-checked here, never run on a Mac (the hand script `mac/hand-test/helper-run.sh` is the run):
+
+- **The helper**, `preserve-helper` (the second binary of the crate), is a launch daemon of the system, started by
+  `launchd` at the first message and ended when it holds nothing and no connection is open. It speaks XPC on one
+  Mach service, `de.c-it-work.procession.preserve.helper`, with the code signing requirement of preserve (the team of
+  its own signature, the identifier `de.c-it-work.procession.preserve`) on every connection
+  (`p_ermit::xpc`, shared with pledge's key holder). Three verbs, `take`, `release` and `status`
+  ([the protocol](doc/helper-protocol.md)); no argument from a peer but a hold's number. One hold per user at a
+  time; a connection that ends releases its holds. It mounts under
+  `/private/var/run/de.c-it-work.procession.preserve.helper/<uid>/<hold>`, a directory per user made 0700 and owned
+  by that user, and records every snapshot it took by exact name in
+  `/private/var/db/de.c-it-work.procession.preserve.helper/holds.json` before it answers `take`; at its start it
+  unmounts and removes every snapshot named there and nothing else. It runs `tmutil localsnapshot`,
+  `mount_apfs -s <name> -o rdonly,nobrowse`, `umount` and `tmutil deletelocalsnapshots` from fixed paths with an
+  environment of `PATH` only, and never serves a peer of user 0.
+- **A `[[source]]`** takes `snapshot = "required" | "preferred" | "never"`. Left out it is `required` on a Mac and
+  `never` elsewhere. A source on the Data volume (by device) with a mode other than `never` is read from the mount
+  of a hold and recorded under its own path (`Engine::backup_as`), so that its snapshots keep one path and the
+  latest of it is the parent; a source off the volume is read live. A mount the helper names outside its own
+  directory is not read. With `required`, a helper that cannot be reached or refuses fails the pair, with the
+  cause `helper-unreachable`, `helper-needs-full-disk-access` or `helper-refused`; with `preferred` the tree is read
+  live and the run says so on standard error. The hold is released when the backup of the pair has ended, whatever
+  its outcome. The run's JSON record gives `read` (`snapshot` or `live`) per pair that stored a snapshot and `cause`
+  per pair that failed for one. A backup job of the daemon, requested or scheduled, goes the same way; its job record
+  carries neither: the cause is in the ledger and in `health`, and a snapshot it did without is a line of its log.
+  The helper gives one user one hold, so of two backups at once (jobs for two targets, or `preserve run` beside the
+  daemon) the second is refused, and fails with `helper-refused` where its source is `required`.
+- **Full Disk Access**: a run on a Mac, before its first pair, and the daemon, before each backup job, open one file
+  macOS shields (`/Library/Application Support/com.apple.TCC/TCC.db`), read-only, and close it unread: `granted`,
+  `missing` or `unknown`. `missing` starts no backup: each pair is a ledger entry `failed` with the cause
+  `no-full-disk-access`, a warning in `health` until its age makes it critical (the existing rule), and the words say
+  how to grant it. `unknown` goes on and says so. The daemon's `status` does not carry the check's answer, which the
+  record asks for: not built.
+- **Not built, not known**: the package places the helper and its launch daemon (`ci/package`), but none of it has run
+  on a Mac; which file is the right probe on each macOS version, whether `mount_apfs` needs the helper to hold Full
+  Disk Access, whether the name read from `tmutil` mounts, what a thinned snapshot does to a run: the hand
+  checks H1 to H10 of the record. The Swift of the key holder keeps its own listener
+  (`crates/p-ledge/mac/src/real/XpcService.swift`); the libxpc calls of both programs are `p_ermit::xpc`.
+
 ### The daemon
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.

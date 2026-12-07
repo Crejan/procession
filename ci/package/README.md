@@ -166,6 +166,17 @@ package/preinstall, postinstall           the package's scripts (crates/p-ledge/
 package/uninstall.sh                      what a person runs to take the package away
 ```
 
+On a Mac, whatever the release, `preserve-helper` is a binary of the archive beside the three programs (`bin/preserve-helper`,
+the same package as `preserve`, another binary), and the commit's `crates/p-reserve/mac/package` gives the archive its
+launch daemon's property list, which `package.sh` checks names the program where the package puts it:
+
+```
+bin/preserve-helper                                           preserve's snapshot helper, unsigned
+libexec/daemons/de.c-it-work.procession.preserve.helper.plist the property list of its launch daemon
+```
+
+and `BUILD-INFO` has the line `helper: preserve-helper (...), unsigned`.
+
 and `BUILD-INFO` has the lines `package form: holder <identifier>, dialog
 <path>` and `holder: pledge-key-holder.app (...), dialog: pledge-dialog,
 unsigned`.
@@ -477,14 +488,17 @@ It stops, with a STOP line and a NOT DONE line, at:
   archive;
 - a package that is not signed by that Installer identity with a timestamp.
   The package holds the three programs in `/usr/local/bin`, the key holder,
-  the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`, the
-  three property lists in `/Library/LaunchAgents` (the holder's two and the one
-  of `pledge serve`; the last one is refused unless it names the label, the
-  program `/usr/local/bin/pledge` and the one argument `serve`), and the
-  scripts `preinstall` and `postinstall` (`pkgbuild --scripts`), which end and
-  load the three services for the person logged in (`doc/mvp-install.md`, "What
-  the package installs"). The scripts have a test of their own on any machine,
-  `ci/package/tests/scripts-test.sh`, against a model of launchctl;
+  the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`,
+  preserve's snapshot helper in `/usr/local/libexec/preserve`, the three
+  property lists in `/Library/LaunchAgents` (the holder's two and the one of
+  `pledge serve`; the last one is refused unless it names the label, the
+  program `/usr/local/bin/pledge` and the one argument `serve`), the helper's
+  launch daemon in `/Library/LaunchDaemons`, and the scripts `preinstall` and
+  `postinstall` (`pkgbuild --scripts`), which end and load the three services
+  for the person logged in and the helper for the system
+  (`doc/mvp-install.md`, "What the package installs"). The scripts have a test
+  of their own on any machine, `ci/package/tests/scripts-test.sh`, against a
+  model of launchctl;
 - a notary's status other than `Accepted`, or an exit code other than 0 (the
   submission's id and the notary's log are shown); a staple that fails or does
   not validate; a Gatekeeper that does not say accepted, source=Notarized

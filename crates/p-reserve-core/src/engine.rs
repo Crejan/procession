@@ -199,7 +199,15 @@ pub trait Engine {
     /// The engine's index is that of its opening: it does not hold what a backup stored, so a snapshot made
     /// through an engine is read, and another backup is made, only after the repository is opened again. An
     /// engine that has made a backup refuses another (`failed`).
-    fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
+    fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
+        self.backup_as(tree, tree, tags)
+    }
+
+    /// As [`Engine::backup`], for a `tree` that is read from another place than the one it is recorded under: the
+    /// snapshot holds `recorded_as` as its path, and its parent is the latest snapshot of that path. A snapshot of a
+    /// Mac's volume is read from a mount and recorded under the files' own paths. `recorded_as` is absolute and has
+    /// no `..`.
+    fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
 
     /// Forget the snapshots the policy does not keep, then prune what no snapshot uses. Refuses an empty policy and a
     /// rule set to 0 (`failed`, nothing changed). With `dry_run` it only says what it would do. Only this program

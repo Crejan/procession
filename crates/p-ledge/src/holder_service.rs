@@ -2,7 +2,7 @@
 //! `adr/mac-holder-binds-each-request-to-pledge.md`, "pledge's side" and "The transport"): the requirement on the
 //! holder, the start as a connection to each of its two services, a message as one frame of
 //! `doc/holder-protocol.md`, the end, and the words where the start stops. The calls into libxpc and
-//! Security.framework are `holder_xpc.rs`, which builds for macOS only. Here is what needs no Mac; the tests put a
+//! Security.framework are `p_ermit::xpc`, which `holder_xpc.rs` adapts for macOS only. Here is what needs no Mac; the tests put a
 //! model of libxpc in its place.
 
 use std::io::{self, Write};
@@ -14,6 +14,7 @@ use crate::agent::message::read_message;
 use crate::error::{Error, Result};
 use crate::holder::HolderClient;
 use crate::holders::Holders;
+use p_ermit::xpc::{Connection, End, Event};
 
 /// How long pledge waits for the reply to its version request: `launchd` starts the program at that message.
 #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "`serve` passes it on a Mac"))]
@@ -26,40 +27,6 @@ const NOT_ITS_REQUIREMENT: &str = "the key holder does not satisfy its requireme
 const CLOSED_BEFORE_THE_VERSION: &str = "the key holder closed the connection before the version reply";
 const NOT_A_FRAME: &str = "the key holder sent a message that is not one frame";
 const ANOTHER_ERROR: &str = "libxpc gave an error on the connection before the version reply";
-
-/// Why a connection ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum End {
-    /// `XPC_ERROR_CONNECTION_INVALID`: the name is not served, or the connection is cancelled.
-    Invalid,
-    /// `XPC_ERROR_CONNECTION_INTERRUPTED`: the program at the other end ended or let the connection go.
-    Interrupted,
-    /// `XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT`: what arrived is from a sender the requirement does not hold of.
-    Requirement,
-    /// A message that is not a dictionary of one member `frame` holding exactly one frame.
-    NotAFrame,
-    /// An error pledge has no name for.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only libxpc gives it"))]
-    Other,
-    /// pledge cancelled it.
-    Ours,
-}
-
-/// What the event handler of a connection is given.
-pub(crate) enum Event<'a> {
-    /// A message that is a dictionary whose one member `frame` is data: those bytes.
-    Data(&'a [u8]),
-    /// An error, or a message of another form.
-    End(End),
-}
-
-/// A connection to a Mach service, as pledge uses one.
-pub(crate) trait Connection: Send + Sync {
-    /// Sends one message, a dictionary whose one member `frame` is the data `frame`.
-    fn send(&self, frame: &[u8]);
-    /// Ends the connection; nothing sent later is delivered.
-    fn cancel(&self);
-}
 
 /// What pledge needs of a Mac for the service.
 pub(crate) trait System {
@@ -131,21 +98,6 @@ impl Write for Outgoing {
     }
 }
 
-/// What pledge demands of the holder: a Developer ID Application certificate of `team`, pledge's own, and the
-/// holder's identifier. Neither string can end the quotes it stands in: `config.json` takes only an identifier
-/// ([`crate::config::is_code_identifier`]), and `team` passed [`is_team`].
-fn requirement(team: &str, identifier: &str) -> String {
-    format!(
-        "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate \
-         leaf[subject.OU] = \"{team}\" and identifier \"{identifier}\""
-    )
-}
-
-/// A team identifier: ten capital letters or digits, as the holder takes it (`mac/src/BuildSignature.swift`).
-fn is_team(team: &str) -> bool {
-    team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
 /// A client of the holder behind the service `name`, with the version agreed within `within`.
 fn connect(system: &dyn System, name: &str, requirement: &str, within: Duration) -> Result<HolderClient<Outgoing>> {
     let stops = |why: &str| Error::Holder(format!("key_holder_service in config.json: {name}: {why}"));
@@ -185,8 +137,15 @@ fn connect(system: &dyn System, name: &str, requirement: &str, within: Duration)
 /// [`Error::Refused`] for a pledge that no team signed; [`Error::Holder`], naming the service, if it is not there,
 /// does not satisfy the requirement, gives no version reply within `within`, or does not agree.
 pub(crate) fn start(system: &dyn System, identifier: &str, within: Duration) -> Result<Holders> {
-    let team = system.own_team().filter(|team| is_team(team)).ok_or_else(|| Error::Refused(NEEDS_A_TEAM.to_owned()))?;
-    let requirement = requirement(&team, identifier);
+    // What pledge demands of the holder: a Developer ID Application certificate of its own team and the holder's
+    // identifier. Neither string can end the quotes it stands in (`p_ermit::xpc::developer_id_requirement`).
+    let team = system
+        .own_team()
+        .filter(|team| p_ermit::xpc::is_team(team))
+        .ok_or_else(|| Error::Refused(NEEDS_A_TEAM.to_owned()))?;
+    let requirement = p_ermit::xpc::developer_id_requirement(&team, identifier).ok_or_else(|| {
+        Error::Holder(format!("key_holder_service in config.json: {identifier}: not a code identifier"))
+    })?;
     let asking = connect(system, &format!("{identifier}.asking"), &requirement, within)?;
     let quiet = connect(system, &format!("{identifier}.automatic"), &requirement, within)?;
     Ok(Holders::two(Box::new(asking), Box::new(quiet)))

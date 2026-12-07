@@ -1,12 +1,15 @@
 #!/bin/sh
 # Tests of the three scripts the package of a release runs as root (crates/p-ledge/mac/package: preinstall, postinstall,
-# uninstall.sh), on any machine, against a model of launchctl, stat, id and pkgutil that writes down its calls:
+# uninstall.sh), on any machine, against a model of launchctl, stat, id, pkgutil, tccutil, tmutil, umount and plutil that
+# writes down the calls that change something:
 #   sh ci/package/tests/scripts-test.sh
 # What it protects: pledge serve is loaded after the key holder's two services and ended before them, a script that cannot
 # load or end something still ends with status 0 (the installation never fails for it), nobody at the console means no call
-# to launchctl, and the removal takes the property list of pledge serve away with the others. WHAT THIS DOES NOT TEST: that
+# to the person's launchctl domain, and the removal takes the property list of pledge serve away with the others. preserve's
+# snapshot helper, a daemon of the system, is loaded, ended and removed whoever is logged in. WHAT THIS DOES NOT TEST: that
 # launchctl on a Mac takes these arguments and loads what the property lists name; that is the hand run, hand-test/package-run.sh.
-# Each script runs as a copy in which the paths of the system (the PATH line, /Library/LaunchAgents, /usr/local) lie in a
+# Nor the removal of the snapshots a helper's record names: the hand checks of the helper's record.
+# Each script runs as a copy in which the paths of the system (the PATH line, /Library, /usr/local, /private/var) lie in a
 # directory of its own; it writes only there, in a directory under $TMPDIR that it removes at the end.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,6 +23,8 @@ same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', wanted '$3'";
 
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
+PRESERVE=de.c-it-work.procession.preserve
+PRESERVE_HELPER=$PRESERVE.helper
 
 # The model: what each script finds first on its PATH.
 mkdir "$T/bin" || exit 2
@@ -39,16 +44,19 @@ cat > "$T/bin/id" <<'FAKE'
 #!/bin/sh
 echo "${WHO:-0}"
 FAKE
-cat > "$T/bin/pkgutil" <<'FAKE'
-#!/bin/sh
-echo "pkgutil $*" >> "$MODEL/calls"
-FAKE
-chmod 0755 "$T/bin/launchctl" "$T/bin/stat" "$T/bin/id" "$T/bin/pkgutil"
+# The scripts' PATH ends in /usr/bin and /bin, where a Mac has the real ones: each tool they call that changes the system
+# is in the model, so that a run on a Mac reaches none of them.
+for tool in pkgutil tccutil tmutil umount plutil; do
+  printf '#!/bin/sh\necho "%s $*" >> "$MODEL/calls"\n' "$tool" > "$T/bin/$tool" || exit 2
+done
+chmod 0755 "$T"/bin/*
 
 # prepare: a fresh model with the files a package puts there.
 prepare() {
   MODEL=$T/model; rm -rf "$MODEL"
-  mkdir -p "$MODEL/LaunchAgents" "$MODEL/bin" "$MODEL/libexec/pledge/pledge-key-holder.app" || exit 2
+  mkdir -p "$MODEL/LaunchAgents" "$MODEL/LaunchDaemons" "$MODEL/bin" "$MODEL/libexec/pledge/pledge-key-holder.app" \
+    "$MODEL/libexec/preserve" || exit 2
+  : > "$MODEL/LaunchDaemons/$PRESERVE_HELPER.plist"; : > "$MODEL/libexec/preserve/preserve-helper"
   : > "$MODEL/calls"
   for label in "$HOLDER.asking" "$HOLDER.automatic" "$SERVE"; do : > "$MODEL/LaunchAgents/$label.plist"; done
   : > "$MODEL/bin/pledge"; : > "$MODEL/bin/pact"; : > "$MODEL/bin/preserve"; : > "$MODEL/libexec/pledge/pledge-dialog"
@@ -58,6 +66,8 @@ prepare() {
 # script NAME: a copy of the package's script with the system's paths moved into the model.
 script() {
   sed -e "s|^PATH=.*|PATH=$T/bin:/usr/bin:/bin|" -e "s|/Library/LaunchAgents|$MODEL/LaunchAgents|g" \
+    -e "s|/Library/LaunchDaemons|$MODEL/LaunchDaemons|g" -e "s|/usr/local/libexec/preserve|$MODEL/libexec/preserve|g" \
+    -e "s|/private/var/|$MODEL/var/|g" \
     -e "s|^LIBEXEC=.*|LIBEXEC=$MODEL/libexec/pledge|" -e "s|/usr/local/bin|$MODEL/bin|g" "$PKG/$1" > "$MODEL/$1" || exit 2
 }
 # run NAME: runs it; its words in $MODEL/out, its status in $RC.
@@ -66,8 +76,9 @@ calls() { sed 's/^launchctl //' "$MODEL/calls" | tr '\n' ';'; }
 
 echo "== postinstall"
 prepare; FAIL_LOAD=''; export FAIL_LOAD; run postinstall
-same "loads the holder's two services and then pledge serve, each after ending an earlier one, and exits 0" "$RC $(calls)" \
-  "0 bootout gui/501/$HOLDER.asking;bootstrap gui/501 $MODEL/LaunchAgents/$HOLDER.asking.plist;bootout gui/501/$HOLDER.automatic;bootstrap gui/501 $MODEL/LaunchAgents/$HOLDER.automatic.plist;bootout gui/501/$SERVE;bootstrap gui/501 $MODEL/LaunchAgents/$SERVE.plist;"
+HELPER_LOADED="bootout system/$PRESERVE_HELPER;bootstrap system $MODEL/LaunchDaemons/$PRESERVE_HELPER.plist;"
+same "loads the snapshot helper, the holder's two services and then pledge serve, each after ending an earlier one, and exits 0" "$RC $(calls)" \
+  "0 ${HELPER_LOADED}bootout gui/501/$HOLDER.asking;bootstrap gui/501 $MODEL/LaunchAgents/$HOLDER.asking.plist;bootout gui/501/$HOLDER.automatic;bootstrap gui/501 $MODEL/LaunchAgents/$HOLDER.automatic.plist;bootout gui/501/$SERVE;bootstrap gui/501 $MODEL/LaunchAgents/$SERVE.plist;"
 grep -q "loaded $SERVE for the user 501" "$MODEL/out" && ok "it says that pledge serve was loaded" || bad "no line that pledge serve was loaded"
 prepare; rm "$MODEL/LaunchAgents/$SERVE.plist"; FAIL_LOAD=''; run postinstall
 same "a property list that is not there is said, the others are loaded, and the status is 0" "$RC $(calls | grep -c "$SERVE")" "0 0"
@@ -77,14 +88,14 @@ same "a load that fails is no failure of the installation" "$RC" 0
 grep -q "could not load $SERVE for the user 501: it loads at the next login" "$MODEL/out" && ok "it says that pledge serve loads at the next login" || bad "no line for the failed load"
 FAIL_LOAD=''; export FAIL_LOAD
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run postinstall
-same "with nobody at the console launchctl is not called and the status is 0" "$RC [$(calls)]" "0 []"
+same "with nobody at the console only the snapshot helper is loaded and the status is 0" "$RC $(calls)" "0 $HELPER_LOADED"
 unset CONSOLE_USER
 
 echo "== preinstall"
 prepare; run preinstall
-same "ends pledge serve before the key holder's two services" "$RC $(calls)" "0 bootout gui/501/$SERVE;bootout gui/501/$HOLDER.asking;bootout gui/501/$HOLDER.automatic;"
+same "ends the snapshot helper, then pledge serve before the key holder's two services" "$RC $(calls)" "0 bootout system/$PRESERVE_HELPER;bootout gui/501/$SERVE;bootout gui/501/$HOLDER.asking;bootout gui/501/$HOLDER.automatic;"
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run preinstall
-same "with nobody at the console nothing is ended" "$RC [$(calls)]" "0 []"
+same "with nobody at the console only the snapshot helper is ended" "$RC $(calls)" "0 bootout system/$PRESERVE_HELPER;"
 unset CONSOLE_USER
 
 echo "== uninstall.sh"
@@ -92,12 +103,13 @@ prepare; WHO=501; export WHO; run uninstall.sh
 same "not as root it stops with status 2 and touches nothing" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') [$(calls)]" "2 3 []"
 WHO=0; export WHO
 prepare; run uninstall.sh
-same "ends pledge serve before the holder's two services" "$RC $(calls | sed 's/pkgutil.*//')" "0 bootout gui/501/$SERVE;bootout gui/501/$HOLDER.asking;bootout gui/501/$HOLDER.automatic;"
+same "ends the snapshot helper, resets Full Disk Access of the two, then ends pledge serve before the holder's two services" "$RC $(calls | sed 's/pkgutil.*//')" "0 bootout system/$PRESERVE_HELPER;tccutil reset SystemPolicyAllFiles $PRESERVE;tccutil reset SystemPolicyAllFiles $PRESERVE_HELPER;bootout gui/501/$SERVE;bootout gui/501/$HOLDER.asking;bootout gui/501/$HOLDER.automatic;"
 same "removes all three property lists" "$(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ')" 0
+same "removes the snapshot helper, its property list and its directory" "$(ls "$MODEL/LaunchDaemons" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/preserve" ] && echo there || echo gone)" "0 gone"
 same "removes the programs and the holder and the dialog, and the directory of pledge" "$(ls "$MODEL/bin" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/pledge" ] && echo there || echo gone)" "0 gone"
 grep -q "pledge package: removed" "$MODEL/out" && ok "it says that the package is removed" || bad "no line that the package is removed"
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run uninstall.sh
-same "with nobody at the console the property lists still go and nothing is ended" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') $(calls | grep -c bootout)" "0 0 0"
+same "with nobody at the console the property lists still go and nothing of a person is ended" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') [$(calls | tr ';' '\n' | grep 'bootout gui')]" "0 0 []"
 unset CONSOLE_USER
 
 if [ "$FAILED" = 0 ]; then echo "all as expected"; exit 0; fi

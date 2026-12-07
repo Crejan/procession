@@ -29,7 +29,13 @@ What may be trusted on a Unix system, checked the same way by every program that
   group, mode 0660, and a last look at the file that refuses anything but a socket of this process's uid, of that
   group, mode 0660. The bind and the cleanup after a refusal stay with the caller.
 
-libc only by default. Unix only (except `text`, which is portable). Minimum Rust 1.91.
+- **libxpc on a Mac** (`p_ermit::xpc`): a client of a Mach service with a code signing requirement on its peer, a
+  listener that gives every connection that requirement and reads the peer's user from the connection, the team of
+  the program's own signature, and `developer_id_requirement`, the one text of the requirement (pledge's key holder
+  and preserve's snapshot helper). The calls into libxpc build for macOS only (`block2`, only there); the events, the
+  connection and the requirement's text are on every system, so that what uses them is tested against a model.
+
+libc only by default (macOS adds `block2` for `p_ermit::xpc`). Unix only (except `text`, which is portable). Minimum Rust 1.91.
 
 ## Use
 

@@ -15,7 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
 use p_reserve_core::marker::{Job, JobKind};
-use p_reserve_core::{Outcome, Pair, Run};
+use p_reserve_core::snapshot::fda::{self, Access};
+use p_reserve_core::snapshot::machine::Machine;
+use p_reserve_core::snapshot::source;
+use p_reserve_core::{Cause, Outcome, Pair, Run};
 use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, read_secret};
@@ -96,6 +99,12 @@ struct PairRecord<'a> {
     unreadable: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<&'a str>,
+    /// Where the tree was read from: `snapshot` of the helper, or `live`. Only for a pair that stored a snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read: Option<&'static str>,
+    /// Why the pair failed, where the outcome alone does not say (`no-full-disk-access`, `helper-refused`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -162,13 +171,43 @@ struct Done {
     pair: Pair,
     run: Run,
     snapshot: Option<String>,
+    /// `snapshot` or `live`, for a pair that stored a snapshot.
+    read: Option<&'static str>,
     /// The engine's own words, for stderr in text output only.
     detail: Option<String>,
 }
 
+/// What a pair that stored a snapshot did.
+pub(crate) struct Backed {
+    pub(crate) summary: BackupSummary,
+    from_snapshot: bool,
+    /// Words for stderr: a snapshot that was wanted and not had, or a hold that was not released.
+    pub(crate) note: Option<String>,
+}
+
+/// A pair that stored no snapshot: how its run ends in the ledger, and the words for stderr.
+pub(crate) struct Stopped {
+    pub(crate) run: Run,
+    detail: String,
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Stopped {
+        Stopped { run: Run::ended(failure.outcome), detail: failure.detail }
+    }
+}
+
 /// Back up one source into one target. The repository is opened for this pair alone: an engine's index does not hold
-/// what its own backup stored, so a second pair through it would store its blobs again.
-pub(crate) fn back_up(config: &Config, pair: &Pair) -> Result<BackupSummary, Failure> {
+/// what its own backup stored, so a second pair through it would store its blobs again. On a Mac a source on the
+/// Data volume is read from a snapshot the root helper mounts and recorded under its own path, and the hold is
+/// released when the backup has ended, whatever it was. A Mac's backup without Full Disk Access has gaps the person
+/// did not choose: it does not start (a ledger entry `failed`, cause `no-full-disk-access`). A check that cannot tell
+/// does not stop it; the caller says so. `run` and the daemon's jobs both come through here.
+pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result<Backed, Stopped> {
+    if machine.access == Some(Access::Missing) {
+        let detail = "the backup did not start".to_owned();
+        return Err(Stopped { run: Run::failed_because(Cause::NoFullDiskAccess), detail });
+    }
     let source = config
         .source(&pair.source)
         .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
@@ -177,7 +216,28 @@ pub(crate) fn back_up(config: &Config, pair: &Pair) -> Result<BackupSummary, Fai
         .ok_or_else(|| plain(format!("no target called {:?} in the configuration", pair.target)))?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     let engine = crate::repo::engine(target, &password)?;
-    Ok(engine.backup(&source.path, std::slice::from_ref(&source.name))?)
+    // After the repository is open, so that the snapshot is as fresh as the backup that reads it.
+    let (reading, fallback) =
+        source::plan(&source.path, source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
+            .map_err(|why| Stopped { run: Run::failed_because(why.cause()), detail: why.to_string() })?;
+    let mut note = fallback.map(|why| format!("{why}; the tree is read live, as its configuration allows"));
+    let stored = engine.backup_as(&reading.tree, &source.path, std::slice::from_ref(&source.name));
+    if let Some(hold) = &reading.hold
+        && let Err(why) = machine.helper.release(hold)
+    {
+        note = Some(format!("{why}; the snapshot is released when this run's connection ends"));
+    }
+    let from_snapshot = reading.from_snapshot();
+    Ok(Backed { summary: stored.map_err(Failure::from)?, from_snapshot, note })
+}
+
+/// The words for stderr of a pair that stored nothing: what the cause means where it has an explanation, and the
+/// detail of the failure.
+pub(crate) fn run_words(stopped: &Stopped) -> String {
+    match stopped.run.cause.and_then(fda::explain) {
+        Some(explained) => format!("{}: {explained}", stopped.detail),
+        None => stopped.detail.clone(),
+    }
 }
 
 /// Run the verb; returns the process exit code.
@@ -190,7 +250,7 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
         }
     };
     let result = match verb {
-        Verb::Run => backups(&options, out, err),
+        Verb::Run => backups(&options, &Machine::system(), out, err),
         Verb::Reprovision => reprovision(&options, out),
     };
     match result {
@@ -211,7 +271,7 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     }
 }
 
-fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
@@ -223,14 +283,25 @@ fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Res
     let job = session.job(JobKind::Backup, pairs.clone());
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let mut done = Vec::new();
+    if machine.access == Some(Access::Unknown) {
+        let _ = writeln!(err, "preserve run: Full Disk Access could not be checked; the run goes on");
+    }
     for pair in pairs {
-        let (run, snapshot, detail) = match back_up(&session.config, &pair) {
-            Ok(summary) => (summary.run(), Some(summary.snapshot.clone()), None),
-            Err(failure) => (Run::ended(failure.outcome), None, Some(failure.detail)),
+        let (run, snapshot, read, detail) = match back_up(&session.config, &pair, machine) {
+            Ok(backed) => (
+                backed.summary.run(),
+                Some(backed.summary.snapshot.clone()),
+                Some(if backed.from_snapshot { "snapshot" } else { "live" }),
+                backed.note,
+            ),
+            Err(stopped) => {
+                let words = run_words(&stopped);
+                (stopped.run, None, None, Some(words))
+            }
         };
         // After every pair: a run that dies keeps what it had done, and the marker names the rest.
         session.books.record(pair.clone(), run, SystemTime::now()).map_err(|e| plain(e.to_string()))?;
-        done.push(Done { pair, run, snapshot, detail });
+        done.push(Done { pair, run, snapshot, read, detail });
     }
     marker.end().map_err(|e| plain(e.to_string()))?;
     let worst = Outcome::worst(done.iter().map(|d| d.run.outcome)).unwrap_or(Outcome::Ok);
@@ -255,14 +326,18 @@ fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Res
                 added_bytes: d.run.added_bytes,
                 unreadable: d.run.unreadable,
                 snapshot: d.snapshot.as_deref(),
+                read: d.read,
+                cause: d.run.cause.map(Cause::name),
             })
             .collect();
         emit(out, "run", Body { outcome: worst.name(), pairs }).map_err(io)?;
     } else {
         for d in &done {
+            let cause = d.run.cause.map_or(String::new(), |cause| format!(" [{}]", cause.name()));
+            let read = if d.read == Some("snapshot") { ", read from a snapshot" } else { "" };
             writeln!(
                 out,
-                "{} -> {}: {} ({} bytes added, {} files unreadable)",
+                "{} -> {}: {}{cause} ({} bytes added, {} files unreadable{read})",
                 d.pair.source,
                 d.pair.target,
                 d.run.outcome.name(),
@@ -328,4 +403,199 @@ fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
         writeln!(out, "{}: {state}", target.name).map_err(io)?;
     }
     Ok(0)
+}
+
+/// `run` on a model of a Mac: a volume that is a directory, a helper that mounts a directory of what the files were at
+/// the snapshot, and Full Disk Access as the test says. The repository is a real one on the local disk.
+#[cfg(all(test, feature = "engine-tests"))]
+mod snapshot_tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use p_reserve_core::engine::Engine;
+    use p_reserve_core::rustic::{Location, Reprovisioned, RusticEngine, reprovision};
+    use p_reserve_core::snapshot::protocol::{Code, Hold};
+    use p_reserve_core::snapshot::source::{HelperError, SnapshotHelper};
+    use p_reserve_core::textfile::Textfile;
+
+    use super::*;
+
+    const PASSWORD: &str = "pw-for-the-snapshot-test";
+    const THEN: &str = "as it was at the snapshot\n";
+    const NOW: &str = "as it is now\n";
+
+    /// Mounts a directory that holds `Users/a/<name>/doc.txt` as it was for each of `trees`, unless it is told to
+    /// refuse.
+    struct Model {
+        mounts: PathBuf,
+        refuse: Option<HelperError>,
+        trees: Vec<String>,
+        calls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl SnapshotHelper for Model {
+        fn take(&self) -> Result<Hold, HelperError> {
+            self.calls.borrow_mut().push("take".to_owned());
+            if let Some(why) = &self.refuse {
+                return Err(why.clone());
+            }
+            let mount = self.mounts.join("1");
+            fs::create_dir_all(&mount).unwrap();
+            for name in &self.trees {
+                fs::create_dir_all(mount.join("Users/a").join(name)).unwrap();
+                fs::write(mount.join("Users/a").join(name).join("doc.txt"), THEN).unwrap();
+            }
+            Ok(Hold { number: 1, path: mount.to_string_lossy().into_owned() })
+        }
+
+        fn release(&self, hold: &Hold) -> Result<(), HelperError> {
+            self.calls.borrow_mut().push(format!("release {}", hold.number));
+            Ok(())
+        }
+    }
+
+    struct World {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        volume: PathBuf,
+        options: Options,
+        names: Vec<String>,
+        calls: Rc<RefCell<Vec<String>>>,
+    }
+
+    fn write_mode(path: &Path, text: &str, mode: u32) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    impl World {
+        /// `sources`: name and the `snapshot` setting of each source, every one a tree `Users/a` of the volume with
+        /// its own name below it; every source is paired with the one target.
+        fn new(sources: &[(&str, &str)]) -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let volume = root.join("vol");
+            let mut text = format!("ledger = \"{}\"\n\n", root.join("state/ledger.prom").display());
+            for (name, mode) in sources {
+                let path = volume.join("Users/a").join(name);
+                fs::create_dir_all(&path).unwrap();
+                fs::write(path.join("doc.txt"), NOW).unwrap();
+                text.push_str(&format!(
+                    "[[source]]\nname = \"{name}\"\npath = \"{}\"\nsnapshot = \"{mode}\"\n\n",
+                    path.display()
+                ));
+                text.push_str(&format!("[[pair]]\nsource = \"{name}\"\ntarget = \"good\"\n\n"));
+            }
+            write_mode(&root.join("good.pw"), &format!("{PASSWORD}\n"), 0o600);
+            text.push_str(&format!(
+                "[[target]]\nname = \"good\"\nrepository = \"{}\"\npassword_file = \"{}\"\n",
+                root.join("repo").display(),
+                root.join("good.pw").display()
+            ));
+            let config = root.join("p-reserve.toml");
+            write_mode(&config, &text, 0o644);
+            let location = Location::local(root.join("repo").to_str().unwrap());
+            assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
+            let options = Options { config, ledger: None, json: true, target: None };
+            World {
+                _dir: dir,
+                root,
+                volume,
+                options,
+                names: sources.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                calls: Rc::default(),
+            }
+        }
+
+        /// A machine whose helper mounts under `run/501`; its mount holds the trees of the sources, as they were, if
+        /// `with_trees`.
+        fn machine(&self, access: Option<Access>, refuse: Option<HelperError>, with_trees: bool) -> Machine {
+            let mounts = self.root.join("run/501");
+            let trees = if with_trees { self.names.clone() } else { Vec::new() };
+            Machine {
+                access,
+                helper: Box::new(Model { mounts: mounts.clone(), refuse, trees, calls: Rc::clone(&self.calls) }),
+                volume: self.volume.clone(),
+                mounts,
+            }
+        }
+
+        fn run(&self, machine: &Machine) -> (u8, serde_json::Value) {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = match backups(&self.options, machine, &mut out, &mut err) {
+                Ok(code) => code,
+                Err(failure) => panic!("{}: {}", failure.outcome.name(), failure.detail),
+            };
+            (code, serde_json::from_slice(&out).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out))))
+        }
+
+        fn engine(&self) -> RusticEngine {
+            let location = Location::local(self.root.join("repo").to_str().unwrap());
+            RusticEngine::open(&location, PASSWORD).unwrap()
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn a_source_on_the_volume_is_backed_up_from_the_snapshot_under_its_own_path_and_the_hold_is_released() {
+        let w = World::new(&[("a", "required")]);
+        let machine = w.machine(Some(Access::Granted), None, true);
+        let (code, j) = w.run(&machine);
+        assert_eq!((code, j["outcome"].as_str()), (0, Some("ok")), "{j}");
+        assert_eq!(j["pairs"][0]["read"], "snapshot");
+        assert_eq!(w.calls(), ["take", "release 1"]);
+        let source = w.volume.join("Users/a/a");
+        let snapshots = w.engine().snapshots().unwrap();
+        assert_eq!(snapshots[0].paths, [source.to_str().unwrap()], "never the mount's path");
+        let into = w.root.join("restored");
+        w.engine().restore("latest", source.to_str().unwrap(), &into).unwrap();
+        assert_eq!(fs::read_to_string(into.join("doc.txt")).unwrap(), THEN, "what the snapshot held, not what is now");
+    }
+
+    #[test]
+    fn without_full_disk_access_no_pair_starts_the_helper_is_not_asked_and_the_ledger_names_why() {
+        let w = World::new(&[("a", "required"), ("b", "preferred")]);
+        let machine = w.machine(Some(Access::Missing), None, true);
+        let (code, j) = w.run(&machine);
+        assert_eq!((code, j["outcome"].as_str()), (3, Some("failed")), "{j}");
+        for pair in j["pairs"].as_array().unwrap() {
+            assert_eq!(
+                (pair["outcome"].as_str(), pair["cause"].as_str()),
+                (Some("failed"), Some("no-full-disk-access"))
+            );
+        }
+        assert!(w.calls().is_empty(), "no snapshot was taken");
+        assert!(w.engine().snapshots().unwrap().is_empty(), "nothing was stored");
+        let store = Textfile::new(w.root.join("state/ledger.prom"), p_reserve_core::textfile::DEFAULT_PREFIX).unwrap();
+        let entry = *store.load().unwrap().entry(&Pair::new("a", "good")).unwrap();
+        assert_eq!((entry.last_outcome, entry.last_cause), (Some(Outcome::Failed), Some(Cause::NoFullDiskAccess)));
+    }
+
+    #[test]
+    fn where_the_helper_refuses_a_required_source_fails_with_its_code_a_preferred_one_is_read_live_and_a_hold_is_released_when_the_backup_fails()
+     {
+        let w = World::new(&[("req", "required"), ("pref", "preferred")]);
+        let machine = w.machine(Some(Access::Granted), Some(HelperError::Refused(Code::Busy)), true);
+        let (code, j) = w.run(&machine);
+        let pairs = j["pairs"].as_array().unwrap();
+        assert_eq!(
+            (pairs[0]["outcome"].as_str(), pairs[0]["cause"].as_str()),
+            (Some("failed"), Some("helper-refused"))
+        );
+        assert_eq!((pairs[1]["outcome"].as_str(), pairs[1]["read"].as_str()), (Some("ok"), Some("live")), "{j}");
+        assert_eq!(code, 3);
+
+        // A hold whose mount lacks the tree: the backup fails, and the hold is released all the same.
+        let w = World::new(&[("req", "required")]);
+        let machine = w.machine(Some(Access::Granted), None, false);
+        let (_, j) = w.run(&machine);
+        assert_eq!(j["pairs"][0]["outcome"], "failed", "{j}");
+        assert_eq!(w.calls(), ["take", "release 1"]);
+    }
 }

@@ -104,7 +104,7 @@ case "$TOOL" in
     fails pkgbuild && { echo "stand-in: pkgbuild fails"; exit 1; }
     root=$(after --root "$@"); out=$(last "$@")
     ( cd "$root" && find . -exec stat -f '%Lp %N' {} + | LC_ALL=C sort -k 2 ) > "$FAKE_STATE/payload"
-    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
+    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog usr/local/libexec/preserve/preserve-helper; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
     ls "$(after --scripts "$@")" > "$FAKE_STATE/scripts"
     { echo "name=$(after --sign "$@")"; if has --timestamp "$@"; then echo stamp; fi; } > "$FAKE_STATE/pkg"
     { echo "a package"; cat "$root"/usr/local/bin/*; } > "$out" ;;
@@ -187,7 +187,7 @@ case "$TOOL" in
     fi
     work=$out/.work
     mkdir -p "$work/$name/bin" || exit 1
-    for p in pledge pact preserve; do
+    for p in pledge pact preserve preserve-helper; do
       # shellcheck disable=SC2016
       printf '#!/bin/sh\necho "%s $*" >> "$FAKE_STATE/calls"\necho "%s"\n' "$p" "$says" > "$work/$name/bin/$p"
       chmod 0755 "$work/$name/bin/$p"
@@ -248,6 +248,18 @@ AGENT
 </dict>
 </plist>
 AGENT
+      # The launch daemon of preserve's snapshot helper.
+      mkdir -p "$work/$name/libexec/daemons" || exit 1
+      cat > "$work/$name/libexec/daemons/de.c-it-work.procession.preserve.helper.plist" <<DAEMON
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>de.c-it-work.procession.preserve.helper</string>
+<key>Program</key><string>/usr/local/libexec/preserve/preserve-helper</string>
+</dict>
+</plist>
+DAEMON
       for f in preinstall postinstall uninstall.sh; do printf '#!/bin/sh\necho %s\n' "$f" > "$work/$name/package/$f"; chmod 0755 "$work/$name/package/$f"; done
     fi
     ( cd "$work/$name" && find BUILD-INFO bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1

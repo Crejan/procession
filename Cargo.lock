@@ -3361,6 +3361,7 @@ dependencies = [
 name = "p-ermit"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "libc",
  "serde",
  "serde_json",
@@ -3466,7 +3467,6 @@ name = "p-ledge"
 version = "0.0.0"
 dependencies = [
  "base64",
- "block2",
  "libc",
  "p-act",
  "p-age",

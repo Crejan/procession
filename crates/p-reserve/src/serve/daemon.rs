@@ -21,13 +21,16 @@ use p_reserve_core::engine::BackupSummary;
 use p_reserve_core::marker::{Job, JobKind};
 use p_reserve_core::platform::{Platform, reachable};
 use p_reserve_core::schedule::{Due, Hold, Policy};
-use p_reserve_core::{Ledger, Pair, Run};
+use p_reserve_core::snapshot::fda::Access;
+use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
+use p_reserve_core::{Ledger, Pair};
 use serde_json::{Value, json};
 
 use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
 use crate::config::Config;
 use crate::health::assess_declared;
 use crate::repo::Failure;
+use crate::write::Stopped;
 
 /// The jobs kept in memory once they are finished.
 pub const RECENT_JOBS: usize = 100;
@@ -42,18 +45,30 @@ const TICK: Duration = Duration::from_secs(60);
 
 /// What a job does against a repository. The daemon's own code is the real one ([`Engine`]); a test supplies another.
 pub trait Runner: Send + Sync {
-    /// Back up the source of `pair` into its target: the repository is opened, one snapshot stored.
-    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Failure>;
+    /// Back up the source of `pair` into its target: the repository is opened, one snapshot stored. Where none is, the
+    /// run the ledger records, with its cause.
+    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Stopped>;
     /// Make the repository of `target` where it is proven absent: `initialised` or `exists`.
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure>;
 }
 
 /// The real runner: the commands' own functions.
-pub struct Engine;
+pub struct Engine {
+    /// The machine, asked anew for each backup: the daemon runs for weeks, and Full Disk Access can change under it.
+    pub machine: fn() -> SnapshotMachine,
+}
 
 impl Runner for Engine {
-    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Failure> {
-        crate::write::back_up(config, pair)
+    fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Stopped> {
+        let machine = (self.machine)();
+        if machine.access == Some(Access::Unknown) {
+            log("Full Disk Access could not be checked; the backup goes on");
+        }
+        let backed = crate::write::back_up(config, pair, &machine)?;
+        if let Some(note) = &backed.note {
+            log(&format!("backup {} -> {}: {note}", pair.source, pair.target));
+        }
+        Ok(backed.summary)
     }
 
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure> {
@@ -854,9 +869,10 @@ impl Daemon {
             Plan::Backup(pair) => {
                 let (run, summary) = match self.runner.backup(&self.config, pair) {
                     Ok(summary) => (summary.run(), Some(summary)),
-                    Err(failure) => {
-                        log(&format!("backup {} -> {}: {}", pair.source, pair.target, failure.detail));
-                        (Run::ended(failure.outcome), None)
+                    Err(stopped) => {
+                        let words = crate::write::run_words(&stopped);
+                        log(&format!("backup {} -> {}: {words}", pair.source, pair.target));
+                        (stopped.run, None)
                     }
                 };
                 let recorded = {
@@ -1025,11 +1041,11 @@ mod tests {
     }
 
     impl Runner for Gated {
-        fn backup(&self, _config: &Config, _pair: &Pair) -> Result<BackupSummary, Failure> {
+        fn backup(&self, _config: &Config, _pair: &Pair) -> Result<BackupSummary, Stopped> {
             self.entered.lock().unwrap().send(()).unwrap();
             match self.go.lock().unwrap().recv().unwrap() {
                 Ok(summary) => Ok(summary),
-                Err(()) => Err(crate::repo::plain("the repository said no")),
+                Err(()) => Err(crate::repo::plain("the repository said no").into()),
             }
         }
 
@@ -1084,7 +1100,7 @@ mod tests {
                     check: None,
                 })
                 .into(),
-            source: vec![SourceConfig { name: "home".into(), path: root.join("home") }],
+            source: vec![SourceConfig { name: "home".into(), path: root.join("home"), snapshot: None }],
             ..Config::default()
         };
         let books = crate::write::open_books(&config, None).ok().unwrap();
@@ -1291,6 +1307,22 @@ mod tests {
         assert_eq!(done["outcome"], "not-run");
         let entry = *w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).unwrap();
         assert_eq!(entry.last_outcome, Some(p_reserve_core::Outcome::NotRun));
+    }
+
+    fn without_access() -> SnapshotMachine {
+        SnapshotMachine { access: Some(Access::Missing), ..SnapshotMachine::system() }
+    }
+
+    #[test]
+    fn a_daemons_backup_without_full_disk_access_does_not_start_and_the_ledger_names_why() {
+        let mut w = world();
+        // The real runner on a machine without the grant: it stops before the repository, which is not there.
+        Arc::get_mut(&mut w.daemon).unwrap().runner = Arc::new(Engine { machine: without_access });
+        let mut client = Client::new(&w.daemon);
+        let job = accepted(&client.backup("1", "a"));
+        assert_eq!(client.wait_finished(&job)["outcome"], "failed");
+        let entry = *w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).unwrap();
+        assert_eq!(entry.last_cause, Some(p_reserve_core::Cause::NoFullDiskAccess));
     }
 
     #[test]

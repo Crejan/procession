@@ -35,6 +35,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [porter](../../crates/p-orter/README.md) | - | `crates/p-orter/README.md` |
 | [porter - specification](../../crates/p-orter/SPEC.md) | - | `crates/p-orter/SPEC.md` |
 | [p-reserve - specification](../../crates/p-reserve/SPEC.md) | - | `crates/p-reserve/SPEC.md` |
+| [The snapshot helper's protocol](../../crates/p-reserve/doc/helper-protocol.md) | Explanation | `crates/p-reserve/doc/helper-protocol.md` |
 | [The daemon's socket protocol](../../crates/p-reserve/doc/socket-protocol.md) | Explanation | `crates/p-reserve/doc/socket-protocol.md` |
 | [p-robe - specification](../../crates/p-robe/SPEC.md) | - | `crates/p-robe/SPEC.md` |
 | [Finding what ran for a call](../../crates/p-robe/doc/finding-what-ran.md) | Runbook | `crates/p-robe/doc/finding-what-ran.md` |

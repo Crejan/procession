@@ -22,6 +22,7 @@ pub mod rustic;
 pub mod schedule;
 #[cfg(feature = "engine-rustic")]
 pub mod sftp;
+pub mod snapshot;
 #[cfg(all(feature = "engine-rustic", any(test, feature = "testing")))]
 pub mod testing;
 pub mod text;
