@@ -27,7 +27,7 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [The key holder for a Mac: how it is built and what its tests show](../../crates/p-ledge/doc/holder-for-a-mac.md) | Explanation | `crates/p-ledge/doc/holder-for-a-mac.md` |
 | [The key holder protocol: what pledge and its key holder say to each other](../../crates/p-ledge/doc/holder-protocol.md) | Explanation | `crates/p-ledge/doc/holder-protocol.md` |
 | [pledge on a Mac: where the keys are, and what protects them](../../crates/p-ledge/doc/keys-on-a-mac.md) | Explanation | `crates/p-ledge/doc/keys-on-a-mac.md` |
-| [The package of a release on a Mac: install, the built-in key holder, take away](../../crates/p-ledge/doc/package-on-a-mac.md) | Runbook | `crates/p-ledge/doc/package-on-a-mac.md` |
+| [The package of a release on a Mac: install, the launch agents, the built-in key holder, take away](../../crates/p-ledge/doc/package-on-a-mac.md) | Runbook | `crates/p-ledge/doc/package-on-a-mac.md` |
 | [A person's setup on a Mac from a site bundle, with the key holder](../../crates/p-ledge/doc/setup-on-a-mac.md) | Runbook | `crates/p-ledge/doc/setup-on-a-mac.md` |
 | [The VPN profiles on a Mac: the hand checks M1 to M8](../../crates/p-ledge/doc/vpn-on-a-mac.md) | Runbook | `crates/p-ledge/doc/vpn-on-a-mac.md` |
 | [p-lumber](../../crates/p-lumber/README.md) | - | `crates/p-lumber/README.md` |

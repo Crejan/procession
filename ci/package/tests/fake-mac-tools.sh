@@ -34,6 +34,8 @@
 #   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
 #   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
 #   FAKE_AGENT=other         the property list of the asking agent names another program
+#   FAKE_AGENT=serveother    the property list of pledge serve's agent names another program
+#   FAKE_AGENT=serveargs     the property list of pledge serve's agent gives the program one more argument
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
 TOOL=${0##*/}
@@ -232,6 +234,20 @@ ENT
 </plist>
 AGENT
       done
+      serve=de.c-it-work.procession.pledge.serve; serve_program=/usr/local/bin/pledge; serve_extra=''
+      [ "${FAKE_AGENT:-}" = serveother ] && serve_program=/Users/someone/pledge
+      [ "${FAKE_AGENT:-}" = serveargs ] && serve_extra='<string>--state-dir</string>'
+      cat > "$work/$name/libexec/agents/$serve.plist" <<AGENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>$serve</string>
+<key>Program</key><string>$serve_program</string>
+<key>ProgramArguments</key><array><string>$serve_program</string><string>serve</string>$serve_extra</array>
+</dict>
+</plist>
+AGENT
       for f in preinstall postinstall uninstall.sh; do printf '#!/bin/sh\necho %s\n' "$f" > "$work/$name/package/$f"; chmod 0755 "$work/$name/package/$f"; done
     fi
     ( cd "$work/$name" && find BUILD-INFO bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1

@@ -1,4 +1,4 @@
-# The package of a release on a Mac: install, the built-in key holder, take away
+# The package of a release on a Mac: install, the launch agents, the built-in key holder, take away
 
 *Runbook.*
 
@@ -8,8 +8,9 @@ reached), with the network up. It is the first time the signed and notarized
 package that `ci/package/sign-mac.sh` makes is installed, and the first time a
 `pledge` that has its key holder and its dialog program built in
 ([`../SPEC.md`](../SPEC.md), section 8, "The package's form") starts against
-the services the package loads. It is **built, not run**: nothing of this page
-has run on a Mac.
+the services the package loads, among them `pledge serve` itself as a launch agent
+of the person's session, with no terminal ([`../SPEC.md`](../SPEC.md), section 7). It
+is **built, not run**: nothing of this page has run on a Mac.
 
 It is the package's part of the operator's hand test
 ([`mac-holder-binds-each-request-to-pledge`](../adr/mac-holder-binds-each-request-to-pledge.md),
@@ -54,6 +55,7 @@ TEAM=...
 TAG=...
 COMMIT12=...
 HOLDER_ID=de.c-it-work.procession.pledge.holder
+SERVE_ID=de.c-it-work.procession.pledge.serve
 LIB=/usr/local/libexec/pledge
 R=$(mktemp -d /tmp/pledge-package.XXXXXX)
 mkdir -p $R/state $R/run
@@ -62,8 +64,15 @@ chmod 700 $R $R/state $R/run
 
 `COMMIT12` is the first twelve characters of the release's commit: the script
 takes them from the tag in its checkout. `$R` is the state
-directory and the socket directory of this run: the person's own pledge is not
-touched.
+directory and the socket directory of this run, for the `pledge serve` that
+steps 22 to 29 start. **The launch agent's `pledge serve` (steps 15 to 20 and 30 to 35)
+is the package's own and has no options: it uses the person's own state directory
+and `$TMPDIR/pledge`, as every `pledge` started without options does.** On a Mac
+whose person has used `pledge` there, it opens that state as it is (the record
+gets a line, nothing is made or removed); the steps look at its sockets and its
+process and run no command of `pledge` against it. End a `pledge serve` started in a
+Terminal before the run: it holds the same sockets, and the launch agent then cannot
+run.
 
 ## The steps
 
@@ -71,10 +80,10 @@ touched.
 |---|---|---|
 | 1 | `pkgutil --check-signature $PKG` | `Status: signed by a developer certificate issued by Apple for distribution`, `Developer ID Installer:` and `Signed with a trusted timestamp on:`. **To see**: the line about the notarization, as the Mac words it. **Stop** if the status is another |
 | 2 | `spctl --assess --type install --verbose $PKG` | `accepted` and `source=Notarized Developer ID`. **Stop** if it says rejected |
-| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge` | three times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 25's command) or use another Mac |
+| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge` | three times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
 | 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there |
-| 5 | `sudo grep 'pledge package:' /var/log/install.log` | the scripts' lines of this installation (older ones of earlier installations may stand above), among them `pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user` and `pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user`. **To see**: whether the installer logs a script's output at all; where the lines are not there, steps 13 and 14 show whether the services are loaded |
-| 6 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /usr/local/bin/pledge` | nine lines, each owned by `root` and with no `w` for group or others. **Stop** if the account owns `/usr/local` or `/usr/local/libexec`: `pledge serve` refuses the dialog there; say which |
+| 5 | `sudo grep 'pledge package:' /var/log/install.log` | the scripts' lines of this installation (older ones of earlier installations may stand above), among them `pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user` `pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user` and `pledge package: loaded de.c-it-work.procession.pledge.serve for the user`. **To see**: whether the installer logs a script's output at all; where the lines are not there, steps 13 and 14 show whether the services are loaded |
+| 6 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /usr/local/bin/pledge` | ten lines, each owned by `root` and with no `w` for group or others. **Stop** if the account owns `/usr/local` or `/usr/local/libexec`: `pledge serve` refuses the dialog there; say which |
 | 7 | `codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app` | five times `valid on disk` and five times `satisfies its Designated Requirement` |
 | 8 | `codesign --display --verbose=4 $LIB/pledge-key-holder.app` | `Identifier=` with the holder identifier, `TeamIdentifier=` with the team, `flags=0x10000(runtime)`, `Authority=Developer ID Application:` and a `Timestamp=` |
 | 9 | `codesign --display --verbose=4 $LIB/pledge-dialog` | `Identifier=de.c-it-work.procession.dialog`, the team, `flags=0x10000(runtime)` and a `Timestamp=` |
@@ -83,26 +92,37 @@ touched.
 | 12 | `cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile` | nothing, exit 0: the bundle carries the profile that was given |
 | 13 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `state = not running` and `program = ` with the path of the program inside the bundle in `/usr/local/libexec/pledge`. **To see**: whether the service is loaded here at all: the installer loads it only for the person logged in at the console. If `Could not find service`: the next login loads it; log out and in again, then go on with step 13 |
 | 14 | `launchctl print gui/$(id -u)/$HOLDER_ID.automatic` | as step 13 |
-| 15 | `/usr/local/bin/pledge --version` | `pledge ` and the version, then the release and the commit: `(release` the tag, `built from` the commit's twelve characters |
-| 16 | `/usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | the script runs it in the background. No `config.json` is there. Expect `pledge: use these directories with every command:`, then `pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.`, then `pledge: serving. SSH agent socket:` with a path under `$R/run`. No prompt, no dialog. **Stop** if `pledge serve` ends or never says that it serves; its words say why: `key_holder_service needs a pledge signed by a team`, `the key holder service is not there`, `the key holder does not satisfy its requirement` or `the dialog program built into this pledge:` |
-| 17 | `pgrep -fl pledge-key-holder` | two lines, from `launchd`'s start at pledge's first messages: one ending `pledge-key-holder asking` and one ending `pledge-key-holder automatic` |
-| 18 | `/usr/local/bin/pledge status --state-dir $R/state --socket-dir $R/run` | a line `keys:`, with nothing under it that a key made. No dialog |
-| 19 | `kill $SERVE_PID; sleep 2; pgrep -fl pledge-key-holder` | the script ends the serving pledge. Then no line: a holder ends when the last connection to it ends. **To see**: any line left |
-| 20 | `printf '{"key_holder":"/usr/bin/true"}\n' > $R/state/config.json; chmod 600 $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once, and the words `key_holder in config.json: it names a key holder program` and `config.json cannot turn them off or name others`; never `pledge: serving.` |
-| 21 | `printf '{"key_holder_service":"org.example.other.holder"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once: `key_holder_service in config.json: it names another key holder than the one built in`; never `pledge: serving.` |
-| 22 | `printf '{"dialog":"/usr/bin/true"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once: `dialog in config.json: it names another dialog program than the one built in`; never `pledge: serving.` |
-| 23 | `rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | nothing from the two `bootout`s; then pledge ends and says `the key holder service is not there: it comes with the package`; never `pledge: serving.` and never the warning of the development form: it does not fall back to keys in files. **To see**: the whole line |
-| 24 | `launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist` | no output: the two services are loaded again |
-| 25 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.` |
-| 26 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist` | six times `No such file or directory` |
-| 27 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `Could not find service` |
-| 28 | `pkgutil --pkg-info de.c-it-work.procession.pkg` | `No receipt for 'de.c-it-work.procession.pkg' found at '/'.`: the system forgot the package |
-| 29 | `rm -r $R` | no output |
+| 15 | `launchctl print gui/$(id -u)/$SERVE_ID` | the script looks for up to 40 seconds first: `launchd` starts `pledge serve` at the installation, as the person logged in, with no terminal. Then `state = running`, `program = /usr/local/bin/pledge` and, under `arguments`, the one argument `serve`. **Stop** if it does not run: a `pledge serve` of a Terminal holds the same sockets (end it, then run this again), or the person's `config.json` is refused by the package's pledge; the script then runs `pledge serve` for five seconds with the same defaults and writes what it said, since the job's own words go nowhere. `Could not find service`: nobody was logged in at the console at the installation; log out and in, then run this again |
+| 16 | `lsof -nP -a -p $JOB_PID -U` | the sockets that process holds: `/pledge/agent.sock`, `/pledge/control.sock` and `/pledge/service.sock`. **To see**: that they lie in a directory `pledge` under this Terminal's `$TMPDIR`, where a `pledge` started here looks without options (the script says so where they do not) |
+| 17 | `pgrep -fl pledge-key-holder` | two lines, from `launchd`'s start at `pledge serve`'s first messages: one ending `pledge-key-holder asking` and one ending `pledge-key-holder automatic` |
+| 18 | `launchctl kill SIGTERM gui/$(id -u)/$SERVE_ID` | no output: the serving pledge ends as if it had failed |
+| 19 | `launchctl print gui/$(id -u)/$SERVE_ID` | the script waits up to 60 seconds first. `state = running` again, under another process id than in step 15: the property list has `launchd` start it again after it ended not by its own exit. **To see**: the lines about its end, `last exit code` or `last terminating signal` |
+| 20 | `launchctl bootout gui/$(id -u)/$SERVE_ID; sleep 2; pgrep -fl 'pledge serve'` | no output at all: the job is ended, and no `pledge serve` is left. From here the key holder's two services serve steps 22 to 29 alone |
+| 21 | `/usr/local/bin/pledge --version` | `pledge ` and the version, then the release and the commit: `(release` the tag, `built from` the commit's twelve characters |
+| 22 | `/usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | the script runs it in the background. No `config.json` is there. Expect `pledge: use these directories with every command:`, then `pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.`, then `pledge: serving. SSH agent socket:` with a path under `$R/run`. No prompt, no dialog. **Stop** if `pledge serve` ends or never says that it serves; its words say why: `key_holder_service needs a pledge signed by a team`, `the key holder service is not there`, `the key holder does not satisfy its requirement` or `the dialog program built into this pledge:` |
+| 23 | `pgrep -fl pledge-key-holder` | two lines, from `launchd`'s start at pledge's first messages: one ending `pledge-key-holder asking` and one ending `pledge-key-holder automatic` |
+| 24 | `/usr/local/bin/pledge status --state-dir $R/state --socket-dir $R/run` | a line `keys:`, with nothing under it that a key made. No dialog |
+| 25 | `kill $SERVE_PID; sleep 2; pgrep -fl pledge-key-holder` | the script ends the serving pledge. Then no line: a holder ends when the last connection to it ends. **To see**: any line left |
+| 26 | `printf '{"key_holder":"/usr/bin/true"}\n' > $R/state/config.json; chmod 600 $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once, and the words `key_holder in config.json: it names a key holder program` and `config.json cannot turn them off or name others`; never `pledge: serving.` |
+| 27 | `printf '{"key_holder_service":"org.example.other.holder"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once: `key_holder_service in config.json: it names another key holder than the one built in`; never `pledge: serving.` |
+| 28 | `printf '{"dialog":"/usr/bin/true"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | exit at once: `dialog in config.json: it names another dialog program than the one built in`; never `pledge: serving.` |
+| 29 | `rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | nothing from the two `bootout`s; then pledge ends and says `the key holder service is not there: it comes with the package`; never `pledge: serving.` and never the warning of the development form: it does not fall back to keys in files. **To see**: the whole line |
+| 30 | `launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist` | no output: the three services are loaded again, and `pledge serve` starts at its load (the script looks for it for 40 seconds; **to see** if it does not run, since the next step ends it either way) |
+| 31 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.` |
+| 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist` | seven times `No such file or directory` |
+| 33 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `Could not find service` |
+| 34 | `launchctl print gui/$(id -u)/$SERVE_ID` | `Could not find service`: the removal ended the job of `pledge serve` too |
+| 35 | `pgrep -fl 'pledge serve'` | no output: no `pledge serve` is running |
+| 36 | `pkgutil --pkg-info de.c-it-work.procession.pkg` | `No receipt for 'de.c-it-work.procession.pkg' found at '/'.`: the system forgot the package |
+| 37 | `rm -r $R` | no output |
 
 ## What it leaves
 
-An uninstalled Mac, and a record. The keychain has nothing of this run. A run
-that stops after step 4 uninstalls the package itself (step 25's command), ends
+An uninstalled Mac, and a record. The keychain has nothing of this run. The
+launch agent's `pledge serve` opened the person's own state directory (steps 15
+to 20 and the start in step 30) and left it as it found it, with the lines its
+start put in the record, and `uninstall.sh` removes no state. A run
+that stops after step 4 uninstalls the package itself (step 31's command), ends
 its `pledge serve` and removes `$R`; `--undo` does the same for a run that
 could not, and says what is still there.
 
@@ -118,6 +138,17 @@ could not, and says what is still there.
 - **What an installed holder does when its profile has expired**
   ([the ADR](../adr/mac-holder-binds-each-request-to-pledge.md), "What it leaves
   open").
-- **An installation over an earlier release**: the scripts end the old holder
-  first; no step installs twice.
+- **An installation over an earlier release**: the scripts end the old
+  `pledge serve` and the old holder first; no step installs twice.
+- **A question in the window of the launch agent's `pledge serve`**: the window
+  with pledge's own code is [`dialog-for-a-mac.md`](dialog-for-a-mac.md), and an
+  approval with the package is the person's first steps after it. Whether a
+  window opens from a `pledge serve` that `launchd` started is not shown here.
+- **What the launch agent's `pledge serve` says**: nothing is kept; its
+  standard error goes nowhere. Where it does not run, `launchctl print
+  gui/$(id -u)/$SERVE_ID` says `last exit code`, and `launchctl bootout
+  gui/$(id -u)/$SERVE_ID` followed by `pledge serve` in a Terminal says why;
+  step 15's script does the second where the job does not run.
+- **Another person's login**: the property list lies in `/Library/LaunchAgents`,
+  so `launchd` starts `pledge serve` for every account that logs in at this Mac.
 - **A Mac where the account owns `/usr/local`**: step 6 stops there.

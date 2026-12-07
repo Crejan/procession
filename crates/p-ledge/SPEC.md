@@ -887,7 +887,8 @@ limit, the directory and `--socket-dir`.
   of those held back, never a record entry. `agent.sock` and `control.sock`
   also drop a peer that is another user; `service.sock` takes any user the
   file mode lets in (a service runs under an account of its own).
-- pledge is started as a job of launchd in the person's session.
+- pledge is started as a job of launchd in the person's session. Built: the package's third launch agent
+  (section 8, "The package's form").
 
 **The rule per command and peer** (`src/control_rules.rs`). The program that connects to
 `control.sock` is the connecting process by its own code signature, never one that started it
@@ -1393,7 +1394,13 @@ release. A build from the checkout, a build without a release and any other
 system have neither value, and `config.json` keeps the choice there. The
 package puts the programs there and loads the services
 ([`doc/mvp-install.md`](../../doc/mvp-install.md), "What the package
-installs"). The unsigned archive's `pledge` has the form too, and has no team,
+installs"), among them `pledge serve` itself, a launch agent of the person's
+graphical session (label `de.c-it-work.procession.pledge.serve`, in
+`/Library/LaunchAgents`): `/usr/local/bin/pledge serve` with no options, so with
+the default state and socket directories, started at the load, after the
+holder's two services, and started again by `launchd` ten seconds after it
+ended by anything but a successful exit. Nothing it prints is kept. With the
+window for the questions (above), it needs no terminal. The unsigned archive's `pledge` has the form too, and has no team,
 so it does not start: the archive is what `sign-mac.sh` signs.
 
 **Who the key holder answers** (the same ADR). Only pledge, with no list that

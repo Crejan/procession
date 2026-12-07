@@ -38,6 +38,9 @@ MAC_HOLDER_ID=de.c-it-work.procession.pledge.holder
 MAC_LIBEXEC=/usr/local/libexec/pledge
 MAC_DIALOG=$MAC_LIBEXEC/pledge-dialog
 MAC_HOLDER_PROGRAM=$MAC_LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+# The launch agent that runs `pledge serve` in the person's session: its label, and the pledge the package installs.
+MAC_SERVE_ID=$MAC_CALLER_ID.serve
+MAC_PLEDGE_PROGRAM=/usr/local/bin/pledge
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -57,8 +60,9 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
                 for a release's pledge on a Mac, and only then, both: the team of the Developer ID the release is signed
                 with, and the Developer ID provisioning profile for the App ID of the key holder
                 ($MAC_HOLDER_ID). The archive then also holds the key holder (the bundle with that profile in it, its
-                entitlements), the dialog program and the property lists of the holder's two launch agents, which
-                sign-mac.sh signs and packs; pledge has them built in
+                entitlements), the dialog program, the property lists of the holder's two launch agents and the property
+                list of the launch agent of `pledge serve`, which sign-mac.sh signs and packs; pledge has the holder and
+                the dialog built in
   --offline     pass --offline to cargo (the crates are fetched already)
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
                 archive's name says the system
@@ -328,12 +332,12 @@ if [ -n "$FORM_HOLDER" ]; then
   [ -d "$MAC/package" ] || fail "the commit has no crates/p-ledge/mac/package: the scripts of the package"
   echo "== make program dialog release-agents (crates/p-ledge/mac of the commit, in a copy)"
   make -C "$MAC" program dialog release-agents TEAM_ID="$TEAM" CALLER_ID="$MAC_CALLER_ID" HOLDER_ID="$MAC_HOLDER_ID" \
-    PROFILE="$HOLDER_PROFILE" INSTALLED_PROGRAM="$MAC_HOLDER_PROGRAM" || fail "the key holder and the dialog program were not built"
+    PROFILE="$HOLDER_PROFILE" INSTALLED_PROGRAM="$MAC_HOLDER_PROGRAM" SERVE_ID="$MAC_SERVE_ID" PLEDGE_PROGRAM="$MAC_PLEDGE_PROGRAM" || fail "the key holder and the dialog program were not built"
   LIBEXEC=$WORK/$NAME/libexec
   mkdir "$LIBEXEC" "$LIBEXEC/agents" "$WORK/$NAME/package" || fail "cannot make $LIBEXEC"
   cp -R "$MAC/build/pledge-key-holder.app" "$LIBEXEC/" || fail "cannot copy the key holder's bundle"
   cp "$MAC/build/pledge-key-holder.entitlements" "$MAC/build/pledge-dialog" "$LIBEXEC/" || fail "cannot copy the entitlements and the dialog program"
-  cp "$MAC/build/release/$MAC_HOLDER_ID.asking.plist" "$MAC/build/release/$MAC_HOLDER_ID.automatic.plist" "$LIBEXEC/agents/" \
+  cp "$MAC/build/release/$MAC_HOLDER_ID.asking.plist" "$MAC/build/release/$MAC_HOLDER_ID.automatic.plist" "$MAC/build/release/$MAC_SERVE_ID.plist" "$LIBEXEC/agents/" \
     || fail "cannot copy the property lists of the launch agents"
   cp "$MAC/package/preinstall" "$MAC/package/postinstall" "$MAC/package/uninstall.sh" "$WORK/$NAME/package/" || fail "cannot copy the package's scripts"
   echo "holder: pledge-key-holder.app (identifier $MAC_HOLDER_ID, the profile in it), dialog: pledge-dialog, unsigned" >> "$INFO"

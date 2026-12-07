@@ -1,7 +1,8 @@
 #!/bin/sh
 # The operator's hand test of the package of a release on a Mac as one run: the signed and notarized package that
-# ci/package/sign-mac.sh makes is installed, looked at, started against with the key holder and the dialog built into
-# pledge, and taken away again, with one record of it. ../../doc/package-on-a-mac.md says what each step runs and shows. The
+# ci/package/sign-mac.sh makes is installed, looked at, pledge serve as the launch agent the package loads is looked at and
+# ended, pledge is started against the key holder and the dialog built into it, and the package is taken away again, with
+# one record of it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
 # commands and the expected words are listed below, and --check-pages holds each to the row of its step. It makes no key and
 # removes none. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from crates/p-ledge/mac:
 #   sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
@@ -20,8 +21,9 @@ ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE=$MAC/../doc/package-on-a-mac.md
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
+SERVE_ID=de.c-it-work.procession.pledge.serve
 LIB=/usr/local/libexec/pledge
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29"
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
@@ -42,7 +44,8 @@ words() {
 5.run sudo grep 'pledge package:' /var/log/install.log
 5.asking pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user
 5.automatic pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user
-6.run ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /usr/local/bin/pledge
+5.serve pledge package: loaded de.c-it-work.procession.pledge.serve for the user
+6.run ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /usr/local/bin/pledge
 6.owner root
 7.run codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app
 7.valid valid on disk
@@ -72,37 +75,55 @@ words() {
 13.program program =
 13.missing Could not find service
 14.run launchctl print gui/$(id -u)/$HOLDER_ID.automatic
-15.run /usr/local/bin/pledge --version
-15.says (release
-16.run /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
-16.directories pledge: use these directories with every command:
-16.notice pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
-16.serving pledge: serving. SSH agent socket:
+15.run launchctl print gui/$(id -u)/$SERVE_ID
+15.running state = running
+15.program program = /usr/local/bin/pledge
+15.argument serve
+16.run lsof -nP -a -p $JOB_PID -U
+16.agent /pledge/agent.sock
+16.control /pledge/control.sock
+16.service /pledge/service.sock
 17.run pgrep -fl pledge-key-holder
 17.asking pledge-key-holder asking
 17.automatic pledge-key-holder automatic
-18.run /usr/local/bin/pledge status --state-dir $R/state --socket-dir $R/run
-18.keys keys:
-19.run kill $SERVE_PID; sleep 2; pgrep -fl pledge-key-holder
-20.run printf '{"key_holder":"/usr/bin/true"}\n' > $R/state/config.json; chmod 600 $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
-20.names key_holder in config.json: it names a key holder program
-20.cannot config.json cannot turn them off or name others
-21.run printf '{"key_holder_service":"org.example.other.holder"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
-21.names key_holder_service in config.json: it names another key holder than the one built in
-22.run printf '{"dialog":"/usr/bin/true"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
-22.names dialog in config.json: it names another dialog program than the one built in
-23.run rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
-23.notthere the key holder service is not there: it comes with the package
-24.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist
-25.run sudo sh $LIB/uninstall.sh
-25.removed pledge package: removed.
-26.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist
-26.none No such file or directory
-27.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
-27.gone Could not find service
-28.run pkgutil --pkg-info de.c-it-work.procession.pkg
-28.none No receipt for 'de.c-it-work.procession.pkg' found at '/'.
-29.run rm -r $R
+18.run launchctl kill SIGTERM gui/$(id -u)/$SERVE_ID
+19.run launchctl print gui/$(id -u)/$SERVE_ID
+19.running state = running
+20.run launchctl bootout gui/$(id -u)/$SERVE_ID; sleep 2; pgrep -fl 'pledge serve'
+21.run /usr/local/bin/pledge --version
+21.says (release
+22.run /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+22.directories pledge: use these directories with every command:
+22.notice pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
+22.serving pledge: serving. SSH agent socket:
+23.run pgrep -fl pledge-key-holder
+23.asking pledge-key-holder asking
+23.automatic pledge-key-holder automatic
+24.run /usr/local/bin/pledge status --state-dir $R/state --socket-dir $R/run
+24.keys keys:
+25.run kill $SERVE_PID; sleep 2; pgrep -fl pledge-key-holder
+26.run printf '{"key_holder":"/usr/bin/true"}\n' > $R/state/config.json; chmod 600 $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+26.names key_holder in config.json: it names a key holder program
+26.cannot config.json cannot turn them off or name others
+27.run printf '{"key_holder_service":"org.example.other.holder"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+27.names key_holder_service in config.json: it names another key holder than the one built in
+28.run printf '{"dialog":"/usr/bin/true"}\n' > $R/state/config.json; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+28.names dialog in config.json: it names another dialog program than the one built in
+29.run rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run
+29.notthere the key holder service is not there: it comes with the package
+30.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist
+31.run sudo sh $LIB/uninstall.sh
+31.removed pledge package: removed.
+32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist
+32.none No such file or directory
+33.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
+33.gone Could not find service
+34.run launchctl print gui/$(id -u)/$SERVE_ID
+34.gone Could not find service
+35.run pgrep -fl 'pledge serve'
+36.run pkgutil --pkg-info de.c-it-work.procession.pkg
+36.none No receipt for 'de.c-it-work.procession.pkg' found at '/'.
+37.run rm -r $R
 WORDS
 }
 
@@ -218,7 +239,7 @@ RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/package-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
 
-STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVE_PID='' INSTALLED=0
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVE_PID='' INSTALLED=0 JOB_PID='' OLD_PID=''
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
@@ -298,7 +319,7 @@ must() { [ "$RC" = 0 ] || stop "step $STEP failed (exit $RC): $(said)"; }
 # serve_start: pledge serve in the background; it has to say that it serves within 40 s (launchd starts the holders at its
 # first messages).
 serve_start() {
-  cmd=$(w 16.run)
+  cmd=$(w 22.run)
   say "+ $cmd &"
   : > "$WORK/serve.out"
   # exec: the background process is pledge itself, so that its id is the one to end.
@@ -307,7 +328,7 @@ serve_start() {
   save
   n=0
   while [ "$n" -lt 40 ]; do
-    grep -qF "$(w 16.serving)" "$WORK/serve.out" && break
+    grep -qF "$(w 22.serving)" "$WORK/serve.out" && break
     kill -0 "$SERVE_PID" 2> /dev/null || break
     sleep 1; n=$((n + 1))
   done
@@ -321,6 +342,22 @@ serve_stop() {
   SERVE_PID=''
   save
 }
+
+# -- the launch agent of pledge serve ---------------------------------------------------------------------------------------------
+# job_wait SECONDS OLDPID: looks at the job (launchctl print into $WORK/job) until it runs under a process that is not OLDPID, for
+# at most SECONDS; 0 if it does. launchd starts it at the load and starts it again after ThrottleInterval (10 seconds).
+job_wait() {
+  n=0
+  while :; do
+    launchctl print "gui/$(id -u)/$SERVE_ID" > "$WORK/job" 2>&1
+    pid=$(sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' "$WORK/job" | head -n 1)
+    if grep -q '^[[:space:]]*state = running$' "$WORK/job" && [ -n "$pid" ] && [ "$pid" != "${2:-}" ]; then return 0; fi
+    [ "$n" -lt "$1" ] || return 1
+    sleep 1; n=$((n + 1))
+  done
+}
+# job_pid: the process the last command printed for the job, if it printed one.
+job_pid() { sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' "$WORK/out" | head -n 1; }
 
 # -- the steps -----------------------------------------------------------------------------------------------------------------
 s_1() {
@@ -357,13 +394,13 @@ s_4() {
 s_5() {
   begin 5
   run_tty "$(w 5.run)"
-  has "$(w 5.asking)" && has "$(w 5.automatic)" || see "the scripts' lines are not in the log: $(said)"
+  has "$(w 5.asking)" && has "$(w 5.automatic)" && has "$(w 5.serve)" || see "the scripts' lines are not in the log: $(said)"
   finish
 }
 s_6() {
   begin 6
   run "$(w 6.run)"
-  [ "$(grep -c '^[-d]' "$WORK/out")" = 9 ] || differ "expected nine lines; it said: $(said)"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 10 ] || differ "expected ten lines; it said: $(said)"
   awk -v owner="$(w 6.owner)" '$3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w" { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
   [ ! -s "$WORK/bad" ] || { differ "$(head -n 1 "$WORK/bad")"; stop "a path the package put there, or a directory above it, is not root's alone"; }
   finish
@@ -419,17 +456,30 @@ s_13() { begin 13; service_state 13 asking; finish; }
 s_14() { begin 14; run "$(w 14.run)"; has "$(w 13.missing)" && see "the service automatic is not loaded in this session: $(said)" || { expect "$(w 13.program)$LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; has "$(w 13.idle)" || see "the service automatic is not idle"; }; finish; }
 s_15() {
   begin 15
+  job_wait 40 ''
   run "$(w 15.run)"
-  expect "$(w 15.says) $TAG, built from $COMMIT12)"
+  if ! has "$(w 15.running)"; then
+    differ "the launch agent of pledge serve does not run: $(said)"
+    say "pledge serve processes: $(pgrep -fl 'pledge serve' | tr '\n' ' ')"
+    # The job's own words go nowhere: the same program with the same defaults, for five seconds, says why.
+    launchctl bootout "gui/$(id -u)/$SERVE_ID" > /dev/null 2>&1
+    say "+ /usr/local/bin/pledge serve (five seconds, the defaults)"
+    ( /usr/local/bin/pledge serve < /dev/null > "$WORK/why" 2>&1 & pid=$!; sleep 5; kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null )
+    quote "$WORK/why"
+    stop "pledge serve does not run as the launch agent; a pledge serve of a Terminal holds the same sockets: end it and run this again"
+  fi
+  expect "$(w 15.program)"
+  grep -qE "^[[:space:]]+$(w 15.argument)\$" "$WORK/out" || differ "no argument $(w 15.argument) among its arguments: $(grep -A4 'arguments = ' "$WORK/out" | tr '\n' ' ')"
+  JOB_PID=$(job_pid)
+  [ -n "$JOB_PID" ] || stop "the job has no process id in what launchctl printed"
   finish
 }
 s_16() {
   begin 16
-  [ -n "$R" ] || stop "no state directory"
-  serve_start
-  has "$(w 16.directories)" || differ "no line \"$(w 16.directories)\""
-  has "$(w 16.notice)" || differ "no line \"$(w 16.notice)\""
-  has "$(w 16.serving)" || { differ "pledge did not serve: $(said)"; stop "pledge serve does not serve against the package's holder"; }
+  run "$(w 16.run)"
+  expect "$(w 16.agent)"; expect "$(w 16.control)"; expect "$(w 16.service)"
+  dir=${TMPDIR:-/tmp}; dir=${dir%/}
+  has "$dir/pledge/control.sock" || see "the sockets are not under this Terminal's TMPDIR ($dir/pledge): a pledge started here would not find this one: $(said)"
   finish
 }
 s_17() {
@@ -440,14 +490,59 @@ s_17() {
 }
 s_18() {
   begin 18
+  OLD_PID=$JOB_PID
   run "$(w 18.run)"
-  expect "$(w 18.keys)"
+  expect_silent
   finish
 }
 s_19() {
   begin 19
+  job_wait 60 "$OLD_PID" || differ "launchd did not start pledge serve again within 60 seconds"
+  run "$(w 19.run)"
+  expect "$(w 19.running)"
+  JOB_PID=$(job_pid)
+  { [ -n "$JOB_PID" ] && [ "$JOB_PID" != "$OLD_PID" ]; } || differ "pledge serve does not run under another process than before ($OLD_PID)"
+  see "what the job says of its end: $(grep -E 'last exit|last terminating' "$WORK/out" | tr '\n' ' ')"
+  finish
+}
+s_20() {
+  begin 20
+  run "$(w 20.run)"
+  [ ! -s "$WORK/out" ] || differ "expected no output (not running any more); it said: $(said)"
+  JOB_PID=''
+  finish
+}
+s_21() {
+  begin 21
+  run "$(w 21.run)"
+  expect "$(w 21.says) $TAG, built from $COMMIT12)"
+  finish
+}
+s_22() {
+  begin 22
+  [ -n "$R" ] || stop "no state directory"
+  serve_start
+  has "$(w 22.directories)" || differ "no line \"$(w 22.directories)\""
+  has "$(w 22.notice)" || differ "no line \"$(w 22.notice)\""
+  has "$(w 22.serving)" || { differ "pledge did not serve: $(said)"; stop "pledge serve does not serve against the package's holder"; }
+  finish
+}
+s_23() {
+  begin 23
+  run "$(w 23.run)"
+  expect "$(w 23.asking)"; expect "$(w 23.automatic)"
+  finish
+}
+s_24() {
+  begin 24
+  run "$(w 24.run)"
+  expect "$(w 24.keys)"
+  finish
+}
+s_25() {
+  begin 25
   serve_stop
-  run "sleep 2; $(w 19.run | sed 's/^kill \$SERVE_PID; //')"
+  run "sleep 2; $(w 25.run | sed 's/^kill \$SERVE_PID; //')"
   [ ! -s "$WORK/out" ] || see "a holder is still there two seconds after pledge ended: $(said)"
   finish
 }
@@ -457,57 +552,70 @@ refusing() {
   run "$1"
   expect "$2"
   [ -z "${3:-}" ] || expect "$3"
-  refuse_words "$(w 16.serving)"
+  refuse_words "$(w 22.serving)"
   [ "$RC" != 0 ] || differ "pledge serve ended with status 0"
 }
-s_20() { begin 20; refusing "$(w 20.run)" "$(w 20.names)" "$(w 20.cannot)"; finish; }
-s_21() { begin 21; refusing "$(w 21.run)" "$(w 21.names)"; finish; }
-s_22() { begin 22; refusing "$(w 22.run)" "$(w 22.names)"; finish; }
-s_23() {
-  begin 23
-  run "$(w 23.run)"
-  expect "$(w 23.notthere)"
-  refuse_words "$(w 16.serving)"
+s_26() { begin 26; refusing "$(w 26.run)" "$(w 26.names)" "$(w 26.cannot)"; finish; }
+s_27() { begin 27; refusing "$(w 27.run)" "$(w 27.names)"; finish; }
+s_28() { begin 28; refusing "$(w 28.run)" "$(w 28.names)"; finish; }
+s_29() {
+  begin 29
+  run "$(w 29.run)"
+  expect "$(w 29.notthere)"
+  refuse_words "$(w 22.serving)"
   refuse_words "development form"
-  see "the line pledge said: $(grep -F "$(w 23.notthere)" "$WORK/out" | head -n 1)"
+  see "the line pledge said: $(grep -F "$(w 29.notthere)" "$WORK/out" | head -n 1)"
   finish
 }
-s_24() {
-  begin 24
-  run "$(w 24.run)"
+s_30() {
+  begin 30
+  run "$(w 30.run)"
   expect_silent
+  job_wait 40 '' || see "pledge serve is not running 40 seconds after its load: the removal ends it only if it runs"
   finish
 }
-s_25() {
-  begin 25
+s_31() {
+  begin 31
   say "The removal asks for the password of sudo, if it asks again."
-  run_tty "$(w 25.run)"
-  expect "$(w 25.removed)"
+  run_tty "$(w 31.run)"
+  expect "$(w 31.removed)"
   must
   INSTALLED=0; save
   finish
 }
-s_26() {
-  begin 26
-  run "$(w 26.run)"
-  expect_count 6 "$(w 26.none)"
+s_32() {
+  begin 32
+  run "$(w 32.run)"
+  expect_count 7 "$(w 32.none)"
   finish
 }
-s_27() {
-  begin 27
-  run "$(w 27.run)"
-  expect "$(w 27.gone)"
+s_33() {
+  begin 33
+  run "$(w 33.run)"
+  expect "$(w 33.gone)"
   finish
 }
-s_28() {
-  begin 28
-  run "$(w 28.run)"
-  expect "$(w 28.none)"
+s_34() {
+  begin 34
+  run "$(w 34.run)"
+  expect "$(w 34.gone)"
   finish
 }
-s_29() {
-  begin 29
-  run "$(w 29.run)"
+s_35() {
+  begin 35
+  run "$(w 35.run)"
+  [ ! -s "$WORK/out" ] || differ "a pledge serve is still running; it said: $(said)"
+  finish
+}
+s_36() {
+  begin 36
+  run "$(w 36.run)"
+  expect "$(w 36.none)"
+  finish
+}
+s_37() {
+  begin 37
+  run "$(w 37.run)"
   must
   R=''; save
   finish
@@ -560,7 +668,7 @@ if [ "$MODE" = undo ]; then
   say "== undo"
   if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
   undo
-  if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ]; then
+  if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ]; then
     say "still there: $LIB or the property lists; in Terminal: sudo sh $LIB/uninstall.sh"
     leave 1
   fi
@@ -578,7 +686,7 @@ trap interrupted HUP INT TERM
 } | while IFS= read -r line; do say "$line"; done
 R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
 mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
-export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID LIB R
+export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID LIB R
 STARTED=1
 save
 for n in $PLAN; do

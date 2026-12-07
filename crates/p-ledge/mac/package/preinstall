@@ -1,16 +1,19 @@
 #!/bin/sh
 # Run by the installer as root, before the files of the package are put in place (ci/package/sign-mac.sh makes the package
-# with it). An earlier release's key holder may be running in the session of the person who is logged in: it is told to
-# end, so that the new program is the one launchd starts at the next message of pledge. Nothing here is a failure of the
-# installation; what cannot be done is said, and the new holder is then started with the next login.
-# The labels are the holder identifier and a role (ci/package/package.sh: MAC_HOLDER_ID).
+# with it). An earlier release's pledge serve and key holder may be running in the session of the person who is logged in:
+# they are told to end, pledge serve first, so that the new programs are the ones launchd starts (pledge serve at the
+# installation, the holder at the next message of pledge). Nothing here is a failure of the installation; what cannot be
+# done is said, and the new ones are then started with the next login.
+# The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
+# MAC_SERVE_ID).
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 HOLDER=de.c-it-work.procession.pledge.holder
+SERVE=de.c-it-work.procession.pledge.serve
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)
 case "$USER_ID" in ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: nothing to end"; exit 0 ;; esac
-for role in asking automatic; do
-  if launchctl bootout "gui/$USER_ID/$HOLDER.$role" > /dev/null 2>&1; then
-    echo "pledge package: ended $HOLDER.$role of the user $USER_ID"
+for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic"; do
+  if launchctl bootout "gui/$USER_ID/$label" > /dev/null 2>&1; then
+    echo "pledge package: ended $label of the user $USER_ID"
   fi
 done
 exit 0

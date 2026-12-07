@@ -8,10 +8,11 @@
 #   make agent HOLDER_ID=...   the property lists of its two launch agents for a check by hand,
 #                              build/HOLDER_ID.asking.plist and build/HOLDER_ID.automatic.plist, and
 #                              build/get-task-allow.plist
-#   make release-agents HOLDER_ID=... INSTALLED_PROGRAM=/absolute/path/to/pledge-key-holder
+#   make release-agents HOLDER_ID=... INSTALLED_PROGRAM=/absolute/path/to/pledge-key-holder SERVE_ID=... PLEDGE_PROGRAM=/absolute/path/to/pledge
 #                              build/release/HOLDER_ID.asking.plist and build/release/HOLDER_ID.automatic.plist, the property
-#                              lists of a package's two launch agents, naming the program where the package puts it;
-#                              they write no log file (the holder writes to the unified log as well)
+#                              lists of a package's two launch agents of the holder, naming the program where the package puts
+#                              it, and build/release/SERVE_ID.plist, the launch agent of `pledge serve`; they write no log
+#                              file (the holder writes to the unified log as well; what pledge serve says is not kept)
 #   make fake                  build/pledge-key-holder-fake, with software keys, for the tests
 #   make drive TEAM_ID=... HOLDER_ID=...
 #                              build/pledge-key-holder-drive, which speaks to that team's holder by hand
@@ -37,6 +38,10 @@ HOLDER_ID ?=
 PROFILE ?=
 # The absolute path of the holder's program where a package installs it (make release-agents). There is no default.
 INSTALLED_PROGRAM ?=
+# The label of the launch agent that runs `pledge serve`, and the absolute path of pledge where a package installs it
+# (make release-agents). There is no default.
+SERVE_ID ?=
+PLEDGE_PROGRAM ?=
 
 B = build
 # Every warning is an error but a deprecation: a newer SDK deprecates calls without notice, and nothing builds this on
@@ -119,13 +124,17 @@ agent:
 release-agents:
 	@case '$(HOLDER_ID)' in *[!A-Za-z0-9.-]*) echo 'HOLDER_ID is letters, digits, dots and hyphens'; exit 1 ;; *[A-Za-z]*) ;; *) echo 'HOLDER_ID is required'; exit 1 ;; esac
 	@case '$(INSTALLED_PROGRAM)' in /*[!A-Za-z0-9._/-]*|*..*) echo 'INSTALLED_PROGRAM is letters, digits, . _ - and / only'; exit 1 ;; /*) ;; *) echo 'INSTALLED_PROGRAM is required: an absolute path'; exit 1 ;; esac
+	@case '$(SERVE_ID)' in *[!A-Za-z0-9.-]*) echo 'SERVE_ID is letters, digits, dots and hyphens'; exit 1 ;; *[A-Za-z]*) ;; *) echo 'SERVE_ID is required'; exit 1 ;; esac
+	@case '$(PLEDGE_PROGRAM)' in /*[!A-Za-z0-9._/-]*|*..*) echo 'PLEDGE_PROGRAM is letters, digits, . _ - and / only'; exit 1 ;; /*) ;; *) echo 'PLEDGE_PROGRAM is required: an absolute path'; exit 1 ;; esac
 	@mkdir -p $(B)/release
 	@for role in asking automatic; do \
 		sed -e "s|@SERVICE@|$(HOLDER_ID).$$role|g" -e "s|@ROLE@|$$role|g" -e 's|@PROGRAM@|$(INSTALLED_PROGRAM)|g' \
 			-e 's|@LOG@|/dev/null|g' $(SERVICE)/agent.plist.in > $(B)/release/$(HOLDER_ID).$$role.plist \
 		&& chmod 644 $(B)/release/$(HOLDER_ID).$$role.plist || exit 1; \
 	done
-	@echo 'wrote $(B)/release/$(HOLDER_ID).asking.plist and $(B)/release/$(HOLDER_ID).automatic.plist'
+	@sed -e 's|@SERVICE@|$(SERVE_ID)|g' -e 's|@PROGRAM@|$(PLEDGE_PROGRAM)|g' $(SERVICE)/serve.plist.in > $(B)/release/$(SERVE_ID).plist \
+		&& chmod 644 $(B)/release/$(SERVE_ID).plist || exit 1
+	@echo 'wrote $(B)/release/$(HOLDER_ID).asking.plist, $(B)/release/$(HOLDER_ID).automatic.plist and $(B)/release/$(SERVE_ID).plist'
 
 fake: $(PROGRAM)-fake
 drive: $(PROGRAM)-drive

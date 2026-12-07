@@ -40,6 +40,8 @@ same "the identifier of pledge, which the holder answers" "$(sed -n 's/^MAC_CALL
 same "the directory the package fixes" "$(sed -n 's/^MAC_LIBEXEC=//p' "$PKGSH")" "$(sed -n 's/^LIBEXEC=//p' "$SIGN")"
 same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MAC_LIBEXEC//p' "$PKGSH")" "$(sed -n 's/^HOLDER_PROGRAM=[$]LIBEXEC//p' "$SIGN")"
 same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
+same "the launch agent of pledge serve is pledge's identifier and .serve, in both" "$(sed -n 's/^MAC_SERVE_ID=[$]MAC_CALLER_ID//p' "$PKGSH")" "$(sed -n 's/^SERVE_ID=[$]IDENTIFIERS[.]pledge//p' "$SIGN")"
+same "pledge, which that agent runs, is the same in both" "$(sed -n 's/^MAC_PLEDGE_PROGRAM=//p' "$PKGSH")" "$(sed -n 's/^PLEDGE_PROGRAM=//p' "$SIGN")"
 check "sign-mac.sh looks for the line package.sh writes" grep -qF 'package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog' "$SIGN"
 check "package.sh writes that line" grep -qF 'package form: holder $FORM_HOLDER, dialog $FORM_DIALOG' "$PKGSH"
 
@@ -73,6 +75,7 @@ profile_file "$HP" "pledge holder" "$TEAM" 2099-01-01T00:00:00Z
 profile_file "$T/other-team.provisionprofile" "pledge holder" OTHER12345 2099-01-01T00:00:00Z
 profile_file "$T/expired.provisionprofile" "pledge holder" "$TEAM" 2001-01-01T00:00:00Z
 HOLDER_ID=de.c-it-work.procession.pledge.holder
+SERVE_ID=de.c-it-work.procession.pledge.serve
 LIBEXEC=/usr/local/libexec/pledge
 BIN=$T/bin
 mkdir "$BIN"
@@ -399,9 +402,9 @@ has "pkgbuild: the package's identifier, the place, the owner, the Installer ide
 has "the scripts of the package are the two that load and end the services" "$S/calls" "[--scripts] [$W/scripts]"
 same "and they are the two" "$(tr '\n' ' ' < "$S/scripts")" "postinstall preinstall "
 APP_IN=./usr/local/libexec/pledge/pledge-key-holder.app
-same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the two property lists, and nothing else" \
+same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the three property lists, and nothing else" \
   "$(tr '\n' ';' < "$S/payload")" \
-  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;"
+  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;"
 same "the programs in the package are the signed copies" "$(tr '\n' ';' < "$S/payload-signed")" \
   "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;"
 has "the dialog program is signed under its own identifier, hardened runtime, timestamp" "$S/calls" \
@@ -508,6 +511,10 @@ signable; built "$B" FAKE_ENTITLEMENTS=extra; publish
 stopped "entitlements with one more than the release's three" "are not the release's three"; unsigned "one more entitlement: nothing is signed"
 signable; built "$B" FAKE_AGENT=other; publish
 stopped "a property list that names another program" "does not name the label"; unsigned "another program in a property list: nothing is signed"
+signable; built "$B" FAKE_AGENT=serveother; publish
+stopped "the property list of pledge serve that names another program" "the property list of $SERVE_ID"; unsigned "another program in pledge serve's property list: nothing is signed"
+signable; built "$B" FAKE_AGENT=serveargs; publish
+stopped "the property list of pledge serve that gives it one more argument" "the one argument serve"; unsigned "another argument in pledge serve's property list: nothing is signed"
 signable; BUILT_WITH=$T/other-team.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/other-team.provisionprofile; publish; PROFILE_FILE=''
 stopped "a profile of another team" "is of the team \"OTHER12345\""; unsigned "another team's profile: nothing is signed"
 signable; BUILT_WITH=$T/expired.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/expired.provisionprofile; publish; PROFILE_FILE=''

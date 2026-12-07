@@ -767,6 +767,7 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 | `/usr/local/libexec/pledge/pledge-dialog` | the dialog program, signed under `de.c-it-work.procession.dialog` | root:wheel, 0755 |
 | `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
+| `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit | root:wheel, 0644 |
 
 `pledge` finds the holder through `launchd` by the two service names, and the
 dialog program by the path built into it; it looks at the dialog before it
@@ -776,10 +777,19 @@ Mac that has not been changed; where the person's account owns one of them,
 `pledge serve` stops with the directory named, and the owner of the Mac
 fixes that. The holder runs once per person who is logged in, in that
 person's session, and only when that person's `pledge` sends to it.
+`pledge serve` runs as that third launch agent in the same session, for every
+person who logs in at the Mac, with the state directory and the socket
+directory a `pledge` has without options, so that a person starts nothing in
+Terminal. Its standard output and error are not kept: where it does not run,
+`launchctl print gui/$(id -u)/de.c-it-work.procession.pledge.serve` says why it
+ended last (`last exit code`), and `pledge serve` in a Terminal, after
+`launchctl bootout` of that label, says it in words. A `pledge serve` started
+in a Terminal holds the same sockets, and the launch agent's then cannot run.
 
 At the installation the package's scripts run as root. `preinstall` ends the
-holder of an earlier release in the session of the person logged in at the
-Mac, and `postinstall` loads the two services there
+`pledge serve` and the holder of an earlier release in the session of the person
+logged in at the Mac, and `postinstall` loads the holder's two services there and
+then `pledge serve`, which connects to them as it starts
 (`launchctl bootstrap gui/<uid> <property list>`); where nobody is logged in
 at the console, or loading fails, they say so and the services load at the
 next login. The scripts fail no installation.
@@ -790,8 +800,8 @@ next login. The scripts fail no installation.
 sudo sh /usr/local/libexec/pledge/uninstall.sh
 ```
 
-It ends the two services of the person logged in, removes the two property
-lists, the key holder, the dialog program and the three programs, and makes
+It ends `pledge serve` and the two services of the person logged in, removes the
+three property lists, the key holder, the dialog program and the three programs, and makes
 the system forget the package, and says `pledge package: removed.` It removes
 no key and no state: the person's keys stay in the keychain, where only a
 holder of this identifier reaches them, and pledge's state directory stays.

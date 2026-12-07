@@ -102,7 +102,7 @@ does not register `pact` with it: the script refuses to start where one is there
 | 20 | `$PLEDGE keys retire vpn --state-dir $R/state --socket-dir $R/run` | with a VPN: `retire the VPN key` and the site may be asked by pledge serve or the holder; then `the VPN key is deleted` and, for a profile, `in System Settings` (no profile was written: no certificate was taken), and that an administrator is to be told. Without a VPN: nothing to do |
 | 21 | `$PLEDGE keys list --state-dir $R/state --socket-dir $R/run` | no key of this run is listed and no `vpn` line |
 | 22 | `ls -A $R/state/vpn` | with a VPN: no output (the directory stays, empty) or `No such file or directory`; a file named is something of the VPN key left, and the run stops with the directory kept. Without a VPN: nothing to look at |
-| 23 | `sleep 2; pgrep -fl pledge-key-holder` | the script has ended `pledge serve` first. Then no line: a holder ends when the last connection to it ends. **To see**: any line left |
+| 23 | `sleep 2; pgrep -fl pledge-key-holder` | the script has ended `pledge serve` first. Then no line: a holder ends when the last connection to it ends. **To see**: any line left; with the package installed its launch agent's `pledge serve` holds both holders' connections, so the two lines of `asking` and `automatic` are that one's |
 | 24 | `rm -r $R` | no output |
 
 ## What it leaves
@@ -126,4 +126,5 @@ in the keychain: `--undo` again.
   terminal ([`../SPEC.md`](../SPEC.md), section 4); where `pledge serve` asks
   nothing there, step 10 says so.
 - **A setup again** (the same bundle, the keys kept), and what a person does
-  after it: starting `pledge serve` as a job of `launchd` is not built.
+  after it: the package starts `pledge serve` as a job of `launchd`
+  ([`package-on-a-mac.md`](package-on-a-mac.md), steps 15 to 20).

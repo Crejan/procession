@@ -16,8 +16,8 @@
 #      the dialog program, and the key holder's bundle with its entitlements, whose entitlements and profile are read back
 #   5. pledge --version of the signed copy names TAG
 #   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
-#      program in /usr/local/libexec/pledge, the two property lists of the holder's launch agents in /Library/LaunchAgents,
-#      and the scripts that load them at the installation
+#      program in /usr/local/libexec/pledge, the property lists of the holder's two launch agents and of the launch agent of
+#      `pledge serve` in /Library/LaunchAgents, and the scripts that load them at the installation
 #   7. the notary's Accepted, the staple, Gatekeeper's accepted
 #   8. the digest, taken after the staple, and the line for the site's pin
 #   9. only with --publish: the release mac-TAG with the package and its SHA256SUMS
@@ -36,6 +36,9 @@ IDENTIFIERS=de.c-it-work.procession
 # What the package puts where pledge has it built in (crates/p-ledge/src/package_form.rs); ci/package/package.sh has the same lines
 # (ci/package/tests/run-tests.sh checks that they agree). The holder's code signing identifier is also its App ID's.
 HOLDER_ID=$IDENTIFIERS.pledge.holder
+# The launch agent of `pledge serve` and the pledge it runs (ci/package/package.sh has the same lines).
+SERVE_ID=$IDENTIFIERS.pledge.serve
+PLEDGE_PROGRAM=/usr/local/bin/pledge
 DIALOG_ID=$IDENTIFIERS.dialog
 LIBEXEC=/usr/local/libexec/pledge
 HOLDER_PROGRAM=$LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
@@ -281,7 +284,7 @@ grep -qxF "package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog" "$UNP
   || stop "BUILD-INFO of $NAME.tar.gz does not say \"package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog\": its pledge does not have them built in; build it: $BUILD"
 for f in libexec/pledge-key-holder.app/Contents/Info.plist libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder \
   libexec/pledge-key-holder.app/Contents/embedded.provisionprofile libexec/pledge-key-holder.entitlements libexec/pledge-dialog \
-  libexec/agents/$HOLDER_ID.asking.plist libexec/agents/$HOLDER_ID.automatic.plist \
+  libexec/agents/$HOLDER_ID.asking.plist libexec/agents/$HOLDER_ID.automatic.plist libexec/agents/$SERVE_ID.plist \
   package/preinstall package/postinstall package/uninstall.sh; do
   if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
   grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
@@ -298,6 +301,13 @@ for role in asking automatic; do
     && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = "$role" ] \
     || stop "the property list of $HOLDER_ID.$role in $NAME.tar.gz does not name the label $HOLDER_ID.$role, the program $HOLDER_PROGRAM and the argument $role"
 done
+plist=$UNPACKED/libexec/agents/$SERVE_ID.plist
+[ "$(plutil -extract Label raw -expect string -o - "$plist" 2> /dev/null)" = "$SERVE_ID" ] \
+  && [ "$(plutil -extract Program raw -expect string -o - "$plist" 2> /dev/null)" = "$PLEDGE_PROGRAM" ] \
+  && [ "$(plutil -extract ProgramArguments.0 raw -expect string -o - "$plist" 2> /dev/null)" = "$PLEDGE_PROGRAM" ] \
+  && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = serve ] \
+  && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
+  || stop "the property list of $SERVE_ID in $NAME.tar.gz does not name the label $SERVE_ID, the program $PLEDGE_PROGRAM and the one argument serve"
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
 echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
@@ -382,10 +392,12 @@ for p in $PROGRAMS; do
   chmod 0755 "$BIN/$p" || stop "cannot set the mode of the signed $p"
 done
 # The key holder and the dialog program where pledge has them built in, the property lists where launchd looks, and the
-# scripts that load the two services at the installation and take the package away.
+# scripts that load the three services (the holder's two and pledge serve) at the installation and take the package away.
 cp -X "$WORK/signed/pledge-dialog" "$PAYLOAD_LIBEXEC/pledge-dialog" || stop "cannot copy the signed pledge-dialog"
 cp -R "$WORK/signed/pledge-key-holder.app" "$PAYLOAD_LIBEXEC/pledge-key-holder.app" || stop "cannot copy the signed key holder"
 cp -X "$UNPACKED/package/uninstall.sh" "$PAYLOAD_LIBEXEC/uninstall.sh" || stop "cannot copy uninstall.sh"
+cp -X "$UNPACKED/libexec/agents/$SERVE_ID.plist" "$AGENTS/$SERVE_ID.plist" || stop "cannot copy the property list of pledge serve"
+chmod 0644 "$AGENTS/$SERVE_ID.plist" || stop "cannot set the mode of the property list of pledge serve"
 for role in asking automatic; do
   cp -X "$UNPACKED/libexec/agents/$HOLDER_ID.$role.plist" "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot copy the property list of $role"
   chmod 0644 "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot set the mode of the property list of $role"
@@ -400,7 +412,8 @@ find "$WORK/payload" -type d -exec chmod 0755 {} + || stop "cannot set the modes
 PKG=procession-$TAG-arm64.pkg
 FILE=$WORK/release/$PKG
 # recommended: root:wheel for what goes into the system. The scripts of the package: preinstall ends an earlier release's
-# holder, postinstall loads the two services into the session of the person who is logged in (crates/p-ledge/mac/package).
+# holder and pledge serve, postinstall loads the three services into the session of the person who is logged in
+# (crates/p-ledge/mac/package).
 pkgbuild --root "$WORK/payload" --scripts "$WORK/scripts" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
   --sign "$PKG_IDENTITY" --timestamp "$FILE" > "$LOG/pkgbuild" 2>&1 || stop_with "$LOG/pkgbuild" "pkgbuild did not make the package"
 pkgutil --check-signature "$FILE" > "$LOG/package" 2>&1 || stop_with "$LOG/package" "the signature of the package does not check"

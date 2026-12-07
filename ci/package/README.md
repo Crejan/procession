@@ -158,8 +158,10 @@ there. Unsigned, the archive then also has, beside `bin` and `contrib`:
 libexec/pledge-key-holder.app/            the bundle, with Contents/embedded.provisionprofile (the file given)
 libexec/pledge-key-holder.entitlements    the three entitlements the bundle is signed with
 libexec/pledge-dialog                     the dialog program
-libexec/agents/<holder>.asking.plist      the property lists of the two launch agents, naming the program
+libexec/agents/<holder>.asking.plist      the property lists of the holder's two launch agents, naming the program
 libexec/agents/<holder>.automatic.plist   where the package installs it
+libexec/agents/<pledge>.serve.plist       the property list of the launch agent of `pledge serve`, with the pledge
+                                          the package installs in /usr/local/bin
 package/preinstall, postinstall           the package's scripts (crates/p-ledge/mac/package)
 package/uninstall.sh                      what a person runs to take the package away
 ```
@@ -476,9 +478,13 @@ It stops, with a STOP line and a NOT DONE line, at:
 - a package that is not signed by that Installer identity with a timestamp.
   The package holds the three programs in `/usr/local/bin`, the key holder,
   the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`, the
-  two property lists in `/Library/LaunchAgents`, and the scripts `preinstall`
-  and `postinstall` (`pkgbuild --scripts`), which end and load the two services
-  for the person logged in (`doc/mvp-install.md`, "What the package installs");
+  three property lists in `/Library/LaunchAgents` (the holder's two and the one
+  of `pledge serve`; the last one is refused unless it names the label, the
+  program `/usr/local/bin/pledge` and the one argument `serve`), and the
+  scripts `preinstall` and `postinstall` (`pkgbuild --scripts`), which end and
+  load the three services for the person logged in (`doc/mvp-install.md`, "What
+  the package installs"). The scripts have a test of their own on any machine,
+  `ci/package/tests/scripts-test.sh`, against a model of launchctl;
 - a notary's status other than `Accepted`, or an exit code other than 0 (the
   submission's id and the notary's log are shown); a staple that fails or does
   not validate; a Gatekeeper that does not say accepted, source=Notarized
