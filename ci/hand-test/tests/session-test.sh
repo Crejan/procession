@@ -45,12 +45,13 @@ shift
 echo "$me $*" >> "$CALLS"
 R=$HOME/procession-archives/hand-checks
 head=$(git -C "$(dirname "$0")" rev-parse HEAD)
-phase=all steps='' log='' undo=0
+phase=all steps='' log='' undo=0 only=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --phase) phase=$2; shift 2 ;;
     --steps) steps=$2; shift 2 ;;
     --log) log=$2; shift 2 ;;
+    --only) only=$2; shift 2 ;;
     --undo) undo=1; shift ;;
     *) shift ;;
   esac
@@ -84,6 +85,13 @@ case $me in
     if [ "$undo" = 1 ]; then rm -rf "${work:?}"; exit 0; fi
     mkdir -p "$work"
     printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
+  first-backup)
+    if [ "$undo" = 1 ]; then rm -rf "${R:?}/first-backup.state"; exit 0; fi
+    { printf 'HEAD: %s\n== result\n' "$head"
+      for p in $(echo "$only" | tr ',' ' '); do
+        if [ "$p" = pruned ] && [ -e "$HOME/pruned-waits" ]; then echo "$p: not shown"; else echo "$p: as expected"; fi
+      done
+      printf 'the record, to send back:\nx\n'; } > "$R/first-backup-$stamp.log" ;;
 esac
 exit 0
 STUB
@@ -97,6 +105,7 @@ part "$REPO/ci/hand-test/pty-check.sh" pty
 part "$RH/helper-run.sh" helper
 part "$RH/sftp-run.sh" sftp
 part "$PH/bound-run.sh" bound
+part "$RH/first-backup-run.sh" first-backup
 
 g() { git -C "$REPO" -c user.email=t@example.org -c user.name=t "$@"; }
 commit() { g add -A && g commit -q -m "$1" && g tag -f release-test > /dev/null; }
@@ -248,6 +257,38 @@ session "$T/yes" --rc 2 --list
 check "the records of both cover the bound key's two properties" \
   'grep -q "covered  whom pledge.s bound key service serves: bound-" "$T/out" && grep -q "covered  preserve.s bound key, kept from agent.sock: setup-" "$T/out"'
 
+# -- preserve's first backup --------------------------------------------------------------------------------------------------------
+target_kept() { mkdir -p "$HOME_DIR/Library/Application Support/pledge/backup" && echo '{}' > "$HOME_DIR/Library/Application Support/pledge/backup/site.json"; }
+EVERY=first,asks,schedule,account,pruned,refusals,relay,xpctarget,form
+fresh
+session "$T/yes" --rc 2
+check "without a backup target in the person's own pledge nothing of the first backup runs, and the record says why" \
+  '[ "$RC" = 0 ] && ! ran first-backup && grep -q "your pledge keeps no backup target" "$(record)" || { cat "$T/out" "$CALLS"; false; }'
+fresh
+target_kept
+: > "$HOME_DIR/pruned-waits"
+session "$T/yes" --rc 2
+check "with one it runs every property inside the person's block, before the package goes" \
+  '[ "$RC" = 0 ] && order "cargo build -p p-reserve-core --features engine-rustic --example mac-probe" "sudo -v" "package --phase install" \
+    "first-backup --only $EVERY --team ABCDE12345" "package --phase remove" || { cat "$T/out" "$CALLS"; false; }'
+session "$T/yes" --list --rc 2
+check "its record lines are read: what waits stays owed, the rest is covered" \
+  'grep -q "owed     a pruned backup.*: no clean record of pruned" "$T/out" && grep -q "covered  the question before preserve.*first-backup-" "$T/out" \
+    && grep -q "covered  a release never takes.*first-backup-" "$T/out" || { cat "$T/out"; false; }'
+rm "$HOME_DIR/pruned-waits"
+echo two > "$REPO/crates/p-reserve-core/src/sftp.rs"
+commit sftp
+session "$T/yes" --rc 2
+check "a changed file runs the properties that are about it, and no other" \
+  'called "first-backup --only first,account,pruned,refusals,relay --team" || { cat "$T/out" "$CALLS"; false; }'
+fresh
+target_kept
+: > "$RECORDS/first-backup.state"
+session "$T/yes" --rc 2
+check "what the first backup left refuses a session" '[ "$RC" = 2 ] && ! ran first-backup'
+session "$T/yes" --undo
+check "--undo runs its undo" '[ "$RC" = 0 ] && called "first-backup --undo" || { cat "$T/out" "$CALLS"; false; }'
+
 # -- against the real scripts -------------------------------------------------------------------------------------------------------
 # has_option SCRIPT OPTION: the script's argument loop takes it.
 has_option() { grep -qE "^ +$2\)" "$ROOT/$1"; }
@@ -256,7 +297,8 @@ for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile 
   "$PL/run.sh --installed --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
   "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
   "$PL/bound-run.sh --team --identity --target-dir --log --undo" \
-  "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo"; do
+  "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo" \
+  "$PR/first-backup-run.sh --only --team --identity --target-dir --undo"; do
   script=${pair%% *}
   for option in ${pair#* }; do
     has_option "$script" "$option" || bad "$script has no option $option"
@@ -285,6 +327,12 @@ for script in "$PR/helper-run.sh" "$PR/sftp-run.sh" "$PL/bound-run.sh"; do
   writes "$script" "all checks as expected, for commit "
   writes "$script" 'note "HEAD:        '
 done
+writes "$PR/first-backup-run.sh" 'note "HEAD: $HEAD_COMMIT"'
+writes "$PR/first-backup-run.sh" 'say "== result"'
+writes "$PR/first-backup-run.sh" 'say "$p: $word"'
+writes "$PR/first-backup-run.sh" 'say "the record, to send back:"'
+writes "$PR/first-backup-run.sh" 'STATE=$RECORDS/first-backup.state'
+writes "$PR/first-backup-run.sh" "EVERY=\"$(sed -n 's/^FIRST_BACKUP="\(.*\)"$/\1/p' "$ROOT/ci/hand-test/session.sh")\""
 writes "$PL/setup-run.sh" "mac_backup_key_is_the_enrolled_bound_key"
 writes "$PL/setup-run.sh" "name=bound_key_not_on_agent_sock"
 writes "$PL/setup-run.sh" '; person $PERSON, site $SITE, broker $BROKER, vpn $VPN, backup $BACKUP'

@@ -1,0 +1,238 @@
+#!/bin/sh
+# first-backup-run.sh against stand-ins for preserve, pledge and the tools of macOS. It runs on Linux and shows nothing of
+# a Mac: the stand-ins do not model preserve or pledge, so what the script judges here means nothing. It shows that the
+# script runs through every property without a shell error, and three things it must hold whatever happens:
+#   - the repository password it has preserve show reaches the terminal and no file;
+#   - what it moved aside is back after a run, and after --undo of a killed run;
+#   - it prunes nothing where the repository holds a backup that is not its own.
+#   sh crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh
+# FIRST_TEST_SH names another shell to run the script with (`bash --posix` is nearer to the sh of a Mac).
+set -u
+LC_ALL=C
+export LC_ALL
+unset CDPATH SSH_CONNECTION SSH_TTY
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
+SHELL_UNDER_TEST=${FIRST_TEST_SH:-sh}
+T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
+DAEMON=''
+trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; rm -rf "${T:?}"' EXIT
+
+FAILS=0
+ok() { printf 'ok: %s\n' "$1"; }
+bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+REPO=$T/repo STUBS=$T/stubs SYS=$T/sys
+export HOME=$T/home TMPDIR=$T/tmp T CALLS=$T/calls
+PSTATE="$HOME/Library/Application Support/p-reserve"
+SITE="$HOME/Library/Application Support/pledge/backup/site.json"
+RECORDS=$HOME/procession-archives/hand-checks
+SECRET=PASSWORD-OF-THE-TEST-7f3a
+export SECRET
+
+mkdir -p "$REPO/crates/p-reserve/mac/hand-test" "$REPO/crates/p-ledge/mac/hand-test" "$STUBS" "$SYS/usr/local/bin" \
+  "$SYS/Library/LaunchAgents" "$TMPDIR" "$T/darwin" "$PSTATE" "$(dirname "$SITE")" || exit 2
+cp "$HERE/../first-backup-run.sh" "$REPO/crates/p-reserve/mac/hand-test/"
+cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$REPO/crates/p-ledge/mac/hand-test/"
+git -C "$REPO" init -q && git -C "$REPO" add -A && git -C "$REPO" -c user.name=t -c user.email=t@invalid commit -qm one || exit 2
+export COMMIT12="$(git -C "$REPO" rev-parse --short=12 HEAD)"
+: > "$SYS/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist"
+: > "$SYS/Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist"
+
+stub() { cat > "$1" && chmod 755 "$1"; }
+stub "$SYS/usr/local/bin/preserve" <<'STUB'
+#!/bin/sh
+[ "${1:-}" != --version ] || { echo "preserve 0.0.0"; exit 0; }
+state="$HOME/Library/Application Support/p-reserve"
+config=$state/p-reserve.toml
+echo "preserve $*" >> "$CALLS"
+# At every call, while the run's own files are still there: is the password in one of them?
+! grep -rq "$SECRET" "$HOME" "$TMPDIR" 2> /dev/null || : > "$T/leaked"
+if [ -f "$T/kill-at" ] && [ "$(cat "$T/kill-at")" = "$1" ]; then rm "$T/kill-at"; kill -KILL "$PPID"; exit 9; fi
+case "$1" in
+  catalog) exit 0 ;;
+  target-from-site)
+    : > "$state/repository-password"
+    echo "The repository password of this Mac's backup, shown this once: $SECRET" ;;
+  reprovision) echo '{"type":"reprovision","repository":"initialised"}' ;;
+  health)
+    if grep -q '^\[\[target\]\]' "$config" 2> /dev/null; then echo "a target comes from the site" >&2; exit 3; fi
+    if grep -q '^\[source.dump\]' "$config" 2> /dev/null; then echo "a source is a snapshot" >&2; exit 3; fi ;;
+  run)
+    ! grep -qE '^\[\[target\]\]|^\[source.dump\]' "$config" 2> /dev/null || exit 3
+    n=$(($(cat "$T/count" 2> /dev/null || echo 0) + 1)); echo "$n" > "$T/count"
+    id=$(printf '%064d' "$n")
+    mkdir -p "$T/snaps" && cp -Rp "$HOME/preserve-hand-test-source" "$T/snaps/$id"
+    echo "$id $HOME/preserve-hand-test-source" >> "$T/snapshots"
+    printf '{"type":"run","outcome":"ok","pairs":[{"snapshot":"%s","read":"snapshot","outcome":"ok"}]}\n' "$id" ;;
+  snapshots)
+    printf '{"type":"snapshots","snapshots":['
+    awk '{ printf "%s{\"id\":\"%s\",\"paths\":[\"%s\"]}", (NR > 1 ? "," : ""), $1, $2 }' "$T/snapshots" 2> /dev/null
+    echo ']}' ;;
+  restore)
+    id=$3
+    [ "$id" != latest ] || id=$(tail -n 1 "$T/snapshots" | cut -d ' ' -f 1)
+    rel=${4#"$HOME/preserve-hand-test-source"}
+    cp -Rp "$T/snaps/$id$rel" "$6" ;;
+  prune)
+    n=$(wc -l < "$T/snapshots")
+    ids=$(head -n $((n - 1)) "$T/snapshots" | awk '{ printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }')
+    tail -n 1 "$T/snapshots" > "$T/snapshots.new" && mv "$T/snapshots.new" "$T/snapshots"
+    printf '{"type":"prune","forgotten":[%s]}\n' "$ids" ;;
+esac
+STUB
+stub "$SYS/usr/local/bin/pledge" <<'STUB'
+#!/bin/sh
+case "$1" in
+  --version) echo "pledge 0.0.0 (release release-test, built from $COMMIT12)" ;;
+  status) echo "person: noa" ;;
+  keys) echo "bound   SHA256:abc  ecdsa-sha2-nistp256 AAAA" ;;
+  history) echo "x signing-request refused (only-over-bound-key-service)" ;;
+  serve) echo "does not serve" >&2; exit 1 ;;
+esac
+STUB
+stub "$STUBS/cargo" <<'STUB'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do [ "$1" != --target-dir ] || target=$2; shift; done
+mkdir -p "$target/debug/examples"
+cp "$T/stubs/probe" "$target/debug/examples/mac-probe"
+printf '#!/bin/sh\necho "preserve: no team signed this preserve" >&2\n' > "$target/debug/preserve"
+chmod 755 "$target/debug/preserve"
+STUB
+stub "$STUBS/probe" <<'STUB'
+#!/bin/sh
+case "$1" in
+  ask-target) echo "not answered: Invalid"; exit 3 ;;
+  list)
+    shift 6
+    echo "logged in"
+    for dir in "$@"; do
+      echo "dir \"$dir\" is \"/x\""
+      case "$dir" in
+        .zfs/snapshot) echo '  "daily-1"' ;;
+        .zfs/snapshot/daily-1/*)
+          sed -n 's/^snapshot=\(.*\)/  "\1"/p' "$HOME/procession-archives/hand-checks/first-backup.candidate" ;;
+      esac
+    done ;;
+esac
+STUB
+stub "$STUBS/launchctl" <<'STUB'
+#!/bin/sh
+echo "launchctl $*" >> "$CALLS"
+mkdir -p "$T/loaded"
+case "$1" in
+  print) [ -e "$T/loaded/${2##*/}" ] ;;
+  bootstrap) name=${3##*/}; name=${name%.plist}; [ "$name" != impostor ] || name=de.c-it-work.procession.preserve.hand-test.impostor; : > "$T/loaded/$name" ;;
+  bootout) rm -f "$T/loaded/${2##*/}" ;;
+esac
+STUB
+printf '#!/bin/sh\n[ "$1" != --display ] || echo "CodeDirectory flags=0x10000(runtime)" >&2\n' > "$STUBS/codesign"
+for tool in security tmutil sw_vers nc ssh; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/$tool"; done
+printf '#!/bin/sh\necho "$T/darwin/"\n' > "$STUBS/getconf"
+printf '#!/bin/sh\necho "Now drawing from AC Power"; echo " -InternalBattery-0 100%%"\n' > "$STUBS/pmset"
+printf '#!/bin/sh\necho "Network information"\n' > "$STUBS/scutil"
+printf '#!/bin/sh\necho "    \\"HIDIdleTime\\" = 1"\n' > "$STUBS/ioreg"
+chmod 755 "$STUBS"/*
+
+# A daemon that answers on preserve's socket so that the script goes on; what it answers means nothing.
+cat > "$T/daemon.pl" <<'DAEMON'
+use strict; use warnings; use IO::Socket::UNIX; use JSON::PP;
+$SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE"; alarm 900;
+my ($path, $config) = @ARGV;
+my $server = IO::Socket::UNIX->new(Local => $path, Listen => 8) or die "$!\n";
+my $json = JSON::PP->new->canonical;
+while (my $c = $server->accept) {
+  if (open my $f, "<", $config) { local $/; my $text = <$f>; if ($text =~ /^\[\[target\]\]|^\[source\.dump\]/m) { close $c; next } }
+  $c->autoflush(1);
+  while (my $line = <$c>) {
+    my $m = $json->decode($line);
+    if ($m->{type} eq "hello") { print $c $json->encode({ type => "hello" }), "\n" }
+    elsif ($m->{type} eq "status") { print $c $json->encode({ type => "answer", id => $m->{id}, result => { schedule => {
+      pairs => [ { state => "deferred", holds => [ "on-battery", "offline", "not-idle" ] } ] } } }), "\n" }
+    elsif ($m->{type} eq "subscribe" && $m->{topics}[0] eq "questions") { last }
+    else { print $c $json->encode({ type => "error", id => $m->{id}, code => "refused", reason => "declined" }), "\n" }
+  }
+  close $c;
+}
+DAEMON
+perl "$T/daemon.pl" "$PSTATE/p-reserve.sock" "$PSTATE/p-reserve.toml" > "$T/daemon.log" 2>&1 &
+DAEMON=$!
+
+seed() {
+  rm -rf "${RECORDS:?}" "${T:?}/snaps" "${T:?}/loaded" "${T:?}/snapshots" "${T:?}/count" "${T:?}/kill-at" "${T:?}/leaked"
+  rm -f "$PSTATE/repository-password" "$PSTATE/ledger.prom"
+  echo "# the person's own configuration" > "$PSTATE/p-reserve.toml"
+  printf '{"v":1,"site":"lab","person":"noa","backup":{"host":"backup.invalid","port":23,"user":"u1","path":"repo","host_key":"ssh-ed25519 AAAA","fresh_within_hours":24,"stale_after_hours":48}}\n' > "$SITE"
+  cp "$PSTATE/p-reserve.toml" "$T/config.was"
+  cp "$SITE" "$T/site.was"
+  : > "$CALLS"
+  yes y | head -n 200 > "$T/answers"
+  : > "$T/shown"
+}
+# script ARGUMENTS...: the script under test, with limits so that a broken variant cannot run on.
+script() {
+  ( ulimit -t 120; ulimit -f 40000
+    PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 \
+      timeout -k 5 300 $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
+}
+of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }
+record() { ls "$RECORDS"/first-backup-*.log | tail -n 1; }
+as_before() {
+  cmp -s "$PSTATE/p-reserve.toml" "$T/config.was" && cmp -s "$SITE" "$T/site.was" && [ ! -e "$PSTATE/ledger.prom" ] \
+    && [ ! -e "$RECORDS/first-backup.state" ] && [ ! -e "$HOME/preserve-hand-test-source" ] \
+    && [ ! -e "$TMPDIR/preserve-first-backup-hand-test" ]
+}
+
+echo "-- every property"
+seed
+of_mine
+RC=$?
+check "the run ends by itself, with a verdict (exit 0 or 1)" '[ "$RC" = 0 ] || [ "$RC" = 1 ]'
+check "no shell error and no break-off" '! grep -Eq "parameter not set|unbound variable|[Ss]yntax error|: not found|command not found|bad substitution|broke off|STOP:" "$T/out"'
+for p in first asks schedule account pruned refusals relay xpctarget form; do
+  check "the record has a verdict for $p" 'grep -Eq "^$p: (as expected|differs|not shown)$" "$(record)"'
+done
+check "the record names the commit as the session reads it" 'grep -q "^HEAD: $(git -C "$REPO" rev-parse HEAD)$" "$(record)"'
+check "preserve showed the password on the terminal" 'grep -q "$SECRET" "$T/shown"'
+check "the password is in no file of the run, nor in its output" \
+  '[ ! -e "$T/leaked" ] && ! grep -rq "$SECRET" "$HOME" "$TMPDIR" "$T/out" "$T/target" "$T/darwin" "$CALLS"'
+check "what the run moved aside is back" 'as_before'
+
+echo "-- a run that is killed"
+seed
+echo prune > "$T/kill-at"
+printf 'repository=u1@backup.invalid:23/repo\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$T/candidate"
+mkdir -p "$RECORDS" && cp "$T/candidate" "$RECORDS/first-backup.candidate"
+of_mine --only pruned
+check "the run was killed at the prune, with preserve's configuration replaced" \
+  '[ ! -e "$T/kill-at" ] && ! cmp -s "$PSTATE/p-reserve.toml" "$T/config.was"'
+of_mine --only first
+check "another run is refused while it is not undone" 'grep -q "an earlier run left something" "$T/out"'
+script --undo
+check "--undo ends 0" '[ "$?" = 0 ]'
+check "--undo puts back what the killed run moved aside" 'as_before'
+
+echo "-- the prune"
+candidate() {
+  mkdir -p "$RECORDS" "$T/snaps/$(printf '%064d' 99)"
+  printf 'repository=u1@backup.invalid:23/repo\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$RECORDS/first-backup.candidate"
+  printf '%064d %s\n' 99 "$HOME/preserve-hand-test-source" > "$T/snapshots"
+}
+seed
+candidate
+of_mine --only pruned
+check "with only its own backups the script prunes (so that the next check means something)" 'grep -q "^preserve prune site" "$CALLS"'
+seed
+candidate
+printf '%064d /Users/noa/Documents\n' 98 >> "$T/snapshots"
+of_mine --only pruned
+check "with a backup that is not its own it prunes nothing" '! grep -q "^preserve prune" "$CALLS"'
+check "and says the property is not shown" 'grep -q "^pruned: not shown$" "$(record)"'
+
+echo
+if [ "$FAILS" = 0 ]; then echo "all passed"; exit 0; fi
+echo "$FAILS failed; the last output:"
+tail -n 40 "$T/out"
+exit 1

@@ -18,10 +18,14 @@
 # done (the list and the record name what is owed and no part of this session shows); 1 a part differed or was not run, or
 # something is left; 2 it could not start.
 #
-# WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); that the administrator's `person enrol
-# --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it (the keys of this
-# session are retired at its end); the apps, which have no hand script; and whatever the record lists as not run. The
-# minutes are estimates, not measured.
+# With --rc 2, preserve's first backup and restore (crates/p-reserve/mac/hand-test/first-backup-run.sh) runs against the
+# person's own pledge, not against directories of a test: before the session, that person has set pledge up from the site's
+# bundle with a backup, has been enrolled (person enrol --in-person) and the site converged, and has taken the package away
+# again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
+# not shown.
+# WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); with --rc 1, that the administrator's `person
+# enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it; the apps,
+# which have no hand script; and whatever the record lists as not run. The minutes are estimates, not measured.
 set -u
 umask 022
 LC_ALL=C
@@ -75,7 +79,9 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
 # a change of theirs asks for no new run.
 PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift"
-PROPERTIES_2="helper sftp service agentsock"
+# The properties of preserve's first backup, in the words first-backup-run.sh has for them.
+FIRST_BACKUP="first asks schedule account pruned refusals relay xpctarget form"
+PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
 
 title_of() {
   case $1 in
@@ -95,12 +101,22 @@ title_of() {
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
     service) echo "whom pledge's bound key service serves" ;;
     agentsock) echo "preserve's bound key, kept from agent.sock" ;;
+    first) echo "preserve's first backup and restore, with the enrolled key" ;;
+    asks) echo "the question before preserve shows what a backup holds" ;;
+    schedule) echo "preserve's schedule: power, network, a quiet moment" ;;
+    account) echo "preserve's account at the provider" ;;
+    pruned) echo "a pruned backup in the provider's own snapshots" ;;
+    refusals) echo "the configurations and host keys preserve refuses" ;;
+    relay) echo "preserve's own ssh alone gets preserve's login" ;;
+    xpctarget) echo "preserve takes its target from pledge alone" ;;
+    form) echo "a release never takes the development form" ;;
   esac
 }
 
 # paths_of PROPERTY: git pathspecs of its code.
 paths_of() {
-  l=crates/p-ledge s=crates/p-ledge/src
+  l=crates/p-ledge s=crates/p-ledge/src r=crates/p-reserve/src c=crates/p-reserve-core/src
+  x="crates/p-ermit/src/xpc.rs crates/p-ermit/src/xpc"
   window="$l/mac/dialog $l/mac/src/Wire.swift $l/mac/tools/dialog-drive :(exclude)$l/mac/dialog/scripted"
   asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
   case $1 in
@@ -119,6 +135,15 @@ paths_of() {
     sftp) echo "crates/p-reserve/src crates/p-reserve/tests crates/p-reserve/mac/owner.m crates/p-reserve-core/src crates/p-reserve-core/tests" ;;
     service) echo "$s/bound_service.rs $s/holder_xpc.rs $s/code_signature_mac.rs $s/code_identity.rs $s/control_rules.rs $s/serve.rs crates/p-ermit/src/xpc.rs crates/p-ermit/src/xpc $l/mac/service/serve.plist.in" ;;
     agentsock) echo "$s/agent_conn.rs $s/policy.rs $s/serve.rs $s/backup.rs" ;;
+    first) echo "$r/write.rs $r/repo.rs $r/site.rs $r/helper.rs $c/rustic.rs $c/sftp.rs $c/relay.rs $c/snapshot $s/backup.rs $s/bound_service.rs $s/target_service.rs" ;;
+    asks) echo "$r/owner.rs crates/p-reserve/mac/owner.m $r/serve $r/repo.rs $r/maintain.rs" ;;
+    schedule) echo "$c/schedule.rs $c/platform.rs $r/serve" ;;
+    account) echo "$c/sftp.rs" ;;
+    pruned) echo "$c/sftp.rs $c/rustic.rs $r/maintain.rs" ;;
+    refusals) echo "$r/config.rs $r/site.rs $c/sftp.rs $s/backup.rs" ;;
+    relay) echo "$c/relay.rs $c/sftp.rs $s/bound_service.rs $s/agent_conn.rs $x" ;;
+    xpctarget) echo "$s/target_service.rs $r/site.rs $x" ;;
+    form) echo "$r/site.rs crates/p-reserve/build.rs $s/serve.rs $s/package_form.rs ci/package/package.sh $x" ;;
   esac
 }
 
@@ -141,6 +166,7 @@ needs_of() {
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
+    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form) echo "first-backup step $1" ;;
   esac
 }
 
@@ -231,7 +257,8 @@ measure_all() {
 
 # plan: what the session runs for what is owed, and the minutes a person is needed (estimates).
 plan() {
-  SETUP=0 APPROVAL=0 HELPER=0 BOUND=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS=''
+  SETUP=0 APPROVAL=0 HELPER=0 BOUND=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS='' FIRST_OWED=''
+  for p in $FIRST_BACKUP; do ! owed "$p" || FIRST_OWED="${FIRST_OWED:+$FIRST_OWED,}$p"; done
   if owed setup || owed backup || owed agentsock; then SETUP=1; fi
   if owed service; then BOUND=1; fi
   if owed approval; then APPROVAL=1; fi
@@ -240,7 +267,7 @@ plan() {
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
   if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
   WINDOW_STEPS=${WINDOW_STEPS#,}
-  if owed package || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ]; then NEED_PKG=1; fi
+  if owed package || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
   if owed identity || owed control || owed service; then SIGNS=1; fi
   add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
@@ -251,6 +278,12 @@ plan() {
   ! owed answers || add "the window's endings" 1
   ! owed reads || add "the window's buttons" 3
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
+  [ -z "$FIRST_OWED" ] || add "preserve's first backup: its start" 2
+  ! owed first || add "the first backup and restore" 3
+  ! owed asks || add "preserve's questions" 6
+  ! owed schedule || add "preserve's schedule" 8
+  ! owed account || add "the provider's account" 3
+  ! owed pruned || add "a pruned backup" 1
 }
 
 print_list() {
@@ -279,6 +312,7 @@ left() {
   [ ! -e "$HELPER_WORK" ] || printf '%s\n' "$HELPER_WORK"
   [ ! -e "$SFTP_WORK" ] || printf '%s\n' "$SFTP_WORK"
   [ ! -e "$BOUND_WORK" ] || printf '%s\n' "$BOUND_WORK"
+  [ ! -e "$RECORDS/first-backup.state" ] || printf '%s\n' "$RECORDS/first-backup.state"
 }
 # keys_left: a run's keys are in the package's key holder: only the installed package can retire them.
 keys_left() {
@@ -297,6 +331,7 @@ undo_unattended() {
   [ ! -e "$HELPER_WORK" ] || sh "$RESERVE_HAND/helper-run.sh" --undo
   [ ! -e "$SFTP_WORK" ] || sh "$RESERVE_HAND/sftp-run.sh" --undo
   [ ! -e "$BOUND_WORK" ] || sh "$PLEDGE_HAND/bound-run.sh" --undo
+  [ ! -e "$RECORDS/first-backup.state" ] || sh "$RESERVE_HAND/first-backup-run.sh" --undo
 }
 
 # undo_all: the undo of every part that left something; retiring keys and removing the package need the person. The
@@ -357,7 +392,15 @@ if [ -n "$(left)" ]; then
   refuse "an earlier run left what is listed above: sh ci/hand-test/session.sh --undo"
 fi
 
-TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0
+TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0
+# preserve's first backup runs against the person's own pledge: where that keeps no backup target, none of it can be shown.
+if [ ! -f "$HOME/Library/Application Support/pledge/backup/site.json" ]; then
+  kept=''
+  for p in $OWED; do
+    case " $FIRST_BACKUP " in *" $p "*) NO_TARGET=1 ;; *) kept="$kept $p" ;; esac
+  done
+  OWED=$kept
+fi
 # The bundle first: whether preserve's key can be shown is the bundle's to say, and so what is owed.
 if owed setup || owed backup || owed agentsock; then
   command -v perl > /dev/null 2>&1 || refuse "perl is not installed"
@@ -420,6 +463,14 @@ exec 3< "$TTY" || refuse "cannot read $TTY"
 echo
 print_list
 [ "$NO_BACKUP" = 0 ] || echo "The bundle states no backup: preserve's key is not shown by this session."
+if [ "$NO_TARGET" = 1 ]; then
+  cat <<'WORDS'
+NOT run by this session: preserve's first backup and restore. Your pledge keeps no backup target. To show it, on this Mac:
+install this release's package (doc/mvp-install.md, section 2), run `pledge setup` with the site's bundle, send the
+enrolment file to the administrator, wait until the administrator has run `person enrol --in-person` and converged the
+site, take the package away (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay), then run the session.
+WORDS
+fi
 echo
 if [ -n "$OWED" ] && [ "$OWED" != " holder" ]; then
   printf 'Go on? Type y and return: '
@@ -498,10 +549,11 @@ finish_record() {
   [ "$NO_BACKUP" = 0 ] || say "  preserve's bound key: the bundle states no backup"
   ! owed holder || say "  the key holder: a run of its own (crates/p-ledge/mac, sh hand-test/run.sh)"
   say "  the VPN profiles: at a site's first dial"
-  say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
+  [ "$RC_NO" = 2 ] || say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
   say "  the apps: they have no hand script"
   [ "$RC_NO" = 2 ] || say "  preserve on a Mac: the second candidate's"
-  [ "$RC_NO" = 1 ] || say "  preserve's first backup and restore, with backup_target_only_from_pledge, target_service_serves_only_preserve, release_never_takes_the_development_form and checkout_build_reads_as_no_team: they have no hand script"
+  [ "$NO_TARGET" = 0 ] || say "  preserve's first backup and restore: your pledge keeps no backup target"
+  [ "$RC_NO" = 1 ] || say "  of preserve's questions: the prompt leaving after 60 seconds or after Ctrl-C"
   if [ -n "$(left)" ]; then
     FAILS=$((FAILS + 1))
     say "STILL THERE (sh ci/hand-test/session.sh --undo):"
@@ -559,7 +611,7 @@ build() {
   return 1
 }
 
-IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0 BOUND_OK=0
+IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0 BOUND_OK=0 FIRST_OK=0
 if [ -n "$WINDOW_STEPS" ]; then
   if build "the window" -p p-ledge --example dialog-ask; then WINDOW_OK=1; else not_run "the window" "its build failed"; fi
 fi
@@ -569,6 +621,12 @@ fi
 if [ "$HELPER" = 1 ]; then
   if build "the snapshot helper" -p p-reserve --features engine-rustic --bin preserve --example helper-drive; then HELPER_OK=1
   else not_run "the snapshot helper" "its build failed"
+  fi
+fi
+if [ -n "$FIRST_OWED" ]; then
+  if build "preserve's first backup" -p p-reserve --features engine-rustic --bin preserve \
+    && build "preserve's first backup" -p p-reserve-core --features engine-rustic --example mac-probe; then FIRST_OK=1
+  else not_run "preserve's first backup and restore" "its build failed"
   fi
 fi
 
@@ -686,6 +744,16 @@ if [ "$MINUTES" != 0 ]; then
         --identity "$IDENTITY" --target-dir "$TARGET" --log "$RECORDS/helper-$STAMP.log"
     else
       not_run "the snapshot helper" "the package is not installed"
+    fi
+  fi
+  if [ "$FIRST_OK" = 1 ]; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "preserve's first backup and restore" first-backup sh "$RESERVE_HAND/first-backup-run.sh" --only "$FIRST_OWED" \
+        --team "$TEAM" --identity "$IDENTITY" --target-dir "$TARGET"
+      # It changes the person's own preserve: put back before the package goes.
+      [ ! -e "$RECORDS/first-backup.state" ] || part "preserve's first backup: undo" first-backup sh "$RESERVE_HAND/first-backup-run.sh" --undo
+    else
+      not_run "preserve's first backup and restore" "the package is not installed"
     fi
   fi
   if [ -e "$RECORDS/package.state" ]; then

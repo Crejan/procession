@@ -49,6 +49,21 @@ that a part could not retire keep the package installed, and the record says
 `STILL THERE`; `--undo` runs every part's undo. `ci/hand-test/tests/session-test.sh`
 tests the flow against stand-ins on any system and shows nothing of a Mac.
 
+preserve's first backup and restore
+(`crates/p-reserve/mac/hand-test/first-backup-run.sh`) is the one part that runs
+against the person's own pledge and preserve, because preserve's key and the
+site's target are only there. Before the session, on that Mac: install the
+release's package (`doc/mvp-install.md`, section 2), run `pledge setup` with the
+site's bundle, send the enrolment file, wait until the administrator has run
+`person enrol --in-person` and converged the site, then take the package away
+(`sudo sh /usr/local/libexec/pledge/uninstall.sh`: keys and state stay). Without
+a backup target the session lists those properties as not shown. The part puts
+back what it changes; the repository password and the repository at the provider
+stay. Its check of the provider's snapshots needs a snapshot taken after a
+backup of an earlier run, so the first session leaves it owed.
+`crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh` runs the script
+against stand-ins on any system and shows nothing of a Mac.
+
 ## How a script asks the person
 
 A hand run costs a person's time and attention. A script checks itself whatever
