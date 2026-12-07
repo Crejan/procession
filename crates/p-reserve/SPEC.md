@@ -16,7 +16,9 @@ the restic command line:
   metrics, a restore test, and a second engine (`zfs_send`) beside restic.
 
 Both stay as they are. p-reserve does not change them; it replaces them where
-and when it has proven itself.
+and when it has proven itself. On a Linux host it replaces restic and the kit
+for every restic target, and the kit stays for `zfs_send` (decided on
+2026-12-07, "On a host: the contract with fundament" below).
 
 License: MIT OR Apache-2.0.
 
@@ -247,7 +249,8 @@ repository themselves (no daemon), through `RusticEngine` on `rustic_core`;
 (`snapshots`, `ls`, `restore`, and `error` with the outcome's name). Nothing
 here writes to a repository. A snapshot is `latest`, an id or a prefix of one.
 A target is a `[[target]]` of the configuration: `name`, `repository` (a local
-path, or `opendal:sftp`, `rest:...`), `password_file`, optional `options`.
+path, or `opendal:sftp`, `rest:...`) or `[target.sftp]` (below, "On a host"; not
+built), `password_file`, optional `options`.
 On macOS a `[[target]]` in the configuration is refused at load, with the
 rule named: on a Mac a target comes from the site. There preserve has one
 target, `site`; every verb that opens a repository, in the daemon and on the
@@ -308,7 +311,7 @@ that cannot be looked at is not proven absent: an unreachable server, a refused 
 directory that cannot be read, a path that is no directory are `failed`, and nothing is made ("could not
 tell" is never "empty", as in fundament). A config lost beside surviving files, or a directory with
 other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
-opening it or trying the password. Restoring a seed is not built. The job's marker covers the
+opening it or trying the password. Restoring a dump source into a fresh instance is not built ("On a host" below). The job's marker covers the
 declared pairs of the target and no ledger entry is written. Exit 0 for `initialised` and `exists`, 3 for a
 failure, 4 usage. Over SFTP the same rules are `p_reserve_core::rustic::reprovision_sftp`, tested against a
 local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
@@ -459,7 +462,7 @@ read_groups = 12         # split the data into N parts; each check reads one
   failed, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
-Not built: a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
+Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
 server only through the library, not the command line, until the setup record's part is built; `prune`, `check`
 and `verify` reach a repository by the same command line and the library only), a lock
 that keeps two runs of one ledger apart, a deadline per pair, an exclude list, a metric or ledger entry for
@@ -509,8 +512,109 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
 
 To come, in the order of "Order of work":
 
-- Sources: snapshot (through a platform seam), dump command with a
-  guard file.
+- Sources: snapshot (through a platform seam); the dump command with a
+  guard file, as the next section has it.
+
+### On a host: the contract with fundament
+
+Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)): on a Linux
+host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
+schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
+`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Nothing of this section is built; the keys
+below are fixed so that fundament can render them before they are.
+
+- **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
+  root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
+  The units run `preserve run`, `prune`, `check` and `verify` with `--config <file>`, `run` also with
+  `--ledger <textfile dir>/fundament_backup_<entry>.prom`; `metric_prefix = "fundament_"` keeps the three
+  families' names. At converge the role runs `preserve reprovision <target> --format json` for every entry and,
+  after a seed, `preserve snapshots <target>`, whose output stays empty for an empty repository. Exit codes stay
+  what the units read: 0 done, nonzero failed, 75 a lock not had. Everything runs as root, no `[schedule]` is
+  rendered and no `preserve serve` is started on a host.
+- **What stays as it is.** The key, password and `known_hosts` files, their owners, modes and delivery; the
+  register file, its exporter, the hand legs and the alerts; the textfile directory. Only the program that reads
+  them changes.
+
+The keys a host needs, each with the piece of the ADR's section 8 that builds it:
+
+```toml
+[[source]]
+name = "chat"
+[source.dump]                 # instead of `path`: a source is a tree or a dump
+command = ["fundament-zulip-dump"]
+directory = true              # false: the command's standard output is the dump
+path = "/var/lib/fundament/dumps/chat.dump"
+guard = "/var/lib/fundament/restore/chat.initialized"
+stop = ["fundament-zulip-guard"]
+load = ["fundament-zulip-load"]
+staging = "/var/lib/fundament/restore/chat.staging"
+verify = ["pg_restore", "--list", "{path}/zulip-backup/database"]
+scratch = "/var/lib/fundament/restore/chat.verify"
+
+[[target]]
+name = "chat"
+password_file = "/etc/fundament/backup/chat.password"
+lock_file = "/run/backup-repo-chat.lock"
+[target.sftp]                 # instead of `repository`
+host = "<the provider's host>"
+port = 22                     # 22 when left out
+user = "chat"
+path = "chat"                 # absolute, or relative to the account's home
+known_hosts = "/etc/fundament/backup/known_hosts"
+identity = "/etc/fundament/backup/chat.key"
+```
+
+- **`[target.sftp]`** (P1). Every verb that opens a repository opens such a target through
+  `p_reserve_core::sftp::SftpBackend` (above, "Repositories and restic"): `ssh` at its fixed path, the pinned
+  `known_hosts` as the only host keys, the key file as the one identity. A target has `repository` or
+  `[target.sftp]`, never both. A relative `path` with `SftpBackend` was never run; the piece runs it against the
+  local `sshd`. On macOS a `[[target]]` stays refused.
+- **`lock_file`** (P2), an absolute path per target, and **`--lock-wait <seconds>`** on every verb that opens a
+  repository (left out: the lock is tried once). The verb holds an exclusive `flock` on the file for its whole
+  life and writes its holder into the file while it holds it, truncating it on release, as fundament's locks do,
+  so that either program can name the other where they share a lock file (the dataset group lock, P9). A lock
+  not had within the wait ends the verb with the outcome `locked` and exit 75, the holder named on stderr; in
+  `run` a pair that did not get its target's lock is recorded `locked` in the ledger and keeps its last success,
+  and `run` exits 75 where every pair that stored nothing is `locked`. The daemon's jobs do not take it.
+- **`[source.dump]`** (P3). `run` of a dump source: without its `guard` file the pair fails and nothing is
+  dumped (an instance never restored or bootstrapped is not backed up). Otherwise the parent of `path` is made
+  0700, a dump left from before is removed, and the command runs with umask 077: with `directory = true` it gets
+  `path` as its last argument and makes that directory; with `false` its standard output is written to `path`. A
+  command that fails, or ends well and leaves no file (or an empty directory), fails the pair and what it left is
+  removed. The dump is stored under its own path, tagged with the source's name, and removed once stored.
+  Commands are argument lists and never a shell line; they run as the user preserve runs as, which is why the
+  configuration's owner rule above holds them. A dump source takes no `snapshot` key.
+- **`reprovision` of a dump source** (P4), for each dump source paired with the target, as fundament's kit does
+  it today: the instance is fresh when its `guard` is absent. A fresh instance on a repository that holds a
+  snapshot of the source gets `latest` of it restored into `staging` (removed first, made 0700), then `stop`
+  runs, then `load` with `staging` as its last argument, then the guard is made and `staging` removed. A fresh
+  instance on a repository proven absent, or one holding no snapshot of the source, bootstraps: the guard is made
+  and nothing is restored. "Could not tell" is never empty: a fresh instance whose repository cannot be looked at
+  fails and makes nothing. An instance whose guard is there and whose repository holds no snapshot of the source
+  is a seed: the role backs it up at once. The JSON record keeps `repository` (`initialised` or `exists`) and
+  gains `dumps`, one entry per dump source with `source`, `state` (`restored`, `bootstrapped` or `kept`) and
+  `seed` (true or false).
+- **`verify` of a dump source** (P5): the newest snapshot of the source is restored into `scratch` (removed
+  first, made 0700, removed afterwards), `{path}` in each argument of `verify` becomes the restored dump's path,
+  and the command's exit 0 makes the pair `verified`, anything else `failed`; no snapshot of the source is
+  `failed`. A dump source without `verify` and `scratch` is `skipped`, which is not a pass.
+- **`--register <file>`** on `verify` (P5, option R1 of the ADR): one line per run is appended, in fundament's
+  format: `<date> | auto: <how> out of <target> | <n>s | ok|fail | <notes>`, the local date as `YYYY-MM-DD`,
+  `<how>` `restored and listed` for a dump and `sha256 round-trip` for a tree, `<n>` the seconds the run took (at
+  least 1), `ok` where some pair was verified and none failed, `<notes>` `<v> verified, <f> failed, <s> skipped`
+  with ` - nothing was verified` where none was and ` - <source>: <why>` for each failure. One line, no line
+  break inside it, every string through `p_ermit::text`. Running the exporter after it stays fundament's.
+- **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
+  `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
+  `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
+- **Later** (P8 to P10): retention `unlimited`, `keep_within` as a duration and `max_repack`; `[source.zfs]` with
+  the dataset group lock shared with `zfs_send` and the ZFS verify by quarter; `.backup_excludes`, the upload
+  window and `writer`. Until P8 to P11 hold, no existing repository switches from the kit to preserve (the rule
+  of one program that prunes, below).
+
+Not decided by the ADR and left to the mayor: whether `reprovision` of an instance whose guard is there fails
+when its repository cannot be looked at (preserve's rule for a target today) or passes and changes nothing, as
+the kit does.
 
 ## What the two predecessors require
 
@@ -536,8 +640,10 @@ From fundament (`backup_engines/`):
   source it did not reach.
 - A check that reads a rotating subset of the data; a restore test that
   rotates through the datasets by quarter.
-- `reprovision`: initialises a repository only when it is proven absent,
-  restores a seed otherwise.
+- `reprovision`: initialises a repository only when it is proven absent; for a
+  service, restores the latest dump into a fresh instance, bootstraps it only
+  on a repository proven absent or empty, and says `seed` where an initialised
+  instance meets an empty repository.
 - SFTP with a key file, a pinned `known_hosts` and strict host key checking;
   the password from a file.
 
@@ -744,6 +850,11 @@ Steps 1 and 2 are days, not weeks, and either can end the plan as written.
   ([the ADR](adr/mac-snapshots-through-a-root-helper.md)). What widens on
   preserve's socket on a Mac and its checks:
   [the ADR](../../doc/adr/what-widens-on-preserves-socket.md).
+- Decided on 2026-12-07: on a Linux host preserve's one-shot verbs replace
+  restic and fundament's kit for restic targets; fundament keeps the schedule,
+  the units, sanoid, `zfs_send`, the quota probe and the collectors; one
+  binary with the same verbs; the register line written by preserve
+  ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)).
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).

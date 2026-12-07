@@ -2,7 +2,7 @@
 id: preserve-is-the-hosts-backup-command-line-on-linux
 title: preserve is the hosts' backup command line on Linux, in place of restic and fundament's kit; fundament keeps the schedule, the units, sanoid, zfs_send and the collectors
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # preserve is the hosts' backup command line on Linux, in place of restic and fundament's kit; fundament keeps the schedule, the units, sanoid, zfs_send and the collectors
@@ -13,6 +13,17 @@ and the verbs fundament's jobs call); fundament's backup role installs it
 instead of restic and the kit; the hosts of dai step one (chat and booking)
 do not first go live on restic and the kit if preserve can carry them;
 restic stays in the guest for the compatibility tests.
+
+Accepted on 2026-12-07 by the mayor, as working out that direction, with
+the cut given to the designer by the operator ("the designer's call"). The
+open points as decided: (1) chat and booking take no first converge without
+their backup: they wait for the bold set of section 8 (P1 to P6, F1 to F3,
+D1); (2) the register: option R1; (3) one binary, same verbs: option A; (4)
+the artifact is x86_64 against Debian 13's glibc, the install on a host
+proves that the binary runs there (fundament's piece asserts it), and an
+arm64 or musl build comes only when a host needs it; (5) the cut as section
+4 has it. Entered on acceptance: `crates/p-reserve/SPEC.md`, the section
+"On a host: the contract with fundament" and the places it changes.
 
 Sources are `path:line` on procession `agent/main` at `ab02a59`, fundament
 `agent/main` at `1fbe4a45`, dai at `30f44ac`, tum at `3aca79f` and
@@ -55,9 +66,9 @@ What exists on each side:
 
 ## Decision
 
-### The proposal
+### In short
 
-Proposed: preserve's one-shot verbs replace restic and the kit's restic engine
+Decided: preserve's one-shot verbs replace restic and the kit's restic engine
 on the hosts; fundament renders one preserve file per entry and keeps the
 units, sanoid, zfs_send, the quota probe and the collectors; the cut of
 section 4 with register option R1; one binary (section 5, option A); the
@@ -214,7 +225,8 @@ no fundament change, the hand legs and the alert unchanged; preserve learns
 one line format. R2, preserve publishes its own result family and fundament's
 rule reads it beside the register: preserve stays free of the format;
 fundament changes its exporter and rules and must merge two sources of one
-freshness. Recommended R1: one piece fewer, nothing in the alerts moves.
+freshness. Recommended and decided R1: one piece fewer, nothing in the alerts
+moves.
 
 Security of the cut. A dump, `stop`, `load` and `verify` command is run as the
 user preserve runs as, from its configuration. On a host that is root, and
@@ -238,9 +250,9 @@ one-shot verbs. *Works out* `crates/p-reserve/SPEC.md:679-680`.
 | B. A cargo feature that leaves `serve` out of the host build | no daemon code on a host | a second build and a second test set; cargo unifies features across the workspace, so a feature that removes is easy to get wrong |
 | C. A second binary | the same as B | a second command line to keep in step with the first |
 
-Recommended A: the daemon does nothing unless started and then serves only
-its own uid; what B and C protect is root starting a program it could start
-anyway.
+Recommended and decided A: the daemon does nothing unless started and then
+serves only its own uid; what B and C protect is root starting a program it
+could start anyway.
 
 ### 6. How fundament installs it
 
@@ -269,7 +281,9 @@ anyway.
   `main/hosts/chat.yml:32`); that its glibc is at least 2.41 is not verified.
   A host on an older distribution cannot run it; a static (musl) build of
   preserve alone would remove that question and costs a second toolchain in
-  the release image. The mayor's call when a site has such a host.
+  the release image. Decided: x86_64 against Debian 13's glibc; fundament's
+  install asserts on the host that the binary runs there, and an arm64 or musl
+  build comes only when a host needs it.
 
 ### 7. Compatibility
 
@@ -341,10 +355,10 @@ start from this record's keys before P1 to P5 land.
 ## Consequences
 
 - dai's chat and booking get their first backup only after P1 to P6, F1 to F3
-  and D1 land; until then they run without an off-site backup if they go live
-  first. Whether they may is the operator's.
+  and D1 land, and they take no first converge before that: no window without
+  a backup is opened.
 - Hosts with a `zpool_class` target (tum) keep `fundament-backup` for
   zfs_send; the kit is not gone everywhere.
-- On acceptance `crates/p-reserve/SPEC.md` gains: the `[target.sftp]`, lock,
-  dump, register and metrics keys; the host's contract of this record;
+- Entered on acceptance in `crates/p-reserve/SPEC.md`: the `[target.sftp]`,
+  lock, dump, register and metrics keys; the host's contract of this record;
   fundament's kit as replaced for restic targets on Linux.
