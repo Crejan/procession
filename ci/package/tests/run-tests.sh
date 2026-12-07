@@ -439,6 +439,8 @@ has "the dialog program is signed under its own identifier, hardened runtime, ti
 has "the key holder's bundle is signed under the holder identifier with the entitlements the archive holds" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [$HOLDER_ID] [--entitlements] [$W/unpacked/$NAME/libexec/pledge-key-holder.entitlements] [--sign] [$APP_HASH] [$W/signed/pledge-key-holder.app]"
 has "what the signed bundle carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge-key-holder.app]"
+# mac_package_signs_pledges_app_under_its_fixed_identifier_with_nothing_that_lets_code_in: the next two checks, and below
+# the signed app that carries an entitlement and the app under another identifier.
 has "pledge's app is signed as a bundle under its fixed identifier, hardened runtime, timestamp, and with no entitlements given" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.pledge.app] [--sign] [$APP_HASH] [$W/signed/pledge.app]"
 has "what the signed app carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge.app]"

@@ -4,8 +4,8 @@
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
-#                                          clippy and the clippy sets below, the Linux check, ci/linux's tests and every
-#                                          flow test of a hand script
+#                                          clippy and the clippy sets below, the Linux check, ci/linux's tests, the
+#                                          tests of the Mac package's scripts and every flow test of a hand script
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
@@ -14,6 +14,13 @@
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
 #   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
+#   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
+#                        uninstall.sh against a model of the system's tools. Where a file under ci/package or
+#                        crates/p-ledge/mac/package changed.
+#   package-mac-tests    ci/package/tests/run-tests.sh, on a Mac only: build-mac.sh and sign-mac.sh against stand-ins for
+#                        Apple's tools. Where a file under ci/package changed; elsewhere than on a Mac it says SKIPPED.
+#                        It also reads files outside ci/package (p-ledge's mac/ and some sources of p-ledge and
+#                        p-reserve, mac/apps/bundle/pledge.plist): a change of those alone runs it in the full set only.
 #   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
 #                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
 #                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
@@ -239,6 +246,16 @@ apps_run() {
 
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
 sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
+package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
+# The script stops off a Mac. It is not run over stand-ins for the Mac's own tools: such a run is no check.
+package_mac_tests() {
+  system=$(uname -s)
+  if [ "$system" != Darwin ]; then
+    echo "package-mac-tests SKIPPED: ci/package/tests/run-tests.sh runs on a Mac only, and this system is $system"
+    return 0
+  fi
+  run package-mac-tests '^(FAIL|STOP)' sh ci/package/tests/run-tests.sh
+}
 
 # flow_name TEST: the step's name, flow-<owner>-<name>.
 flow_name() {
@@ -296,6 +313,8 @@ if [ -z "$since" ]; then
   linux_check $linux_only
   ci_linux_tests
   sweep_tests
+  package_scripts_tests
+  package_mac_tests
   flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
@@ -307,6 +326,8 @@ else
   hand_dirs=
   hand_script=
   apps=
+  pkg_scripts=
+  pkg_mac=
   # --no-renames: a file moved away counts where it was, too.
   for f in $(git diff --name-only --no-renames "$since"); do
     case "$f" in
@@ -323,6 +344,11 @@ else
       mac/apps/*) apps=1 ;;
       crates/p-ledge/src/control.rs|crates/p-ledge/src/control_rules.rs|crates/p-ledge/src/events.rs) apps=1 ;;
       crates/p-ledge/src/record.rs|crates/p-ledge/src/agents.rs|crates/p-ledge/src/status.rs) apps=1 ;;
+    esac
+    case "$f" in
+      *.md) ;;
+      ci/package/*) pkg_scripts=1; pkg_mac=1 ;;
+      crates/p-ledge/mac/package/*) pkg_scripts=1 ;;
     esac
     case "$f" in
       *.md) docs="$docs $f" ;;
@@ -356,6 +382,8 @@ else
     fi
     [ -z "$linux_ci" ] || ci_linux_tests
     [ -z "$sweep_ci" ] || sweep_tests
+    [ -z "$pkg_scripts" ] || package_scripts_tests
+    [ -z "$pkg_mac" ] || package_mac_tests
     flows=
     for d in $hand_dirs; do
       for t in "$d"/tests/*-test.sh; do [ ! -f "$t" ] || flows="$flows $t"; done

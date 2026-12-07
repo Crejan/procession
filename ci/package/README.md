@@ -22,6 +22,8 @@ What is here:
   ("The values the Mac scripts find").
 - `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
   tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
+- `ci/package/tests/scripts-test.sh`: the tests of the scripts the package runs
+  as root, against a model of the system's tools.
 
 ```
 sh ci/package/package.sh                  # the default set of this system
@@ -558,7 +560,8 @@ It stops, with a STOP line and a NOT DONE line, at:
   for the person logged in and the helper for the system
   (`doc/mvp-install.md`, "What the package installs"). The scripts have a test
   of their own on any machine, `ci/package/tests/scripts-test.sh`, against a
-  model of launchctl. `pkgbuild` gets a component list in which no bundle of the
+  model of launchctl and the other tools they call (`ci/sweep`'s step
+  `package-scripts-tests`). `pkgbuild` gets a component list in which no bundle of the
   package is relocatable, so the installer puts each where the payload has it;
 - a notary's status other than `Accepted`, or an exit code other than 0 (the
   submission's id and the notary's log are shown); a staple that fails or does
@@ -600,6 +603,12 @@ On a Mac:
 ```
 sh ci/package/tests/run-tests.sh
 ```
+
+The sweep runs them as its step `package-mac-tests`, on a Mac only: in the full
+set, and with `--since` where a file under `ci/package` other than a `.md`
+changed. Elsewhere the step says `SKIPPED`, so a landing check on Linux does not
+run them. The head of `ci/sweep/sweep.sh` says which changes run them and
+`scripts-test.sh`.
 
 They also check that `package.sh` and `sign-mac.sh` keep the same holder
 identifier, directory and dialog path, and `sh -n` the package's scripts. They
