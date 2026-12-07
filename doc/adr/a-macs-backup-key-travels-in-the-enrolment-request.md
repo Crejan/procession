@@ -2,10 +2,12 @@
 id: a-macs-backup-key-travels-in-the-enrolment-request
 title: pledge makes preserve's bound key at setup and sends its public half in the enrolment request, under the one-time code's tag, as it sends the four keys
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # pledge makes preserve's bound key at setup and sends its public half in the enrolment request, under the one-time code's tag, as it sends the four keys
+
+Accepted: decided by the mayor, 2026-12-07, option D.
 
 Sources are `path:line` on procession `agent/main` at `7405246` and fundament
 `agent/main` at `6ebf7194`; a path of fundament is named with its project
@@ -250,3 +252,12 @@ restore; no run is asked now.
   (`crates/p-ledge/SPEC.md:166-167`).
 - **A bound key replaced alone** takes an invitation and a setup again. If
   that proves too heavy, option C can be added later without changing D.
+
+## Corrections
+
+- 2026-12-07: point 2 says pledge refuses such a bundle "as a holder refuses
+  one with `vpn` (`doc/approval-formats.md:710-712`)". No key holder refuses a
+  bundle with `vpn`: pledge keeps the VPN key in a file under every form of
+  keys (`crates/p-ledge/SPEC.md`, section 7). The sentence of section 12 the
+  record cites was out of date and is corrected there. The refusal of a bundle
+  with `backup` stands as decided.

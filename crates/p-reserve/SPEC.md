@@ -870,9 +870,11 @@ and, with a real `ssh`, `sshd` and `ssh-agent`, never on a Mac:
   A release's preserve never uses `agent.sock`, so against a pledge that is
   not a release's it has no way to the key.
 
-Setup stays one flow
-in the desktop app (create the key, show the public key for the server, run the first
-backup) although two programs are behind it.
+pledge makes that key at its own setup and sends its public half to the site in the
+enrolment request (ADR `a-macs-backup-key-travels-in-the-enrolment-request` in
+`doc/adr/`). The desktop app makes no key and shows no key line: it finds the key with
+`keys.list`, and where there is none says to set pledge up from a new invitation (the app
+is not built).
 
 The Keychain and TCC have no Rust-native access that matches Apple's own
 APIs in every case. The macOS implementations of those seams may be a small

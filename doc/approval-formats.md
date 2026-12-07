@@ -577,7 +577,7 @@ of one SSHSIG namespace per document type (section 1), for tags. The zero
 byte ends the label: no label holds one, so no label and document run
 together into another pair. A verifier compares in constant time.
 
-**Worked examples**, from five files in `crates/p-ledge/contrib`. The code
+**Worked examples**, from six files in `crates/p-ledge/contrib`. The code
 is a test value and is of no use anywhere else.
 
 | | |
@@ -631,15 +631,25 @@ The site bundle with a `vpn` and a `backup`, `crates/p-ledge/contrib/noa-lab.ple
 |---|---|
 | label | `pledge-setup-v1@procession` |
 | document's length | 2033 bytes |
-| document's SHA-256 | `041de4fae970508d390cb5a0215df93674450a266ce147dffc01989031fa2b68` |
-| tag in hex | `b379567e9898e627eca5ff6910ff9445fcce6bf17c5802518aff502098b57d47` |
-| tag in base64, the form in the file's `mac` | `s3lWfpiY5ifspf9pEP+URfzOa/F8WAJRiv9QIJi1fUc=` |
+| document's SHA-256 | `448e8160400fc526e795a730bebad73121267a7932cb2affe03e94c33dd17195` |
+| tag in hex | `0de6f2b2796f8447745f4a5264c8877828c4499b2b12b17ebe3c38faef6db12c` |
+| tag in base64, the form in the file's `mac` | `DebysnlvhEd0X0pSZMiHeCjESZsrErF+vjw4+u9tsSw=` |
 
 Its `backup`:
 
 ```json
-{"host":"backup.lab.example","port":22,"user":"mac-noa","path":"restic/noa","host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMN2nBPfPHggGSMOV3/sx8mIBJllK84hSk2c9qsw5B54","fresh_within_hours":72,"stale_after_hours":336}
+{"host":"backup.lab.example","port":22,"user":"mac-noa","path":"restic/noa","host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKI16+V/RZ6sKY9wIgdiSZgp/nGzycECE9f8mCH15sE8","fresh_within_hours":72,"stale_after_hours":336}
 ```
+
+The enrolment request with a `vpn_request` and a `backup_key`, `crates/p-ledge/contrib/noa-lab.enrolment`:
+
+| | |
+|---|---|
+| label | `enrolment-v1@procession` |
+| document's length | 1149 bytes |
+| document's SHA-256 | `a3524254e7a52394313dd737a07ea928e0add33ea7aa585d3fd0946921719ea4` |
+| tag in hex | `b81017f761c0e75d87cbdb0fedfa1043bf2ce64c738ad9579fbfe358c9c7e707` |
+| tag in base64, the form in the file's `mac` | `uBAX92HA512Hy9sP7foQQ78s5kxzitlXn7/jWMnH5wc=` |
 
 The document's bytes are the envelope's `doc`, base64-decoded:
 
@@ -675,6 +685,7 @@ in `enrolment-v1@procession`. The document:
 | `keys.delegation` | string | the key that certifies agents' keys, a key line |
 | `keys.connection` | string | the key pledge signs in to the broker with, a key line |
 | `vpn_request` | string, optional | a certificate signing request for the key pledge makes for the VPN: PKCS#10 in DER, at most 1024 bytes, as base64. There exactly when the bundle it answers has `vpn` |
+| `backup_key` | string, optional | the public half of the bound key pledge holds for preserve's login to `backup.user` at the host key of `backup.host_key`, a key line, ECDSA P-256. There exactly when the bundle it answers has `backup` |
 
 The four keys are four different keys; a request that names one twice is
 refused.
@@ -687,6 +698,17 @@ ecdsa-with-SHA256. Whoever has the certificate made takes the public key from
 it and nothing else: subject, mail and admission come from the site project.
 The tag and the signature cover it, since it lies in the document. An absent
 `vpn_request` is left out, never `null`.
+
+**The backup key** (ADR `a-macs-backup-key-travels-in-the-enrolment-request`)
+is no approval key: it stays out of `keys`, whose four purposes stay four. It
+is the key a Mac's backup logs in to the provider with, so it reaches the site
+as the four keys do and by no other way. A reader refuses one that is not
+ECDSA P-256 (a Mac's key hardware makes no other), is one of the four keys, or
+is the key of `vpn_request` (compared as keys). The tag and the signature cover
+it, and a reader takes it only under the rules below that take the four keys.
+An absent `backup_key` is left out, never `null`. Nothing in the request shows
+that the key is in key hardware: that, as for the four, rests on the pledge
+that held the code.
 
 A reader checks the tag first, then reads the document, then verifies the
 signature with a plain line, under the person's name. A signature that
@@ -703,17 +725,24 @@ The signature shows that the sender holds the connection key. That the keys
 are this person's is said by the tag alone. The site project takes the keys
 only if the tag verifies under the code it stored, the signature verifies,
 `site`, `person`, `invite` and `bundle` are those of the bundle that code was
-made for, `vpn_request` is there exactly when that bundle has `vpn`, and its
+made for, `vpn_request` is there exactly when that bundle has `vpn`,
+`backup_key` exactly when it has `backup`, and its
 own clock is before the bundle's `expires`. It deletes the code after taking
 them: a second request finds none.
 
 The certificate that is issued comes back to pledge in the VPN certificate's
-document (section 14). pledge writes the signing request where its keys are in
-files; with a key holder it refuses a bundle with `vpn`
-(`crates/p-ledge/SPEC.md`, section 7).
+document (section 14). pledge keeps the VPN key in a file under every form of
+keys (`crates/p-ledge/SPEC.md`, section 7). A bundle with `backup` is taken
+only by a release's pledge with a key holder; every other refuses it before
+anything is asked.
 
-Examples: `crates/p-ledge/contrib/kim-harbor.enrolment` and, with a
-`vpn_request`, `eva-lab.enrolment`, each answering the bundle beside it.
+**Which readers take `backup_key`.** A reader that does not know a member
+refuses the whole request. A pledge that sends `backup_key` is therefore pinned
+at a site only after the site project's reader takes it.
+
+Examples: `crates/p-ledge/contrib/kim-harbor.enrolment`, with a `vpn_request`
+`eva-lab.enrolment`, and with a `backup_key` too `noa-lab.enrolment`, each
+answering the bundle beside it.
 Written and read by `crates/p-ledge/src/enrolment.rs`, the signing request by
 `crates/p-ledge/src/vpn.rs`.
 

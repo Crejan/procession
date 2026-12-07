@@ -57,7 +57,7 @@ pub(crate) fn words(code: &str) -> Option<&'static str> {
         }
         "presence-denied" => "the person did not say yes in the terminal of pledge serve. Nothing was made",
         "unavailable" => {
-            "pledge serve could not ask, sign or write; its terminal says why, if it has one. Nothing was made"
+            "pledge serve could not ask, sign or write; its terminal says why, if it has one. Nothing was made, or only a key for preserve's backup, which the next setup names"
         }
         "incomplete-config" => {
             "the four keys are there, but `broker` in config.json has no `site` or no `ssh_ca`. Nothing was made, nothing was written. Ask the administrator for both, stop pledge serve, put them into config.json, start pledge serve, run the command again"
@@ -231,9 +231,15 @@ pub(crate) fn with_code(
     // A closed standard output does not undo a setup.
     let mut say = |line: &str| drop(writeln!(out, "{line}").and_then(|()| out.flush()));
     if again {
-        let what = if data["vpn_key_made"] == true { "The VPN key was made, no other" } else { "Nothing was made" };
+        let what = match (data["vpn_key_made"] == true, data["backup_key_made"] == true) {
+            (false, false) => "Nothing was made",
+            (true, false) => "The VPN key was made, no other",
+            (false, true) => "A key for preserve's backup was made, no other",
+            (true, true) => "The VPN key and a key for preserve's backup were made, no other",
+        };
+        let beside = if content.backup.is_some() { " and the key of preserve's backup" } else { "" };
         say(&format!(
-            "{what}: pledge is set up for {} at the site {} already, and the request names the four keys there are.",
+            "{what}: pledge is set up for {} at the site {} already, and the request names the four keys there are{beside}.",
             content.person, content.site
         ));
         say(&format!("Send this file to the administrator, who enrols you again: {path}"));

@@ -24,6 +24,7 @@ const REQUEST: &[u8] = include_bytes!("../contrib/kim-harbor.enrolment");
 const VPN_BUNDLE: &[u8] = include_bytes!("../contrib/eva-lab.pledge");
 const VPN_REQUEST: &[u8] = include_bytes!("../contrib/eva-lab.enrolment");
 const BACKUP_BUNDLE: &[u8] = include_bytes!("../contrib/noa-lab.pledge");
+const BACKUP_REQUEST: &[u8] = include_bytes!("../contrib/noa-lab.enrolment");
 const ENTRY: &[u8] = include_bytes!("../contrib/service-entry.json");
 
 // The worked examples' values, as the document writes them.
@@ -38,7 +39,7 @@ struct Worked {
     tag: &'static str,
 }
 
-const WORKED: [Worked; 5] = [
+const WORKED: [Worked; 6] = [
     Worked {
         file: BUNDLE,
         kind: Tagged::PledgeSetup,
@@ -76,8 +77,16 @@ const WORKED: [Worked; 5] = [
         kind: Tagged::PledgeSetup,
         label: "pledge-setup-v1@procession",
         length: 2033,
-        sha256: "041de4fae970508d390cb5a0215df93674450a266ce147dffc01989031fa2b68",
-        tag: "b379567e9898e627eca5ff6910ff9445fcce6bf17c5802518aff502098b57d47",
+        sha256: "448e8160400fc526e795a730bebad73121267a7932cb2affe03e94c33dd17195",
+        tag: "0de6f2b2796f8447745f4a5264c8877828c4499b2b12b17ebe3c38faef6db12c",
+    },
+    Worked {
+        file: BACKUP_REQUEST,
+        kind: Tagged::Enrolment,
+        label: "enrolment-v1@procession",
+        length: 1149,
+        sha256: "a3524254e7a52394313dd737a07ea928e0add33ea7aa585d3fd0946921719ea4",
+        tag: "b81017f761c0e75d87cbdb0fedfa1043bf2ce64c738ad9579fbfe358c9c7e707",
     },
 ];
 
@@ -139,6 +148,44 @@ fn the_example_with_a_backup_is_read_as_it_is_documented() {
     let written = include_str!("../../../doc/approval-formats.md");
     let given = written.lines().find(|line| line.starts_with("{\"host\":")).expect("the member in the document");
     assert!(doc.ends_with(&format!("\"backup\":{given}}}")), "{given}");
+}
+
+#[test]
+fn the_example_request_with_a_backup_key_answers_its_bundle_and_a_reader_takes_no_other_kind_of_backup_key() {
+    let bundle = SiteBundle::open(BACKUP_BUNDLE, &code()).expect("the bundle");
+    let request = Enrolment::open(BACKUP_REQUEST, &code()).expect("the request");
+    assert!(request.backup_key.is_some() && request.answers(&bundle));
+    assert!(!Enrolment { backup_key: None, ..request.clone() }.answers(&bundle));
+
+    // Tagged anew under the code: the member is refused before the signature is looked at.
+    let doc: serde_json::Value = serde_json::from_slice(&member(BACKUP_REQUEST, "doc")).expect("the document");
+    let vpn_key = {
+        let der = STANDARD.decode(doc["vpn_request"].as_str().expect("a request")).expect("base64");
+        // The one uncompressed point of the request, which is its key.
+        let at = der.windows(3).position(|w| w == [0x03, 0x42, 0x00]).expect("a bit string") + 3;
+        let mut blob = Vec::new();
+        for part in [&b"ecdsa-sha2-nistp256"[..], b"nistp256", &der[at..at + 65]] {
+            blob.extend_from_slice(&u32::try_from(part.len()).expect("short").to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        format!("ecdsa-sha2-nistp256 {}", STANDARD.encode(blob))
+    };
+    for (what, value) in [
+        ("Ed25519", doc["keys"]["automatic"].clone()),
+        ("one of the four", doc["keys"]["confirmed"].clone()),
+        ("the VPN key", vpn_key.into()),
+        ("a comment", format!("{} preserve", doc["backup_key"].as_str().expect("a key")).into()),
+        ("null", serde_json::Value::Null),
+    ] {
+        let mut changed = doc.clone();
+        changed["backup_key"] = value;
+        let changed = changed.to_string();
+        let mut envelope: serde_json::Value = serde_json::from_slice(BACKUP_REQUEST).expect("JSON");
+        envelope["doc"] = STANDARD.encode(&changed).into();
+        envelope["mac"] = STANDARD.encode(code().tag(Tagged::Enrolment, changed.as_bytes())).into();
+        let refused = Enrolment::open(&serde_json::to_vec(&envelope).expect("JSON"), &code());
+        assert!(matches!(refused, Err(FormatError::Wrong { member: "backup_key", .. })), "{what}: {refused:?}");
+    }
 }
 
 #[test]
@@ -236,14 +283,14 @@ fn a_request_pledge_writes_is_read_and_only_the_connection_key_can_sign_it() {
         connection: keygen(&dir, "connection"),
     };
     let at = Timestamp::from_unix(1_796_000_000).expect("a time");
-    let file =
-        Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("connection"))).expect("written");
+    let file = Enrolment::write(&bundle, &code(), &keys, None, None, at, &Signer::plain(dir.join("connection")))
+        .expect("written");
     let request = Enrolment::open(&file, &code()).expect("read");
     assert_eq!((&request.keys, request.bundle, request.at), (&keys, bundle.hash(), at));
-    let by_another = Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("confirmed")));
+    let by_another = Enrolment::write(&bundle, &code(), &keys, None, None, at, &Signer::plain(dir.join("confirmed")));
     assert!(matches!(by_another, Err(FormatError::Signature(_))), "{by_another:?}");
     let twice = Keys { automatic: keys.confirmed.clone(), ..keys };
-    let twice = Enrolment::write(&bundle, &code(), &twice, None, at, &Signer::plain(dir.join("connection")));
+    let twice = Enrolment::write(&bundle, &code(), &twice, None, None, at, &Signer::plain(dir.join("connection")));
     assert!(matches!(twice, Err(FormatError::Wrong { member: "keys", .. })), "{twice:?}");
 }
 
@@ -457,6 +504,6 @@ fn the_vpns_key_is_none_of_the_four_and_pledge_writes_no_request_without_it() {
     let bundle = SiteBundle::open(VPN_BUNDLE, &code()).expect("the bundle");
     let keys = Enrolment::open(VPN_REQUEST, &code()).expect("the request").keys;
     let at = Timestamp::from_unix(1_796_000_000).expect("a time");
-    let written = Enrolment::write(&bundle, &code(), &keys, None, at, &Signer::plain(dir.join("connection")));
+    let written = Enrolment::write(&bundle, &code(), &keys, None, None, at, &Signer::plain(dir.join("connection")));
     assert!(matches!(written, Err(FormatError::Missing("vpn_request"))), "{written:?}");
 }

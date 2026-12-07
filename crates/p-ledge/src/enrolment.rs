@@ -48,7 +48,12 @@ pub struct Enrolment {
     pub keys: Keys,
     /// The signing request for the VPN's key, which is none of the four.
     pub vpn_request: Option<VpnRequest>,
+    /// The public half of the bound key of preserve's backup: no approval key, none of the four and not the VPN's.
+    pub backup_key: Option<PublicKey>,
 }
+
+/// The one type a `backup_key` has: a Mac's key hardware makes no other.
+const BACKUP_KEY_TYPE: &str = "ecdsa-sha2-nistp256 ";
 
 #[derive(Serialize)]
 struct Doc<'a> {
@@ -63,6 +68,8 @@ struct Doc<'a> {
     keys: DocKeys,
     #[serde(skip_serializing_if = "Option::is_none")]
     vpn_request: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -86,18 +93,20 @@ fn to_line(value: &impl Serialize) -> Result<Vec<u8>, FormatError> {
 
 impl Enrolment {
     /// Writes the file of the request that answers `bundle`, signed by `connection` (the key `keys.connection`) and
-    /// tagged under `code`; `vpn_request` is the VPN key's, there exactly when the bundle has a VPN. What it returns has
-    /// been read back, so a signer that is another key is refused here.
+    /// tagged under `code`; `vpn_request` is the VPN key's, there exactly when the bundle has a VPN, and `backup_key`
+    /// the bound key of preserve's backup, there exactly when the bundle has `backup`. What it returns has been read
+    /// back, so a signer that is another key is refused here.
     ///
     /// # Errors
     ///
     /// [`FormatError`]: the signing failed, or what came of it is not a request [`open`](Self::open) takes, or
-    /// `vpn_request` is missing or too much for `bundle`.
+    /// `vpn_request` or `backup_key` is missing or too much for `bundle`.
     pub fn write(
         bundle: &SiteBundle,
         code: &SetupCode,
         keys: &Keys,
         vpn_request: Option<&VpnRequest>,
+        backup_key: Option<&PublicKey>,
         at: Timestamp,
         connection: &(impl SshsigSigner + ?Sized),
     ) -> Result<Vec<u8>, FormatError> {
@@ -105,6 +114,11 @@ impl Enrolment {
         match (&content.vpn, vpn_request) {
             (Some(_), None) => return Err(FormatError::Missing("vpn_request")),
             (None, Some(_)) => return Err(wrong("vpn_request", "there only where the bundle has `vpn`")),
+            _ => {}
+        }
+        match (&content.backup, backup_key) {
+            (Some(_), None) => return Err(FormatError::Missing("backup_key")),
+            (None, Some(_)) => return Err(wrong("backup_key", "there only where the bundle has `backup`")),
             _ => {}
         }
         let doc = to_line(&Doc {
@@ -122,6 +136,7 @@ impl Enrolment {
                 connection: keys.connection.to_string(),
             },
             vpn_request: vpn_request.map(|request| STANDARD.encode(request.der())),
+            backup_key: backup_key.map(ToString::to_string),
         })?;
         let sig = sign_enrolment(connection, &doc)?;
         let mut file = to_line(&Envelope {
@@ -152,14 +167,15 @@ impl Enrolment {
         Ok(request)
     }
 
-    /// Whether it answers `bundle`: the same site, person and invitation, the digest of its document, and a signing
-    /// request exactly when the bundle has a VPN.
+    /// Whether it answers `bundle`: the same site, person and invitation, the digest of its document, a signing
+    /// request exactly when the bundle has a VPN, and a `backup_key` exactly when it has `backup`.
     #[must_use]
     pub fn answers(&self, bundle: &SiteBundle) -> bool {
         let content = bundle.content();
         (&self.site, &self.person, &self.invite, self.bundle)
             == (&content.site, &content.person, &content.invite, bundle.hash())
             && self.vpn_request.is_some() == content.vpn.is_some()
+            && self.backup_key.is_some() == content.backup.is_some()
     }
 }
 
@@ -180,6 +196,7 @@ fn read(doc: &[u8]) -> Result<Enrolment, FormatError> {
     };
     k.finish()?;
     let vpn_request = m.has("vpn_request").then(|| m.base64("vpn_request")).transpose()?;
+    let backup_key = m.has("backup_key").then(|| m.key("backup_key")).transpose()?;
     m.finish()?;
     let all = [&keys.confirmed, &keys.automatic, &keys.delegation, &keys.connection];
     if all.iter().enumerate().any(|(i, key)| all[..i].contains(key)) {
@@ -189,5 +206,11 @@ fn read(doc: &[u8]) -> Result<Enrolment, FormatError> {
     if vpn_request.as_ref().is_some_and(|request| all.iter().any(|key| request.is_key(key))) {
         return Err(wrong("vpn_request", "for a key that is none of the four"));
     }
-    Ok(Enrolment { site, person, invite, bundle, at, keys, vpn_request })
+    if let Some(key) = &backup_key {
+        let vpns = vpn_request.as_ref().is_some_and(|request| request.is_key(key));
+        if !key.to_string().starts_with(BACKUP_KEY_TYPE) || all.contains(&key) || vpns {
+            return Err(wrong("backup_key", "a P-256 key that is none of the four and not the VPN's"));
+        }
+    }
+    Ok(Enrolment { site, person, invite, bundle, at, keys, vpn_request, backup_key })
 }

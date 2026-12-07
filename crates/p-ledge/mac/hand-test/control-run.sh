@@ -1,8 +1,8 @@
 #!/bin/sh
 # The operator's hand check of the rule per command and peer of pledge's control.sock, on a Mac, as one run: a pledge signed as a
 # release's reads its own team from its own signature, admits on control.sock only programs of that team by their code
-# signature, gives preserve's app exactly status, keys.list, keys.create of a bound key for preserve's engine and
-# backup.target, and preserve's engine (its daemon and command line) backup.target only. The rule
+# signature, gives preserve's app exactly status, keys.list and backup.target, and preserve's engine (its daemon and
+# command line) backup.target only. The rule
 # is tested in the Linux guest against a model of what a Mac says of a process; this shows that a Mac says it. One record of it.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), in the checkout that is on the commit to
 # check, with a Developer ID Application identity in the login keychain, from the root of the checkout:
@@ -15,7 +15,7 @@
 # `codesign` may ask for the keychain's password before it uses the identity's key (eight signatures here): answer Allow, never
 # Always Allow. Whether it asked or not, the run goes on; a signature that took longer than 3 seconds is listed as probably
 # having waited for it. The team of the identity is read from the signatures made and appears in the record only.
-# It makes no key (the one question that would make one finds no terminal and is answered `unavailable`), writes nothing outside
+# It makes no key (every request that would make one is refused or has bad arguments), writes nothing outside
 # its own directory under /tmp, installs nothing and uses the state and socket directories of its own, never yours. The signed
 # copies carry the identifiers of the release's programs; they are copies in that directory and are taken away with it.
 #
@@ -36,7 +36,7 @@
 #       it says on its standard error that only programs signed by team TEAM may use control.sock (it read its own team)
 #   5 who is let in, with the example as each program, control-peer send SOCKET status:
 #       cli app     the reply, ok, with protocol.commands of every command (record among them)
-#       pres        the reply, ok, with protocol.commands exactly ["status","keys.list","keys.create","backup.target"], events
+#       pres        the reply, ok, with protocol.commands exactly ["status","keys.list","backup.target"], events
 #                   false, and no person, broker or keys in it
 #       engine      error refused: let in, and status is none of its commands
 #       other plain adhoc   `dropped`, and pledge says on its standard error that a connection was dropped, with why
@@ -44,9 +44,8 @@
 #   6 what preserve's app may say, as pres:
 #       keys.list           ok, keys []
 #       record, programs.list, programs.admit, events.subscribe, jobs.list   error refused
-#       keys.create shared, and bound for another program or for a path   error refused
-#       keys.create bound for signed:TEAM:ID.preserve   error unavailable: let in, and the person's question found no terminal;
-#                           nothing was made
+#       keys.create shared, and bound for another program, for a path or for signed:TEAM:ID.preserve   error refused:
+#                           the app makes no key, preserve's is made at pledge's setup
 #       backup.target       error no-backup: let in, and this pledge was set up from no bundle
 #     and as engine: backup.target error no-backup; keys.list, record, and keys.create bound for itself   error refused
 #   7 what pledge's own programs may say, as cli: record ok with entries, jobs.list ok, events.subscribe ok with seq,
@@ -302,7 +301,7 @@ ok; expect '"record"'; expect '"commands":["status",'
 ask app status
 ok; expect '"record"'
 ask pres status
-ok; expect '"commands":["status","keys.list","keys.create","backup.target"]'; expect '"events":false'
+ok; expect '"commands":["status","keys.list","backup.target"]'; expect '"events":false'
 refute '"person"'; refute '"broker"'; refute '"agent_socket"'; refute '"keys":'
 ask engine status
 refused
@@ -335,8 +334,7 @@ refused
 ask pres keys.create '{"purpose":"bound","program":"/usr/bin/ssh","user":"u1","host_key":"SHA256:1T2d+o1uviO6G2bFXBL66gkeZjLHNtJDENGwH+Q0A+w"}'
 refused
 ask pres keys.create "{\"purpose\":\"bound\",\"program\":\"signed:$TEAM:$ID.preserve\",\"user\":\"u1\",\"host_key\":\"SHA256:1T2d+o1uviO6G2bFXBL66gkeZjLHNtJDENGwH+Q0A+w\"}"
-expect '"error":"unavailable"'
-see "that one was let in and asked the person, who is on no terminal here; the rule passed it, and nothing was made"
+refused
 ask pres backup.target
 expect '"error":"no-backup"'
 ask engine backup.target

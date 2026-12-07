@@ -63,11 +63,8 @@ case "$v:$name" in
   cli:backup.target|pres:backup.target) echo '{"error":"no-backup","result":"error"}' ;;
   engine:backup.target) if [ "${STUB_NO_ENGINE:-0}" = 1 ]; then echo dropped; else echo '{"error":"no-backup","result":"error"}'; fi ;;
   engine:*) echo '{"error":"refused","result":"error"}' ;;
-  pres:status) echo '{"data":{"version":"0","protocol":{"commands":["status","keys.list","keys.create","backup.target"],"events":false}},"result":"ok"}' ;;
+  pres:status) echo '{"data":{"version":"0","protocol":{"commands":["status","keys.list","backup.target"],"events":false}},"result":"ok"}' ;;
   pres:keys.list) echo '{"data":{"keys":[]},"result":"ok"}' ;;
-  pres:keys.create)
-    case "$4" in *'"purpose":"bound","program":"signed:TESTTEAM00:de.c-it-work.procession.preserve"'*) echo '{"error":"unavailable","result":"error"}' ;;
-      *) echo '{"error":"refused","result":"error"}' ;; esac ;;
   pres:*) if [ "${STUB_WIDE:-0}" = 1 ] && [ "$name" = record ]; then echo '{"data":{"entries":[]},"result":"ok"}'; else echo '{"error":"refused","result":"error"}'; fi ;;
   *) echo "pledge: control socket: a connection was dropped: stub ($v)" >> "$log"; echo dropped ;;
 esac

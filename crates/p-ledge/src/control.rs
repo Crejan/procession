@@ -33,7 +33,7 @@ use crate::delegations::{DelegatedService, Delegation};
 use crate::dialog::{Outcome, Wait};
 use crate::events::{self, Subscription};
 use crate::holder::{Ask, Ending, KeyType, Protection};
-use crate::policy::{Admission, Policy, Standing, login_use};
+use crate::policy::{Admission, Policy, Standing};
 use crate::setup::PURPOSES;
 use crate::setup_code::{wipe, wipe_value};
 use crate::shared::{KeyInfo, KeyMeta, Shared};
@@ -381,7 +381,7 @@ fn serve_commands(shared: &Arc<Shared>, stream: UnixStream, access: &Access, pen
         }
         let gone = || peer_gone(&stream);
         let mut started = None;
-        let result = match access.check(&command.name, &command.args) {
+        let result = match access.check(&command.name) {
             Err(code) => Err(code),
             Ok(()) if command.name == "events.subscribe" => {
                 let active = subscribed.as_ref().is_some_and(|ended| !ended.load(Ordering::SeqCst));
@@ -679,14 +679,7 @@ fn keys_create(shared: &Shared, access: &Access, args: CreateArgs) -> Result<Val
             // The host is fixed by its host key's fingerprint, always; a name is for showing only.
             let host_key = args.host_key.as_deref().filter(|f| is_fingerprint(f)).ok_or(Code::BadArguments)?;
             (
-                KeyMeta {
-                    purpose: "bound".into(),
-                    program: Some(program.to_owned()),
-                    use_: Some(login_use(user, host_key)),
-                    comment: format!("pledge bound {user}@{host_key}"),
-                    key_type: String::new(),
-                    created: String::new(),
-                },
+                KeyMeta::bound(program, user, host_key),
                 format!(
                     "make a {} key for the program {program} to log in as {user} on the host with key {host_key}",
                     key_type.name()
@@ -1065,14 +1058,11 @@ mod tests {
     }
 
     #[test]
-    fn preserves_app_is_given_its_bound_key_and_the_list_of_keys_and_every_other_command_is_refused_unasked() {
-        let rig = Rig::new([Outcome::Answer(Answer::Yes(true)), Outcome::Answer(Answer::Yes(true))]);
+    fn preserves_app_reads_status_keys_and_its_target_and_every_other_command_is_refused_unasked() {
+        let rig = Rig::new([Outcome::Answer(Answer::Yes(true))]);
         let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
         let status = call(&mut app, "status", json!({}));
-        assert_eq!(
-            status["data"]["protocol"]["commands"],
-            json!(["status", "keys.list", "keys.create", "backup.target"])
-        );
+        assert_eq!(status["data"]["protocol"]["commands"], json!(["status", "keys.list", "backup.target"]));
         assert_eq!(
             (
                 status["data"]["protocol"]["events"].as_bool(),
@@ -1096,12 +1086,8 @@ mod tests {
             ("agents.list", json!({})),
             ("vpn.retire", json!({})),
             ("keys.create", json!({"purpose": "shared"})),
-            ("keys.create", json!({"purpose": "confirmed"})),
-            (
-                "keys.create",
-                json!({"purpose": "bound", "program": "signed:TEAMTEAM01:de.example.other", "user": "u1", "host_key": HOST_KEY}),
-            ),
-            ("keys.create", json!({"purpose": "bound", "program": "/usr/bin/ssh", "user": "u1", "host_key": HOST_KEY})),
+            // Its engine's bound key too: pledge makes that one at setup, and the app makes no key.
+            ("keys.create", json!({"purpose": "bound", "program": engine(), "user": "u1", "host_key": HOST_KEY})),
         ] {
             let reply = call(&mut app, name, args);
             assert_eq!(
@@ -1111,20 +1097,6 @@ mod tests {
             );
         }
         assert!(rig.shown().is_empty(), "nobody was asked for what was refused: {:?}", rig.shown());
-        // The one thing it is for: it asks, the person says yes in pledge's own dialog, the key is made, and it is listed.
-        let bound = json!({"purpose": "bound", "program": engine(), "user": "u1", "host_key": HOST_KEY});
-        let made = call(&mut app, "keys.create", bound.clone());
-        assert_eq!(made["result"], "ok", "{made}");
-        assert_eq!(made["data"]["program"], engine().as_str());
-        assert_eq!(made["data"]["presence_by"], "none", "a bound key signs without asking");
-        assert_eq!(rig.shown().len(), 1, "{:?}", rig.shown());
-        assert!(rig.shown()[0].contains(&engine()), "{:?}", rig.shown());
-        let listed = call(&mut app, "keys.list", json!({}));
-        assert_eq!(listed["data"]["keys"].as_array().map(Vec::len), Some(1));
-        // The app approves nothing: the person's no is the answer, as for anybody.
-        let rig = Rig::new([Outcome::Answer(Answer::Yes(false))]);
-        let mut app = connect_from(&rig, crate::control_rules::PRESERVE_APP);
-        assert_eq!(call(&mut app, "keys.create", bound)["error"], "presence-denied");
         assert_eq!(call(&mut app, "keys.list", json!({}))["data"]["keys"].as_array().map(Vec::len), Some(0));
     }
 

@@ -8,8 +8,13 @@
 //! A pledge that is set up as the bundle says answers it with the keys there are ([`Case::Again`]).
 //!
 //! A bundle with `vpn` also gets a signing request over the VPN key (`vpn_key.rs`), which pledge makes where it holds
-//! none: the only key a setup again makes. It lies in `vpn/key.pk8` under every form of keys: the key holder is never
-//! asked to make, keep or hand out the VPN key.
+//! none. It lies in `vpn/key.pk8` under every form of keys: the key holder is never asked to make, keep or hand out
+//! the VPN key.
+//!
+//! A bundle with `backup` also gets preserve's bound key for that login, in the request as `backup_key` (ADR
+//! `a-macs-backup-key-travels-in-the-enrolment-request`). pledge makes it in the key holder where it holds none for
+//! that program and login: with the VPN key, the only keys a setup again makes. Only a release's pledge with a key
+//! holder takes such a bundle.
 
 use std::fs;
 use std::io::Write as _;
@@ -29,6 +34,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{BrokerEntry, Config};
 use crate::control::{Code, presence_within};
+use crate::control_rules::PRESERVE;
 use crate::dialog::{Description, Outcome, Wait};
 use crate::enrolment::{Enrolment, Keys};
 use crate::serve::{LinkPlan, start_link};
@@ -107,6 +113,17 @@ impl ForVpn {
     }
 }
 
+/// What a setup does about preserve's bound key for the bundle's `backup`.
+#[derive(PartialEq, Eq)]
+enum ForBackup {
+    /// The bundle has no `backup`.
+    No,
+    /// The request names the bound key pledge holds for preserve and this login.
+    Held(Box<KeyInfo>),
+    /// pledge holds none: the setup makes it, as described.
+    Make(Box<KeyMeta>),
+}
+
 /// Runs the setup. `gone` says that whoever asked is no longer there: the question closes.
 ///
 /// # Errors
@@ -132,12 +149,13 @@ pub fn run(
             .map_err(|e| unavailable(&format!("the backup target could not be kept: {e}")))?;
     }
     let asked_vpn = for_vpn(shared, content, &asked)?;
+    let asked_backup = for_backup(shared, content, &asked)?;
     let plan = LinkPlan::new(&content.broker).map_err(|e| {
         say(&format!("the bundle's broker cannot be used: {e}"));
         Code::BadBundle
     })?;
     job.step(shared, "asking");
-    ask(shared, content, &asked, &asked_vpn, gone)?;
+    ask(shared, content, &asked, &asked_vpn, &asked_backup, gone)?;
     job.step(shared, "making");
     // No key is made or retired beside this from here on, and what was true before the question is looked at again,
     // with the keys as the holder has them now.
@@ -149,13 +167,45 @@ pub fn run(
     shared.reload_keys().map_err(|e| unavailable(&format!("the keys could not be listed: {e}")))?;
     let (case, members) = check(shared, content)?;
     let vpn = for_vpn(shared, content, &case)?;
-    if case != asked || !vpn.same(&asked_vpn) {
+    let backup = for_backup(shared, content, &case)?;
+    if case != asked || !vpn.same(&asked_vpn) || backup != asked_backup {
         return Err(Code::Changed);
     }
     match case {
-        Case::First => first(shared, &bundle, &code, vpn, members, plan),
-        Case::Again(keys) => again(shared, &bundle, &code, vpn, &keys),
+        Case::First => first(shared, &bundle, &code, (vpn, backup), members, plan),
+        Case::Again(keys) => again(shared, &bundle, &code, (vpn, backup), &keys),
     }
+}
+
+/// What the bundle's `backup` comes to; a refusal where this pledge cannot make the key the request would have to
+/// name. Nothing is made here.
+fn for_backup(shared: &Shared, content: &Content, case: &Case) -> Result<ForBackup, Code> {
+    let Some(backup) = &content.backup else { return Ok(ForBackup::No) };
+    // preserve is named by the team that signed this pledge: only a release's has one.
+    let team = shared.release_team.get().ok_or_else(|| {
+        unavailable("the bundle has a backup, and this pledge is no release's: it cannot name preserve by its team")
+    })?;
+    if !shared.holders.asks() {
+        return Err(unavailable("the bundle has a backup, and preserve's bound key is not made in files"));
+    }
+    let host_key = backup.fingerprint().ok_or(Code::BadBundle)?;
+    let wanted = KeyMeta::bound(&format!("signed:{team}:{PRESERVE}"), &backup.user, &host_key);
+    // A first setup makes its own; one that was left over is not taken.
+    if matches!(case, Case::First) {
+        return Ok(ForBackup::Make(Box::new(wanted)));
+    }
+    let keys = shared.keys.read().map_err(|_| Code::Unavailable)?;
+    // Of several for the same login the last made: the one a setup made after any that was left over.
+    let held = keys
+        .iter()
+        .filter(|key| key.usable())
+        .filter_map(|key| Some((key.meta.as_ref()?, key)))
+        .filter(|(meta, _)| {
+            (&meta.purpose, &meta.program, &meta.use_) == (&wanted.purpose, &wanted.program, &wanted.use_)
+        })
+        .max_by(|(a, _), (b, _)| a.created.cmp(&b.created))
+        .map(|(_, key)| key.clone());
+    Ok(held.map_or_else(|| ForBackup::Make(Box::new(wanted)), |key| ForBackup::Held(Box::new(key))))
 }
 
 /// What the bundle's `vpn` comes to, under every form of keys; a refusal where pledge cannot make or use the VPN key.
@@ -221,6 +271,20 @@ fn keep_backup(shared: &Shared, content: &Content) -> crate::error::Result<()> {
         .map_or(Ok(()), |backup| crate::backup::keep(shared.state_dir(), &content.site, &content.person, backup))
 }
 
+/// The bound key this setup's request names, if the bundle has `backup`: the one pledge holds, or one made now. With
+/// it, whether it was made.
+fn bound_key(shared: &Shared, backup: ForBackup) -> crate::error::Result<(Option<KeyInfo>, bool)> {
+    Ok(match backup {
+        ForBackup::No => (None, false),
+        ForBackup::Held(key) => (Some(*key), false),
+        ForBackup::Make(meta) => {
+            let key = shared.create_key(shared.default_key_type(), *meta)?;
+            shared.event("key-created", json!({"purpose": "bound", "key_fingerprint": key.fingerprint}));
+            (Some(key), true)
+        }
+    })
+}
+
 /// Writes a VPN key that was made, and says so in the record; whether there was one. The request over it goes out only
 /// after this.
 fn keep(shared: &Shared, key: Option<&mut VpnKey>, content: &Content) -> crate::error::Result<bool> {
@@ -241,7 +305,7 @@ fn first(
     shared: &Arc<Shared>,
     bundle: &SiteBundle,
     code: &SetupCode,
-    vpn: ForVpn,
+    (vpn, backup): (ForVpn, ForBackup),
     members: Map<String, Value>,
     plan: LinkPlan,
 ) -> Result<Value, Code> {
@@ -251,12 +315,14 @@ fn first(
     let keys = make_keys(shared)?;
     let mut vpn =
         vpn_key(vpn, &keys).map_err(|e| unfinished(shared, &format!("the VPN key could not be made: {e}")))?;
-    let request = request(shared, bundle, code, &keys, vpn.as_deref())
+    let (bound, _) = bound_key(shared, backup)
+        .map_err(|e| unfinished(shared, &format!("preserve's bound key could not be made: {e}")))?;
+    let request = request(shared, bundle, code, &keys, vpn.as_deref(), bound.as_ref())
         .map_err(|e| unfinished(shared, &format!("the enrolment request could not be made: {e}")))?;
     // No record, no setup: the entry is there before the configuration names the broker and before the request goes
     // out.
     shared
-        .append(entry("setup", bundle, &keys))
+        .append(entry("setup", bundle, &keys, bound.as_ref()))
         .map_err(|e| unfinished(shared, &format!("the setup could not be recorded: {e}")))?;
     keep_backup(shared, content)
         .map_err(|e| unfinished(shared, &format!("the backup target could not be kept: {e}")))?;
@@ -275,31 +341,42 @@ fn first(
 }
 
 /// Answers the bundle with the keys there are. No record, no request; nothing else is written, but the backup target
-/// where the bundle has `backup`, and a VPN key where it has `vpn` and pledge holds none: that one last, so that what
-/// fails before it leaves no key.
+/// and preserve's bound key where the bundle has `backup` and pledge holds none for its login, and a VPN key where it
+/// has `vpn` and pledge holds none. The VPN key is written last, so that what fails before it leaves none. A bound key
+/// is made before the request that names it: where something fails after that, it stays and the next setup names it.
 fn again(
     shared: &Shared,
     bundle: &SiteBundle,
     code: &SetupCode,
-    vpn: ForVpn,
+    (vpn, backup): (ForVpn, ForBackup),
     keys: &[KeyInfo; 4],
 ) -> Result<Value, Code> {
     let mut vpn = vpn_key(vpn, keys).map_err(|e| unavailable(&format!("the VPN key could not be made: {e}")))?;
-    let request = request(shared, bundle, code, keys, vpn.as_deref())
+    let (bound, bound_made) =
+        bound_key(shared, backup).map_err(|e| unavailable(&format!("preserve's bound key could not be made: {e}")))?;
+    let request = request(shared, bundle, code, keys, vpn.as_deref(), bound.as_ref())
         .map_err(|e| unavailable(&format!("the enrolment request could not be made: {e}")))?;
     shared
-        .append(entry("setup-again", bundle, keys))
+        .append(entry("setup-again", bundle, keys, bound.as_ref()))
         .map_err(|e| unavailable(&format!("the enrolment request could not be recorded: {e}")))?;
     keep_backup(shared, bundle.content())
         .map_err(|e| unavailable(&format!("the backup target could not be kept: {e}")))?;
     let made = keep(shared, vpn.as_deref_mut(), bundle.content())
         .map_err(|e| unavailable(&format!("the VPN key could not be kept: {e}")))?;
     let Content { person, site, .. } = bundle.content();
-    let what = if made { "A VPN key was made, no other key" } else { "Nothing was made" };
+    let what = match (made, bound_made) {
+        (false, false) => "Nothing was made",
+        (true, false) => "A VPN key was made, no other key",
+        (false, true) => "A key for preserve's backup was made, no other key",
+        (true, true) => "A VPN key and a key for preserve's backup were made, no other key",
+    };
+    let beside = if bound.is_some() { " and the key of preserve's backup" } else { "" };
     shared.dialogs.tell(&format!(
-        "an enrolment request names the four keys of {person} to the site {site} again. {what}; the administrator enrols them again"
+        "an enrolment request names the four keys of {person}{beside} to the site {site} again. {what}; the administrator enrols them again"
     ));
-    Ok(json!({"enrolment": STANDARD.encode(request), "again": true, "vpn_key_made": made}))
+    Ok(json!({
+        "enrolment": STANDARD.encode(request), "again": true, "vpn_key_made": made, "backup_key_made": bound_made,
+    }))
 }
 
 fn request(
@@ -308,6 +385,7 @@ fn request(
     code: &SetupCode,
     keys: &[KeyInfo; 4],
     vpn: Option<&VpnKey>,
+    bound: Option<&KeyInfo>,
 ) -> Result<Vec<u8>, FormatError> {
     let public = |key: &KeyInfo| PublicKey::parse(&key.public_line());
     let [confirmed, automatic, delegation, connection] = keys;
@@ -318,7 +396,9 @@ fn request(
         connection: public(connection)?,
     };
     let vpn = vpn.map(|key| key.request(&bundle.content().person)).transpose()?;
-    Enrolment::write(bundle, code, &keys, vpn.as_ref(), shared.now(), &Connection { shared, key: connection })
+    let bound = bound.map(public).transpose()?;
+    let connection = Connection { shared, key: connection };
+    Enrolment::write(bundle, code, &keys, vpn.as_ref(), bound.as_ref(), shared.now(), &connection)
 }
 
 /// Everything of this pledge that a setup is refused for; else what it comes to, and the members of `config.json` as it
@@ -429,24 +509,32 @@ pub(crate) fn words_again(person: &str, site: &str) -> String {
     format!("name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; none is made")
 }
 
-/// The words of the question, which say of the VPN key too whether it is made. A holder that asks is handed
+/// The words of the question, which say of the VPN key and of preserve's backup key too whether they are made. The
+/// login of the backup key is a line of its own: the title of a dialog is short. A holder that asks is handed
 /// [`holder_words`] instead: its check is about the four keys.
-fn title(content: &Content, case: &Case, vpn: &ForVpn) -> String {
+fn title(content: &Content, case: &Case, vpn: &ForVpn, backup: &ForBackup) -> String {
     let Content { person, site, .. } = content;
-    match (case, vpn) {
-        (Case::First, ForVpn::No) => words(person, site),
-        (Case::First, ForVpn::Make) => format!("{}, and the VPN key", words(person, site)),
-        (Case::First, ForVpn::Held(_)) => {
-            format!("{}; the VPN request is over the VPN key there is", words(person, site))
+    let [a, b, c, d] = PURPOSES;
+    let there = match vpn {
+        ForVpn::Held(_) => "; the VPN request is over the VPN key there is",
+        ForVpn::No | ForVpn::Make => "",
+    };
+    let (vpn, backup) = (matches!(vpn, ForVpn::Make), matches!(backup, ForBackup::Make(_)));
+    match case {
+        Case::First => {
+            let vpn = if vpn { ", and the VPN key" } else { "" };
+            let backup = if backup { ", and preserve's backup key" } else { "" };
+            format!("{}{vpn}{backup}{there}", words(person, site))
         }
-        (Case::Again(_), ForVpn::No) => words_again(person, site),
-        (Case::Again(_), ForVpn::Held(_)) => {
-            format!("{}; the VPN request is over the VPN key there is", words_again(person, site))
-        }
-        (Case::Again(_), ForVpn::Make) => {
-            let [a, b, c, d] = PURPOSES;
+        Case::Again(_) => {
+            let made = match (vpn, backup) {
+                (false, false) => return format!("{}{there}", words_again(person, site)),
+                (true, false) => "only the VPN key is made",
+                (false, true) => "only preserve's backup key is made",
+                (true, true) => "only the VPN and backup keys are made",
+            };
             format!(
-                "name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; only the VPN key is made"
+                "name the four existing keys of {person} to the site {site} again: {a}, {b}, {c} and {d}; {made}{there}"
             )
         }
     }
@@ -462,16 +550,17 @@ fn holder_words(content: &Content, case: &Case) -> String {
 }
 
 /// The one presence check of a setup (`adr/presence-for-acts-without-a-signature.md`). Keys in files: the question on
-/// the terminal is the check. A holder that asks: the question first, which names the VPN key where the bundle has
-/// one, then the check with the words of [`holder_words`]; neither alone is enough.
+/// the terminal is the check. A holder that asks: the question first, which names the VPN key and preserve's backup
+/// key where the bundle has them, then the check with the words of [`holder_words`]; neither alone is enough.
 fn ask(
     shared: &Shared,
     content: &Content,
     case: &Case,
     vpn: &ForVpn,
+    backup: &ForBackup,
     gone: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), Code> {
-    let words = title(content, case, vpn);
+    let words = title(content, case, vpn, backup);
     let mut fields = vec![
         ("site", content.site.clone()),
         ("person", content.person.clone()),
@@ -484,6 +573,13 @@ fn ask(
     if let Case::Again(keys) = case {
         let labels = ["confirmed key", "automatic key", "delegation key", "connection key"];
         fields.extend(labels.into_iter().zip(keys.iter().map(|key| key.fingerprint.clone())));
+    }
+    if let Some(target) = &content.backup {
+        fields.push(("preserve's backup key logs in as", format!("{} on {}", target.user, target.host)));
+        fields.push(("backup host key", target.fingerprint().unwrap_or_default()));
+    }
+    if let ForBackup::Held(key) = backup {
+        fields.push(("backup key", key.fingerprint.clone()));
     }
     let what = Description { title: words.clone(), fields };
     let question = what.render();
@@ -528,7 +624,7 @@ fn unavailable(why: &str) -> Code {
     Code::Unavailable
 }
 
-fn entry(event: &str, bundle: &SiteBundle, keys: &[KeyInfo; 4]) -> Value {
+fn entry(event: &str, bundle: &SiteBundle, keys: &[KeyInfo; 4], bound: Option<&KeyInfo>) -> Value {
     let content = bundle.content();
     let anchors = anchors(&content.broker).map(|(_, fingerprint)| fingerprint);
     let keys: Map<String, Value> =
@@ -541,6 +637,9 @@ fn entry(event: &str, bundle: &SiteBundle, keys: &[KeyInfo; 4]) -> Value {
     });
     if let Some(fingerprint) = content.backup.as_ref().and_then(crate::backup::Backup::fingerprint) {
         members["backup_host_key"] = fingerprint.into();
+    }
+    if let Some(key) = bound {
+        members["backup_key"] = key.fingerprint.clone().into();
     }
     crate::shared::event_entry(event, members)
 }

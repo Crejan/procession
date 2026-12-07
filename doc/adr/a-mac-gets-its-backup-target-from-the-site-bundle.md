@@ -15,7 +15,12 @@ object and the two freshness limits travelling in it. Step 7 of the setup is
 replaced by point 5 of
 [`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md) (a
 target comes from pledge, never from the peer). Setup step 6 holds the
-operator's answer of 2026-12-06.
+operator's answer of 2026-12-06. Point 2's last sentence (pledge makes no key
+for the backup at setup), `keys.create` for preserve's app in point 4 and setup
+steps 3 to 5 are replaced by points 2 to 4 of
+[`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md),
+accepted 2026-12-07: pledge makes the bound key at setup and sends it in the
+enrolment request.
 
 Sources are `path:line` on procession `agent/main` at `8c4ffc0`, fundament
 `agent/main` at `1c9ada12` and dai `agent/main` at `c6c05e8`; a path of
@@ -337,3 +342,7 @@ first backup and restore.
   the signed preserve, and the check is run as that record's
   `bound_key_not_on_agent_sock` and `bound_service_serves_only_preserve`.
   The decision is unchanged.
+- 2026-12-07: point 2's last sentence, point 4's `keys.create` for preserve's
+  app and setup steps 3 to 5 no longer say what holds:
+  [`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md),
+  accepted 2026-12-07, replaces them, as named at the head of this record.

@@ -84,3 +84,9 @@ Decided on 2026-11-18 (the owner for the two apps; the designer for the rest):
   preserve daemon itself is admitted for `backup.target` only
   ([`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md),
   point 5). The decision is unchanged.
+- 2026-12-07: the same bullet's `keys.create` is no longer asked. Since
+  [`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md)
+  (accepted 2026-12-07, point 4) pledge makes preserve's bound key at its own
+  setup, and preserve's app is admitted on `control.sock` for `status`,
+  `keys.list` and `backup.target` only. The decision is unchanged: two apps,
+  and the rule per command and peer, which is narrower.

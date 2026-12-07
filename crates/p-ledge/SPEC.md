@@ -150,7 +150,9 @@ in the namespace `connection-v1@procession`.
   is set up answers a later bundle of its site, after an expiry, with the four
   keys it has (section 7, "Setting pledge up again"). A bound or shared
   key's public part goes wherever the person wants to log in with it, as
-  with any SSH key.
+  with any SSH key. One bound key is the exception: preserve's for the
+  site's backup, which a setup makes and which reaches the site in the
+  enrolment request and by no other way (section 7).
 - **Which keys are pledge's.** pledge writes down every key it makes when it
   makes it: the public half its key holder's `create` returned, with the
   purpose and the protection, in `own-keys.json` in the state directory
@@ -766,10 +768,14 @@ command line sends names.
   TLS name, and the fingerprints of the anchors, the fourth being `vpn.client_ca`
   for a bundle with `vpn` (field `VPN client CA`), as
   `openssl x509 -fingerprint -sha256` and `ssh-keygen -l` print them; where
-  the keys there are are named again, also the four keys' fingerprints. The
+  the keys there are are named again, also the four keys' fingerprints; for a
+  bundle with `backup`, the login of preserve's backup key (`backup.user` on
+  `backup.host`), the host key's fingerprint and, where the key is there, its
+  fingerprint. The
   two questions begin with different words (`set up pledge for`,
   `name the four existing keys of`). For a bundle with `vpn` the first line
-  says too whether the VPN key is made or the one there is used. It closes
+  says too whether the VPN key is made or the one there is used; for a bundle
+  with `backup` it says so where preserve's backup key is made. It closes
   after 60 seconds, and when the command that asked for it is gone.
 - A dialog for a request closes at the request's deadline, and the request
   is recorded as expired. A dialog for a login closes after 60 seconds, and
@@ -803,7 +809,8 @@ A setup has one event `key-created` for each key, as `pledge keys create` has,
 and one event `setup`: site, person, the invitation's id, the bundle's hash,
 the broker, the fingerprints of the three anchors and of the four keys,
 `backup` (whether the bundle had it) and, where it had,
-`backup_host_key` (the fingerprint of its host key). A setup
+`backup_host_key` (the fingerprint of its host key) and `backup_key` (that of
+the bound key the request names). A setup
 that ended after it began to make keys has the event `setup-unfinished` with
 the reason. A request that names the keys there are again has one event
 `setup-again`, with the members of `setup`. A VPN key that a setup made and
@@ -901,7 +908,7 @@ limit, the directory and `--socket-dir`.
   every SSH client works unchanged. `control.sock` is for pledge's own
   command line and desktop app, checked by code signature; it has a rule per
   command and peer, by which p-reserve's Mac app is admitted for exactly
-  `keys.create` of a bound key, `keys.list`, `status` and `backup.target`,
+  `keys.list`, `status` and `backup.target`,
   and the p-reserve daemon for `backup.target` only (ADRs
   `mac-apps-from-atticus-behind-the-sockets` with its correction,
   `a-mac-gets-its-backup-target-from-the-site-bundle`; below). `service.sock`
@@ -925,12 +932,12 @@ limit, the directory and `--socket-dir`.
   `de.c-it-work.procession.pledge`, admits only programs of its own team, by identifier, whose
   signature the system holds valid with the hardened runtime and nothing that lets code in:
   `de.c-it-work.procession.pledge` (the command line) and `de.c-it-work.procession.pledge.app`
-  may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list`,
-  `keys.create` of a bound key whose program is `signed:<team>:de.c-it-work.procession.preserve`,
+  may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list`
   and `backup.target`; `de.c-it-work.procession.preserve` (the daemon and its command line) may call
   `backup.target` and no other command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`,
-  point 4, and `what-widens-on-preserves-socket`, point 5). Every other command of these two, and
-  every other `keys.create`, is `refused` before anything is asked.
+  point 4, `a-macs-backup-key-travels-in-the-enrolment-request`, point 4, and
+  `what-widens-on-preserves-socket`, point 5). Every other command of these two,
+  `keys.create` among them, is `refused` before anything is asked.
   Any other connection is dropped like one whose peer credentials cannot be read: one throttled
   line on the standard error, nothing told to the peer. A bound key is made for a name that a
   signature gives and for no path.
@@ -938,9 +945,8 @@ limit, the directory and `--socket-dir`.
   the rule it had: every program of the person's own user may call every command. It says so at its
   start.
 
-The rule is no approval: what widens something keeps its own check on the command, so the app's
-`keys.create` waits for the person's yes in pledge's own dialog or the holder's check, as anybody's
-does. For preserve's app `status` holds only `version`, `release`, `commit` and `protocol`.
+The rule is no approval: what widens something keeps its own check on the command. preserve's two
+programs call no command that widens anything. For preserve's app `status` holds only `version`, `release`, `commit` and `protocol`.
 The table of commands is `control_rules::COMMANDS`; a command is in it with which of preserve's
 programs may call it.
 
@@ -1020,22 +1026,27 @@ and not inside the JSON reader and the HMAC key.
    `vpn/key.pk8` is there, which refuses a first setup, `already-exists`, section
    2 "What ends a VPN key"; each exactly one: "Setting pledge up again" below;
    else refused, `already-exists`); for a bundle with `vpn`, whether a `vpn/key.pk8` that is there
-   can be used (`bad-vpn-key`, section 2); whether the broker's TLS root and
+   can be used (`bad-vpn-key`, section 2); for a bundle with `backup`, whether
+   this pledge can make preserve's bound key (a release's pledge with a key
+   holder, else `unavailable`; below); whether the broker's TLS root and
    name can be used. `config.json` must not name another person, site, broker
    or anchor, must not be a symlink and must be readable. An anchor is
    compared as the key or the certificates it is, not as text;
 3. one presence check, which names the site, the person and the four purposes,
    and for a bundle with `vpn` says whether the VPN key is made or the one
-   there is used (ADR `presence-for-acts-without-a-signature`). With keys in
+   there is used, and for a bundle with `backup` names preserve's backup key
+   and its login (ADR `presence-for-acts-without-a-signature`). With keys in
    files it is the question on the terminal. With a holder that asks, the
    question comes first and the holder's check after it, with the words handed
    in; neither alone is enough. The holder's words name the four purposes only,
-   also for a bundle with `vpn`: the question names the VPN key. Making the keys and signing the request ask
+   also for a bundle with `vpn` or `backup`: the question names the VPN key and
+   the backup key. Making the keys and signing the request ask
    nothing more, since the connection key is one that does not ask;
 4. under the lock that every key is made and retired under: whether the command
    that asked is still there (else nothing is made), the keys as the holder
    lists them now, and everything of point 2 once more; a VPN key that appeared,
-   went or became another while the question was open is refused (`changed`);
+   went or became another while the question was open is refused (`changed`),
+   and so is preserve's bound key;
 5. the new configuration, written beside the old one and synced: what lies
    there with `person` and `broker` replaced, so that every other member stays.
    A configuration pledge would not start on is not written;
@@ -1043,9 +1054,11 @@ and not inside the JSON reader and the HMAC key.
    pledge's own and with its event: Ed25519 with keys in files, P-256 from a
    key holder that asks, which makes nothing else; for a bundle with `vpn`,
    where pledge holds no VPN key, that one too (section 2), not yet written;
+   for a bundle with `backup`, preserve's bound key (below), with its event;
 7. the enrolment request, which names exactly the four keys that point 6's
    `create` returned and, for a bundle with `vpn`, holds the VPN key's signing
-   request (`vpn_request`), signed by the connection key, read back;
+   request (`vpn_request`), and, for a bundle with `backup`, the bound key's
+   public half (`backup_key`), signed by the connection key, read back;
 8. the record entry `setup`. Without it there is no setup. Then, for a bundle
    with `backup`, the backup target is kept (below), and a VPN key that
    was made is written, with the event `vpn-key-created`: no request goes out
@@ -1078,14 +1091,37 @@ that is not as pledge wrote it, or a directory that is not the person's alone,
 is not used. A setup again from a bundle that says the same writes nothing; one
 that says something else replaces the file, and its entry `setup-again` names
 the host key. A bundle without `backup` leaves the file as it is. pledge makes
-no key and no repository password for the backup: the bound key is made later,
-on `keys.create`, and the password is p-reserve's. A `backup/` that is there and
-is not the person's alone refuses a bundle with `backup` before anything is
-asked (`unavailable`). The question of a setup does not name the backup.
+no repository password for the backup: that is p-reserve's. A `backup/` that is
+there and is not the person's alone refuses a bundle with `backup` before
+anything is asked (`unavailable`).
+
+**preserve's bound key** (ADR `a-macs-backup-key-travels-in-the-enrolment-request`).
+For a bundle with `backup`, and only then, the enrolment request names it as
+`backup_key` (`doc/approval-formats.md`, section 12), so that the site takes it
+as it takes the four keys: under the code's tag and the connection key's
+signature, and where the administrator compares in person, with the fingerprint
+`pledge keys list` shows on the line that begins `bound`. The key is for the
+program `signed:<team>:de.c-it-work.procession.preserve`, where `<team>` signed
+this pledge, to log in as `backup.user` on the host whose key is
+`backup.host_key`; pledge makes it in the key holder, P-256, one that does not
+ask. A pledge that is no release's cannot name preserve so, and one with keys in
+files makes no such key: both refuse a bundle with `backup` before anything is
+asked (`unavailable`). A first setup makes it. A setup again names the one
+pledge holds for that program and login, of several the last made; where it
+holds none that can be used (the site added the backup later, the account or the
+provider's host key changed, the key ended or was retired), it makes one. A key
+for an earlier login stays, is offered for that login only, and the person
+retires it. **A bound key that has to be replaced alone takes a new invitation
+and a setup again**: no other way brings a new one to the site.
+
+**For a release's notes.** A pledge that sends `backup_key` is pinned at a site
+only after the site project's reader takes the member: a reader that does not
+know it refuses the whole request.
 
 **What a failure leaves.** Up to and including point 5: nothing (a crash there
 can leave `config.json.new`, which the next setup removes). In points 6 to 9:
-some or all of the four keys, perhaps the VPN key, and a `config.json` that
+some or all of the four keys, perhaps the VPN key and preserve's bound key, and
+a `config.json` that
 does not name the broker (`unfinished`). A VPN key that is there stays when
 the four are retired, and a first setup after that is refused until it is
 retired too (section 2, "What ends a VPN key"). If in 9 only
@@ -1123,12 +1159,15 @@ line. A failure there does not fail the setup.
 **Setting pledge up again.** The same command, for a bundle of the site pledge
 is set up for (after an expiry the person is enrolled again). It makes none of
 the four keys, replaces and retires none, and writes nothing but a record
-entry, for a bundle with `backup` the file above, and, for a bundle with `vpn`,
+entry, for a bundle with `backup` the file above and, where pledge holds none,
+preserve's bound key, and, for a bundle with `vpn`,
 the VPN files below: `config.json` and the
 four keys are byte for byte what they were. For a
 bundle with `vpn` its request is over the VPN key pledge holds; where it holds
-none, because the site added its VPN later, it makes and writes one, the only
-key a setup again makes. It is this case, and no other refusal of point 2
+none, because the site added its VPN later, it makes and writes one. With
+preserve's bound key (above) it is the only key a setup again makes. A bound key
+it made before something else failed stays, and the next setup names it. It is
+this case, and no other refusal of point 2
 applies, when
 
 - each of the four purposes has exactly one key that pledge made; a key a
@@ -1521,8 +1560,11 @@ involved.
   `preserves-bound-key-only-over-xpc` in `doc/adr/`). Both sides are built
   (section 3, rule 3; p-reserve's `SPEC.md`, "Platforms", for its relay);
   neither has run on a Mac.
-- Setup stays one flow in p-reserve's desktop app: create the bound key
-  (pledge), show its public part for the server, run the first backup.
+- pledge makes p-reserve's bound key at its own setup and sends its public half
+  to the site in the enrolment request (section 7). p-reserve's desktop app
+  makes no key and shows no key line: it finds the key with `keys.list`, and
+  where there is none says to set pledge up from a new invitation. The app is
+  not built.
 - p-reserve's part that takes snapshots runs as root, a helper reached over
   XPC by the signed preserve only (ADR `mac-snapshots-through-a-root-helper`
   of p-reserve); it reaches no socket of pledge.

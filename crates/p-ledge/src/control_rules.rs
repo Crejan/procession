@@ -2,8 +2,9 @@
 //!
 //! A release's pledge (the one signed under its own identifier with a Developer ID) admits on `control.sock` only
 //! programs of its own team: pledge's command line and pledge's app for every command, preserve's app for exactly
-//! `keys.list`, `keys.create` of a bound key for preserve's engine, `status` and `backup.target`, and preserve's engine
-//! (its daemon and command line) for `backup.target` only. A program is the connecting process
+//! `keys.list`, `status` and `backup.target` (preserve's bound key is made at pledge's setup: ADR
+//! `a-macs-backup-key-travels-in-the-enrolment-request`), and preserve's engine (its daemon and command line) for
+//! `backup.target` only. A program is the connecting process
 //! by its own code signature, never one that started it ([`crate::code_identity::Direct`]); a process that is not
 //! signed so, or not held valid, is dropped like one whose credentials cannot be read. Any other pledge (the
 //! development form, a build from the checkout, anything not a release) keeps the rule it had: every program of the
@@ -12,8 +13,6 @@
 //! A rule is no approval. What widens something still has a check of its own on the command: a key a program
 //! asks for is made only after the person's yes in pledge's own dialog or the holder's check, whoever asked.
 
-use serde_json::Value;
-
 use crate::code_identity::Direct;
 use crate::control::Code;
 
@@ -21,7 +20,7 @@ use crate::control::Code;
 pub const PLEDGE: &str = "de.c-it-work.procession.pledge";
 /// The identifier of pledge's app.
 pub const PLEDGE_APP: &str = "de.c-it-work.procession.pledge.app";
-/// The identifier of preserve's engine, the program a bound key made by preserve's app is for, and of its daemon.
+/// The identifier of preserve's engine, the program the bound key a setup makes is for, and of its daemon.
 pub const PRESERVE: &str = "de.c-it-work.procession.preserve";
 /// The identifier of preserve's app.
 pub const PRESERVE_APP: &str = "de.c-it-work.procession.preserve.app";
@@ -31,7 +30,7 @@ pub const PRESERVE_APP: &str = "de.c-it-work.procession.preserve.app";
 pub enum Preserve {
     /// Neither.
     No,
-    /// The app (the arguments of `keys.create` are checked as well: [`Access::check`]).
+    /// The app.
     App,
     /// The app and the engine.
     AppAndEngine,
@@ -46,7 +45,7 @@ pub const COMMANDS: &[(&str, Preserve)] = &[
     ("vpn.profile", Preserve::No),
     ("vpn.retire", Preserve::No),
     ("keys.list", Preserve::App),
-    ("keys.create", Preserve::App),
+    ("keys.create", Preserve::No),
     ("keys.retire", Preserve::No),
     ("backup.target", Preserve::AppAndEngine),
     ("programs.list", Preserve::No),
@@ -119,30 +118,17 @@ impl Access {
         self.class == Class::Person
     }
 
-    /// Whether this peer may call `name` with `args`. A name that is no command is not decided here.
+    /// Whether this peer may call `name`. A name that is no command is not decided here.
     ///
     /// # Errors
     ///
     /// [`Code::Refused`].
-    pub fn check(&self, name: &str, args: &Value) -> Result<(), Code> {
+    pub fn check(&self, name: &str) -> Result<(), Code> {
         let Some((_, who)) = COMMANDS.iter().find(|(known, _)| *known == name) else { return Ok(()) };
         if self.class == Class::Person {
             return Ok(());
         }
-        if !self.class.may(*who) {
-            return Err(Code::Refused);
-        }
-        // The one thing preserve's app makes: the bound key of its engine, for its one setup flow.
-        if name == "keys.create" {
-            let engine = self.team.as_ref().map(|team| format!("signed:{team}:{PRESERVE}"));
-            let own = args.get("purpose").and_then(Value::as_str) == Some("bound")
-                && engine.is_some()
-                && args.get("program").and_then(Value::as_str) == engine.as_deref();
-            if !own {
-                return Err(Code::Refused);
-            }
-        }
-        Ok(())
+        if self.class.may(*who) { Ok(()) } else { Err(Code::Refused) }
     }
 
     /// Whether `program` may be the program of a bound key: where programs are named by their signature, only a name
@@ -222,8 +208,6 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::code_identity::Why;
 
@@ -291,29 +275,17 @@ mod tests {
     }
 
     #[test]
-    fn preserves_app_may_call_exactly_status_backup_target_and_keys_list_and_its_engines_bound_key() {
+    fn preserves_app_may_call_exactly_status_keys_list_and_backup_target() {
         let access = app();
-        assert_eq!(access.commands(), ["status", "keys.list", "keys.create", "backup.target"]);
+        assert_eq!(access.commands(), ["status", "keys.list", "backup.target"]);
         assert!(!access.events());
         for name in ["status", "keys.list", "backup.target"] {
-            assert_eq!(access.check(name, &json!({})), Ok(()));
-        }
-        let bound =
-            |program: &str| json!({"purpose": "bound", "program": program, "user": "u", "host_key": "SHA256:x"});
-        assert_eq!(access.check("keys.create", &bound(&format!("signed:{TEAM}:{PRESERVE}"))), Ok(()));
-        for refused in [
-            bound(&format!("signed:{TEAM}:de.example.other")),
-            bound(&format!("signed:OTHERTEAM1:{PRESERVE}")),
-            bound("/usr/bin/ssh"),
-            json!({"purpose": "shared"}),
-            json!({"purpose": "confirmed"}),
-            json!({}),
-        ] {
-            assert_eq!(access.check("keys.create", &refused), Err(Code::Refused), "{refused}");
+            assert_eq!(access.check(name), Ok(()));
         }
         for (name, _) in COMMANDS.iter().filter(|(_, who)| *who == Preserve::No) {
-            assert_eq!(access.check(name, &json!({})), Err(Code::Refused), "{name}");
+            assert_eq!(access.check(name), Err(Code::Refused), "{name}");
         }
+        assert_eq!(access.check("keys.create"), Err(Code::Refused), "it makes no key");
     }
 
     #[test]
@@ -321,10 +293,9 @@ mod tests {
         let access = release().admit(Some(&signed(TEAM, PRESERVE))).expect("admitted");
         assert_eq!(access.commands(), ["backup.target"]);
         assert!(!access.events());
-        assert_eq!(access.check("backup.target", &json!({})), Ok(()));
-        let own_key = json!({"purpose": "bound", "program": format!("signed:{TEAM}:{PRESERVE}")});
+        assert_eq!(access.check("backup.target"), Ok(()));
         for (name, _) in COMMANDS.iter().filter(|(name, _)| *name != "backup.target") {
-            assert_eq!(access.check(name, &own_key), Err(Code::Refused), "{name}");
+            assert_eq!(access.check(name), Err(Code::Refused), "{name}");
         }
     }
 
@@ -333,8 +304,8 @@ mod tests {
         let access = release().admit(Some(&signed(TEAM, PLEDGE_APP))).expect("admitted");
         assert_eq!(access.commands().len(), COMMANDS.len());
         assert!(access.events());
-        assert_eq!(access.check("keys.create", &json!({"purpose": "shared"})), Ok(()));
-        assert_eq!(app().check("no.such", &json!({})), Ok(()));
+        assert_eq!(access.check("keys.create"), Ok(()));
+        assert_eq!(app().check("no.such"), Ok(()));
     }
 
     #[test]

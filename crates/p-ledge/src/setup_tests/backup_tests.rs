@@ -1,5 +1,6 @@
 //! The backup target of the bundle (ADR `a-mac-gets-its-backup-target-from-the-site-bundle`): what is refused, what a
-//! setup keeps, and `backup.target`.
+//! setup keeps, `backup.target`, and the bound key the request names (ADR
+//! `a-macs-backup-key-travels-in-the-enrolment-request`).
 
 use super::*;
 use crate::x509::{Certificate, pem_certificate};
@@ -12,6 +13,135 @@ fn target() -> Value {
         "host": "backup.example", "port": 22, "user": "mac-kim", "path": "restic/kim", "host_key": HOST_KEY.trim(),
         "fresh_within_hours": 72, "stale_after_hours": 336,
     })
+}
+
+const TEAM: &str = "TEAMTEAM01";
+
+/// A release's pledge with a key holder, which alone takes a bundle with `backup`, and the person's yes to `setups`
+/// setups: in the dialog and at the holder's check.
+fn release(setups: usize) -> (Rig, Script) {
+    let (holder, script) = ScriptedHolder::new();
+    let rig = Rig::with_holder(std::iter::repeat_n(YES, setups), Box::new(holder));
+    rig.shared.release_team.set(TEAM.to_owned()).expect("set once");
+    (0..setups).for_each(|_| script.push(Step::Yes));
+    (rig, script)
+}
+
+/// The document of the request in the reply of a setup.
+fn requested_doc(reply: &Value) -> Value {
+    assert_eq!(reply["result"], "ok", "{reply}");
+    let file = STANDARD.decode(reply["data"]["enrolment"].as_str().expect("enrolment")).expect("base64");
+    let envelope: Value = serde_json::from_slice(&file).expect("json");
+    serde_json::from_slice(&STANDARD.decode(envelope["doc"].as_str().expect("doc")).expect("base64")).expect("json")
+}
+
+/// preserve's bound keys that pledge holds.
+fn bound_keys(rig: &Rig) -> Vec<crate::shared::KeyInfo> {
+    let keys = rig.shared.keys.read().expect("keys");
+    keys.iter().filter(|key| key.meta.as_ref().is_some_and(|meta| meta.purpose == "bound")).cloned().collect()
+}
+
+#[test]
+fn a_macs_backup_key_is_in_the_enrolment_request_exactly_when_the_bundle_has_backup() {
+    // A bundle without `backup`: no member, and no key beside the four.
+    let (rig, _) = release(1);
+    let doc = requested_doc(&setup(&rig, &bundle()));
+    stop(&rig);
+    assert_eq!((doc.get("backup_key"), bound_keys(&rig).len()), (None, 0));
+
+    // With it: the bound key made for preserve's login to the account at the provider's host key.
+    let (rig, script) = release(5);
+    let reply = setup(&rig, &sealed_with(&target()));
+    let named = requested_doc(&reply)["backup_key"].as_str().expect("backup_key").to_owned();
+    stop(&rig);
+    let [key] = bound_keys(&rig).try_into().expect("one bound key");
+    let meta = key.meta.clone().expect("meta");
+    let host = crate::agent::host_key::fingerprint(&blob_of(HOST_KEY));
+    assert_eq!(meta.program, Some(format!("signed:{TEAM}:de.c-it-work.procession.preserve")));
+    assert_eq!(meta.use_, Some(crate::policy::login_use("mac-kim", &host)));
+    assert!(named.starts_with("ecdsa-sha2-nistp256 ") && key.public_line().starts_with(&named), "{named}");
+    assert!(key.own && key.protection == crate::holder::Protection::None, "{key:?}");
+    // `keys list` shows it with the fingerprint the administrator is shown for the line of the request.
+    let shown = p_act::sign::PublicKey::parse(&named).expect("a key line").fingerprint().to_string();
+    let listed = crate::cli::keys_text(&call(&rig, "keys.list", &json!({}))["data"]);
+    assert!(listed.contains(&format!("bound   {shown}  ")), "{listed}");
+    let entry = rig.record().into_iter().rfind(|e| e["event"] == "setup").expect("the entry");
+    assert_eq!(entry["backup_key"], shown.as_str());
+    // The person was asked about it: in the dialog, not in the holder's words, which stay the four keys.
+    let question = rig.shown().join("\n");
+    assert!(question.contains("and preserve's backup key"), "{question}");
+    assert!(question.contains("mac-kim on backup.example"), "{question}");
+    assert_eq!(script.prompts(), [crate::setup::words("kim", "harbor")]);
+
+    // A setup again names the key there is; one without `backup` names none.
+    let again = setup(&rig, &sealed_with(&target()));
+    assert_eq!(requested_doc(&again)["backup_key"], named.as_str());
+    assert_eq!((&again["data"]["backup_key_made"], bound_keys(&rig).len()), (&json!(false), 1));
+    assert!(rig.shown().iter().any(|text| text.contains(&format!("backup key: {shown}"))), "{:?}", rig.shown());
+    assert_eq!(requested_doc(&setup(&rig, &bundle())).get("backup_key"), None);
+    // Another account is another login: its key is made, and the one before stays.
+    let mut other = target();
+    other["user"] = "mac-kim-2".into();
+    let again = setup(&rig, &sealed_with(&other));
+    assert_ne!(requested_doc(&again)["backup_key"], named.as_str());
+    assert_eq!((&again["data"]["backup_key_made"], bound_keys(&rig).len()), (&json!(true), 2));
+    // A key that was retired is made anew.
+    let wait = Wait::up_to(Duration::from_secs(5));
+    rig.shared.retire_key(&key.fingerprint, &Ask { words: "retire", wait: &wait }).expect("retired");
+    let again = setup(&rig, &sealed_with(&target()));
+    assert_ne!(requested_doc(&again)["backup_key"], named.as_str());
+    assert_eq!((&again["data"]["backup_key_made"], bound_keys(&rig).len()), (&json!(true), 2));
+}
+
+#[test]
+fn a_pledge_that_cannot_make_preserves_key_refuses_a_bundle_with_backup_before_anything_is_asked() {
+    // No release's pledge, with a key holder; and a release's with its keys in files.
+    let (holder, _script) = ScriptedHolder::new();
+    let unnamed = Rig::with_holder([YES], Box::new(holder));
+    let in_files = Rig::new([YES]);
+    in_files.shared.release_team.set(TEAM.to_owned()).expect("set once");
+    for (what, rig) in [("no team", unnamed), ("keys in files", in_files)] {
+        let before = state(&rig);
+        assert_eq!(error(&setup(&rig, &sealed_with(&target()))), "unavailable", "{what}");
+        assert_eq!((state(&rig), rig.shown()), (before, Vec::new()), "{what}");
+    }
+}
+
+#[test]
+fn the_question_of_a_setup_fits_a_dialogs_title_whatever_it_makes() {
+    // The longest person and site, both keys of the two members made or there.
+    let (person, site) = ("j".repeat(32), "s".repeat(32));
+    let long = |bundle: &mut Value| {
+        bundle["person"] = person.as_str().into();
+        bundle["site"] = site.as_str().into();
+    };
+    let sealed = |vpn_too: bool, user: &str| {
+        let mut doc = doc();
+        long(&mut doc);
+        if vpn_too {
+            doc["vpn"] = vpn();
+        }
+        doc["backup"] = target();
+        doc["backup"]["user"] = user.into();
+        seal(&doc)
+    };
+    let (rig, _) = release(4);
+    // First: both made. Again: the VPN key there is and a backup key made; both there; none of a VPN.
+    for (vpn_too, user) in [(true, "one"), (true, "two"), (true, "two"), (false, "three")] {
+        assert_eq!(setup(&rig, &sealed(vpn_too, user))["result"], "ok", "{vpn_too} {user}");
+        stop(&rig);
+    }
+    let titles: Vec<String> = rig
+        .shown()
+        .iter()
+        .filter(|text| text.contains("preserve's backup key logs in as"))
+        .map(|text| text.lines().find(|line| line.contains(&site)).expect("a title").trim().to_owned())
+        .collect();
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    for title in titles {
+        let title = title.strip_prefix("confirm ").unwrap_or(&title);
+        assert!(title.len() <= crate::dialog_process::MAX_TITLE_BYTES, "{} bytes: {title}", title.len());
+    }
 }
 
 fn blob_of(line: &str) -> Vec<u8> {
@@ -106,7 +236,7 @@ fn the_backup_host_key_is_none_of_the_bundles_anchors() {
 
 #[test]
 fn a_setup_keeps_the_backup_target_and_backup_target_answers_it() {
-    let rig = Rig::new([YES, YES, YES, YES]);
+    let (rig, _) = release(4);
     assert_eq!(error(&call(&rig, "backup.target", &json!({}))), "no-backup");
     assert_eq!(setup(&rig, &sealed_with(&target()))["result"], "ok");
     stop(&rig);
@@ -148,7 +278,7 @@ fn a_setup_keeps_the_backup_target_and_backup_target_answers_it() {
 
 #[test]
 fn a_backup_directory_that_is_not_the_persons_alone_refuses_before_anything_is_asked() {
-    let rig = Rig::new([YES]);
+    let (rig, _) = release(1);
     let dir = rig.dir.path().join("backup");
     fs::create_dir(&dir).expect("dir");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).expect("chmod");
@@ -159,7 +289,7 @@ fn a_backup_directory_that_is_not_the_persons_alone_refuses_before_anything_is_a
 
 #[test]
 fn a_backup_file_that_is_not_as_pledge_wrote_it_is_not_used() {
-    let rig = Rig::new([YES]);
+    let (rig, _) = release(1);
     assert_eq!(setup(&rig, &sealed_with(&target()))["result"], "ok");
     stop(&rig);
     let dir = rig.dir.path().join("backup");

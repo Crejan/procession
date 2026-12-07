@@ -3,7 +3,7 @@
 
 Run: python3 -I crates/p-ledge/contrib/make-examples.py        all of them
      python3 -I crates/p-ledge/contrib/make-examples.py vpn    those of eva and lab only
-     python3 -I crates/p-ledge/contrib/make-examples.py backup noa-lab.pledge only
+     python3 -I crates/p-ledge/contrib/make-examples.py backup noa-lab.pledge and noa-lab.enrolment only
 Needs ssh-keygen and openssl 3.4 or later. Private keys live in a 0700
 directory under $TMPDIR that is removed at the end. Kept from the files already
 here: the approvals CA (the public part in eva-lab.pledge) and, with `vpn`, the
@@ -11,6 +11,7 @@ SSH CA; the TLS root is testdata/tls_root.pem. Every other key is new each
 time, the VPN's CA among them: its private half signs the VPN certificates.
 noa-lab.pledge takes the anchors and the `vpn` of the eva-lab.pledge that is
 there; the provider's host key in it is new, and only its public half is kept.
+noa-lab.enrolment answers it, with a VPN request and a P-256 `backup_key`.
 """
 import base64, hashlib, hmac, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -49,12 +50,14 @@ def seal(name, doc):
 
 
 def with_backup(tmp):
-    """The bundle of noa at lab: eva's anchors and VPN, and a backup target."""
+    """The bundle of noa at lab (eva's anchors and VPN, and a backup target) and the request that answers it."""
     doc = json.loads(base64.b64decode(json.loads((HERE / "eva-lab.pledge").read_text())["doc"]))
     doc.update(person="noa", invite="9a3e1c58-7d24-4b0e-8c6a-51f2d9b7e043")
     doc["backup"] = {"host": "backup.lab.example", "port": 22, "user": "mac-noa", "path": "restic/noa",
                      "host_key": keygen(tmp, "provider"), "fresh_within_hours": 72, "stale_after_hours": 336}
-    seal("noa-lab.pledge", compact(doc))
+    sealed = compact(doc)
+    seal("noa-lab.pledge", sealed)
+    enrolment(tmp, "noa", "lab", doc["invite"], sealed, "2026-12-07T12:00:00Z", True, backup=True)
 
 
 def bundle(tmp, person, site, invite, ssh_ca, vpn):
@@ -69,13 +72,15 @@ def bundle(tmp, person, site, invite, ssh_ca, vpn):
     return doc
 
 
-def enrolment(tmp, person, site, invite, bundle_doc, at, vpn):
+def enrolment(tmp, person, site, invite, bundle_doc, at, vpn, backup=False):
     keys = {"confirmed": keygen(tmp, "confirmed", "ecdsa"), "automatic": keygen(tmp, "automatic"),
             "delegation": keygen(tmp, "delegation"), "connection": keygen(tmp, "connection")}
     doc = {"v": 1, "type": "enrolment", "site": site, "person": person, "invite": invite,
            "bundle": "sha256:" + hashlib.sha256(bundle_doc).hexdigest(), "at": at, "keys": keys}
     if vpn:
-        doc["vpn_request"] = b64(request(tmp, "vpn", person))
+        doc["vpn_request"] = b64(request(tmp, "vpn" if not backup else "vpn-noa", person))
+    if backup:
+        doc["backup_key"] = keygen(tmp, "backup", "ecdsa")
     doc = compact(doc)
     env = {"doc": b64(doc), "doc_sig": b64(sign(tmp, "connection", "enrolment-v1@procession", doc)), "mac": b64(tag("enrolment-v1@procession", doc))}
     (HERE / f"{person}-{site}.enrolment").write_text(json.dumps(env, separators=(",", ":")) + "\n")

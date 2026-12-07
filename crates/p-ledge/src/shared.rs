@@ -25,7 +25,7 @@ use crate::holders::Holders;
 use crate::known_services::{self, KnownServices};
 use crate::mute::Muter;
 use crate::own_keys::OwnKeys;
-use crate::policy::{Policy, Purpose, Standing};
+use crate::policy::{Policy, Purpose, Standing, login_use};
 use crate::record::Record;
 
 /// How long a dialog for a login waits (`SPEC.md`, section 5).
@@ -62,6 +62,20 @@ impl KeyMeta {
             program: None,
             use_: None,
             comment: format!("pledge {purpose}"),
+            key_type: String::new(),
+            created: String::new(),
+        }
+    }
+
+    /// The description of a new bound key: for the program `program`, to log in as `user` on the host whose host
+    /// key has the fingerprint `host_key`.
+    #[must_use]
+    pub fn bound(program: &str, user: &str, host_key: &str) -> Self {
+        Self {
+            purpose: "bound".into(),
+            program: Some(program.to_owned()),
+            use_: Some(login_use(user, host_key)),
+            comment: format!("pledge bound {user}@{host_key}"),
             key_type: String::new(),
             created: String::new(),
         }
