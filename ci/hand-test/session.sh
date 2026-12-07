@@ -31,8 +31,9 @@
 # not shown.
 # WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); with --rc 1, that the administrator's `person
 # enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it; preserve's
-# app, which has no hand script; pledge's app as the package installs it (its part runs a build of the checkout against a
-# pledge of the checkout); and whatever the record lists as not run. The minutes are estimates, not measured.
+# app, which has no hand script; what a person sees of pledge's app as the package installs it (the looks run a build of
+# the checkout against a pledge of the checkout; of the installed app only that the release's pledge lets it in is shown,
+# package-run.sh --phase app); and whatever the record lists as not run. The minutes are estimates, not measured.
 set -u
 umask 022
 LC_ALL=C
@@ -102,7 +103,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # Each property only a Mac shows: what it is, the code it is about, and what a record has to show for it. A property is
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
 # a change of theirs asks for no new run.
-PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp"
+PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
 FIRST_BACKUP="first asks schedule account pruned refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
@@ -123,6 +124,7 @@ title_of() {
     swift) echo "the Swift tests of the holder and the window" ;;
     pledgeappbuild) echo "pledge's app compiles on a Mac, and the front ends' checks pass there" ;;
     pledgeapp) echo "pledge's app as a person sees and uses it" ;;
+    appadmitted) echo "a release's pledge lets the installed app in, and not its program signed ad hoc" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
     service) echo "whom pledge's bound key service serves" ;;
@@ -150,6 +152,8 @@ paths_of() {
   case $1 in
     pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;
     pledgeapp) echo "$app" ;;
+    # Who is let in. The app's signature itself is looked at by the package's checks (steps 39 and 40).
+    appadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/pledge.plist" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -194,6 +198,7 @@ needs_of() {
     swift) echo "mac-tests every -" ;;
     pledgeappbuild) echo "pledge-app part build" ;;
     pledgeapp) echo "pledge-app part look" ;;
+    appadmitted) printf 'package step %s\n' 41 42 43 ;;
     helper) echo "helper checks -" ;;
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
@@ -299,7 +304,7 @@ plan() {
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
   if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
   WINDOW_STEPS=${WINDOW_STEPS#,}
-  if owed package || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
+  if owed package || owed appadmitted || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
   if owed identity || owed control || owed service; then SIGNS=1; fi
   add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
@@ -310,6 +315,7 @@ plan() {
   ! owed answers || add "the window's endings" 1
   ! owed reads || add "the window's buttons" 3
   ! owed pledgeapp || add "pledge's app" 6
+  ! owed appadmitted || add "the installed app against the release's pledge" 2
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
   [ -z "$FIRST_OWED" ] || add "preserve's first backup: its start" 2
   ! owed first || add "the first backup and restore" 3
@@ -459,6 +465,8 @@ if owed pledgeappbuild || owed pledgeapp; then
   for tool in swift pbcopy pbpaste; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
   done
+fi
+if owed pledgeappbuild || owed pledgeapp || owed appadmitted; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then
@@ -593,7 +601,7 @@ finish_record() {
   say "  the VPN profiles: at a site's first dial"
   [ "$RC_NO" = 2 ] || say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
   say "  preserve's app: it has no hand script"
-  say "  pledge's app as the package installs it, and that a release's pledge lets it in on control.sock"
+  say "  what a person sees of pledge's app as the package installs it (its looks run a build of the checkout)"
   [ "$RC_NO" = 2 ] || say "  preserve on a Mac: the second candidate's"
   [ "$NO_TARGET" = 0 ] || say "  preserve's first backup and restore: your pledge keeps no backup target"
   [ "$RC_NO" = 1 ] || say "  of preserve's questions: the prompt leaving after 60 seconds or after Ctrl-C"
@@ -755,6 +763,15 @@ if [ "$MINUTES" != 0 ]; then
       INSTALLED=1
       ! owed package || part "the package: checks" package sh "$PLEDGE_HAND/package-run.sh" --phase checks
       installed || INSTALLED=0
+    fi
+  fi
+  # Before any part makes a key: a part of the package that stops takes the package away.
+  if owed appadmitted; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "the installed app against the release's pledge" package sh "$PLEDGE_HAND/package-run.sh" --phase app
+      installed || INSTALLED=0
+    else
+      not_run "the installed app against the release's pledge" "the package is not installed"
     fi
   fi
   # Nobody is asked anything by this part but the keychain; it needs the installed package, so it runs here. What it left

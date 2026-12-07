@@ -1,9 +1,10 @@
 #!/bin/sh
 # The flow of package-run.sh, against stand-ins for the installer, the package, launchd, codesign and the installed
-# pledge. It runs on any system. The copy of the script it runs has the system's paths under the test's own directory. It
-# shows nothing of macOS, of the package or of pledge: that is what the script is for. It shows which steps each part runs
-# and which of them use sudo, that the parts need no value, what is kept between them, and that only a package the script
-# installed is taken away.
+# pledge and app. It runs on any system. The copy of the script it runs has the system's paths under the test's own
+# directory. It shows nothing of macOS, of the package or of pledge, and nothing of whom pledge admits: that is what the
+# script is for. It shows which steps each part runs and which of them use sudo, that the parts need no value, what is kept
+# between them, that only a package the script installed is taken away, what part app reads to call a step as expected, and
+# that no end of it leaves the copy of the app's program or a process of it.
 #   sh crates/p-ledge/mac/hand-test/tests/package-run-test.sh
 set -u
 LC_ALL=C
@@ -85,7 +86,10 @@ case "\$1 \$2" in
       */pledge.app) if [ -e "$F/app-entitled" ]; then echo "[Key] com.apple.security.get-task-allow"; fi ;;
       *) printf '%s\n' com.apple.application-identifier keychain-access-groups com.apple.developer.team-identifier TESTTEAM00.$HOLDER ;;
     esac ;;
+  "--force --sign") ;;
   "--display "*)
+    case "\$3" in */copy/pledge-app) if [ -e "$F/copy-keeps-signature" ]; then echo "Signature size=9000"; else echo "Signature=adhoc"; fi
+      echo "Identifier=de.c-it-work.procession.pledge.app"; exit 0 ;; esac
     case "\$3" in *holder.app) id=$HOLDER ;; */pledge.app) id=de.c-it-work.procession.pledge.app ;; *dialog) id=de.c-it-work.procession.dialog ;; *) id=de.c-it-work.procession.pledge ;; esac
     printf '%s\n' "Identifier=\$id" "TeamIdentifier=TESTTEAM00" "CodeDirectory flags=0x10000(runtime)" "Authority=Developer ID Application: Test" "Timestamp=now" ;;
 esac
@@ -104,6 +108,10 @@ cat > "$T/pledge" <<S
 case "\$1" in
   --version) echo "pledge 0.1.0 (release release-9.9, built from $COMMIT12)" ;;
   status) echo "keys:" ;;
+  programs) [ "\$2" != list ] || echo "blocked  /usr/bin/example-one" ;;
+  history)
+    echo "2026-01-01T00:00:00Z #2 event program-blocked program=/usr/bin/example-one"
+    [ ! -e "$F/forgot" ] || echo "2026-01-01T00:00:09Z #3 event program-forgotten program=/usr/bin/example-one" ;;
   serve)
     shift
     while [ "\$#" -gt 0 ]; do [ "\$1" != --state-dir ] || state=\$2; shift; done
@@ -118,10 +126,39 @@ case "\$1" in
     echo "pledge: use these directories with every command:"
     echo "pledge: the keys are held by the key holder built into this release, and a presence check is its prompt."
     echo "pledge: serving. SSH agent socket: \$state/agent.sock"
-    exec sleep 60 ;;
+    echo "pledge: control socket: only programs signed by team TESTTEAM00 may use it, by their own code signature"
+    # What the stand-in for the app puts in $F/dropped, this one says, as pledge says it of a connection it drops.
+    n=0
+    while [ "\$n" -lt 60 ]; do
+      if [ -e "$F/dropped" ]; then cat "$F/dropped"; rm -f "$F/dropped"; fi
+      sleep 1; n=\$((n + 1))
+    done ;;
 esac
 S
 chmod +x "$T/pledge"
+# The installed app's program, and so the copy of it. Installed: a person presses Forget in it, unless a case says that
+# nobody does or that pledge drops it. The copy: pledge drops it, unless a case says it lets it in.
+cat > "$T/pledge-app" <<S
+#!/bin/sh
+drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped"; }
+case "\$0" in
+  */copy/pledge-app)
+    if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ ! -e "$F/copy-let-in" ]; then drop; fi ;;
+  *)
+    if [ -e "$F/app-dropped" ]; then drop; elif [ ! -e "$F/nobody-presses" ]; then : > "$F/forgot"; fi ;;
+esac
+n=0
+while [ "\$n" -lt 60 ]; do sleep 1; n=\$((n + 1)); done
+S
+chmod +x "$T/pledge-app"
+stub open <<S
+#!/bin/sh
+# open -n APP --args ...: the app runs on, detached.
+app=\$2
+shift 3
+rm -f "$F/forgot"
+"\$app/Contents/MacOS/pledge-app" "\$@" < /dev/null > /dev/null 2>&1 &
+S
 # The installer puts the package's files there and loads its four services; preserve serve makes its socket.
 stub installer <<S
 #!/bin/sh
@@ -134,7 +171,7 @@ cp "$T/pledge" "$SYS/usr/local/bin/pledge"
 : > "$SYS/usr/local/bin/preserve"
 mkdir -p "$SYS/Applications/pledge.app/Contents/MacOS"
 : > "$SYS/Applications/pledge.app/Contents/Info.plist"
-: > "$SYS/Applications/pledge.app/Contents/MacOS/pledge-app"
+cp "$T/pledge-app" "$SYS/Applications/pledge.app/Contents/MacOS/pledge-app"
 mkdir -p "$T/home/Library/Application Support/p-reserve"
 : > "$T/home/Library/Application Support/p-reserve/p-reserve.sock"
 for id in $HOLDER.asking $HOLDER.automatic de.c-it-work.procession.pledge.serve de.c-it-work.procession.preserve.serve; do
@@ -164,9 +201,13 @@ case "\$1" in
   bootstrap) id=\${3##*/}; : > "$F/loaded.\${id%.plist}" ;;
 esac
 S
-stub pgrep <<'S'
+# The app's processes are looked for among the real ones, by paths under this test's own directory.
+stub pgrep <<S
 #!/bin/sh
-case "$2" in
+case "\$2" in
+  *"$T"*) exec $(command -v pgrep) "\$@" ;;
+esac
+case "\$2" in
   pledge-key-holder) echo "1 pledge-key-holder asking"; echo "2 pledge-key-holder automatic" ;;
   *) exit 1 ;;
 esac
@@ -185,17 +226,27 @@ S
 
 RUN=$TREE/mac/hand-test/package-run.sh
 STATE=$T/home/procession-archives/hand-checks/package.state
-go() { rm -f "$F/sudo.log"; sleep 1; HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1 < /dev/null; }
+echo > "$T/return"
+# go ARGUMENTS...: one run, under limits of the kernel; the person's return is on its input, unless $IN says otherwise.
+go() {
+  rm -f "$F/sudo.log" "$F/forgot" "$F/dropped"
+  sleep 1
+  ( ulimit -t 60; ulimit -f 20000
+    HOME=$T/home TMPDIR=$T PACKAGE_RUN_PATIENCE=3 PATH="$T/stubs:$PATH" sh "$RUN" "$@" ) > "$T/out" 2>&1 < "${IN:-$T/return}"
+}
+# no_app_left: no process of the installed app or of the copy, and no copy.
+no_app_left() { ! pgrep -f "pledge-app --socket-dir $T/pledge-package" > /dev/null 2>&1 && ! ls -d "$T"/pledge-package.*/copy > /dev/null 2>&1; }
+verdict() { grep -q "^  | $1" "$T/out"; }
 installed() { test -e "$SYS/usr/local/libexec/pledge/uninstall.sh"; }
 sudos() { cat "$F/sudo.log" 2> /dev/null | wc -l | tr -d ' '; }
 steps() { sed -n 's/^== step //p' "$T/out" | tr '\n' ' '; }
 nothing_left() { ! installed && ! test -e "$STATE" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1; }
-ALL="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 "
+ALL="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 31 32 33 34 35 36 37 "
 
 go; rc=$?
 check "a whole run without a value: tag, package, team and profile are found, every step as expected" \
   'test "$rc" -eq 0 && test "$(steps)" = "$ALL" && grep -q "release holder.provisionprofile" "$T/out"'
-check "it leaves nothing, so that the next run starts" nothing_left
+check "it leaves nothing, so that the next run starts" 'nothing_left && no_app_left'
 
 # The build scripts' value comes before the kept path, and both before the file in Downloads.
 ARCHIVES=$T/home/procession-archives
@@ -216,7 +267,7 @@ rm -r "${ARCHIVES:?}/profiles"
 go --phase checks
 check "checks before install: refused" 'grep -q "\-\-phase install first" "$T/out"'
 go --phase both
-check "a part it does not have: refused" 'grep -q "\-\-phase is install, checks or remove" "$T/out"'
+check "a part it does not have: refused" 'grep -q "\-\-phase is install, checks, app or remove" "$T/out"'
 
 go --phase install; rc=$?
 check "install: steps 1 to 5 with sudo, and the package stays" \
@@ -226,6 +277,34 @@ check "install again: refused, the package stays" 'grep -q "an earlier run left 
 go --phase checks; rc=$?
 check "checks: steps 6 to 30 and 37 to 40, no sudo, the package stays with its services loaded" \
   'test "$rc" -eq 0 && test "$(steps)" = "6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37 " && test "$(sudos)" = 0 && installed && test -e "$F/loaded.$HOLDER.asking" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
+go --phase app; rc=$?
+check "app: steps 41 to 43 and 37, no sudo, the package stays, no app and no copy left" \
+  'test "$rc" -eq 0 && test "$(steps)" = "41 42 43 37 " && test "$(sudos)" = 0 && installed && no_app_left && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
+check "its record has a line for each of the three steps" 'verdict "41: as expected" && verdict "42: as expected" && verdict "43: as expected"'
+: > "$F/nobody-presses"
+go --phase app; rc=$?
+check "app: a record without the app's command differs at 42, and 43 still runs" \
+  'test "$rc" -eq 1 && verdict "42: differs: " && verdict "43: as expected" && installed && no_app_left'
+rm "$F/nobody-presses"
+: > "$F/app-dropped"
+go --phase app; rc=$?
+check "app: pledge dropping the installed app differs, with pledge's line" \
+  'test "$rc" -eq 1 && grep -q "42: differs: pledge dropped a connection: pledge: control socket" "$T/out" && no_app_left'
+rm "$F/app-dropped"
+: > "$F/copy-let-in"
+sed -i.was 's/wait_for 30 /wait_for 3 /' "$RUN" && git -C "$T/repo" commit -q -a -m short
+go --phase app; rc=$?
+check "app: a copy that pledge does not drop differs at 43, and the copy is removed" \
+  'test "$rc" -eq 1 && verdict "42: as expected" && verdict "43: differs: " && installed && no_app_left'
+mv "$RUN.was" "$RUN" && git -C "$T/repo" reset -q --hard HEAD~1
+rm "$F/copy-let-in"
+: > "$F/copy-keeps-signature"
+go --phase app; rc=$?
+check "app: a copy that is not signed ad hoc is not run" \
+  'test "$rc" -eq 1 && verdict "43: differs: expected \"Signature=adhoc\"" && ! grep -q "copy/pledge-app --socket-dir .* &" "$T/out" && no_app_left'
+rm "$F/copy-keeps-signature"
+IN=/dev/null; go --phase app; rc=$?; IN=''
+check "app: with nobody at the terminal the app is not opened" 'test "$rc" -eq 1 && ! grep -q "^+ open " "$T/out" && no_app_left'
 go --phase remove; rc=$?
 check "remove: steps 31 to 36, and nothing is left" 'test "$rc" -eq 0 && test "$(steps)" = "31 32 33 34 35 36 " && test "$(sudos)" = 1 && nothing_left'
 
@@ -239,6 +318,13 @@ go --undo
 go --phase install
 go --undo; rc=$?
 check "undo between the parts takes the package away" 'test "$rc" -eq 0 && nothing_left'
+
+go --phase install
+: > "$F/interrupt"
+go --phase app; rc=$?
+check "app: interrupted while the copy runs, the copy and its process go, and the package with them" \
+  'test "$rc" -eq 1 && grep -q "STOP: interrupted in step 43" "$T/out" && no_app_left && nothing_left'
+rm "$F/interrupt"
 
 # A package that was there before the run is not this script's to take away.
 HOME=$T/home PATH="$T/stubs:$PATH" sh "$T/stubs/installer" > /dev/null

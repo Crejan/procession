@@ -64,7 +64,11 @@ work=${TMPDIR:-/tmp}/preserve-$me-hand-test
 case $me in
   package)
     if [ "$undo" = 1 ] || [ "$phase" = remove ]; then rm -f "$R/package.state"; else echo "INSTALLED='1'" > "$R/package.state"; fi
-    [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n' "$phase" "$head" "$good" > "$R/package-$stamp.log" ;;
+    admitted=''
+    [ "$phase" != app ] || admitted='  | 41: as expected
+  | 42: as expected
+  | 43: as expected'
+    [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n%s\n' "$phase" "$head" "$admitted" "$good" > "$R/package-$stamp.log" ;;
   setup)
     if [ "$undo" = 1 ]; then [ -e "$HOME/keys-stay" ] || rm -f "$R/setup.state"; exit 0; fi
     if [ -e "$HOME/keys-stay" ]; then echo "R=x" > "$R/setup.state"; exit 1; fi
@@ -177,7 +181,8 @@ session "$T/yes"
 check "a first session goes through" '[ "$RC" = 0 ] || { cat "$T/out"; false; }'
 check "what needs nobody, then the person's block in the designer's order, then the checks" \
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
-    "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "setup --tag release-test --bundle" \
+    "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "package --phase app" \
+    "setup --tag release-test --bundle" \
     "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check"'
 check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
@@ -215,9 +220,13 @@ check "a changed hand script asks for no new run" '[ "$RC" = 0 ] && grep -q "A p
 echo two > "$REPO/crates/p-ledge/src/control_rules.rs"
 commit rules
 session "$T/yes"
-check "a changed rule runs control alone: no package, no sudo, no window" \
-  '[ "$RC" = 0 ] && order "control --phase build" "control --phase sign" "control --phase check" \
-    && ! ran package sudo window setup identity run app || { cat "$T/out" "$CALLS"; false; }'
+check "a changed rule runs control and the installed app's admission, and of the package no checks: no window, no setup" \
+  '[ "$RC" = 0 ] && order "control --phase build" "control --phase sign" "package --phase install" "package --phase app" \
+    "package --phase remove" "control --phase check" && ! called "package --phase checks" && ! ran window setup identity run app \
+    || { cat "$T/out" "$CALLS"; false; }'
+session "$T/yes" --list
+check "the app phase's record covers the admission" \
+  'grep -q "covered  a release.s pledge lets the installed app in.*: package-" "$T/out" || { cat "$T/out"; false; }'
 echo two > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 commit window
 session "$T/yes" --list
@@ -371,6 +380,7 @@ for script in "$PL/package-run.sh" "$PL/setup-run.sh"; do
   writes "$script" "every step as expected, or to see"
 done
 writes "$PL/package-run.sh" 'part: $PHASE'
+writes "$PL/package-run.sh" 'echo "$STEP: as expected"'
 writes "$PL/package-run.sh" "INSTALLED"
 writes "$PL/app-run.sh" 'say "part: $PHASE"'
 writes "$PL/app-run.sh" "this record is for the commit "

@@ -2453,7 +2453,9 @@ built from (section 4).
   bundled by the real build, signed, installed or removed. Not seen: that
   `pkgbuild` takes the component list as written, that `codesign` shows no
   entitlement of the app, that the installer leaves `/Applications` as it was,
-  and that a release's `pledge` lets the signed app in.
+  and that a release's `pledge` lets the signed app in and drops its program
+  signed ad hoc (the hand step is built, `package-run.sh --phase app`, and has
+  run only against stand-ins).
 - The signing on the Mac (section 2): nothing signed under the
   identifiers, no package built, notarized, published or installed.
   `ci/package/sign-mac.sh` ran only against stand-ins, and never on an

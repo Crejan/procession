@@ -53,7 +53,11 @@ properties: that it compiles on a Mac and the front ends' checks pass there,
 which needs nobody, and what a person sees and does with it, about 6 minutes (an
 estimate). The part builds the app from the checkout and runs it against a
 `pledge` of the checkout with directories of its own, so it shows nothing of the
-signed app in the package. A change to `pledge`'s side of `control.sock` asks for
+signed app in the package. What the release adds for the installed app has a
+property of its own, about 2 minutes (an estimate): the release's `pledge` lets
+the installed `pledge.app` in and drops its program signed ad hoc
+(`package-run.sh --phase app`, run while the package is installed, before any part
+makes a key). It is owed where the code that says who is let in changed. A change to `pledge`'s side of `control.sock` asks for
 no new run: the sweep's step `mac-apps` checks that the two understand each
 other. Its flow test starts a real `pledge` of the checkout, which has to be
 built (`cargo build -p p-ledge --bin pledge`; the sweep's workspace build has
@@ -121,7 +125,8 @@ One after another, in seconds: `session` 188, `setup-run` 153, `run` 86,
 three longest start first. The tests mostly wait (about 23 s of CPU time in
 about 630 s of running them one after another), so the number of CPUs does not
 set how many run at once. `session` alone takes 188 s, so a fourth slot could
-save at most 43 s of the 231 s. Nothing was measured on a Mac.
+save at most 43 s of the 231 s. Nothing was measured on a Mac. Since then
+`package-run` has the part `app` and takes 60 s alone; the table is from before.
 
 No test is kept in a serial group. A flow test runs beside others, of this run
 and of other checkouts: it matches processes and files by its own directory

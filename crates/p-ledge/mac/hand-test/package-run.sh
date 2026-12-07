@@ -1,8 +1,9 @@
 #!/bin/sh
 # The operator's hand test of the package of a release on a Mac as one run: the signed and notarized package that
 # ci/package/sign-mac.sh makes is installed, looked at, pledge serve as the launch agent the package loads is looked at and
-# ended, pledge is started against the key holder and the dialog built into it, and the package is taken away again, with
-# one record of it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
+# ended, pledge is started against the key holder and the dialog built into it, the installed pledge.app is let in by that
+# release's pledge and a copy of its program signed ad hoc is not, and the package is taken away again, with one record of
+# it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
 # commands and the expected words are listed below, and --check-pages holds each to the row of its step. It makes no key and
 # removes none. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from crates/p-ledge/mac:
 #   sh hand-test/package-run.sh
@@ -19,6 +20,9 @@
 #   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
 #   sh hand-test/package-run.sh --phase checks     steps 6 to 30 and 37 to 40; asks nothing; the package stays installed, its
 #                                                  services loaded
+#   sh hand-test/package-run.sh --phase app        steps 41 to 43 and 37; a person presses one button in pledge's app and
+#                                                  confirms the system's prompt (about 2 minutes, an estimate); the
+#                                                  package stays installed
 #   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
 # Each part writes its own record. A part that stops takes the package away, as a whole run does.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
@@ -39,11 +43,14 @@ SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
 APP=/Applications/pledge.app
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 31 32 33 34 35 36 37"
 # The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
 PLAN_INSTALL="1 2 3 4 5"
 PLAN_CHECKS="6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
+PLAN_APP="41 42 43 37"
 PLAN_REMOVE="31 32 33 34 35 36"
+# How long step 42 waits for what the person's press does (PACKAGE_RUN_PATIENCE: for the test of this script).
+PATIENCE=${PACKAGE_RUN_PATIENCE:-120}
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
@@ -162,6 +169,19 @@ words() {
 36.run pkgutil --pkg-info de.c-it-work.procession.pkg
 36.none No receipt for 'de.c-it-work.procession.pkg' found at '/'.
 37.run rm -r $R
+41.rule pledge: control socket: only programs signed by team
+41.run /usr/local/bin/pledge programs block /usr/bin/example-one --state-dir $R/state --socket-dir $R/run; /usr/local/bin/pledge programs list --state-dir $R/state --socket-dir $R/run
+41.blocked blocked  /usr/bin/example-one
+42.run open -n $APP --args --socket-dir $R/run
+42.read /usr/local/bin/pledge history --state-dir $R/state --socket-dir $R/run
+42.forgotten event program-forgotten program=/usr/bin/example-one
+42.dropped control socket: a connection was dropped
+43.run mkdir $R/copy && cp $APP/Contents/MacOS/pledge-app $R/copy/pledge-app && codesign --force --sign - --identifier de.c-it-work.procession.pledge.app $R/copy/pledge-app && codesign --display --verbose=4 $R/copy/pledge-app
+43.adhoc Signature=adhoc
+43.identifier Identifier=de.c-it-work.procession.pledge.app
+43.start $R/copy/pledge-app --socket-dir $R/run
+43.dropped control socket: a connection was dropped: it is not code that holds a Developer ID signature
+43.remove rm -r $R/copy
 WORDS
 }
 
@@ -222,9 +242,10 @@ check_page() {
 usage() {
   cat <<'USAGE'
 usage, from crates/p-ledge/mac:
-  sh hand-test/package-run.sh [--phase install|checks|remove]
-      installs the package of the release on this commit, looks at it, starts pledge against it, takes it away. It makes
-      no key and removes none. With --phase, one of the three parts
+  sh hand-test/package-run.sh [--phase install|checks|app|remove]
+      installs the package of the release on this commit, looks at it, starts pledge against it, has the installed app
+      let in by it (a person presses one button there), takes it away. It makes no key and removes none. With --phase,
+      one of the four parts
   sh hand-test/package-run.sh --undo
       takes away what an earlier run left, and says what is still there
   sh hand-test/package-run.sh --check-pages
@@ -245,7 +266,7 @@ while [ "$#" -gt 0 ]; do
     --holder-profile) [ "$#" -ge 2 ] || refuse "--holder-profile needs a path"; HOLDER_PROFILE=$2; GIVEN=--holder-profile; shift 2 ;;
     --team) [ "$#" -ge 2 ] || refuse "--team needs the team's id"; TEAM=$2; GIVEN=--team; shift 2 ;;
     --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; GIVEN=--tag; shift 2 ;;
-    --phase) [ "$#" -ge 2 ] || refuse "--phase needs install, checks or remove"; PHASE=$2; shift 2 ;;
+    --phase) [ "$#" -ge 2 ] || refuse "--phase needs install, checks, app or remove"; PHASE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
     -h|--help) usage; exit 0 ;;
@@ -256,8 +277,9 @@ case "$PHASE" in
   all) STEPS=$PLAN ;;
   install) STEPS=$PLAN_INSTALL ;;
   checks) STEPS=$PLAN_CHECKS ;;
+  app) STEPS=$PLAN_APP ;;
   remove) STEPS=$PLAN_REMOVE ;;
-  *) refuse "--phase is install, checks or remove" ;;
+  *) refuse "--phase is install, checks, app or remove" ;;
 esac
 
 [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
@@ -305,6 +327,7 @@ if [ "$MODE" = run ]; then
   for tool in git pkgutil spctl installer codesign security launchctl pgrep cmp cksum sudo mktemp; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
+  case "$PHASE" in all|app) command -v open > /dev/null 2>&1 || refuse "open is not installed" ;; esac
   git -C "$ROOT" diff --quiet HEAD 2> /dev/null || refuse "tracked files of the checkout are changed (git status): the run is for a commit"
   case "$PHASE" in
     all|install)
@@ -318,12 +341,15 @@ if [ "$MODE" = run ]; then
       case "$HOLDER_PROFILE" in *"'"*) refuse "the profile's path holds a quote: $HOLDER_PROFILE" ;; /*) ;; *) refuse "--holder-profile takes an absolute path" ;; esac
       [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] || refuse "$HOLDER_PROFILE is no file"
       printf '%s\n' "$TEAM" | grep -qx '[A-Z0-9]\{10\}' || refuse "--team is ten capital letters or digits" ;;
-    checks|remove)
+    checks|app|remove)
       [ -z "$GIVEN" ] || refuse "--phase $PHASE takes what --phase install wrote down, not $GIVEN"
       { [ -f "$STATE" ] && [ "$(kept INSTALLED)" = 1 ]; } || refuse "no package that this script installed: sh hand-test/package-run.sh --phase install first"
       PKG=$(kept PKG) HOLDER_PROFILE=$(kept HOLDER_PROFILE) TEAM=$(kept TEAM) TAG=$(kept TAG) COMMIT12=$(kept COMMIT12)
       INSTALLED=1
-      [ -z "$(kept R)$(kept SERVE_PID)" ] || refuse "an earlier part left something: sh hand-test/package-run.sh --undo" ;;
+      [ -z "$(kept R)$(kept SERVE_PID)" ] || refuse "an earlier part left something: sh hand-test/package-run.sh --undo"
+      if [ "$PHASE" = app ] && pgrep -f "$APP/Contents/MacOS/pledge-app" > /dev/null 2>&1; then
+        refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
+      fi ;;
   esac
 fi
 
@@ -333,7 +359,7 @@ RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/package-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
 
-STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 JOB_PID='' OLD_PID=''
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 JOB_PID='' OLD_PID='' APP_READY=0
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
@@ -441,6 +467,27 @@ serve_stop() {
   SERVE_PID=''
   save
 }
+
+# -- pledge's app ---------------------------------------------------------------------------------------------------------------
+# wait_for SECONDS COMMAND: whether COMMAND succeeds within that time. In a subshell: a signal taken meanwhile would
+# otherwise run its trap with the output still turned away.
+wait_for() {
+  n=0
+  until ( eval "$2" ) > /dev/null 2>&1; do
+    [ "$n" -lt "$1" ] || return 1
+    sleep 1; n=$((n + 1))
+  done
+}
+# end_apps: ends the installed app and the copy that this run started: those given this run's socket directory.
+end_apps() {
+  [ -n "$R" ] || return 0
+  pids=$(pgrep -f "pledge-app --socket-dir $R/run" 2> /dev/null)
+  [ -n "$pids" ] || return 0
+  kill $pids 2> /dev/null
+  wait_for 5 '! pgrep -f "pledge-app --socket-dir $R/run"' || kill -9 $pids 2> /dev/null
+}
+# dropped: how many lines of the serving pledge say that it dropped a connection to control.sock.
+dropped() { grep -cF -- "$(w 42.dropped)" "$WORK/serve.out"; }
 
 # -- the launch agent of pledge serve ---------------------------------------------------------------------------------------------
 # job_wait SECONDS OLDPID: looks at the job (launchctl print into $WORK/job) until it runs under a process that is not OLDPID, for
@@ -757,6 +804,68 @@ s_37() {
   finish
 }
 
+# What follows asks pledge, never the app: what it let in is in its record, what it dropped in a line on its standard error.
+s_41() {
+  begin 41
+  APP_READY=0
+  serve_start
+  if ! has "$(w 22.serving)"; then differ "pledge did not serve: $(said)"; serve_stop; finish; return; fi
+  # The line about control.sock comes after the one that says it serves.
+  wait_for 10 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
+  cp "$WORK/serve.out" "$WORK/out"
+  expect "$(w 41.rule) $TEAM may use it"
+  run "$(w 41.run)"
+  expect "$(w 41.blocked)"
+  [ "$DIFF" != 0 ] || APP_READY=1
+  finish
+}
+s_42() {
+  begin 42
+  if [ "$APP_READY" = 0 ]; then differ "not run: step 41 gave no release's pledge with a rule to act on"; finish; return; fi
+  printf '\a'
+  say "You are needed now: the installed pledge.app opens against the pledge of this run."
+  printf 'Press return when you are at the Mac: '
+  if ! read -r _; then differ "nobody answered at the terminal"; finish; return; fi
+  run "$(w 42.run)"
+  if [ "$RC" != 0 ] || ! wait_for 20 'pgrep -f "$APP/Contents/MacOS/pledge-app --socket-dir $R/run"'; then
+    differ "$APP does not run: $(said)"; end_apps; finish; return
+  fi
+  say "NOW: in pledge's app (no window: the key symbol in the menu bar, Open window) choose Programs, press Forget on"
+  say "/usr/bin/example-one, and confirm the system's prompt, which names that. The script waits $PATIENCE seconds."
+  wait_for "$PATIENCE" 'eval "$(w 42.read)" | grep -qF "$(w 42.forgotten)"'
+  run "$(w 42.read)"
+  expect "$(w 42.forgotten)"
+  [ "$(dropped)" = 0 ] || differ "pledge dropped a connection: $(grep -F -- "$(w 42.dropped)" "$WORK/serve.out" | head -n 1)"
+  end_apps
+  finish
+}
+s_43() {
+  begin 43
+  if [ "$APP_READY" = 0 ]; then differ "not run: step 41 gave no release's pledge with a rule to act on"; serve_stop; finish; return; fi
+  run "$(w 43.run)"
+  expect "$(w 43.adhoc)"; expect "$(w 43.identifier)"
+  if [ "$DIFF" = 0 ]; then
+    before=$(dropped)
+    say "+ $(w 43.start) &"
+    # exec: the background process is the copy itself.
+    ( eval "exec $(w 43.start)" ) < /dev/null > "$WORK/copy.out" 2>&1 &
+    copy=$!
+    if wait_for 30 '[ "$(dropped)" -gt "$before" ]'; then
+      grep -F -- "$(w 42.dropped)" "$WORK/serve.out" | tail -n 1 > "$WORK/out"
+      quote "$WORK/out"
+      expect "$(w 43.dropped)"
+    else
+      differ "pledge did not say within 30 seconds that it dropped the copy; the copy said: $(tail -n 3 "$WORK/copy.out" | tr '\n' ' ')"
+    fi
+    end_apps
+    wait "$copy" 2> /dev/null
+  fi
+  [ ! -e "$R/copy" ] || run "$(w 43.remove)"
+  [ ! -e "$R/copy" ] || differ "the copy is still there: $R/copy"
+  serve_stop
+  finish
+}
+
 # -- the end ---------------------------------------------------------------------------------------------------------------------
 summary() {
   say ""
@@ -770,9 +879,11 @@ summary() {
   say "A dialog or prompt this script did not announce is not in the record: say so when you send it."
 }
 
-# undo: ends a pledge this run started, takes the package away if this run installed it, removes the directory.
+# undo: ends an app and a pledge this run started, takes the package away if this run installed it, removes the directory
+# (a copy of the app's program lies in it).
 undo() {
   STEP=undo
+  end_apps
   [ -z "$SERVE_PID" ] || serve_stop
   # Only what this script installed: a package that was there before is the person's.
   if [ "$INSTALLED" = 1 ] && [ -e "$LIB/uninstall.sh" ]; then
@@ -829,7 +940,7 @@ trap interrupted HUP INT TERM
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
 } | while IFS= read -r line; do say "$line"; done
 case "$PHASE" in
-  all|checks)
+  all|checks|app)
     R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
     mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run" ;;
 esac
@@ -846,7 +957,7 @@ if [ "$INSTALLED" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; fi
 summary
 case "$PHASE" in
   install) say "the package stays installed; next: sh hand-test/package-run.sh --phase checks" ;;
-  checks) say "the package stays installed; to take it away: sh hand-test/package-run.sh --phase remove" ;;
+  checks|app) say "the package stays installed; to take it away: sh hand-test/package-run.sh --phase remove" ;;
 esac
 if [ "$DIFFS" = 0 ]; then say "every step as expected, or to see"; leave 0; fi
 leave 1

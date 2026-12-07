@@ -36,7 +36,7 @@
 # pledge closes a question that nobody answers after 60 seconds. In steps 9, 11 and 12 the script holds the question open
 # while it asks what the window shows: answer within that minute.
 # WHAT THIS DOES NOT SHOW: the signed app of the package, or that a release's pledge lets it in on control.sock (this
-# pledge lets in every program of the user); the app started from /Applications or at login; a presence prompt of the key
+# pledge lets in every program of the user; package-run.sh --phase app is for that); the app started from /Applications or at login; a presence prompt of the key
 # holder; VoiceOver. The looks are valid for the commit the record names.
 set -u
 umask 022

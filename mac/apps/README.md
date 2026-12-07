@@ -71,7 +71,9 @@ properties in the hand session.
 Mac, builds, runs `front-checks`, shows the app against a `pledge` of the
 checkout and asks the person only what needs eyes. At a release candidate it is a
 part of the one session (`ci/hand-test/session.sh`, whose `--list` names its two
-properties and minutes).
+properties and minutes). That a release's `pledge` lets the installed app in, and
+not its program signed ad hoc, is a part of the package's hand check instead
+(`crates/p-ledge/mac/hand-test/package-run.sh --phase app`, a third property).
 
 ## pledge's app
 
