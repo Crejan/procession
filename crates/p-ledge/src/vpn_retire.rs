@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::paths::check_private;
 use crate::shared::Shared;
 use crate::vpn_key::{DIR_NAME, FILE_NAME, VpnKey, is_there};
-use crate::vpn_state::{CERTIFICATE_FILE, PROFILE_FILE, SITE_FILE, kept, site_of};
+use crate::vpn_state::{CERTIFICATE_FILE, PROFILE_FILE, SITE_FILE, TLS_ROOT_FILE, kept, site_of};
 
 /// Whether a VPN key lies in the state directory `state`, whatever it is: a first setup takes none that is there.
 ///
@@ -63,9 +63,9 @@ fn unavailable(what: &str, e: &dyn std::fmt::Display) -> Code {
 }
 
 /// The names in `vpn/` that hold the key, what pledge kept for it and a profile written with it, with what status says
-/// of the profile, and `site.json`, the bundle's `vpn` that the key's certificates are checked against: a site that
-/// replaces its VPN CA reaches a person through this and a setup again. The IPsec trust in `tls_root` stays, and so
-/// does the copy of that root which `security` read.
+/// of the profile, the copy of `tls_root` which `security` read (written whether or not the trust was then given), and
+/// `site.json`, the bundle's `vpn` that the key's certificates are checked against: a site that replaces its VPN CA
+/// reaches a person through this and a setup again. The IPsec trust in `tls_root` stays.
 fn ends_with_the_key(name: &str) -> bool {
     name == SITE_FILE
         || name == format!("{SITE_FILE}.new")
@@ -73,6 +73,8 @@ fn ends_with_the_key(name: &str) -> bool {
         || name == format!("{CERTIFICATE_FILE}.new")
         || name == PROFILE_FILE
         || name == format!("{PROFILE_FILE}.new")
+        || name == TLS_ROOT_FILE
+        || name == format!("{TLS_ROOT_FILE}.new")
         || name == format!("{FILE_NAME}.new")
         || name.contains(".mobileconfig")
 }
@@ -80,7 +82,7 @@ fn ends_with_the_key(name: &str) -> bool {
 /// The command: retires the VPN key, while `pledge serve` runs.
 ///
 /// After one presence check that names the site and says that the VPN key is deleted, and under the lock that every key
-/// is made and retired under, it deletes the certificate pledge keeps for the key and its start, the profile file, the bundle's `vpn`
+/// is made and retired under, it deletes the certificate pledge keeps for the key and its start, the profile file, the copy of `tls_root`, the bundle's `vpn`
 /// (`site.json`), and last the key itself, so that a failure in between leaves a key that can be retired again. Then it records
 /// `vpn-key-retired`.
 ///

@@ -40,7 +40,7 @@ pub const CERTIFICATE_FILE: &str = "certificate.json";
 /// What `pledge status` says of the profile that was written.
 pub const PROFILE_FILE: &str = "profile.json";
 /// The site's TLS root, for `security`.
-const TLS_ROOT_FILE: &str = "tls-root.pem";
+pub(crate) const TLS_ROOT_FILE: &str = "tls-root.pem";
 
 /// The arguments of `vpn.certificate`.
 #[derive(Deserialize)]

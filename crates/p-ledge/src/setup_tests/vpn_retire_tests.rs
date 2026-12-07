@@ -30,15 +30,32 @@ fn vpn_files(rig: &Rig) -> Vec<String> {
 }
 
 #[test]
-fn retiring_the_vpn_key_deletes_it_with_what_pledge_kept_for_it_asks_once_and_is_recorded() {
-    let (rig, pki, key) = with_certificate([YES]);
-    // A profile file, what status says of it and the leftovers of a write that did not end: all of them hold or follow
-    // the key.
+fn retiring_the_vpn_key_leaves_nothing_pledge_kept_for_it() {
+    // On a Mac where the person did not allow the trust: the profile and the copy of the TLS root are written all the
+    // same.
+    let mut rig = Rig::new([YES, YES]);
+    let mac = FakeMac { refuse_trust: true, ..FakeMac::a_mac() };
+    Arc::get_mut(&mut rig.shared).expect("not shared yet").host = Box::new(mac);
+    let (pki, key) = certified(&rig);
+    // And the leftovers of writes that did not end.
     let dir = rig.dir.path().join("vpn");
-    for name in ["harbor.mobileconfig", "profile.json", "key.pk8.new"] {
+    for name in ["key.pk8.new", "tls-root.pem.new"] {
         fs::write(dir.join(name), b"x").expect("write");
         fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o600)).expect("chmod");
     }
+    assert_eq!(
+        vpn_files(&rig),
+        [
+            "certificate.json",
+            "harbor.mobileconfig",
+            "key.pk8",
+            "key.pk8.new",
+            "profile.json",
+            "site.json",
+            "tls-root.pem",
+            "tls-root.pem.new"
+        ]
+    );
     let shown = rig.shown().len();
     let later = pki.file(&key, "harbor", 12, &[ADMINS]);
 

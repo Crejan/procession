@@ -192,7 +192,7 @@ IKEv2 server against the trust settings of the account. pledge gives
 `tls_root` trust for the IPsec policy only: the command that writes the
 profile checks with `security verify-cert` under the IPsec policy whether
 `tls_root` is trusted already and, where it is not, runs `security
-add-trusted-cert -r trustRoot -p ipsec -k` the login keychain with `tls_root`
+add-trusted-cert -r trustRoot -p IPSec -k` the login keychain with `tls_root`
 written to `vpn/tls-root.pem`; macOS asks the person to allow that. It
 changes nothing for any other policy. Where hand check M3 shows that macOS
 does not connect with that trust, the next step widens the account's trust
@@ -298,3 +298,13 @@ segments; each with what it shows:
 
 No Mac was run for this record. Everything in M1 to M8 is read in Apple's
 documentation or expected, not seen.
+
+## Corrections
+
+- 2026-12-07: under "The server's certificate", the call that gives the trust
+  named the policy `ipsec`. `security` compares a policy's name byte for byte
+  and names this one `IPSec`; on macOS 27.2.1 it refused the call with its
+  usage text, so no trust was given. The check before it, `verify-cert`, takes
+  the same name, and also `-l`, without which it fails a CA's certificate.
+  Both are read in Apple's published source of `security` and its manual page;
+  the corrected calls have not run on a Mac. The decision is unchanged.

@@ -26,6 +26,9 @@ const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 const TRUST_WAIT: Duration = Duration::from_secs(300);
 const VERIFY_WAIT: Duration = Duration::from_secs(30);
 const OPEN_WAIT: Duration = Duration::from_secs(30);
+/// The IPsec policy as `security` names it. It compares the name byte for byte: another spelling is not the policy,
+/// and `add-trusted-cert` answers it with its usage text.
+const IPSEC_POLICY: &str = "IPSec";
 
 /// What pledge needs of the machine to write a profile and to hand it to the person. The real one is [`System`]; a
 /// test puts its own into [`crate::shared::Shared::host`].
@@ -66,8 +69,10 @@ impl Host for System {
             OsStr::new("verify-cert"),
             "-c".as_ref(),
             root.as_os_str(),
+            // The certificate asked about is a CA's, which `verify-cert` fails unless this says so.
+            "-l".as_ref(),
             "-p".as_ref(),
-            "ipsec".as_ref(),
+            IPSEC_POLICY.as_ref(),
             "-q".as_ref(),
         ];
         run("/usr/bin/security", &args, VERIFY_WAIT).map(|out| out.success)
@@ -81,7 +86,7 @@ impl Host for System {
             "-r".as_ref(),
             "trustRoot".as_ref(),
             "-p".as_ref(),
-            "ipsec".as_ref(),
+            IPSEC_POLICY.as_ref(),
             "-k".as_ref(),
             keychain.as_os_str(),
             root.as_os_str(),

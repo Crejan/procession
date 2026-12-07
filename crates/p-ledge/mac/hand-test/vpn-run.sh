@@ -95,14 +95,14 @@ words() {
 15.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
 15.vpn vpn: $SITE: profile written
 15.renewal vpn: renewal at
-16.run security verify-cert -c $R/state/vpn/tls-root.pem -p ipsec -q
+16.run security verify-cert -c $R/state/vpn/tls-root.pem -l -p IPSec -q
 17.run scutil --nc list
 17.run2 security find-identity
 18.run scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
 18.stop scutil --nc stop "$SITE $SEGA"
 19.run $PLEDGE vpn profile --state-dir $R/state --socket-dir $R/run
 19.untrusted not trusted yet
-20.run security verify-cert -c $R/state/vpn/tls-root.pem -p ipsec -q
+20.run security verify-cert -c $R/state/vpn/tls-root.pem -l -p IPSec -q
 21.run scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
 21.stop scutil --nc stop "$SITE $SEGA"
 22.run scutil --nc start "$SITE $SEGB"; sleep 20; scutil --nc status "$SITE $SEGB"
@@ -145,7 +145,6 @@ words() {
 32.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
 33.run ls -A $R/state/vpn
 33.none No such file or directory
-33.root tls-root.pem
 34.run security remove-trusted-cert $R/tls-root.pem
 34.hash openssl x509 -in $R/tls-root.pem -noout -fingerprint -sha1
 34.delete security delete-certificate -Z $ROOTHASH $KEYCHAIN
@@ -1063,8 +1062,7 @@ s_32() {
 s_33() {
   begin 33
   run "$(w 33.run)"
-  # The copy of the site's root that security read stays by design; it is no part of the key.
-  left=$(grep -v -x -F "$(w 33.root)" "$WORK/out" | grep -v -F "$(w 33.none)" | grep -v '^$' | head -n 1)
+  left=$(grep -v -F "$(w 33.none)" "$WORK/out" | grep -v '^$' | head -n 1)
   [ -z "$left" ] || differ "something of the VPN key is left: $left"
   [ "$DIFF" = 0 ] || stop "the VPN key is left: the directory stays until it is retired"
   finish

@@ -237,6 +237,27 @@ mod rig {
 
     pub const NOW: i64 = 1_800_000_000;
 
+    /// The machine of a rig: no Mac, wherever the test runs.
+    struct NoMac;
+
+    impl crate::vpn_profile::Host for NoMac {
+        fn writes_profiles(&self) -> bool {
+            false
+        }
+
+        fn ipsec_trusts(&self, _: &std::path::Path) -> Result<bool, String> {
+            Err("a test's machine is no Mac".into())
+        }
+
+        fn trust_for_ipsec(&self, _: &std::path::Path) -> Result<(), String> {
+            Err("a test's machine is no Mac".into())
+        }
+
+        fn open(&self, _: &std::path::Path) -> Result<(), String> {
+            Err("a test's machine is no Mac".into())
+        }
+    }
+
     pub struct Rig {
         pub shared: Arc<Shared>,
         pub dialogs: Arc<Scripted>,
@@ -334,6 +355,9 @@ mod rig {
                 form: "files",
             })
             .expect("shared");
+            // No test reaches the programs of the machine it runs on, which on a Mac would change the person's trust
+            // settings and hand them a profile: a test of that path puts its own stand-in here.
+            shared.host = Box::new(NoMac);
             if !live {
                 shared.clock = Box::new(|| Timestamp::from_unix(NOW).expect("time"));
             }

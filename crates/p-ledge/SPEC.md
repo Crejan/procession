@@ -114,7 +114,9 @@ no arguments) retires it, while `pledge serve` runs: after one presence check
 that names the site and says that the VPN key is deleted, and under the lock
 that every key is made and retired under, it deletes the certificate pledge
 keeps for it and its start (`vpn/certificate.json`), a profile file and what
-status says of it (`vpn/profile.json`), and last
+status says of it (`vpn/profile.json`), the copy of the site's TLS root that
+`security` read (`vpn/tls-root.pem`, there also where the trust was not
+given), and last
 `vpn/key.pk8`, so that a failure in between leaves a key that can be retired
 again; then it records `vpn-key-retired` (section 6) and says, on the command's
 terminal, that the profile `<site> VPN` is to be removed in System Settings on a
@@ -123,7 +125,8 @@ gateway until it expires or the site revokes it. `vpn/site.json`, the bundle's
 `vpn` that the key's certificates are checked against, is deleted with the key
 (after the certificate and the profile file, before the key), so that a site
 that replaces its VPN CA reaches a person through this command and a setup
-again. Where none is there: `not-found`, and no question. It is
+again. The IPsec trust in the site's TLS root, where it was given, stays.
+Where none is there: `not-found`, and no question. It is
 refused (`presence-denied`) without the person's yes, and nothing is deleted.
 `pledge keys list` and `keys.list` show the VPN key beside the keys, not among
 them: the member `vpn` of the answer, and one line `vpn` with whether a
@@ -1265,9 +1268,9 @@ published block vector and to `openssl enc` and `openssl pkcs12` in its tests.
 
 Then pledge hands the profile over, with no lock held, since the first step asks
 the person: it writes the broker's `tls_root` to `vpn/tls-root.pem` and asks
-`/usr/bin/security verify-cert -c <that file> -p ipsec -q`; where the root is
+`/usr/bin/security verify-cert -c <that file> -l -p IPSec -q`; where the root is
 not trusted for the IPsec policy it runs `/usr/bin/security add-trusted-cert -r
-trustRoot -p ipsec -k ~/Library/Keychains/login.keychain-db <that file>`, which
+trustRoot -p IPSec -k ~/Library/Keychains/login.keychain-db <that file>`, which
 makes macOS ask the person, for at most five minutes. It trusts the root for
 the IPsec policy and no other. Then `/usr/bin/open <the profile>`, which lists
 it in System Settings. Programs run without a shell and with a time limit. A
@@ -1301,9 +1304,11 @@ Settings, which the words name as the places of macOS 13 to 15 by Apple's
 documentation; that the PKCS#12 with this password and a PKCS#8 key from ring
 installs), M2 and M5 (the services, the replaced profile), M3 (that the flags of
 `security` above do what the ADR says: `verify-cert` exits non-zero for a root
-not trusted for IPsec, `add-trusted-cert` with `-p ipsec` leaves every other
+not trusted for IPsec, `add-trusted-cert` with `-p IPSec` leaves every other
 policy alone, and the server is refused before and trusted after), M4, M7 and
-M8 (the keychain's copy).
+M8 (the keychain's copy). The policy's name `IPSec`, which `security` compares
+byte for byte, and `-l`, without which `verify-cert` fails a CA's certificate,
+are read in Apple's published source of `security` and its manual page.
 
 **`pledge status`** (`--format json`) asks nobody and shows no secret: person,
 site (known only from a site bundle), the broker and whether pledge is signed
