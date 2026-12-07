@@ -64,6 +64,22 @@ backup of an earlier run, so the first session leaves it owed.
 `crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh` runs the script
 against stand-ins on any system and shows nothing of a Mac.
 
+## The flow tests in the sweep
+
+A hand script's flow test, in the directory `tests` beside it, runs against
+stand-ins and needs nobody. `ci/sweep/sweep.sh` runs them, one step
+`flow-<owner>-<name>` each, `<owner>` being `ci` or the crate:
+
+- the full sweep: every one, in `ci/hand-test/tests/` and
+  `crates/*/mac/hand-test/tests/`;
+- `--since <commit>`: where a file in a hand-test directory other than a `.md`
+  changed, every test of that directory; `flow-ci-session`, which also checks
+  the options and record lines of the real scripts, where a hand script in any
+  of those directories changed.
+
+A change of a page that a test reads (`crates/p-ledge/doc/`) runs none of them
+with `--since`.
+
 ## How a script asks the person
 
 A hand run costs a person's time and attention. A script checks itself whatever

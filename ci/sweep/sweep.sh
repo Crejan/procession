@@ -4,10 +4,19 @@
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
 #                                          round over the workspace, the p-reserve engine tests, clippy and the clippy
-#                                          sets below, the Linux check
+#                                          sets below, the Linux check, ci/linux's tests and every flow test of a hand
+#                                          script
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
-#                                          and the Linux check of the crates whose files changed since <commit> only;
-#                                          docslint alone when only documentation changed
+#                                          and the Linux check of the crates whose files changed since <commit> only, and
+#                                          the shell tests below by the paths that changed; docslint alone when only
+#                                          documentation changed
+#
+# The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
+#   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
+#   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
+#                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
+#                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
+#                        They run under a TMPDIR of their own with a short name, which control-run's socket needs.
 #
 # The p-reserve engine tests (the step reserve-engine) need `restic` on the PATH, and their SFTP tests an `sshd` at
 # /usr/sbin/sshd or /usr/bin/sshd (the PATH is not searched for it), `ssh`, `ssh-keygen`, `ssh-agent` and a local TCP
@@ -140,6 +149,20 @@ linux_check() {
   fi
 }
 
+ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
+
+# flow_tests TEST...: one step for each flow test named.
+flow_tests() {
+  [ $# -gt 0 ] || return 0
+  short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
+  for t in "$@"; do
+    case "$t" in crates/*) owner=${t#crates/}; owner=${owner%%/*} ;; *) owner=ci ;; esac
+    n=${t##*/}
+    run "flow-$owner-${n%-test.sh}" '^(FAIL|STOP)' env TMPDIR="$short" sh "$t"
+  done
+  rm -rf "${short:?}"
+}
+
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 
@@ -151,12 +174,26 @@ if [ -z "$since" ]; then
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
   clippy_sets
   linux_check $linux_only
+  ci_linux_tests
+  flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
   changed=
   docs=
   infra=
-  for f in $(git diff --name-only "$since"); do
+  linux_ci=
+  hand_dirs=
+  hand_script=
+  # --no-renames: a file moved away counts where it was, too.
+  for f in $(git diff --name-only --no-renames "$since"); do
+    case "$f" in
+      *.md) ;;
+      ci/linux/*|ci/package/*) linux_ci=1 ;;
+      ci/hand-test/*|crates/*/mac/hand-test/*)
+        d=${f%%/hand-test/*}/hand-test
+        case " $hand_dirs " in *" $d "*) ;; *) hand_dirs="$hand_dirs $d" ;; esac
+        case "$f" in */hand-test/tests/*) ;; *) hand_script=1 ;; esac ;;
+    esac
     case "$f" in
       *.md) docs="$docs $f" ;;
       crates/*/*) c=${f#crates/}; c=${c%%/*}
@@ -167,7 +204,7 @@ else
   done
   echo "changed crates:${changed:- none}"
   [ -z "$docs" ] || echo "docs and other files:$docs"
-  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build and the changed crates only"
+  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then
     if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
   else
@@ -186,6 +223,14 @@ else
       clippy_sets $changed
       linux_check $lx
     fi
+    [ -z "$linux_ci" ] || ci_linux_tests
+    flows=
+    for d in $hand_dirs; do
+      for t in "$d"/tests/*-test.sh; do [ ! -f "$t" ] || flows="$flows $t"; done
+    done
+    session=ci/hand-test/tests/session-test.sh
+    [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
+    flow_tests $flows
     [ -z "$docs" ] || run docslint '' docslint check
   fi
 fi
