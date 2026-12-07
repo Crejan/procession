@@ -150,16 +150,16 @@ fn pledge_serves_without_the_broker_link_when_no_connection_key_counts() {
 #[test]
 fn without_a_terminal_setup_is_refused_whatever_stands_in_a_pipe_an_argument_or_a_variable() {
     let desk = Desk::new("setup-no-tty");
-    let mut child = Command::new(PLEDGE)
-        .args(desk.args())
-        .env("PLEDGE_CODE", CODE)
-        .env("HOME", desk.server._dir.join("home"))
-        .env("PATH", desk.server._dir.join("bin"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("pledge");
+    let mut child = common::spawn(
+        Command::new(PLEDGE)
+            .args(desk.args())
+            .env("PLEDGE_CODE", CODE)
+            .env("HOME", desk.server._dir.join("home"))
+            .env("PATH", desk.server._dir.join("bin"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
     let _ = child.stdin.take().expect("stdin").write_all(format!("{CODE}\n").as_bytes());
     let out = common::finish("pledge setup without a terminal", child);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));

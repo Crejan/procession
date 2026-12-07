@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -146,6 +147,29 @@ fn wait_for_socket(path: &Path, child: &mut Child) {
     panic!("no socket");
 }
 
+/// A `pact serve` that is killed and reaped when dropped, so that a test that panics leaves none running.
+struct Reaped(Child);
+
+impl Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn serve_speaks_mcp_on_its_socket_and_stdio_is_a_shim_to_it() {
     let dir = socket_tempdir();
@@ -162,13 +186,14 @@ fn serve_speaks_mcp_on_its_socket_and_stdio_is_a_shim_to_it() {
     std::fs::remove_file(dir.path().join("probe.sock")).unwrap();
     let (good, _) = bundle(dir.path(), "20200101Z:20990101Z");
     let socket = dir.path().join("p.sock");
-    let mut server = pact()
+    let server = pact()
         .args(["serve", "--socket", socket.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut server = Reaped(server);
     let _ = server.stdin.take().unwrap().write_all(&good); // if the server ended, `wait_for_socket` says why
     wait_for_socket(&socket, &mut server);
     assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
@@ -357,7 +382,7 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
     std::fs::create_dir(&wide).unwrap();
     std::fs::set_permissions(&wide, std::fs::Permissions::from_mode(0o777)).unwrap();
     let start = |args: &[&str], socket: &Path| {
-        let mut server = pact()
+        let server = pact()
             .args(["serve", "--socket", socket.to_str().unwrap()])
             .args(args)
             .stdin(Stdio::piped())
@@ -365,6 +390,7 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let mut server = Reaped(server);
         let _ = server.stdin.take().unwrap().write_all(&good); // if the server ended, `wait_for_socket` says why
         wait_for_socket(socket, &mut server);
         server
@@ -379,7 +405,7 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
         let _ = BufReader::new(s).read_line(&mut line);
         line
     };
-    let finish = |mut server: Child| {
+    let finish = |mut server: Reaped| {
         let _ = server.kill(); // it may have ended already
         let mut stderr = String::new();
         server.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();

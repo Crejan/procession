@@ -96,6 +96,8 @@ impl Sshd {
             ),
         )
         .expect("config");
+        let id = Command::new("id").arg("-un").output().expect("id");
+        let user = String::from_utf8(id.stdout).expect("user").trim().to_owned();
         let daemon = Command::new(sshd)
             .args(["-D", "-e", "-f"])
             .arg(at("sshd_config"))
@@ -104,8 +106,6 @@ impl Sshd {
             .stderr(Stdio::null())
             .spawn()
             .expect("sshd");
-        let id = Command::new("id").arg("-un").output().expect("id");
-        let user = String::from_utf8(id.stdout).expect("user").trim().to_owned();
         let server = Sshd { port, daemon, known_hosts: at("known_hosts"), key: at("user_key"), user };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {

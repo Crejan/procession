@@ -256,21 +256,19 @@ fn the_same_bytes_get_the_same_answer_after_pledge_is_restarted() {
     let Outcome::Approved(first) = first.outcome else { panic!("approved") };
     // Stop pledge serve and start it again on the same directories.
     let (state, sockets) = (server.state.clone(), server.sockets.clone());
-    let mut child = std::mem::replace(&mut server.child, Command::new("true").spawn().expect("spawn"));
-    common::end("pledge serve, before its restart", &mut child);
-    let restarted = Command::new(common::PLEDGE)
-        .args(["serve", "--state-dir"])
-        .arg(&state)
-        .arg("--socket-dir")
-        .arg(&sockets)
-        .arg("--known-hosts")
-        .arg(server._dir.join("known_hosts"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("restart");
-    server.child = restarted;
+    common::end("pledge serve, before its restart", &mut server.child);
+    server.child = common::spawn(
+        Command::new(common::PLEDGE)
+            .args(["serve", "--state-dir"])
+            .arg(&state)
+            .arg("--socket-dir")
+            .arg(&sockets)
+            .arg("--known-hosts")
+            .arg(server._dir.join("known_hosts"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     for _ in 0..100 {
         if UnixStream::connect(sockets.join("service.sock")).is_ok() {
             break;
@@ -388,20 +386,19 @@ fn a_kill_with_a_dialog_open_leaves_received_and_the_next_start_records_lost() {
     assert!(!before.iter().any(|e| e["result"] == "lost"));
     // Kill the real binary, and start it again on the same directories.
     let (state, sockets) = (server.state.clone(), server.sockets.clone());
-    let mut child = std::mem::replace(&mut server.child, Command::new("true").spawn().expect("spawn"));
-    common::end("pledge serve, killed with a dialog open", &mut child);
-    server.child = Command::new(common::PLEDGE)
-        .args(["serve", "--state-dir"])
-        .arg(&state)
-        .arg("--socket-dir")
-        .arg(&sockets)
-        .arg("--known-hosts")
-        .arg(server._dir.join("known_hosts"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("restart");
+    common::end("pledge serve, killed with a dialog open", &mut server.child);
+    server.child = common::spawn(
+        Command::new(common::PLEDGE)
+            .args(["serve", "--state-dir"])
+            .arg(&state)
+            .arg("--socket-dir")
+            .arg(&sockets)
+            .arg("--known-hosts")
+            .arg(server._dir.join("known_hosts"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     for _ in 0..100 {
         if UnixStream::connect(sockets.join("service.sock")).is_ok() {
             break;

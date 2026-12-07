@@ -24,6 +24,7 @@ use p_robe::{pledge, rate, setup};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -250,13 +251,38 @@ pub fn free_ports<const N: usize>() -> Option<[u16; N]> {
     Some(std::array::from_fn(|i| held[i].local_addr().unwrap().port()))
 }
 
+/// A child that is killed and reaped when dropped, so that a test that panics leaves none running.
+#[derive(Debug)]
+pub struct Reaped(Child);
+
+impl Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts `command` with standard output and error read line by line (`out: ` and `err: ` before each) into the receiver.
-pub fn spawn_reading(command: &mut Command, program: &Path) -> (Child, Receiver<String>) {
-    let mut child = command
+pub fn spawn_reading(command: &mut Command, program: &Path) -> (Reaped, Receiver<String>) {
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("cannot start {}: {e}", program.display()));
+    let mut child = Reaped(child);
     let (tx, lines) = mpsc::channel();
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let tx2 = tx.clone();
@@ -316,7 +342,7 @@ fn start_failed_after(child: &mut Child, lines: &Receiver<String>, seen: Vec<Str
 }
 
 pub struct Pledge {
-    pub child: Child,
+    pub child: Reaped,
     pub stdin: ChildStdin,
     pub lines: Receiver<String>,
     pub state: PathBuf,
@@ -353,7 +379,7 @@ impl Pledge {
         write_private(&self.state.join("config.json"), config.to_string().as_bytes());
     }
 
-    pub fn spawn(binary: &Path, dir: &Path, state: &Path, sockets: &Path) -> (Child, ChildStdin, Receiver<String>) {
+    pub fn spawn(binary: &Path, dir: &Path, state: &Path, sockets: &Path) -> (Reaped, ChildStdin, Receiver<String>) {
         let (mut child, lines) = spawn_reading(
             Command::new(binary)
                 .args(["serve", "--state-dir"])
@@ -487,13 +513,6 @@ impl Pledge {
         let listed = self.document(&["agents", "list", "--format", "json"]);
         let id = listed["delegations"].as_array().unwrap().last().unwrap()["delegation"].as_str().unwrap().to_owned();
         (fs::read(file).unwrap(), id)
-    }
-}
-
-impl Drop for Pledge {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

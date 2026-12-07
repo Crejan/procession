@@ -18,7 +18,7 @@ mod scratch;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,7 +49,7 @@ fn certify(ca: &Path, key: &Path, identity: &str, principal: &str) -> String {
 
 /// `page serve`, started after `page init`, ready once it says so.
 struct Page {
-    child: Child,
+    _child: Reaped,
     _lines: Receiver<String>,
 }
 
@@ -60,14 +60,7 @@ impl Page {
         assert!(init.status.success(), "page init: {}\n{}", init.status, String::from_utf8_lossy(&init.stderr));
         let (mut child, lines) = spawn_reading(Command::new(&binary).args(["serve", "--config"]).arg(config), &binary);
         wait_for_line(&mut child, &lines, "page: ready", "page serve did not start");
-        Page { child, _lines: lines }
-    }
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        Page { _child: child, _lines: lines }
     }
 }
 

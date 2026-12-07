@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
@@ -39,8 +40,36 @@ impl Drop for Dir {
     }
 }
 
+/// A child that is killed and reaped when dropped, so that a test that panics leaves none running. Every child these
+/// tests start is one ([`spawn`]).
+pub struct Reaped(Child);
+
+impl Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        end("a child of this test", &mut self.0);
+    }
+}
+
+/// Starts `command`.
+pub fn spawn(command: &mut Command) -> Reaped {
+    Reaped(command.spawn().unwrap_or_else(|e| panic!("{command:?}: {e}")))
+}
+
 pub struct Server {
-    pub child: Child,
+    pub child: Reaped,
     pub stdin: ChildStdin,
     pub lines: Receiver<String>,
     pub state: PathBuf,
@@ -72,12 +101,7 @@ impl Server {
     }
 
     fn run(mut command: Command, dir: Dir, state: PathBuf, sockets: PathBuf) -> Self {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start pledge serve");
+        let mut child = spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()));
         let stdin = child.stdin.take().expect("stdin");
         let (sender, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("stdout");
@@ -298,13 +322,13 @@ pub fn pty_usable() -> bool {
 }
 
 /// What `child` wrote, once it has ended; it must end within `PATIENCE`. `what` names it in the failure.
-pub fn finish(what: &str, child: Child) -> Output {
+pub fn finish(what: &str, child: Reaped) -> Output {
     finish_within(what, child, PATIENCE)
 }
 
 /// As [`finish`], with `wait` in place of `PATIENCE`. No wait here is without an end: not for the child, and not for
 /// what it wrote, which something it started may hold open.
-pub fn finish_within(what: &str, mut child: Child, wait: Duration) -> Output {
+pub fn finish_within(what: &str, mut child: Reaped, wait: Duration) -> Output {
     let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
     let Some(status) = ended_within(&mut child, wait) else {
         end(what, &mut child);
@@ -368,8 +392,8 @@ pub fn run(command: &mut Command) -> Output {
 /// As [`run`], with `wait` in place of `PATIENCE`.
 pub fn run_within(command: &mut Command, wait: Duration) -> Output {
     let what = format!("{command:?}");
-    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-    finish_within(&what, child.unwrap_or_else(|e| panic!("{what}: {e}")), wait)
+    let child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
+    finish_within(&what, child, wait)
 }
 
 pub fn text(output: &Output) -> String {

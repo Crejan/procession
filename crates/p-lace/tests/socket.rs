@@ -31,6 +31,16 @@ impl LocalAccounts for Persona {
     }
 }
 
+/// A `place serve` that is killed and reaped when dropped, so that a test that panics leaves none running.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct World {
     base: tempfile::TempDir,
     sock: PathBuf,
@@ -415,16 +425,17 @@ async fn place_serve_as_a_process_and_the_real_peer_credentials() {
     )
     .unwrap();
     std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_place"))
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_place"))
         .args(["--config", &cfg.display().to_string(), "serve"])
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let mut child = Reaped(child);
     // wait for the socket itself, not for a time
     let deadline = Instant::now() + Duration::from_secs(60);
     while std::os::unix::net::UnixStream::connect(&sock).is_err() {
         assert!(Instant::now() < deadline, "the server did not come up");
-        assert!(child.try_wait().unwrap().is_none(), "the server exited");
+        assert!(child.0.try_wait().unwrap().is_none(), "the server exited");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let place = |args: &[&str]| {
@@ -447,8 +458,8 @@ async fn place_serve_as_a_process_and_the_real_peer_credentials() {
     assert_eq!(place(&["busy", "p1"]).status.code(), Some(3));
     assert_eq!(place(&["release", "p1"]).status.code(), Some(0));
     // SIGTERM stops it cleanly and removes the socket
-    assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
-    let status = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
+    assert!(std::process::Command::new("kill").args(["-TERM", &child.0.id().to_string()]).status().unwrap().success());
+    let status = tokio::task::spawn_blocking(move || child.0.wait().unwrap()).await.unwrap();
     assert_eq!(status.code(), Some(0));
     assert!(!sock.exists(), "the socket is removed");
 }

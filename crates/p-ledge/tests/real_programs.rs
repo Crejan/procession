@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, text};
+use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, spawn, text};
 use p_ledge::holder::ChildHolder;
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
@@ -103,7 +103,7 @@ fn the_key_holder_serves_one_connection_and_no_other() {
     let mut second = UnixStream::connect(&path).expect("connect");
     let mut command = Command::new(PLEDGE);
     command.arg("key-holder").arg("--keys-dir").arg(dir.join("keys")).stdin(Stdio::from(OwnedFd::from(listener)));
-    let holder = command.spawn().expect("the holder starts");
+    let holder = spawn(&mut command);
     drop(command);
     // The second is closed without a byte while the first is still open.
     second.set_read_timeout(Some(PATIENCE)).expect("timeout");
@@ -207,7 +207,7 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
 
     let mut keygen = server.with_agent("ssh-keygen");
     keygen.args(["-Y", "sign", "-n", "git", "-U", "-f"]).arg(&key_file).arg(&data);
-    let child = keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("ssh-keygen");
+    let child = spawn(keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     // An unknown program: pledge asks about it first, then for the presence check.
     let program_line = server.wait_for("program:");
     let program = program_line.rsplit("program: ").next().expect("program").trim().to_owned();
@@ -218,14 +218,14 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
     let signature = server._dir.join("data.txt.sig");
     assert!(fs::read_to_string(&signature).expect("sig").contains("BEGIN SSH SIGNATURE"));
 
-    let verify = Command::new("ssh-keygen")
-        .args(["-Y", "check-novalidate", "-n", "git", "-s"])
-        .arg(&signature)
-        .stdin(fs::File::open(&data).expect("data"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("verify");
+    let verify = spawn(
+        Command::new("ssh-keygen")
+            .args(["-Y", "check-novalidate", "-n", "git", "-s"])
+            .arg(&signature)
+            .stdin(fs::File::open(&data).expect("data"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
     let verify = finish("ssh-keygen checking the signature", verify);
     assert!(verify.status.success() && text(&verify).contains("Good \"git\" signature"), "{}", text(&verify));
 
@@ -297,7 +297,7 @@ fn a_blocked_program_stays_blocked_and_a_second_pledge_serve_is_refused() {
     fs::write(&data, "x\n").expect("write");
     let mut keygen = server.with_agent("ssh-keygen");
     keygen.args(["-Y", "sign", "-n", "git", "-U", "-f"]).arg(&key_file).arg(&data);
-    let child = keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("ssh-keygen");
+    let child = spawn(keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     server.wait_for("program:");
     server.answer("b\n");
     assert!(!finish("ssh-keygen, whose program is blocked", child).status.success());
@@ -351,13 +351,8 @@ fn a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_ope
         return;
     }
     let mut server = ServerOnTerminal::start("serve-terminal");
-    let client = server
-        .command(&["keys", "create", "shared"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("pledge keys create");
+    let mut create = server.command(&["keys", "create", "shared"]);
+    let client = spawn(create.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     server.terminal.read_until("Allow? [y/N] ", PATIENCE).expect("the dialog");
     server.terminal.type_line("y").expect("type");
     let made = finish("pledge keys create", client);
@@ -415,14 +410,14 @@ fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
         ),
     )
     .expect("config");
-    let mut daemon = Command::new(sshd)
-        .args(["-D", "-e", "-f"])
-        .arg(&config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("sshd");
+    let mut daemon = spawn(
+        Command::new(sshd)
+            .args(["-D", "-e", "-f"])
+            .arg(&config)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     thread::sleep(Duration::from_millis(500));
     let user = std::env::var("USER").expect("USER");
     let mut ssh = server.with_agent("ssh");
@@ -433,7 +428,7 @@ fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
         .arg(format!("IdentityAgent={}", server.agent().display()))
         .arg(format!("{user}@127.0.0.1"))
         .arg("true");
-    let child = ssh.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("ssh");
+    let child = spawn(ssh.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     let program = server.wait_for("program:").rsplit("program: ").next().expect("program").trim().to_owned();
     let shown = server.wait_for("host:");
     assert!(shown.contains("127.0.0.1"), "the dialog names the verified host: {shown}");
