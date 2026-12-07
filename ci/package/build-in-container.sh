@@ -1,7 +1,8 @@
 #!/bin/sh
 # The Linux release archive of one commit and the wheel of its Python package, made in a fresh container of the ci/linux
-# image: the commit cloned from a git bundle, the crates and maturin fetched, the workspace tests, then
-# ci/package/package.sh and, on x86_64, ci/package/wheel.sh. Run as root; the work runs as builder.
+# image: the commit cloned from a git bundle, the crates and maturin fetched, the workspace tests, the repository engine's
+# tests (preserve is packaged with it, and the workspace tests build it without), then ci/package/package.sh and, on
+# x86_64, ci/package/wheel.sh. Run as root; the work runs as builder.
 #   sh build-in-container.sh BUNDLE OUT
 # BUNDLE: a git bundle of the commit (git bundle create FILE HEAD), readable by builder. OUT: where the archive, the
 # wheel and their SHA256SUMS go; made if missing and given to builder. Both absolute, of letters, digits and / . _ - only.
@@ -58,6 +59,14 @@ if [ "${1:-}" = --builder ]; then
   echo "== cargo test --workspace --locked --offline --no-fail-fast -- --show-output"
   P_ERMIT_REQUIRE_PYTHON=1 cargo test --workspace --locked --offline --no-fail-fast -- --show-output \
     || fail "the workspace tests failed: no archive is made"
+  # The engine's tests, as the step reserve-engine of ci/sweep and ci/linux runs them: debug builds of the commit's sources
+  # and locked crates with features no packaged build has (package.sh refuses them), not the binary that is packaged. They
+  # need restic, sshd, ssh, ssh-keygen and ssh-agent, which the image has; with the two switches a test that lacks one
+  # fails instead of saying SKIPPED.
+  echo "== cargo test -p p-reserve-core -p p-reserve --locked --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output"
+  PRESERVE_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core -p p-reserve --locked --offline \
+    --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output \
+    || fail "the engine's tests failed: no archive is made"
   echo "== sh ci/package/package.sh --offline --out $OUT"
   sh ci/package/package.sh --offline --out "$OUT" || fail "package.sh failed with exit code $?"
   if [ -n "$WHEEL" ]; then

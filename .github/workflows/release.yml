@@ -2,8 +2,8 @@
 # of ci/linux/Containerfile (docker), tests it, attests the archive (player page preserve) and the wheel of p_ermit and
 # publishes them with a SHA256SUMS of those two lines as the three assets of a GitHub release named like the tag.
 # Run by hand (workflow_dispatch) it builds and tests and keeps the archive as an artifact for 7 days; it never publishes.
-# A red test means no release. preserve is built with its engine (engine-rustic); the engine's tests are not run here, the
-# workspace tests build preserve without it.
+# A red test means no release. preserve is built with its engine (engine-rustic); the workspace tests build it without, so
+# the engine's tests run after them and before anything is packaged.
 # No Mac archive or wheel is built here: the operator builds them from the tag on their own Mac (ci/package/build-mac.sh),
 # and they have no attestation (doc/mvp-install.md, section 2).
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
@@ -32,7 +32,7 @@ env:
     /^ *Doc-tests / { bin = $0; sub(/^ *Doc-tests /, "doc-tests ", bin); next }
     /SKIPPED/ { if (!(bin in n)) order[++k] = bin; n[bin]++; total++ }
     END {
-      printf "%d SKIPPED lines in the workspace tests.\n", total
+      printf "%d SKIPPED lines in the tests (workspace and engine).\n", total
       if (total) { print ""; print "| test binary | SKIPPED lines |"; print "|---|---|" }
       for (i = 1; i <= k; i++) printf "| %s | %d |\n", order[i], n[order[i]]
     }
@@ -66,7 +66,7 @@ jobs:
           chmod 0644 "$RUNNER_TEMP/procession.bundle"
           mkdir "$RUNNER_TEMP/out"
 
-      - name: Clone, fetch, workspace tests, package.sh, wheel.sh (ci/package/build-in-container.sh)
+      - name: Clone, fetch, workspace and engine tests, package.sh, wheel.sh (ci/package/build-in-container.sh)
         run: |
           docker run --rm \
             --volume "$RUNNER_TEMP/procession.bundle:/ci/procession.bundle:ro" \
@@ -168,7 +168,7 @@ jobs:
             cat SHA256SUMS
             echo "$fence"
             echo
-            echo "preserve is built with its repository engine; the engine's tests are not part of this run."
+            echo "preserve is built with its repository engine; the engine's tests ran before the archive was made."
             echo
             echo "The Mac's programs (pledge, pact, preserve) and the Mac wheel are not in this release and are not built on"
             echo "GitHub. The operator builds them from this tag on their own Mac (ci/package/build-mac.sh). Where they are"

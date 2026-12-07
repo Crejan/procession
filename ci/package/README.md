@@ -54,7 +54,8 @@ arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
 the job no runner: the operator builds it from the same tag on their own Mac
 with `build-mac.sh` (below), and it has no attestation. Each of the two runs
 the workspace tests (`cargo test --workspace --locked --offline`) before it
-packages, and a red test means no archive. The release, its assets and how
+packages, and the Linux build runs the repository engine's tests after them,
+because its `preserve` has the engine. A red test means no archive. The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
 
@@ -117,8 +118,9 @@ a repository; for a `[target.sftp]` the host needs `/usr/bin/ssh` (Debian's
 `openssh-client`). The one of the darwin archive answers `snapshots`, `ls`
 and `restore` with "no repository engine" and exit code 3, and its
 `catalog --format json` marks them as not implemented. The engine's tests are
-not in the workspace tests that run before an archive is made: they are the
-step `reserve-engine` of `ci/sweep` and `ci/linux`. Each build is
+not in the workspace tests: they are the step `reserve-engine` of `ci/sweep` and
+`ci/linux`, and `build-in-container.sh` runs them before it packages the Linux
+archive. `package.sh` run on its own runs no test. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
 `PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version`,
 `player --version` and `pledge --version` report as the commit they were built
@@ -331,7 +333,11 @@ login shell: the four git commands of `ci/linux/inside/clone-bundle.sh`
 the commit and the limit of open files (soft and hard, set nowhere),
 `cargo fetch --locked`, `sh ci/package/wheel.sh --fetch` (x86_64),
 `cargo test --workspace --locked --offline --no-fail-fast -- --show-output`
-with `P_ERMIT_REQUIRE_PYTHON=1`, `sh ci/package/package.sh --offline --out
+with `P_ERMIT_REQUIRE_PYTHON=1`, the engine's tests
+(`cargo test -p p-reserve-core -p p-reserve --locked --offline --features
+p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output`
+with `PRESERVE_TESTS_STRICT=1` and `PRESERVE_REQUIRE_SSHD=1`; debug builds with
+test features, so not the packaged binary), `sh ci/package/package.sh --offline --out
 OUT` and `sh ci/package/wheel.sh --offline --out OUT` (x86_64; on another
 architecture it says that there is no wheel). Exit code 0 both are
 made, 1 a step failed (a red test included), 2 it could not start; a
@@ -601,5 +607,16 @@ local disk: `reprovision`, `run` of a tree and of a dump, `snapshots`, `ls`,
 `reprovision` restoring and loading the dump. Not run: it over SFTP, on a host
 or on another distribution.
 
-Not run: `build-in-container.sh` (only `sh -n`, shellcheck and its
-refusals on a Mac) and the workflow in its present form.
+On Linux, on 2026-12-07 (Debian 13, x86_64, Rust 1.97.0, 12 processors, a
+user's checkout, no container): the engine's tests with the command and the two
+switches of `build-in-container.sh` and Debian's restic 0.18.0, 270 passed, none
+failed or `SKIPPED`, 68 s with a build of 30 s. The part of that script that runs
+as `builder`, from a copy with another checkout directory and with stand-ins for
+`cargo`, `package.sh` and `wheel.sh`: with failing engine tests it exits 1 and
+calls neither `package.sh` nor the wheel's build.
+
+Not run: `build-in-container.sh` as it is (only that, `sh -n`, shellcheck and its
+refusals on a Mac) and the workflow in its present form. Whether the engine's
+tests pass in the release container, their SFTP tests with its `sshd` included,
+and how much longer and how much more disk a release run needs, only a release
+run shows.

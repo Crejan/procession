@@ -1193,8 +1193,8 @@ runs in that image, `ci/package/build-in-container.sh`
 (`ci/package/README.md`).
 
 **Written from the scripts, never run.** A compile error or an assumption
-that fails there is to be reported, not worked around. The workspace tests run before the archive is
-made; a red test means no archive.
+that fails there is to be reported, not worked around. The workspace tests and the repository engine's
+tests run before the archive is made; a red test means no archive.
 
 1. On the Mac, in the checkout of this repository that is at the commit to
    package:
@@ -1212,7 +1212,7 @@ made; a red test means no archive.
 
 2. The container: a fresh unprivileged Debian 13 container on the node,
    made the way the site makes a guest, with at least 4 processors, 8 GiB
-   of memory, 40 GiB of disk (the workspace tests and the release builds;
+   of memory, 40 GiB of disk (the tests and the release builds;
    not measured) and outbound network. It is deleted at the
    end; nothing of the installation depends on it. What it reaches over
    the network: Debian's mirrors (`deb.debian.org`, `security.debian.org`)
@@ -1274,10 +1274,13 @@ made; a red test means no archive.
 5. The same run goes on with `cargo fetch --locked` and
    `wheel.sh --fetch` (the two steps that use the network), the workspace tests
    (`cargo test --workspace --locked --offline --no-fail-fast -- --show-output`)
-   with `P_ERMIT_REQUIRE_PYTHON=1`, `package.sh` and `wheel.sh`, each after a
-   line that starts with `==`. A red test
+   with `P_ERMIT_REQUIRE_PYTHON=1`, the repository engine's tests
+   (`cargo test -p p-reserve-core -p p-reserve ... engine-tests`, with
+   `PRESERVE_TESTS_STRICT=1` and `PRESERVE_REQUIRE_SSHD=1`), `package.sh` and
+   `wheel.sh`, each after a line that starts with `==`. A red test
    stops it before the archive, with `FAIL: the workspace tests failed: no
-   archive is made`. `package.sh` prints
+   archive is made` or `FAIL: the engine's tests failed: no archive is made`.
+   `package.sh` prints
    `packaging the commit <commit> for x86_64 linux: player page preserve`, a
    line `== cargo build --release --locked --offline -p ... --bin ...`
    before each of the three builds with cargo's own output after it, and at
@@ -2303,8 +2306,9 @@ built from (section 4).
 - `preserve` with its engine in the release (section 4): `package.sh` made
   the x86_64 archive with it on Debian 13 outside the release container on
   2026-12-07 (`ci/package/README.md`, "What has run"). The workflow has not
-  built it, it has not run on a host or on a distribution other than Debian
-  13, and the workflow runs none of the engine's tests.
+  built it, and it has not run on a host or on a distribution other than Debian
+  13. The engine's tests, which the release build now runs before it packages,
+  have not run in the release container.
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.

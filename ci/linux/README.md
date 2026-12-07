@@ -518,6 +518,9 @@ as the person. What must be decided with the scripts' author: how the driver kno
   `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh` (the two root checks, their undos, syslog,
   `usher-linux-rt`, `admin-root`, package, collect).
 - `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
+  They run on a Mac and on Linux. On Linux the script also stands in for `uname -s` and `sysctl`, because `run.sh` stops
+  on anything but a Mac; so a run there shows nothing of macOS's own tools. All 490 checks passed on Debian 13 (x86_64) on
+  2026-12-07, in 15 s; not run on a Mac since that change.
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
 

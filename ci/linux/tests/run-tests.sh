@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests of what can be tested without Apple's `container` tool and without Linux:
+# Tests of what can be tested without Apple's `container` tool and without a container, on a Mac or on Linux:
 #   sh ci/linux/tests/run-tests.sh
 # 1. `sh -n` on every script of ci/linux.
 # 2. The helpers of lib.sh (the result line, the names, the record of the steps, the cache's key, the limits).
@@ -40,7 +40,9 @@ holds() { what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
 # gone WHAT PATH...: none of the paths exists. present WHAT PATH...: every one does.
 gone() { what=$1; shift; for p in "$@"; do if [ -e "$p" ]; then bad "$what: $p is there"; return; fi; done; ok "$what"; }
 present() { what=$1; shift; for p in "$@"; do if [ ! -e "$p" ]; then bad "$what: $p is not there"; return; fi; done; ok "$what"; }
-mtime() { stat -f %Fm "$1" 2>/dev/null || stat -c %.9Y "$1"; }
+# GNU stat first: BSD stat refuses -c and prints nothing, while GNU stat reads -f as "the file system" and prints its
+# free blocks before it fails.
+mtime() { stat -c %.9Y "$1" 2>/dev/null || stat -f %Fm "$1"; }
 
 # -- 1. syntax ------------------------------------------------------------------------------------------------------------
 echo "== sh -n"
@@ -358,6 +360,20 @@ echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "stand-in 999999999 1 $kib 1% /"
 DF
 chmod 0755 "$BIN/container-stand-in" "$BIN/df-stand-in"
+# run.sh runs on a Mac only: it stops unless `uname -s` says Darwin, and it wants sysctl. Elsewhere two more stand-ins say
+# so, from here to the end of this script; every other question to uname gets the real answer. On a Mac neither is made.
+if [ "$(uname -s)" != Darwin ]; then
+  REAL_UNAME=$(command -v uname) || { echo "STOP: uname is not installed"; exit 2; }
+  cat > "$BIN/uname" <<UNAME
+#!/bin/sh
+[ "\$*" = -s ] && { echo Darwin; exit 0; }
+exec "$REAL_UNAME" "\$@"
+UNAME
+  printf '#!/bin/sh\nexit 1\n' > "$BIN/sysctl"
+  chmod 0755 "$BIN/uname" "$BIN/sysctl"
+  PATH=$BIN:$PATH
+  export PATH
+fi
 N=0
 SHARED=
 # (--cpus is always given here: the default reads `sysctl -n hw.ncpu`, which a sandboxed shell may be denied. The default itself
