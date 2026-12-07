@@ -13,6 +13,7 @@
 #
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
+#   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
 #   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
 #                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
 #                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
@@ -29,6 +30,13 @@
 #   crates/p-ledge/src/status.rs     the reply to status
 # A change elsewhere that alters what the app is told runs them in the full set only. The text check holds the apps' own
 # copy of the escape rule against fixed strings: a change of the rule in p-ermit or p-ledge does not turn it red.
+#
+# mac-apps and the flow tests each work in a directory under /tmp (sw.*). It is removed, and every process that names a
+# file in it is ended, when the step ends and when the run is ended by HUP, INT or TERM: `pledge serve` is in a process
+# group of its own, which a signal to the run does not reach, and it does not end with the checks that started it.
+# SIGKILL cannot be caught: after one, both stay. With SWEEP_SWIFT, what SwiftPM writes under TMPDIR goes into that
+# directory too, and its configuration under cargo's target directory. ci/sweep/tests/mac-apps-test.sh holds this for
+# mac-apps against a stand-in compiler: in the full set, and with --since where ci/sweep changed.
 #
 # The step needs a Swift compiler, 5.9 or later. On a Mac it is the `swift` on the PATH. Elsewhere the run is given the
 # directory a copy was unpacked into, in SWEEP_SWIFT (an absolute path), and without it the step says SKIPPED. The copy is
@@ -62,6 +70,24 @@ else
   out=$(mktemp -d /tmp/sweep.XXXXXX) || exit 2
   echo "logs: $out"
 fi
+# What a run makes outside its logs and cargo's target directory: `short`, a step's directory under /tmp, and the
+# processes that name a file in it.
+short=
+leave_nothing() {
+  [ -n "$short" ] || return 0
+  if pkill -f -- "$short/"; then
+    tries=0
+    while pgrep -f -- "$short/" > /dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+    pkill -KILL -f -- "$short/"
+  fi
+  rm -rf "${short:?}"
+  short=
+}
+trap leave_nothing EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 git log --oneline -1
 date
 failed=0
@@ -189,16 +215,18 @@ apps_checks() {
   fi
   short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "mac-apps exit 2: no directory under /tmp"; failed=1; return; }
   run mac-apps '^FAIL|error:|^SKIPPED|checks, [0-9]+ failures|^ +[a-z_]+: ' apps_run "$@"
-  rm -rf "${short:?}"
+  leave_nothing
 }
 apps_run() {
   target_dir=${CARGO_TARGET_DIR:-target}
   case "$target_dir" in /*) ;; *) target_dir="$PWD/$target_dir" ;; esac
   [ "$1" != pledge ] || cargo build -p p-ledge --bin pledge --offline || return
   (
-    # An unpacked copy has libraries of its own, and writes nothing into the person's home.
+    # An unpacked copy has libraries of its own, and writes nothing into the person's home or beside the step's directory
+    # under /tmp. SwiftPM takes its configuration directory from the account, not from HOME: XDG_CONFIG_HOME names it.
     if [ -n "$SWEEP_SWIFT" ]; then
       export LD_LIBRARY_PATH="$SWEEP_SWIFT/usr/lib/$(uname -m)-linux-gnu" HOME="$target_dir/swift/home"
+      export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" TMPDIR="$short"
       mkdir -p "$HOME" || exit
     fi
     "$swift" build --package-path mac/apps --scratch-path "$target_dir/swift" --product front-checks &&
@@ -207,6 +235,7 @@ apps_run() {
 }
 
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
+sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
 
 # flow_tests TEST...: one step for each flow test named.
 flow_tests() {
@@ -217,7 +246,7 @@ flow_tests() {
     n=${t##*/}
     run "flow-$owner-${n%-test.sh}" '^(FAIL|STOP)' env TMPDIR="$short" sh "$t"
   done
-  rm -rf "${short:?}"
+  leave_nothing
 }
 
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
@@ -233,6 +262,7 @@ if [ -z "$since" ]; then
   clippy_sets
   linux_check $linux_only
   ci_linux_tests
+  sweep_tests
   flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
@@ -240,6 +270,7 @@ else
   docs=
   infra=
   linux_ci=
+  sweep_ci=
   hand_dirs=
   hand_script=
   apps=
@@ -248,6 +279,7 @@ else
     case "$f" in
       *.md) ;;
       ci/linux/*|ci/package/*) linux_ci=1 ;;
+      ci/sweep/*) sweep_ci=1 ;;
       ci/hand-test/*|crates/*/mac/hand-test/*)
         d=${f%%/hand-test/*}/hand-test
         case " $hand_dirs " in *" $d "*) ;; *) hand_dirs="$hand_dirs $d" ;; esac
@@ -290,6 +322,7 @@ else
       linux_check $lx
     fi
     [ -z "$linux_ci" ] || ci_linux_tests
+    [ -z "$sweep_ci" ] || sweep_tests
     flows=
     for d in $hand_dirs; do
       for t in "$d"/tests/*-test.sh; do [ ! -f "$t" ] || flows="$flows $t"; done
