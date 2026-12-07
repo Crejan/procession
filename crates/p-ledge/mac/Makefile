@@ -11,7 +11,7 @@
 #   make release-agents HOLDER_ID=... INSTALLED_PROGRAM=/absolute/path/to/pledge-key-holder SERVE_ID=... PLEDGE_PROGRAM=/absolute/path/to/pledge
 #                              build/release/HOLDER_ID.asking.plist and build/release/HOLDER_ID.automatic.plist, the property
 #                              lists of a package's two launch agents of the holder, naming the program where the package puts
-#                              it, and build/release/SERVE_ID.plist, the launch agent of `pledge serve`; they write no log
+#                              it, and build/release/SERVE_ID.plist, the launch agent of `pledge serve` with its Mach service for bound keys; they write no log
 #                              file (the holder writes to the unified log as well; what pledge serve says is not kept)
 #   make fake                  build/pledge-key-holder-fake, with software keys, for the tests
 #   make drive TEAM_ID=... HOLDER_ID=...

@@ -167,7 +167,7 @@ libexec/pledge-dialog                     the dialog program
 libexec/agents/<holder>.asking.plist      the property lists of the holder's two launch agents, naming the program
 libexec/agents/<holder>.automatic.plist   where the package installs it
 libexec/agents/<pledge>.serve.plist       the property list of the launch agent of `pledge serve`, with the pledge
-                                          the package installs in /usr/local/bin
+                                          the package installs in /usr/local/bin and its Mach service <pledge>.bound
 package/preinstall, postinstall           the package's scripts (crates/p-ledge/mac/package)
 package/uninstall.sh                      what a person runs to take the package away
 ```
@@ -498,7 +498,8 @@ It stops, with a STOP line and a NOT DONE line, at:
   preserve's snapshot helper in `/usr/local/libexec/preserve`, the three
   property lists in `/Library/LaunchAgents` (the holder's two and the one of
   `pledge serve`; the last one is refused unless it names the label, the
-  program `/usr/local/bin/pledge` and the one argument `serve`), the helper's
+  program `/usr/local/bin/pledge`, the one argument `serve` and the one Mach
+  service `de.c-it-work.procession.pledge.bound`), the helper's
   launch daemon in `/Library/LaunchDaemons`, and the scripts `preinstall` and
   `postinstall` (`pkgbuild --scripts`), which end and load the three services
   for the person logged in and the helper for the system

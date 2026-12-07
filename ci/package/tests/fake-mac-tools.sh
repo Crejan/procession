@@ -36,6 +36,7 @@
 #   FAKE_AGENT=other         the property list of the asking agent names another program
 #   FAKE_AGENT=serveother    the property list of pledge serve's agent names another program
 #   FAKE_AGENT=serveargs     the property list of pledge serve's agent gives the program one more argument
+#   FAKE_AGENT=servemach     the property list of pledge serve's agent names another Mach service
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
 TOOL=${0##*/}
@@ -237,6 +238,8 @@ AGENT
       serve=de.c-it-work.procession.pledge.serve; serve_program=/usr/local/bin/pledge; serve_extra=''
       [ "${FAKE_AGENT:-}" = serveother ] && serve_program=/Users/someone/pledge
       [ "${FAKE_AGENT:-}" = serveargs ] && serve_extra='<string>--state-dir</string>'
+      bound=de.c-it-work.procession.pledge.bound
+      [ "${FAKE_AGENT:-}" = servemach ] && bound=org.example.other
       cat > "$work/$name/libexec/agents/$serve.plist" <<AGENT
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -245,6 +248,7 @@ AGENT
 <key>Label</key><string>$serve</string>
 <key>Program</key><string>$serve_program</string>
 <key>ProgramArguments</key><array><string>$serve_program</string><string>serve</string>$serve_extra</array>
+<key>MachServices</key><dict><key>$bound</key><true/></dict>
 </dict>
 </plist>
 AGENT

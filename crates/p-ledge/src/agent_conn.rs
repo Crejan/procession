@@ -33,12 +33,54 @@ pub fn serve<S: Read + Write>(shared: &Shared, stream: S, program: Option<&str>)
 
 /// [`serve`] with what the person may answer about the program (`code_identity.rs`): where the program's signature is
 /// not worth a decision that lasts, "admit generally" is taken as "admit once", whatever the dialog offered.
-pub fn serve_with<S: Read + Write>(shared: &Shared, mut stream: S, program: Option<&str>, reach: Reach) {
+pub fn serve_with<S: Read + Write>(shared: &Shared, stream: S, program: Option<&str>, reach: Reach) {
+    serve_at(shared, stream, Door::Socket, program, reach);
+}
+
+/// The way a connection came in, which decides what keys it can be offered at all, before the rules per program
+/// (ADR `preserves-bound-key-only-over-xpc` in `doc/adr/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door {
+    /// `agent.sock`. A release's pledge offers there no bound key of a program signed by its own team.
+    Socket,
+    /// The XPC service for bound keys (`bound_service.rs`): the program's bound keys and no other key.
+    #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "the service is a Mac's"))]
+    BoundService,
+}
+
+/// The reason in the record for a request on `agent.sock` for a bound key that only the service offers.
+const ONLY_OVER_THE_SERVICE: &str = "only-over-bound-key-service";
+
+/// Why the key `fingerprint` is not offered to `program` at `door`, whatever the rules per program say; `None` where
+/// the door keeps nothing from it. `Err`: the rules cannot be read.
+fn kept_from(shared: &Shared, door: Door, program: &str, fingerprint: &str) -> Result<Option<&'static str>, ()> {
+    let policy = shared.policy.lock().map_err(|_| ())?;
+    let bound_to = policy.bound_program(fingerprint);
+    Ok(match door {
+        Door::Socket => {
+            let of_own_team = shared
+                .release_team
+                .get()
+                .is_some_and(|team| bound_to.is_some_and(|program| program.starts_with(&format!("signed:{team}:"))));
+            of_own_team.then_some(ONLY_OVER_THE_SERVICE)
+        }
+        Door::BoundService => (bound_to != Some(program)).then_some("key-not-offered"),
+    })
+}
+
+/// [`serve_with`] for a connection that came in by `door`.
+pub(crate) fn serve_at<S: Read + Write>(
+    shared: &Shared,
+    mut stream: S,
+    door: Door,
+    program: Option<&str>,
+    reach: Reach,
+) {
     let mut session = Session::new();
     while let Ok(Some(message)) = read_message(&mut stream) {
         let reply = match Message::parse(&message) {
-            Ok(Message::ListIdentities) => list_identities(shared, program),
-            Ok(Message::Sign { key_blob, data, .. }) => sign(shared, program, reach, &session, key_blob, data),
+            Ok(Message::ListIdentities) => identities_at(shared, door, program),
+            Ok(Message::Sign { key_blob, data, .. }) => sign(shared, door, program, reach, &session, key_blob, data),
             Ok(Message::Extension { name: EXTENSION_NAME, body }) => {
                 if session.bind(body) {
                     message::success_reply()
@@ -59,12 +101,19 @@ fn showable_program(program: Option<&str>) -> Option<&str> {
     program.filter(|program| !program.is_empty() && is_showable(program))
 }
 
+/// What `program` is offered on `agent.sock`.
+#[cfg(test)]
 pub(crate) fn list_identities(shared: &Shared, program: Option<&str>) -> Vec<u8> {
+    identities_at(shared, Door::Socket, program)
+}
+
+fn identities_at(shared: &Shared, door: Door, program: Option<&str>) -> Vec<u8> {
     let Some(program) = showable_program(program) else { return message::identities_reply(&[]) };
-    let offered: Vec<String> = match shared.policy.lock() {
+    let mut offered: Vec<String> = match shared.policy.lock() {
         Ok(policy) => policy.offered(program).into_iter().map(str::to_owned).collect(),
         Err(_) => return message::failure_reply(),
     };
+    offered.retain(|fingerprint| kept_from(shared, door, program, fingerprint) == Ok(None));
     let Ok(keys) = shared.keys.read() else { return message::failure_reply() };
     // A comment from a key file is outside text: it is offered escaped and bounded (an SSH string takes any bytes,
     // `ssh-add -l` prints it as it is), never refused over its comment.
@@ -129,6 +178,7 @@ struct Attempt<'a> {
 
 fn sign(
     shared: &Shared,
+    door: Door,
     program: Option<&str>,
     reach: Reach,
     session: &Session,
@@ -168,8 +218,14 @@ fn sign(
         return finish(shared, &attempt, &End::Refused(reason));
     };
     // A key pledge does not hold is offered to nobody (SPEC.md, section 3, rule 2).
-    if key.is_none() {
+    let Some(held) = key.as_ref() else {
         return finish(shared, &attempt, &End::Refused("key-not-offered"));
+    };
+    // What this door does not offer is refused without a dialog, before anything else is looked at.
+    match kept_from(shared, door, program, &held.fingerprint) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return finish(shared, &attempt, &End::Refused(reason)),
+        Err(()) => return finish(shared, &attempt, &End::Refused("unavailable")),
     }
     // A login must carry what SPEC.md section 3 asks; a forwarded connection is refused.
     if let Some(refusal) = session.refusal(&content, true) {
@@ -818,6 +874,43 @@ mod tests {
         // Another program: refused.
         let mut git = bound_connection(&rig, "/usr/bin/git", &host, "backup.example.org");
         assert_eq!(exchange(&mut git, &sign_message(&bound, &login)).0, message::FAILURE);
+    }
+
+    #[test]
+    fn a_releases_pledge_never_offers_its_teams_bound_key_on_agent_sock() {
+        let rig = Rig::new([]);
+        let host = ed25519_key(66);
+        let of_host = login_use("jan", &crate::agent::host_key::HostKey::parse(&host.blob).expect("key").fingerprint());
+        let bound = |program: &str| {
+            rig.key(KeyMeta {
+                purpose: "bound".into(),
+                program: Some(program.into()),
+                use_: Some(of_host.clone()),
+                comment: "bound".into(),
+                key_type: String::new(),
+                created: String::new(),
+            })
+        };
+        rig.shared_key();
+        let preserve = "signed:TEAMTEAM01:de.c-it-work.procession.preserve";
+        let (ours, theirs) = (bound(preserve), bound("signed:OTHER12345:org.example.tool"));
+        let login = |key: &[u8]| UserauthData::hostbound(key, &host.blob).build();
+        // A pledge that is not a release's keeps the socket for it.
+        let mut conn = bound_connection(&rig, preserve, &host, "backup.example.org");
+        assert_eq!(exchange(&mut conn, &sign_message(&ours, &login(&ours))).0, SIGN_RESPONSE);
+
+        rig.shared.release_team.set("TEAMTEAM01".into()).expect("set once");
+        // Preserve's own ssh is offered neither that key nor the shared one, and is refused it.
+        let mut conn = bound_connection(&rig, preserve, &host, "backup.example.org");
+        assert!(identities(&mut conn).is_empty());
+        assert_eq!(exchange(&mut conn, &sign_message(&ours, &login(&ours))).0, message::FAILURE);
+        let entry = rig.record().into_iter().last().expect("entry");
+        assert_eq!(result_of(&entry), ("refused", Some("only-over-bound-key-service")));
+        assert!(rig.shown().is_empty(), "no dialog: {:?}", rig.shown());
+        // A bound key of a program of another team stays as it was.
+        let mut conn = bound_connection(&rig, "signed:OTHER12345:org.example.tool", &host, "backup.example.org");
+        assert_eq!(identities(&mut conn), std::slice::from_ref(&theirs));
+        assert_eq!(exchange(&mut conn, &sign_message(&theirs, &login(&theirs))).0, SIGN_RESPONSE);
     }
 
     #[test]

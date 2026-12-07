@@ -254,6 +254,12 @@ pub fn run(config: Config) -> Result<()> {
         agent_socket,
         form,
     })?);
+    // Read before anything is served: the SSH agent socket of a release's pledge keeps some bound keys back.
+    let rules =
+        Rules::for_release(crate::code_identity::connecting_is(Some(std::process::id().cast_signed()), None).as_ref());
+    if let Some(team) = rules.team() {
+        let _ = shared.release_team.set(team.to_owned());
+    }
     let unlinked = match settings.broker.as_ref() {
         Some(broker) => !start_broker_link(&shared, broker)?,
         None => false,
@@ -289,7 +295,8 @@ pub fn run(config: Config) -> Result<()> {
         path = config.paths.agent_socket().display()
     );
     let for_control = Arc::clone(&shared);
-    let rules = control_rules();
+    say_control_rule(&rules);
+    serve_bound_keys(&shared, &rules);
     thread::spawn(move || accept_control(&for_control, &control_listener, &rules));
     accept_agent(&shared, &agent);
     Ok(())
@@ -441,9 +448,7 @@ fn accept_agent(shared: &Arc<Shared>, listener: &UnixListener) {
 
 /// The rule per peer of `control.sock`: closed, by code signature, where this is a release's pledge; open, as it was
 /// before, where it is not (`control_rules.rs`). Said once, at start.
-fn control_rules() -> Rules {
-    let own = crate::code_identity::connecting_is(Some(std::process::id().cast_signed()), None);
-    let rules = Rules::for_release(own.as_ref());
+fn say_control_rule(rules: &Rules) {
     match rules.team() {
         Some(team) => eprintln!(
             "pledge: control socket: only programs signed by team {team} may use it, by their own code signature"
@@ -452,7 +457,29 @@ fn control_rules() -> Rules {
             eprintln!("pledge: control socket: every program of this user may use it (this is no release's pledge)")
         }
     }
-    rules
+}
+
+/// What is said at start about the bound keys by a pledge that is not a release's.
+const BOUND_KEYS_ON_THE_SOCKET: &str = "pledge: bound keys: the SSH agent socket offers every program's bound key \
+to the connection named as that program (this is no release's pledge)";
+
+/// A release's pledge serves its XPC service for bound keys (`bound_service.rs`, a Mac's); any other says that the
+/// SSH agent socket stays the way to every bound key. Said once, at start.
+fn serve_bound_keys(shared: &Arc<Shared>, rules: &Rules) {
+    let Some(team) = rules.team() else {
+        eprintln!("{BOUND_KEYS_ON_THE_SOCKET}");
+        return;
+    };
+    eprintln!(
+        "pledge: bound keys: those of programs signed by team {team} are not offered on the SSH agent socket; \
+         preserve's is served over the XPC service de.c-it-work.procession.pledge.bound"
+    );
+    #[cfg(target_os = "macos")]
+    if let Err(why) = crate::bound_service::start(Arc::new(crate::holder_xpc::Mac), shared, rules) {
+        eprintln!("pledge: the XPC service for bound keys cannot be served: {why}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = shared;
 }
 
 fn accept_control(shared: &Arc<Shared>, listener: &UnixListener, rules: &Rules) {

@@ -806,8 +806,9 @@ judged by its code signing requirement on each message: p-reserve gives each
 `ssh` it starts a socket of its own (a directory of mode 0700, only that
 `ssh` as peer, frames of at most 256 KiB) and relays each frame to that
 service; pledge's `agent.sock` offers that key to nobody (ADR
-`preserves-bound-key-only-over-xpc` in `doc/adr/`; not built, until then the
-key is offered on `agent.sock`). Setup stays one flow
+`preserves-bound-key-only-over-xpc` in `doc/adr/`; pledge's side is built,
+p-reserve's socket and relay are not, and until they are a release's pledge
+leaves p-reserve no way to that key). Setup stays one flow
 in the desktop app (create the key, show the public key for the server, run the first
 backup) although two programs are behind it.
 

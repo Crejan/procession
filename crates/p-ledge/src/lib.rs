@@ -34,6 +34,8 @@ pub mod agents;
 pub mod answers;
 pub mod approvals;
 pub mod backup;
+#[cfg(any(target_os = "macos", test))]
+mod bound_service;
 pub mod broker_link;
 pub mod broker_state;
 pub mod certs;

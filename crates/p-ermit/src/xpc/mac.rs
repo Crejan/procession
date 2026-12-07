@@ -39,6 +39,7 @@ unsafe extern "C" {
     fn xpc_connection_set_target_queue(connection: Object, queue: Object);
     fn xpc_connection_set_peer_code_signing_requirement(connection: Object, requirement: *const c_char) -> c_int;
     fn xpc_connection_get_euid(connection: Object) -> u32;
+    fn xpc_connection_get_pid(connection: Object) -> i32;
     fn xpc_connection_resume(connection: Object);
     fn xpc_connection_send_message(connection: Object, message: Object);
     fn xpc_connection_cancel(connection: Object);
@@ -150,39 +151,55 @@ pub fn connect(name: &str, requirement: &str, handler: Handler) -> Result<Arc<dy
     Ok(service)
 }
 
-/// Serves the Mach service `name` for ever: every connection gets `requirement` on its peer before anything of it is
-/// delivered, its user is read from the connection, and `accept` makes the handler of its events. Every event of every
-/// connection comes on one serial queue, one after the other. A listener that libxpc does not give ends the process
-/// with status 2.
+/// Serves the Mach service `name` for ever, as [`listen`] does, and gives this thread to the main queue. A listener
+/// that libxpc does not give, or ends, ends the process with status 2.
 pub fn serve(name: &str, requirement: &str, accept: Accept) -> ! {
-    let (Ok(name), Ok(requirement)) = (CString::new(name), CString::new(requirement)) else {
-        eprintln!("cannot serve: the name or the requirement holds a zero byte");
+    let served = name.to_owned();
+    let ended = move || {
+        eprintln!("cannot serve {served}: libxpc ended the listener");
         std::process::exit(2);
     };
+    if let Err(why) = listen(name, requirement, accept, Box::new(ended)) {
+        eprintln!("cannot serve {name}: {why}");
+        std::process::exit(2);
+    }
+    // SAFETY: gives this thread to the main queue for good, as a launch daemon's main does.
+    unsafe { dispatch_main() }
+}
+
+/// Serves the Mach service `name` from now on and returns: every connection gets `requirement` on its peer before
+/// anything of it is delivered, its user and process are read from the connection, and `accept` makes the handler of
+/// its events. Every event of every connection comes on one serial queue of libxpc's, one after the other, so a handler
+/// does not wait there. `ended` is called, on that queue, if libxpc ends the listener: `launchd` serves a name only to
+/// the job whose property list names it, and any other process learns that here, after this returned.
+///
+/// # Errors
+///
+/// A name or requirement with a zero byte, or libxpc giving no listener.
+pub fn listen(name: &str, requirement: &str, accept: Accept, ended: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    let name = CString::new(name).map_err(|_| "the name holds a zero byte".to_owned())?;
+    let requirement = CString::new(requirement).map_err(|_| "the requirement holds a zero byte".to_owned())?;
     // SAFETY: the label is a C string; no attributes make a serial queue, which lives as long as the process.
     let queue = unsafe { dispatch_queue_create(c"procession.xpc-listener".as_ptr(), ptr::null()) };
     // SAFETY: `name` is a C string and `queue` a live queue; the flag makes a listener.
     let listener = unsafe { xpc_connection_create_mach_service(name.as_ptr(), queue, LISTENER) };
     if listener.is_null() {
-        eprintln!("cannot serve {}: libxpc makes no listener", name.to_string_lossy());
-        std::process::exit(2);
+        return Err("libxpc makes no listener".to_owned());
     }
-    let served = name.to_string_lossy().into_owned();
     let block = RcBlock::new(move |event: Object| {
         // SAFETY: libxpc hands the handler a live object, valid for this call.
         if unsafe { !ptr::eq(xpc_get_type(event), &raw const _xpc_type_connection) } {
-            eprintln!("cannot serve {served}: libxpc ended the listener");
-            std::process::exit(2);
+            ended();
+            return;
         }
         // SAFETY: `event` is a new connection, which this call configures and resumes.
         unsafe { accepted(event, queue, &requirement, &accept) };
     });
     // SAFETY: the listener is new and not resumed; libxpc copies the block.
     unsafe { xpc_connection_set_event_handler(listener, &block) };
-    // SAFETY: a listener with a handler is resumed once.
+    // SAFETY: a listener with a handler is resumed once. It is never released: it serves as long as the process runs.
     unsafe { xpc_connection_resume(listener) };
-    // SAFETY: gives this thread to the main queue for good, as a launch daemon's main does.
-    unsafe { dispatch_main() }
+    Ok(())
 }
 
 /// Configures one connection the listener accepted: its queue, its requirement, its handler. A connection that XPC
@@ -307,6 +324,11 @@ impl Peer for Remote {
     fn user(&self) -> u32 {
         // SAFETY: the connection is live.
         unsafe { xpc_connection_get_euid(self.0.as_ptr()) }
+    }
+
+    fn process(&self) -> i32 {
+        // SAFETY: the connection is live.
+        unsafe { xpc_connection_get_pid(self.0.as_ptr()) }
     }
 
     fn send(&self, frame: &[u8]) {

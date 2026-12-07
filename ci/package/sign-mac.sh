@@ -40,6 +40,7 @@ HOLDER_ID=$IDENTIFIERS.pledge.holder
 # The launch agent of `pledge serve` and the pledge it runs (ci/package/package.sh has the same lines).
 SERVE_ID=$IDENTIFIERS.pledge.serve
 PLEDGE_PROGRAM=/usr/local/bin/pledge
+BOUND_SERVICE=$IDENTIFIERS.pledge.bound
 DIALOG_ID=$IDENTIFIERS.dialog
 LIBEXEC=/usr/local/libexec/pledge
 HOLDER_PROGRAM=$LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
@@ -314,6 +315,8 @@ plist=$UNPACKED/libexec/agents/$SERVE_ID.plist
   && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = serve ] \
   && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
   || stop "the property list of $SERVE_ID in $NAME.tar.gz does not name the label $SERVE_ID, the program $PLEDGE_PROGRAM and the one argument serve"
+[ "$(plutil -extract MachServices json -o - "$plist" 2> /dev/null)" = "{\"$BOUND_SERVICE\":true}" ] \
+  || stop "the property list of $SERVE_ID in $NAME.tar.gz does not name the one Mach service $BOUND_SERVICE"
 # preserve's snapshot helper and its launch daemon's property list, unsigned.
 for f in bin/preserve-helper libexec/daemons/$PRESERVE_HELPER_ID.plist; do
   if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi

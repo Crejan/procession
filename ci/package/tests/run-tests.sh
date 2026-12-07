@@ -44,6 +44,9 @@ same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MA
 same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
 same "the launch agent of pledge serve is pledge's identifier and .serve, in both" "$(sed -n 's/^MAC_SERVE_ID=[$]MAC_CALLER_ID//p' "$PKGSH")" "$(sed -n 's/^SERVE_ID=[$]IDENTIFIERS[.]pledge//p' "$SIGN")"
 same "pledge, which that agent runs, is the same in both" "$(sed -n 's/^MAC_PLEDGE_PROGRAM=//p' "$PKGSH")" "$(sed -n 's/^PLEDGE_PROGRAM=//p' "$SIGN")"
+same "the Mach service for bound keys is pledge's identifier and .bound, in both" "$(sed -n 's/^MAC_BOUND_SERVICE=[$]MAC_CALLER_ID//p' "$PKGSH")" "$(sed -n 's/^BOUND_SERVICE=[$]IDENTIFIERS[.]pledge//p' "$SIGN")"
+check "the property list of pledge serve names that service" grep -qF '<key>de.c-it-work.procession.pledge.bound</key>' "$HERE/../../../crates/p-ledge/mac/service/serve.plist.in"
+check "and it is the one pledge serves" grep -qF 'SERVICE: &str = "de.c-it-work.procession.pledge.bound";' "$HERE/../../../crates/p-ledge/src/bound_service.rs"
 check "sign-mac.sh looks for the line package.sh writes" grep -qF 'package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog' "$SIGN"
 check "package.sh writes that line" grep -qF 'package form: holder $FORM_HOLDER, dialog $FORM_DIALOG' "$PKGSH"
 
@@ -521,6 +524,8 @@ signable; built "$B" FAKE_AGENT=serveother; publish
 stopped "the property list of pledge serve that names another program" "the property list of $SERVE_ID"; unsigned "another program in pledge serve's property list: nothing is signed"
 signable; built "$B" FAKE_AGENT=serveargs; publish
 stopped "the property list of pledge serve that gives it one more argument" "the one argument serve"; unsigned "another argument in pledge serve's property list: nothing is signed"
+signable; built "$B" FAKE_AGENT=servemach; publish
+stopped "the property list of pledge serve that names another Mach service" "the one Mach service"; unsigned "another Mach service in pledge serve's property list: nothing is signed"
 signable; BUILT_WITH=$T/other-team.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/other-team.provisionprofile; publish; PROFILE_FILE=''
 stopped "a profile of another team" "is of the team \"OTHER12345\""; unsigned "another team's profile: nothing is signed"
 signable; BUILT_WITH=$T/expired.provisionprofile; built "$B"; BUILT_WITH=''; PROFILE_FILE=$T/expired.provisionprofile; publish; PROFILE_FILE=''

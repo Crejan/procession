@@ -164,6 +164,9 @@ pub struct Shared {
     pub services: KnownServices,
     /// The connection to the broker, if one is configured and started.
     pub link: std::sync::OnceLock<Arc<crate::broker_link::BrokerLink>>,
+    /// The team of a release's pledge, set once before anything is served: `agent.sock` offers no bound key of a
+    /// program signed by it (`agent_conn.rs`). Never set by any other pledge.
+    pub release_team: std::sync::OnceLock<String>,
     /// Held from the check which keys the purposes have to what follows from it: a key made, retired or named.
     pub making: Mutex<()>,
     /// How the renewal of the VPN certificate stands.
@@ -259,6 +262,7 @@ impl Shared {
             broker_state,
             services,
             link: std::sync::OnceLock::new(),
+            release_team: std::sync::OnceLock::new(),
             making: Mutex::new(()),
             renewal: crate::vpn_renew::Renewal::default(),
             bus: crate::events::Bus::default(),

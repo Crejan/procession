@@ -68,7 +68,7 @@ impl Inbox {
 }
 
 /// The message of `bytes` if they are exactly one frame of the protocol, its length included.
-fn one_frame(mut bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn one_frame(mut bytes: &[u8]) -> Option<Vec<u8>> {
     let message = read_message(&mut bytes).ok().flatten()?;
     bytes.is_empty().then_some(message)
 }

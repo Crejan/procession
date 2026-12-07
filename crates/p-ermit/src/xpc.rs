@@ -1,10 +1,10 @@
 //! libxpc and Security.framework, for the programs of procession that talk over a Mach service with a code signing
-//! requirement on the peer: pledge's client of its key holder, preserve's client of its root helper, and the helper's
-//! own listener. One message is a dictionary of one member `frame`, data; what the bytes mean is the caller's.
+//! requirement on the peer: pledge's client of its key holder, preserve's client of its root helper, and the listeners
+//! of that helper and of pledge's bound key service. One message is a dictionary of one member `frame`, data; what the bytes mean is the caller's.
 //!
 //! What needs no Mac is here for every system: [`Event`], [`End`], [`Connection`], [`Peer`] and [`Handler`], so that
 //! a caller's logic is tested against a model of libxpc. The calls into libxpc are in `mac`, which builds for macOS
-//! only; [`connect`], [`serve`] and [`own_team`] are re-exported from it.
+//! only; [`connect`], [`listen`], [`serve`] and [`own_team`] are re-exported from it.
 //!
 //! The declarations are those of `xpc/xpc.h`, `xpc/connection.h`, `dispatch/queue.h`, `Security/SecCode.h` and
 //! `CoreFoundation` as they are known, not read from an SDK: a Linux guest can type-check them for
@@ -56,6 +56,9 @@ pub trait Peer: Send + Sync {
     /// The effective user of the process at the other end, from the connection and not from a message
     /// (`xpc_connection_get_euid`).
     fn user(&self) -> u32;
+    /// The process at the other end, from the connection (`xpc_connection_get_pid`). A process id says nothing by
+    /// itself: the requirement judges each message, and what is read by this id can only narrow that.
+    fn process(&self) -> i32;
     /// Sends one message that holds `frame`.
     fn send(&self, frame: &[u8]);
     /// Ends the connection.
@@ -90,7 +93,7 @@ pub fn developer_id_requirement(team: &str, identifier: &str) -> Option<String> 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{connect, own_team, serve};
+pub use mac::{connect, listen, own_team, serve};
 
 #[cfg(test)]
 mod tests {

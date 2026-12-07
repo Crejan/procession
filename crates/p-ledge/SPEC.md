@@ -216,7 +216,20 @@ first match wins:
    request for it on this socket is refused without a dialog, with the
    reason in the record; a pledge that is not a release's keeps it here and
    says so at its start (ADR `preserves-bound-key-only-over-xpc` in
-   `doc/adr/`; not built).
+   `doc/adr/`). *As built* (`src/bound_service.rs`, `src/agent_conn.rs`; tested
+   on Linux against a model of libxpc, not shown on a Mac): the reason in the
+   record is `only-over-bound-key-service`. The service's listener requires
+   p-reserve's engine (Developer ID of pledge's team, the identifier
+   `de.c-it-work.procession.preserve`, none of the three entitlements that let
+   code in), so a bound key of another program of the team is offered nowhere.
+   The requirement language has no term for the hardened runtime: pledge also
+   reads the signature of the connection's process and judges it as the rule per
+   command and peer does (section 7) before it serves a request. One message is
+   one SSH agent request with its length, and one reply the same; any other
+   message, another user's connection and a process that fails that judgement
+   end the connection with a line on the standard error. `launchd` gives the
+   service to the launch agent's `pledge serve` only: one started otherwise says
+   so and runs on, and offers those keys on neither way.
 4. For a shared key:
    - a **blocked** program is refused without a dialog;
    - an **unknown** program is put to the person;
@@ -1505,8 +1518,10 @@ involved.
   code signature on each message, and pledge offers it its bound key there,
   for the login to the repository server only; on a release's pledge
   `agent.sock` offers that key to nobody (ADR
-  `preserves-bound-key-only-over-xpc` in `doc/adr/`; not built, until then
-  the key is offered on `agent.sock`).
+  `preserves-bound-key-only-over-xpc` in `doc/adr/`). pledge's side is built
+  (section 3, rule 3); p-reserve's relay and its XPC client are not, and until
+  they are, p-reserve on a Mac cannot use its bound key with a release's
+  pledge.
 - Setup stays one flow in p-reserve's desktop app: create the bound key
   (pledge), show its public part for the server, run the first backup.
 - p-reserve's part that takes snapshots runs as root, a helper reached over

@@ -11,6 +11,11 @@
         <string>@PROGRAM@</string>
         <string>serve</string>
     </array>
+    <key>MachServices</key>
+    <dict>
+        <key>de.c-it-work.procession.pledge.bound</key>
+        <true/>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

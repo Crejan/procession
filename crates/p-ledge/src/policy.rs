@@ -148,6 +148,15 @@ impl Policy {
             .collect()
     }
 
+    /// The program `key` is bound to, if it is a bound key.
+    #[must_use]
+    pub fn bound_program(&self, key: &str) -> Option<&str> {
+        match self.purposes.get(key) {
+            Some(Purpose::Bound { program, .. }) => Some(program),
+            Some(Purpose::Shared) | None => None,
+        }
+    }
+
     /// Forget a key: it is offered to nobody from now on.
     pub fn remove_purpose(&mut self, key: &str) {
         self.purposes.remove(key);

@@ -772,7 +772,7 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 | `/usr/local/libexec/pledge/pledge-dialog` | the dialog program, signed under `de.c-it-work.procession.dialog` | root:wheel, 0755 |
 | `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
-| `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit | root:wheel, 0644 |
+| `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit; its one Mach service `de.c-it-work.procession.pledge.bound`, over which pledge serves preserve its bound key | root:wheel, 0644 |
 | `/usr/local/libexec/preserve/preserve-helper` | preserve's snapshot helper, signed under `de.c-it-work.procession.preserve.helper`, hardened runtime: it takes, mounts and removes APFS snapshots for preserve | root:wheel, 0755 |
 | `/Library/LaunchDaemons/de.c-it-work.procession.preserve.helper.plist` | the helper's launch daemon: root, its one Mach service, started by launchd at the first message, no `RunAtLoad`, no `KeepAlive` | root:wheel, 0644 |
 
@@ -792,6 +792,8 @@ Terminal. Its standard output and error are not kept: where it does not run,
 ended last (`last exit code`), and `pledge serve` in a Terminal, after
 `launchctl bootout` of that label, says it in words. A `pledge serve` started
 in a Terminal holds the same sockets, and the launch agent's then cannot run.
+It does not get the Mach service for bound keys either, which `launchd` gives to
+the launch agent only.
 
 At the installation the package's scripts run as root. `preinstall` ends the
 `pledge serve` and the holder of an earlier release in the session of the person
