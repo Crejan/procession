@@ -232,9 +232,11 @@ What the person can answer about an unknown program:
 | admit once | this signing request goes on to its presence check; the next one asks again |
 | admit generally | the program may ask from now on; each signature still gets a presence check |
 
-No answer makes a shared key sign without the person. In the SSH agent's
-dialog about an unknown program, admitting generally asks for the program's
-name to be typed, not for a click.
+No answer makes a shared key sign without the person. On the terminal,
+admitting generally asks for the program's name to be typed, not for a
+click. In pledge's window it is a click, which a program can send as well as
+a person, so it lasts only after a presence check of the key holder's that
+names the program (section 5).
 
 **Who a program is.** On macOS the code signing identity (team and
 identifier; for ad-hoc signed code its hash and path) of a link in the
@@ -273,7 +275,8 @@ running code valid, a debugger, and the entitlements `get-task-allow`,
   and is not told from one started there.
 - **What the person answers** is enforced by the SSH agent socket, not by the dialog: an
   "admit generally" about a program that does not qualify is taken as "admit once", the
-  person is told why, and nothing is kept. The dialog still offers all four answers.
+  person is told why, and nothing is kept. The terminal still offers all four answers;
+  the window offers "admit generally" only where it is possible and a key holder asks.
 - **When it is read:** once, when the connection is accepted, for the whole connection.
   A process that `exec`s after it connected, or a connection another process holds the
   descriptor of, is named as the program that connected. This is the hole the ADR

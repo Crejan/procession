@@ -59,3 +59,20 @@ Keys in files keep the two steps.
 - Answers that end in no signature (admitting a program, ceilings, making or
   retiring a key) are not covered by this; they are
   [`presence-for-acts-without-a-signature`](presence-for-acts-without-a-signature.md).
+
+## Corrections
+
+- 2026-12-07: the first consequence says that "a program that sends clicks
+  or keys can at most decline". Since the questions of a setup, of a
+  delegation and about an unknown program are asked in pledge's window
+  (operator, 2026-12-02; dialog protocol version 2), such a program can also
+  press the window's buttons: go on to the key holder's prompt, admit a
+  program once, which goes on to the signature's prompt, or block a program,
+  which only narrows, as `programs.block` on `control.sock` already does
+  ([`control-sock-client-holds-no-decision.md`](control-sock-client-holds-no-decision.md)).
+  Nothing it clicks releases a signature: that part of the consequence
+  stands. For the same reason the second consequence holds against the
+  person's haste and not against such a program: a prompt that comes after a
+  click a program sent was not asked for by the person, and the limits named
+  there bound it. The decision is unchanged; its context already says that a
+  click before the touch protects nothing.

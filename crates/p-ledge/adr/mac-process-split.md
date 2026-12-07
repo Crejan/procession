@@ -47,3 +47,31 @@ a dialog process of pledge's own, and the desktop app.
   the key holder); the key holder is named so that it reads as pledge.
 - `control.sock` sends a question's contents only to a peer it has identified by
   code signature, since the app may show them.
+
+## Corrections
+
+- 2026-12-07: the decision says that the dialog program "can answer only
+  'declined' or 'closed'". Since version 2 of
+  [`../doc/dialog-protocol.md`](../doc/dialog-protocol.md) (sections 4, 7 and
+  10, points 12 to 15) it can also answer `chose`, naming a button that
+  pledge listed in the show, as the operator's decision of 2026-12-02 needs
+  (the questions of a setup, of `pledge agents start` and about an unknown
+  program are asked in the window, the touch being the yes). pledge reads a
+  button only as one of these: "Go on to the touch" for a setup and a
+  delegation, the step before the key holder's presence check, which is the
+  yes ([`a-plan-keeps-two-steps-as-a-delegation-does.md`](a-plan-keeps-two-steps-as-a-delegation-does.md));
+  "Admit once", which goes on to the signature's own presence check (`SPEC.md`
+  section 3); "Admit generally", which lasts only after a presence check of
+  the key holder's that names the program and is offered only where a holder
+  asks ([`presence-for-acts-without-a-signature.md`](presence-for-acts-without-a-signature.md));
+  and "Block this program", which only narrows. A request is shown with no
+  button besides the one that declines. A button pledge did not list, or one
+  that comes after pledge's stop, is no answer. So the first consequence
+  reads, for a dialog process that is taken over: besides lying on the
+  screen, declining and learning what it is shown, it can press a listed
+  button, and so raise the key holder's prompt for the act the question
+  named or block a program; it still cannot sign, cause a signature or a
+  lasting admission without the touch, change what is signed, or write the
+  record. The decision is unchanged: a program of its own on one pipe, no
+  key, no decision, no `control.sock`, no network, no state, and no answer
+  that approves.
