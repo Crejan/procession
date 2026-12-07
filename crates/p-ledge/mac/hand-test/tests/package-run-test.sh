@@ -89,6 +89,7 @@ stub sudo <<S
 echo "\$*" >> "$F/sudo.log"
 if [ "\$1" = grep ]; then
   for role in holder.asking holder.automatic serve; do echo "pledge package: loaded de.c-it-work.procession.pledge.\$role for the user"; done
+  echo "pledge package: loaded de.c-it-work.procession.preserve.serve for the user"
 else exec "\$@"; fi
 S
 # The installed pledge.
@@ -115,7 +116,7 @@ case "\$1" in
 esac
 S
 chmod +x "$T/pledge"
-# The installer puts the package's files there and loads its three services.
+# The installer puts the package's files there and loads its four services; preserve serve makes its socket.
 stub installer <<S
 #!/bin/sh
 lib=$SYS/usr/local/libexec/pledge
@@ -125,7 +126,9 @@ cp "$T/home/Downloads/release holder.provisionprofile" "\$lib/pledge-key-holder.
 cp "$T/pledge" "$SYS/usr/local/bin/pledge"
 : > "$SYS/usr/local/bin/pact"
 : > "$SYS/usr/local/bin/preserve"
-for id in $HOLDER.asking $HOLDER.automatic de.c-it-work.procession.pledge.serve; do
+mkdir -p "$T/home/Library/Application Support/p-reserve"
+: > "$T/home/Library/Application Support/p-reserve/p-reserve.sock"
+for id in $HOLDER.asking $HOLDER.automatic de.c-it-work.procession.pledge.serve de.c-it-work.procession.preserve.serve; do
   : > "$SYS/Library/LaunchAgents/\$id.plist"; : > "$F/loaded.\$id"
 done
 echo 100 > "$F/pid"
@@ -143,6 +146,7 @@ case "\$1" in
     id=\${2##*/}
     [ -e "$F/loaded.\$id" ] || { echo "Could not find service \\"\$id\\" in domain"; exit 113; }
     case "\$id" in
+      *.preserve.serve) printf '\tstate = running\n\tprogram = $SYS/usr/local/bin/preserve\n\targuments = {\n\t\tserve\n\t}\n' ;;
       *.serve) printf '\tstate = running\n\tpid = %s\n\tprogram = $SYS/usr/local/bin/pledge\n\targuments = {\n\t\tserve\n\t}\n' "\$(cat "$F/pid")" ;;
       *) printf '\tstate = not running\n\tprogram = $SYS/usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder\n' ;;
     esac ;;
@@ -177,7 +181,7 @@ installed() { test -e "$SYS/usr/local/libexec/pledge/uninstall.sh"; }
 sudos() { cat "$F/sudo.log" 2> /dev/null | wc -l | tr -d ' '; }
 steps() { sed -n 's/^== step //p' "$T/out" | tr '\n' ' '; }
 nothing_left() { ! installed && ! test -e "$STATE" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1; }
-ALL="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 "
+ALL="1 2 3 4 5 6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 "
 
 go; rc=$?
 check "a whole run without a value: tag, package, team and profile are found, every step as expected" \
@@ -195,8 +199,8 @@ check "install: steps 1 to 5 with sudo, and the package stays" \
 go --phase install
 check "install again: refused, the package stays" 'grep -q "an earlier run left something" "$T/out" && installed'
 go --phase checks; rc=$?
-check "checks: steps 6 to 30 and 37, no sudo, the package stays with its services loaded" \
-  'test "$rc" -eq 0 && test "$(steps)" = "6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37 " && test "$(sudos)" = 0 && installed && test -e "$F/loaded.$HOLDER.asking" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
+check "checks: steps 6 to 30, 38 and 37, no sudo, the package stays with its services loaded" \
+  'test "$rc" -eq 0 && test "$(steps)" = "6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37 " && test "$(sudos)" = 0 && installed && test -e "$F/loaded.$HOLDER.asking" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
 go --phase remove; rc=$?
 check "remove: steps 31 to 36, and nothing is left" 'test "$rc" -eq 0 && test "$(steps)" = "31 32 33 34 35 36 " && test "$(sudos)" = 1 && nothing_left'
 

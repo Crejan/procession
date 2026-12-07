@@ -33,7 +33,7 @@ sh ci/package/package.sh --help
 
 On a Linux machine or a Mac of the target architecture, in a checkout of
 the commit, with a Rust toolchain (1.91 or later), a C compiler (`ring`,
-`libsqlite3-sys` and, for the engine of `preserve` on Linux, `aws-lc-sys` and
+`libsqlite3-sys` and, for the engine of `preserve`, `aws-lc-sys` and
 `zstd-sys` compile C), `git`, `tar`, `gzip` and `sha256sum` or
 `shasum`. It does not cross-build: the archive's name carries the system and
 the architecture of the machine the script ran on (`uname -s`, `uname -m`).
@@ -104,7 +104,7 @@ archive's name says the system.
 | `p-usher` | p-usher | default | `p-usher.service`, `p-usher.toml` |
 | `place` | p-lace | default | `p-lace.service`, `p-lace-host.service`, `p-lace-sudoers.example` |
 | `plumber` | p-lumber | default | |
-| `preserve` | p-reserve | Linux: `engine-rustic`, its repository engine; darwin: default, so without it | nothing |
+| `preserve` | p-reserve | `engine-rustic`, its repository engine, on Linux and darwin | nothing |
 
 The default set per system:
 
@@ -113,14 +113,15 @@ The default set per system:
 | linux | `player`, `page`, `preserve`: what the guests of the first installation run, and `preserve` | every binary of the table |
 | darwin | `pledge`, `pact`, `preserve`: what the person's Mac runs | the default set only |
 
-The `preserve` of the Linux archive has its engine (`rustic_core`) and opens
-a repository; for a `[target.sftp]` the host needs `/usr/bin/ssh` (Debian's
-`openssh-client`). The one of the darwin archive answers `snapshots`, `ls`
-and `restore` with "no repository engine" and exit code 3, and its
-`catalog --format json` marks them as not implemented. The engine's tests are
+The `preserve` of both archives has its engine (`rustic_core`) and opens
+a repository; for a `[target.sftp]` a Linux host needs `/usr/bin/ssh` (Debian's
+`openssh-client`). The darwin build of the engine, with the C it compiles, has
+not run on a Mac yet. The engine's tests are
 not in the workspace tests: they are the step `reserve-engine` of `ci/sweep` and
 `ci/linux`, and `build-in-container.sh` runs them before it packages the Linux
-archive. `package.sh` run on its own runs no test. Each build is
+archive. `build-mac.sh` does not run them: on a Mac they run in the full sweep
+(`sh ci/sweep/sweep.sh`), before a rollout. `package.sh` run on its own runs no
+test. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
 `PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version`,
 `player --version` and `pledge --version` report as the commit they were built
@@ -198,6 +199,15 @@ libexec/daemons/de.c-it-work.procession.preserve.helper.plist the property list 
 
 and `BUILD-INFO` has the line `helper: preserve-helper (...), unsigned`.
 
+Where `preserve` is packaged on a Mac, the same directory of the commit gives the archive the property list of the launch
+agent of `preserve serve`, which `package.sh` checks names `/usr/local/bin/preserve`:
+
+```
+libexec/agents/de.c-it-work.procession.preserve.serve.plist   the property list of the launch agent of preserve serve
+```
+
+and `BUILD-INFO` has the line `preserve's agent: libexec/agents/...`.
+
 and `BUILD-INFO` has the lines `package form: holder <identifier>, dialog
 <path>` and `holder: pledge-key-holder.app (...), dialog: pledge-dialog,
 unsigned`.
@@ -245,7 +255,7 @@ profile: release, --locked
 signature: the linker's ad-hoc one only; sign before use (doc/mvp-install.md)
 binary: pledge (package p-ledge, features: default)
 binary: pact (package p-act, features: pact,pact-tls)
-binary: preserve (package p-reserve, features: default)
+binary: preserve (package p-reserve, features: engine-rustic)
 ```
 
 There is no `keys:` line on darwin: none of the three has a `keys`
@@ -509,19 +519,23 @@ It stops, with a STOP line and a NOT DONE line, at:
   signed bundle whose entitlements, shown by `codesign --display
   --entitlements :-`, are not the release's three, or whose profile is not the
   file given;
+- an archive whose `BUILD-INFO` does not say that `preserve` was built with
+  `engine-rustic` and in the form of the release `TAG`;
 - a signed `pledge` whose `--version` does not name `TAG` and the commit of the
   archive;
 - a package that is not signed by that Installer identity with a timestamp.
   The package holds the three programs in `/usr/local/bin`, the key holder,
   the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`,
-  preserve's snapshot helper in `/usr/local/libexec/preserve`, the three
-  property lists in `/Library/LaunchAgents` (the holder's two and the one of
+  preserve's snapshot helper in `/usr/local/libexec/preserve`, the four
+  property lists in `/Library/LaunchAgents` (the holder's two, the one of
+  `preserve serve`, refused unless it names the label, `/usr/local/bin/preserve`
+  and the one argument `serve`, and the one of
   `pledge serve`; the last one is refused unless it names the label, the
   program `/usr/local/bin/pledge`, the one argument `serve` and exactly the
   two Mach services `de.c-it-work.procession.pledge.bound` and
   `de.c-it-work.procession.pledge.target`), the helper's
   launch daemon in `/Library/LaunchDaemons`, and the scripts `preinstall` and
-  `postinstall` (`pkgbuild --scripts`), which end and load the three services
+  `postinstall` (`pkgbuild --scripts`), which end and load the four services
   for the person logged in and the helper for the system
   (`doc/mvp-install.md`, "What the package installs"). The scripts have a test
   of their own on any machine, `ci/package/tests/scripts-test.sh`, against a

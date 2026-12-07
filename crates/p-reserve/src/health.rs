@@ -14,7 +14,7 @@ use p_reserve_core::health::{Health, Reason, TargetHealth, assess};
 use p_reserve_core::textfile::Textfile;
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG};
+use crate::config::{Config, default_config};
 use crate::site::Limits;
 
 pub const EXIT_FAILED: u8 = 3;
@@ -42,7 +42,7 @@ struct Options {
 }
 
 fn parse(args: &[&str]) -> Result<Options, String> {
-    let mut options = Options { config: PathBuf::from(DEFAULT_CONFIG), ledger: None, json: false, now: None };
+    let mut options = Options { config: default_config(), ledger: None, json: false, now: None };
     let mut args = args.iter();
     while let Some(&flag) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{flag} needs {what}"));
@@ -105,14 +105,14 @@ pub fn run(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
 }
 
 fn health(options: &Options) -> Result<Health, String> {
-    let explicit = options.config.as_path() != std::path::Path::new(DEFAULT_CONFIG);
+    let explicit = options.config != default_config();
     let from = crate::site::Targets::of_this_system();
     let config = match Config::load(&options.config, &from).map_err(|e| e.to_string())? {
         Some(config) => config,
         None if explicit => return Err(format!("{} does not exist", options.config.display())),
         None => Config { from: from.clone(), ..Config::default() },
     };
-    let path = options.ledger.as_deref().unwrap_or(config.ledger_path());
+    let path = options.ledger.clone().unwrap_or_else(|| config.ledger_path());
     let file = Textfile::new(path, config.prefix()).map_err(|e| e.to_string())?;
     let ledger = file.load().map_err(|e| e.to_string())?;
     let now = options.now.map_or_else(SystemTime::now, |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));

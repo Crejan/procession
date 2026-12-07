@@ -21,7 +21,7 @@ use p_reserve_core::lock::{LockError, Locks};
 use p_reserve_core::{Cause, Outcome};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
+use crate::config::{Config, TargetConfig, default_config, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::{self, Reading};
 #[cfg(feature = "engine-rustic")]
@@ -74,13 +74,8 @@ struct Options {
 }
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
-    let mut options = Options {
-        config: PathBuf::from(DEFAULT_CONFIG),
-        json: false,
-        lock_wait: Duration::ZERO,
-        to: None,
-        positional: Vec::new(),
-    };
+    let mut options =
+        Options { config: default_config(), json: false, lock_wait: Duration::ZERO, to: None, positional: Vec::new() };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));

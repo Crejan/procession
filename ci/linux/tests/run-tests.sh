@@ -835,7 +835,7 @@ same "a preserve of no release is not" "$(preserve_form darwin '' 'pledge pact p
 same "a preserve for Linux is not" "$(preserve_form linux release-1 'player preserve')" ""
 check "package.sh gives the build that value" grep -qF 'PRESERVE_PACKAGE_RELEASE=$PRESERVE_FORM cargo' "$PKG_SCRIPT"
 
-# -- the package script's builds, its own function: preserve has its repository engine on Linux and none on darwin ----------
+# -- the package script's builds, its own function: preserve has its repository engine on Linux and on darwin ---------------
 echo "== package.sh: preserve's engine"
 build_of() (
   SYSTEM=$1
@@ -844,7 +844,7 @@ build_of() (
   printf '%s\n' "$PKG ${FEATURES:-default}"
 )
 same "the_linux_archive_builds_preserve_with_its_engine" "$(build_of linux preserve)" "p-reserve engine-rustic"
-same "the darwin archive builds preserve without it" "$(build_of darwin preserve)" "p-reserve default"
+same "the_darwin_archive_builds_preserve_with_its_engine" "$(build_of darwin preserve)" "p-reserve engine-rustic"
 
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi

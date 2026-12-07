@@ -15,7 +15,7 @@
 #
 # In parts, so that other checks run while the package is installed:
 #   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
-#   sh hand-test/package-run.sh --phase checks     steps 6 to 30 and 37; asks nothing; the package stays installed, its
+#   sh hand-test/package-run.sh --phase checks     steps 6 to 30, 38 and 37; asks nothing; the package stays installed, its
 #                                                  services loaded
 #   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
 # Each part writes its own record. A part that stops takes the package away, as a whole run does.
@@ -34,11 +34,12 @@ PAGE=$MAC/../doc/package-on-a-mac.md
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 SERVE_ID=de.c-it-work.procession.pledge.serve
+PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
 # The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
 PLAN_INSTALL="1 2 3 4 5"
-PLAN_CHECKS="6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
+PLAN_CHECKS="6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
 PLAN_REMOVE="31 32 33 34 35 36"
 BLOCK_HEADING='## The values and the state directory'
 
@@ -61,7 +62,8 @@ words() {
 5.asking pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user
 5.automatic pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user
 5.serve pledge package: loaded de.c-it-work.procession.pledge.serve for the user
-6.run ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /usr/local/bin/pledge
+5.preserve pledge package: loaded de.c-it-work.procession.preserve.serve for the user
+6.run ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist /usr/local/bin/pledge
 6.owner root
 7.run codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app
 7.valid valid on disk
@@ -91,6 +93,11 @@ words() {
 13.program program =
 13.missing Could not find service
 14.run launchctl print gui/$(id -u)/$HOLDER_ID.automatic
+38.run launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID; ls "$HOME/Library/Application Support/p-reserve"
+38.running state = running
+38.program program = /usr/local/bin/preserve
+38.argument serve
+38.socket p-reserve.sock
 15.run launchctl print gui/$(id -u)/$SERVE_ID
 15.running state = running
 15.program program = /usr/local/bin/pledge
@@ -130,11 +137,11 @@ words() {
 30.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist
 31.run sudo sh $LIB/uninstall.sh
 31.removed pledge package: removed.
-32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist
+32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist
 32.none No such file or directory
 33.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
 33.gone Could not find service
-34.run launchctl print gui/$(id -u)/$SERVE_ID
+34.run launchctl print gui/$(id -u)/$SERVE_ID; launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID
 34.gone Could not find service
 35.run pgrep -fl 'pledge serve'
 36.run pkgutil --pkg-info de.c-it-work.procession.pkg
@@ -470,13 +477,13 @@ s_4() {
 s_5() {
   begin 5
   run_tty "$(w 5.run)"
-  has "$(w 5.asking)" && has "$(w 5.automatic)" && has "$(w 5.serve)" || see "the scripts' lines are not in the log: $(said)"
+  has "$(w 5.asking)" && has "$(w 5.automatic)" && has "$(w 5.serve)"; expect "$(w 5.preserve)" || see "the scripts' lines are not in the log: $(said)"
   finish
 }
 s_6() {
   begin 6
   run "$(w 6.run)"
-  [ "$(grep -c '^[-d]' "$WORK/out")" = 10 ] || differ "expected ten lines; it said: $(said)"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 11 ] || differ "expected eleven lines; it said: $(said)"
   awk -v owner="$(w 6.owner)" '$3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w" { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
   [ ! -s "$WORK/bad" ] || { differ "$(head -n 1 "$WORK/bad")"; stop "a path the package put there, or a directory above it, is not root's alone"; }
   finish
@@ -554,6 +561,13 @@ s_15() {
   grep -qE "^[[:space:]]+$(w 15.argument)\$" "$WORK/out" || differ "no argument $(w 15.argument) among its arguments: $(grep -A4 'arguments = ' "$WORK/out" | tr '\n' ' ')"
   JOB_PID=$(job_pid)
   [ -n "$JOB_PID" ] || stop "the job has no process id in what launchctl printed"
+  finish
+}
+s_38() {
+  begin 38
+  run "$(w 38.run)"
+  expect "$(w 38.running)"; expect "$(w 38.program)"; expect "$(w 38.socket)"
+  grep -qE "^[[:space:]]+$(w 38.argument)\$" "$WORK/out" || differ "no argument $(w 38.argument) among its arguments: $(grep -A4 'arguments = ' "$WORK/out" | tr '\n' ' ')"
   finish
 }
 s_16() {
@@ -668,7 +682,7 @@ s_31() {
 s_32() {
   begin 32
   run "$(w 32.run)"
-  expect_count 7 "$(w 32.none)"
+  expect_count 8 "$(w 32.none)"
   finish
 }
 s_33() {
@@ -680,7 +694,7 @@ s_33() {
 s_34() {
   begin 34
   run "$(w 34.run)"
-  expect "$(w 34.gone)"
+  expect_count 2 "$(w 34.gone)"
   finish
 }
 s_35() {
@@ -754,7 +768,8 @@ if [ "$MODE" = undo ]; then
   say "== undo"
   if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
   undo
-  if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ]; then
+  if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ] \
+    || [ -e "/Library/LaunchAgents/$PRESERVE_SERVE_ID.plist" ]; then
     say "still there: $LIB or the property lists. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
     leave 1
   fi
@@ -778,7 +793,7 @@ case "$PHASE" in
     R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
     mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run" ;;
 esac
-export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID LIB R
+export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID PRESERVE_SERVE_ID LIB R
 STARTED=1
 save
 for n in $STEPS; do

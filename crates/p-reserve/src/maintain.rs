@@ -45,7 +45,7 @@ use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source};
 use p_reserve_core::{Cause, Outcome, Pair};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
+use crate::config::{Config, TargetConfig, default_config, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::Reading;
 use crate::repo::{ErrorBody, Failure, HAS_ENGINE, OpenedEngine, consent, lock, lock_wait, plain};
@@ -99,7 +99,7 @@ struct Options {
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
     let mut options = Options {
-        config: PathBuf::from(DEFAULT_CONFIG),
+        config: default_config(),
         ledger: None,
         register: None,
         json: false,

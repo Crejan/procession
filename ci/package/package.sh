@@ -49,6 +49,10 @@ MAC_TARGET_SERVICE=$MAC_CALLER_ID.target
 # and where the package puts it; its launch daemon's property list lies in the archive under libexec/daemons.
 MAC_PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
 MAC_PRESERVE_HELPER_PROGRAM=/usr/local/libexec/preserve/preserve-helper
+# The launch agent that runs `preserve serve` in the person's session (crates/p-reserve/mac/package): its label, and the
+# preserve the package installs.
+MAC_PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
+MAC_PRESERVE_PROGRAM=/usr/local/bin/preserve
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -107,9 +111,8 @@ spec() {
     place) PKG=p-lace
       CONTRIB="crates/p-lace/contrib/p-lace.service crates/p-lace/contrib/p-lace-host.service crates/p-lace/contrib/p-lace-sudoers.example" ;;
     plumber) PKG=p-lumber ;;
-    # With its repository engine (engine-rustic), without which no verb opens a repository; the darwin archive is built
-    # without it. Nothing under contrib, no keys.
-    preserve) PKG=p-reserve; [ "${SYSTEM:-}" = darwin ] || FEATURES=engine-rustic ;;
+    # With its repository engine (engine-rustic), without which no verb opens a repository. Nothing under contrib, no keys.
+    preserve) PKG=p-reserve; FEATURES=engine-rustic ;;
     # The root helper of a Mac: another binary of the same package, packaged for darwin only.
     preserve-helper) PKG=p-reserve ;;
     *) return 1 ;;
@@ -384,6 +387,24 @@ case " $BINS " in
     echo "helper: preserve-helper (identifier $MAC_PRESERVE_HELPER_ID, launch daemon libexec/daemons/$DAEMON_PLIST), unsigned" >> "$INFO"
     ;;
 esac
+
+# -- the launch agent of `preserve serve` on a Mac: the property list of the commit's own files, which names preserve where the
+# package puts it -------------------------------------------------------------------------------------------------------------
+if [ "$SYSTEM" = darwin ]; then
+  case " $BINS " in
+    *" preserve "*)
+      AGENT_SRC=$WORK/preserve-agent-src
+      AGENT_PLIST=$MAC_PRESERVE_SERVE_ID.plist
+      mkdir -p "$AGENT_SRC" "$WORK/$NAME/libexec/agents" || fail "cannot make libexec/agents"
+      git -C "$TOP" archive --format=tar HEAD crates/p-reserve/mac/package | tar -xf - -C "$AGENT_SRC" || fail "cannot take crates/p-reserve/mac/package of the commit"
+      [ -f "$AGENT_SRC/crates/p-reserve/mac/package/$AGENT_PLIST" ] || fail "the commit has no crates/p-reserve/mac/package/$AGENT_PLIST"
+      grep -qF "<string>$MAC_PRESERVE_PROGRAM</string>" "$AGENT_SRC/crates/p-reserve/mac/package/$AGENT_PLIST" \
+        || fail "the property list of preserve serve does not name $MAC_PRESERVE_PROGRAM, where the package puts it"
+      cp "$AGENT_SRC/crates/p-reserve/mac/package/$AGENT_PLIST" "$WORK/$NAME/libexec/agents/" || fail "cannot copy the property list of preserve serve"
+      echo "preserve's agent: libexec/agents/$AGENT_PLIST" >> "$INFO"
+      ;;
+  esac
+fi
 
 # -- the archive: sorted names, fixed modes, owner 0:0, the commit's time ----------------------------------------------------
 cd "$WORK" || fail "cannot enter $WORK"

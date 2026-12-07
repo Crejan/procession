@@ -1,12 +1,13 @@
 #!/bin/sh
 # Run by the installer as root, after the files of the package are in place (ci/package/sign-mac.sh makes the package with
-# it). The three property lists in /Library/LaunchAgents name the key holder's two services and `pledge serve`; launchd loads
-# them into the session of every person who logs in. For the person who is logged in now they are loaded here, so that
-# pledge finds the services without a new login: the holder's two first, since pledge serve connects to them as it starts.
+# it). The four property lists in /Library/LaunchAgents name the key holder's two services, `pledge serve` and
+# `preserve serve`; launchd loads them into the session of every person who logs in. For the person who is logged in now they are loaded here, so that
+# pledge finds the services without a new login: the holder's two first, since pledge serve connects to them as it starts,
+# and preserve serve last, which asks pledge.
 # launchd starts the holder's program itself at pledge's first message, and pledge serve at once. A person logged in at
 # another session, or nobody, gets them at the next login. A failure here is said and is no failure of the installation.
 # The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
-# MAC_SERVE_ID).
+# MAC_SERVE_ID); preserve's agent is MAC_PRESERVE_SERVE_ID.
 # preserve's snapshot helper is loaded first, into the system's launchd, for everyone, whoever is logged in; launchd starts the
 # program itself at the first message of preserve. A failure there is said and is no failure of the installation either.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -24,11 +25,12 @@ else
 fi
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
+PRESERVE_SERVE=de.c-it-work.procession.preserve.serve
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)
 case "$USER_ID" in
-  ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: the key holder's services and pledge serve load at the next login"; exit 0 ;;
+  ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: the key holder's services, pledge serve and preserve serve load at the next login"; exit 0 ;;
 esac
-for label in "$HOLDER.asking" "$HOLDER.automatic" "$SERVE"; do
+for label in "$HOLDER.asking" "$HOLDER.automatic" "$SERVE" "$PRESERVE_SERVE"; do
   plist=/Library/LaunchAgents/$label.plist
   if [ ! -f "$plist" ]; then echo "pledge package: $plist is not there"; continue; fi
   # An earlier one of the same label is ended first, or bootstrap refuses.

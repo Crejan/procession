@@ -7,7 +7,8 @@
 # In this order; whatever fails is a STOP, with a line NOT DONE, and nothing is published after one:
 #   1. the work directory ~/procession-archives/TAG/mac, new or empty; nothing outside it is written by this script
 #   2. the archive build-mac.sh left in ~/procession-archives/TAG/mac-build/out, a copy of it: the digest, its own digests,
-#      its commit against the one GitHub's tag TAG points to, its release, the package form of its pledge, and the key
+#      its commit against the one GitHub's tag TAG points to, its release, the package form of its pledge, that its preserve
+#      has its engine and the release's form, and the key
 #      holder in it: its entitlements are the release's three and its profile is the file --holder-profile names.
 #      It has no attestation: none is asked for
 #   3. the one Developer ID Application and the one Developer ID Installer identity of the team; the key holder's profile is
@@ -17,7 +18,8 @@
 #   5. pledge --version of the signed copy names TAG
 #   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
 #      program in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the property lists of the
-#      holder's two launch agents and of the launch agent of `pledge serve` in /Library/LaunchAgents, the helper's launch
+#      holder's two launch agents and of the launch agents of `pledge serve` and `preserve serve` in /Library/LaunchAgents,
+#      the helper's launch
 #      daemon in /Library/LaunchDaemons, and the scripts that load them at the installation
 #   7. the notary's Accepted, the staple, Gatekeeper's accepted
 #   8. the digest, taken after the staple, and the line for the site's pin
@@ -50,6 +52,9 @@ HOLDER_PROGRAM=$LIBEXEC/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
 PRESERVE_HELPER_ID=$IDENTIFIERS.preserve.helper
 PRESERVE_LIBEXEC=/usr/local/libexec/preserve
 PRESERVE_HELPER_PROGRAM=$PRESERVE_LIBEXEC/preserve-helper
+# The launch agent of `preserve serve` and the preserve it runs (ci/package/package.sh has the same lines).
+PRESERVE_SERVE_ID=$IDENTIFIERS.preserve.serve
+PRESERVE_PROGRAM=/usr/local/bin/preserve
 WORKFLOW=.github/workflows/release.yml
 
 RC=2
@@ -290,6 +295,12 @@ grep -qxF "release: $TAG" "$UNPACKED/BUILD-INFO" \
 # The pledge of a release has its key holder and its dialog program built in, and the archive holds both, unsigned.
 grep -qxF "package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog" "$UNPACKED/BUILD-INFO" \
   || stop "BUILD-INFO of $NAME.tar.gz does not say \"package form: holder $HOLDER_ID, dialog $LIBEXEC/pledge-dialog\": its pledge does not have them built in; build it: $BUILD"
+# preserve of a release opens repositories, and never takes the development form
+# (doc/adr/a-release-build-never-takes-the-development-form.md).
+grep -qxF "binary: preserve (package p-reserve, features: engine-rustic)" "$UNPACKED/BUILD-INFO" \
+  || stop "BUILD-INFO of $NAME.tar.gz does not say that preserve has its repository engine; build it: $BUILD"
+grep -qxF "preserve's form: release $TAG" "$UNPACKED/BUILD-INFO" \
+  || stop "BUILD-INFO of $NAME.tar.gz does not say \"preserve's form: release $TAG\": its preserve would take the development form; build it: $BUILD"
 for f in libexec/pledge-key-holder.app/Contents/Info.plist libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder \
   libexec/pledge-key-holder.app/Contents/embedded.provisionprofile libexec/pledge-key-holder.entitlements libexec/pledge-dialog \
   libexec/agents/$HOLDER_ID.asking.plist libexec/agents/$HOLDER_ID.automatic.plist libexec/agents/$SERVE_ID.plist \
@@ -321,8 +332,8 @@ case "$(plutil -extract MachServices json -o - "$plist" 2> /dev/null)" in
   "{\"$BOUND_SERVICE\":true,\"$TARGET_SERVICE\":true}" | "{\"$TARGET_SERVICE\":true,\"$BOUND_SERVICE\":true}") ;;
   *) stop "the property list of $SERVE_ID in $NAME.tar.gz does not name exactly the two Mach services $BOUND_SERVICE and $TARGET_SERVICE" ;;
 esac
-# preserve's snapshot helper and its launch daemon's property list, unsigned.
-for f in bin/preserve-helper libexec/daemons/$PRESERVE_HELPER_ID.plist; do
+# preserve's snapshot helper, its launch daemon's property list and the property list of the launch agent of preserve serve.
+for f in bin/preserve-helper libexec/daemons/$PRESERVE_HELPER_ID.plist libexec/agents/$PRESERVE_SERVE_ID.plist; do
   if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
   grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
 done
@@ -330,6 +341,13 @@ daemon=$UNPACKED/libexec/daemons/$PRESERVE_HELPER_ID.plist
 [ "$(plutil -extract Label raw -expect string -o - "$daemon" 2> /dev/null)" = "$PRESERVE_HELPER_ID" ] \
   && [ "$(plutil -extract Program raw -expect string -o - "$daemon" 2> /dev/null)" = "$PRESERVE_HELPER_PROGRAM" ] \
   || stop "the property list of $PRESERVE_HELPER_ID in $NAME.tar.gz does not name the label $PRESERVE_HELPER_ID and the program $PRESERVE_HELPER_PROGRAM"
+plist=$UNPACKED/libexec/agents/$PRESERVE_SERVE_ID.plist
+[ "$(plutil -extract Label raw -expect string -o - "$plist" 2> /dev/null)" = "$PRESERVE_SERVE_ID" ] \
+  && [ "$(plutil -extract Program raw -expect string -o - "$plist" 2> /dev/null)" = "$PRESERVE_PROGRAM" ] \
+  && [ "$(plutil -extract ProgramArguments.0 raw -expect string -o - "$plist" 2> /dev/null)" = "$PRESERVE_PROGRAM" ] \
+  && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = serve ] \
+  && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
+  || stop "the property list of $PRESERVE_SERVE_ID in $NAME.tar.gz does not name the label $PRESERVE_SERVE_ID, the program $PRESERVE_PROGRAM and the one argument serve"
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
 echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
@@ -422,12 +440,15 @@ for p in $PROGRAMS; do
   chmod 0755 "$BIN/$p" || stop "cannot set the mode of the signed $p"
 done
 # The key holder and the dialog program where pledge has them built in, the property lists where launchd looks, and the
-# scripts that load the three services (the holder's two and pledge serve) at the installation and take the package away.
+# scripts that load the four services (the holder's two, pledge serve and preserve serve) at the installation and take the
+# package away.
 cp -X "$WORK/signed/pledge-dialog" "$PAYLOAD_LIBEXEC/pledge-dialog" || stop "cannot copy the signed pledge-dialog"
 cp -R "$WORK/signed/pledge-key-holder.app" "$PAYLOAD_LIBEXEC/pledge-key-holder.app" || stop "cannot copy the signed key holder"
 cp -X "$UNPACKED/package/uninstall.sh" "$PAYLOAD_LIBEXEC/uninstall.sh" || stop "cannot copy uninstall.sh"
 cp -X "$UNPACKED/libexec/agents/$SERVE_ID.plist" "$AGENTS/$SERVE_ID.plist" || stop "cannot copy the property list of pledge serve"
 chmod 0644 "$AGENTS/$SERVE_ID.plist" || stop "cannot set the mode of the property list of pledge serve"
+cp -X "$UNPACKED/libexec/agents/$PRESERVE_SERVE_ID.plist" "$AGENTS/$PRESERVE_SERVE_ID.plist" || stop "cannot copy the property list of preserve serve"
+chmod 0644 "$AGENTS/$PRESERVE_SERVE_ID.plist" || stop "cannot set the mode of the property list of preserve serve"
 for role in asking automatic; do
   cp -X "$UNPACKED/libexec/agents/$HOLDER_ID.$role.plist" "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot copy the property list of $role"
   chmod 0644 "$AGENTS/$HOLDER_ID.$role.plist" || stop "cannot set the mode of the property list of $role"
@@ -448,7 +469,7 @@ find "$WORK/payload" -type d -exec chmod 0755 {} + || stop "cannot set the modes
 PKG=procession-$TAG-arm64.pkg
 FILE=$WORK/release/$PKG
 # recommended: root:wheel for what goes into the system. The scripts of the package: preinstall ends an earlier release's
-# holder and pledge serve, postinstall loads the three services into the session of the person who is logged in
+# holder, pledge serve and preserve serve, postinstall loads the four services into the session of the person who is logged in
 # (crates/p-ledge/mac/package).
 pkgbuild --root "$WORK/payload" --scripts "$WORK/scripts" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
   --sign "$PKG_IDENTITY" --timestamp "$FILE" > "$LOG/pkgbuild" 2>&1 || stop_with "$LOG/pkgbuild" "pkgbuild did not make the package"

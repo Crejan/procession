@@ -111,7 +111,7 @@ preserve-gui ─────┼──> p-reserve.sock ──> preserve serve
 
 `p-reserve` does not depend on `p-roc`. It follows the workspace conventions:
 `--format json` with `schema_version`, configuration in `/etc/p-reserve.toml`
-with every key optional, a spec per crate, versioned and tagged on its own.
+(on a Mac in preserve's state directory) with every key optional, a spec per crate, versioned and tagged on its own.
 
 ## Core
 
@@ -198,7 +198,8 @@ above the first), the pairs are judged by the built-in 26 and 72 hours, each
 carries the reason `limits-unknown` and none is better than a warning. The
 numbers do not decide whether a repository is opened.
 
-The configuration (`/etc/p-reserve.toml`, TOML because a person writes it) is
+The configuration (`/etc/p-reserve.toml`, on a Mac `p-reserve.toml` in
+preserve's state directory; TOML because a person writes it) is
 read as strictly as the JSON settings files: a regular file, owned by root or
 the running user (`p_act::settings::check_owner_and_mode`, not a copy), no group
 or other write bit, an unknown key refused, a key given twice refused, at most
@@ -254,9 +255,9 @@ it for the time being. The ledger stays preserve's own file.
 
 The engine is a cargo feature, `engine-rustic` of `p-reserve` (and of
 `p-reserve-core`), off by default: `rustic_core` and `rustic_backend` are about
-500 crates and minutes of build. The Linux release archive builds preserve with
-it, the darwin archive without it
-([packaging](../../ci/package/README.md)). A build without it still has everything else
+500 crates and minutes of build. Both release archives, Linux and darwin, build
+preserve with it ([packaging](../../ci/package/README.md)); the darwin one has
+not been built on a Mac. A build without it still has everything else
 (core, ledger, health, freshness, configuration); `snapshots`, `ls` and
 `restore` then fail with the outcome `not-run` and the words "this build has no
 repository engine", exit 3, and `preserve catalog` does not mark them
@@ -345,6 +346,10 @@ order"); `[site]` is refused elsewhere.
   `repository-password` in it, mode 0600, and the `known_hosts` that holds the
   answer's host key is written anew before each use. Without the password file
   a verb is `not-run` and names `target-from-site`.
+- Without `--config` and `--ledger` the configuration is `p-reserve.toml` and
+  the ledger `ledger.prom` in that directory, with the markers beside the
+  ledger; every verb and the daemon read the same two. Whoever writes the
+  ledger there first makes the directory for this user alone.
 - The login names no identity file: `ssh` takes what the agent offers
   ("Platforms"). The target has no `options` and no `lock_file`.
 - `preserve target-from-site [--format json]`, and the daemon's request
@@ -479,6 +484,15 @@ Mac only). Not built, answered `unsupported` and absent from `can`: `stat`, `fin
 schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
 `target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. On a Mac `status`
 carries `file_access` ("Snapshots as the source on a Mac"). The configuration is read once at start.
+
+- **On a Mac a launch agent.** The package installs
+  `/Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist` (`mac/package/`): `/usr/local/bin/preserve
+  serve` with no option, in every person's graphical session, started at the load and again by `launchd` after 10
+  seconds when it ends by anything but a successful exit. It starts before a person wrote a configuration: where
+  `--config` names none and the default file is not there, the daemon serves with nothing declared and the target
+  `site`, as an empty file gives; a file that is there and refused ends it, as everywhere. After the file is written
+  or changed the daemon is started again (`launchctl kickstart -k gui/$(id -u)/de.c-it-work.procession.preserve.serve`).
+  Its standard output and error are not kept. Not run on a Mac.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is

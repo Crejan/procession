@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle, accept};
 use p_reserve_core::platform::{HAS_PLATFORM, MacOs};
 
-use crate::config::{Config, DEFAULT_CONFIG};
+use crate::config::{Config, default_config};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::Reading;
 use crate::repo::HAS_ENGINE;
@@ -42,18 +42,19 @@ const USAGE: &str = "usage: preserve serve [--config FILE] [--ledger FILE] [--so
 const SOCKET_NAME: &str = "p-reserve.sock";
 
 struct Options {
-    config: PathBuf,
+    /// `--config`; `None` for the system's default place.
+    config: Option<PathBuf>,
     ledger: Option<PathBuf>,
     socket_dir: Option<PathBuf>,
 }
 
 fn parse(args: &[&str]) -> Result<Options, String> {
-    let mut options = Options { config: PathBuf::from(DEFAULT_CONFIG), ledger: None, socket_dir: None };
+    let mut options = Options { config: None, ledger: None, socket_dir: None };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
         match arg {
-            "--config" => options.config = value("a file")?.into(),
+            "--config" => options.config = Some(value("a file")?.into()),
             "--ledger" => options.ledger = Some(value("a file")?.into()),
             "--socket-dir" => options.socket_dir = Some(value("a directory")?.into()),
             other => return Err(format!("unknown argument {}", p_reserve_core::text::shown(other))),
@@ -157,9 +158,7 @@ pub fn run(args: &[&str]) -> u8 {
 }
 
 fn serve(options: &Options) -> Result<(), String> {
-    let config = Config::load(&options.config, &Targets::of_this_system())
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("{} does not exist", options.config.display()))?;
+    let config = Config::for_daemon(options.config.as_deref(), &default_config(), &Targets::of_this_system())?;
     config.declared()?;
     let schedule = config.policy()?;
     if !HAS_PLATFORM && schedule.is_some_and(|s| s.idle_for.is_some() || s.external_power || s.network) {

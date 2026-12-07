@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The launch agent of `preserve serve` (crates/p-reserve/SPEC.md, "The daemon"): in every person's graphical session, where
+     macOS can ask the person and pledge serve answers; started at the load and again by launchd when it ends by anything but
+     a successful exit. No option: the daemon takes its configuration, ledger and socket from the person's state directory.
+     It writes no log. The package puts it in /Library/LaunchAgents, root's. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>de.c-it-work.procession.preserve.serve</string>
+	<key>Program</key>
+	<string>/usr/local/bin/preserve</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/preserve</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+</dict>
+</plist>

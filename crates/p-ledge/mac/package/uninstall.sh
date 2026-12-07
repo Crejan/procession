@@ -1,9 +1,10 @@
 #!/bin/sh
 # Takes the package of a release away, as root: sudo sh /usr/local/libexec/pledge/uninstall.sh
-# Ends pledge serve and the key holder's two services of the person logged in, removes the three property lists, the key
-# holder, the dialog program and the three programs in /usr/local/bin, and makes the system forget the package. It removes
-# no key and no state: the keys lie in the keychain under the holder's group, which only this holder reaches, and pledge's
-# state lies in the person's own directory. It asks nothing.
+# Ends preserve serve, pledge serve and the key holder's two services of the person logged in, removes the four property
+# lists, the key holder, the dialog program and the three programs in /usr/local/bin, and makes the system forget the
+# package. It removes no key and no state: the keys lie in the keychain under the holder's group, which only this holder
+# reaches, and the state of pledge and of preserve (its configuration, ledger and repository password) lies in the person's
+# own directories. It asks nothing.
 # preserve's snapshot helper goes too: it is ended, every snapshot its record still names is unmounted and removed by its exact
 # name (Time Machine's own snapshots are never named there), then its record, its mount directory, its property list and its
 # program go, and Full Disk Access of preserve and of the helper is reset. A failure of one of these is said and stops nothing.
@@ -17,6 +18,10 @@ PRESERVE_LIBEXEC=/usr/local/libexec/preserve
 RECORD_DIR=/private/var/db/$PRESERVE_HELPER
 RUN_DIR=/private/var/run/$PRESERVE_HELPER
 if [ "$(id -u)" != 0 ]; then echo "STOP: this is run as root: sudo sh $0" >&2; exit 2; fi
+USER_ID=$(stat -f %u /dev/console 2> /dev/null)
+# preserve serve first, so that no backup of it holds a snapshot or asks for one while they are removed.
+case "$USER_ID" in ''|0|*[!0-9]*) ;; *) launchctl bootout "gui/$USER_ID/$PRESERVE.serve" > /dev/null 2>&1 ;; esac
+rm -f "/Library/LaunchAgents/$PRESERVE.serve.plist" || { echo "STOP: cannot remove the property list of $PRESERVE.serve" >&2; exit 1; }
 launchctl bootout "system/$PRESERVE_HELPER" > /dev/null 2>&1
 RECORD=$RECORD_DIR/holds.json
 if [ -f "$RECORD" ]; then
@@ -41,7 +46,6 @@ rm -rf "$RECORD_DIR" "$RUN_DIR" 2> /dev/null
 rm -f "/Library/LaunchDaemons/$PRESERVE_HELPER.plist" "$PRESERVE_LIBEXEC/preserve-helper" 2> /dev/null
 rmdir "$PRESERVE_LIBEXEC" 2> /dev/null
 for identifier in "$PRESERVE" "$PRESERVE_HELPER"; do tccutil reset SystemPolicyAllFiles "$identifier" > /dev/null 2>&1; done
-USER_ID=$(stat -f %u /dev/console 2> /dev/null)
 # pledge serve first: it holds the connections to the key holder.
 for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic"; do
   case "$USER_ID" in ''|0|*[!0-9]*) ;; *) launchctl bootout "gui/$USER_ID/$label" > /dev/null 2>&1 ;; esac

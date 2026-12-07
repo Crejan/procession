@@ -6,18 +6,26 @@
 # done is said, and the new ones are then started with the next login.
 # The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
 # MAC_SERVE_ID).
-# preserve's snapshot helper is a launch daemon of the system, not of a person: an earlier one is ended, which is the end of
-# every snapshot it holds (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md). It is ended before all of the above,
-# whoever is logged in.
+# preserve serve of that person is ended first of all: a backup of it uses the snapshot helper and pledge serve; it records
+# the backup as interrupted at its next start. preserve's snapshot helper is a launch daemon of the system, not of a person: an
+# earlier one is ended next, whoever is logged in, which is the end of every snapshot it holds
+# (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md).
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 PRESERVE_HELPER=de.c-it-work.procession.preserve.helper
+PRESERVE_SERVE=de.c-it-work.procession.preserve.serve
+USER_ID=$(stat -f %u /dev/console 2> /dev/null)
+case "$USER_ID" in
+  ''|0|*[!0-9]*) ;;
+  *) if launchctl bootout "gui/$USER_ID/$PRESERVE_SERVE" > /dev/null 2>&1; then
+       echo "pledge package: ended $PRESERVE_SERVE of the user $USER_ID"
+     fi ;;
+esac
 if launchctl bootout "system/$PRESERVE_HELPER" > /dev/null 2>&1; then
   echo "pledge package: ended $PRESERVE_HELPER"
 fi
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
-USER_ID=$(stat -f %u /dev/console 2> /dev/null)
-case "$USER_ID" in ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: nothing to end"; exit 0 ;; esac
+case "$USER_ID" in ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: nothing of a person to end"; exit 0 ;; esac
 for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic"; do
   if launchctl bootout "gui/$USER_ID/$label" > /dev/null 2>&1; then
     echo "pledge package: ended $label of the user $USER_ID"

@@ -30,6 +30,8 @@
 #   FAKE_PLEDGE=words        what its pledge says for --version (default: that release and commit)
 #   FAKE_BUILT=tampered      its pledge was changed after the archive's own digests were taken
 #   FAKE_PACKAGE_FORM=none   its BUILD-INFO has no line "package form: ..."
+#   FAKE_PRESERVE=noengine   its BUILD-INFO says that preserve was built without its engine
+#   FAKE_PRESERVE=development  its BUILD-INFO has no line "preserve's form: ..."
 #   FAKE_HOLDER_PROFILE=other  the profile in its key holder's bundle is not the file --holder-profile names
 #   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
 #   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
@@ -37,6 +39,7 @@
 #   FAKE_AGENT=serveother    the property list of pledge serve's agent names another program
 #   FAKE_AGENT=serveargs     the property list of pledge serve's agent gives the program one more argument
 #   FAKE_AGENT=servemach     the property list of pledge serve's agent names another Mach service
+#   FAKE_AGENT=preserveargs  the property list of preserve serve's agent gives the program one more argument
 set -u
 : "${FAKE_STATE:?the test sets FAKE_STATE}"
 TOOL=${0##*/}
@@ -197,6 +200,9 @@ case "$TOOL" in
     team=$(after --team "$@"); profile=$(after --holder-profile "$@")
     { echo "commit: $commit"; if [ -n "$release" ]; then echo "release: $release"; fi
       if [ -n "$team" ] && [ "${FAKE_PACKAGE_FORM:-}" != none ]; then echo "package form: holder $holder, dialog $libexec/pledge-dialog"; fi
+      features=engine-rustic; [ "${FAKE_PRESERVE:-}" = noengine ] && features=default
+      echo "binary: preserve (package p-reserve, features: $features)"
+      if [ -n "$release" ] && [ "${FAKE_PRESERVE:-}" != development ]; then echo "preserve's form: release $release"; fi
     } > "$work/$name/BUILD-INFO"
     if [ -n "$team" ]; then
       # What the real one makes of the holder, dialog and scripts: the bundle with the profile in it, entitlements, agents.
@@ -249,6 +255,18 @@ AGENT
 <key>Program</key><string>$serve_program</string>
 <key>ProgramArguments</key><array><string>$serve_program</string><string>serve</string>$serve_extra</array>
 <key>MachServices</key><dict><key>$bound</key><true/><key>de.c-it-work.procession.pledge.target</key><true/></dict>
+</dict>
+</plist>
+AGENT
+      preserve_extra=''; [ "${FAKE_AGENT:-}" = preserveargs ] && preserve_extra='<string>--config</string>'
+      cat > "$work/$name/libexec/agents/de.c-it-work.procession.preserve.serve.plist" <<AGENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>de.c-it-work.procession.preserve.serve</string>
+<key>Program</key><string>/usr/local/bin/preserve</string>
+<key>ProgramArguments</key><array><string>/usr/local/bin/preserve</string><string>serve</string>$preserve_extra</array>
 </dict>
 </plist>
 AGENT

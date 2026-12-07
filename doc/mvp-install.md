@@ -355,8 +355,9 @@ GitHub. What a person's Mac takes is one of two:
   `ci/package/sign-mac.sh` (below), published as the release `mac-<tag>`. A
   person opens the package, and it installs the three into `/usr/local/bin`,
   the key holder and the dialog program into `/usr/local/libexec/pledge` and
-  the property lists of the key holder's two launch agents into
-  `/Library/LaunchAgents` ("What the package installs", below).
+  the property lists of the launch agents (the key holder's two, `pledge
+  serve` and `preserve serve`) into `/Library/LaunchAgents`, with preserve's
+  snapshot helper and its launch daemon ("What the package installs", below).
 - **The unsigned archive**, as `build-mac.sh` made it, published as the
   release `mac-unsigned-<tag>`, which has the Mac wheel of the Python package
   `p_ermit` beside it ("The wheel", section 4). What is said below of the
@@ -370,9 +371,8 @@ signed by a team`. The unsigned archive is what `sign-mac.sh` signs; a
 `pledge` to try without a package is built from the checkout, which keeps the
 choice with `config.json`.
 
-For one tag both can exist. `preserve` is built without its
-engine: `snapshots`, `ls` and `restore` answer that the build has no
-repository engine, with exit code 3. Building from the checkout
+For one tag both can exist. `preserve` is built with its
+repository engine; that build has not run on a Mac. Building from the checkout
 (`cargo build --release -p p-ledge` and
 `cargo build --release -p p-act --features pact,pact-tls`) stays as the
 developer's way; such a build is unsigned.
@@ -773,6 +773,7 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 | `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit; its two Mach services `de.c-it-work.procession.pledge.bound`, over which pledge serves preserve its bound key, and `de.c-it-work.procession.pledge.target`, over which it gives preserve the site's backup target | root:wheel, 0644 |
+| `/Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist` | the property list of the launch agent of `preserve serve`: `/usr/local/bin/preserve serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit | root:wheel, 0644 |
 | `/usr/local/libexec/preserve/preserve-helper` | preserve's snapshot helper, signed under `de.c-it-work.procession.preserve.helper`, hardened runtime: it takes, mounts and removes APFS snapshots for preserve | root:wheel, 0755 |
 | `/Library/LaunchDaemons/de.c-it-work.procession.preserve.helper.plist` | the helper's launch daemon: root, its one Mach service, started by launchd at the first message, no `RunAtLoad`, no `KeepAlive` | root:wheel, 0644 |
 
@@ -795,10 +796,21 @@ in a Terminal holds the same sockets, and the launch agent's then cannot run.
 It does not get the Mach service for bound keys either, which `launchd` gives to
 the launch agent only.
 
+`preserve serve` runs as the fourth launch agent in the same session, with the
+configuration `p-reserve.toml`, the ledger and the socket a `preserve` of a Mac
+has without options, in `~/Library/Application Support/p-reserve`. It runs
+before the person wrote a configuration, with nothing to back up; after the
+file is written or changed it is started again
+(`launchctl kickstart -k gui/$(id -u)/de.c-it-work.procession.preserve.serve`).
+Its output is not kept either: where it does not run, `launchctl print` of that
+label says why it ended last, and `preserve serve` in a Terminal, after
+`launchctl bootout` of the label, says it in words (macOS then judges Terminal's
+Full Disk Access, not preserve's).
+
 At the installation the package's scripts run as root. `preinstall` ends the
-`pledge serve` and the holder of an earlier release in the session of the person
+`preserve serve`, the `pledge serve` and the holder of an earlier release in the session of the person
 logged in at the Mac, and `postinstall` loads the holder's two services there and
-then `pledge serve`, which connects to them as it starts
+then `pledge serve`, which connects to them as it starts, and `preserve serve`
 (`launchctl bootstrap gui/<uid> <property list>`); where nobody is logged in
 at the console, or loading fails, they say so and the services load at the
 next login. The same scripts end the snapshot helper of an earlier release
@@ -813,11 +825,12 @@ scripts fail no installation.
 sudo sh /usr/local/libexec/pledge/uninstall.sh
 ```
 
-It ends `pledge serve` and the two services of the person logged in, removes the
-three property lists, the key holder, the dialog program and the three programs, and makes
+It ends `preserve serve`, `pledge serve` and the two services of the person logged in, removes the
+four property lists, the key holder, the dialog program and the three programs, and makes
 the system forget the package, and says `pledge package: removed.` It removes
 no key and no state: the person's keys stay in the keychain, where only a
-holder of this identifier reaches them, and pledge's state directory stays.
+holder of this identifier reaches them, and the state directories of pledge and
+of preserve (its configuration, ledger and repository password) stay.
 It also ends preserve's snapshot helper, unmounts and removes every snapshot
 the helper's record still names, by its exact name (never Time Machine's own),
 removes the record, the mount directory, the helper's property list and the

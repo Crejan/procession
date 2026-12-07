@@ -29,7 +29,7 @@ use p_reserve_core::snapshot::source;
 use p_reserve_core::{Cause, Outcome, Pair, Run};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, DumpConfig, TargetConfig, read_secret};
+use crate::config::{Config, DumpConfig, TargetConfig, default_config, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::instances::{DumpRecord, Provisioned};
 use crate::repo::{EXIT_LOCKED, ErrorBody, Failure, HAS_ENGINE, lock, lock_wait, plain};
@@ -74,13 +74,8 @@ struct Options {
 }
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
-    let mut options = Options {
-        config: PathBuf::from(DEFAULT_CONFIG),
-        ledger: None,
-        json: false,
-        lock_wait: Duration::ZERO,
-        target: None,
-    };
+    let mut options =
+        Options { config: default_config(), ledger: None, json: false, lock_wait: Duration::ZERO, target: None };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
@@ -186,8 +181,16 @@ impl Session {
 /// The books of a configuration, with the ledger prepared (`ledger` replaces the configured path). Shared with the
 /// daemon, so that every program that runs a job keeps the books one way.
 pub(crate) fn open_books(config: &Config, ledger: Option<&std::path::Path>) -> Result<Books, Failure> {
-    let path = ledger.unwrap_or_else(|| config.ledger_path());
-    let books = Books::new(path, config.prefix(), config.marker_dir()).map_err(|e| plain(e.to_string()))?;
+    let path = ledger.map_or_else(|| config.ledger_path(), std::path::Path::to_owned);
+    // A Mac's ledger lies in preserve's state directory, which also holds the daemon's socket and the repository
+    // password. It is made here, for this user alone, before the books would make it as a directory others can read.
+    if let Targets::Site(site) = &config.from
+        && let Some(state) = &site.state
+        && path.starts_with(state)
+    {
+        crate::serve::prepare_dir(state).map_err(plain)?;
+    }
+    let books = Books::new(&path, config.prefix(), config.marker_dir()).map_err(|e| plain(e.to_string()))?;
     books.prepare().map_err(|e| plain(e.to_string()))?;
     Ok(books)
 }

@@ -606,7 +606,7 @@ mod mac {
     }
 
     pub(super) fn site() -> Site {
-        let state = super::home().map(|home| home.join("Library/Application Support/p-reserve"));
+        let state = super::state_of_this_system();
         super::site_of(
             super::BUILT_AS_RELEASE,
             p_ermit::xpc::own_team(),
@@ -678,6 +678,14 @@ pub(crate) fn run(args: &[&str], from: &Targets, out: &mut impl Write, err: &mut
         let _ = writeln!(out, "{record}");
     }
     EXIT_FAILED
+}
+
+/// preserve's state directory on a Mac; `None` on any other system, and where the user database names no home.
+pub(crate) fn state_of_this_system() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return home().map(|home| home.join("Library/Application Support/p-reserve"));
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// The home directory of this process's user by the user database, whatever `HOME` says.

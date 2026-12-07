@@ -1,5 +1,5 @@
-//! `/etc/p-reserve.toml`: a file a person writes by hand. Every key optional,
-//! an absent file is all defaults.
+//! `/etc/p-reserve.toml`, on a Mac `p-reserve.toml` in preserve's state directory ([`default_config`]): a file a person
+//! writes by hand. Every key optional, an absent file is all defaults.
 //!
 //! Strictness is that of the JSON settings files (README, Conventions): a
 //! regular file, owned by root or the running user, no group or other write
@@ -35,6 +35,15 @@ use crate::site::{self, Located, Targets};
 
 pub const DEFAULT_CONFIG: &str = "/etc/p-reserve.toml";
 pub const DEFAULT_LEDGER: &str = "/var/lib/p-reserve/ledger.prom";
+/// On a Mac the two lie in preserve's state directory instead, under these names: there preserve is a person's own, and
+/// the package's launch agent starts its daemon with no option.
+const STATE_CONFIG: &str = "p-reserve.toml";
+const STATE_LEDGER: &str = "ledger.prom";
+
+/// The configuration read where `--config` names none.
+pub(crate) fn default_config() -> PathBuf {
+    site::state_of_this_system().map_or_else(|| PathBuf::from(DEFAULT_CONFIG), |state| state.join(STATE_CONFIG))
+}
 
 /// The limits when the file names none. Provisional, and they assume a daily
 /// schedule: fresh within 26 hours, stale after 72 hours, one hour of grace
@@ -421,14 +430,33 @@ impl Config {
     /// The file at `path`, checked (see the module) for a system whose targets come from `from`; `None` if there is
     /// none.
     pub(crate) fn load(path: &Path, from: &Targets) -> Result<Option<Config>, ConfigError> {
-        let Some(mut config) = p_ermit::settings::read_toml_optional::<Config>(path)? else { return Ok(None) };
+        let Some(config) = p_ermit::settings::read_toml_optional::<Config>(path)? else { return Ok(None) };
+        config.taken(path, from).map(Some)
+    }
+
+    /// The configuration the daemon serves by: the file `--config` `named`, or else the one at `otherwise`. A file that
+    /// is not there is an error, but for the default one on a Mac: the launch agent starts the daemon before the person
+    /// has written any, and there it reads as an empty file.
+    pub(crate) fn for_daemon(named: Option<&Path>, otherwise: &Path, from: &Targets) -> Result<Config, String> {
+        let path = named.unwrap_or(otherwise);
+        match Config::load(path, from).map_err(|e| e.to_string())? {
+            Some(config) => Ok(config),
+            None if named.is_none() && matches!(from, Targets::Site(_)) => {
+                Config::default().taken(path, from).map_err(|e| e.to_string())
+            }
+            None => Err(format!("{} does not exist", path.display())),
+        }
+    }
+
+    /// What was read from `path`, checked and with the target the system adds.
+    fn taken(mut self, path: &Path, from: &Targets) -> Result<Config, ConfigError> {
         let invalid = |problem| ConfigError::Invalid(path.display().to_string(), problem);
-        config.from = from.clone();
-        config.check_origin().map_err(invalid)?;
-        config.check().map_err(invalid)?;
+        self.from = from.clone();
+        self.check_origin().map_err(invalid)?;
+        self.check().map_err(invalid)?;
         if let Targets::Site(site) = from {
-            let kept = config.site.take().unwrap_or_default();
-            config.target.push(TargetConfig {
+            let kept = self.site.take().unwrap_or_default();
+            self.target.push(TargetConfig {
                 name: site::NAME.to_owned(),
                 repository: None,
                 password_file: site.password_file(),
@@ -439,7 +467,7 @@ impl Config {
                 check: kept.check,
             });
         }
-        Ok(Some(config))
+        Ok(self)
     }
 
     /// What the file may say about targets on this system.
@@ -620,8 +648,16 @@ impl Config {
         self.target.iter().find(|t| t.name == name)
     }
 
-    pub fn ledger_path(&self) -> &Path {
-        self.ledger.as_deref().unwrap_or(Path::new(DEFAULT_LEDGER))
+    /// `ledger`, or the system's place for it.
+    pub fn ledger_path(&self) -> PathBuf {
+        if let Some(ledger) = &self.ledger {
+            return ledger.clone();
+        }
+        match &self.from {
+            Targets::Site(site) => site.state.as_ref().map(|state| state.join(STATE_LEDGER)),
+            Targets::Configured => None,
+        }
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER))
     }
 
     pub fn prefix(&self) -> &str {
@@ -668,6 +704,33 @@ mod tests {
         assert_eq!(toml::from_str::<Config>("").unwrap(), Config::default());
         assert_eq!(Config::default().default_limits().unwrap(), DEFAULT_LIMITS);
         assert!(Config::load(Path::new("/nonexistent/p-reserve.toml"), &Targets::Configured).unwrap().is_none());
+    }
+
+    #[test]
+    fn on_a_mac_the_daemon_starts_before_a_configuration_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = Model::new(Ok(answer())).mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
+        let absent = dir.path().join("p-reserve.toml");
+        let config = Config::for_daemon(None, &absent, &mac).unwrap();
+        assert!(config.target("site").is_some() && config.declared().unwrap().is_empty());
+        // a file that was named is meant, and a host has no launch agent that starts before its configuration
+        assert!(Config::for_daemon(Some(&absent), &absent, &mac).is_err());
+        assert!(Config::for_daemon(None, &absent, &Targets::Configured).is_err());
+        // a default file that is there and refused is not read as empty
+        std::fs::write(&absent, "[[target]]\n").unwrap();
+        assert!(Config::for_daemon(None, &absent, &mac).is_err());
+    }
+
+    #[test]
+    fn a_macs_ledger_lies_in_a_state_directory_that_is_the_persons_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let mac = Model::new(Ok(answer())).mac(&state, Path::new("/run/agent.sock"));
+        let config = Config::for_daemon(None, &dir.path().join("absent"), &mac).unwrap();
+        crate::write::open_books(&config, None).ok().unwrap();
+        assert!(state.join("ledger.prom").is_file());
+        assert_eq!(std::fs::metadata(&state).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(Config::default().ledger_path(), Path::new(DEFAULT_LEDGER));
     }
 
     #[test]
