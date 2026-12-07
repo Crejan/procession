@@ -51,7 +51,14 @@ S
 stub cargo <<S
 #!/bin/sh
 while [ "\$#" -gt 0 ]; do [ "\$1" != --target-dir ] || dir=\$2; shift; done
-mkdir -p "\$dir/debug" && cp "$PLEDGE" "\$dir/debug/pledge"
+mkdir -p "\$dir/debug" && ln -sf "$PLEDGE" "\$dir/debug/pledge"
+S
+# The look for an app that already runs is by the app's name, which another test's app carries too: here it finds one only
+# where $STUBS/app-running is there. Every other look is by this test's directory and goes to the real pgrep.
+stub pgrep <<S
+#!/bin/sh
+case "\$*" in *pledge.app/Contents/MacOS/pledge-app*) [ -e "\$STUBS/app-running" ]; exit ;; esac
+exec $(command -v pgrep) "\$@"
 S
 stub pbcopy <<'S'
 #!/bin/sh
@@ -141,6 +148,11 @@ go --phase build
 check "a build that fails stops at step 2 with the compiler's line" \
   '[ "$RC" = 1 ] && grep -q "^  .*KeysPane.swift:3:1: error: stand-in" "$T/out" && grep -q "^2: STOP: " "$T/out" && nothing_left'
 rm "$T/stubs/red"
+
+: > "$T/stubs/app-running"
+go --phase look
+check "an app that already runs: refused, nothing started" '[ "$RC" = 2 ] && grep -q "pledge.s app is running" "$T/out" && nothing_left'
+rm "$T/stubs/app-running"
 
 mkdir "$T/b/pa.abc123"
 mkdir -p "$(dirname "$STATE")" && printf 'R=%s\n' "$T/b/pa.abc123" > "$STATE"

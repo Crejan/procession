@@ -178,7 +178,7 @@ check "a first session goes through" '[ "$RC" = 0 ] || { cat "$T/out"; false; }'
 check "what needs nobody, then the person's block in the designer's order, then the checks" \
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "setup --tag release-test --bundle" \
-    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "app --phase look" "package --phase remove" "identity --phase check" "control --phase check"'
+    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check"'
 check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
 check "the second candidate's parts are not run" '! ran helper sftp bound'

@@ -346,7 +346,7 @@ s_5() {
   sleep 3
   need_app
   look "Is a window titled pledge open, with a yellow line that says this pledge protects nothing?"
-  look "Is there a key symbol at the right of the menu bar, and no icon of pledge-app in the Dock?"
+  look "Is there a key symbol at the right of the menu bar, and no icon of pledge in the Dock?"
   now "click the key symbol, read its menu, then close the menu without choosing anything"
   look "Did the menu show: pledge is running, Read again, Open window, Quit?"
   need_app

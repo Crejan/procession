@@ -463,7 +463,7 @@ if owed pledgeappbuild || owed pledgeapp; then
 fi
 if [ "$NEED_PKG" = 1 ]; then
   ! pgrep -f 'pledge serve' > /dev/null 2>&1 || refuse "a pledge serve is running (pgrep -fl 'pledge serve'): end it first"
-  for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge"; do
+  for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge" "${SESSION_ROOT:-}/Applications/pledge.app"; do
     [ ! -e "$there" ] || refuse "$there is there: pledge is installed already; sudo sh /usr/local/libexec/pledge/uninstall.sh first"
   done
   git -C "$ROOT" tag --points-at HEAD --list 'release-*' > "$WORK/tags" 2> /dev/null
@@ -788,14 +788,6 @@ if [ "$MINUTES" != 0 ]; then
     part "the window, steps $WINDOW_STEPS" window sh "$PLEDGE_HAND/window-run.sh" --steps "$WINDOW_STEPS" --target-dir "$TARGET"
     [ ! -e "$RECORDS/window.state" ] || part "the window: undo" window sh "$PLEDGE_HAND/window-run.sh" --undo
   fi
-  if owed pledgeapp; then
-    if [ "$APP_OK" = 1 ]; then
-      part "pledge's app" pledge-app sh "$PLEDGE_HAND/app-run.sh" --phase look --target-dir "$TARGET"
-      [ ! -e "$RECORDS/pledge-app.state" ] || part "pledge's app: undo" pledge-app sh "$PLEDGE_HAND/app-run.sh" --undo
-    else
-      not_run "pledge's app" "its build or its checks failed"
-    fi
-  fi
   if [ "$HELPER_OK" = 1 ]; then
     if [ "$INSTALLED" = 1 ]; then
       part "the snapshot helper" helper sh "$RESERVE_HAND/helper-run.sh" --commit "$HEAD_COMMIT" --team "$TEAM" \
@@ -819,6 +811,15 @@ if [ "$MINUTES" != 0 ]; then
       not_run "the package: removal" "keys of a part are left, and only the installed package can retire them"
     else
       part "the package: removal" package sh "$PLEDGE_HAND/package-run.sh" --phase remove
+    fi
+  fi
+  # After the package is gone: this part runs a build of the checkout, and no installed pledge is to be about.
+  if owed pledgeapp; then
+    if [ "$APP_OK" = 1 ]; then
+      part "pledge's app" pledge-app sh "$PLEDGE_HAND/app-run.sh" --phase look --target-dir "$TARGET"
+      [ ! -e "$RECORDS/pledge-app.state" ] || part "pledge's app: undo" pledge-app sh "$PLEDGE_HAND/app-run.sh" --undo
+    else
+      not_run "pledge's app" "its build or its checks failed"
     fi
   fi
   if [ "$HELPER_OK" = 1 ] && [ -e "$HELPER_WORK" ]; then
