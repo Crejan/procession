@@ -460,8 +460,10 @@ fn ssh_logs_in_through_the_relay_which_serves_no_other_process_meanwhile() {
     let socket = server.dir.path().join("agent.sock");
     let _agent = agent(&socket, &server.key);
     fs::remove_file(&server.key).expect("only the agent has the private half");
-    // A short path: a Unix socket's path is at most 103 bytes on a Mac, and `TMPDIR` can be long.
-    let short = tempfile::Builder::new().prefix("preserve-relay-").tempdir_in("/tmp").expect("a directory in /tmp");
+    // A short path: a Unix socket's path is at most 103 bytes on a Mac, and `TMPDIR` can be long. The Mac's hand script
+    // names the directory of its run, so that it can tell its leftovers from another run's.
+    let parent = std::env::var_os("PRESERVE_TEST_SHORT_DIR").unwrap_or_else(|| "/tmp".into());
+    let short = tempfile::Builder::new().prefix("preserve-relay-").tempdir_in(parent).expect("a short directory");
     let sockets = short.path();
     let repo = server.dir.path().join("repo");
     let options = |pledge: &Arc<Pledge>| {

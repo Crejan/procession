@@ -29,7 +29,8 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 struct World {
     _dir: tempfile::TempDir,
     /// The socket's own directory, under `/tmp` and not under the temporary directory of the test: a Unix socket's
-    /// path is at most 103 bytes on a Mac, and a Mac's `$TMPDIR` alone is about 50.
+    /// path is at most 103 bytes on a Mac, and a Mac's `$TMPDIR` alone is about 50. The Mac's hand script names a
+    /// short directory of its run in `PRESERVE_TEST_SHORT_DIR`, and by it knows its own daemons.
     _short: tempfile::TempDir,
     root: PathBuf,
     config: PathBuf,
@@ -73,7 +74,8 @@ impl World {
         );
         let config = root.join("p-reserve.toml");
         write_mode(&config, &text, 0o644);
-        let short = tempfile::Builder::new().prefix("preserve-serve-test-").tempdir_in("/tmp").unwrap();
+        let parent = std::env::var_os("PRESERVE_TEST_SHORT_DIR").unwrap_or_else(|| "/tmp".into());
+        let short = tempfile::Builder::new().prefix("preserve-serve-test-").tempdir_in(parent).unwrap();
         let socket_dir = short.path().join("s");
         World { _dir: dir, _short: short, config, socket_dir, root }
     }

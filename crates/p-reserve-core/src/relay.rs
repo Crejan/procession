@@ -423,8 +423,10 @@ mod tests {
     }
 
     /// A directory with a short path: a Unix socket's path is at most 103 bytes on a Mac, and `TMPDIR` can be long.
+    /// It is made in `PRESERVE_TEST_SHORT_DIR` where that is set, as the Mac's hand script sets it, else in `/tmp`.
     fn short() -> tempfile::TempDir {
-        tempfile::Builder::new().prefix("preserve-relay-").tempdir_in("/tmp").expect("a directory in /tmp")
+        let parent = std::env::var_os("PRESERVE_TEST_SHORT_DIR").unwrap_or_else(|| "/tmp".into());
+        tempfile::Builder::new().prefix("preserve-relay-").tempdir_in(parent).expect("a short directory")
     }
 
     fn connect(serving: &Serving) -> UnixStream {

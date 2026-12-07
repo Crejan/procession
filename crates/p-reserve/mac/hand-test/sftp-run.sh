@@ -16,11 +16,12 @@
 # protocol, and what a Mac build says it can: `browse`, `questions`, `target-from-site`. No job of the daemon runs
 # against a repository here, and no step asks your pledge. Nothing here puts a prompt on the screen. The build is the
 # first compilation of the Objective-C that asks for your yes (mac/owner.m).
-# The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
-# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test; so
-# are the relay tests' directories /tmp/preserve-relay-XXXXXX.
+# A Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it, so the run makes a short directory
+# of its own, /tmp/preserve-hand-XXXXXX, records it in the work directory and hands it to the tests as
+# PRESERVE_TEST_SHORT_DIR: the test's daemon listens below it, and the relay tests' directories are made in it. By it the
+# run knows its daemons from those of another run, which it neither counts nor ends.
 # Nothing is installed, nothing outside the
-# work directory and the log is written, and your
+# work directory, that short directory and the log is written, and your
 # ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
 # minutes, a few GB in the work directory); no other step needs a quiet machine.
 #
@@ -31,8 +32,9 @@
 # --log        default ${TMPDIR:-/tmp}/preserve-sftp-hand-test.log; the record of the run, kept by --undo.
 # --target-dir cargo's build directory; default WORK/target, so that --undo removes it too.
 # --any-os     run on a machine that is not a Mac (to try the script itself); the record then says so.
-# --undo       stops what the run started (sshd, ssh-agent, ssh under WORK) and removes WORK. A stopped run (Ctrl-C, a
-#              failed step) leaves WORK and maybe those processes; run --undo before the next try.
+# --undo       stops what the run started (sshd, ssh-agent, ssh under WORK, the daemons below its short directory) and
+#              removes WORK and the short directory. A stopped run (Ctrl-C, a failed step) leaves both and maybe those
+#              processes; run --undo with the same --work before the next try.
 # Prints one line per check, `ok` or `DIFFERS`, and the log holds the commands' own output.
 # Exit code: 0 every check as expected, or the undo is done; 1 a check differed or something is left; 2 it could not start.
 set -u
@@ -64,31 +66,42 @@ case $WORK in
   *) echo "--work must be an absolute path ending in preserve-sftp-hand-test: $WORK" >&2; exit 2 ;;
 esac
 [ -n "$TARGET" ] || TARGET=$WORK/target
+# WORK as pgrep and pkill read it, an extended regular expression: a Mac's $TMPDIR can hold a `+`.
+WORK_RE=$(printf '%s' "$WORK/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
+# The short directory of the run that WORK records; empty where there is none. Only a name this script makes counts.
+short_dir() {
+  [ -f "$WORK/.short-dir" ] || return 0
+  d=$(cat "$WORK/.short-dir")
+  case $d in
+    /tmp/preserve-hand-??????) case ${d#/tmp/preserve-hand-} in *[!A-Za-z0-9]*) ;; *) printf '%s' "$d" ;; esac ;;
+  esac
+}
+# The command line of a daemon of the run whose short directory is $1, and of no other run.
+daemons_of() { printf 'preserve serve .*--socket-dir %s/' "$1"; }
 
 if [ "$UNDO" = 1 ]; then
   # Only what runs from under WORK: the test's sshd and ssh-agent have WORK in their command line.
-  pkill -f "$WORK/" 2>/dev/null
+  pkill -f "$WORK_RE" 2>/dev/null
   sleep 1
-  pkill -9 -f "$WORK/" 2>/dev/null
-  # the test's daemon, and what a stopped test left of its socket's directory (only what the test makes there)
-  pkill -f "preserve serve .*--socket-dir /tmp/preserve-serve-test-" 2>/dev/null
-  for d in /tmp/preserve-serve-test-*; do
-    [ -d "$d" ] || continue
-    rm -f "$d/s/p-reserve.sock"
-    rmdir "$d/s" "$d" 2>/dev/null
-  done
-  # the same of a stopped relay test
-  for d in /tmp/preserve-relay-*; do
-    [ -d "$d" ] || continue
-    rm -f "$d"/p-reserve-ssh-*/agent
-    rmdir "$d"/p-reserve-ssh-* "$d" 2>/dev/null
-  done
+  pkill -9 -f "$WORK_RE" 2>/dev/null
+  # the daemons of this run's tests, and what a stopped test left in the run's short directory
+  SHORT=$(short_dir)
+  if [ -n "$SHORT" ]; then
+    pkill -f "$(daemons_of "$SHORT")" 2>/dev/null
+    sleep 1
+    pkill -9 -f "$(daemons_of "$SHORT")" 2>/dev/null
+    if [ -d "$SHORT" ] && [ ! -h "$SHORT" ] && [ -O "$SHORT" ]; then rm -rf "$SHORT"; fi
+    if [ -e "$SHORT" ] || pgrep -f "$(daemons_of "$SHORT")" >/dev/null 2>&1; then
+      echo "something is left of $SHORT" >&2
+      exit 1
+    fi
+  fi
   if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
     echo "$WORK exists and was not made by this script; left alone" >&2
     exit 1
   fi
   rm -rf "$WORK"
-  if [ -e "$WORK" ] || pgrep -f "$WORK/" >/dev/null 2>&1; then
+  if [ -e "$WORK" ] || pgrep -f "$WORK_RE" >/dev/null 2>&1; then
     echo "something is left under $WORK" >&2
     exit 1
   fi
@@ -105,6 +118,10 @@ if [ -e "$WORK" ]; then
 fi
 mkdir -p "$WORK/tmp" || exit 2
 : >"$WORK/.made-by-sftp-run"
+SHORT=$(mktemp -d /tmp/preserve-hand-XXXXXX) || exit 2
+printf '%s\n' "$SHORT" >"$WORK/.short-dir" || exit 2
+PRESERVE_TEST_SHORT_DIR=$SHORT
+export PRESERVE_TEST_SHORT_DIR
 : >"$LOG" || exit 2
 
 FAILED=0
@@ -118,6 +135,7 @@ note "preserve SFTP backend, hand test of a Mac"
 note "date:        $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 note "work:        $WORK"
 note "target dir:  $TARGET"
+note "short dir:   $SHORT"
 
 # 1. The machine.
 OS=$(uname -s)
@@ -238,7 +256,7 @@ done
 
 if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/maintain.out" "$WORK/serve.out"; then r=1; else r=0; fi
 check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/maintain.out" "$WORK/serve.out" | head -n 2 | tr '\n' ' ')"
-if pgrep -f "preserve serve .*--socket-dir /tmp/preserve-serve-test-" >/dev/null 2>&1; then r=1; else r=0; fi
+if pgrep -f "$(daemons_of "$SHORT")" >/dev/null 2>&1; then r=1; else r=0; fi
 check "no daemon of the run is still running" "$r" "run --undo"
 
 # 6. What the run must not leave or change.
@@ -246,7 +264,7 @@ if [ -f "$KH" ]; then AFTER=$(shasum -a 256 <"$KH"); else AFTER=absent; fi
 if [ "$BEFORE" = "$AFTER" ]; then r=0; else r=1; fi
 check "$KH is as it was" "$r" "it changed"
 sleep 1
-if pgrep -f "$WORK/" >/dev/null 2>&1; then r=1; else r=0; fi
+if pgrep -f "$WORK_RE" >/dev/null 2>&1; then r=1; else r=0; fi
 check "no sshd, ssh-agent or ssh of the run is still running" "$r" "run --undo"
 
 if [ "$FAILED" = 0 ]; then
