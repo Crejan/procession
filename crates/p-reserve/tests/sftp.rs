@@ -1,10 +1,13 @@
-#![cfg(feature = "engine-tests")]
+#![cfg(all(feature = "engine-tests", not(target_os = "macos")))]
 //! The command line on a `[target.sftp]`: every verb that opens a repository, as a process, against a local `sshd` on
 //! a port of its own with keys made for the run. Not part of the default test run:
 //!
 //! `PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve --features engine-tests --offline --test sftp`
 //!
 //! Where no `sshd` can run it says SKIPPED and does nothing; with `PRESERVE_REQUIRE_SSHD=1` that is a failure.
+
+// Its configuration names a `[[target]]`, which a Mac's preserve refuses: there the verbs are tested through the
+// site's side (`src/site_tests.rs`).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

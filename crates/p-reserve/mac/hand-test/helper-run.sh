@@ -16,7 +16,7 @@
 #   sh crates/p-reserve/mac/hand-test/helper-run.sh --undo [--work DIR]
 # --uninstall  also runs H10: `sudo sh /usr/local/libexec/pledge/uninstall.sh`, which takes the WHOLE package away (pledge too);
 #              install it again afterwards. Without it H10 is not run and the run says so.
-# --work       default ${TMPDIR:-/tmp}/preserve-helper-hand-test (the name must end so): builds, copies, config, repository.
+# --work       default ${TMPDIR:-/tmp}/preserve-helper-hand-test (the name must end so): builds, copies, config.
 # --log        default ${TMPDIR:-/tmp}/preserve-helper-hand-test.log; the record of the run, kept by --undo.
 # --undo       ends what the run started, removes the snapshot, the file and the directory the run made, and WORK. A stopped
 #              run (Ctrl-C, a failed step) leaves such things; run --undo before the next try.
@@ -325,13 +325,12 @@ now=$(snapshots)
 check "H7 helper_removes_only_its_own: the snapshot it did not make is still there" "$(printf '%s\n' "$now" | grep -q "^com.apple.TimeMachine.$THEIRS.local\$" && echo 0 || echo 1)" "tmutil lists: $(printf '%s' "$now" | tr '\n' ' ')"
 check "H7 the helper's own snapshot is gone" "$(same_as_before && echo 0 || echo 1)" "tmutil lists: $(printf '%s' "$now" | tr '\n' ' ')"
 
-# H8 preflight_names_missing_full_disk_access, and a run that reads a snapshot and records the path as the tree's own.
+# H8 preflight_names_missing_full_disk_access. A Mac's preserve has one target, the site's, which comes from pledge: this
+# run has none of its own to store into. What it shows is the preflight: without the grant the run ends at it, with the grant
+# it goes past it and ends at the site's target. A run that stores a tree read from a snapshot is the first backup's script.
 SRC=$WORK/data
-REPO=$WORK/repo
 mkdir -p "$SRC" "$WORK/state" || stop "cannot make the source"
 printf 'hand test %s\n' "$$" >"$SRC/file.txt"
-printf 'hand test only, a throwaway repository\n' >"$WORK/repo.pw"
-chmod 0600 "$WORK/repo.pw"
 cat >"$WORK/p-reserve.toml" <<CONF
 ledger = "$WORK/state/ledger.prom"
 
@@ -340,41 +339,37 @@ name = "hand"
 path = "$SRC"
 snapshot = "required"
 
-[[target]]
-name = "local"
-repository = "$REPO"
-password_file = "$WORK/repo.pw"
-
 [[pair]]
 source = "hand"
-target = "local"
+target = "site"
 CONF
 PRES="$WORK/bin/preserve"
-out=$("$PRES" reprovision local --config "$WORK/p-reserve.toml" --format json 2>&1); r=$?
-note "reprovision: exit $r: $out"
-check "the throwaway repository is made" "$(ret "$r")" "exit $r, said: $out"
+# With a repository password of your own the second run could store the test's file into your real backup: it is not made.
+OWN_PASSWORD="$HOME/Library/Application Support/p-reserve/repository-password"
 out=$("$PRES" run --format json --config "$WORK/p-reserve.toml" 2>"$WORK/run1.err"); r=$?
 note "H8 run 1: exit $r: $out"; cat "$WORK/run1.err" >>"$LOG"
 if printf '%s' "$out" | grep -q 'no-full-disk-access'; then
   check "H8 preflight_names_missing_full_disk_access: without the grant the run is failed with no-full-disk-access, exit 3" "$([ "$r" = 3 ] && echo 0 || echo 1)" "exit $r"
   check "H8 the words on standard error say how to grant it" "$(grep -q 'Full Disk Access' "$WORK/run1.err" && echo 0 || echo 1)" "$(head -n 2 "$WORK/run1.err" | tr '\n' ' ')"
   check "H8 no snapshot was taken by the refused run" "$(same_as_before && echo 0 || echo 1)" "tmutil lists: $(snapshots | tr '\n' ' ')"
-  say "Grant it: System Settings, Privacy and Security, Full Disk Access, + , add $PRES (Cmd-Shift-G to type the path), switch it on."
-  say "Then press Return here."
-  read -r _ </dev/tty || stop "no terminal to wait on"
-  out=$("$PRES" run --format json --config "$WORK/p-reserve.toml" 2>"$WORK/run2.err"); r=$?
-  note "H8 run 2: exit $r: $out"; cat "$WORK/run2.err" >>"$LOG"
+  if [ -e "$OWN_PASSWORD" ]; then
+    say "H8 the run after the grant: not made, $OWN_PASSWORD exists and the run could reach your own backup"
+  else
+    say "Grant it: System Settings, Privacy and Security, Full Disk Access, + , add $PRES (Cmd-Shift-G to type the path), switch it on."
+    say "Then press Return here."
+    read -r _ </dev/tty || stop "no terminal to wait on"
+    out=$("$PRES" run --format json --config "$WORK/p-reserve.toml" 2>"$WORK/run2.err"); r=$?
+    note "H8 run 2: exit $r: $out"; cat "$WORK/run2.err" >>"$LOG"
+    past=1
+    if [ "$r" = 3 ] && ! printf '%s' "$out" | grep -q 'full-disk-access'; then
+      if printf '%s' "$out" | grep -Eq '"cause":"(no-backup|unavailable|refused|pledge-unreachable)"|"outcome":"not-run"'; then past=0; fi
+    fi
+    check "H8 after the grant the run goes past the preflight and ends at the site's target, exit 3" "$past" "exit $r, said: $out; standard error: $(head -n 3 "$WORK/run2.err" 2>/dev/null | tr '\n' ' ')"
+  fi
 else
   check "H8 preflight_names_missing_full_disk_access: the run was refused without the grant" 1 "exit $r, said: $out; $PRES has the grant already (or the terminal does: ${TERM_PROGRAM:-unknown}); remove it in System Settings and run again"
 fi
-check "H8 after the grant the run proceeds: exit 0, read from a snapshot" "$([ "$r" = 0 ] && printf '%s' "$out" | grep -q '"read":"snapshot"' && echo 0 || echo 1)" "exit $r, said: $out; standard error: $(head -n 3 "$WORK/run2.err" 2>/dev/null | tr '\n' ' ')"
-snap=$(printf '%s' "$out" | sed -n 's/.*"snapshot":"\([0-9a-f]*\)".*/\1/p' | head -n 1)
-out=$("$PRES" restore local latest "$SRC" --to "$WORK/restored" --config "$WORK/p-reserve.toml" 2>&1); r=$?
-note "restore: exit $r: $out"
-check "the file comes back under the tree's own path, as it was" "$([ "$r" = 0 ] && cmp -s "$SRC/file.txt" "$WORK/restored/file.txt" && echo 0 || echo 1)" "exit $r, said: $out"
-out=$("$PRES" snapshots local --config "$WORK/p-reserve.toml" --format json 2>&1)
-note "snapshots: $out (run's snapshot: ${snap:-none})"
-check "the run's hold is released: only the snapshot of H7 is left, and nothing is mounted under the user's directory" \
+check "no snapshot of a run is left: only the snapshot of H7 is there, and nothing is mounted under the user's directory" \
   "$(same_as_before && [ -z "$(ls -A "$RUN_DIR/$(id -u)" 2>/dev/null)" ] && echo 0 || echo 1)" \
   "tmutil lists: $(snapshots | tr '\n' ' '); mounts: $(ls -A "$RUN_DIR/$(id -u)" 2>&1 | tr '\n' ' ')"
 

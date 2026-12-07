@@ -263,12 +263,13 @@ impl Site {
     /// Ask pledge now, and pin the answer's host key.
     fn link(&self) -> Result<Link, Failure> {
         let answer = self.answer().map_err(Without::failure)?;
-        let state = self.prepared().map_err(plain)?;
+        // Nothing is made on a machine that was not set up.
         if fs::symlink_metadata(self.password_file()).is_err() {
             return Err(plain(
                 "the site's target has no repository password on this machine yet: `preserve target-from-site` makes it",
             ));
         }
+        let state = self.prepared().map_err(plain)?;
         let known_hosts = state.join(KNOWN_HOSTS);
         Self::temporary(state, KNOWN_HOSTS, answer.known_hosts().as_bytes())
             .and_then(|new| fs::rename(new, &known_hosts))
@@ -591,6 +592,7 @@ mod tests {
         let pledge = Model::new(Ok(answer()));
         let site = site(&state, &pledge);
         assert!(site.link().err().unwrap().detail.contains("target-from-site"), "no password yet");
+        assert!(!state.exists());
         site.take_from_site().unwrap();
         let link = site.link().ok().unwrap();
         assert_eq!((link.host.as_str(), link.port, link.user.as_str()), ("127.0.0.1", 1, "kim"));

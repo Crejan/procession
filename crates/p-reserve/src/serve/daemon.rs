@@ -1435,7 +1435,14 @@ mod tests {
         let config = Config::load(&file, &mac).unwrap().unwrap();
         let books = crate::write::open_books(&config, None).ok().unwrap();
         // the real runner, so that a job and a read go the way they go in `preserve serve`
-        let runner = Engine { machine: SnapshotMachine::system };
+        let runner = Engine {
+            // without the question of a Mac about what the test's process may read
+            machine: || {
+                let mut machine = SnapshotMachine::system();
+                machine.access = None;
+                machine
+            },
+        };
         let daemon = Arc::new(Daemon::new(config, books, Arc::new(runner), true, Reading::Free));
         let mut client = Client::new(&daemon);
         let status = client.request_of("status")["result"].clone();

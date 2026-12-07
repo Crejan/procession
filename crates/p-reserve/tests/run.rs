@@ -1,8 +1,11 @@
-#![cfg(feature = "engine-tests")]
+#![cfg(all(feature = "engine-tests", not(target_os = "macos")))]
 //! Built only with the engine and its test helper: `cargo test -p p-reserve --features engine-tests`.
 //!
 //! `preserve run`, `preserve reprovision` and the restore test of a dump source as processes, each in a temporary directory of its own: a repository
 //! made, a tree backed up and restored byte for byte, the ledger and the markers as the rules say.
+
+// Its configuration names a `[[target]]`, which a Mac's preserve refuses: there the verbs are tested through the
+// site's side (`src/site_tests.rs`).
 
 use std::fs;
 use std::io::Read;
@@ -344,7 +347,6 @@ fn a_pair_without_its_lock_is_recorded_locked_keeps_its_success_and_75_is_only_f
 }
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
     let w = World::new(&[("home", "good")]);
     assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));

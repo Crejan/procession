@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(20);
 
+/// The target of the declared pair. A Mac's preserve takes no `[[target]]`: there it is the site's, and what these
+/// tests ask of the daemon neither opens it nor asks pledge. The jobs against a repository are not run there; the
+/// site's side is tested in `src/`.
+const TARGET: &str = if cfg!(target_os = "macos") { "site" } else { "good" };
+
 fn write_mode(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
@@ -52,12 +57,19 @@ impl World {
             .collect();
         fs::write(home.join("d/big.bin"), &big).unwrap();
         write_mode(&root.join("good.pw"), "pw-for-the-serve-test\n", 0o600);
+        let target = if cfg!(target_os = "macos") {
+            String::new()
+        } else {
+            format!(
+                "[[target]]\nname = \"good\"\nrepository = \"{}\"\npassword_file = \"{}\"\n\n",
+                root.join("repo").display(),
+                root.join("good.pw").display(),
+            )
+        };
         let text = format!(
-            "ledger = \"{}\"\n\n[[source]]\nname = \"home\"\npath = \"{}\"\n\n[[target]]\nname = \"good\"\nrepository = \"{}\"\npassword_file = \"{}\"\n\n[[pair]]\nsource = \"home\"\ntarget = \"good\"\n",
+            "ledger = \"{}\"\n\n[[source]]\nname = \"home\"\npath = \"{}\"\n\n{target}[[pair]]\nsource = \"home\"\ntarget = \"{TARGET}\"\n",
             root.join("state/ledger.prom").display(),
             home.display(),
-            root.join("repo").display(),
-            root.join("good.pw").display(),
         );
         let config = root.join("p-reserve.toml");
         write_mode(&config, &text, 0o644);
@@ -242,8 +254,13 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert_eq!(status["type"], "answer", "{status}");
     assert_eq!(status["result"]["health"]["pairs"][0]["source"], "home");
     // requests that are not built, or would name a target, are not served
-    for kind in ["stat", "restore", "target.from-site"] {
+    for kind in ["stat", "restore"] {
         assert_eq!(client.request(kind, json!({}))["code"], "unsupported", "{kind}");
+    }
+    // `target.from-site` is a Mac's, where asking it here would ask the person's own pledge
+    assert_eq!(can.contains(&"target-from-site"), engine && cfg!(target_os = "macos"));
+    if !cfg!(target_os = "macos") {
+        assert_eq!(client.request("target.from-site", json!({}))["code"], "unsupported");
     }
     // a request longer than 64 KiB ends the connection, after one word of why
     let long = format!(r#"{{"schema_version":1,"type":"status","id":"1","pad":"{}"}}"#, "x".repeat(70_000));
@@ -267,7 +284,7 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
     let job = Job {
         id: "killed-1".to_owned(),
         kind: JobKind::Backup,
-        pairs: vec![Pair::new("home", "good")],
+        pairs: vec![Pair::new("home", TARGET)],
         started: std::time::SystemTime::now() - Duration::from_secs(60),
     };
     drop(MarkerDir::new(w.root.join("state/markers")).begin(&job).unwrap());
@@ -280,7 +297,7 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
     assert!(pair["reasons"].as_array().unwrap().contains(&json!("interrupted")), "{health}");
 }
 
-#[cfg(feature = "engine-tests")]
+#[cfg(all(feature = "engine-tests", not(target_os = "macos")))]
 mod with_the_engine {
     use super::*;
 

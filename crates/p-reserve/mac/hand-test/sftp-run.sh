@@ -1,20 +1,19 @@
 #!/bin/sh
-# The operator's hand test of preserve's SFTP backend, of its writing and maintaining verbs and of its daemon on a
-# Mac, as one run with one log: what only a Mac shows, which is Apple's own ssh and sshd under the backend, and a tree
-# of a Mac file system backed up, recorded and restored, then pruned, checked and tested by a restore (whose file-time
-# comparison between a snapshot and the live file is what a Mac's file system decides). It runs the backend's
-# integration test (tests/sftp.rs of p-reserve-core, which also makes a repository and backs up a tree over SFTP)
-# against an sshd it starts as you, on a port of its own, in a work directory of its own, with throwaway keys; then
-# `preserve run` and `preserve reprovision` as processes (tests/run.rs of p-reserve) against a repository in the work
-# directory; then `preserve prune`, `check` and `verify` as processes (tests/maintain.rs of p-reserve, and the library
-# tests of p-reserve-core, which hold the engine's own tests of the three); then `preserve serve` as a process
-# (tests/serve.rs of p-reserve): its socket and directory on a Mac's file system (modes 0600 and 0700, a dead
-# daemon's socket replaced, a live one not), the peer read of the kernel through `getpeereid` and `LOCAL_PEERPID`
-# (every request of the test passes through it), the conversation of the protocol, and a backup and a reprovision
-# as jobs that go on when their client leaves; and what a Mac build says of browsing: `browse` and `questions` are in
-# `can` and the snapshots are listed. No step reads or restores through `preserve` or its daemon, which would ask for
-# your yes: nothing here puts a prompt on the screen, and where a test restores, the engine does it directly. The
-# build is the first compilation of the Objective-C that asks (mac/owner.m).
+# The operator's hand test of preserve's SFTP backend, of its verbs on the site's target and of its daemon on a Mac, as
+# one run with one log: what only a Mac shows, which is Apple's own ssh, ssh-agent and sshd under the backend, and a tree
+# of a Mac file system backed up, restored, pruned, checked and tested by a restore (whose file-time comparison between a
+# snapshot and the live file is what a Mac's file system decides). It runs the backend's integration test (tests/sftp.rs
+# of p-reserve-core, which also makes a repository and backs up a tree over SFTP) against an sshd it starts as you, on a
+# port of its own, in a work directory of its own, with throwaway keys; then the tests of the site's side of p-reserve:
+# a Mac's preserve takes no [[target]], so every verb that opens a repository runs inside the test program, with a model
+# of pledge's answer that names such an sshd, a state directory in the work directory and an ssh-agent that holds the key
+# (your pledge is not asked); then the library tests of p-reserve-core, which hold the engine's own tests of prune, check
+# and the restore test; then `preserve serve` as a process (tests/serve.rs of p-reserve): its socket and directory on a
+# Mac's file system (modes 0600 and 0700, a dead daemon's socket replaced, a live one not), the peer read of the kernel
+# through `getpeereid` and `LOCAL_PEERPID` (every request of the test passes through it), the conversation of the
+# protocol, and what a Mac build says it can: `browse`, `questions`, `target-from-site`. No job of the daemon runs
+# against a repository here, and no step asks your pledge. Nothing here puts a prompt on the screen. The build is the
+# first compilation of the Objective-C that asks for your yes (mac/owner.m).
 # The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
 # Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test.
 # Nothing is installed, nothing outside the
@@ -160,44 +159,41 @@ for t in \
   if grep -q "^test $t \.\.\. ok" "$WORK/cargo.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
-# 5b. preserve run and preserve reprovision as processes, on this Mac's file system (the engine and its test helper).
-note "--- cargo test, preserve run and reprovision"
+# 5b. The site's side of preserve: the configuration rule, every verb on the site's target, the daemon's request. TMPDIR is
+# the work directory itself, which keeps the test's agent socket within the length a Mac allows a socket's path.
+note "--- cargo test, the site's target"
 (
   cd "$ROOT" &&
-    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
-      cargo test -p p-reserve --features engine-tests --test run -- --test-threads=1 --nocapture
+    PRESERVE_REQUIRE_SSHD=1 TMPDIR=$WORK CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve --features engine-tests --bin preserve -- --test-threads=1 site on_a_mac mac_configuration
 ) >"$WORK/run.out" 2>&1
 STATUS=$?
 cat "$WORK/run.out" >>"$LOG"
 note "--- end of cargo test (exit code $STATUS)"
-check "cargo test of preserve run and reprovision exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+check "cargo test of the site's target exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
 for t in \
-  a_run_stores_the_tree_records_the_pair_and_leaves_no_marker_and_what_it_stored_restores \
-  a_pair_that_fails_is_named_and_recorded_and_does_not_stop_the_others \
-  a_job_that_began_and_never_ended_is_found_at_the_next_run_and_recorded_as_interrupted \
-  reprovision_makes_the_repository_once_and_does_not_guess_where_it_cannot_tell; do
-  if grep -q "^test $t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
+  mac_configuration_names_no_target \
+  on_a_mac_the_target_gate_asks_the_server_that_pledge_names_now \
+  on_a_mac_every_verb_takes_the_sites_target_from_pledge_before_it_opens_the_repository \
+  on_a_mac_the_daemon_takes_the_target_from_pledge_and_gives_the_new_password_in_one_answer \
+  the_password_is_made_where_pledge_keeps_a_target_written_0600_given_once_and_never_replaced \
+  each_use_asks_pledge_anew_and_pins_the_host_key_of_that_answer \
+  the_control_socket_is_asked_backup_target_as_pledge_reads_it_and_its_codes_are_told_apart; do
+  if grep -q "^test .*$t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
-# 5c. preserve prune, check and verify as processes, and the engine's tests of them, on this Mac's file system.
-note "--- cargo test, preserve prune, check and verify"
+# 5c. The engine's own tests of prune, check and the restore test, on this Mac's file system.
+note "--- cargo test, the engine's prune, check and restore test"
 (
   cd "$ROOT" &&
-    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
-      cargo test -p p-reserve --features engine-tests --test maintain -- --test-threads=1 --nocapture &&
     TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
       cargo test -p p-reserve-core --features testing --lib -- --test-threads=1 --nocapture
 ) >"$WORK/maintain.out" 2>&1
 STATUS=$?
 cat "$WORK/maintain.out" >>"$LOG"
 note "--- end of cargo test (exit code $STATUS)"
-check "cargo test of preserve prune, check and verify exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+check "cargo test of p-reserve-core's library exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
 for t in \
-  a_prune_forgets_by_the_targets_policy_and_what_stays_restores_and_a_dry_run_and_a_target_without_a_policy_change_nothing \
-  a_check_reads_the_data_back_and_a_pack_damaged_in_place_makes_it_fail_with_the_engines_words_on_stderr_only \
-  the_restore_test_proves_a_file_and_says_so_when_it_could_prove_nothing_and_fails_what_differs \
-  the_restore_test_of_a_source_that_was_never_backed_up_fails \
-  a_retention_that_keeps_nothing_or_a_check_of_no_parts_is_refused_when_the_configuration_is_read \
   a_prune_forgets_by_the_policy_keeps_the_newest_and_what_stays_restores_and_checks_sound \
   a_policy_is_applied_to_each_tree_on_its_own_so_one_tree_cannot_use_up_anothers_snapshots \
   a_check_that_reads_the_data_finds_a_pack_damaged_in_place_and_the_parts_together_cover_the_repository \
@@ -207,7 +203,7 @@ for t in \
   check "test $t" "$r" "did not pass"
 done
 
-# 5d. preserve serve as a process: the socket, the peer, the protocol, and the jobs.
+# 5d. preserve serve as a process: the socket, the peer and the protocol.
 note "--- cargo test, preserve serve"
 (
   cd "$ROOT" &&
@@ -222,12 +218,7 @@ for t in \
   the_socket_and_its_directory_are_private_and_a_live_daemon_is_not_replaced_but_a_dead_ones_socket_is \
   a_signal_ends_the_daemon_cleanly_and_removes_its_socket \
   the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_connection \
-  a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon_serves \
-  with_the_engine::a_backup_asked_over_the_socket_is_a_job_that_stores_the_tree_and_records_the_pair \
-  with_the_engine::a_job_goes_on_when_the_client_that_asked_for_it_is_gone \
-  with_the_engine::what_a_snapshot_holds_is_read_from_the_open_repository_and_a_name_is_handed_back_as_it_was_given \
-  with_the_engine::a_snapshot_stored_after_the_repository_was_opened_is_read_after_one_reopen \
-  with_the_engine::a_wrong_password_and_a_repository_that_is_not_there_are_named; do
+  a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon_serves; do
   if grep -q "^test $t \.\.\. ok" "$WORK/serve.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use p_reserve_core::snapshot::machine::Machine;
 use p_reserve_core::testing::Sshd;
 use serde_json::Value;
 
@@ -23,6 +24,13 @@ impl Drop for Agent {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// This machine, without the question of a Mac about what the test's process may read.
+pub(crate) fn machine() -> Machine {
+    let mut machine = Machine::system();
+    machine.access = None;
+    machine
 }
 
 /// An agent on `socket` that holds `key`.
@@ -77,7 +85,7 @@ impl Mac {
                 return None;
             }
         };
-        let socket = root.join("agent.sock");
+        let socket = root.join("a.sock");
         let agent = agent(&socket, &sshd.key);
         // The identity is the agent's alone: no file of the private half is left.
         fs::remove_file(&sshd.key).unwrap();
@@ -86,10 +94,11 @@ impl Mac {
         let host_key = format!("{} {}", words.next().unwrap(), words.next().unwrap());
         let there = Answer { port: sshd.port, user: sshd.user.clone(), path: "chat".to_owned(), host_key, ..answer() };
         let pledge = Model::new(Err(Without::NoBackup));
-        let targets = pledge.mac(&root.join("support"), &socket);
+        // as on a Mac, where the state directory's path has a space in it
+        let targets = pledge.mac(&root.join("Application Support"), &socket);
         let config = root.join("p-reserve.toml");
         let text = format!(
-            "ledger = \"{}\"\n[[source]]\nname = \"home\"\npath = \"{}\"\n[[pair]]\nsource = \"home\"\n\
+            "ledger = \"{}\"\n[[source]]\nname = \"home\"\npath = \"{}\"\nsnapshot = \"never\"\n[[pair]]\nsource = \"home\"\n\
              target = \"site\"\n[site.retention]\nkeep_last = 1\n[site.check]\nread_groups = 1\n",
             root.join("state/ledger.prom").display(),
             root.join("home").display(),
@@ -109,8 +118,8 @@ impl Mac {
             "snapshots" => repo::run_on(repo::Verb::Snapshots, &all, t, &Reading::Free, &mut out, &mut err),
             "ls" => repo::run_on(repo::Verb::Ls, &all, t, &Reading::Free, &mut out, &mut err),
             "restore" => repo::run_on(repo::Verb::Restore, &all, t, &Reading::Free, &mut out, &mut err),
-            "run" => write::run_on(write::Verb::Run, &all, t, &mut out, &mut err),
-            "reprovision" => write::run_on(write::Verb::Reprovision, &all, t, &mut out, &mut err),
+            "run" => write::run_on(write::Verb::Run, &all, t, machine, &mut out, &mut err),
+            "reprovision" => write::run_on(write::Verb::Reprovision, &all, t, machine, &mut out, &mut err),
             "prune" => maintain::run_on(maintain::Verb::Prune, &all, t, &mut out, &mut err),
             "check" => maintain::run_on(maintain::Verb::Check, &all, t, &mut out, &mut err),
             "verify" => maintain::run_on(maintain::Verb::Verify, &all, t, &mut out, &mut err),

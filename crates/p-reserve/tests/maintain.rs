@@ -1,8 +1,11 @@
-#![cfg(feature = "engine-tests")]
+#![cfg(all(feature = "engine-tests", not(target_os = "macos")))]
 //! Built only with the engine and its test helper: `cargo test -p p-reserve --features engine-tests`.
 //!
 //! `preserve prune`, `check` and `verify` as processes, each in a temporary directory of its own, against a
 //! repository the test makes with `preserve reprovision` and fills with `preserve run`.
+
+// Its configuration names a `[[target]]`, which a Mac's preserve refuses: there the verbs are tested through the
+// site's side (`src/site_tests.rs`).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

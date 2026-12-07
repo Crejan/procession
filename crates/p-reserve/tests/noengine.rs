@@ -1,6 +1,8 @@
-#![cfg(not(feature = "engine-rustic"))]
+#![cfg(all(not(feature = "engine-rustic"), not(target_os = "macos")))]
 //! A build without the repository engine says so plainly: a named outcome and
 //! exit code 3, never a panic, and the catalog does not claim the verbs.
+
+// Not on a Mac: its configuration names a `[[target]]`, which a Mac's preserve refuses.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -298,11 +298,18 @@ pub(crate) fn run_words(stopped: &Stopped) -> String {
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
-    run_on(verb, args, &Targets::of_this_system(), out, err)
+    run_on(verb, args, &Targets::of_this_system(), Machine::system, out, err)
 }
 
-/// [`run`] on a system whose targets come from `from`.
-pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
+/// [`run`] on a system whose targets come from `from`; `machine` is asked where a backup needs it.
+pub(crate) fn run_on(
+    verb: Verb,
+    args: &[&str],
+    from: &Targets,
+    machine: fn() -> Machine,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     let options = match parse(verb, args) {
         Ok(options) => options,
         Err(message) => {
@@ -311,7 +318,7 @@ pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl W
         }
     };
     let result = match verb {
-        Verb::Run => backups(&options, from, &Machine::system(), out, err),
+        Verb::Run => backups(&options, from, &machine(), out, err),
         Verb::Reprovision => reprovision(&options, from, out, err),
     };
     match result {
