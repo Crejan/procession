@@ -969,9 +969,14 @@ on the node ("By hand, on the node", below).
 In the Linux archive: the binaries `player`, `page` and `preserve` under
 `bin`, the unit files, drop-ins and examples under `contrib`, one directory
 per crate (`p-layer`, `p-age`, `p-act`), `BUILD-INFO` with the commit, and a
-`SHA256SUMS` of its content. `preserve` is built without its engine and
-ships with nothing under `contrib`; no step of this page installs it. The
-archive's `player` is built with the feature `service`, so it carries
+`SHA256SUMS` of its content. `preserve` is built with its repository engine
+(`BUILD-INFO` has the line
+`binary: preserve (package p-reserve, features: engine-rustic)`) and ships
+with nothing under `contrib`; no step of this page installs it. For a
+repository over SFTP a host needs `/usr/bin/ssh` (Debian's `openssh-client`).
+The binaries are x86_64, the one architecture a release builds for Linux, and
+link the glibc of Debian 13 (2.41): there is no arm64 and no musl archive.
+The archive's `player` is built with the feature `service`, so it carries
 `player service` (`BUILD-INFO` has the line
 `binary: player (package p-layer, features: service)`); the archive's
 p-layer directory under `contrib` holds `player.json` and the units of the service and its renewal with
@@ -1184,10 +1189,8 @@ the commit brought in as a git bundle), by the script the release workflow
 runs in that image, `ci/package/build-in-container.sh`
 (`ci/package/README.md`).
 
-**Written from the scripts, never run.** Until the workflow's Linux job
-has run, a run of this recipe is the first build of this code for x86-64
-Linux at all: a compile error or an assumption that fails there is to be
-reported, not worked around. The workspace tests run before the archive is
+**Written from the scripts, never run.** A compile error or an assumption
+that fails there is to be reported, not worked around. The workspace tests run before the archive is
 made; a red test means no archive.
 
 1. On the Mac, in the checkout of this repository that is at the commit to
@@ -2294,6 +2297,11 @@ built from (section 4).
   takes, a build under a `DEVELOPER_DIR` that `xcode-select` does not name,
   the licence command, `gh release view` with the fields the script asks
   for, the release `mac-unsigned-<tag>`.
+- `preserve` with its engine in the release (section 4): `package.sh` made
+  the x86_64 archive with it on Debian 13 outside the release container on
+  2026-12-07 (`ci/package/README.md`, "What has run"). The workflow has not
+  built it, it has not run on a host or on a distribution other than Debian
+  13, and the workflow runs none of the engine's tests.
 - The way by hand on the node (section 4), and with it
   `ci/package/build-in-container.sh`: written from the scripts, never run
   on Linux.

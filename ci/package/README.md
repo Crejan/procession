@@ -32,12 +32,15 @@ sh ci/package/package.sh --help
 ## Where it runs
 
 On a Linux machine or a Mac of the target architecture, in a checkout of
-the commit, with a Rust toolchain (1.91 or later), a C compiler (`ring` and
-`libsqlite3-sys` compile C), `git`, `tar`, `gzip` and `sha256sum` or
+the commit, with a Rust toolchain (1.91 or later), a C compiler (`ring`,
+`libsqlite3-sys` and, for the engine of `preserve` on Linux, `aws-lc-sys` and
+`zstd-sys` compile C), `git`, `tar`, `gzip` and `sha256sum` or
 `shasum`. It does not cross-build: the archive's name carries the system and
 the architecture of the machine the script ran on (`uname -s`, `uname -m`).
-Build the Linux archive on the distribution the hosts run (Debian 13),
-since the binaries link against that machine's libc. On a Mac it needs
+Build the Linux archive on Debian 13, since the binaries link against that
+machine's libc: the archive of a release links the glibc of Debian 13, 2.41,
+and is not claimed to run on an older one. A release builds Linux for one
+architecture, x86_64: there is no arm64 and no musl archive. On a Mac it needs
 Xcode selected as well (`xcodebuild -version` must answer; with only the
 Command Line Tools selected the script stops), because `BUILD-INFO` names
 it.
@@ -55,10 +58,9 @@ packages, and a red test means no archive. The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
 
-**No check of this repository has ever built for x86-64 Linux.** Every
-Linux build so far ran in the container of `ci/linux` on aarch64. The
-workflow's Linux job is the first to test on x86-64 before it packages; it
-has not run yet.
+The container run of `ci/linux` on a Mac is aarch64, so its archive is not
+the release's. The workflow in its present form has not run
+(`doc/mvp-install.md`, section 15).
 
 On a system that is neither Linux nor darwin the script stops. `--any-os`
 is for trying the script itself there; the Linux sets apply and the
@@ -84,8 +86,8 @@ archive's name says the system.
   from cargo's own messages of the build, and each binary is built by its
   own cargo call, so that no package's features reach another's build.
   `testing` and `engine-tests` are p-reserve's test features; `testing`
-  writes repositories. `engine-rustic` is not refused: it stays out of the
-  archive because the `preserve` entry does not name it.
+  writes repositories. `engine-rustic` is no test feature and is not
+  refused: the Linux `preserve` is built with it.
 
 ## What is built
 
@@ -101,7 +103,7 @@ archive's name says the system.
 | `p-usher` | p-usher | default | `p-usher.service`, `p-usher.toml` |
 | `place` | p-lace | default | `p-lace.service`, `p-lace-host.service`, `p-lace-sudoers.example` |
 | `plumber` | p-lumber | default | |
-| `preserve` | p-reserve | default, so without its engine (`engine-rustic`) | nothing |
+| `preserve` | p-reserve | Linux: `engine-rustic`, its repository engine; darwin: default, so without it | nothing |
 
 The default set per system:
 
@@ -110,9 +112,13 @@ The default set per system:
 | linux | `player`, `page`, `preserve`: what the guests of the first installation run, and `preserve` | every binary of the table |
 | darwin | `pledge`, `pact`, `preserve`: what the person's Mac runs | the default set only |
 
-The `preserve` of an archive answers `snapshots`, `ls` and `restore` with
-"no repository engine" and exit code 3, and its `catalog --format json`
-marks them as not implemented. Each build is
+The `preserve` of the Linux archive has its engine (`rustic_core`) and opens
+a repository; for a `[target.sftp]` the host needs `/usr/bin/ssh` (Debian's
+`openssh-client`). The one of the darwin archive answers `snapshots`, `ls`
+and `restore` with "no repository engine" and exit code 3, and its
+`catalog --format json` marks them as not implemented. The engine's tests are
+not in the workspace tests that run before an archive is made: they are the
+step `reserve-engine` of `ci/sweep` and `ci/linux`. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
 `PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version`,
 `player --version` and `pledge --version` report as the commit they were built
@@ -576,5 +582,23 @@ signature; the archive's `preserve catalog --format json` marked
 Run since: the choice of the release's tag, its own function on a repository
 made for it (`ci/linux/tests/run-tests.sh`).
 
+On Linux, on 2026-12-07, the tree of a05ed19 with the engine named in
+`package.sh` (Debian 13, x86_64, glibc 2.41, Rust 1.97.0, 12 processors and
+20 GiB, other builds running, load about 30):
+the default run, from an empty target with the crates fetched, made
+`procession-<commit12>-x86_64-linux.tar.gz` (21 MB) in 184 s, of which
+`preserve` with its engine 119 s. The memory of the whole run peaked at
+3.2 GB as the kernel counts it for a control group, file cache included, and
+at 2.0 GB of anonymous memory, sampled each second. The archive held
+`bin/page`, `bin/player` and `bin/preserve` (44 MB) and the `contrib` files of
+the first two, both digest files checked, and `BUILD-INFO` named
+`engine-rustic` for `preserve`. The three binaries need `libc`, `libm`,
+`libgcc_s` and the loader, and ask for no glibc symbol newer than 2.39
+(`objdump -T`). The packaged `preserve` ran against a new repository on a
+local disk: `reprovision`, `run` of a tree and of a dump, `snapshots`, `ls`,
+`restore`, `verify` with `--register`, `check`, `prune`, `health`, and
+`reprovision` restoring and loading the dump. Not run: it over SFTP, on a host
+or on another distribution.
+
 Not run: `build-in-container.sh` (only `sh -n`, shellcheck and its
-refusals on a Mac), the workflow, and this script on Linux.
+refusals on a Mac) and the workflow in its present form.

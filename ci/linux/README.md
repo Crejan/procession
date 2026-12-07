@@ -222,7 +222,7 @@ Mac that is busy (the same cold build took 8.5 times as long on a busy day):
 | `admin-undo`, `stage-a2`, `stage-a-undo`, `prepare` | seconds | 10 min |
 | `syslog`, `unpack`, `collect` | seconds | 5 min |
 | `fetch` | (not measured apart) | 30 min |
-| `package` (a release build from nothing) | 165 s on the Mac, from cold | 60 min |
+| `package` (a release build from nothing) | 165 s on the Mac, from cold, before any archive had an engine; 184 s on x86_64 Linux with 12 processors, `preserve`'s engine included, outside this container | 60 min |
 | `image` (the image built from nothing; usually cached) | (not measured) | 60 min |
 | `start`, `copy-in`, `copy-out`, `cleanup` | seconds | 10 min |
 

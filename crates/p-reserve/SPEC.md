@@ -236,7 +236,9 @@ it for the time being. The ledger stays preserve's own file.
 
 The engine is a cargo feature, `engine-rustic` of `p-reserve` (and of
 `p-reserve-core`), off by default: `rustic_core` and `rustic_backend` are about
-500 crates and minutes of build. A build without it still has everything else
+500 crates and minutes of build. The Linux release archive builds preserve with
+it, the darwin archive without it
+([packaging](../../ci/package/README.md)). A build without it still has everything else
 (core, ledger, health, freshness, configuration); `snapshots`, `ls` and
 `restore` then fail with the outcome `not-run` and the words "this build has no
 repository engine", exit 3, and `preserve catalog` does not mark them
