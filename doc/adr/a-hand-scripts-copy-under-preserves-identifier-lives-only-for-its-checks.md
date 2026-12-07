@@ -2,15 +2,22 @@
 id: a-hand-scripts-copy-under-preserves-identifier-lives-only-for-its-checks
 title: A hand script's copy signed under preserve's identifier gets no more than the installed preserve, is removed at every end of its script, and never leaves the operator's Mac; the window it opens is the identity's known limit
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # A hand script's copy signed under preserve's identifier gets no more than the installed preserve, is removed at every end of its script, and never leaves the operator's Mac; the window it opens is the identity's known limit
 
+Accepted on 2026-12-07 by the mayor, option B, as working out the accepted
+records within the limit they name (row 6 of
+[`keys-on-a-mac`](../../crates/p-ledge/doc/keys-on-a-mac.md)); the two checks
+under "Checks" are durable. Built with the acceptance, beyond what the context
+below found: `bound-run.sh` kept its copy where its clean-up gave up early or
+was interrupted, and removes it first now; the session names the work
+directory of `sftp-run.sh` too, which holds no such copy.
+
 Sources are `path:line` on procession `agent/main` at `cad5d4c`, and, for
 the hand script of preserve's first backup and its tool, on `e5767f3`, which
 had not landed when this draft was written. Nothing was built or run for it.
-Nothing of it has run on a Mac.
 
 ## Context
 

@@ -2,7 +2,8 @@
 # The verdicts and the cleaning up of bound-run.sh, against stand-ins for pledge, its record, the tool and the tools of
 # macOS. It runs on Linux. It shows nothing of XPC, of a signature or of macOS. It shows that the script says DIFFERS
 # where another program is served, also one that became preserve by exec, that nothing counts without the control, that a
-# copy without the hardened runtime is never run, and that the launch agent it stops is continued.
+# copy without the hardened runtime is never run, that the launch agent it stops is continued, and that its signed copies
+# are gone however the run ends (hand_copy_under_preserves_identifier_is_removed_at_every_end).
 #   sh crates/p-ledge/mac/hand-test/tests/bound-run-test.sh
 set -u
 LC_ALL=C
@@ -31,11 +32,13 @@ C12=$(git -C "$T/repo" rev-parse --short=12 HEAD)
 tool() { cat > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/$1"; }
 # The tool: what it is signed as is its name. A served request is a line of the record. Files "$STUBS/serves-NAME" and
 # "$STUBS/serves-exec" break the property; "$STUBS/deaf" serves nobody; "$STUBS/die" ends the script under test while the
-# agent is stopped.
+# agent is stopped; "$STUBS/signal" is sent to it at the control, and to the tool as a terminal would.
 cat > "$STUBS/drive" <<'STUB'
 #!/bin/sh
 me=${0##*/} team=$1 verb=$2 ns=$3
 echo "$me $verb" >> "$STUBS/calls"
+ls "${0%/*}" > "$STUBS/copies-then"
+if [ -e "$STUBS/signal" ]; then kill -"$(cat "$STUBS/signal")" "$(cat "$STUBS/script.pid")"; kill -"$(cat "$STUBS/signal")" $$; fi
 enter() { echo "now #1 signing-request refused (key-not-offered) program=signed:$team:de.c-it-work.procession.preserve sshsig namespace=$ns" >> "$STUBS/record"; }
 if [ "$verb" = send-then-exec ]; then
   [ ! -e "$STUBS/die" ] || { kill -9 "$PPID"; exit 0; }
@@ -74,9 +77,19 @@ tool launchctl <<'STUB'
 echo "launchctl $*" >> "$STUBS/calls"
 case "$1 ${2:-}" in
   "kill SIGSTOP") : > "$STUBS/stopped" ;;
-  "kill SIGCONT") rm -f "$STUBS/stopped" ;;
+  "kill SIGCONT") [ ! -e "$STUBS/no-cont" ] || exit 1; rm -f "$STUBS/stopped" ;;
 esac
 STUB
+# pkill: "$STUBS/signal-at-clean-up" sends TERM to the script as it begins to clean up.
+cat > "$STUBS/bin/pkill" <<STUB
+#!/bin/sh
+case "\$*" in
+  *pledge-bound-hand-test/bin/*)
+    if [ -e "\$STUBS/signal-at-clean-up" ]; then rm "\$STUBS/signal-at-clean-up"; kill -TERM "\$(cat "\$STUBS/script.pid")"; fi ;;
+esac
+exec $(command -v pkill) "\$@"
+STUB
+chmod 755 "$STUBS/bin/pkill"
 tool security <<'STUB'
 #!/bin/sh
 echo '  1) 0123456789012345678901234567890123456789 "Developer ID Application: A Person (ABCDE12345)"'
@@ -102,9 +115,9 @@ export PATH
 
 # go ARGUMENTS...: one run under limits of the kernel; RC, its output in $T/out.
 go() {
-  rm -f "$STUBS/calls" "$STUBS/record" "$STUBS/stopped"
+  rm -f "$STUBS/calls" "$STUBS/record" "$STUBS/stopped" "$STUBS/copies-then"
   (ulimit -t 60; ulimit -f 20000
-   HOME=$T/home TMPDIR=$T/tmp sh "$REPO/bound-run.sh" --any-os --pledge "$STUBS/bin/pledge" --preserve "$STUBS/bin/preserve" \
+   HOME=$T/home TMPDIR=$T/tmp sh -c 'echo $$ > "$STUBS/script.pid"; exec sh "$@"' sh "$REPO/bound-run.sh" --any-os --pledge "$STUBS/bin/pledge" --preserve "$STUBS/bin/preserve" \
      --log "$T/log" "$@") < /dev/null > "$T/out" 2>&1
   RC=$?
 }
@@ -155,6 +168,33 @@ check "a run killed while the agent is stopped leaves it stopped" '[ "$RC" != 0 
 (HOME=$T/home TMPDIR=$T/tmp sh "$REPO/bound-run.sh" --undo --preserve "$STUBS/bin/preserve") > "$T/out" 2>&1
 RC=$?
 check "--undo continues it and removes the copies" '[ "$RC" = 0 ] && nothing_left'
+
+# -- every end ---------------------------------------------------------------------------------------------------------------------
+NAME=hand_copy_under_preserves_identifier_is_removed_at_every_end
+W=$T/tmp/pledge-bound-hand-test
+was_there() { grep -qx drive-preserve "$STUBS/copies-then"; }
+no_copy_left() { [ ! -e "$W/bin" ] && ! pgrep -f "$W/bin/" > /dev/null 2>&1; }
+: > "$STUBS/deaf"
+go
+rm "$STUBS/deaf"
+check "$NAME: a stop" '[ "$RC" = 1 ] && said "STOP:" && was_there && no_copy_left'
+for signal in INT TERM HUP; do
+  echo "$signal" > "$STUBS/signal"
+  go
+  rm "$STUBS/signal"
+  check "$NAME: $signal" '[ "$RC" = 1 ] && ! said "ok      the control" && was_there && no_copy_left && nothing_left'
+done
+: > "$STUBS/signal-at-clean-up"
+go
+check "$NAME: TERM during the clean-up of a good run" '[ ! -e "$STUBS/signal-at-clean-up" ] && was_there && no_copy_left && nothing_left'
+: > "$STUBS/no-cont"
+go
+check "$NAME: an agent that cannot be continued keeps the rest, not the copies" \
+  '[ "$RC" = 1 ] && said "STOP: cannot continue" && [ -f "$W/agent.stopped" ] && was_there && no_copy_left'
+rm "$STUBS/no-cont"
+(HOME=$T/home TMPDIR=$T/tmp sh "$REPO/bound-run.sh" --undo --preserve "$STUBS/bin/preserve") > "$T/out" 2>&1
+RC=$?
+check "--undo takes the rest" '[ "$RC" = 0 ] && nothing_left'
 
 if [ "$FAILS" = 0 ]; then echo "bound-run-test: all as expected"; exit 0; fi
 echo "bound-run-test: $FAILS failed"

@@ -1,10 +1,12 @@
 #!/bin/sh
 # first-backup-run.sh against stand-ins for preserve, pledge and the tools of macOS. It runs on Linux and shows nothing of
 # a Mac: the stand-ins do not model preserve or pledge, so what the script judges here means nothing. It shows that the
-# script runs through every property without a shell error, and three things it must hold whatever happens:
+# script runs through every property without a shell error, and four things it must hold whatever happens:
 #   - the repository password it has preserve show reaches the terminal and no file;
 #   - what it moved aside is back after a run, and after --undo of a killed run;
-#   - it prunes nothing where the repository holds a backup that is not its own.
+#   - it prunes nothing where the repository holds a backup that is not its own;
+#   - the copy it signed under preserve's identifier is gone however the run ends
+#     (hand_copy_under_preserves_identifier_is_removed_at_every_end).
 #   sh crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh
 # FIRST_TEST_SH names another shell to run the script with (`bash --posix` is nearer to the sh of a Mac).
 set -u
@@ -106,6 +108,12 @@ stub "$STUBS/probe" <<'STUB'
 case "$1" in
   ask-target) echo "not answered: Invalid"; exit 3 ;;
   list)
+    # "$T/signal" is sent to the script under test while this copy is there, and to the copy as a terminal would.
+    if [ -e "$T/signal" ]; then
+      ls "${0%/*}" > "$T/copies-then"
+      kill -"$(cat "$T/signal")" "$PPID"
+      kill -"$(cat "$T/signal")" $$
+    fi
     shift 6
     echo "logged in"
     for dir in "$@"; do
@@ -128,7 +136,15 @@ case "$1" in
   bootout) rm -f "$T/loaded/${2##*/}" ;;
 esac
 STUB
-printf '#!/bin/sh\n[ "$1" != --display ] || echo "CodeDirectory flags=0x10000(runtime)" >&2\n' > "$STUBS/codesign"
+# codesign: with "$T/sign-fails" the copy under preserve's identifier is signed and codesign then fails.
+stub "$STUBS/codesign" <<'STUB'
+#!/bin/sh
+for file; do :; done
+if [ "$1" = --display ]; then echo "CodeDirectory flags=0x10000(runtime)" >&2
+elif [ -e "$T/sign-fails" ]; then
+  case $file in */probe-preserve) ls "${file%/*}" > "$T/copies-then"; exit 1 ;; esac
+fi
+STUB
 for tool in security tmutil sw_vers nc ssh; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/$tool"; done
 printf '#!/bin/sh\necho "$T/darwin/"\n' > "$STUBS/getconf"
 printf '#!/bin/sh\necho "Now drawing from AC Power"; echo " -InternalBattery-0 100%%"\n' > "$STUBS/pmset"
@@ -230,6 +246,28 @@ printf '%064d /Users/noa/Documents\n' 98 >> "$T/snapshots"
 of_mine --only pruned
 check "with a backup that is not its own it prunes nothing" '! grep -q "^preserve prune" "$CALLS"'
 check "and says the property is not shown" 'grep -q "^pruned: not shown$" "$(record)"'
+
+echo "-- every end"
+NAME=hand_copy_under_preserves_identifier_is_removed_at_every_end
+was_there() { grep -qx probe-preserve "$T/copies-then"; }
+no_copy_left() { [ -z "$(find "$TMPDIR" "$T/darwin" -name 'probe-*')" ] && [ ! -e "$TMPDIR/preserve-first-backup-hand-test" ]; }
+seed
+rm -f "$T/copies-then"
+: > "$T/sign-fails"
+of_mine --only account
+RC=$?
+rm "$T/sign-fails"
+check "$NAME: a stop" '[ "$RC" = 1 ] && grep -q "STOP: codesign did not sign probe-preserve" "$T/out" && was_there && no_copy_left'
+# `timeout` runs the script in a group of its own: the signals come from the copy, the script's child.
+for signal in INT TERM HUP; do
+  seed
+  rm -f "$T/copies-then"
+  echo "$signal" > "$T/signal"
+  of_mine --only account
+  RC=$?
+  rm "$T/signal"
+  check "$NAME: $signal" '[ "$RC" = 1 ] && grep -q "^INTERRUPTED$" "$T/out" && was_there && no_copy_left && as_before'
+done
 
 echo
 if [ "$FAILS" = 0 ]; then echo "all passed"; exit 0; fi

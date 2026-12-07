@@ -26,7 +26,9 @@
 # --log                default ~/procession-archives/hand-checks/bound-<time>.log
 # --work               default ${TMPDIR:-/tmp}/pledge-bound-hand-test (the name must end so)
 # --pledge, --preserve, --any-os   for the test of this script (tests/bound-run-test.sh) alone
-# It removes its copies and its directories at its end; --undo does so for a run that was killed.
+# It removes its copies and its directories at every end, also a stopped or interrupted one; --undo does so for a run that
+# was killed. The signed copies go first, also where the rest cannot be cleaned up
+# (../../../../doc/adr/a-hand-scripts-copy-under-preserves-identifier-lives-only-for-its-checks.md).
 # Exit code: 0 every check as expected, or the undo is done; 1 a check differed or something is left; 2 it could not start.
 set -u
 umask 077
@@ -81,6 +83,9 @@ clean_up() {
     echo "$WORK exists and was not made by this script; left alone" >&2
     return 1
   fi
+  # The signed copies go first: what cannot be cleaned up below leaves none of them behind.
+  pkill -9 -f "$WORK/bin/" 2>/dev/null
+  rm -rf "${WORK:?}/bin"
   if [ -f "$WORK/agent.stopped" ]; then
     # An agent that is no longer loaded (the package was removed) has nothing stopped.
     if ! launchctl kill SIGCONT "$AGENT" 2>/dev/null && launchctl print "$AGENT" >/dev/null 2>&1; then
@@ -93,7 +98,6 @@ clean_up() {
     p=$(cat "$WORK/exec.pid")
     if became_preserve "$p"; then kill -9 "$p" 2>/dev/null; fi
   fi
-  pkill -9 -f "$WORK/bin/" 2>/dev/null
   if [ -f "$WORK/short.dir" ]; then
     d=$(cat "$WORK/short.dir")
     case $d in
@@ -125,7 +129,8 @@ done
 mkdir -p "$WORK/bin" || exit 2
 : >"$WORK/.made-by-bound-run"
 WORK=$(cd "$WORK" && pwd -P) || exit 2
-trap 'clean_up' EXIT
+# A second signal does not break the clean-up off.
+trap 'trap "" HUP INT TERM; clean_up' EXIT
 trap 'exit 1' HUP INT TERM
 [ -n "$TARGET" ] || TARGET=$WORK/target
 if [ -z "$IDENTITY" ] || [ -z "$TEAM" ]; then
@@ -283,6 +288,7 @@ kill -9 "$SERVE" 2>/dev/null
 wait "$SERVE" 2>/dev/null
 
 note "the record of your pledge has the refused requests of this run, namespace $NS-*"
+trap '' HUP INT TERM
 trap - EXIT
 if clean_up; then say "ok      nothing of the run is left"; else say "DIFFERS something of the run is left: sh crates/p-ledge/mac/hand-test/bound-run.sh --undo"; FAILED=1; fi
 

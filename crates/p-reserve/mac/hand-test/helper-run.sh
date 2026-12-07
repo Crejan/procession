@@ -14,6 +14,7 @@
 # hash of the Developer ID Application identity (`security find-identity -v -p codesigning`):
 #   sh crates/p-reserve/mac/hand-test/helper-run.sh --commit COMMIT --team TEAM --identity IDENTITY [--uninstall] [--work DIR] [--log FILE] [--target-dir DIR]
 #   sh crates/p-reserve/mac/hand-test/helper-run.sh --undo [--work DIR]
+# HELPER_TEST_ROOT is for its test (tests/helper-run-test.sh) alone.
 # --uninstall  also runs H10: `sudo sh /usr/local/libexec/pledge/uninstall.sh`, which takes the WHOLE package away (pledge too);
 #              install it again afterwards. Without it H10 is not run and the run says so.
 # --work       default ${TMPDIR:-/tmp}/preserve-helper-hand-test (the name must end so): builds, copies, config.
@@ -26,10 +27,15 @@
 # Unix socket's path is at most 103 bytes on a Mac and WORK is too long for it, so the socket is in a short directory
 # /tmp/preserve-helper-sock-*, which the run removes after H8.
 #
-# What a run leaves behind when it ends well: WORK (removed by --undo), and one entry in System Settings, Privacy and
-# Security, Full Disk Access for $WORK/bin/preserve, which you remove by hand there (the script cannot). Everything it makes
-# outside WORK is named in the log and removed again by the run or by --undo: a snapshot of its own, /private/var/tmp/
-# preserve-helper-hand-test-* and the socket's directory. It removes no snapshot but the two it made, by exact name.
+# The signed copies in $WORK/bin live only for the run: it removes them, and ends what runs from them, at every end, a
+# failed step, Ctrl-C and a closed Terminal included
+# (../../../../doc/adr/a-hand-scripts-copy-under-preserves-identifier-lives-only-for-its-checks.md). A power loss or kill -9
+# leaves them; --undo removes them then.
+# What a run leaves behind when it ends well: WORK without those copies (removed by --undo), and one entry in System
+# Settings, Privacy and Security, Full Disk Access for $WORK/bin/preserve, which you remove by hand there (the script
+# cannot). Everything it makes outside WORK is named in the log and removed again by the run or by --undo: a snapshot of
+# its own, /private/var/tmp/preserve-helper-hand-test-* and the socket's directory. It removes no snapshot but the two it
+# made, by exact name.
 # Exit code: 0 every check as expected, or the undo is done; 1 a check differed or something is left; 2 it could not start.
 set -u
 umask 022
@@ -150,6 +156,18 @@ mkdir -p "$WORK/tmp" "$WORK/bin" || exit 2
 WORK=$(cd "$WORK" && pwd -P) || exit 2
 [ -n "$TARGET" ] || TARGET=$WORK/target
 : >"$WORK/.made-by-helper-run"
+# $WORK/bin/ as pkill reads it, an extended regular expression: a Mac's $TMPDIR can hold a `+`.
+BIN_RE=$(printf '%s' "$WORK/bin/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
+# The end of every run: no signed copy outlives it. What runs from them ends first (a hold, the daemon of H8); a second
+# signal does not break this off.
+remove_copies() {
+  trap '' HUP INT TERM
+  pkill -9 -f "$BIN_RE" 2>/dev/null
+  rm -rf "${WORK:?}/bin"
+  [ ! -e "$WORK/bin" ] || echo "STILL THERE: $WORK/bin; then: sh $0 --undo" >&2
+}
+trap remove_copies EXIT
+trap 'exit 1' HUP INT TERM
 : >"$LOG" || exit 2
 
 FAILED=0
@@ -206,7 +224,7 @@ check "no change to crates or Cargo.lock in the checkout" "$([ -z "$DIRTY" ] && 
 command -v cargo >/dev/null 2>&1 || stop "no cargo on the path; install the Rust toolchain of the workspace"
 sudo -v || stop "sudo is needed"
 for f in "$HELPER" "$PLIST" /usr/local/bin/preserve; do
-  check "$f is installed" "$([ -f "$f" ] && echo 0 || echo 1)" "not there: install the signed package first"
+  check "$f is installed" "$([ -f "${HELPER_TEST_ROOT:-}$f" ] && echo 0 || echo 1)" "not there: install the signed package first"
 done
 [ "$FAILED" = 0 ] || stop "the signed package of a release is not installed"
 codesign --display --verbose=4 "$HELPER" >"$WORK/helper.sig" 2>&1

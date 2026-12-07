@@ -17,6 +17,9 @@
 # Exit code: 0 every part this session runs for what is owed went as expected, or nothing is owed, or the undo or the list is
 # done (the list and the record name what is owed and no part of this session shows); 1 a part differed or was not run, or
 # something is left; 2 it could not start.
+# Where a work directory of a hand script is left on the Mac, the last lines of the session name each, with the command
+# that removes it: of a session, of a refusal and of --undo (a power loss or kill -9 leaves a script's signed copies in
+# its work directory, doc/adr/a-hand-scripts-copy-under-preserves-identifier-lives-only-for-its-checks.md).
 #
 # With --rc 2, preserve's first backup and restore (crates/p-reserve/mac/hand-test/first-backup-run.sh) runs against the
 # person's own pledge, not against directories of a test: before the session, that person has set pledge up from the site's
@@ -56,7 +59,24 @@ usage, from the root of the checkout on the release candidate:
 USAGE
 }
 
-refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
+# The work directories of the hand scripts that have one in the temporary directory, by the names the scripts give them.
+tmp=${TMPDIR:-/tmp}
+HELPER_WORK=${tmp%/}/preserve-helper-hand-test
+SFTP_WORK=${tmp%/}/preserve-sftp-hand-test
+BOUND_WORK=${tmp%/}/pledge-bound-hand-test
+FIRST_WORK=${tmp%/}/preserve-first-backup-hand-test
+# work_dir_left DIR SCRIPT: where DIR is there, a line with it and the command of SCRIPT that removes it.
+work_dir_left() {
+  [ ! -e "$1" ] || printf 'LEFT: %s ; remove it with: sh "%s" --undo\n' "$1" "$2"
+}
+work_dirs_left() {
+  work_dir_left "$HELPER_WORK" "$RESERVE_HAND/helper-run.sh"
+  work_dir_left "$SFTP_WORK" "$RESERVE_HAND/sftp-run.sh"
+  work_dir_left "$BOUND_WORK" "$PLEDGE_HAND/bound-run.sh"
+  work_dir_left "$FIRST_WORK" "$RESERVE_HAND/first-backup-run.sh"
+}
+
+refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; work_dirs_left >&2; exit 2; }
 
 MODE=run RC_NO=1 RECORDS='' ANY_OS=0
 while [ "$#" -gt 0 ]; do
@@ -300,10 +320,6 @@ print_list() {
 }
 
 # -- what is left --------------------------------------------------------------------------------------------------------------
-tmp=${TMPDIR:-/tmp}
-HELPER_WORK=${tmp%/}/preserve-helper-hand-test
-SFTP_WORK=${tmp%/}/preserve-sftp-hand-test
-BOUND_WORK=${tmp%/}/pledge-bound-hand-test
 # left: each thing a part has left, one a line. The VPN run is no part of this session.
 left() {
   for name in package setup installed-approval first-approval window identity control pty; do
@@ -313,6 +329,7 @@ left() {
   [ ! -e "$SFTP_WORK" ] || printf '%s\n' "$SFTP_WORK"
   [ ! -e "$BOUND_WORK" ] || printf '%s\n' "$BOUND_WORK"
   [ ! -e "$RECORDS/first-backup.state" ] || printf '%s\n' "$RECORDS/first-backup.state"
+  [ ! -e "$FIRST_WORK" ] || printf '%s\n' "$FIRST_WORK"
 }
 # keys_left: a run's keys are in the package's key holder: only the installed package can retire them.
 keys_left() {
@@ -331,7 +348,7 @@ undo_unattended() {
   [ ! -e "$HELPER_WORK" ] || sh "$RESERVE_HAND/helper-run.sh" --undo
   [ ! -e "$SFTP_WORK" ] || sh "$RESERVE_HAND/sftp-run.sh" --undo
   [ ! -e "$BOUND_WORK" ] || sh "$PLEDGE_HAND/bound-run.sh" --undo
-  [ ! -e "$RECORDS/first-backup.state" ] || sh "$RESERVE_HAND/first-backup-run.sh" --undo
+  if [ -e "$RECORDS/first-backup.state" ] || [ -e "$FIRST_WORK" ]; then sh "$RESERVE_HAND/first-backup-run.sh" --undo; fi
 }
 
 # undo_all: the undo of every part that left something; retiring keys and removing the package need the person. The
@@ -360,6 +377,7 @@ if [ "$MODE" = undo ]; then
   if [ -z "$(left)" ]; then echo "nothing is left of any part"; exit 0; fi
   echo "STILL THERE:"
   left
+  work_dirs_left
   exit 1
 fi
 
@@ -563,12 +581,13 @@ finish_record() {
   fi
 }
 
-# leave CODE: the last line is the record's path.
+# leave CODE: the last line is the record's path; where a work directory of a hand script is left, a line for each after it.
 leave() {
   trap - EXIT
   rm -rf "${WORK:?}"
   say "the record, to send back:"
   say "$RECORD"
+  work_dirs_left | while IFS= read -r line; do say "$line"; done
   exit "$1"
 }
 

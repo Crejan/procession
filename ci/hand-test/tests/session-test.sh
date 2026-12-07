@@ -3,7 +3,8 @@
 # shows nothing of a Mac and nothing of the parts themselves. It shows what the driver does with them: what it owes and
 # what it skips, the order of the parts, that it never removes the package while a part's keys are left, what it writes
 # down and leaves; and, against the real scripts, that each option it passes is one they have and each line it reads is
-# one they write.
+# one they write. And session_names_a_work_directory_left: where a work directory of a hand script is there, the session's
+# last lines name it with the command that removes it.
 #   sh ci/hand-test/tests/session-test.sh
 set -u
 LC_ALL=C
@@ -80,13 +81,14 @@ case $me in
     printf '+ git -C x rev-parse HEAD\n%s\n%s\n== summary, step by step\n%s\n' "$head" "$four" 'every step as expected or to see' > "$R/$me-$stamp-$phase.log" ;;
   pty) printf 'HEAD: %s\n== summary\n%s\n' "$head" "$good" > "$R/pty-$stamp.log" ;;
   bound)
+    if [ "$undo" = 1 ]; then [ -e "$HOME/dirs-stay" ] || rm -rf "${TMPDIR:?}/pledge-bound-hand-test"; exit 0; fi
     [ "$undo" = 1 ] || printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
   helper|sftp)
-    if [ "$undo" = 1 ]; then rm -rf "${work:?}"; exit 0; fi
+    if [ "$undo" = 1 ]; then [ -e "$HOME/dirs-stay" ] || rm -rf "${work:?}"; exit 0; fi
     mkdir -p "$work"
     printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
   first-backup)
-    if [ "$undo" = 1 ]; then rm -rf "${R:?}/first-backup.state"; exit 0; fi
+    if [ "$undo" = 1 ]; then rm -rf "${R:?}/first-backup.state"; [ -e "$HOME/dirs-stay" ] || rm -rf "${work:?}"; exit 0; fi
     { printf 'HEAD: %s\n== result\n' "$head"
       for p in $(echo "$only" | tr ',' ' '); do
         if [ "$p" = pruned ] && [ -e "$HOME/pruned-waits" ]; then echo "$p: not shown"; else echo "$p: as expected"; fi
@@ -289,6 +291,38 @@ check "what the first backup left refuses a session" '[ "$RC" = 2 ] && ! ran fir
 session "$T/yes" --undo
 check "--undo runs its undo" '[ "$RC" = 0 ] && called "first-backup --undo" || { cat "$T/out" "$CALLS"; false; }'
 
+# -- a work directory left ------------------------------------------------------------------------------------------------------
+NAME=session_names_a_work_directory_left
+# left_line DIRECTORY SCRIPT: the line the session ends with for it.
+left_line() { printf 'LEFT: %s ; remove it with: sh "%s" --undo' "$T/tmp/$1" "$REPO/$2"; }
+last_is() { [ "$(tail -n 1 "$T/out")" = "$(left_line "$@")" ]; }
+for pair in "preserve-helper-hand-test crates/p-reserve/mac/hand-test/helper-run.sh helper" \
+  "pledge-bound-hand-test crates/p-ledge/mac/hand-test/bound-run.sh bound" \
+  "preserve-first-backup-hand-test crates/p-reserve/mac/hand-test/first-backup-run.sh first-backup" \
+  "preserve-sftp-hand-test crates/p-reserve/mac/hand-test/sftp-run.sh sftp"; do
+  set -- $pair
+  dir=$1 script=$2 part_name=$3
+  fresh
+  mkdir "$T/tmp/$dir"
+  session "$T/yes" --rc 2
+  check "$NAME: $dir of an earlier run, at the refusal" '[ "$RC" = 2 ] && last_is "$dir" "$script" && [ ! -s "$CALLS" ] || { cat "$T/out"; false; }'
+  : > "$HOME_DIR/dirs-stay"
+  session "$T/yes" --undo
+  check "$NAME: $dir, after an undo that did not remove it" '[ "$RC" = 1 ] && called "$part_name --undo" && last_is "$dir" "$script" || { cat "$T/out"; false; }'
+  rm "$HOME_DIR/dirs-stay"
+  session "$T/yes" --undo
+  check "--undo removes $dir, and nothing is named" '[ "$RC" = 0 ] && [ ! -e "$T/tmp/$dir" ] && ! grep -q "^LEFT: " "$T/out" || { cat "$T/out"; false; }'
+done
+fresh
+: > "$HOME_DIR/dirs-stay"
+session "$T/yes" --rc 2
+check "$NAME: at the end of a session, after the record's path" \
+  '[ "$RC" = 1 ] && last_is preserve-sftp-hand-test crates/p-reserve/mac/hand-test/sftp-run.sh \
+    && grep -qxF "$(left_line preserve-helper-hand-test crates/p-reserve/mac/hand-test/helper-run.sh)" "$T/out" \
+    && [ -f "$(sed -n "/^the record, to send back:\$/{n;p;}" "$T/out")" ] || { cat "$T/out"; false; }'
+rm "$HOME_DIR/dirs-stay"
+rm -rf "${T:?}/tmp/preserve-helper-hand-test" "${T:?}/tmp/preserve-sftp-hand-test"
+
 # -- against the real scripts -------------------------------------------------------------------------------------------------------
 # has_option SCRIPT OPTION: the script's argument loop takes it.
 has_option() { grep -qE "^ +$2\)" "$ROOT/$1"; }
@@ -336,6 +370,10 @@ writes "$PR/first-backup-run.sh" "EVERY=\"$(sed -n 's/^FIRST_BACKUP="\(.*\)"$/\1
 writes "$PL/setup-run.sh" "mac_backup_key_is_the_enrolled_bound_key"
 writes "$PL/setup-run.sh" "name=bound_key_not_on_agent_sock"
 writes "$PL/setup-run.sh" '; person $PERSON, site $SITE, broker $BROKER, vpn $VPN, backup $BACKUP'
+writes "$PR/helper-run.sh" 'WORK%/}/preserve-helper-hand-test'
+writes "$PR/sftp-run.sh" 'WORK%/}/preserve-sftp-hand-test'
+writes "$PL/bound-run.sh" 'WORK%/}/pledge-bound-hand-test'
+writes "$PR/first-backup-run.sh" 'WORK=${tmp%/}/preserve-first-backup-hand-test'
 ok "the lines the driver reads were looked for in the real scripts"
 
 if [ "$FAILS" = 0 ]; then echo "session-test: all as expected"; exit 0; fi

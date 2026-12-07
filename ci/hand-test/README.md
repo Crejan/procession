@@ -40,7 +40,10 @@ no new run. It says for how many minutes a person is needed (estimates), asks
 once whether to go on, runs what needs nobody, rings, runs the one block that
 needs the person, and then again what needs nobody. The record,
 `session-` with the commit and the time, has each property, each step's result
-and what was not shown; its path is the last line: send that file back. The
+and what was not shown; its path is the last line: send that file back. Where a
+work directory of a hand script is left on the Mac, a line for each follows it,
+`LEFT:` with the directory and the command that removes it; a refusal and
+`--undo` end with the same lines. The
 parts' own records stay beside it, since the next session measures against them.
 The VPN profiles are not part of it: they are shown at a site's first dial.
 
@@ -48,6 +51,16 @@ A part that fails does not end the session where another can still run. Keys
 that a part could not retire keep the package installed, and the record says
 `STILL THERE`; `--undo` runs every part's undo. `ci/hand-test/tests/session-test.sh`
 tests the flow against stand-ins on any system and shows nothing of a Mac.
+
+Three parts sign test copies under preserve's identifier (the snapshot helper,
+the bound key service, preserve's first backup). They remove them at every end;
+a power loss or `kill -9` leaves them in the part's work directory, which the
+session names then
+(`doc/adr/a-hand-scripts-copy-under-preserves-identifier-lives-only-for-its-checks.md`).
+Their tests on Linux, against stand-ins:
+`crates/p-reserve/mac/hand-test/tests/helper-run-test.sh`,
+`crates/p-ledge/mac/hand-test/tests/bound-run-test.sh` and
+`crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh`.
 
 preserve's first backup and restore
 (`crates/p-reserve/mac/hand-test/first-backup-run.sh`) is the one part that runs
@@ -61,8 +74,6 @@ a backup target the session lists those properties as not shown. The part puts
 back what it changes; the repository password and the repository at the provider
 stay. Its check of the provider's snapshots needs a snapshot taken after a
 backup of an earlier run, so the first session leaves it owed.
-`crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh` runs the script
-against stand-ins on any system and shows nothing of a Mac.
 
 ## The flow tests in the sweep
 
