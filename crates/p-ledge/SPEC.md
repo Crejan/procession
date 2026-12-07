@@ -227,7 +227,14 @@ first match wins:
    code in), so a bound key of another program of the team is offered nowhere.
    The requirement language has no term for the hardened runtime: pledge also
    reads the signature of the connection's process and judges it as the rule per
-   command and peer does (section 7) before it serves a request. One message is
+   command and peer does (section 7) before it serves a request. That is a
+   reading of a process by its id, not of the message's sender: it refuses a
+   sender without the hardened runtime only while that sender is still the
+   process under the id, and an `exec` after sending passes it. p-reserve's
+   hardened runtime is a property of how it is signed. **Known limit**, as for
+   pledge towards its key holder: a copy the team's identity signs under
+   p-reserve's identifier without the hardened runtime lets code in, and with it
+   the bound key. One message is
    one SSH agent request with its length, and one reply the same; any other
    message, another user's connection and a process that fails that judgement
    end the connection with a line on the standard error. `launchd` gives the

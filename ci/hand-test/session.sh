@@ -75,7 +75,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
 # a change of theirs asks for no new run.
 PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift"
-PROPERTIES_2="helper sftp"
+PROPERTIES_2="helper sftp service agentsock"
 
 title_of() {
   case $1 in
@@ -93,6 +93,8 @@ title_of() {
     swift) echo "the Swift tests of the holder and the window" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
+    service) echo "whom pledge's bound key service serves" ;;
+    agentsock) echo "preserve's bound key, kept from agent.sock" ;;
   esac
 }
 
@@ -115,6 +117,8 @@ paths_of() {
     swift) echo "$l/mac/src $l/mac/dialog $l/mac/tests $l/mac/tools $l/mac/service $l/mac/Makefile" ;;
     helper) echo "crates/p-reserve/src/helper.rs crates/p-reserve/src/owner.rs crates/p-reserve/mac/owner.m crates/p-reserve/mac/package crates/p-reserve-core/src/snapshot crates/p-ermit/src/xpc.rs" ;;
     sftp) echo "crates/p-reserve/src crates/p-reserve/tests crates/p-reserve/mac/owner.m crates/p-reserve-core/src crates/p-reserve-core/tests" ;;
+    service) echo "$s/bound_service.rs $s/holder_xpc.rs $s/code_signature_mac.rs $s/code_identity.rs $s/control_rules.rs $s/serve.rs crates/p-ermit/src/xpc.rs crates/p-ermit/src/xpc $l/mac/service/serve.plist.in" ;;
+    agentsock) echo "$s/agent_conn.rs $s/policy.rs $s/serve.rs $s/backup.rs" ;;
   esac
 }
 
@@ -135,6 +139,8 @@ needs_of() {
     swift) echo "mac-tests every -" ;;
     helper) echo "helper checks -" ;;
     sftp) echo "sftp checks -" ;;
+    service) echo "bound checks -" ;;
+    agentsock) echo "setup agentsock -" ;;
   esac
 }
 
@@ -158,6 +164,7 @@ clean() {
     step) grep -Eq "^( *\| )?$3: as expected\$" "$1" && ! grep -Eq "^( *\| )?$3: (differs|STOP)" "$1" ;;
     phase) grep -q '^== step 4: ' "$1" && every_step "$1" ;;
     checks) grep -q '^all checks as expected, for commit ' "$1" ;;
+    agentsock) every_step "$1" && grep -q '^bound_key_not_on_agent_sock: ' "$1" ;;
     # A whole first signed run without a difference; or the run of 2026-12-06 at b7d8467, whose differences were judged
     # and are none of the key holder's.
     holder)
@@ -224,16 +231,17 @@ measure_all() {
 
 # plan: what the session runs for what is owed, and the minutes a person is needed (estimates).
 plan() {
-  SETUP=0 APPROVAL=0 HELPER=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS=''
-  if owed setup || owed backup; then SETUP=1; fi
+  SETUP=0 APPROVAL=0 HELPER=0 BOUND=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS=''
+  if owed setup || owed backup || owed agentsock; then SETUP=1; fi
+  if owed service; then BOUND=1; fi
   if owed approval; then APPROVAL=1; fi
   if owed helper; then HELPER=1; fi
   if owed look; then WINDOW_STEPS="3,6"; fi
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
   if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
   WINDOW_STEPS=${WINDOW_STEPS#,}
-  if owed package || [ "$SETUP$APPROVAL$HELPER" != 000 ]; then NEED_PKG=1; fi
-  if owed identity || owed control; then SIGNS=1; fi
+  if owed package || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ]; then NEED_PKG=1; fi
+  if owed identity || owed control || owed service; then SIGNS=1; fi
   add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
   [ "$SIGNS" = 0 ] || add "signing (if the keychain asks)" 1
@@ -262,6 +270,7 @@ print_list() {
 tmp=${TMPDIR:-/tmp}
 HELPER_WORK=${tmp%/}/preserve-helper-hand-test
 SFTP_WORK=${tmp%/}/preserve-sftp-hand-test
+BOUND_WORK=${tmp%/}/pledge-bound-hand-test
 # left: each thing a part has left, one a line. The VPN run is no part of this session.
 left() {
   for name in package setup installed-approval first-approval window identity control pty; do
@@ -269,6 +278,7 @@ left() {
   done
   [ ! -e "$HELPER_WORK" ] || printf '%s\n' "$HELPER_WORK"
   [ ! -e "$SFTP_WORK" ] || printf '%s\n' "$SFTP_WORK"
+  [ ! -e "$BOUND_WORK" ] || printf '%s\n' "$BOUND_WORK"
 }
 # keys_left: a run's keys are in the package's key holder: only the installed package can retire them.
 keys_left() {
@@ -286,6 +296,7 @@ undo_unattended() {
   [ ! -e "$RECORDS/pty.state" ] || sh "$HERE/pty-check.sh" --undo
   [ ! -e "$HELPER_WORK" ] || sh "$RESERVE_HAND/helper-run.sh" --undo
   [ ! -e "$SFTP_WORK" ] || sh "$RESERVE_HAND/sftp-run.sh" --undo
+  [ ! -e "$BOUND_WORK" ] || sh "$PLEDGE_HAND/bound-run.sh" --undo
 }
 
 # undo_all: the undo of every part that left something; retiring keys and removing the package need the person. The
@@ -348,7 +359,7 @@ fi
 
 TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0
 # The bundle first: whether preserve's key can be shown is the bundle's to say, and so what is owed.
-if owed setup || owed backup; then
+if owed setup || owed backup || owed agentsock; then
   command -v perl > /dev/null 2>&1 || refuse "perl is not installed"
   echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
   for file in "$HOME"/Downloads/*.pledge; do
@@ -358,9 +369,9 @@ if owed setup || owed backup; then
   pick "$WORK/bundles" "site bundles in Downloads" || refuse "no bundle was chosen"
   BUNDLE=$PICKED
   perl "$PLEDGE_HAND/bundle-facts.pl" "$BUNDLE" > "$WORK/facts" || refuse "$BUNDLE cannot be read as a site bundle"
-  if owed backup && ! grep -q '^backup_login ' "$WORK/facts"; then
+  if { owed backup || owed agentsock; } && ! grep -q '^backup_login ' "$WORK/facts"; then
     NO_BACKUP=1
-    OWED=$(printf '%s' "$OWED" | sed 's/ backup//')
+    OWED=$(printf '%s' "$OWED" | sed -e 's/ backup//' -e 's/ agentsock//')
   fi
 fi
 plan
@@ -548,7 +559,7 @@ build() {
   return 1
 }
 
-IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0
+IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0 BOUND_OK=0
 if [ -n "$WINDOW_STEPS" ]; then
   if build "the window" -p p-ledge --example dialog-ask; then WINDOW_OK=1; else not_run "the window" "its build failed"; fi
 fi
@@ -558,6 +569,12 @@ fi
 if [ "$HELPER" = 1 ]; then
   if build "the snapshot helper" -p p-reserve --features engine-rustic --bin preserve --example helper-drive; then HELPER_OK=1
   else not_run "the snapshot helper" "its build failed"
+  fi
+fi
+
+if [ "$BOUND" = 1 ]; then
+  if build "the bound key service" -p p-ledge --example bound-drive; then BOUND_OK=1
+  else not_run "the bound key service" "its build failed"
   fi
 fi
 
@@ -630,6 +647,17 @@ if [ "$MINUTES" != 0 ]; then
       INSTALLED=1
       ! owed package || part "the package: checks" package sh "$PLEDGE_HAND/package-run.sh" --phase checks
       installed || INSTALLED=0
+    fi
+  fi
+  # Nobody is asked anything by this part but the keychain; it needs the installed package, so it runs here. What it left
+  # is undone at once: it may be a stopped pledge serve.
+  if [ "$BOUND_OK" = 1 ]; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "the bound key service" bound sh "$PLEDGE_HAND/bound-run.sh" --team "$TEAM" --identity "$IDENTITY" \
+        --target-dir "$TARGET" --log "$RECORDS/bound-$STAMP.log"
+      [ ! -e "$BOUND_WORK" ] || part "the bound key service: undo" bound sh "$PLEDGE_HAND/bound-run.sh" --undo
+    else
+      not_run "the bound key service" "the package is not installed"
     fi
   fi
   if [ "$SETUP" = 1 ]; then

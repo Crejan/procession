@@ -65,7 +65,7 @@ case $me in
   setup)
     if [ "$undo" = 1 ]; then [ -e "$HOME/keys-stay" ] || rm -f "$R/setup.state"; exit 0; fi
     if [ -e "$HOME/keys-stay" ]; then echo "R=x" > "$R/setup.state"; exit 1; fi
-    printf 'commit of this checkout: %s\nbundle: b; person noa, site lab, broker x, vpn 0, backup 1\nmac_backup_key_is_the_enrolled_bound_key: so\n== result\n%s\n' "$head" "$good" > "$R/setup-$stamp.log" ;;
+    printf 'commit of this checkout: %s\nbundle: b; person noa, site lab, broker x, vpn 0, backup 1\nmac_backup_key_is_the_enrolled_bound_key: so\nbound_key_not_on_agent_sock: so\n== result\n%s\n' "$head" "$good" > "$R/setup-$stamp.log" ;;
   run)
     [ "$undo" = 0 ] || exit 0
     printf 'commit of the run (HEAD): %s\n== result\n  | P24: as expected\n  | P28: as expected\n  | P29: as expected\ndifferences: 0\n' "$head" > "$R/installed-approval-$stamp.log" ;;
@@ -78,6 +78,8 @@ case $me in
     [ "$phase" != check ] || four='== step 4: x'
     printf '+ git -C x rev-parse HEAD\n%s\n%s\n== summary, step by step\n%s\n' "$head" "$four" 'every step as expected or to see' > "$R/$me-$stamp-$phase.log" ;;
   pty) printf 'HEAD: %s\n== summary\n%s\n' "$head" "$good" > "$R/pty-$stamp.log" ;;
+  bound)
+    [ "$undo" = 1 ] || printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
   helper|sftp)
     if [ "$undo" = 1 ]; then rm -rf "${work:?}"; exit 0; fi
     mkdir -p "$work"
@@ -94,6 +96,7 @@ part "$PH/run.sh" run
 part "$REPO/ci/hand-test/pty-check.sh" pty
 part "$RH/helper-run.sh" helper
 part "$RH/sftp-run.sh" sftp
+part "$PH/bound-run.sh" bound
 
 g() { git -C "$REPO" -c user.email=t@example.org -c user.name=t "$@"; }
 commit() { g add -A && g commit -q -m "$1" && g tag -f release-test > /dev/null; }
@@ -162,7 +165,7 @@ check "what needs nobody, then the person's block in the designer's order, then 
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "setup --tag release-test --bundle" \
     "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "identity --phase check" "control --phase check"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
-check "the second candidate's parts are not run" '! ran helper sftp'
+check "the second candidate's parts are not run" '! ran helper sftp bound'
 check "the record is the last line, and has the parts' results" \
   '[ -f "$(record)" ] && grep -q "the setup: as expected" "$(record)" && grep -q "nothing of a part is left" "$(record)" && grep -q "the VPN profiles" "$(record)"'
 check "the record names neither the team nor the identity" '! grep -qE "ABCDE12345|0123456789012345678901234567890123456789" "$(record)"'
@@ -239,6 +242,11 @@ check "the second candidate runs sftp unattended and the helper inside the perso
   '[ "$RC" = 0 ] && order "sftp --commit" "sudo -v" "package --phase install" "helper --commit" "package --phase remove" "helper --undo" \
     || { cat "$T/out" "$CALLS"; false; }'
 check "it names the Full Disk Access entry a person removes" 'grep -q "Full Disk Access, remove the entry" "$T/out"'
+check "the bound key service runs against the installed package, before it is removed" \
+  'order "cargo build -p p-ledge --example bound-drive" "package --phase install" "bound --team ABCDE12345" "package --phase remove"'
+session "$T/yes" --rc 2 --list
+check "the records of both cover the bound key's two properties" \
+  'grep -q "covered  whom pledge.s bound key service serves: bound-" "$T/out" && grep -q "covered  preserve.s bound key, kept from agent.sock: setup-" "$T/out"'
 
 # -- against the real scripts -------------------------------------------------------------------------------------------------------
 # has_option SCRIPT OPTION: the script's argument loop takes it.
@@ -247,6 +255,7 @@ PL=crates/p-ledge/mac/hand-test PR=crates/p-reserve/mac/hand-test
 for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile --undo" "$PL/setup-run.sh --tag --bundle --undo" \
   "$PL/run.sh --installed --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
   "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
+  "$PL/bound-run.sh --team --identity --target-dir --log --undo" \
   "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo"; do
   script=${pair%% *}
   for option in ${pair#* }; do
@@ -272,11 +281,12 @@ for script in "$PL/identity-run.sh" "$PL/control-run.sh"; do
 done
 writes "ci/hand-test/pty-check.sh" 'echo "HEAD: '
 writes "ci/hand-test/pty-check.sh" "every step as expected, or to see"
-for script in "$PR/helper-run.sh" "$PR/sftp-run.sh"; do
+for script in "$PR/helper-run.sh" "$PR/sftp-run.sh" "$PL/bound-run.sh"; do
   writes "$script" "all checks as expected, for commit "
   writes "$script" 'note "HEAD:        '
 done
 writes "$PL/setup-run.sh" "mac_backup_key_is_the_enrolled_bound_key"
+writes "$PL/setup-run.sh" "name=bound_key_not_on_agent_sock"
 writes "$PL/setup-run.sh" '; person $PERSON, site $SITE, broker $BROKER, vpn $VPN, backup $BACKUP'
 ok "the lines the driver reads were looked for in the real scripts"
 

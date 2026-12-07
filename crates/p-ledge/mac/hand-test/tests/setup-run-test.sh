@@ -27,7 +27,7 @@ REAL_SLEEP=$(command -v sleep) || exit 2
 # A checkout the scripts can look at, on a commit with a release tag.
 REPO=$T/repo/crates/p-ledge
 mkdir -p "$REPO/mac/hand-test" "$REPO/doc" "$T/stubs" || exit 2
-for file in setup-run.sh vpn-run.sh found.sh setup-parts.sh bundle-facts.pl chain-pem.pl; do cp "$HAND/$file" "$REPO/mac/hand-test/"; done
+for file in setup-run.sh vpn-run.sh found.sh setup-parts.sh bundle-facts.pl chain-pem.pl agent-ask.pl; do cp "$HAND/$file" "$REPO/mac/hand-test/"; done
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one && git tag release-test
@@ -53,6 +53,12 @@ case "$1" in
   serve)
     echo "pledge: use these directories with every command: --state-dir $S --socket-dir $D"
     echo "pledge: the keys are held by the key holder built into this release, and a presence check is its prompt."
+    mkdir -p "$D"
+    rm -f "$D/agent.sock"
+    # An agent socket that lists no key and signs nothing; with a file "$STUBS/offers" it lists the key and signs.
+    perl "$STUBS/agent.pl" "$D/agent.sock" "$STUBS/offers" "$S/asked" > /dev/null 2>&1 &
+    n=0
+    until [ -S "$D/agent.sock" ] || [ "$n" -ge 20 ]; do n=$((n + 1)); sleep 1; done
     echo "pledge: serving. SSH agent socket: $D/agent.sock"
     while :; do
       if [ -e "$STUBS/ask" ]; then rm "$STUBS/ask"; sh "$STUBS/pledge-dialog"; fi
@@ -120,6 +126,8 @@ case "$1" in
         else grep -v " $3 " "$S/keys" > "$S/keys.new"; mv "$S/keys.new" "$S/keys"; fi ;;
     esac ;;
   history)
+    [ ! -e "$S/asked" ] || [ -e "$STUBS/offers" ] \
+      || echo "now #4 signing-request refused (only-over-bound-key-service) program=apple:perl sshsig namespace=bound-run-agent-sock"
     while read -r purpose _; do echo "now #1 event key-created $purpose"; done < "$S/keys"
     echo "now #2 event setup"
     [ ! -e "$S/vpn/key.pk8" ] || echo "now #3 event vpn-key-created"
@@ -139,6 +147,34 @@ case "$1" in
     echo "pledge: the profile waits in System Settings"
     : > "$STUBS/installed" ;;
 esac
+STUB
+cat > "$T/stubs/agent.pl" <<'STUB'
+use strict;
+use IO::Socket::UNIX;
+use IO::Select;
+use MIME::Base64;
+my ($path, $offers, $asked) = @ARGV;
+# It ends with the stand-in that started it, however that one was ended: a signal may be ignored here.
+my $parent = getppid;
+my $listener = IO::Socket::UNIX->new(Local => $path, Listen => 4) or die "$!";
+sub string { pack("N", length $_[0]) . $_[0] }
+my $waiting = IO::Select->new($listener);
+while (getppid == $parent) {
+    next unless $waiting->can_read(1);
+    my $client = $listener->accept or next;
+    while (read($client, my $head, 4) == 4) {
+        read($client, my $body, unpack("N", $head));
+        my $answer;
+        if (ord($body) == 11) {
+            $answer = -e $offers ? chr(12) . pack("N", 1) . string(decode_base64("AAAAbound")) . string("c") : chr(12) . pack("N", 0);
+        } else {
+            open my $mark, ">", $asked;
+            $answer = -e $offers ? chr(14) . string("s") : chr(5);
+        }
+        print $client string($answer);
+        $client->flush;
+    }
+}
 STUB
 # The window: it ends as soon as the script has said what to press.
 cat > "$T/stubs/pledge-dialog" <<'STUB'
@@ -264,6 +300,7 @@ check "the title and the labels name the backup" 'said "and the VPN key, and pre
 check "five keys retired" '[ "$(record | grep -c "the prompt names: retire the key SHA256:")" = 5 ]'
 check "nothing is left" 'nothing_left'
 check "the request names the bound key" 'said "mac_backup_key_is_the_enrolled_bound_key: the request names the key of the line \"bound\""'
+check "the bound key is not on agent.sock, and the record says why" 'said "bound_key_not_on_agent_sock: not listed, refused, and the record says only-over-bound-key-service"'
 show_on_failure "$before"
 
 echo "== setup: a request that names another key than the bound one"
@@ -275,6 +312,18 @@ printf 'y\ny\ny\n' > "$T/answers"
 go setup-run.sh "$T/answers" < /dev/null
 rm "$T/stubs/other-key"
 check "another key in the request is a difference" '[ "$RC" = 1 ] && said "differs: mac_backup_key_is_the_enrolled_bound_key: the request names"'
+check "the keys are retired nevertheless" 'nothing_left'
+show_on_failure "$before"
+
+echo "== setup: a pledge that offers preserve's bound key on agent.sock"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/noa-lab.pledge" "$T/home/Downloads/"
+: > "$T/stubs/offers"
+printf 'y\ny\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+rm "$T/stubs/offers"
+check "a pledge that offers the bound key on agent.sock is a difference" '[ "$RC" = 1 ] && said "differs: bound_key_not_on_agent_sock: agent.sock lists the key or signs with it"'
 check "the keys are retired nevertheless" 'nothing_left'
 show_on_failure "$before"
 

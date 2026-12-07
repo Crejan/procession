@@ -48,3 +48,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # Reads the VPN profile back, as a property list, to check what pledge wrote. Already in the workspace's lock file.
 quick-xml = "0.42"
+
+# The block of libxpc's calls in the hand check's tool (`examples/bound-drive.rs`). Already in the workspace's lock file.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+block2 = "0.6.2"

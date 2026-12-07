@@ -232,12 +232,20 @@ for pair in "preserve:$TARGET/debug/preserve:$PRESERVE_ID" "drive-preserve:$TARG
   "drive-other:$TARGET/debug/examples/helper-drive:$OTHER_ID"; do
   name=${pair%%:*}; rest=${pair#*:}; from=${rest%%:*}; id=${rest#*:}
   cp "$from" "$WORK/bin/$name" || stop "cannot copy $from"
-  # No --timestamp: the requirement the helper holds does not ask for one, and the test needs no network. Whether the
-  # keychain asks is up to it; this waits for the answer.
-  codesign --force --identifier "$id" --sign "$IDENTITY" "$WORK/bin/$name" </dev/null >"$WORK/sign-$name.out" 2>&1
+  # With the hardened runtime, as a release signs preserve: a copy under preserve's identifier without it takes in any
+  # program's code (DYLD_INSERT_LIBRARIES), and with it what pledge and the helper give preserve alone. No --timestamp:
+  # the requirement the helper holds does not ask for one, and the test needs no network. Whether the keychain asks is up
+  # to it; this waits for the answer.
+  codesign --force --options runtime --identifier "$id" --sign "$IDENTITY" "$WORK/bin/$name" </dev/null >"$WORK/sign-$name.out" 2>&1
   r=$?
   cat "$WORK/sign-$name.out" >>"$LOG"
   check "$name is signed under $id" "$(ret "$r")" "codesign exit code $r; the log has its words"
+  codesign --display --verbose=4 "$WORK/bin/$name" </dev/null >"$WORK/flags-$name.out" 2>&1
+  cat "$WORK/flags-$name.out" >>"$LOG"
+  if ! grep -q '^CodeDirectory .* flags=0x10000(runtime) ' "$WORK/flags-$name.out"; then
+    rm -f "$WORK/bin/$name"
+    stop "$name is not signed with the hardened runtime and nothing else; the copy is removed"
+  fi
 done
 # A copy signed by no team: the linker's ad-hoc signature is all it has.
 cp "$TARGET/debug/examples/helper-drive" "$WORK/bin/drive-unsigned" || stop "cannot copy the drive tool"

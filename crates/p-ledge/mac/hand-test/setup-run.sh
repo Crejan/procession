@@ -499,7 +499,10 @@ s_13() {
   expect_count 2 "$(w 13.presence)"
   expect_count $((2 + BACKUP)) "$(w 13.none)"
   if [ "$VPN" = 1 ]; then expect "$(w 13.vpn)"; else refuse_words "vpn     "; fi
-  [ "$BACKUP" = 0 ] || backup_key_enrolled
+  if [ "$BACKUP" = 1 ]; then
+    backup_key_enrolled
+    bound_key_kept_from_agent_sock
+  fi
   finish
 }
 # backup_key_enrolled: of what pledge keys list printed in $WORK/out, the run's own key "bound" is the key the enrolment
@@ -512,6 +515,20 @@ backup_key_enrolled() {
   if [ -z "$asked" ]; then differ "$name: the enrolment request names no backup_key"
   elif [ "$asked" != "$held" ]; then differ "$name: the request names $asked, the key \"bound\" is ${held:-not there}"
   else say "$name: the request names the key of the line \"bound\""
+  fi
+}
+# bound_key_kept_from_agent_sock: the key "bound", which backup_key_enrolled left in $held, is not listed on this run's
+# agent.sock, is not signed with there, and the record says why: a release's pledge offers it over its XPC service only.
+bound_key_kept_from_agent_sock() {
+  name=bound_key_not_on_agent_sock
+  [ -n "$held" ] || { differ "$name: there is no key \"bound\" to ask about"; return; }
+  run "perl \"\$HERE/agent-ask.pl\" \$R/run/agent.sock ${held#* } bound-run-agent-sock"
+  { [ "$RC" = 0 ] && has "listed no" && has "signed no"; } || { differ "$name: agent.sock lists the key or signs with it: $(said)"; return; }
+  run "$PLEDGE history --state-dir $R/state --socket-dir $R/run"
+  if grep -Eq 'signing-request refused \(only-over-bound-key-service\) .*namespace=bound-run-agent-sock' "$WORK/out"; then
+    say "$name: not listed, refused, and the record says only-over-bound-key-service"
+  else
+    differ "$name: the record does not say that the request was refused as only-over-bound-key-service"
   fi
 }
 s_14() {

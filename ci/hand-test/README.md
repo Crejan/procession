@@ -28,8 +28,10 @@ sh ci/hand-test/session.sh
 sh ci/hand-test/session.sh --undo
 ```
 
-`--rc 2` adds preserve on a Mac, for the second candidate. `--list` prints only
-the list and changes nothing.
+`--rc 2` adds preserve on a Mac, for the second candidate, with whom pledge's
+bound key service serves (`crates/p-ledge/mac/hand-test/bound-run.sh`, which
+asks nobody) and that preserve's bound key is not on `agent.sock` (in the
+setup). `--list` prints only the list and changes nothing.
 
 The script lists each property as owed or covered. A property is covered while
 its code is as it was at the commit of its newest clean record in

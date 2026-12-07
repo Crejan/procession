@@ -3467,6 +3467,7 @@ name = "p-ledge"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "block2",
  "libc",
  "p-act",
  "p-age",

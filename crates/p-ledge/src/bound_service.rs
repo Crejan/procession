@@ -15,7 +15,12 @@
 //! The requirement language has no term for the hardened runtime
 //! (`adr/mac-holder-binds-each-request-to-pledge.md`, "What identifies pledge"). So before a request is served, the
 //! signature of the connection's process is also read and judged as the rule per command and peer judges a program of
-//! preserve's (`control_rules.rs`). That reading is by process id and can only refuse more than the requirement does.
+//! preserve's (`control_rules.rs`). That reading is of a process by its id, not of the message's sender, and can only
+//! refuse more than the requirement does: it refuses a sender without the hardened runtime only while that sender is
+//! still the process under the id, and an `exec` after sending passes it. preserve's hardened runtime is a property of
+//! how preserve is signed (`ci/package/sign-mac.sh` stops on a signature without it). The known limit is pledge's own
+//! towards its key holder: a copy the team's identity signs under preserve's identifier without the hardened runtime
+//! lets code in, and with it the bound key.
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
