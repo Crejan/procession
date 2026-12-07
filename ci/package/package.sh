@@ -103,8 +103,9 @@ spec() {
     place) PKG=p-lace
       CONTRIB="crates/p-lace/contrib/p-lace.service crates/p-lace/contrib/p-lace-host.service crates/p-lace/contrib/p-lace-sudoers.example" ;;
     plumber) PKG=p-lumber ;;
-    # Default features, so without its engine (engine-rustic). Nothing under contrib, no keys.
-    preserve) PKG=p-reserve ;;
+    # With its repository engine (engine-rustic), without which no verb opens a repository; the darwin archive is built
+    # without it. Nothing under contrib, no keys.
+    preserve) PKG=p-reserve; [ "${SYSTEM:-}" = darwin ] || FEATURES=engine-rustic ;;
     # The root helper of a Mac: another binary of the same package, packaged for darwin only.
     preserve-helper) PKG=p-reserve ;;
     *) return 1 ;;

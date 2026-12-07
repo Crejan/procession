@@ -2,7 +2,8 @@
 # of ci/linux/Containerfile (docker), tests it, attests the archive (player page preserve) and the wheel of p_ermit and
 # publishes them with a SHA256SUMS of those two lines as the three assets of a GitHub release named like the tag.
 # Run by hand (workflow_dispatch) it builds and tests and keeps the archive as an artifact for 7 days; it never publishes.
-# A red test means no release. preserve is built without its engine; there are no engine tests.
+# A red test means no release. preserve is built with its engine (engine-rustic); the engine's tests are not run here, the
+# workspace tests build preserve without it.
 # No Mac archive or wheel is built here: the operator builds them from the tag on their own Mac (ci/package/build-mac.sh),
 # and they have no attestation (doc/mvp-install.md, section 2).
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
@@ -167,7 +168,7 @@ jobs:
             cat SHA256SUMS
             echo "$fence"
             echo
-            echo "preserve is built without its engine."
+            echo "preserve is built with its repository engine; the engine's tests are not part of this run."
             echo
             echo "The Mac's programs (pledge, pact, preserve) and the Mac wheel are not in this release and are not built on"
             echo "GitHub. The operator builds them from this tag on their own Mac (ci/package/build-mac.sh). Where they are"

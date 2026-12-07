@@ -811,5 +811,16 @@ same "a build of no release has none" "$(package_form darwin '' 'pledge pact pre
 same "a release without pledge has none" "$(package_form darwin release-1 'pact preserve')" ""
 same "a release's pledge on Linux has none" "$(package_form linux release-1 'player pledge')" ""
 
+# -- the package script's builds, its own function: preserve has its repository engine on Linux and none on darwin ----------
+echo "== package.sh: preserve's engine"
+build_of() (
+  SYSTEM=$1
+  eval "$(sed -n '/^spec() {/,/^}/p' "$PKG_SCRIPT")"
+  spec "$2" || exit 9
+  printf '%s\n' "$PKG ${FEATURES:-default}"
+)
+same "the_linux_archive_builds_preserve_with_its_engine" "$(build_of linux preserve)" "p-reserve engine-rustic"
+same "the darwin archive builds preserve without it" "$(build_of darwin preserve)" "p-reserve default"
+
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi
