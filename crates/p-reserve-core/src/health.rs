@@ -13,6 +13,9 @@
 //! So an `incomplete` snapshot counts for freshness and is never `ok`; a
 //! failed run keeps the pair a warning until its age makes it critical; and
 //! repeating a failure does not raise it.
+//!
+//! Per target ([`Health::with_targets`]): a prune, check or restore test whose last record is a failure is a warning,
+//! which no backup lifts. One that was never run, or was only skipped, is none.
 
 use std::time::SystemTime;
 
@@ -20,6 +23,7 @@ use serde::Serialize;
 
 use crate::freshness::{Freshness, Thresholds};
 use crate::ledger::{Cause, Ledger, Pair};
+use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use crate::outcome::{Level, Outcome};
 
 /// Why a pair is above `ok`.
@@ -57,17 +61,86 @@ pub struct PairHealth {
     pub reasons: Vec<Reason>,
 }
 
-/// The health of all pairs and the worst level among them.
+/// How one job that keeps a target in order last ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskHealth {
+    /// Seconds since the Unix epoch of the record.
+    pub at: u64,
+    pub result: MaintenanceResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<MaintenanceCause>,
+}
+
+/// Why a target is above `ok`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetReason {
+    PruneFailed,
+    CheckFailed,
+    VerifyFailed,
+}
+
+/// One target's health: the jobs that keep its repository in order. A job that was never recorded is left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TargetHealth {
+    pub target: String,
+    pub level: Level,
+    pub reasons: Vec<TargetReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prune: Option<TaskHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<TaskHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<TaskHealth>,
+}
+
+impl TargetHealth {
+    pub fn of(ledger: &Ledger, target: &str) -> TargetHealth {
+        let seconds = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let task = |task| {
+            ledger.maintenance(target, task).map(|e| TaskHealth {
+                at: seconds(e.last_run),
+                result: e.result,
+                last_success: e.last_success.map(seconds),
+                cause: e.cause,
+            })
+        };
+        let (prune, check, verify) = (task(Maintenance::Prune), task(Maintenance::Check), task(Maintenance::Verify));
+        let reasons: Vec<TargetReason> = [
+            (&prune, TargetReason::PruneFailed),
+            (&check, TargetReason::CheckFailed),
+            (&verify, TargetReason::VerifyFailed),
+        ]
+        .into_iter()
+        .filter(|(task, _)| task.as_ref().is_some_and(|t| t.result == MaintenanceResult::Failed))
+        .map(|(_, reason)| reason)
+        .collect();
+        let level = if reasons.is_empty() { Level::Ok } else { Level::Warning };
+        TargetHealth { target: target.to_owned(), level, reasons, prune, check, verify }
+    }
+}
+
+/// The health of all pairs and targets and the worst level among them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Health {
     pub level: Level,
     pub pairs: Vec<PairHealth>,
+    pub targets: Vec<TargetHealth>,
 }
 
 impl Health {
     /// The exit code of `preserve health`: 0 ok, 1 warnings, 2 critical.
     pub fn exit_code(&self) -> u8 {
         self.level.exit_code()
+    }
+
+    /// With the health of `targets`, which are the declared ones.
+    pub fn with_targets<'a>(mut self, ledger: &Ledger, targets: impl IntoIterator<Item = &'a str>) -> Health {
+        self.targets = targets.into_iter().map(|target| TargetHealth::of(ledger, target)).collect();
+        self.level = self.targets.iter().map(|target| target.level).fold(self.level, Level::max);
+        self
     }
 
     /// The pairs were judged by limits that stand in for ones that could not be had: no pair is `ok` on them.
@@ -93,7 +166,7 @@ pub fn assess<'a>(
     let pairs: Vec<PairHealth> =
         pairs.into_iter().map(|(pair, limits)| assess_pair(ledger, pair, now, limits)).collect();
     let level = pairs.iter().map(|pair| pair.level).max().unwrap_or(Level::Ok);
-    Health { level, pairs }
+    Health { level, pairs, targets: Vec::new() }
 }
 
 fn assess_pair(ledger: &Ledger, pair: &Pair, now: SystemTime, limits: &Thresholds) -> PairHealth {

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use p_reserve_core::maintenance::Maintenance;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -97,6 +98,11 @@ pub enum Request {
     },
     /// `target.from-site`: take the site's target. It carries no value of a target.
     FromSite,
+    /// `prune`, `check` or `verify` of a target: a job.
+    Maintain {
+        task: Maintenance,
+        target: String,
+    },
     /// A front end's no to an open question. There is no request that says yes.
     Decline {
         question: String,
@@ -135,10 +141,11 @@ pub struct Restore {
     pub destination: PathBuf,
 }
 
-/// The requests whose answer holds a repository's contents, or that write them out. Where handing those out needs the
-/// person's yes, the daemon serves none of them without it (`daemon::question`). `stat` and `find` are not built; they
-/// are named here so that what builds one cannot serve it without the question.
-pub const CONTENTS: [&str; 5] = ["ls", "stat", "find", "read", "restore"];
+/// The requests whose answer holds a repository's contents, or that write them out, and `check` and `verify`, which
+/// read them back (the record `on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`). Where handing out
+/// contents needs the person's yes, the daemon serves none of them without it (`daemon::question`). `stat` and `find`
+/// are not built; they are named here so that what builds one cannot serve it without the question.
+pub const CONTENTS: [&str; 7] = ["ls", "stat", "find", "read", "restore", "check", "verify"];
 
 impl Request {
     /// The request's `type`. No arm for "any other": a new request says here what it is, and so whether the question
@@ -159,6 +166,7 @@ impl Request {
             Request::Backup { .. } => "backup",
             Request::Reprovision { .. } => "reprovision",
             Request::FromSite => "target.from-site",
+            Request::Maintain { task, .. } => task.name(),
             Request::Decline { .. } => "decline",
             Request::Browse(Browse::Snapshots { .. }) => "snapshots",
             Request::Browse(Browse::Ls { .. }) => "ls",
@@ -194,7 +202,7 @@ impl Topic {
 }
 
 /// The requests of the protocol page that this daemon does not serve yet.
-const UNSERVED: &[&str] = &["stat", "find", "prune", "check", "verify"];
+const UNSERVED: &[&str] = &["stat", "find"];
 
 /// Why a line was refused: the code, a fixed word for the reason, and the request's id where it could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +327,14 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
                 return Err(bad(&id, "bad-member"));
             }
             Request::Reprovision { target: args.target }
+        }
+        name @ ("prune" | "check" | "verify") => {
+            let task = Maintenance::from_name(name).ok_or_else(|| bad(&id, "unknown-type"))?;
+            let args: TargetArg = typed(value, &id)?;
+            if !short(&args.target) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Maintain { task, target: args.target }
         }
         "decline" => {
             let args: QuestionArg = typed(value, &id)?;

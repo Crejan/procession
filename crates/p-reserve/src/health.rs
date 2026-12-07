@@ -4,12 +4,13 @@
 //!
 //! It reads the ledger file and nothing else: it works without a daemon.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use p_reserve_core::Level;
-use p_reserve_core::health::{Health, Reason, assess};
+use p_reserve_core::health::{Health, Reason, TargetHealth, assess};
 use p_reserve_core::textfile::Textfile;
 use serde::Serialize;
 
@@ -118,8 +119,8 @@ fn health(options: &Options) -> Result<Health, String> {
     assess_declared(&config, &ledger, now, config.from.limits())
 }
 
-/// The health of the declared pairs (every pair of the ledger where none is declared), by the one rule: `preserve
-/// health` and the daemon's `health` and `status` both come through here.
+/// The health of the declared pairs (every pair of the ledger where none is declared) and of the targets, by the one
+/// rule: `preserve health` and the daemon's `health` and `status` both come through here.
 ///
 /// `site` is [`Targets::limits`](crate::site::Targets::limits), asked by the caller (pledge may take its time): on a
 /// Mac the site's two limits judge every pair; where no answer gives them, the built-in ones do and every pair says so
@@ -141,7 +142,15 @@ pub(crate) fn assess_declared(
             limits.stale_after = site.stale_after;
         }
     }
-    let health = assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now);
+    // the declared targets; a file that declares none says of those the ledger has maintenance of
+    let targets: Vec<&str> = if config.target.is_empty() {
+        let known: BTreeSet<&str> = ledger.maintenance_entries().map(|(target, _, _)| target).collect();
+        known.into_iter().collect()
+    } else {
+        config.target.iter().map(|t| t.name.as_str()).collect()
+    };
+    let health =
+        assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now).with_targets(ledger, targets);
     Ok(if site == Some(None) { health.limits_unknown() } else { health })
 }
 
@@ -169,13 +178,28 @@ fn reason_words(reason: &Reason) -> String {
     }
 }
 
+fn when(secs: u64) -> String {
+    humantime::format_rfc3339_seconds(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).to_string()
+}
+
+/// One line for a target of which something is on record.
+fn target_line(target: &TargetHealth) -> Option<String> {
+    let tasks: Vec<String> = [("prune", &target.prune), ("check", &target.check), ("restore test", &target.verify)]
+        .into_iter()
+        .filter_map(|(name, task)| {
+            let task = task.as_ref()?;
+            let cause = task.cause.map_or_else(String::new, |cause| format!(" ({})", cause.name()));
+            Some(format!("{name} {}{cause} {}", task.result.name(), when(task.at)))
+        })
+        .collect();
+    (!tasks.is_empty())
+        .then(|| format!("  target {}: {}; {}", target.target, level_word(target.level), tasks.join("; ")))
+}
+
 fn text(health: &Health, out: &mut impl Write) -> std::io::Result<()> {
     writeln!(out, "{}", level_word(health.level))?;
     for pair in &health.pairs {
-        let last = pair.last_success.map_or_else(
-            || "never".to_owned(),
-            |secs| humantime::format_rfc3339_seconds(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).to_string(),
-        );
+        let last = pair.last_success.map_or_else(|| "never".to_owned(), when);
         let why: Vec<String> = pair.reasons.iter().map(reason_words).collect();
         writeln!(
             out,
@@ -186,6 +210,9 @@ fn text(health: &Health, out: &mut impl Write) -> std::io::Result<()> {
             if why.is_empty() { "" } else { "; " },
             why.join("; ")
         )?;
+    }
+    for line in health.targets.iter().filter_map(target_line) {
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }

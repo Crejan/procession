@@ -9,6 +9,10 @@
 //! `backup_last_outcome{outcome="..."}` (value 1). A file that only has the
 //! first three still loads, with no last outcome and no unreadable count.
 //!
+//! Three more carry how the jobs that keep a target in order last ended (`crate::maintenance`), labelled `target`
+//! and `job`: `backup_maintenance_last_run_timestamp_seconds`, `backup_maintenance_last_success_timestamp_seconds`
+//! and `backup_maintenance_last_result{result="...",cause="..."}` (value 1).
+//!
 //! Every family is declared (`# HELP`, `# TYPE`) even when it has no sample,
 //! so an alert sees an absent series. Timestamps are seconds since the epoch
 //! with millisecond precision. The file is written atomically (a temporary
@@ -33,6 +37,7 @@ use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
 use crate::ledger::{Cause, Entry, Ledger, Pair, is_name};
+use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceEntry, MaintenanceResult};
 use crate::outcome::Outcome;
 
 /// The prefix of the metric names unless the caller chooses another.
@@ -61,6 +66,19 @@ const FAMILIES: [(&str, &str); 6] = [
         "How the last run of source to target ended (value 1, the outcome and an optional cause are labels)",
     ),
     (LAST_ATTEMPT, "When the last run of source to target of any outcome was recorded"),
+];
+
+const MAINTAINED: &str = "backup_maintenance_last_run_timestamp_seconds";
+const MAINTAINED_WELL: &str = "backup_maintenance_last_success_timestamp_seconds";
+const MAINTENANCE_RESULT: &str = "backup_maintenance_last_result";
+
+const MAINTENANCE_FAMILIES: [(&str, &str); 3] = [
+    (MAINTAINED, "When the last prune, check or restore test (job) of target was recorded"),
+    (MAINTAINED_WELL, "When the last prune, check or restore test (job) of target succeeded"),
+    (
+        MAINTENANCE_RESULT,
+        "How the last prune, check or restore test (job) of target ended (value 1, the result and an optional cause are labels)",
+    ),
 ];
 
 /// Why a ledger file was refused or could not be written.
@@ -139,7 +157,9 @@ impl Textfile {
 
     /// Publish `ledger`, replacing the file atomically.
     pub fn save(&self, ledger: &Ledger) -> Result<(), TextfileError> {
-        if ledger.pairs().any(|(pair, _)| !is_name(&pair.source) || !is_name(&pair.target)) {
+        if ledger.pairs().any(|(pair, _)| !is_name(&pair.source) || !is_name(&pair.target))
+            || ledger.maintenance_entries().any(|(target, _, _)| !is_name(target))
+        {
             return Err(TextfileError::BadName);
         }
         write_atomic(&self.path, render(ledger, &self.prefix).as_bytes(), FILE_MODE)
@@ -183,7 +203,81 @@ pub fn render(ledger: &Ledger, prefix: &str) -> String {
             }
         }
     }
+    for (name, help) in MAINTENANCE_FAMILIES {
+        let _ = writeln!(out, "# HELP {prefix}{name} {help}\n# TYPE {prefix}{name} gauge");
+        for (target, task, entry) in ledger.maintenance_entries() {
+            let labels = format!("target=\"{}\",job=\"{}\"", escape_label(target), task.name());
+            let sample = match name {
+                MAINTAINED => Some((labels, seconds(entry.last_run))),
+                MAINTAINED_WELL => entry.last_success.map(|at| (labels, seconds(at))),
+                _ => {
+                    let cause = entry.cause.map_or(String::new(), |c| format!(",cause=\"{}\"", c.name()));
+                    Some((format!("{labels},result=\"{}\"{cause}", entry.result.name()), "1".to_owned()))
+                }
+            };
+            if let Some((labels, value)) = sample {
+                let _ = writeln!(out, "{prefix}{name}{{{labels}}} {value}");
+            }
+        }
+    }
     out
+}
+
+/// What the lines of one maintenance entry have said so far.
+#[derive(Default)]
+struct Maintained {
+    last_run: Option<SystemTime>,
+    last_success: Option<SystemTime>,
+    result: Option<(MaintenanceResult, Option<MaintenanceCause>)>,
+}
+
+/// One sample of a maintenance family, added to what is known of its entry. On failure: what is wrong with it.
+fn maintenance_sample(
+    seen: &mut std::collections::BTreeMap<(String, Maintenance), Maintained>,
+    family: &str,
+    labels: Labels,
+    value: &str,
+) -> Result<(), String> {
+    let (mut target, mut job, mut result, mut cause) = (None, None, None, None);
+    for (key, value) in labels {
+        let slot = match key.as_str() {
+            "target" => &mut target,
+            "job" => &mut job,
+            "result" => &mut result,
+            "cause" => &mut cause,
+            _ => return Err("an unknown label".to_owned()),
+        };
+        if slot.replace(value).is_some() {
+            return Err("a label given twice".to_owned());
+        }
+    }
+    let (Some(target), Some(job)) = (target, job) else {
+        return Err("a maintenance sample needs both a target and a job label".to_owned());
+    };
+    if result.is_some() != (family == MAINTENANCE_RESULT) || (cause.is_some() && result.is_none()) {
+        return Err("the result and cause labels belong to the last-result family, and only to it".to_owned());
+    }
+    if !is_name(&target) {
+        return Err("a source or target name is outside the class [a-z0-9][a-z0-9._-]{0,63}".to_owned());
+    }
+    let task = Maintenance::from_name(&job).ok_or("an unknown job")?;
+    let entry = seen.entry((target, task)).or_default();
+    let twice = match family {
+        MAINTAINED => entry.last_run.replace(time(value)?).is_some(),
+        MAINTAINED_WELL => entry.last_success.replace(time(value)?).is_some(),
+        _ => {
+            if value != "1" {
+                return Err("a result sample has the value 1".to_owned());
+            }
+            let result = result.and_then(|name| MaintenanceResult::from_name(&name)).ok_or("an unknown result")?;
+            let cause = match cause {
+                None => None,
+                Some(name) => Some(MaintenanceCause::from_name(&name).ok_or("an unknown cause")?),
+            };
+            entry.result.replace((result, cause)).is_some()
+        }
+    };
+    if twice { Err("the same sample twice".to_owned()) } else { Ok(()) }
 }
 
 /// Read the exposition text written by [`render`] (or by fundament). On
@@ -191,6 +285,8 @@ pub fn render(ledger: &Ledger, prefix: &str) -> String {
 pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
     let mut entries: std::collections::BTreeMap<Pair, Entry> = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
+    let mut maintained = std::collections::BTreeMap::new();
+    let mut last_maintenance_line = 0;
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         let fail = |problem: &str| (number, problem.to_owned());
@@ -200,6 +296,12 @@ pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
         }
         let (name, labels, rest) = split_sample(line).map_err(|p| fail(&p))?;
         let Some(family) = name.strip_prefix(prefix) else { continue };
+        if MAINTENANCE_FAMILIES.iter().any(|(known, _)| *known == family) {
+            let value = rest.split_whitespace().next().ok_or_else(|| fail("no value"))?;
+            maintenance_sample(&mut maintained, family, labels, value).map_err(|p| fail(&p))?;
+            last_maintenance_line = number;
+            continue;
+        }
         if !FAMILIES.iter().any(|(known, _)| *known == family) {
             continue;
         }
@@ -256,6 +358,13 @@ pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
     let mut ledger = Ledger::default();
     for (pair, entry) in entries {
         ledger.insert(pair, entry);
+    }
+    for ((target, task), known) in maintained {
+        let (Some(last_run), Some((result, cause))) = (known.last_run, known.result) else {
+            return Err((last_maintenance_line, "a maintenance entry needs its time and its result".to_owned()));
+        };
+        let entry = MaintenanceEntry { last_run, last_success: known.last_success, result, cause };
+        ledger.insert_maintenance(&target, task, entry);
     }
     Ok(ledger)
 }
@@ -394,7 +503,7 @@ mod tests {
     #[test]
     fn every_family_is_declared_even_when_empty_and_the_names_are_fundaments_under_a_prefix() {
         let text = render(&Ledger::default(), "fundament_");
-        for (name, _) in FAMILIES {
+        for (name, _) in FAMILIES.into_iter().chain(MAINTENANCE_FAMILIES) {
             assert!(text.contains(&format!("# HELP fundament_{name} ")), "{name}");
             assert!(text.contains(&format!("# TYPE fundament_{name} gauge\n")), "{name}");
         }

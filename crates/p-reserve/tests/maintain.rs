@@ -187,7 +187,14 @@ fn a_prune_forgets_by_the_targets_policy_and_what_stays_restores_and_a_dry_run_a
     assert_eq!(j["forgotten"], json(&dry)["forgotten"], "what the dry run said is what was forgotten");
     assert_eq!(w.snapshots(), 1);
     assert!(w.markers().is_empty(), "the marker ends with the job");
-    assert_eq!(w.ledger(), ledger, "a prune records no run: the ledger is the freshness of backups");
+    // the prune is on record for its target; no pair's freshness moved, and the dry run left nothing
+    let pairs = |text: &str| -> Vec<String> {
+        let sample = |line: &&str| !line.starts_with('#') && !line.contains("_backup_maintenance_");
+        text.lines().filter(sample).map(str::to_owned).collect()
+    };
+    assert_eq!(pairs(&w.ledger()), pairs(&ledger));
+    assert!(!ledger.contains("job=\"prune\""), "{ledger}");
+    assert!(w.ledger().contains("_last_result{target=\"good\",job=\"prune\",result=\"ok\"} 1"), "{}", w.ledger());
 
     // the newest is what stays, and it comes back as it was
     let into = w.root.join("restored");
@@ -239,6 +246,14 @@ fn a_check_reads_the_data_back_and_a_pack_damaged_in_place_makes_it_fail_with_th
     assert!(String::from_utf8_lossy(&text.stdout).contains("NOT sound"), "{text:?}");
     assert!(stderr(&text).contains("pack"), "{}", stderr(&text));
     assert!(w.markers().is_empty());
+    // the failure is on record by a word, and a backup after it does not lift the warning
+    w.edit(1);
+    w.preserve(&["run"]);
+    let failed = "_last_result{target=\"good\",job=\"check\",result=\"failed\",cause=\"not-sound\"} 1";
+    assert!(w.ledger().contains(failed), "{}", w.ledger());
+    let health = w.preserve(&["health", "--format", "json"]);
+    assert_eq!(code(&health), Some(1), "{health:?}");
+    assert_eq!(json(&health)["targets"][0]["reasons"], serde_json::json!(["check-failed"]), "{health:?}");
 }
 
 #[test]
@@ -282,8 +297,12 @@ fn the_restore_test_proves_a_file_and_says_so_when_it_could_prove_nothing_and_fa
     let text = w.preserve(&["verify"]);
     assert_eq!(code(&text), Some(3), "{text:?}");
     assert!(stderr(&text).contains("checksum"), "{}", stderr(&text));
-    // nothing was written anywhere by any of this
+    // nothing was written to the repository by any of this
     assert!(w.markers().is_empty());
+    // the ledger has how the last one ended, as a word: not the file's name
+    let failed = "_last_result{target=\"good\",job=\"verify\",result=\"failed\",cause=\"mismatch\"} 1";
+    assert!(w.ledger().contains(failed), "{}", w.ledger());
+    assert!(!w.ledger().contains("big.bin") && !w.ledger().contains("a.txt"), "{}", w.ledger());
 }
 
 #[test]

@@ -188,13 +188,15 @@ for t in \
   check "test $t" "$r" "did not pass"
 done
 # 5b. The site's side of preserve: the configuration rules, every verb on the site's target, the daemon's request, and
-# the question before check and verify (with a model of the person: macOS shows nothing). TMPDIR is
+# the question before check and verify (with a model of the person: macOS shows nothing), and the daemon's prune, check
+# and restore test with a fake engine: what follows a scheduled backup, what holds it, and what they say. TMPDIR is
 # the work directory itself, which keeps the test's agent socket within the length a Mac allows a socket's path.
 note "--- cargo test, the site's target"
 (
   cd "$ROOT" &&
     PRESERVE_REQUIRE_SSHD=1 TMPDIR=$WORK CARGO_TARGET_DIR=$TARGET \
-      cargo test -p p-reserve --features engine-tests --bin preserve -- --test-threads=1 site on_a_mac mac_configuration
+      cargo test -p p-reserve --features engine-tests --bin preserve -- --test-threads=1 site on_a_mac mac_configuration \
+        scheduled_backup automatic_prune fixed_list follows_a_backup persons_yes
 ) >"$WORK/run.out" 2>&1
 STATUS=$?
 cat "$WORK/run.out" >>"$LOG"
@@ -212,7 +214,12 @@ for t in \
   each_use_asks_pledge_anew_and_pins_the_host_key_of_that_answer \
   the_control_socket_is_asked_backup_target_as_pledge_reads_it_and_its_codes_are_told_apart \
   backup_target_only_from_pledge \
-  a_preserve_that_no_team_signed_asks_the_control_socket_and_says_so_each_time; do
+  a_preserve_that_no_team_signed_asks_the_control_socket_and_says_so_each_time \
+  what_keeps_a_repository_in_order_follows_a_scheduled_backup_and_no_requested_one \
+  a_failed_check_holds_the_automatic_prune \
+  a_maintenance_cause_is_a_word_from_a_fixed_list \
+  a_hold_keeps_a_job_that_follows_a_backup_from_running \
+  where_reading_needs_the_persons_yes_no_request_hands_a_peer_a_repositorys_contents; do
   if grep -q "^test .*$t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done

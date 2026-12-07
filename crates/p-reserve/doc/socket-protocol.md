@@ -328,3 +328,19 @@ daemon does not list them in `can`, and no front end reads a file instead.
   - **Cancel.** Honoured while the job waits and while the engine works out what to write: `cancelled`, no file
     written, directories already made stay. After that the engine has no point to stop at, and the job ends with its
     real outcome and `cancel_late: true`.
+- 2026-12-07: `prune`, `check` and `verify`, which this daemon now serves (`SPEC.md`, "Keeping a repository in
+  order"), so that the corrections above that call them not served no longer hold. `can` lists `prune` where the build
+  has the engine, `check` and `verify` also only where there is a way to ask or nothing to ask. What the page left
+  open, and where the daemon differs from it. Nothing of a decision changes.
+  - **Requests.** Each is `{target}`. One `verify` job tests every declared pair of the target: unlike `backup`, whose
+    job is one pair. All three hold the repository, so a second writing job is `busy`. `refused` with `reason`
+    `no-retention` or `no-pair` where there is nothing to do; an unknown target is `not-found`.
+  - **The question.** `check` and `verify` wait behind it as `ls` does, and are not accepted for a connection that is
+    gone. `prune` asks nothing, and neither do the jobs the daemon starts itself.
+  - **The job** has no `source` and no `snapshot`. Finished, it has `outcome` (`ok`, `failed`, an outcome name or
+    `cancelled`; `not-run` where it was skipped), `cause` where it is not `ok`, and `forgotten` and `kept` (a prune
+    that ran), `errors` and `warnings` (a check that ran) or `result` (`verified`, `skipped`, `failed`). No path and
+    no word of the engine is in it.
+  - **Health.** `health`, and so `status`, has `targets`: `{target, level, reasons, prune?, check?, verify?}`, a job
+    `{at, result, last_success?, cause?}`, `reasons` of `prune-failed`, `check-failed`, `verify-failed`. The `health`
+    topic's event for one carries `target`, whole.

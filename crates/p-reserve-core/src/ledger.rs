@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::freshness::{Freshness, Thresholds, freshness};
+use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceEntry, MaintenanceResult};
 use crate::outcome::Outcome;
 
 /// The rule for the name of a source or a target: `[a-z0-9][a-z0-9._-]{0,63}`: a plain word, no slash, no upper case,
@@ -174,11 +175,12 @@ pub struct Entry {
     pub last_attempt: Option<SystemTime>,
 }
 
-/// The pairs and what happened to them. Persistence is the caller's: the
-/// ledger is plain data.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The pairs and what happened to them, and how the jobs that keep a target in order last ended. Persistence is the
+/// caller's: the ledger is plain data.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ledger {
     entries: BTreeMap<Pair, Entry>,
+    maintenance: BTreeMap<(String, Maintenance), MaintenanceEntry>,
 }
 
 impl Ledger {
@@ -217,6 +219,40 @@ impl Ledger {
             entry.first_attempt.get_or_insert(at);
         }
         true
+    }
+
+    /// Record how `task` of `target` ended at `at`. A skipped one leaves a failure as it is, so that waiting lifts no
+    /// warning: only an `ok` of the same job does. Whether the entry changed.
+    pub fn maintained(
+        &mut self,
+        target: &str,
+        task: Maintenance,
+        result: MaintenanceResult,
+        cause: Option<MaintenanceCause>,
+        at: SystemTime,
+    ) -> bool {
+        let before = self.maintenance.get(&(target.to_owned(), task));
+        if result == MaintenanceResult::Skipped && before.is_some_and(|e| e.result == MaintenanceResult::Failed) {
+            return false;
+        }
+        let last_success = if result == MaintenanceResult::Ok { Some(at) } else { before.and_then(|e| e.last_success) };
+        let entry = MaintenanceEntry { last_run: at, last_success, result, cause };
+        self.maintenance.insert((target.to_owned(), task), entry);
+        true
+    }
+
+    pub fn maintenance(&self, target: &str, task: Maintenance) -> Option<&MaintenanceEntry> {
+        self.maintenance.get(&(target.to_owned(), task))
+    }
+
+    /// Every maintenance entry, by target and job.
+    pub fn maintenance_entries(&self) -> impl Iterator<Item = (&str, Maintenance, &MaintenanceEntry)> {
+        self.maintenance.iter().map(|((target, task), entry)| (target.as_str(), *task, entry))
+    }
+
+    /// Set a maintenance entry as read back from storage.
+    pub fn insert_maintenance(&mut self, target: &str, task: Maintenance, entry: MaintenanceEntry) {
+        self.maintenance.insert((target.to_owned(), task), entry);
     }
 
     /// Set a pair's entry as read back from storage.

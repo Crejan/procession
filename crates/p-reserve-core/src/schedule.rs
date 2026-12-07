@@ -58,6 +58,18 @@ pub enum Hold {
 }
 
 impl Hold {
+    pub const ALL: [Hold; 9] = [
+        Hold::Offline,
+        Hold::NetworkUnknown,
+        Hold::OnBattery,
+        Hold::PowerUnknown,
+        Hold::TargetUnreachable,
+        Hold::TargetUnknown,
+        Hold::NotIdle,
+        Hold::IdleUnknown,
+        Hold::Busy,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Hold::Offline => "offline",

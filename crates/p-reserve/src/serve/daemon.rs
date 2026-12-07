@@ -20,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
-use p_reserve_core::marker::{Job, JobKind};
+use p_reserve_core::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
+use p_reserve_core::marker::JobKind;
 use p_reserve_core::platform::Platform;
 use p_reserve_core::schedule::{Due, Hold, Policy};
 use p_reserve_core::snapshot::fda::Access;
@@ -39,6 +40,7 @@ use crate::write::Stopped;
 mod browse;
 mod question;
 mod restore;
+mod upkeep;
 
 /// The jobs kept in memory once they are finished.
 pub const RECENT_JOBS: usize = 100;
@@ -119,12 +121,22 @@ impl JobState {
     }
 }
 
-/// What a job is. `prune`, `check` and `verify` are not the daemon's yet.
+/// What a job is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Backup,
     Reprovision,
     Restore,
+    Maintain(Maintenance),
+}
+
+/// What a finished maintenance job counted: a prune or a check that did not get as far as counting has none, a restore
+/// test always says how it ended. No name, no path, no word of the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Pruned { forgotten: u64, kept: u64 },
+    Checked { errors: u64, warnings: u64 },
+    Tested(MaintenanceResult),
 }
 
 struct JobRecord {
@@ -145,6 +157,8 @@ struct JobRecord {
     repository: Option<&'static str>,
     /// Why a job that stored or made nothing failed, where its outcome does not say it.
     cause: Option<&'static str>,
+    /// Of a finished prune, check or restore test.
+    report: Option<Report>,
     cancel_requested: bool,
     /// The engine has been started: a cancel after that cannot stop it.
     engine_started: bool,
@@ -159,6 +173,7 @@ impl JobRecord {
                 Kind::Backup => "backup",
                 Kind::Reprovision => "reprovision",
                 Kind::Restore => "restore",
+                Kind::Maintain(task) => task.name(),
             },
             "target": self.target,
             "state": self.state.name(),
@@ -186,6 +201,21 @@ impl JobRecord {
         }
         if let Some(cause) = self.cause {
             put("cause", json!(cause));
+        }
+        match self.report {
+            Some(Report::Pruned { forgotten, kept }) => {
+                put("forgotten", json!(forgotten));
+                put("kept", json!(kept));
+            }
+            Some(Report::Checked { errors, warnings }) => {
+                put("errors", json!(errors));
+                put("warnings", json!(warnings));
+            }
+            Some(Report::Tested(result)) => {
+                let word = if result == MaintenanceResult::Ok { "verified" } else { result.name() };
+                put("result", json!(word));
+            }
+            None => {}
         }
         if self.cancel_late {
             put("cancel_late", json!(true));
@@ -357,6 +387,33 @@ impl State {
         self.emit(Topic::Jobs, "job", Some(&id), &value);
     }
 
+    /// Put a job on the list, `queued`: its place there and its identifier.
+    fn push_job(&mut self, boot: u64, kind: Kind, target: String, source: Option<String>) -> (usize, String) {
+        self.next_job += 1;
+        let id = format!("j-{:08x}-{}", boot as u32, self.next_job);
+        self.jobs.push(JobRecord {
+            id: id.clone(),
+            kind,
+            target,
+            source,
+            state: JobState::Queued,
+            outcome: None,
+            started: unix(SystemTime::now()),
+            finished: None,
+            bytes: 0,
+            files: 0,
+            unreadable: 0,
+            snapshot: None,
+            repository: None,
+            cause: None,
+            report: None,
+            cancel_requested: false,
+            engine_started: false,
+            cancel_late: false,
+        });
+        (self.jobs.len() - 1, id)
+    }
+
     fn find(&self, id: &str) -> Option<usize> {
         self.jobs.iter().position(|job| job.id == id)
     }
@@ -384,6 +441,14 @@ pub struct Session {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
     Backup(Pair),
+    /// A backup the schedule started: where it stores a snapshot, the maintenance of its target follows (`upkeep`).
+    Scheduled(Pair),
+    /// `prune`, `check` or the restore test of a target; `scheduled` for one that follows a scheduled backup.
+    Maintain {
+        task: Maintenance,
+        target: String,
+        scheduled: bool,
+    },
     Reprovision(String),
     /// What a `restore` asked; it writes to no repository and holds none.
     Restore(Restore),
@@ -399,8 +464,28 @@ pub enum Refused {
     Gone,
 }
 
+impl Plan {
+    /// The kind of job, its target and, for a backup, its source.
+    fn describe(&self) -> (Kind, String, Option<String>) {
+        match self {
+            Plan::Backup(pair) | Plan::Scheduled(pair) => {
+                (Kind::Backup, pair.target.clone(), Some(pair.source.clone()))
+            }
+            Plan::Maintain { task, target, .. } => (Kind::Maintain(*task), target.clone(), None),
+            Plan::Reprovision(target) => (Kind::Reprovision, target.clone(), None),
+            Plan::Restore(asked) => (Kind::Restore, asked.target.clone(), None),
+        }
+    }
+}
+
 enum Finish {
     Cancelled,
+    /// A maintenance job that ran or was held.
+    Maintained {
+        outcome: &'static str,
+        cause: Option<&'static str>,
+        report: Option<Report>,
+    },
     Ended {
         outcome: &'static str,
         bytes: u64,
@@ -466,10 +551,10 @@ impl Daemon {
         let now = SystemTime::now();
         let mut can = vec!["jobs"];
         if engine {
-            can.extend(["backup", "reprovision"]);
+            can.extend(["backup", "reprovision", "prune"]);
         }
         if engine && !matches!(reading, Reading::Never) {
-            can.extend(["browse", "restore"]);
+            can.extend(["browse", "restore", "check", "verify"]);
         }
         if engine && matches!(reading, Reading::Asks(_)) {
             can.push("questions");
@@ -580,7 +665,7 @@ impl Daemon {
         let mut holds =
             schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config.reachable(&pair.target));
         if holds.is_empty() {
-            match self.start_job(Plan::Backup(pair.clone()), None) {
+            match self.start_job(Plan::Scheduled(pair.clone()), None) {
                 Ok(_) => return Some(Stand::Running),
                 Err(Refused::Busy(_)) if self.lock().job_of(pair).is_some() => return Some(Stand::Running),
                 Err(Refused::Busy(_)) => holds.push(Hold::Busy),
@@ -754,7 +839,13 @@ impl Daemon {
                 self.start_reply(conn, &id, plan);
             }
             Request::Decline { question } => self.decline(conn, &id, &question),
-            Request::Browse(_) | Request::Restore(_) => self.queue_read(conn, &id, request),
+            // `check` and `verify` came through the gate above; a prune shows no name and asks nothing.
+            Request::Maintain { task: Maintenance::Prune, ref target } => {
+                if let Err((code, reason)) = self.request_maintenance(conn, &id, Maintenance::Prune, target) {
+                    self.refuse(conn, Some(&id), code, reason);
+                }
+            }
+            Request::Maintain { .. } | Request::Browse(_) | Request::Restore(_) => self.queue_read(conn, &id, request),
             // pledge may take its time, so this too is not done beside the reader of the socket.
             Request::FromSite if self.can.contains(&"target-from-site") => self.queue_read(conn, &id, request),
             Request::FromSite => self.refuse(conn, Some(&id), Code::Unsupported, None),
@@ -910,24 +1001,28 @@ impl Daemon {
         if self.stopping() {
             return Err(Refused::ShuttingDown);
         }
-        let (kind, target, source) = match plan {
-            Plan::Backup(pair) => (Kind::Backup, pair.target.clone(), Some(pair.source.clone())),
-            Plan::Reprovision(target) => (Kind::Reprovision, target.clone(), None),
-            Plan::Restore(asked) => (Kind::Restore, asked.target.clone(), None),
-        };
+        let (kind, target, source) = plan.describe();
         let writes = kind != Kind::Restore;
-        if !self.can.contains(&if writes { "backup" } else { "restore" }) {
+        // What the daemon does by itself needs no more than what it did to get there.
+        let needs = match plan {
+            Plan::Restore(_) => "restore",
+            Plan::Maintain { task, scheduled: false, .. } => task.name(),
+            _ => "backup",
+        };
+        if !self.can.contains(&needs) {
             return Err(Refused::Unsupported);
         }
         let mut state = self.lock();
+        // What is asked under the person's yes starts nothing for a connection that is gone.
+        let under_a_yes = matches!(kind, Kind::Restore | Kind::Maintain(Maintenance::Check | Maintenance::Verify));
+        if under_a_yes && asked_by.is_some_and(|(conn, _)| !state.conns.contains_key(&conn)) {
+            return Err(Refused::Gone);
+        }
         if writes {
             if let Some(holder) = state.holders.get(&target) {
                 return Err(Refused::Busy(holder.clone()));
             }
         } else {
-            if asked_by.is_some_and(|(conn, _)| !state.conns.contains_key(&conn)) {
-                return Err(Refused::Gone);
-            }
             let mut unended = state.jobs.iter().filter(|j| j.kind == Kind::Restore && j.state != JobState::Finished);
             if let Some(first) = unended.next()
                 && unended.count() + 1 >= restore::MAX_RESTORES
@@ -935,34 +1030,13 @@ impl Daemon {
                 return Err(Refused::Busy(first.id.clone()));
             }
         }
-        state.next_job += 1;
-        let id = format!("j-{:08x}-{}", self.boot as u32, state.next_job);
-        state.jobs.push(JobRecord {
-            id: id.clone(),
-            kind,
-            target: target.clone(),
-            source,
-            state: JobState::Queued,
-            outcome: None,
-            started: unix(SystemTime::now()),
-            finished: None,
-            bytes: 0,
-            files: 0,
-            unreadable: 0,
-            snapshot: None,
-            repository: None,
-            cause: None,
-            cancel_requested: false,
-            engine_started: false,
-            cancel_late: false,
-        });
+        let (index, id) = state.push_job(self.boot, kind, target.clone(), source);
         if writes {
             state.holders.insert(target, id.clone());
         }
         if let Some((conn, request)) = asked_by {
             state.send(conn, answer_bytes(request, json!({"accepted": true, "job": id})));
         }
-        let index = state.jobs.len() - 1;
         state.emit_job(index);
         Ok(id)
     }
@@ -977,19 +1051,34 @@ impl Daemon {
         }
     }
 
+    /// The thread of a job, which goes on with the jobs that follow it.
     fn run_job(&self, id: &str, plan: &Plan) {
-        if catch_unwind(AssertUnwindSafe(|| self.work(id, plan))).is_err() {
-            // The marker was dropped with the panic and stays: the next start finds the job interrupted.
-            log("a job stopped on a fault of the program");
-            self.finish(id, Finish::failed());
+        let mut now = Some((id.to_owned(), plan.clone()));
+        while let Some((id, plan)) = now.take() {
+            match catch_unwind(AssertUnwindSafe(|| self.work(&id, &plan))) {
+                Ok(next) => now = next,
+                Err(_) => {
+                    // The marker was dropped with the panic and stays: the next start finds the job interrupted.
+                    log("a job stopped on a fault of the program");
+                    if let Plan::Maintain { task, target, .. } = &plan {
+                        let cause = MaintenanceCause::failure(p_reserve_core::Outcome::Failed, None);
+                        self.record_maintenance(target, *task, (MaintenanceResult::Failed, Some(cause)));
+                    }
+                    self.finish(&id, Finish::failed());
+                }
+            }
         }
     }
 
-    fn work(&self, id: &str, plan: &Plan) {
+    fn work(&self, id: &str, plan: &Plan) -> upkeep::Next {
         let (kind, pairs) = match plan {
             // It waits its turn before it runs, and writes no marker.
-            Plan::Restore(asked) => return self.restore_job(id, asked),
-            Plan::Backup(pair) => (JobKind::Backup, vec![pair.clone()]),
+            Plan::Restore(asked) => {
+                self.restore_job(id, asked);
+                return None;
+            }
+            Plan::Maintain { task, target, scheduled } => return self.maintain(id, *task, target, *scheduled),
+            Plan::Backup(pair) | Plan::Scheduled(pair) => (JobKind::Backup, vec![pair.clone()]),
             Plan::Reprovision(target) => (
                 JobKind::Reprovision,
                 self.config
@@ -1001,21 +1090,19 @@ impl Daemon {
             ),
         };
         self.set_running(id);
-        let marker = match self.books.begin(&Job { id: id.to_owned(), kind, pairs, started: SystemTime::now() }) {
-            Ok(marker) => marker,
-            Err(e) => {
-                log(&format!("a job could not begin: {}", p_reserve_core::text::for_log(&e.to_string())));
-                return self.finish(id, Finish::failed());
-            }
+        let Some(marker) = self.begin(id, kind, pairs, None) else {
+            self.finish(id, Finish::failed());
+            return None;
         };
         if !self.enter_engine(id) {
             // Cancelled before anything was stored: no ledger entry, and the marker goes.
             let _ = marker.end();
-            return self.finish(id, Finish::Cancelled);
+            self.finish(id, Finish::Cancelled);
+            return None;
         }
         match plan {
-            Plan::Restore(_) => unreachable!("returned above"),
-            Plan::Backup(pair) => {
+            Plan::Restore(_) | Plan::Maintain { .. } => unreachable!("returned above"),
+            Plan::Backup(pair) | Plan::Scheduled(pair) => {
                 let (run, summary) = match self.runner.backup(&self.config, pair) {
                     Ok(summary) => (summary.run(), Some(summary)),
                     Err(stopped) => {
@@ -1037,16 +1124,17 @@ impl Daemon {
                             p_reserve_core::text::for_log(&e.to_string())
                         ));
                         drop(marker);
-                        return self.finish(id, Finish::failed());
+                        self.finish(id, Finish::failed());
+                        return None;
                     }
                 };
-                if let Err(e) = marker.end() {
-                    log(&format!("a marker could not be removed: {}", p_reserve_core::text::for_log(&e.to_string())));
-                }
+                self.end(Some(marker));
                 self.health_event(&ledger, pair);
+                let follows = matches!(plan, Plan::Scheduled(_)) && run.outcome.stored_snapshot();
+                let next = if follows { self.following(&pair.target, None) } else { None };
                 let (bytes, files, snapshot) =
                     summary.map_or((0, 0, None), |s| (s.added_bytes, s.files, Some(s.snapshot)));
-                self.finish(
+                self.finish_then(
                     id,
                     Finish::Ended {
                         outcome: run.outcome.name(),
@@ -1057,14 +1145,13 @@ impl Daemon {
                         repository: None,
                         cause: run.cause.map(Cause::name),
                     },
-                );
+                    next,
+                )
             }
             Plan::Reprovision(target) => {
                 let result = self.runner.reprovision(&self.config, target);
                 // A reprovision records no run: the marker goes, the ledger is not touched.
-                if let Err(e) = marker.end() {
-                    log(&format!("a marker could not be removed: {}", p_reserve_core::text::for_log(&e.to_string())));
-                }
+                self.end(Some(marker));
                 let (outcome, repository, cause) = match result {
                     Ok(state) => ("ok", Some(state), None),
                     Err(failure) => {
@@ -1076,6 +1163,7 @@ impl Daemon {
                     id,
                     Finish::Ended { outcome, bytes: 0, files: 0, unreadable: 0, snapshot: None, repository, cause },
                 );
+                None
             }
         }
     }
@@ -1113,11 +1201,23 @@ impl Daemon {
     }
 
     fn finish(&self, id: &str, how: Finish) {
+        self.finish_then(id, how, None);
+    }
+
+    /// End the job and, under the same lock, put `next` on the list as holder of the same repository: what is to be
+    /// run now. Nothing follows a job that somebody asked to cancel, or in a daemon that is stopping.
+    fn finish_then(&self, id: &str, how: Finish, next: Option<Plan>) -> upkeep::Next {
         let mut state = self.lock();
-        let Some(i) = state.find(id) else { return };
+        let i = state.find(id)?;
         let job = &mut state.jobs[i];
         match how {
             Finish::Cancelled => job.outcome = Some("cancelled"),
+            Finish::Maintained { outcome, cause, report } => {
+                job.outcome = Some(outcome);
+                job.cause = cause;
+                job.report = report;
+                job.cancel_late = job.cancel_requested && job.engine_started;
+            }
             Finish::Ended { outcome, bytes, files, unreadable, snapshot, repository, cause } => {
                 job.cause = cause;
                 job.outcome = Some(outcome);
@@ -1132,6 +1232,7 @@ impl Daemon {
         job.state = JobState::Finished;
         job.finished = Some(unix(SystemTime::now()));
         let target = job.target.clone();
+        let next = next.filter(|_| !job.cancel_requested && !self.stopping());
         let backup_of =
             (job.kind == Kind::Backup).then(|| job.source.as_ref().map(|source| Pair::new(source, &target))).flatten();
         let stored = matches!(job.outcome, Some("ok" | "incomplete"));
@@ -1149,12 +1250,20 @@ impl Daemon {
         state.emit_job(i);
         // A restore read from the open repository as one of its readers.
         state.release(&browse::Reader::Job(id.to_owned()));
+        let next = next.map(|plan| {
+            let (kind, target, source) = plan.describe();
+            let (index, id) = state.push_job(self.boot, kind, target.clone(), source);
+            state.holders.insert(target, id.clone());
+            state.emit_job(index);
+            (id, plan)
+        });
         let finished = state.jobs.iter().filter(|j| j.state == JobState::Finished).count();
         for _ in RECENT_JOBS..finished {
             if let Some(oldest) = state.jobs.iter().position(|j| j.state == JobState::Finished) {
                 state.jobs.remove(oldest);
             }
         }
+        next
     }
 }
 
@@ -1184,6 +1293,7 @@ mod tests {
         BrowseError, CheckSummary, EngineError, Node, NodeKind, PruneSummary, RestoreStep, RestoreSummary, Retention,
         Slice, Snapshot,
     };
+    use p_reserve_core::marker::Job;
     use p_reserve_core::platform::Fixed;
 
     use super::*;
@@ -1235,6 +1345,10 @@ mod tests {
         entries: Mutex<Vec<Node>>,
         /// Where a test holds a restore: it says it stands and waits to be let go, while it plans and while it writes.
         restoring: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+        /// What a check finds wrong; nothing for a sound repository.
+        damage: Mutex<Vec<String>>,
+        /// The checks and prunes that ran, in order.
+        kept_in_order: Mutex<Vec<&'static str>>,
     }
 
     const SNAPSHOT: &str = "5f3a000000000000000000000000000000000000000000000000000000000001";
@@ -1317,11 +1431,14 @@ mod tests {
         fn backup_file(&self, _: &std::path::Path, _: &[String]) -> Result<BackupSummary, EngineError> {
             unreachable!("a backup opens its own")
         }
-        fn prune(&self, _: &Retention, _: bool) -> Result<PruneSummary, EngineError> {
-            unreachable!("not served")
+        fn prune(&self, _: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {
+            self.kept_in_order.lock().unwrap().push("prune");
+            Ok(PruneSummary { forgotten: vec![SNAPSHOT.to_owned()], kept: 3, reclaimable_bytes: 0, dry_run })
         }
         fn check(&self, _: Option<(u32, u32)>) -> Result<CheckSummary, EngineError> {
-            unreachable!("not served")
+            self.kept_in_order.lock().unwrap().push("check");
+            let errors = self.damage.lock().unwrap().clone();
+            Ok(CheckSummary { errors, warnings: Vec::new(), read_subset: None })
         }
     }
 
@@ -1746,7 +1863,7 @@ mod tests {
     #[test]
     fn where_reading_needs_the_persons_yes_no_request_hands_a_peer_a_repositorys_contents() {
         // What the record names, written out here and not taken from the gate: a name the gate loses must show.
-        const NAMED: [&str; 5] = ["ls", "stat", "find", "read", "restore"];
+        const NAMED: [&str; 7] = ["ls", "stat", "find", "read", "restore", "check", "verify"];
         assert!(NAMED.iter().all(|kind| proto::CONTENTS.contains(kind)), "{:?}", proto::CONTENTS);
         // a Mac whose person says no, asked for everything that reads or restores contents, built or not
         let (w, person) = world_asking(DEADLINE);
@@ -1756,14 +1873,14 @@ mod tests {
             let reply = client.ask(&contents(kind));
             assert!(matches!(reply["code"].as_str(), Some("refused" | "unsupported")), "{kind}: {reply}");
         }
-        assert_eq!(person.prompts(), 3, "ls, read and restore ask; what is not built asks nothing");
+        assert_eq!(person.prompts(), 5, "what is built asks; what is not built asks nothing");
         assert_eq!(client.request_of("jobs")["result"]["jobs"], json!([]), "a job was made without a yes");
         assert_eq!(client.request_of("target.from-site")["code"], "unsupported");
         assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0, "a repository was opened for contents");
         // the list of snapshots is the configuration's own and is served without a question
         let listed = client.ask(r#"{"schema_version":1,"type":"snapshots","id":"2","target":"a"}"#);
         assert_eq!(listed["result"]["snapshots"], json!([]), "{listed}");
-        assert_eq!(person.prompts(), 3);
+        assert_eq!(person.prompts(), 5);
 
         // a system nobody has judged: there is no question to ask, so nothing that would need one is served
         let w = world_with(true, Reading::Never);
@@ -1882,6 +1999,7 @@ mod tests {
             "restore" => json!({"schema_version": 1, "type": "restore", "id": "1", "target": "a",
                 "snapshot": "latest", "paths": ["/f"], "destination": "/tmp/out"})
             .to_string(),
+            "check" | "verify" => json!({"schema_version": 1, "type": kind, "id": "1", "target": "a"}).to_string(),
             other => json!({"schema_version": 1, "type": other, "id": "1"}).to_string(),
         }
     }
@@ -2094,7 +2212,10 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let status = client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"].clone();
-        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision", "browse", "restore"]));
+        assert_eq!(
+            status["can"],
+            json!(["jobs", "backup", "reprovision", "prune", "browse", "restore", "check", "verify"])
+        );
         assert_eq!(status["health"]["pairs"].as_array().unwrap().len(), 2);
         assert_eq!(
             (status["health"]["level"].clone(), status["health"]["exit_code"].clone()),
@@ -2227,6 +2348,173 @@ mod tests {
         }
     }
 
+    /// As [`scheduled`], with one pair, `home -> a`, and a retention on its target.
+    fn kept() -> (World, Arc<Machine>) {
+        let (mut w, machine) = scheduled();
+        let config = &mut Arc::get_mut(&mut w.daemon).unwrap().config;
+        config.pair.truncate(1);
+        config.target[0].retention = Some(crate::config::RetentionConfig { keep_last: Some(3), ..Default::default() });
+        (w, machine)
+    }
+
+    fn jobs_of(client: &mut Client) -> Vec<Value> {
+        let reply = client.ask(r#"{"schema_version":1,"type":"jobs","id":"j"}"#);
+        reply["result"]["jobs"].as_array().unwrap().clone()
+    }
+
+    /// The jobs once none is left to run: a job is put on the list before the one it follows is seen to have ended.
+    fn all_ended(client: &mut Client) -> Vec<Value> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let jobs = jobs_of(client);
+            if jobs.iter().all(|job| job["state"] == "finished") {
+                return jobs;
+            }
+            assert!(Instant::now() < deadline, "{jobs:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Let the schedule start the pair's backup `days` from now, let it store, and give the jobs that came of it.
+    fn a_scheduled_backup(w: &World, client: &mut Client, days: u32) -> Vec<Value> {
+        let before = jobs_of(client).len();
+        w.daemon.tick(SystemTime::now() + days * 24 * HOUR);
+        w.entered.recv_timeout(WAIT).expect("the schedule starts the backup");
+        w.go.send(Ok(summary())).unwrap();
+        all_ended(client).split_off(before)
+    }
+
+    /// Kind, outcome and cause of each job.
+    fn ends(jobs: &[Value]) -> Vec<(String, String, String)> {
+        let word = |job: &Value, member: &str| job[member].as_str().unwrap_or("").to_owned();
+        jobs.iter().map(|job| (word(job, "kind"), word(job, "outcome"), word(job, "cause"))).collect()
+    }
+
+    fn end(kind: &str, outcome: &str, cause: &str) -> (String, String, String) {
+        (kind.to_owned(), outcome.to_owned(), cause.to_owned())
+    }
+
+    fn maintain(client: &mut Client, kind: &str, target: &str) -> Value {
+        client.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"m","target":"{target}"}}"#))
+    }
+
+    #[test]
+    fn what_keeps_a_repository_in_order_follows_a_scheduled_backup_and_no_requested_one() {
+        let (w, _machine) = kept();
+        let mut client = Client::new(&w.daemon);
+        let asked = accepted(&client.backup("1", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&asked);
+        assert_eq!(all_ended(&mut client).len(), 1, "a requested backup is followed by nothing");
+
+        let jobs = a_scheduled_backup(&w, &mut client, 2);
+        // the restore test finds no snapshot in this repository: a failure, and so it is due again
+        assert_eq!(
+            ends(&jobs),
+            [
+                end("backup", "ok", ""),
+                end("check", "ok", ""),
+                end("prune", "ok", ""),
+                end("verify", "failed", "no-snapshot"),
+            ]
+        );
+        assert_eq!((jobs[2]["forgotten"].clone(), jobs[2]["kept"].clone()), (1.into(), 3.into()));
+        assert_eq!(markers(&w), 0);
+        // the check is not due again so soon; the retention runs after every backup that stored
+        let jobs = a_scheduled_backup(&w, &mut client, 4);
+        let kinds: Vec<_> = jobs.iter().map(|job| job["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["backup", "prune", "verify"]);
+        // a failure is a warning of the target, which the backup after it does not lift
+        let health = client.request_of("health")["result"].clone();
+        assert_eq!((health["level"].clone(), health["exit_code"].clone()), ("warning".into(), 1.into()), "{health}");
+        assert_eq!(health["targets"][0]["reasons"], json!(["verify-failed"]), "{health}");
+        assert_eq!(health["targets"][0]["verify"]["cause"], "no-snapshot", "{health}");
+    }
+
+    #[test]
+    fn a_failed_check_holds_the_automatic_prune() {
+        let (w, machine) = kept();
+        *w.reads.damage.lock().unwrap() = vec!["a pack is damaged".to_owned()];
+        let mut client = Client::new(&w.daemon);
+        let jobs = a_scheduled_backup(&w, &mut client, 2);
+        assert_eq!(ends(&jobs)[1..3], [end("check", "failed", "not-sound"), end("prune", "not-run", "check-failed")]);
+        assert_eq!(*w.reads.kept_in_order.lock().unwrap(), ["check"], "nothing was pruned");
+        let ledger = w.daemon.books.load().unwrap();
+        let prune = ledger.maintenance("a", Maintenance::Prune).unwrap();
+        assert_eq!(prune.cause, Some(MaintenanceCause::CHECK_FAILED));
+
+        // a person's prune is not held
+        let asked = accepted(&maintain(&mut client, "prune", "a"));
+        assert_eq!(client.wait_finished(&asked)["outcome"], "ok");
+
+        // a check that finds it sound lifts the hold
+        w.reads.damage.lock().unwrap().clear();
+        let jobs = a_scheduled_backup(&w, &mut client, 4);
+        assert_eq!(ends(&jobs)[1..3], [end("check", "ok", ""), end("prune", "ok", "")]);
+
+        // A check of a command beside the daemon that never ended is a failed one. The check that follows this backup
+        // is held, and the repository is sound: only the interrupted one can hold the prune.
+        let job = Job {
+            id: "check-1".to_owned(),
+            kind: JobKind::Check,
+            pairs: Vec::new(),
+            target: Some("a".to_owned()),
+            started: SystemTime::now() + Duration::from_secs(1),
+        };
+        drop(w.daemon.books.begin(&job).unwrap());
+        w.reads.kept_in_order.lock().unwrap().clear();
+        let before = jobs_of(&mut client).len();
+        w.daemon.tick(SystemTime::now() + 6 * 24 * HOUR);
+        w.entered.recv_timeout(WAIT).unwrap();
+        machine.0.lock().unwrap().external_power = Some(false);
+        w.go.send(Ok(summary())).unwrap();
+        let jobs = all_ended(&mut client).split_off(before);
+        assert_eq!(ends(&jobs)[1..3], [end("check", "not-run", "on-battery"), end("prune", "not-run", "check-failed")]);
+        assert!(w.reads.kept_in_order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_maintenance_cause_is_a_word_from_a_fixed_list() {
+        let (w, _machine) = kept();
+        *w.reads.damage.lock().unwrap() = vec!["tree of /home/a/diary.txt is missing".to_owned()];
+        let mut client = Client::new(&w.daemon);
+        client.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["jobs","health"]}"#);
+        let asked = accepted(&maintain(&mut client, "check", "a"));
+        let mut told = String::new();
+        loop {
+            let message = client.next();
+            told.push_str(&message.to_string());
+            if message["job"]["state"] == "finished" {
+                break;
+            }
+        }
+        let done = client.wait_finished(&asked);
+        assert_eq!((done["cause"].clone(), done["errors"].clone()), ("not-sound".into(), 1.into()), "{done}");
+        for request in ["status", "health"] {
+            told.push_str(&client.request_of(request).to_string());
+        }
+        told.push_str(&std::fs::read_to_string(w.root.join("state/ledger.prom")).unwrap());
+        assert!(told.contains("not-sound") && !told.contains("diary"), "{told}");
+    }
+
+    #[test]
+    fn a_hold_keeps_a_job_that_follows_a_backup_from_running() {
+        let (w, machine) = kept();
+        let mut client = Client::new(&w.daemon);
+        w.daemon.tick(SystemTime::now() + 48 * HOUR);
+        w.entered.recv_timeout(WAIT).unwrap();
+        // the mains go while the backup runs
+        machine.0.lock().unwrap().external_power = Some(false);
+        w.go.send(Ok(summary())).unwrap();
+        let jobs = all_ended(&mut client);
+        let held = |kind| end(kind, "not-run", "on-battery");
+        assert_eq!(ends(&jobs)[1..], [held("check"), held("prune"), held("verify")]);
+        assert!(w.reads.kept_in_order.lock().unwrap().is_empty());
+        assert_eq!(markers(&w), 0);
+        assert_eq!(client.request_of("health")["result"]["targets"][0]["level"], "ok", "a skip is no warning");
+    }
+
     #[test]
     fn the_schedule_starts_what_is_due_and_leaves_a_fresh_pair_alone() {
         let (w, _machine) = scheduled();
@@ -2296,6 +2584,7 @@ mod tests {
             id: "run-1".to_owned(),
             kind: JobKind::Backup,
             pairs: ["a", "b"].map(|t| Pair::new("home", t)).into(),
+            target: None,
             started: SystemTime::now(),
         };
         let marker = w.daemon.books.begin(&job).unwrap();

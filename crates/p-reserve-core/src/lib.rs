@@ -17,6 +17,7 @@ pub mod health;
 pub mod instance;
 pub mod ledger;
 pub mod lock;
+pub mod maintenance;
 pub mod marker;
 pub mod outcome;
 pub mod platform;

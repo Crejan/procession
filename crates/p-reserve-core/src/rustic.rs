@@ -1270,7 +1270,7 @@ mod tests {
 
         // no snapshot of another source, and none of another path
         let missing = verify_source(&engine, "other", &source, 0).unwrap();
-        assert!(matches!(missing, Verdict::Failed(_)), "{missing:?}");
+        assert!(matches!(missing, Verdict::Failed(..)), "{missing:?}");
         // every seed lands on a file, and the file is the source's
         let mut seen = std::collections::BTreeSet::new();
         for seed in 0..4 {
@@ -1287,7 +1287,7 @@ mod tests {
         // a file edited since the backup proves nothing: with every file edited, the answer is skipped, never verified
         put(source.join("a.txt"), "edited\n").unwrap();
         put(source.join("d/b.bin"), noise(300_001, 8)).unwrap();
-        assert!(matches!(verify_source(&engine, "home", &source, 0).unwrap(), Verdict::Skipped(_)));
+        assert!(matches!(verify_source(&engine, "home", &source, 0).unwrap(), Verdict::Skipped(..)));
 
         // a file whose size and time are those of the snapshot but whose content is not is the fault the test is for
         let (repo, _) = made(&root.join("second"));
@@ -1301,7 +1301,7 @@ mod tests {
         put(source.join("only.bin"), rotten).unwrap();
         fs::File::options().write(true).open(source.join("only.bin")).unwrap().set_modified(modified).unwrap();
         let verdict = verify_source(&reopen(&repo), "home", &source, 0).unwrap();
-        assert!(matches!(&verdict, Verdict::Failed(why) if why.contains("checksum")), "{verdict:?}");
+        assert!(matches!(&verdict, Verdict::Failed(_, why) if why.contains("checksum")), "{verdict:?}");
     }
 
     #[test]
@@ -1321,6 +1321,6 @@ mod tests {
             fs::write(&pack, bytes).unwrap();
         }
         let verdict = verify_source(&reopen(&repo), "home", &source, 0).unwrap();
-        assert!(matches!(verdict, Verdict::Failed(_)), "{verdict:?}");
+        assert!(matches!(verdict, Verdict::Failed(..)), "{verdict:?}");
     }
 }

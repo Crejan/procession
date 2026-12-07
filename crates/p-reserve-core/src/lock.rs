@@ -235,7 +235,7 @@ mod tests {
         let books = Books::new(&dir.path().join("ledger.prom"), "preserve_", dir.path().join("markers")).unwrap();
         books.prepare().unwrap();
         let pairs = vec![Pair::new("home", "offsite")];
-        let job = Job { id: "j-1".to_owned(), kind: JobKind::Backup, pairs, started: SystemTime::now() };
+        let job = Job { id: "j-1".to_owned(), kind: JobKind::Backup, pairs, target: None, started: SystemTime::now() };
         let marker = books.begin(&job).unwrap();
         let guard = dir.path().join("initialized");
         fs::write(&guard, "").unwrap();

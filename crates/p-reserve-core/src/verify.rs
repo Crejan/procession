@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 use crate::dump::remove_whatever_is_at;
 use crate::engine::{Engine, EngineError, Node, NodeKind};
 use crate::instance::{fresh_directory, latest_of, restore_dump, step};
+use crate::maintenance::MaintenanceCause;
+use crate::outcome::Outcome;
 
 /// A file larger than this is not a sample: the proof is one file that reads quickly, not a large one.
 pub const MAX_FILE_BYTES: u64 = 64 << 20;
@@ -39,9 +41,10 @@ pub enum Verdict {
         bytes: u64,
     },
     /// Nothing could be compared. Not a pass: nothing was proved.
-    Skipped(&'static str),
-    /// The test found a fault or could not read the snapshot back.
-    Failed(String),
+    Skipped(MaintenanceCause, &'static str),
+    /// The test found a fault or could not read the snapshot back. The words may name a file of the snapshot; the
+    /// cause names none.
+    Failed(MaintenanceCause, String),
 }
 
 /// `Write` into a hash, counting.
@@ -140,7 +143,8 @@ pub fn verify_source(
     seed: u64,
 ) -> Result<Verdict, EngineError> {
     let Some(dir_text) = source_dir.to_str() else {
-        return Ok(Verdict::Failed("the source's path is not UTF-8".to_owned()));
+        let cause = MaintenanceCause::failure(Outcome::NotRun, None);
+        return Ok(Verdict::Failed(cause, "the source's path is not UTF-8".to_owned()));
     };
     let snapshots = engine.snapshots()?;
     let Some(latest) = snapshots
@@ -148,14 +152,21 @@ pub fn verify_source(
         .rev()
         .find(|s| s.tags.iter().any(|t| t == source_name) && s.paths.iter().any(|p| p == dir_text))
     else {
-        return Ok(Verdict::Failed("the target holds no snapshot of the source".to_owned()));
+        return Ok(Verdict::Failed(
+            MaintenanceCause::NO_SNAPSHOT,
+            "the target holds no snapshot of the source".to_owned(),
+        ));
     };
     let candidates = match candidates(engine, &latest.id, dir_text) {
         Ok(candidates) => candidates,
-        Err(e) => return Ok(Verdict::Failed(format!("the snapshot cannot be read: {}", e.detail))),
+        Err(e) => {
+            let words = format!("the snapshot cannot be read: {}", e.detail);
+            return Ok(Verdict::Failed(MaintenanceCause::UNREADABLE, words));
+        }
     };
     if candidates.is_empty() {
-        return Ok(Verdict::Skipped("the snapshot holds no regular file of a size to compare"));
+        let words = "the snapshot holds no regular file of a size to compare";
+        return Ok(Verdict::Skipped(MaintenanceCause::NOTHING_TO_COMPARE, words));
     }
     let start = (seed % candidates.len() as u64) as usize;
     for step in 0..candidates.len().min(MAX_TRIES) {
@@ -176,17 +187,19 @@ pub fn verify_source(
         };
         let mut restored = Hashing { hash: Sha256::new(), bytes: 0 };
         if let Err(e) = engine.dump(&latest.id, &snapshot_path, &mut restored) {
-            return Ok(Verdict::Failed(format!("the file cannot be read back: {}", e.detail)));
+            let words = format!("the file cannot be read back: {}", e.detail);
+            return Ok(Verdict::Failed(MaintenanceCause::UNREADABLE, words));
         }
         let restored_hash: [u8; 32] = restored.hash.finalize().into();
         let shown = relative.display().to_string();
         return Ok(if restored.bytes == candidate.node.size && restored_hash == source_hash {
             Verdict::Verified { snapshot: latest.id.clone(), path: shown, bytes: restored.bytes }
         } else {
-            Verdict::Failed(format!("the file {} is not what the snapshot holds (checksum mismatch)", shown))
+            let words = format!("the file {} is not what the snapshot holds (checksum mismatch)", shown);
+            Verdict::Failed(MaintenanceCause::MISMATCH, words)
         });
     }
-    Ok(Verdict::Skipped("every file tried had changed since the snapshot"))
+    Ok(Verdict::Skipped(MaintenanceCause::SOURCE_CHANGED, "every file tried had changed since the snapshot"))
 }
 
 /// The word in a dump's `verify` command that stands for the restored dump's path.
@@ -209,7 +222,8 @@ pub fn verify_dump(
 ) -> Result<(Verdict, Option<String>), EngineError> {
     let snapshots = engine.snapshots()?;
     let Some(latest) = latest_of(&snapshots, source_name) else {
-        return Ok((Verdict::Failed("the target holds no snapshot of the source".to_owned()), None));
+        let words = "the target holds no snapshot of the source".to_owned();
+        return Ok((Verdict::Failed(MaintenanceCause::NO_SNAPSHOT, words), None));
     };
     let attempt = || -> Result<Verdict, String> {
         fresh_directory(scratch).map_err(|e| format!("cannot clear and make the scratch directory: {e}"))?;
@@ -221,7 +235,8 @@ pub fn verify_dump(
         let path = latest.paths.concat();
         Ok(Verdict::Verified { snapshot: latest.id.clone(), path, bytes: summary.bytes })
     };
-    let verdict = attempt().unwrap_or_else(Verdict::Failed);
+    let verdict =
+        attempt().unwrap_or_else(|words| Verdict::Failed(MaintenanceCause::failure(Outcome::Failed, None), words));
     let left = remove_whatever_is_at(scratch)
         .err()
         .map(|e| format!("the scratch directory, with a copy of the dump, could not be removed: {e}"));

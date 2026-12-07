@@ -122,6 +122,7 @@ impl Daemon {
         let target = match &request {
             Request::Browse(asked) => Some(asked.target()),
             Request::Restore(asked) => Some(asked.target.as_str()),
+            Request::Maintain { target, .. } => Some(target.as_str()),
             _ => None,
         };
         if target.is_some_and(|target| self.config.target(target).is_none()) {
@@ -188,6 +189,7 @@ impl Daemon {
         match request {
             Request::Browse(asked) => self.answer_read(conn, asked).map(Some),
             Request::Restore(asked) => self.accept_restore(conn, id, asked).map(|()| None),
+            Request::Maintain { task, target } => self.request_maintenance(conn, id, *task, target).map(|()| None),
             Request::FromSite => self.take_from_site().map(Some),
             _ => Err((Code::Unsupported, None)),
         }

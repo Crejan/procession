@@ -17,6 +17,7 @@ use std::time::SystemTime;
 use thiserror::Error;
 
 use crate::ledger::{Ledger, Pair, Run};
+use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use crate::marker::{Job, Marker, MarkerDir, MarkerError, Recovered};
 use crate::textfile::{Textfile, TextfileError};
 
@@ -93,6 +94,22 @@ impl Books {
         Ok(Some(ledger))
     }
 
+    /// Record how `task` of `target` ended ([`Ledger::maintained`]): the ledger as it is now, saved where it changed.
+    pub fn maintained(
+        &self,
+        target: &str,
+        task: Maintenance,
+        result: MaintenanceResult,
+        cause: Option<MaintenanceCause>,
+        at: SystemTime,
+    ) -> Result<Ledger, BooksError> {
+        let mut ledger = self.store.load()?;
+        if ledger.maintained(target, task, result, cause, at) {
+            self.store.save(&ledger).map_err(BooksError::Unwritable)?;
+        }
+        Ok(ledger)
+    }
+
     /// Record how `pair` ended: read the ledger, add the entry, save it.
     pub fn record(&self, pair: Pair, run: Run, at: SystemTime) -> Result<Ledger, BooksError> {
         let mut ledger = self.store.load()?;
@@ -118,6 +135,7 @@ mod tests {
             id: id.to_owned(),
             kind: JobKind::Backup,
             pairs: vec![Pair::new("home", "offsite")],
+            target: None,
             started: SystemTime::now(),
         }
     }

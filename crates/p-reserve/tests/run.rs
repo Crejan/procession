@@ -206,6 +206,7 @@ fn a_job_that_began_and_never_ended_is_found_at_the_next_run_and_recorded_as_int
         id: "killed-1".to_owned(),
         kind: JobKind::Backup,
         pairs: vec![Pair::new("gone", "good")],
+        target: None,
         started: std::time::SystemTime::now() - std::time::Duration::from_secs(60),
     };
     drop(markers.begin(&job).unwrap());

@@ -31,6 +31,7 @@ use thiserror::Error;
 
 use crate::ledger::{Ledger, Pair, Run, is_name};
 use crate::lock::Locked;
+use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use crate::textfile::{Textfile, TextfileError};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -55,6 +56,8 @@ pub struct Job {
     pub kind: JobKind,
     /// The (source, target) pairs the job will record.
     pub pairs: Vec<Pair>,
+    /// The target a prune or a check is of, which has a record of its own beside the pairs (it may have none).
+    pub target: Option<String>,
     pub started: SystemTime,
 }
 
@@ -67,6 +70,8 @@ struct Stored {
     /// Milliseconds since the epoch.
     started: u64,
     pairs: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -115,6 +120,8 @@ pub struct Recovered {
     pub kind: JobKind,
     /// The pairs that were given an `interrupted` entry.
     pub pairs: Vec<Pair>,
+    /// The targets whose prune or check was recorded failed with `interrupted`.
+    pub targets: Vec<String>,
 }
 
 impl MarkerDir {
@@ -164,6 +171,7 @@ impl MarkerDir {
                 kind: job.kind,
                 started: millis(job.started),
                 pairs: job.pairs.clone(),
+                target: job.target.clone(),
             };
             let mut bytes = serde_json::to_vec(&stored).map_err(io::Error::from)?;
             bytes.push(b'\n');
@@ -250,8 +258,22 @@ impl MarkerDir {
                             pairs.push(pair);
                         }
                     }
-                    if !pairs.is_empty() {
-                        found.push(Recovered { job: stored.job, kind: stored.kind, pairs });
+                    let task = match stored.kind {
+                        JobKind::Prune => Some(Maintenance::Prune),
+                        JobKind::Check => Some(Maintenance::Check),
+                        JobKind::Backup | JobKind::Reprovision => None,
+                    };
+                    let mut targets = Vec::new();
+                    // a prune or a check is also that job's failure, unless it was recorded and only its marker is left
+                    if let (Some(task), Some(target)) = (task, stored.target)
+                        && ledger.maintenance(&target, task).is_none_or(|e| e.last_run < started)
+                    {
+                        let cause = Some(MaintenanceCause::INTERRUPTED);
+                        ledger.maintained(&target, task, MaintenanceResult::Failed, cause, started);
+                        targets.push(target);
+                    }
+                    if !pairs.is_empty() || !targets.is_empty() {
+                        found.push(Recovered { job: stored.job, kind: stored.kind, pairs, targets });
                     }
                     to_remove.push(path);
                 }
@@ -294,6 +316,7 @@ fn open_orphan(path: &Path) -> Result<Orphan, MarkerError> {
             s.schema_version == SCHEMA_VERSION
                 && valid_id(&s.job)
                 && s.pairs.iter().all(|p| is_name(&p.source) && is_name(&p.target))
+                && s.target.as_deref().is_none_or(is_name)
         })
     };
     Ok(Some((file, stored)))
@@ -348,6 +371,7 @@ mod tests {
             id: id.to_owned(),
             kind: JobKind::Backup,
             pairs: pairs.iter().map(|(s, d)| Pair::new(*s, *d)).collect(),
+            target: None,
             started: t(started),
         }
     }
@@ -431,6 +455,7 @@ mod tests {
             id: id.to_owned(),
             kind,
             pairs: vec![Pair::new("home", target)],
+            target: None,
             started: SystemTime::now(),
         };
         let held = markers.begin(&job("j-1", JobKind::Backup, "a")).unwrap();

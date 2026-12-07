@@ -176,6 +176,14 @@ later and however recent the last one is; it is never fresh and never "up to
 date". A declared pair the ledger has not seen is critical. Without declared
 pairs, every pair in the ledger is reported.
 
+Per declared target, `health` also says how its last prune, check and restore
+test ended ("Keeping a repository in order"): `targets`, each `{target, level,
+reasons, prune?, check?, verify?}`, a job as `{at, result, last_success?,
+cause?}`. One whose last record is `failed` is a warning of the target and of
+the whole (exit code 1), with the reason `prune-failed`, `check-failed` or
+`verify-failed`; no backup lifts it, only an `ok` of the same job. A job never
+run or only skipped is no warning.
+
 Limits: `fresh_within` 26 hours, `stale_after` 72 hours, `first_run_grace` one
 hour. They are provisional and **assume a daily schedule**; the file's
 `[freshness]` changes them for every pair, and a `[[pair]]` sets its own (a
@@ -453,10 +461,10 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
-`attach`, `cancel`, the jobs `backup`, `reprovision` and `restore`, `snapshots`, `ls` and `read`, and `decline` (all
-after `cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built,
-answered `unsupported` and absent from `can`: `stat`, `find`, `prune`, `check`, `verify` and a request that
-changes the schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
+`attach`, `cancel`, the jobs `backup`, `reprovision`, `restore`, `prune`, `check` and `verify`, `snapshots`, `ls` and
+`read`, and `decline` (all after `cancel` only in a build with the engine; `can` says which, and `decline` exists on a
+Mac only). Not built, answered `unsupported` and absent from `can`: `stat`, `find` and a request that changes the
+schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
 `target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. On a Mac `status`
 carries `file_access` ("Snapshots as the source on a Mac"). The configuration is read once at start.
 
@@ -467,12 +475,14 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
   rests on a program's path or code signature, and no request names a target's values. On Linux a peer of that
   user can read what the daemon reads, and nothing is asked. On a Mac `ls`, `stat`, `find`, `read` and `restore`
-  hand a peer what it could not read itself and wait for the person's yes (below). On any other system there is no
-  way to ask, so they answer `unsupported` and `browse` and `restore` are left out of `can`. `snapshots`, which gives the
+  hand a peer what it could not read itself and wait for the person's yes (below), and so do `check` and `verify`,
+  which read a repository back. On any other system there is no way to ask, so these answer `unsupported` and
+  `browse`, `restore`, `check` and `verify` are left out of `can`. `snapshots`, which gives the
   configuration's paths and no file, is served everywhere.
 - **The question** (macOS; the record `what-widens-on-preserves-socket`, point 3; `doc/socket-protocol.md`,
-  "Questions"). One gate stands before every request that hands out or restores a repository's contents; it names
-  `stat` and `find` too, which are not built, so that building one cannot serve it without the question.
+  "Questions"). One gate stands before every request that hands out or restores a repository's contents, and before
+  `check` and `verify`; it names `stat` and `find` too, which are not built, so that building one cannot serve it
+  without the question.
   The first such request of a connection waits while macOS asks for the device owner's authentication, with words
   that name what is asked, every declared target (the yes is the connection's, whichever it reads) and the peer's
   program as far as it could be read. The yes holds for that connection until it closes and at most 30 minutes, by
@@ -517,8 +527,8 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
     none while it runs. It names no path of the snapshot or of the disk: every client sees the jobs, with or without
     a yes. A path the snapshot has not, an unknown snapshot, or a restore that breaks off is the outcome `failed`
     (the words in the daemon's log), and what was written stays.
-- **Jobs.** A `backup` names a declared `source` and `target` and is one job for that pair; a `reprovision` names
-  a declared `target`. The answer says `accepted` and carries the job, and comes before the first event about it.
+- **Jobs.** A `backup` names a declared `source` and `target` and is one job for that pair; a `reprovision`, `prune`,
+  `check` or `verify` names a declared `target` ("Keeping a repository in order"). The answer says `accepted` and carries the job, and comes before the first event about it.
   The job writes its start marker, runs, records the pair in the ledger (a backup; a reprovision records none),
   removes the marker, and goes on if the connection that asked for it closes. At most one writing job holds a
   repository; a second is `busy` and names the holder. The ledger is read from its file at each record
@@ -534,8 +544,8 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   is then `cancelled` with no file written (directories it had made stay). From the first byte of a file on the
   engine has no point to stop at: the restore ends with its real outcome and says `cancel_late`.
 - **Events.** `seq` is one counter of the daemon, so a subscriber of fewer topics than the daemon has sees
-  numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) after its
-  ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
+  numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) or of the
+  target (`target`) after its ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
   never covers an event whose entry it lacks.
 - **Limits.** One question at a time; one restore writing and 8 unfinished; 64 connections; 32 reads waiting per
   connection; 8 subscriptions per connection; the last 100
@@ -570,15 +580,15 @@ read_groups = 12         # split the data into N parts; each check reads one
   always kept. A target without `[target.retention]` (on a Mac `[site.retention]`) is refused, and so is a rule set
   to 0: nothing is forgotten without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,
   a day on, removes it, so `reclaimable_bytes` is what this prune found, not what has left the disk. A dry run
-  names the snapshots it would forget and writes nothing, not even a start marker. Otherwise the job takes a
-  start marker with the target's pairs and ends it with the job, like `reprovision`, and records no ledger entry:
-  the ledger is the freshness of backups. Exit 0 done, 3 failed, 4 usage. `--format json` gives one `prune`
+  names the snapshots it would forget and writes nothing, not even a start marker, and records nothing. Otherwise
+  the job takes a start marker with the target's pairs and ends it with the job, like `reprovision`, and records how
+  it ended for the target (below). Exit 0 done, 3 failed, 4 usage. `--format json` gives one `prune`
   record: `target`, `dry_run`, `forgotten` (ids), `kept`, `reclaimable_bytes`.
 - `check <target>` checks the structure of the repository, and with `read_groups = N` also reads one of its N
   parts back and checks it against its hashes. The part moves on every 30 days, so N checks 30 days apart read the
   whole repository; without `read_groups` only the structure is checked. A repository that is not sound is exit 3,
   with the engine's findings on stderr in text output (never in JSON); a warning is shown and does not change the
-  exit code. Same start marker, no ledger entry. `--format json` gives one `check` record: `target`, `sound`,
+  exit code. Same start marker, and a record for the target. `--format json` gives one `check` record: `target`, `sound`,
   `errors`, `warnings` and `read_subset` (`[n, m]` or `null`).
 - `verify` is the restore test of every declared pair. Of a tree it takes the latest snapshot of the source in the
   target, picks one regular file of it (a size of up to 64 MiB; the pick moves with the day) and compares the SHA-256 of
@@ -590,7 +600,8 @@ read_groups = 12         # split the data into N parts; each check reads one
   source are `failed`. A dump source is tested by its own command instead, and `--register` writes the run down
   ("On a host" below).
   Exit 0 every pair verified, 1 no pair failed and some could not be tested, 3 a pair
-  failed or the register's line could not be written, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
+  failed or the register's line or the ledger could not be written, 4 usage. `verify` takes `--ledger` as the other
+  verbs do. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
 On macOS `check` and `verify` can show names from a repository (a finding of a damaged one, the file read back),
@@ -598,14 +609,45 @@ so they ask for the device owner's yes before they open one, as `ls` does ("Read
 `on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`): one question a run, before pledge is asked, a
 password read or a lock taken. Without the yes the verb ends `not-run`, opens nothing, and `verify` writes no line
 into the register. `prune` asks nothing. Linux asks nothing: a host's units run both unattended. Tested on Linux
-with the person faked, not run on a Mac. The daemon runs neither yet; when it runs them by itself it asks nothing,
-and what it gives is the result, counts and a cause, never a finding's text, a path or a byte of a file (the same
-ADR).
+with the person faked, not run on a Mac. What the daemon runs by itself asks nothing (the same ADR).
+
+**What is recorded.** The ledger file holds, per target and job (`prune`, `check`, `verify`), when the last one was
+recorded, when the last one succeeded, and its result: `ok`, `failed` or `skipped` (it did not run, or proved
+nothing), with a cause where it is not `ok`. The families are `<prefix>backup_maintenance_last_run_timestamp_seconds`,
+`..._last_success_timestamp_seconds` and `..._last_result{result,cause}`, labelled `target` and `job`; nothing of
+fundament reads them, and they are not the `backup_check_*` families of `check --metrics`. A skipped one does not
+replace a failed one. The command line and the daemon record by one rule; a verb that ends before it has its target to
+look at (usage, no retention, no yes, a lock not had) records nothing. The restore test of a target is one record over
+its pairs: `failed` where a pair failed, else `skipped` where one proved nothing, with the first such pair's cause. A
+prune or check that began and never ended (its start marker) is that job's `failed` with `interrupted`, beside what
+the marker says of the target's pairs. A cause is a word of a fixed list and never the engine's text or a path
+(`p_reserve_core::maintenance`): `interrupted`, `check-failed`, `not-sound`, `no-snapshot`, `mismatch`, `unreadable`,
+`nothing-to-compare`, `source-changed`, `no-test`, a hold of the schedule, a ledger cause or an outcome.
+
+**The daemon's jobs.** `prune {target}`, `check {target}` and `verify {target}` are jobs that hold the target's
+repository as a writing job does (a second is `busy`); a prune and a check write their start marker, a restore test
+none. One `verify` job tests every declared pair of its target, so it is not one pair as a job of `backup` is. A target
+without a retention refuses `prune` (`refused`, `no-retention`), one without a declared pair `verify` (`no-pair`). A
+finished job carries `outcome` (`ok`, `failed` or an outcome name; `not-run` where it was skipped), `cause`, and for a
+prune that ran `forgotten` and `kept`, for a check `errors` and `warnings`, for a restore test `result` (`verified`,
+`skipped`, `failed`): counts and words, no path, no finding. The daemon's log has the same words. A cancel is honoured
+until the engine starts.
+
+**After a scheduled backup** that stored a snapshot, the daemon runs for its target, one after the other and each a
+job of its own: the check where it is due, the prune where the target has a retention, the restore test where it is
+due and the target has a pair. A check and a restore test are due 30 days after their last success, and at once where
+none is on record, the last one failed or was only skipped; a person's success counts. Before each of them the
+schedule's network, power and target gates are asked again, not the quiet moment; a held job is `skipped` with the
+hold as its cause, and holds nothing else. **While the target's last check is failed, an interrupted one included, the
+daemon does not prune**: the prune is `skipped` with `check-failed`. A person's prune is not held; the warning in
+`health` is what keeps the repository's growth from going unseen. What failed or was skipped is tried again after the
+next scheduled backup that stores, not before. A cancel of one of these jobs, or of the backup, ends the sequence. A
+requested backup is followed by nothing, and without `[schedule]` nothing runs by itself.
 
 Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
-that keeps two runs of one ledger apart, a deadline per pair, an exclude list, a metric or ledger entry for
-the result of a check or a restore test, a restore test of a source that is an APFS snapshot (the file is
-then compared with the snapshot, not with a tree that is read live).
+that keeps two runs of one ledger apart (the daemon takes no `lock_file`), a deadline per pair, an exclude list, a
+restore test of a source that is an APFS snapshot (the file is then compared with the snapshot, not with a tree that is
+read live).
 
 ### The schedule
 
@@ -637,7 +679,8 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
   said `ok` or nothing, and starts the grace period of a pair that never succeeded; a failure or an `incomplete`
   stays, so that waiting lifts no warning, and the time of the last attempt does not move. A backup of the pair
   that runs, the daemon's or a `preserve run` beside it (seen by its start marker), counts as its run; another
-  writing job of the daemon on the repository defers it (`busy`).
+  writing job of the daemon on the repository defers it (`busy`), the jobs that follow a backup included ("Keeping a
+  repository in order").
 - **When it looks.** At start, once a minute and after each job.
 - **What a front end reads.** `status` has `schedule`: `every` and `max_age` in seconds and per pair `state`
   (`later` with `next`, `running`, or `deferred` with `holds`). The holds are `offline`, `network-unknown`,

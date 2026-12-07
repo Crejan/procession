@@ -14,23 +14,31 @@
 //! - `check <target>` checks the structure of the repository and, where `[target.check] read_groups = N` is set,
 //!   reads back one of N parts of its data, the next part 30 days later. Same marker. Exit 0 sound, 3 not sound or
 //!   failed, 4 usage. A warning is shown and does not change the exit code.
-//! - `verify [--register FILE]` is the restore test of every declared pair. Of a tree: one file of the latest snapshot
-//!   of the source is read back out of the target and compared by SHA-256 with the file in the source; nothing is
-//!   written, to the repository or to a disk. Of a dump source: the latest dump is restored into `dump.scratch` and
-//!   `dump.verify` run on it (`p_reserve_core::verify`). Exit 0 every pair verified, 1 a pair could not be tested
-//!   (nothing proved), 3 a pair failed or the register's line could not be written, 4 usage. `--register` appends the
-//!   run's one line to fundament's restore-test register (`p_reserve_core::register`).
+//! - `verify [--register FILE] [--ledger FILE]` is the restore test of every declared pair. Of a tree: one file of the
+//!   latest snapshot of the source is read back out of the target and compared by SHA-256 with the file in the source;
+//!   nothing is written, to the repository or to a disk. Of a dump source: the latest dump is restored into
+//!   `dump.scratch` and `dump.verify` run on it (`p_reserve_core::verify`). Exit 0 every pair verified, 1 a pair could
+//!   not be tested (nothing proved), 3 a pair failed or the register's line or the ledger could not be written, 4
+//!   usage. `--register` appends the run's one line to fundament's restore-test register
+//!   (`p_reserve_core::register`).
 //!
-//! None of the three writes a ledger entry: the ledger is the freshness of backups.
+//! Each records in the ledger how it ended for its target (`p_reserve_core::maintenance`: a result and a cause of a
+//! fixed list, never the engine's words), as the daemon's jobs do, so that `health` shows a failure until the same job
+//! ends well; no pair's freshness is moved. Nothing is recorded by a dry run, or by a verb that ended before it had
+//! its target to look at (a usage error, no yes, a lock not had). The judging of a result is here for both.
 //!
 //! Each holds the lock of the targets it opens (`lock_file`) from before it opens them until it ends; `verify` takes
 //! all of them before its first pair. A lock not had within `--lock-wait` ends the verb: outcome `locked`, exit 75.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use p_reserve_core::books::Books;
+use p_reserve_core::engine::CheckSummary;
 use p_reserve_core::lock::Locks;
+use p_reserve_core::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use p_reserve_core::marker::JobKind;
 use p_reserve_core::register;
 use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source};
@@ -40,7 +48,7 @@ use serde::Serialize;
 use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::Reading;
-use crate::repo::{ErrorBody, Failure, HAS_ENGINE, consent, lock, lock_wait, plain};
+use crate::repo::{ErrorBody, Failure, HAS_ENGINE, OpenedEngine, consent, lock, lock_wait, plain};
 use crate::site::{self, Located, Targets};
 use crate::write::Session;
 
@@ -73,7 +81,7 @@ impl Verb {
                 "usage: preserve check <target> [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
             Verb::Verify => {
-                "usage: preserve verify [--register FILE] [--config FILE] [--lock-wait SECONDS] [--format text|json]\n"
+                "usage: preserve verify [--register FILE] [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
         }
     }
@@ -105,7 +113,7 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
         match arg {
             "--config" => options.config = value("a file")?.into(),
             "--lock-wait" => options.lock_wait = lock_wait(value("seconds")?)?,
-            "--ledger" if verb != Verb::Verify => options.ledger = Some(value("a file")?.into()),
+            "--ledger" => options.ledger = Some(value("a file")?.into()),
             "--dry-run" if verb == Verb::Prune => options.dry_run = true,
             "--register" if verb == Verb::Verify => options.register = Some(value("a file")?.into()),
             "--format" => {
@@ -207,8 +215,46 @@ pub(crate) fn target_of<'a>(
     Ok((target, at, password))
 }
 
+/// How a job that failed so is recorded.
+pub(crate) type Judged = (MaintenanceResult, Option<MaintenanceCause>);
+
+pub(crate) fn failed(failure: &Failure) -> Judged {
+    (MaintenanceResult::Failed, Some(MaintenanceCause::failure(failure.outcome, failure.cause)))
+}
+
+/// What a check says of its target.
+pub(crate) fn judged_check(result: &Result<CheckSummary, Failure>) -> Judged {
+    match result {
+        Ok(summary) if summary.sound() => (MaintenanceResult::Ok, None),
+        Ok(_) => (MaintenanceResult::Failed, Some(MaintenanceCause::NOT_SOUND)),
+        Err(failure) => failed(failure),
+    }
+}
+
+/// What the restore tests of one target's pairs say of it: failed where one failed, else skipped where one could prove
+/// nothing, with the first such pair's cause.
+pub(crate) fn judged_tests<'a>(tests: impl IntoIterator<Item = &'a Tested>) -> Judged {
+    let mut skipped = None;
+    for tested in tests {
+        match tested {
+            Tested::Failed(_, cause, _) => return (MaintenanceResult::Failed, Some(*cause)),
+            Tested::Skipped(cause, _) => skipped = skipped.or(Some(*cause)),
+            Tested::Verified { .. } => {}
+        }
+    }
+    match skipped {
+        Some(cause) => (MaintenanceResult::Skipped, Some(cause)),
+        None => (MaintenanceResult::Ok, None),
+    }
+}
+
+/// Record in the ledger how a verb's job ended for `target`.
+fn note(books: &Books, target: &str, task: Maintenance, (result, cause): Judged) -> Result<(), Failure> {
+    books.maintained(target, task, result, cause, SystemTime::now()).map(drop).map_err(|e| plain(e.to_string()))
+}
+
 /// The pairs of `target` that the configuration declares: what a job on it that dies half-way leaves unknown.
-fn pairs_of(config: &Config, target: &str) -> Vec<Pair> {
+pub(crate) fn pairs_of(config: &Config, target: &str) -> Vec<Pair> {
     config.pair.iter().filter(|p| p.target == target).map(|p| Pair::new(&p.source, &p.target)).collect()
 }
 
@@ -219,27 +265,43 @@ fn io(e: std::io::Error) -> Failure {
 fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, Failure> {
     let name = options.target.as_deref().unwrap_or_default();
     let session = Session::open(&options.config, from, options.ledger.as_deref())?;
-    let (target, at, password) = target_of(&session.config, name)?;
-    let policy = target
-        .retention
-        .ok_or_else(|| {
-            let table = if *from == Targets::Configured { "target.retention" } else { "site.retention" };
-            plain(format!("target {} declares no [{table}]: nothing is forgotten without one", target.name))
-        })?
-        .policy();
+    let declared = session.config.target(name);
+    if let Some(target) = declared
+        && target.retention.is_none()
+    {
+        let table = if *from == Targets::Configured { "target.retention" } else { "site.retention" };
+        return Err(plain(format!("target {} declares no [{table}]: nothing is forgotten without one", target.name)));
+    }
+    // a dry run records nothing, not even that it failed
+    let unopened = |failure: Failure| {
+        if !options.dry_run && declared.is_some() {
+            note(&session.books, name, Maintenance::Prune, failed(&failure))?;
+        }
+        Err::<(), Failure>(failure)
+    };
+    let (target, at, password) = match target_of(&session.config, name) {
+        Ok(found) => found,
+        Err(failure) => return unopened(failure).map(|()| EXIT_FAILED),
+    };
+    let policy = target.retention.ok_or_else(|| plain("the target declares no retention"))?.policy();
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "prune")?;
-    let engine = crate::repo::engine(&at, &password)?;
+    let engine = match crate::repo::engine(&at, &password) {
+        Ok(engine) => engine,
+        Err(failure) => return unopened(failure).map(|()| EXIT_FAILED),
+    };
     // a dry run writes nothing, so it has no job to begin
     let marker = if options.dry_run {
         None
     } else {
-        let job = session.job(JobKind::Prune, pairs_of(&session.config, &target.name));
+        let job = session.job(JobKind::Prune, pairs_of(&session.config, &target.name), Some(&target.name));
         Some(session.books.begin(&job).map_err(|e| plain(e.to_string()))?)
     };
-    let result = engine.prune(&policy, options.dry_run);
-    // the ledger is the freshness of backups: a prune records no run
+    let result = engine.prune(&policy, options.dry_run).map_err(Failure::from);
     if let Some(marker) = marker {
+        let judged = result.as_ref().map_or_else(failed, |_| (MaintenanceResult::Ok, None));
+        // a marker that stays says the job's result is not in the ledger
+        note(&session.books, &target.name, Maintenance::Prune, judged)?;
         marker.end().map_err(|e| plain(e.to_string()))?;
     }
     let summary = result?;
@@ -290,17 +352,31 @@ fn check(
     let name = options.target.as_deref().unwrap_or_default();
     let session = Session::open(&options.config, from, options.ledger.as_deref())?;
     // Before pledge is asked, the password is read and the lock is taken; an unknown target asks nobody.
-    if session.config.target(name).is_some() {
+    let declared = session.config.target(name).is_some();
+    if declared {
         consent("check files", &[name], reading)?;
     }
-    let (target, at, password) = target_of(&session.config, name)?;
+    let unopened = |failure: Failure| {
+        if declared {
+            note(&session.books, name, Maintenance::Check, failed(&failure))?;
+        }
+        Err::<u8, Failure>(failure)
+    };
+    let (target, at, password) = match target_of(&session.config, name) {
+        Ok(found) => found,
+        Err(failure) => return unopened(failure),
+    };
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "check")?;
     let part = check_part(target.check.and_then(|c| c.read_groups).unwrap_or(0), unix_now());
-    let engine = crate::repo::engine(&at, &password)?;
-    let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name));
+    let engine = match crate::repo::engine(&at, &password) {
+        Ok(engine) => engine,
+        Err(failure) => return unopened(failure),
+    };
+    let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name), Some(&target.name));
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
-    let result = engine.check(part);
+    let result = engine.check(part).map_err(Failure::from);
+    note(&session.books, &target.name, Maintenance::Check, judged_check(&result))?;
     marker.end().map_err(|e| plain(e.to_string()))?;
     let summary = result?;
     if options.json {
@@ -342,27 +418,37 @@ fn check(
 }
 
 /// How the restore test of one pair ended.
-enum Tested {
-    Verified { snapshot: String, path: String, bytes: u64 },
-    Skipped(&'static str),
-    Failed(String, Option<Cause>),
+pub(crate) enum Tested {
+    Verified {
+        snapshot: String,
+        path: String,
+        bytes: u64,
+    },
+    Skipped(MaintenanceCause, &'static str),
+    /// The words, which may name a file of the snapshot; the cause, which names none; the ledger cause, where pledge
+    /// gave no target.
+    Failed(String, MaintenanceCause, Option<Cause>),
 }
 
-fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) -> Tested {
+/// The restore test of `pair`, its target opened by `open`. `err` gets what is left behind of a dump.
+pub(crate) fn verify_pair(
+    config: &Config,
+    pair: &Pair,
+    seed: u64,
+    open: &dyn Fn() -> Result<Arc<OpenedEngine>, Failure>,
+    err: &mut dyn Write,
+) -> Tested {
     let mut attempt = || -> Result<Verdict, Failure> {
         let source = config
             .source(&pair.source)
             .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
-        let open = || {
-            let (_, at, password) = target_of(config, &pair.target)?;
-            crate::repo::engine(&at, &password)
-        };
         // A dump is gone once it is stored: there is nothing live to compare with, so its own command reads it.
         let Some(dump) = &source.dump else {
             return Ok(verify_source(open()?.as_ref(), &source.name, source.root(), seed)?);
         };
         let (Some(command), Some(scratch)) = (&dump.verify, &dump.scratch) else {
-            return Ok(Verdict::Skipped("the source declares no dump.verify and dump.scratch"));
+            let words = "the source declares no dump.verify and dump.scratch";
+            return Ok(Verdict::Skipped(MaintenanceCause::NO_TEST, words));
         };
         let (verdict, left) = verify_dump(open()?.as_ref(), &source.name, command, scratch)?;
         if let Some(note) = left {
@@ -372,10 +458,19 @@ fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) ->
     };
     match attempt() {
         Ok(Verdict::Verified { snapshot, path, bytes }) => Tested::Verified { snapshot, path, bytes },
-        Ok(Verdict::Skipped(reason)) => Tested::Skipped(reason),
-        Ok(Verdict::Failed(reason)) => Tested::Failed(reason, None),
-        Err(failure) => Tested::Failed(format!("{}: {}", failure.outcome.name(), failure.detail), failure.cause),
+        Ok(Verdict::Skipped(cause, words)) => Tested::Skipped(cause, words),
+        Ok(Verdict::Failed(cause, words)) => Tested::Failed(words, cause, None),
+        Err(failure) => Tested::Failed(
+            format!("{}: {}", failure.outcome.name(), failure.detail),
+            MaintenanceCause::failure(failure.outcome, failure.cause),
+            failure.cause,
+        ),
     }
+}
+
+/// The seed of a restore test: one that changes by the day, so that the next test samples another file.
+pub(crate) fn seed() -> u64 {
+    unix_now() / 86_400
 }
 
 /// Append the line of this run to the restore-test register.
@@ -391,8 +486,8 @@ fn record(file: &Path, config: &Config, done: &[(Pair, Tested)], took: Duration)
         }
         match tested {
             Tested::Verified { .. } => run.verified += 1,
-            Tested::Skipped(_) => run.skipped += 1,
-            Tested::Failed(reason, _) => run.failed.push((&pair.source, reason)),
+            Tested::Skipped(..) => run.skipped += 1,
+            Tested::Failed(reason, ..) => run.failed.push((&pair.source, reason)),
         }
     }
     let date = register::local_date(unix_now()).ok_or("the local date cannot be told")?;
@@ -426,30 +521,47 @@ fn verify(
         lock(&mut locks, target, options.lock_wait, "verify")?;
     }
     // A site without an answer ends the verb with pledge's code, before any pair.
+    let books = || crate::write::open_books(&config, options.ledger.as_deref());
     if *from != Targets::Configured
         && let Some(target) = config.target(site::NAME)
+        && let Err(failure) = config.locate(target)
     {
-        config.locate(target)?;
+        note(&books()?, site::NAME, Maintenance::Verify, failed(&failure))?;
+        return Err(failure);
     }
-    // a seed that changes by the day: the next test samples another file
-    let seed = unix_now() / 86_400;
+    let seed = seed();
     let done: Vec<(Pair, Tested)> = config
         .pair
         .iter()
         .map(|p| {
             let pair = Pair::new(&p.source, &p.target);
-            let result = verify_pair(&config, &pair, seed, err);
+            let open = || {
+                let (_, at, password) = target_of(&config, &pair.target)?;
+                crate::repo::engine(&at, &password).map(Arc::from)
+            };
+            let result = verify_pair(&config, &pair, seed, &open, err);
             (pair, result)
         })
         .collect();
-    let failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(..)));
-    let unproved = done.iter().any(|(_, r)| matches!(r, Tested::Skipped(_)));
+    let any_failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(..)));
+    let unproved = done.iter().any(|(_, r)| matches!(r, Tested::Skipped(..)));
     // before the report: a reader of the report that goes away does not lose the line
     let unrecorded = options.register.as_deref().and_then(|file| record(file, &config, &done, began.elapsed()).err());
     if let Some(why) = &unrecorded {
         let _ = writeln!(err, "preserve verify: the register's line is not written: {why}");
     }
-    let code = if failed || unrecorded.is_some() {
+    // a test that could not be written down is still reported; its exit code says that the ledger does not have it
+    let targets: std::collections::BTreeSet<&str> = done.iter().map(|(pair, _)| pair.target.as_str()).collect();
+    let unnoted = books().and_then(|books| {
+        targets.iter().try_for_each(|target| {
+            let tests = done.iter().filter(|(pair, _)| pair.target == *target).map(|(_, tested)| tested);
+            note(&books, target, Maintenance::Verify, judged_tests(tests))
+        })
+    });
+    if let Err(failure) = &unnoted {
+        let _ = writeln!(err, "preserve verify: the result is not in the ledger: {}", failure.detail);
+    }
+    let code = if any_failed || unrecorded.is_some() || unnoted.is_err() {
         EXIT_FAILED
     } else if unproved {
         EXIT_NOT_PROVED
@@ -498,17 +610,17 @@ fn verify(
                         record.path = Some(path);
                         record.bytes = Some(*bytes);
                     }
-                    Tested::Skipped(reason) => {
+                    Tested::Skipped(_, reason) => {
                         record.result = "skipped";
                         record.reason = Some(reason);
                     }
                     // the engine's own words are not forwarded to a machine reader
-                    Tested::Failed(_, cause) => record.cause = cause.map(Cause::name),
+                    Tested::Failed(_, _, cause) => record.cause = cause.map(Cause::name),
                 }
                 record
             })
             .collect();
-        let result = if failed {
+        let result = if any_failed {
             "failed"
         } else if unproved {
             "skipped"
@@ -526,8 +638,8 @@ fn verify(
                     p_reserve_core::text::shown(path),
                     &snapshot[..snapshot.len().min(8)]
                 ),
-                Tested::Skipped(reason) => writeln!(out, "{head}: skipped ({reason})"),
-                Tested::Failed(reason, _) => {
+                Tested::Skipped(_, reason) => writeln!(out, "{head}: skipped ({reason})"),
+                Tested::Failed(reason, ..) => {
                     let _ = writeln!(err, "preserve verify: {head}: {reason}");
                     writeln!(out, "{head}: failed")
                 }

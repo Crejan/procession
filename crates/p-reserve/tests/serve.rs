@@ -289,6 +289,7 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
         id: "killed-1".to_owned(),
         kind: JobKind::Backup,
         pairs: vec![Pair::new("home", TARGET)],
+        target: None,
         started: std::time::SystemTime::now() - Duration::from_secs(60),
     };
     drop(MarkerDir::new(w.root.join("state/markers")).begin(&job).unwrap());
@@ -618,7 +619,7 @@ mod with_the_engine {
     fn a_daemon_with_a_schedule_backs_up_a_due_pair_on_its_own_once_its_target_is_there() {
         let w = World::new();
         let mut text = fs::read_to_string(&w.config).unwrap();
-        text.push_str("\n[schedule]\nreachable = true\n");
+        text.push_str("\n[target.retention]\nkeep_last = 3\n\n[schedule]\nreachable = true\n");
         write_mode(&w.config, &text, 0o644);
         // no repository yet: the run is due, held, and recorded as deferred
         {
@@ -639,15 +640,28 @@ mod with_the_engine {
             }
         }
         assert_eq!(run_command(&w, &["reprovision", "good"]).status.code(), Some(0));
-        // nothing asks for a backup: the first look of the schedule starts it
+        // nothing asks for a backup: the first look of the schedule starts it, and the check, the prune and the restore
+        // test of its target follow
         let daemon = w.serve();
         let mut client = Client::hello(&daemon.socket);
         let deadline = Instant::now() + WAIT;
         loop {
             let status = client.request("status", json!({}))["result"].clone();
-            if status["schedule"]["pairs"][0]["state"] == "later" {
+            let jobs = status["jobs"].as_array().unwrap();
+            if jobs.len() == 4 && jobs.iter().all(|job| job["state"] == "finished") {
+                assert_eq!(status["schedule"]["pairs"][0]["state"], "later", "{status}");
                 assert_eq!(status["health"]["level"], "ok", "{status}");
-                assert_eq!(status["jobs"][0]["outcome"], "ok", "{status}");
+                let ends: Vec<_> = jobs.iter().map(|job| (job["kind"].clone(), job["outcome"].clone())).collect();
+                assert_eq!(
+                    ends,
+                    ["backup", "check", "prune", "verify"].map(|kind| (json!(kind), json!("ok"))),
+                    "{status}"
+                );
+                assert_eq!((jobs[1]["errors"].clone(), jobs[2]["kept"].clone()), (json!(0), json!(1)), "{status}");
+                assert_eq!(jobs[3]["result"], "verified", "{status}");
+                let target = &status["health"]["targets"][0];
+                assert_eq!(target["check"]["result"], "ok", "{status}");
+                assert_eq!(target["verify"]["result"], "ok", "{status}");
                 break;
             }
             assert!(Instant::now() < deadline, "{status}");

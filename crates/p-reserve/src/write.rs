@@ -168,7 +168,8 @@ impl Session {
         Ok(Session { config, books })
     }
 
-    pub(crate) fn job(&self, kind: JobKind, pairs: Vec<Pair>) -> Job {
+    /// A job of this process; `target` for a prune or a check, which are recorded for their target too.
+    pub(crate) fn job(&self, kind: JobKind, pairs: Vec<Pair>, target: Option<&str>) -> Job {
         let started = SystemTime::now();
         let millis = started.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let name = match kind {
@@ -177,7 +178,8 @@ impl Session {
             JobKind::Check => "check",
             JobKind::Reprovision => "reprovision",
         };
-        Job { id: format!("{name}-{millis}-{}", std::process::id()), kind, pairs, started }
+        let target = target.map(str::to_owned);
+        Job { id: format!("{name}-{millis}-{}", std::process::id()), kind, pairs, target, started }
     }
 }
 
@@ -365,7 +367,7 @@ fn backups(
             unlocked.insert(target.name.as_str(), failure);
         }
     }
-    let job = session.job(JobKind::Backup, pairs.clone());
+    let job = session.job(JobKind::Backup, pairs.clone(), None);
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let mut done = Vec::new();
     if machine.access == Some(Access::Unknown) {
@@ -501,7 +503,8 @@ fn reprovision(options: &Options, from: &Targets, out: &mut impl Write, err: &mu
         .filter(|p| p.target == target.name)
         .map(|p| Pair::new(&p.source, &p.target))
         .collect();
-    let marker = session.books.begin(&session.job(JobKind::Reprovision, pairs)).map_err(|e| plain(e.to_string()))?;
+    let marker =
+        session.books.begin(&session.job(JobKind::Reprovision, pairs, None)).map_err(|e| plain(e.to_string()))?;
     let result = crate::instances::provision(&session.config, target, &password, &ledger, err);
     // Reprovision records no run: the marker goes, the ledger is not touched.
     marker.end().map_err(|e| plain(e.to_string()))?;

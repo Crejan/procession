@@ -1,15 +1,16 @@
 //! `preserve serve`: the daemon and its socket (`doc/socket-protocol.md`).
 //!
 //! What it does in this build: `hello` with `can`, `status`, `health`, the listings, `subscribe`, `jobs`, `attach` and
-//! `cancel`; the jobs `backup` and `reprovision` that the commands `run` and `reprovision` also do, kept by one
-//! rule (`p_reserve_core::books`); `snapshots`, `ls` and `read` from repositories it holds open; the job `restore`,
-//! which writes from them; and the question for the person's yes with `decline`. With a
-//! `[schedule]` it starts the backups that are due itself (`p_reserve_core::schedule`). It does not prune, check or
-//! verify; those requests answer `unsupported` and are not in `can`.
+//! `cancel`; the jobs `backup`, `reprovision`, `prune`, `check` and `verify` that the commands of those names also do,
+//! kept by one rule (`p_reserve_core::books`); `snapshots`, `ls` and `read` from repositories it holds open; the job
+//! `restore`, which writes from them; and the question for the person's yes with `decline`. With a `[schedule]` it
+//! starts the backups that are due itself (`p_reserve_core::schedule`), and after one that stored a snapshot what keeps
+//! its target's repository in order (`daemon::upkeep`). `stat` and `find` answer `unsupported` and are not in `can`.
 //!
 //! **Who may connect.** A peer of the daemon's own user and no other (`p_ermit::peer::Policy::OwnUser`), read at
 //! accept from the kernel. Nothing rests on a program's code signature. On a Mac the daemon holds what the peer does
-//! not, so there `ls`, `read` and `restore`, which hand out a repository's contents, wait for the person's yes, which
+//! not, so there `ls`, `read` and `restore`, which hand out a repository's contents, and `check` and `verify`, which
+//! read it back, wait for the person's yes, which
 //! macOS asks for and nothing on the socket can give (the record `what-widens-on-preserves-socket`, `crate::owner`). No request
 //! names a target's values.
 //!
