@@ -182,3 +182,21 @@ commit, macOS version and result.
   which is Rust, so its listener is `p_ermit::xpc::serve` with preserve's
   requirement, and it is tested against that model. What piece 1 waited on
   is there. The decision is unchanged.
+- 2026-12-07: point 1 says the listener's requirement holds "the hardened
+  runtime". It cannot: the requirement language has no term for it
+  (`crates/p-ledge/adr/mac-holder-binds-each-request-to-pledge.md`, "What
+  identifies pledge"). The requirement XPC judges on each message, by the
+  token the message was sent with, is Developer ID of pledge's team, the
+  identifier `de.c-it-work.procession.preserve`, and none of the three
+  entitlements that let code in. preserve's hardened runtime is a property
+  of how preserve is signed, as the holder record's Q1 a has it for pledge:
+  the release signs preserve with it and `ci/package/sign-mac.sh` stops on a
+  signature without it. As built, pledge also reads the signature of the
+  connection's process by its process id before each request
+  (`crates/p-ledge/src/bound_service.rs`); that reading refuses a sender
+  without the hardened runtime only while that sender is still the process
+  under the id. A sender that `exec`s preserve after its requests were
+  delivered passes it, so it is no check of the sender. The known limit is
+  the holder's: a copy the team's identity signs under preserve's identifier
+  without the hardened runtime lets code in, and with it the bound key. The
+  decision is unchanged.
