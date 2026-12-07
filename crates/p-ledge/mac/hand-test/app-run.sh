@@ -243,10 +243,11 @@ now() { say "NOW: $*"; }
 p() { HOME=$W/home TMPDIR=$W "$W/bin/pledge" "$@" --state-dir "$W/state" --socket-dir "$W/run" 4>&-; }
 questions() { grep -o 'Allow? \[y/N\]' "$W/serve.out" | wc -l | tr -d ' '; }
 last_question() { grep -B 1 'Allow? \[y/N\]' "$W/serve.out" | grep -v '^Allow?' | grep -v '^--$' | tail -n 1; }
-# until_true SECONDS COMMAND: whether COMMAND succeeds within that time.
+# until_true SECONDS COMMAND: whether COMMAND succeeds within that time. In a subshell: a signal taken meanwhile would
+# otherwise run its trap with the output still turned away.
 until_true() {
   n=0
-  until eval "$2" > /dev/null 2>&1; do
+  until ( eval "$2" ) > /dev/null 2>&1; do
     [ "$n" -lt "$1" ] || return 1
     sleep 1; n=$((n + 1))
   done
