@@ -2,13 +2,18 @@
 id: preserve-asks-pledge-for-its-target-over-xpc
 title: On a Mac preserve asks pledge for the site's target over XPC with pledge's code signing requirement on the connection, never on control.sock
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # On a Mac preserve asks pledge for the site's target over XPC with pledge's code signing requirement on the connection, never on control.sock
 
+Accepted: decided by the mayor, 2026-12-07, option A.
+
 Sources are `path:line` on procession `agent/main` at `fcf79f3` with the
-changes of the commit that adds this draft. Nothing was built or run. Each
+changes of the commit that adds this draft. Nothing was built or run for the
+draft. Where it names preserve's app it follows
+[`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md),
+accepted after the draft was written. Each
 point says whether it **works out** an accepted record or a SPEC (with the
 place) or is **new**.
 
@@ -102,7 +107,7 @@ of finding; the service is *new*.
    *Narrows* `crates/p-ledge/SPEC.md:930-932` and point 5.3 of
    `what-widens-on-preserves-socket`; on acceptance both get the sentence
    under `## Corrections` that names this record, and so does point 4 of the
-   backup target record for the daemon. preserve's app keeps its four
+   backup target record for the daemon. preserve's app keeps its three
    commands there (below, "The app's questions").
 4. **The bound key's relay sets pledge's requirement too.** preserve's XPC
    client of `de.c-it-work.procession.pledge.bound`
@@ -152,20 +157,15 @@ Which other question of preserve to pledge on a Mac rests on who answers:
   (`doc/adr/what-widens-on-preserves-socket.md:131-139`,
   `crates/p-reserve/SPEC.md:254-260`). No socket, no other answerer: not
   this weakness.
-- **preserve's app** asks pledge on `control.sock` `status`, `keys.list`,
-  `keys.create` of the bound key and `backup.target`
-  (`crates/p-ledge/SPEC.md:928-930`), and finds the socket the same way. A
-  program in pledge's place can show its own "pledge" dialog for
-  `keys.create` and hand back a public key of its own, which the person
-  then sends to an administrator (setup step 4,
-  `doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md:171-175`);
-  once installed it logs in to the account. Moving the app to XPC does not
-  close that: the same program can show the same words in a window of its
-  own without any socket, and the line reaches the administrator over "any
-  channel". What is open is that nothing tells the administrator the line
-  is pledge's bound key for preserve. That is a question of setup step 4,
-  outside this record, for the mayor. The app's `backup.target` is shown
-  only; the daemon asks again itself (step 7, `:185-191`).
+- **preserve's app** asks pledge on `control.sock` `status`, `keys.list` and
+  `backup.target`, and finds the socket the same way. It makes no key and
+  shows no key line: pledge makes the bound key at its setup and sends the
+  public half to the site in the enrolment request
+  ([`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md),
+  option D), which answers what the draft left open about setup step 4. What
+  a program in pledge's place tells the app is shown only, nothing of it is
+  sent anywhere, and the daemon asks again itself over XPC. This record
+  leaves the app on `control.sock`.
 
 ### Hand checks on a Mac
 

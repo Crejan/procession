@@ -248,7 +248,7 @@ AGENT
 <key>Label</key><string>$serve</string>
 <key>Program</key><string>$serve_program</string>
 <key>ProgramArguments</key><array><string>$serve_program</string><string>serve</string>$serve_extra</array>
-<key>MachServices</key><dict><key>$bound</key><true/></dict>
+<key>MachServices</key><dict><key>$bound</key><true/><key>de.c-it-work.procession.pledge.target</key><true/></dict>
 </dict>
 </plist>
 AGENT

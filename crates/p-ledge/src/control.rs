@@ -400,14 +400,7 @@ fn serve_commands(shared: &Arc<Shared>, stream: UnixStream, access: &Access, pen
             }
             Ok(()) => dispatch(shared, access, &command.name, command.args, pending, &gone),
         };
-        let reply = match result {
-            Ok(data) => {
-                json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": command.reference, "result": "ok", "data": data})
-            }
-            Err(code) => {
-                json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": command.reference, "result": "error", "error": code.as_str()})
-            }
-        };
+        let reply = reply_to(&command.reference, result);
         if send(&out, &reply).is_err() {
             return;
         }
@@ -418,6 +411,38 @@ fn serve_commands(shared: &Arc<Shared>, stream: UnixStream, access: &Access, pen
             thread::spawn(move || push_events(&out, &closing, &subscription, &ended));
         }
     }
+}
+
+/// The reply to the command with the reference `reference`.
+fn reply_to(reference: &str, result: Result<Value, Code>) -> Value {
+    match result {
+        Ok(data) => {
+            json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": reference, "result": "ok", "data": data})
+        }
+        Err(code) => {
+            json!({"schema_version": SCHEMA_VERSION, "type": "reply", "ref": reference, "result": "error", "error": code.as_str()})
+        }
+    }
+}
+
+/// The reference of `message` where it is the command `backup.target` without arguments and nothing else, in the form
+/// of a line of this socket; `None` otherwise.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn target_request(message: &[u8]) -> Option<String> {
+    let command: Command = p_ermit::json::from_slice(message).ok()?;
+    let one = command.schema_version == SCHEMA_VERSION
+        && command.message_type == "command"
+        && valid_reference(&command.reference)
+        && command.name == "backup.target"
+        && arguments::<NoArgs>(command.args).is_ok();
+    one.then_some(command.reference)
+}
+
+/// The reply this socket gives to `backup.target` with the reference `reference`, for the target service
+/// (`target_service.rs`), which has judged who asks.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn target_reply(shared: &Shared, reference: &str) -> Value {
+    reply_to(reference, crate::backup::target(shared))
 }
 
 /// `events.subscribe`: from the record's present end, so that the `seq` in the reply is the last entry that is not
@@ -1110,12 +1135,10 @@ mod tests {
     }
 
     #[test]
-    fn preserves_engine_gets_backup_target_and_nothing_else() {
+    fn preserves_engine_is_refused_every_command_the_backup_target_too() {
         let rig = Rig::new([]);
         let mut daemon = connect_from(&rig, crate::control_rules::PRESERVE);
-        // Let in and answered: this pledge keeps no target.
-        assert_eq!(call(&mut daemon, "backup.target", json!({}))["error"], "no-backup");
-        for name in ["status", "keys.list", "keys.create", "record", "events.subscribe"] {
+        for name in ["backup.target", "status", "keys.list", "keys.create", "record", "events.subscribe"] {
             assert_eq!(call(&mut daemon, name, json!({}))["error"], "refused", "{name}");
         }
         assert!(rig.shown().is_empty(), "{:?}", rig.shown());

@@ -61,7 +61,7 @@ case "$v:$name" in
   cli:keys.create) echo '{"error":"bad-arguments","result":"error"}' ;;
   cli:keys.list) echo '{"data":{"keys":[]},"result":"ok"}' ;;
   cli:backup.target|pres:backup.target) echo '{"error":"no-backup","result":"error"}' ;;
-  engine:backup.target) if [ "${STUB_NO_ENGINE:-0}" = 1 ]; then echo dropped; else echo '{"error":"no-backup","result":"error"}'; fi ;;
+  engine:backup.target) if [ "${STUB_ENGINE_TARGET:-0}" = 1 ]; then echo '{"error":"no-backup","result":"error"}'; else echo '{"error":"refused","result":"error"}'; fi ;;
   engine:*) echo '{"error":"refused","result":"error"}' ;;
   pres:status) echo '{"data":{"version":"0","protocol":{"commands":["status","keys.list","backup.target"],"events":false}},"result":"ok"}' ;;
   pres:keys.list) echo '{"data":{"keys":[]},"result":"ok"}' ;;
@@ -115,9 +115,9 @@ check "preserve's app let in further than it may be: the step differs, exit 1" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"refused\\\"\"" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
 
-STUB_NO_ENGINE=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
-check "preserve's engine is not let in for backup.target: the step differs, exit 1" \
-  'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"no-backup\\\"\"" "$T/out"'
+STUB_ENGINE_TARGET=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+check "preserve's engine still answered backup.target: the step differs, exit 1" \
+  'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"refused\\\"\"" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
 
 # In parts, with no value typed. codesign writes down what it signed, to show which part signs.

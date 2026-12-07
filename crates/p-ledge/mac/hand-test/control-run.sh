@@ -2,7 +2,7 @@
 # The operator's hand check of the rule per command and peer of pledge's control.sock, on a Mac, as one run: a pledge signed as a
 # release's reads its own team from its own signature, admits on control.sock only programs of that team by their code
 # signature, gives preserve's app exactly status, keys.list and backup.target, and preserve's engine (its daemon and
-# command line) backup.target only. The rule
+# command line) no command: it asks for its target over pledge's Mach service. The rule
 # is tested in the Linux guest against a model of what a Mac says of a process; this shows that a Mac says it. One record of it.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), in the checkout that is on the commit to
 # check, with a Developer ID Application identity in the login keychain, from the root of the checkout:
@@ -37,7 +37,7 @@
 #       cli       ID.pledge          pledge's command line
 #       app       ID.pledge.app      pledge's app
 #       pres      ID.preserve.app    preserve's app
-#       engine    ID.preserve        preserve's engine: a client of backup.target only
+#       engine    ID.preserve        preserve's engine: a client with no command here
 #       other     ID.control-check.other   a program of the team that is none of them
 #       plain     ID.preserve.app, without the hardened runtime
 #       adhoc     ID.preserve.app, ad-hoc (codesign --sign -)
@@ -56,7 +56,7 @@
 #       keys.create shared, and bound for another program, for a path or for signed:TEAM:ID.preserve   error refused:
 #                           the app makes no key, preserve's is made at pledge's setup
 #       backup.target       error no-backup: let in, and this pledge was set up from no bundle
-#     and as engine: backup.target error no-backup; keys.list, record, and keys.create bound for itself   error refused
+#     and as engine: backup.target, keys.list, record, and keys.create bound for itself   error refused
 #   7 what pledge's own programs may say, as cli: record ok with entries, jobs.list ok, events.subscribe ok with seq,
 #     keys.create bound for /usr/bin/ssh error bad-arguments (a name that a signature gives, not a path), keys.list keys [],
 #     backup.target error no-backup
@@ -405,9 +405,7 @@ ask pres keys.create "{\"purpose\":\"bound\",\"program\":\"signed:$TEAM:$ID.pres
 refused
 ask pres backup.target
 expect '"error":"no-backup"'
-ask engine backup.target
-expect '"error":"no-backup"'
-for name in keys.list record; do
+for name in backup.target keys.list record; do
   ask engine "$name"
   refused
 done

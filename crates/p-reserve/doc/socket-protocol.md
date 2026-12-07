@@ -132,7 +132,9 @@ approves. A declined or timed-out question ends the waiting request with
   pledge before each verb that opens a repository; a `[[target]]` in the
   configuration is refused there at load.
 - `target.from-site`, no arguments: the daemon asks pledge `backup.target`
-  on pledge's `control.sock` and takes the site's target; it keeps no copy
+  over pledge's XPC service (ADR
+  [`preserve-asks-pledge-for-its-target-over-xpc`](../../../doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md))
+  and takes the site's target; it keeps no copy
   of the values and asks pledge again before each run. It answers
   `no-backup` where pledge keeps none, and `unsupported` until pledge admits
   the daemon.

@@ -43,6 +43,8 @@ MAC_SERVE_ID=$MAC_CALLER_ID.serve
 MAC_PLEDGE_PROGRAM=/usr/local/bin/pledge
 # The Mach service of that agent, over which pledge serves preserve's bound key (doc/adr/preserves-bound-key-only-over-xpc.md).
 MAC_BOUND_SERVICE=$MAC_CALLER_ID.bound
+# And the one over which it gives preserve the site's backup target (doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md).
+MAC_TARGET_SERVICE=$MAC_CALLER_ID.target
 # preserve's snapshot helper on a Mac (crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md): its code signing identifier
 # and where the package puts it; its launch daemon's property list lies in the archive under libexec/daemons.
 MAC_PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
@@ -348,8 +350,10 @@ if [ -n "$FORM_HOLDER" ]; then
   cp "$MAC/build/pledge-key-holder.entitlements" "$MAC/build/pledge-dialog" "$LIBEXEC/" || fail "cannot copy the entitlements and the dialog program"
   cp "$MAC/build/release/$MAC_HOLDER_ID.asking.plist" "$MAC/build/release/$MAC_HOLDER_ID.automatic.plist" "$MAC/build/release/$MAC_SERVE_ID.plist" "$LIBEXEC/agents/" \
     || fail "cannot copy the property lists of the launch agents"
-  grep -qF "<key>$MAC_BOUND_SERVICE</key>" "$LIBEXEC/agents/$MAC_SERVE_ID.plist" \
-    || fail "the property list of pledge serve does not name the Mach service $MAC_BOUND_SERVICE"
+  for service in "$MAC_BOUND_SERVICE" "$MAC_TARGET_SERVICE"; do
+    grep -qF "<key>$service</key>" "$LIBEXEC/agents/$MAC_SERVE_ID.plist" \
+      || fail "the property list of pledge serve does not name the Mach service $service"
+  done
   cp "$MAC/package/preinstall" "$MAC/package/postinstall" "$MAC/package/uninstall.sh" "$WORK/$NAME/package/" || fail "cannot copy the package's scripts"
   echo "holder: pledge-key-holder.app (identifier $MAC_HOLDER_ID, the profile in it), dialog: pledge-dialog, unsigned" >> "$INFO"
 fi

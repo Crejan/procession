@@ -210,7 +210,9 @@ for t in \
   on_a_mac_the_sites_limits_judge_the_last_backup_and_without_them_no_pair_is_ok \
   the_password_is_made_where_pledge_keeps_a_target_written_0600_given_once_and_never_replaced \
   each_use_asks_pledge_anew_and_pins_the_host_key_of_that_answer \
-  the_control_socket_is_asked_backup_target_as_pledge_reads_it_and_its_codes_are_told_apart; do
+  the_control_socket_is_asked_backup_target_as_pledge_reads_it_and_its_codes_are_told_apart \
+  backup_target_only_from_pledge \
+  a_preserve_that_no_team_signed_asks_the_control_socket_and_says_so_each_time; do
   if grep -q "^test .*$t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done

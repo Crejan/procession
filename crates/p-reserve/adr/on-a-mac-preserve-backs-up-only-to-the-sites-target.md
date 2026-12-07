@@ -137,3 +137,9 @@ answer, with the platform as a parameter.
   draft
   [`on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`](on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask.md),
   proposed. The decision is unchanged.
+- 2026-12-07: point 2 takes the target "from pledge's `backup.target`", which
+  was asked on `control.sock`, where nothing told preserve that pledge
+  answered. It is asked over pledge's Mach service
+  `de.c-it-work.procession.pledge.target`, with the requirement on pledge:
+  [`preserve-asks-pledge-for-its-target-over-xpc`](../../../doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md),
+  accepted 2026-12-07. The decision is unchanged.

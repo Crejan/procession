@@ -346,3 +346,9 @@ first backup and restore.
   app and setup steps 3 to 5 no longer say what holds:
   [`a-macs-backup-key-travels-in-the-enrolment-request`](a-macs-backup-key-travels-in-the-enrolment-request.md),
   accepted 2026-12-07, replaces them, as named at the head of this record.
+- 2026-12-07: point 4 and the title name `control.sock` as where the target is
+  read. That holds for preserve's app. preserve's daemon and command line ask
+  over pledge's Mach service `de.c-it-work.procession.pledge.target` and may
+  call no command of `control.sock`:
+  [`preserve-asks-pledge-for-its-target-over-xpc`](preserve-asks-pledge-for-its-target-over-xpc.md),
+  accepted 2026-12-07. The decision is unchanged.

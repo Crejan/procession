@@ -34,6 +34,13 @@ use p_ermit::xpc::{self, Connection, End, Event, Handler};
 pub const SERVICE: &str = "de.c-it-work.procession.pledge.bound";
 /// pledge's code signing identifier.
 const PLEDGE_IDENTIFIER: &str = "de.c-it-work.procession.pledge";
+
+/// What preserve requires of whatever answers for pledge on a Mach service: pledge, signed with a Developer ID of
+/// `team`, preserve's own. `None` for a team that is none.
+#[must_use]
+pub fn requirement_on_pledge(team: &str) -> Option<String> {
+    xpc::developer_id_requirement(team, PLEDGE_IDENTIFIER)
+}
 /// The longest agent message that is relayed, its four bytes of length not counted; pledge takes no longer one.
 pub const MAX_MESSAGE: usize = 256 * 1024;
 /// How long pledge may take to answer one message. A bound key signs without a dialog.
@@ -90,7 +97,7 @@ impl Relay {
     /// that is none.
     #[must_use]
     pub fn new(team: &str, directory: impl Into<PathBuf>, system: Arc<dyn System>) -> Option<Relay> {
-        let requirement = xpc::developer_id_requirement(team, PLEDGE_IDENTIFIER)?;
+        let requirement = requirement_on_pledge(team)?;
         Some(Relay { directory: directory.into(), requirement, system })
     }
 

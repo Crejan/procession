@@ -3,13 +3,16 @@
 //! of that helper and of pledge's bound key service. One message is a dictionary of one member `frame`, data; what the bytes mean is the caller's.
 //!
 //! What needs no Mac is here for every system: [`Event`], [`End`], [`Connection`], [`Peer`] and [`Handler`], so that
-//! a caller's logic is tested against a model of libxpc. The calls into libxpc are in `mac`, which builds for macOS
-//! only; [`connect`], [`listen`], [`serve`] and [`own_team`] are re-exported from it.
+//! a caller's logic is tested against a model of libxpc, and what a client's connection holds and lets go. The calls
+//! into libxpc are in `mac`, which builds for macOS only; [`connect`], [`listen`], [`serve`] and [`own_team`] are
+//! re-exported from it.
 //!
 //! The declarations are those of `xpc/xpc.h`, `xpc/connection.h`, `dispatch/queue.h`, `Security/SecCode.h` and
 //! `CoreFoundation` as they are known, not read from an SDK: a Linux guest can type-check them for
 //! `aarch64-apple-darwin` and cannot link or run them.
 
+#[cfg(any(target_os = "macos", test))]
+use std::ffi::{CStr, CString, c_int};
 use std::sync::Arc;
 
 /// Why a connection ended, or what was wrong with what it delivered.
@@ -90,6 +93,80 @@ pub fn developer_id_requirement(team: &str, identifier: &str) -> Option<String> 
     })
 }
 
+/// What a client's connection needs of libxpc and libdispatch.
+#[cfg(any(target_os = "macos", test))]
+trait ClientCalls: Send + Sync + 'static {
+    /// A connection or a queue.
+    type Object: Copy + Send + Sync;
+    /// A new serial queue.
+    fn queue(&self) -> Option<Self::Object>;
+    fn release_queue(&self, queue: Self::Object);
+    /// A client's connection to the Mach service `name`, its events on `queue`.
+    fn connection(&self, name: &CStr, queue: Self::Object) -> Option<Self::Object>;
+    fn set_handler(&self, connection: Self::Object, handler: Handler);
+    /// Zero where libxpc takes the requirement.
+    fn require(&self, connection: Self::Object, requirement: &CStr) -> c_int;
+    fn resume(&self, connection: Self::Object);
+    fn send(&self, connection: Self::Object, frame: &[u8]);
+    fn cancel(&self, connection: Self::Object);
+    fn release(&self, connection: Self::Object);
+}
+
+/// A client's connection and the queue made for it, which are let go together.
+#[cfg(any(target_os = "macos", test))]
+struct Client<C: ClientCalls> {
+    calls: C,
+    connection: C::Object,
+    queue: C::Object,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<C: ClientCalls> Connection for Client<C> {
+    fn send(&self, frame: &[u8]) {
+        self.calls.send(self.connection, frame);
+    }
+
+    fn cancel(&self) {
+        self.calls.cancel(self.connection);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<C: ClientCalls> Drop for Client<C> {
+    fn drop(&mut self) {
+        self.calls.cancel(self.connection);
+        self.calls.release(self.connection);
+        // The connection keeps a reference of its own to its queue for as long as it has events to deliver.
+        self.calls.release_queue(self.queue);
+    }
+}
+
+/// [`connect`] on the calls of `calls`: the requirement stands before the connection is given to anyone.
+#[cfg(any(target_os = "macos", test))]
+fn open<C: ClientCalls>(
+    calls: C,
+    name: &str,
+    requirement: &str,
+    handler: Handler,
+) -> Result<Arc<dyn Connection>, String> {
+    let name = CString::new(name).map_err(|_| "the name holds a zero byte".to_owned())?;
+    let requirement = CString::new(requirement).map_err(|_| "the requirement holds a zero byte".to_owned())?;
+    let queue = calls.queue().ok_or_else(|| "libdispatch makes no queue".to_owned())?;
+    let Some(connection) = calls.connection(&name, queue) else {
+        calls.release_queue(queue);
+        return Err("libxpc makes no connection".to_owned());
+    };
+    calls.set_handler(connection, handler);
+    let set = calls.require(connection, &requirement);
+    // A connection with a handler is resumed once; also one that is given up must be, to be released.
+    calls.resume(connection);
+    let client = Client { calls, connection, queue };
+    if set != 0 {
+        return Err(format!("libxpc does not take the requirement on the service: {set}"));
+    }
+    Ok(Arc::new(client))
+}
+
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
@@ -97,7 +174,89 @@ pub use mac::{connect, listen, own_team, serve};
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// libxpc and libdispatch as far as references go: what was made and not let go yet, and the order of the calls.
+    #[derive(Clone, Default)]
+    struct Library {
+        calls: Arc<Mutex<Vec<String>>>,
+        /// Gives no connection.
+        none: bool,
+        /// What the requirement is answered with.
+        status: c_int,
+    }
+
+    impl Library {
+        fn note(&self, call: &str) {
+            self.calls.lock().expect("lock").push(call.to_owned());
+        }
+    }
+
+    impl ClientCalls for Library {
+        type Object = u8;
+        fn queue(&self) -> Option<u8> {
+            self.note("queue");
+            Some(1)
+        }
+        fn release_queue(&self, queue: u8) {
+            assert_eq!(queue, 1);
+            self.note("release queue");
+        }
+        fn connection(&self, _: &CStr, queue: u8) -> Option<u8> {
+            assert_eq!(queue, 1);
+            (!self.none).then(|| {
+                self.note("connection");
+                2
+            })
+        }
+        fn set_handler(&self, _: u8, _: Handler) {
+            self.note("handler");
+        }
+        fn require(&self, _: u8, _: &CStr) -> c_int {
+            self.note("require");
+            self.status
+        }
+        fn resume(&self, _: u8) {
+            self.note("resume");
+        }
+        fn send(&self, _: u8, _: &[u8]) {
+            self.note("send");
+        }
+        fn cancel(&self, _: u8) {
+            self.note("cancel");
+        }
+        fn release(&self, connection: u8) {
+            assert_eq!(connection, 2);
+            self.note("release");
+        }
+    }
+
+    fn connect_on(library: &Library) -> Result<Arc<dyn Connection>, String> {
+        open(library.clone(), "org.example.service", "identifier \"a\"", Box::new(|_| false))
+    }
+
+    #[test]
+    fn a_connections_queue_is_released_with_it() {
+        let library = Library::default();
+        let connection = connect_on(&library).expect("a connection");
+        connection.send(b"x");
+        assert_eq!(
+            *library.calls.lock().expect("lock"),
+            ["queue", "connection", "handler", "require", "resume", "send"]
+        );
+        drop(connection);
+        assert_eq!(library.calls.lock().expect("lock")[6..], ["cancel", "release", "release queue"]);
+
+        // Where there is no connection to hand out, nothing is kept either.
+        let none = Library { none: true, ..Library::default() };
+        assert!(connect_on(&none).is_err());
+        assert_eq!(*none.calls.lock().expect("lock"), ["queue", "release queue"]);
+        let refused = Library { status: 22, ..Library::default() };
+        assert!(connect_on(&refused).is_err());
+        assert_eq!(refused.calls.lock().expect("lock")[4..], ["resume", "cancel", "release", "release queue"]);
+    }
 
     #[test]
     fn the_requirement_names_the_team_and_the_identifier_and_neither_can_end_its_quotes() {

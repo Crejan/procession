@@ -463,8 +463,9 @@ fn say_control_rule(rules: &Rules) {
 const BOUND_KEYS_ON_THE_SOCKET: &str = "pledge: bound keys: the SSH agent socket offers every program's bound key \
 to the connection named as that program (this is no release's pledge)";
 
-/// A release's pledge serves its XPC service for bound keys (`bound_service.rs`, a Mac's); any other says that the
-/// SSH agent socket stays the way to every bound key. Said once, at start.
+/// A release's pledge serves its two XPC services for preserve, for its bound key (`bound_service.rs`) and for its
+/// backup target (`target_service.rs`), both a Mac's; any other says that the SSH agent socket stays the way to every
+/// bound key. Said once, at start.
 fn serve_bound_keys(shared: &Arc<Shared>, rules: &Rules) {
     let Some(team) = rules.team() else {
         eprintln!("{BOUND_KEYS_ON_THE_SOCKET}");
@@ -472,11 +473,17 @@ fn serve_bound_keys(shared: &Arc<Shared>, rules: &Rules) {
     };
     eprintln!(
         "pledge: bound keys: those of programs signed by team {team} are not offered on the SSH agent socket; \
-         preserve's is served over the XPC service de.c-it-work.procession.pledge.bound"
+         preserve's is served over the XPC service de.c-it-work.procession.pledge.bound, and its backup target over \
+         de.c-it-work.procession.pledge.target"
     );
     #[cfg(target_os = "macos")]
-    if let Err(why) = crate::bound_service::start(Arc::new(crate::holder_xpc::Mac), shared, rules) {
-        eprintln!("pledge: the XPC service for bound keys cannot be served: {why}");
+    {
+        if let Err(why) = crate::bound_service::start(Arc::new(crate::holder_xpc::Mac), shared, rules) {
+            eprintln!("pledge: the XPC service for bound keys cannot be served: {why}");
+        }
+        if let Err(why) = crate::target_service::start(Arc::new(crate::holder_xpc::Mac), shared, rules) {
+            eprintln!("pledge: the XPC service for the backup target cannot be served: {why}");
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = shared;

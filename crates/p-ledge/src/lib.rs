@@ -84,6 +84,8 @@ pub mod shared;
 pub mod site_bundle;
 pub(crate) mod status;
 pub mod strict;
+#[cfg(any(target_os = "macos", test))]
+mod target_service;
 pub(crate) mod terminal;
 pub mod version;
 pub mod vpn;

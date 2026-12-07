@@ -11,9 +11,10 @@
 //! pledge's to decide. The agent of a release's preserve is a socket of its own for each `ssh`, relayed to pledge's
 //! bound key service (`p_reserve_core::relay`; [`Login`]).
 //!
-//! **Not settled:** nothing here proves that what answers on pledge's socket is pledge. The socket's directory comes
-//! from the system, never from the environment or an argument, and that is all. [`Pledge`] is the seam where a
-//! question over XPC takes the socket's place (the proposed record `preserve-asks-pledge-for-its-target-over-xpc`).
+//! Who answers (record `preserve-asks-pledge-for-its-target-over-xpc`): a preserve that a team signed asks only
+//! pledge's Mach service [`SERVICE`], with that team's requirement on pledge set on the connection ([`TargetService`]);
+//! no socket path, file or environment takes part. One that no team signed has no requirement to set: it asks on
+//! pledge's `control.sock`, where nothing proves that pledge answers, and says so at each question.
 
 // A build for another system than a Mac constructs none of the site's side; the tests give it as a parameter.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -23,12 +24,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use p_ermit::xpc::{End, Event, Handler};
 use p_reserve_core::platform::server_reachable;
 use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::{Cause, Outcome};
@@ -48,6 +50,10 @@ const PASSWORD_BYTES: usize = 32;
 const ANSWER_BYTES: u64 = 64 * 1024;
 /// How long pledge may take.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+/// pledge's Mach service for the backup target.
+pub(crate) const SERVICE: &str = "de.c-it-work.procession.pledge.target";
+/// The one question, as a line of `control.sock` holds it and as a message of [`SERVICE`] does.
+const COMMAND: &str = r#"{"schema_version":1,"type":"command","ref":"1","name":"backup.target","args":{}}"#;
 
 /// What preserve uses of pledge's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +129,8 @@ pub(crate) enum Without {
     Refused,
     /// pledge closed the connection without an answer: it does not admit this program.
     NotAdmitted,
+    /// What answered under pledge's name is not pledge.
+    NotPledge,
     /// Nothing answered as pledge does.
     Unreachable,
 }
@@ -133,7 +141,7 @@ impl Without {
             Without::NoBackup => Cause::NoBackup,
             Without::Unavailable => Cause::Unavailable,
             Without::Refused | Without::NotAdmitted => Cause::Refused,
-            Without::Unreachable => Cause::PledgeUnreachable,
+            Without::NotPledge | Without::Unreachable => Cause::PledgeUnreachable,
         }
     }
 
@@ -143,7 +151,10 @@ impl Without {
             Without::Unavailable => "pledge gave no target that can be used; its own terminal or log says why",
             Without::Refused => "pledge does not give its backup target to this program",
             Without::NotAdmitted => "pledge closed the connection: it does not admit this program",
-            Without::Unreachable => "pledge does not answer: it is not running",
+            Without::NotPledge => "what answered as pledge does not satisfy preserve's requirement on pledge",
+            Without::Unreachable => {
+                "pledge does not answer: it is not running, or it is no release's pledge that its launch agent started"
+            }
         }
     }
 
@@ -171,9 +182,7 @@ impl Pledge for ControlSocket {
         };
         stream.set_read_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
         stream.set_write_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
-        let command =
-            b"{\"schema_version\":1,\"type\":\"command\",\"ref\":\"1\",\"name\":\"backup.target\",\"args\":{}}\n";
-        stream.write_all(command).map_err(gone)?;
+        stream.write_all(format!("{COMMAND}\n").as_bytes()).map_err(gone)?;
         let mut line = Vec::new();
         BufReader::new(stream.take(ANSWER_BYTES)).read_until(b'\n', &mut line).map_err(gone)?;
         if line.is_empty() {
@@ -183,6 +192,66 @@ impl Pledge for ControlSocket {
             return Err(Without::Unreachable);
         }
         read_reply(&line)
+    }
+}
+
+/// pledge's Mach service for the target: one connection for one question, with the requirement on pledge set before
+/// anything is sent, so that XPC delivers no answer of another program.
+struct TargetService {
+    /// `None` for a team that is none: then nobody is asked.
+    requirement: Option<String>,
+    system: Arc<dyn relay::System>,
+}
+
+impl Pledge for TargetService {
+    fn backup_target(&self) -> Result<Answer, Without> {
+        let requirement = self.requirement.as_deref().ok_or(Without::Unreachable)?;
+        let (events, event) = mpsc::channel::<Result<Vec<u8>, End>>();
+        let handler: Handler = Box::new(move |event| {
+            let _ = events.send(match event {
+                Event::Data(bytes) => Ok(bytes.to_vec()),
+                Event::End(end) => Err(end),
+            });
+            // The first event is the answer: nothing more is wanted.
+            true
+        });
+        let pledge = self.system.connect(SERVICE, requirement, handler).map_err(|why| {
+            self.system.log(&format!("preserve: no connection to pledge's target service: {why}"));
+            Without::Unreachable
+        })?;
+        pledge.send(COMMAND.as_bytes());
+        let first = event.recv_timeout(ANSWER_DEADLINE);
+        pledge.cancel();
+        match first {
+            Ok(Ok(reply)) if reply.len() as u64 <= ANSWER_BYTES => read_reply(&reply),
+            Ok(Err(End::Requirement)) => Err(Without::NotPledge),
+            Ok(Err(End::Interrupted)) => Err(Without::NotAdmitted),
+            _ => Err(Without::Unreachable),
+        }
+    }
+}
+
+/// `control.sock` for a preserve that no team signed, which says at each question what that is worth.
+struct Unsigned {
+    socket: ControlSocket,
+    system: Arc<dyn relay::System>,
+}
+
+impl Pledge for Unsigned {
+    fn backup_target(&self) -> Result<Answer, Without> {
+        self.system.log(
+            "preserve: no team signed this preserve: it asks for the backup target on pledge's control.sock, where \
+             nothing proves that pledge answers",
+        );
+        self.socket.backup_target()
+    }
+}
+
+/// Whom a Mac's preserve asks for its target, by the team of its own signature.
+fn answerer(team: Option<&str>, sockets: &Path, system: Arc<dyn relay::System>) -> Box<dyn Pledge> {
+    match team {
+        Some(team) => Box::new(TargetService { requirement: relay::requirement_on_pledge(team), system }),
+        None => Box::new(Unsigned { socket: ControlSocket(sockets.join("control.sock")), system }),
     }
 }
 
@@ -444,7 +513,7 @@ mod mac {
 
     use p_reserve_core::relay::LibXpc;
 
-    use super::{ControlSocket, Site};
+    use super::Site;
 
     /// The user's temporary directory as the system gives it, which is what `launchd` puts into `TMPDIR` and so where
     /// `pledge serve` makes its sockets.
@@ -466,7 +535,7 @@ mod mac {
         let team = p_ermit::xpc::own_team();
         let login = super::login(team.as_deref(), &temporary.unwrap_or_default(), &sockets, Arc::new(LibXpc));
         Site {
-            pledge: Box::new(ControlSocket(sockets.join("control.sock"))),
+            pledge: super::answerer(team.as_deref(), &sockets, Arc::new(LibXpc)),
             state: super::home().map(|home| home.join("Library/Application Support/p-reserve")),
             login,
         }
@@ -620,6 +689,7 @@ pub(crate) mod model {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
+    use std::sync::Mutex;
 
     use super::model::{Model, answer};
     use super::*;
@@ -661,6 +731,152 @@ mod tests {
             let options = crate::repo::link_options(&link);
             assert!(options.relay.is_some() && options.agent_socket.is_none() && options.identity.is_none());
         }
+    }
+
+    const TEAM: &str = "ABCDE12345";
+    const PLEDGE: &str = "de.c-it-work.procession.pledge";
+
+    /// The program that holds pledge's name in the person's session, and what it does with a question.
+    #[derive(Clone)]
+    struct Holder {
+        /// The team and identifier of its signature; `None` for unsigned code.
+        signed: Option<(&'static str, &'static str)>,
+        does: Result<String, End>,
+    }
+
+    /// libxpc as preserve sees it: whoever holds a name in the session gets the connection and what is sent on it; XPC
+    /// judges what arrives by the requirement on the connection and delivers the "requirement" error in place of what
+    /// another program sent; a name nobody holds gives "invalid".
+    #[derive(Default)]
+    struct Session {
+        holder: Mutex<Option<Holder>>,
+        /// Service, requirement and message of every question.
+        asked: Arc<Mutex<Vec<(String, String, String)>>>,
+        logged: Mutex<Vec<String>>,
+    }
+
+    struct Far {
+        holder: Option<Holder>,
+        service: String,
+        requirement: String,
+        asked: Arc<Mutex<Vec<(String, String, String)>>>,
+        handler: Handler,
+    }
+
+    impl p_ermit::xpc::Connection for Far {
+        fn send(&self, frame: &[u8]) {
+            let message = String::from_utf8(frame.to_vec()).unwrap();
+            self.asked.lock().unwrap().push((self.service.clone(), self.requirement.clone(), message));
+            let Some(holder) = &self.holder else {
+                (self.handler)(Event::End(End::Invalid));
+                return;
+            };
+            // The requirement that holds of the holder's signature, written out.
+            let holds = holder.signed.map(|(team, identifier)| {
+                format!(
+                    "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and \
+                     certificate leaf[subject.OU] = \"{team}\" and identifier \"{identifier}\""
+                )
+            });
+            match &holder.does {
+                _ if holds.as_ref() != Some(&self.requirement) => (self.handler)(Event::End(End::Requirement)),
+                Ok(reply) => (self.handler)(Event::Data(reply.as_bytes())),
+                Err(end) => (self.handler)(Event::End(*end)),
+            };
+        }
+        fn cancel(&self) {}
+    }
+
+    impl relay::System for Session {
+        fn connect(
+            &self,
+            service: &str,
+            requirement: &str,
+            handler: Handler,
+        ) -> Result<Arc<dyn p_ermit::xpc::Connection>, String> {
+            Ok(Arc::new(Far {
+                holder: self.holder.lock().unwrap().clone(),
+                service: service.to_owned(),
+                requirement: requirement.to_owned(),
+                asked: Arc::clone(&self.asked),
+                handler,
+            }))
+        }
+
+        fn log(&self, line: &str) {
+            self.logged.lock().unwrap().push(line.to_owned());
+        }
+    }
+
+    fn reply_naming(host: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"type":"reply","ref":"1","result":"ok","data":{{"host":"{host}","port":22,"user":"kim","path":"restic/kim","host_key":"ssh-ed25519 AAAA"}}}}"#
+        )
+    }
+
+    #[test]
+    fn backup_target_only_from_pledge() {
+        let dir = tempfile::Builder::new().prefix("preserve-target-").tempdir_in("/tmp").unwrap();
+        // A program in pledge's place on the socket, which would name a server of its own.
+        let socket = UnixListener::bind(dir.path().join("control.sock")).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let session = Arc::new(Session::default());
+        let released = answerer(Some(TEAM), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
+        let holds = |holder: Option<Holder>| *session.holder.lock().unwrap() = holder;
+        let theirs = Ok(reply_naming("attacker.example"));
+
+        // Whatever holds pledge's name and is not the team's pledge gives no target.
+        for signed in [None, Some((TEAM, "de.example.other")), Some(("ZZZZZ99999", PLEDGE))] {
+            holds(Some(Holder { signed, does: theirs.clone() }));
+            assert_eq!(released.backup_target(), Err(Without::NotPledge), "{signed:?}");
+        }
+        let failure = Without::NotPledge.failure();
+        assert_eq!((failure.outcome, failure.cause), (Outcome::Failed, Some(Cause::PledgeUnreachable)));
+        assert!(failure.detail.contains("requirement on pledge"), "{}", failure.detail);
+        holds(None);
+        assert_eq!(released.backup_target(), Err(Without::Unreachable), "nobody serves the name");
+
+        let pledges = |does| Some(Holder { signed: Some((TEAM, PLEDGE)), does });
+        holds(pledges(Ok(reply_naming("backup.example"))));
+        session.asked.lock().unwrap().clear();
+        assert_eq!(released.backup_target().unwrap().host, "backup.example");
+        let requirement = format!(
+            "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate \
+             leaf[subject.OU] = \"{TEAM}\" and identifier \"{PLEDGE}\""
+        );
+        let question = r#"{"schema_version":1,"type":"command","ref":"1","name":"backup.target","args":{}}"#;
+        assert_eq!(
+            *session.asked.lock().unwrap(),
+            [("de.c-it-work.procession.pledge.target".to_owned(), requirement, question.to_owned())]
+        );
+        let none = r#"{"schema_version":1,"type":"reply","ref":"1","result":"error","error":"no-backup"}"#;
+        holds(pledges(Ok(none.to_owned())));
+        assert_eq!(released.backup_target(), Err(Without::NoBackup));
+        holds(pledges(Err(End::Interrupted)));
+        assert_eq!(released.backup_target(), Err(Without::NotAdmitted));
+
+        // None of it went to the socket.
+        assert_eq!(socket.accept().map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(session.logged.lock().unwrap().is_empty());
+        // A team that is none has no requirement to give, and asks nobody.
+        session.asked.lock().unwrap().clear();
+        let odd = answerer(Some("odd"), dir.path(), Arc::clone(&session) as Arc<dyn relay::System>);
+        assert_eq!(odd.backup_target(), Err(Without::Unreachable));
+        assert!(session.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_preserve_that_no_team_signed_asks_the_control_socket_and_says_so_each_time() {
+        let session = Arc::new(Session::default());
+        let nowhere = Path::new("/nonexistent");
+        let unsigned = answerer(None, nowhere, Arc::clone(&session) as Arc<dyn relay::System>);
+        for _ in 0..2 {
+            assert_eq!(unsigned.backup_target(), Err(Without::Unreachable));
+        }
+        let logged = session.logged.lock().unwrap();
+        assert_eq!(logged.len(), 2);
+        assert!(logged[0].contains("nothing proves that pledge answers"), "{}", logged[0]);
+        assert!(session.asked.lock().unwrap().is_empty());
     }
 
     fn site(state: &Path, pledge: &Model) -> Arc<Site> {

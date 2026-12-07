@@ -218,7 +218,8 @@ first match wins:
    request for it on this socket is refused without a dialog, with the
    reason in the record; a pledge that is not a release's keeps it here and
    says so at its start (ADR `preserves-bound-key-only-over-xpc` in
-   `doc/adr/`). *As built* (`src/bound_service.rs`, `src/agent_conn.rs`; tested
+   `doc/adr/`). The backup target has a service of its own (section 7), which
+   carries no signing request. *As built* (`src/bound_service.rs`, `src/agent_conn.rs`; tested
    on Linux against a model of libxpc, not shown on a Mac): the reason in the
    record is `only-over-bound-key-service`. The service's listener requires
    p-reserve's engine (Developer ID of pledge's team, the identifier
@@ -908,10 +909,12 @@ limit, the directory and `--socket-dir`.
   every SSH client works unchanged. `control.sock` is for pledge's own
   command line and desktop app, checked by code signature; it has a rule per
   command and peer, by which p-reserve's Mac app is admitted for exactly
-  `keys.list`, `status` and `backup.target`,
-  and the p-reserve daemon for `backup.target` only (ADRs
+  `keys.list`, `status` and `backup.target`;
+  the p-reserve daemon calls no command there and asks for its target over an
+  XPC service of its own (ADRs
   `mac-apps-from-atticus-behind-the-sockets` with its correction,
-  `a-mac-gets-its-backup-target-from-the-site-bundle`; below). `service.sock`
+  `a-mac-gets-its-backup-target-from-the-site-bundle`,
+  `preserve-asks-pledge-for-its-target-over-xpc`; below). `service.sock`
   takes requests from services on the same machine, in the broker's place;
   it exists for stage 1 and for a machine without a site. **All three drop a
   connection whose peer credentials cannot be read**: no request is handled
@@ -934,10 +937,11 @@ limit, the directory and `--socket-dir`.
   `de.c-it-work.procession.pledge` (the command line) and `de.c-it-work.procession.pledge.app`
   may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list`
   and `backup.target`; `de.c-it-work.procession.preserve` (the daemon and its command line) may call
-  `backup.target` and no other command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`,
+  no command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`,
   point 4, `a-macs-backup-key-travels-in-the-enrolment-request`, point 4, and
-  `what-widens-on-preserves-socket`, point 5). Every other command of these two,
-  `keys.create` among them, is `refused` before anything is asked.
+  `preserve-asks-pledge-for-its-target-over-xpc`, point 3). Every other command of the app, and every
+  command of the daemon, `keys.create` and `backup.target` among them, is `refused` before anything is
+  asked.
   Any other connection is dropped like one whose peer credentials cannot be read: one throttled
   line on the standard error, nothing told to the peer. A bound key is made for a name that a
   signature gives and for no path.
@@ -947,8 +951,8 @@ limit, the directory and `--socket-dir`.
 
 The rule is no approval: what widens something keeps its own check on the command. preserve's two
 programs call no command that widens anything. For preserve's app `status` holds only `version`, `release`, `commit` and `protocol`.
-The table of commands is `control_rules::COMMANDS`; a command is in it with which of preserve's
-programs may call it.
+The table of commands is `control_rules::COMMANDS`; a command is in it with whether preserve's app
+may call it.
 
 With the rule closed, a command has no client but pledge's command line and pledge's app, so
 every command a person needs has a verb: `vpn.certificate` is `pledge vpn take FILE` (section 7). The hand
@@ -996,7 +1000,20 @@ bundle with `backup` kept it (ADR `a-mac-gets-its-backup-target-from-the-site-bu
 `host_key_fingerprint` (`SHA256:...`, the form the host of a bound key is fixed in). Where pledge
 keeps none: `no-backup`. Where what lies there is not what pledge wrote: `unavailable`, and a line
 on the terminal of `pledge serve` says why. It asks nothing, makes nothing, writes no record entry
-and names no file. It has no command-line verb: its clients are p-reserve's programs.
+and names no file. It has no command-line verb: its clients are p-reserve's programs, the app on
+`control.sock` and the daemon and command line over the XPC service below.
+
+**The XPC service for the backup target** (macOS; ADR `preserve-asks-pledge-for-its-target-over-xpc`
+in `doc/adr/`). A release's pledge serves p-reserve's engine `backup.target` over the Mach service
+`de.c-it-work.procession.pledge.target`, which the property list of its launch agent names beside the
+bound key service, so that p-reserve can set the requirement on pledge on its connection: no socket
+path says who answers. The listener requires of a sender what the bound key service requires
+(section 3, rule 3), and pledge judges the connection's process in the same way before it answers.
+One message is one request, the command `backup.target` without arguments as a line of `control.sock`
+holds it, and the one message back holds the reply `control.sock` gives, `no-backup` included. Any
+other message, another user's connection and a process that fails the judgement end the connection
+with a line on the standard error. A pledge that is not a release's serves no such service. *As
+built* (`src/target_service.rs`): tested on Linux against a model of libxpc, never run on a Mac.
 
 **Setting pledge up.** `pledge setup BUNDLE` is a command of `control.sock`,
 answered by the running `pledge serve` (ADR
@@ -1570,8 +1587,10 @@ involved.
   of p-reserve); it reaches no socket of pledge.
 - A Mac's backup target comes from the site bundle: pledge keeps its
   `backup` object and answers `backup.target` (ADR
-  `a-mac-gets-its-backup-target-from-the-site-bundle`; section 7). What
-  p-reserve does with it is p-reserve's.
+  `a-mac-gets-its-backup-target-from-the-site-bundle`), to p-reserve's daemon
+  and command line over the XPC service
+  `de.c-it-work.procession.pledge.target` only (section 7). What p-reserve
+  does with it is p-reserve's.
 
 ## 10. Order of work
 

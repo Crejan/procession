@@ -9,6 +9,9 @@
 //! `p_ermit::xpc`, which `holder_xpc.rs` adapts for macOS only; here is what needs no Mac, and the tests put a model
 //! of libxpc in its place.
 //!
+//! What a service for preserve alone checks of a connection is here too ([`serve_preserve`]): the target service
+//! (`target_service.rs`) is the other one, with a protocol of its own.
+//!
 //! The requirement language has no term for the hardened runtime
 //! (`adr/mac-holder-binds-each-request-to-pledge.md`, "What identifies pledge"). So before a request is served, the
 //! signature of the connection's process is also read and judged as the rule per command and peer judges a program of
@@ -57,26 +60,41 @@ fn requirement(team: &str) -> Option<String> {
     Some(text)
 }
 
-/// What every connection of the service is served with.
-struct Service {
+/// One service of pledge's that answers preserve and nobody else.
+pub(crate) struct Kind {
+    /// The Mach service's name.
+    pub(crate) name: &'static str,
+    /// What the service is, for the lines on the standard error.
+    pub(crate) what: &'static str,
+    /// Whether a message is one request of the service, and what is said of one that is not.
+    pub(crate) one_request: fn(&[u8]) -> bool,
+    pub(crate) not_one: &'static str,
+    /// What preserve is without, where the system ends the listener.
+    pub(crate) without: &'static str,
+}
+
+/// What every connection of such a service is judged with.
+pub(crate) struct Gate {
     system: Arc<dyn System>,
-    shared: Arc<Shared>,
     rules: Rules,
-    /// The name every connection's program has.
-    program: String,
+    kind: Kind,
     /// Lines about dropped connections, on the standard error and never in the record.
     dropped: Mutex<Throttle>,
 }
 
-impl Service {
-    fn dropped(&self, why: &str) {
+/// What serves one connection, on a thread of its own: the requests come from the receiver, which ends with the
+/// connection.
+type Work = Arc<dyn Fn(&Gate, Arc<dyn Peer>, Receiver<Vec<u8>>) + Send + Sync>;
+
+impl Gate {
+    pub(crate) fn dropped(&self, why: &str) {
         let mut throttle = self.dropped.lock().unwrap_or_else(PoisonError::into_inner);
-        throttle
-            .report(&format!("bound key service: a connection was dropped: {why}"), &mut |line| eprintln!("{line}"));
+        let what = self.kind.what;
+        throttle.report(&format!("{what}: a connection was dropped: {why}"), &mut |line| eprintln!("{line}"));
     }
 
     /// Whether the process at the other end is preserve's engine by the rule per command and peer.
-    fn judge(&self, process: i32) -> Result<(), &'static str> {
+    pub(crate) fn judge(&self, process: i32) -> Result<(), &'static str> {
         let access = self.rules.admit(self.system.signature(process).as_ref())?;
         if access.class() == Class::PreserveEngine { Ok(()) } else { Err("it is not preserve") }
     }
@@ -89,47 +107,74 @@ impl Service {
 /// Why it is not served: a pledge that is not a release's, or no listener.
 pub(crate) fn start(system: Arc<dyn System>, shared: &Arc<Shared>, rules: &Rules) -> Result<(), String> {
     let team = rules.team().ok_or("this is no release's pledge")?;
+    // The name every connection's program has.
+    let program = format!("signed:{team}:{PRESERVE}");
+    let shared = Arc::clone(shared);
+    let kind = Kind {
+        name: SERVICE,
+        what: "bound key service",
+        one_request: |bytes| one_frame(bytes).is_some(),
+        not_one: "a message is not one SSH agent request",
+        without: "preserve's bound key is not offered on the SSH agent socket either",
+    };
+    let work: Work = Arc::new(move |gate, peer, requests| {
+        let stream = Messages { gate, peer, requests, request: Vec::new(), read: 0, reply: Vec::new() };
+        // Nobody is asked on this door: only a bound key of the program signs here.
+        serve_at(&shared, stream, Door::BoundService, Some(&program), Reach::Generally);
+    });
+    serve_preserve(system, rules, kind, work)
+}
+
+/// Serves `kind` for the release's pledge whose rule is `rules`, and returns: the listener requires preserve of a
+/// sender, a connection of another user or with a message that is no request of the service ends, and `work` serves
+/// the rest. `work` judges the process ([`Gate::judge`]) before it answers.
+///
+/// # Errors
+///
+/// Why it is not served: a pledge that is not a release's, or no listener.
+pub(crate) fn serve_preserve(system: Arc<dyn System>, rules: &Rules, kind: Kind, work: Work) -> Result<(), String> {
+    let team = rules.team().ok_or("this is no release's pledge")?;
     let requirement = requirement(team).ok_or("the team of this pledge's signature is not a team identifier")?;
-    let service = Arc::new(Service {
+    let (name, without) = (kind.name, kind.without);
+    let gate = Arc::new(Gate {
         system: Arc::clone(&system),
-        shared: Arc::clone(shared),
         rules: rules.clone(),
-        program: format!("signed:{team}:{PRESERVE}"),
+        kind,
         dropped: Mutex::new(Throttle::new("pledge", LOG_INTERVAL)),
     });
-    let accept: Accept = Box::new(move |peer| connection(&service, peer));
-    let ended = Box::new(|| {
+    let accept: Accept = Box::new(move |peer| connection(&gate, &work, peer));
+    let ended = Box::new(move || {
         eprintln!(
-            "pledge: the XPC service {SERVICE} is not served by this pledge: launchd gives it only to the launch agent \
-             that the package installs. preserve's bound key is not offered on the SSH agent socket either"
+            "pledge: the XPC service {name} is not served by this pledge: launchd gives it only to the launch agent \
+             that the package installs. {without}"
         );
     });
-    system.listen(SERVICE, &requirement, accept, ended)
+    system.listen(name, &requirement, accept, ended)
 }
 
 /// Where one connection stands.
 enum State {
     /// No message yet: nothing is started for a connection that has sent nothing XPC delivers.
     New,
-    /// Its agent connection runs on a thread of its own, which takes the requests from here.
+    /// It is served on a thread of its own, which takes the requests from here.
     Open(Sender<Vec<u8>>),
     /// Nothing more is taken from it.
     Over,
 }
 
 /// The handler of one accepted connection. It runs on libxpc's serial queue and waits for nothing.
-fn connection(service: &Arc<Service>, peer: Arc<dyn Peer>) -> Handler {
-    let service = Arc::clone(service);
+fn connection(gate: &Arc<Gate>, work: &Work, peer: Arc<dyn Peer>) -> Handler {
+    let (gate, work) = (Arc::clone(gate), Arc::clone(work));
     let state = Mutex::new(State::New);
     Box::new(move |event| {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         let refused = match event {
             // A connection of another user is refused, as the key holder refuses one.
             Event::Data(_) if peer.user() != own_uid() => Some("it is another user's"),
-            Event::Data(bytes) if one_frame(bytes).is_none() => Some("a message is not one SSH agent request"),
+            Event::Data(bytes) if !(gate.kind.one_request)(bytes) => Some(gate.kind.not_one),
             Event::Data(bytes) => {
                 if let State::New = *state {
-                    *state = State::Open(open(&service, Arc::clone(&peer)));
+                    *state = State::Open(open(&gate, &work, Arc::clone(&peer)));
                 }
                 if let State::Open(requests) = &*state
                     && requests.send(bytes.to_vec()).is_ok()
@@ -142,30 +187,26 @@ fn connection(service: &Arc<Service>, peer: Arc<dyn Peer>) -> Handler {
             Event::End(_) => None,
         };
         if let Some(why) = refused {
-            service.dropped(why);
+            gate.dropped(why);
         }
-        // Dropping the sender ends the agent connection's thread.
+        // Dropping the sender ends the connection's thread.
         *state = State::Over;
         true
     })
 }
 
-/// Starts the agent connection of `peer` and returns where its requests go.
-fn open(service: &Arc<Service>, peer: Arc<dyn Peer>) -> Sender<Vec<u8>> {
+/// Starts the thread of `peer`'s connection and returns where its requests go.
+fn open(gate: &Arc<Gate>, work: &Work, peer: Arc<dyn Peer>) -> Sender<Vec<u8>> {
     let (sender, requests) = mpsc::channel();
-    let service = Arc::clone(service);
-    thread::spawn(move || {
-        let stream = Messages { service: &service, peer, requests, request: Vec::new(), read: 0, reply: Vec::new() };
-        // Nobody is asked on this door: only a bound key of the program signs here.
-        serve_at(&service.shared, stream, Door::BoundService, Some(&service.program), Reach::Generally);
-    });
+    let (gate, work) = (Arc::clone(gate), Arc::clone(work));
+    thread::spawn(move || work(&gate, peer, requests));
     sender
 }
 
 /// One connection's messages as the stream `agent_conn.rs` serves: what arrives is read, and what is written up to a
 /// flush is one message back.
 struct Messages<'a> {
-    service: &'a Service,
+    gate: &'a Gate,
     peer: Arc<dyn Peer>,
     requests: Receiver<Vec<u8>>,
     /// The request being read, and how much of it was.
@@ -179,8 +220,8 @@ impl Read for Messages<'_> {
         if self.read == self.request.len() {
             // The connection ended: so does the agent connection.
             let Ok(next) = self.requests.recv() else { return Ok(0) };
-            if let Err(why) = self.service.judge(self.peer.process()) {
-                self.service.dropped(why);
+            if let Err(why) = self.gate.judge(self.peer.process()) {
+                self.gate.dropped(why);
                 self.peer.cancel();
                 return Ok(0);
             }
@@ -206,7 +247,7 @@ impl Write for Messages<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -220,20 +261,20 @@ mod tests {
     use crate::shared::KeyMeta;
     use crate::testing::Rig;
 
-    const TEAM: &str = "ABCDE12345";
+    pub(crate) const TEAM: &str = "ABCDE12345";
 
     /// A program that connects to the service.
     #[derive(Clone, Copy)]
-    struct Program {
-        team: &'static str,
-        identifier: &'static str,
+    pub(crate) struct Program {
+        pub(crate) team: &'static str,
+        pub(crate) identifier: &'static str,
         /// It carries `get-task-allow`.
-        lets_code_in: bool,
-        hardened: bool,
-        user_is_pledges: bool,
+        pub(crate) lets_code_in: bool,
+        pub(crate) hardened: bool,
+        pub(crate) user_is_pledges: bool,
     }
 
-    const PRESERVES: Program =
+    pub(crate) const PRESERVES: Program =
         Program { team: TEAM, identifier: PRESERVE, lets_code_in: false, hardened: true, user_is_pledges: true };
 
     /// libxpc as the listener sees it: a connection is accepted whoever makes it; XPC judges each message by the
@@ -241,8 +282,8 @@ mod tests {
     /// otherwise; a handler that says so cancels the connection, which then brings "invalid". The requirement language
     /// has no term for the hardened runtime.
     #[derive(Default)]
-    struct World {
-        listeners: Mutex<Vec<(String, String, Arc<Accept>)>>,
+    pub(crate) struct World {
+        pub(crate) listeners: Mutex<Vec<(String, String, Arc<Accept>)>>,
         processes: Mutex<Vec<Program>>,
     }
 
@@ -273,7 +314,7 @@ mod tests {
 
     /// What reaches the program.
     #[derive(Debug, PartialEq, Eq)]
-    enum Came {
+    pub(crate) enum Came {
         Message(Vec<u8>),
         Cancelled,
     }
@@ -304,7 +345,7 @@ mod tests {
         }
     }
 
-    struct Client {
+    pub(crate) struct Client {
         handler: Handler,
         far: Arc<Far>,
         came: Receiver<Came>,
@@ -314,12 +355,18 @@ mod tests {
 
     impl Client {
         fn connect(world: &World, program: Program) -> Self {
-            let (name, requirement, accept) = {
+            Self::connect_to(world, "de.c-it-work.procession.pledge.bound", program)
+        }
+
+        /// A connection to the one listener of `service`.
+        pub(crate) fn connect_to(world: &World, service: &str, program: Program) -> Self {
+            let (requirement, accept) = {
                 let listeners = world.listeners.lock().expect("lock");
-                let (name, requirement, accept) = listeners.first().expect("a listener");
-                (name.clone(), requirement.clone(), Arc::clone(accept))
+                let mut named = listeners.iter().filter(|(name, ..)| name == service);
+                let (_, requirement, accept) = named.next().expect("a listener");
+                assert!(named.next().is_none(), "one listener of {service}");
+                (requirement.clone(), Arc::clone(accept))
             };
-            assert_eq!(name, "de.c-it-work.procession.pledge.bound");
             // The requirement that holds of this program's signature, written out.
             let holds = format!(
                 "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate \
@@ -349,7 +396,7 @@ mod tests {
         }
 
         /// Sends `bytes` as one message and returns what comes back first.
-        fn send(&self, bytes: &[u8]) -> Came {
+        pub(crate) fn send(&self, bytes: &[u8]) -> Came {
             if !self.far.cancelled.load(Ordering::SeqCst) {
                 self.deliver(if self.satisfies { Event::Data(bytes) } else { Event::End(End::Requirement) });
             }

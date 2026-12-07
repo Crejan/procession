@@ -300,15 +300,25 @@ order"); `[site]` is refused elsewhere.
 
 - Every verb that opens a repository, in the daemon and on the command line,
   takes the host, port, user, path and host key from pledge's `backup.target`
-  just before it opens it, and keeps no copy. The command is asked on pledge's
+  just before it opens it, and keeps no copy. A p-reserve whose signature
+  names a team asks only over pledge's XPC service
+  `de.c-it-work.procession.pledge.target`, with the requirement on that team's
+  `de.c-it-work.procession.pledge` set on the connection before anything is
+  sent: no socket, path or environment takes part, and what another program
+  answers under that name is not delivered (ADR
+  `preserve-asks-pledge-for-its-target-over-xpc` in `doc/adr/`). One whose
+  signature names no team has no requirement to set: it asks on pledge's
   `control.sock` in the user's temporary directory as the system gives it,
-  never as the environment or an argument says. The daemon's reads ask when
-  they open the repository, which they then hold.
+  never as the environment or an argument says, and says on its standard
+  error at each question that nothing proves that pledge answers there. The
+  daemon's reads ask when they open the repository, which they then hold.
 - Without a usable answer a verb ends `failed` with a cause: `no-backup`
   (pledge keeps none), `unavailable` (pledge cannot give it, or gave a value
   that cannot be used), `refused` (pledge says no, or closes the connection
-  because it does not admit this program) or `pledge-unreachable`. The cause
-  is in the ledger of a pair, in the `error` and `pair` records and in a
+  because it does not admit this program) or `pledge-unreachable` (nothing
+  answers, or what answers does not satisfy the requirement on pledge, which
+  the words say). The cause is in the
+  ledger of a pair, in the `error` and `pair` records and in a
   daemon's job.
 - preserve's state directory there is `~/Library/Application Support/p-reserve`,
   home by the user database, mode 0700. The repository password lies in
@@ -324,18 +334,12 @@ order"); `[site]` is refused elsewhere.
   random bytes (43 characters) and gives it in that one output or answer, never
   again, and in no log, event or job. A password that is there is never
   replaced. An output or answer that is lost leaves the password in its file.
-- **Not settled:** nothing proves to preserve that what answers on
-  `control.sock` is pledge. A program of the person that took pledge's place
-  there could name a server of its own, and a backup would then store there
-  what preserve reads, Full Disk Access included. The record that closes this
-  (`preserve-asks-pledge-for-its-target-over-xpc` in `doc/adr/`, proposed)
-  has the question asked over XPC with pledge's code signing requirement; not
-  built.
 
-Built and tested on Linux against a model of pledge's answer and a local
-`sshd`, type-checked for macOS, never run on a Mac. The site's freshness limits
-(`fresh_within_hours`, `stale_after_hours`) are taken from the same answer, by
-`preserve health` and the daemon's `status` and `health` each time ("Health").
+Built and tested on Linux against a model of pledge's answer, a model of
+libxpc and a local `sshd`, type-checked for macOS, never run on a Mac. The
+site's freshness limits (`fresh_within_hours`, `stale_after_hours`) are taken
+from the same answer, by `preserve health` and the daemon's `status` and
+`health` each time ("Health").
 The password is only ever in the file named by `password_file`, which must be a
 regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the

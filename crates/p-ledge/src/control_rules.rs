@@ -3,8 +3,9 @@
 //! A release's pledge (the one signed under its own identifier with a Developer ID) admits on `control.sock` only
 //! programs of its own team: pledge's command line and pledge's app for every command, preserve's app for exactly
 //! `keys.list`, `status` and `backup.target` (preserve's bound key is made at pledge's setup: ADR
-//! `a-macs-backup-key-travels-in-the-enrolment-request`), and preserve's engine (its daemon and command line) for
-//! `backup.target` only. A program is the connecting process
+//! `a-macs-backup-key-travels-in-the-enrolment-request`), and preserve's engine (its daemon and command line) for no
+//! command: it asks for its target over pledge's Mach service (`target_service.rs`; ADR
+//! `preserve-asks-pledge-for-its-target-over-xpc`). A program is the connecting process
 //! by its own code signature, never one that started it ([`crate::code_identity::Direct`]); a process that is not
 //! signed so, or not held valid, is dropped like one whose credentials cannot be read. Any other pledge (the
 //! development form, a build from the checkout, anything not a release) keeps the rule it had: every program of the
@@ -25,18 +26,16 @@ pub const PRESERVE: &str = "de.c-it-work.procession.preserve";
 /// The identifier of preserve's app.
 pub const PRESERVE_APP: &str = "de.c-it-work.procession.preserve.app";
 
-/// Which of preserve's programs may call a command; pledge's own may call every one.
+/// Whether preserve's app may call a command; pledge's own may call every one, and preserve's engine none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preserve {
-    /// Neither.
+    /// It may not.
     No,
-    /// The app.
+    /// It may.
     App,
-    /// The app and the engine.
-    AppAndEngine,
 }
 
-/// Every command of `control.sock`, and which of preserve's programs may call it.
+/// Every command of `control.sock`, and whether preserve's app may call it.
 pub const COMMANDS: &[(&str, Preserve)] = &[
     ("status", Preserve::App),
     ("services.list", Preserve::No),
@@ -47,7 +46,7 @@ pub const COMMANDS: &[(&str, Preserve)] = &[
     ("keys.list", Preserve::App),
     ("keys.create", Preserve::No),
     ("keys.retire", Preserve::No),
-    ("backup.target", Preserve::AppAndEngine),
+    ("backup.target", Preserve::App),
     ("programs.list", Preserve::No),
     ("programs.admit", Preserve::No),
     ("programs.block", Preserve::No),
@@ -78,8 +77,8 @@ impl Class {
     fn may(self, who: Preserve) -> bool {
         match self {
             Class::Person => true,
-            Class::PreserveApp => who != Preserve::No,
-            Class::PreserveEngine => who == Preserve::AppAndEngine,
+            Class::PreserveApp => who == Preserve::App,
+            Class::PreserveEngine => false,
         }
     }
 }
@@ -289,12 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn preserves_engine_may_call_backup_target_and_nothing_else() {
-        let access = release().admit(Some(&signed(TEAM, PRESERVE))).expect("admitted");
-        assert_eq!(access.commands(), ["backup.target"]);
+    fn preserves_engine_may_call_no_command() {
+        let access = release().admit(Some(&signed(TEAM, PRESERVE))).expect("known");
+        assert!(access.commands().is_empty());
         assert!(!access.events());
-        assert_eq!(access.check("backup.target"), Ok(()));
-        for (name, _) in COMMANDS.iter().filter(|(name, _)| *name != "backup.target") {
+        for (name, _) in COMMANDS {
             assert_eq!(access.check(name), Err(Code::Refused), "{name}");
         }
     }

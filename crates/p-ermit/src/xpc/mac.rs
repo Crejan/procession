@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use block2::{Block, RcBlock};
 
-use super::{Accept, Connection, End, Event, Handler, Peer};
+use super::{Accept, ClientCalls, Connection, End, Event, Handler, Peer};
 
 /// `xpc_object_t`, `xpc_connection_t`, `dispatch_queue_t` and every CoreFoundation reference.
 type Object = *mut c_void;
@@ -32,6 +32,7 @@ unsafe extern "C" {
     static _xpc_error_peer_code_signing_requirement: Exported;
 
     fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> Object;
+    fn dispatch_release(object: Object);
     fn dispatch_main() -> !;
 
     fn xpc_connection_create_mach_service(name: *const c_char, queue: Object, flags: u64) -> Object;
@@ -114,41 +115,85 @@ pub fn own_team() -> Option<String> {
 }
 
 /// A connection to the Mach service `name`, on which `requirement` is set before anything can be sent, and whose
-/// events go to `handler`.
+/// events go to `handler`. Dropping it cancels it and releases it and the queue made for it.
 ///
 /// # Errors
 ///
-/// Why there is none: a name or requirement with a zero byte, libxpc giving no connection, or not taking the
-/// requirement.
+/// Why there is none: a name or requirement with a zero byte, libdispatch giving no queue, libxpc giving no
+/// connection, or not taking the requirement.
 pub fn connect(name: &str, requirement: &str, handler: Handler) -> Result<Arc<dyn Connection>, String> {
-    let name = CString::new(name).map_err(|_| "the name holds a zero byte".to_owned())?;
-    let requirement = CString::new(requirement).map_err(|_| "the requirement holds a zero byte".to_owned())?;
-    // SAFETY: the label is a C string; no attributes make a serial queue. The queue is never released: a program
-    // makes one for each of its few connections, which last as long as it does.
-    let queue = unsafe { dispatch_queue_create(c"procession.xpc-client".as_ptr(), ptr::null()) };
-    // SAFETY: `name` is a C string and `queue` a live queue; flags 0 make a client's connection.
-    let connection = unsafe { xpc_connection_create_mach_service(name.as_ptr(), queue, 0) };
-    let connection = NonNull::new(connection).ok_or_else(|| "libxpc makes no connection".to_owned())?;
-    let target = connection.as_ptr();
-    // The handler runs on the serial queue, one event at a time.
-    let block = RcBlock::new(move |event: Object| {
-        // SAFETY: libxpc hands the handler a live object, valid for this call.
-        if unsafe { take(&handler, event) } {
-            // SAFETY: the connection lives while its handler is called.
-            unsafe { xpc_connection_cancel(target) };
-        }
-    });
-    // SAFETY: the connection is new and not resumed; libxpc copies the block.
-    unsafe { xpc_connection_set_event_handler(target, &block) };
-    // SAFETY: as above, and `requirement` is a C string. The requirement stands before anything can be sent.
-    let set = unsafe { xpc_connection_set_peer_code_signing_requirement(target, requirement.as_ptr()) };
-    // SAFETY: a connection with a handler is resumed once; also one that is given up must be, to be released.
-    unsafe { xpc_connection_resume(target) };
-    let service = Arc::new(Remote(connection));
-    if set != 0 {
-        return Err(format!("libxpc does not take the requirement on the service: {set}"));
+    super::open(LibXpc, name, requirement, handler)
+}
+
+/// The calls of a client's connection.
+struct LibXpc;
+
+/// A connection or queue of a client.
+#[derive(Clone, Copy)]
+struct Handle(NonNull<c_void>);
+
+// SAFETY: libxpc's connections and libdispatch's queues may be used from any thread.
+unsafe impl Send for Handle {}
+// SAFETY: as above.
+unsafe impl Sync for Handle {}
+
+// Every `Handle` is a live object of the kind the method names: `super::open` and `super::Client` make each with
+// `queue` or `connection`, hand it to the methods of its own kind only, and use it no more after its release.
+impl ClientCalls for LibXpc {
+    type Object = Handle;
+
+    fn queue(&self) -> Option<Handle> {
+        // SAFETY: the label is a C string; no attributes make a serial queue.
+        NonNull::new(unsafe { dispatch_queue_create(c"procession.xpc-client".as_ptr(), ptr::null()) }).map(Handle)
     }
-    Ok(service)
+
+    fn release_queue(&self, queue: Handle) {
+        // SAFETY: the one reference `queue` made, used no more.
+        unsafe { dispatch_release(queue.0.as_ptr()) };
+    }
+
+    fn connection(&self, name: &CStr, queue: Handle) -> Option<Handle> {
+        // SAFETY: `name` is a C string and `queue` a live queue; flags 0 make a client's connection.
+        NonNull::new(unsafe { xpc_connection_create_mach_service(name.as_ptr(), queue.0.as_ptr(), 0) }).map(Handle)
+    }
+
+    fn set_handler(&self, connection: Handle, handler: Handler) {
+        let target = connection.0.as_ptr();
+        // The handler runs on the serial queue, one event at a time.
+        let block = RcBlock::new(move |event: Object| {
+            // SAFETY: libxpc hands the handler a live object, valid for this call.
+            if unsafe { take(&handler, event) } {
+                // SAFETY: the connection lives while its handler is called.
+                unsafe { xpc_connection_cancel(target) };
+            }
+        });
+        // SAFETY: the connection is new and not resumed; libxpc copies the block.
+        unsafe { xpc_connection_set_event_handler(target, &block) };
+    }
+
+    fn require(&self, connection: Handle, requirement: &CStr) -> c_int {
+        // SAFETY: the connection is new and not resumed, and `requirement` is a C string.
+        unsafe { xpc_connection_set_peer_code_signing_requirement(connection.0.as_ptr(), requirement.as_ptr()) }
+    }
+
+    fn resume(&self, connection: Handle) {
+        // SAFETY: the connection has its handler and is resumed this once.
+        unsafe { xpc_connection_resume(connection.0.as_ptr()) };
+    }
+
+    fn send(&self, connection: Handle, frame: &[u8]) {
+        send_frame(connection.0, frame);
+    }
+
+    fn cancel(&self, connection: Handle) {
+        // SAFETY: the connection is live; a second cancel does nothing.
+        unsafe { xpc_connection_cancel(connection.0.as_ptr()) };
+    }
+
+    fn release(&self, connection: Handle) {
+        // SAFETY: the one reference `connection` made; libxpc keeps its own until the handler had its last event.
+        unsafe { xpc_release(connection.0.as_ptr()) };
+    }
 }
 
 /// Serves the Mach service `name` for ever, as [`listen`] does, and gives this thread to the main queue. A listener
@@ -278,7 +323,24 @@ unsafe fn take(handler: &Handler, event: Object) -> bool {
     handler(Event::End(End::NotAFrame))
 }
 
-/// A connection, owned: a client's resumed one, or a reference to one a listener accepted.
+/// Sends `frame` as one message on the live connection `connection`.
+fn send_frame(connection: NonNull<c_void>, frame: &[u8]) {
+    // SAFETY: no keys and no values make an empty dictionary; the key is a C string and `frame` is `length` bytes,
+    // which libxpc copies. The connection is live, and the dictionary is released once libxpc has it.
+    unsafe {
+        let message = xpc_dictionary_create(ptr::null(), ptr::null(), 0);
+        if message.is_null() {
+            // Nothing can be sent: the connection is let go, and the caller reads the end.
+            xpc_connection_cancel(connection.as_ptr());
+            return;
+        }
+        xpc_dictionary_set_data(message, FRAME.as_ptr(), frame.as_ptr().cast(), frame.len());
+        xpc_connection_send_message(connection.as_ptr(), message);
+        xpc_release(message);
+    }
+}
+
+/// A reference to a connection a listener accepted, owned.
 struct Remote(NonNull<c_void>);
 
 // SAFETY: libxpc's connections may be used from any thread; this type only sends, cancels, reads the user and
@@ -288,35 +350,9 @@ unsafe impl Send for Remote {}
 unsafe impl Sync for Remote {}
 
 impl Remote {
-    fn send_frame(&self, frame: &[u8]) {
-        // SAFETY: no keys and no values make an empty dictionary; the key is a C string and `frame` is `length`
-        // bytes, which libxpc copies. The connection is live, and the dictionary is released once libxpc has it.
-        unsafe {
-            let message = xpc_dictionary_create(ptr::null(), ptr::null(), 0);
-            if message.is_null() {
-                // Nothing can be sent: the connection is let go, and the caller reads the end.
-                xpc_connection_cancel(self.0.as_ptr());
-                return;
-            }
-            xpc_dictionary_set_data(message, FRAME.as_ptr(), frame.as_ptr().cast(), frame.len());
-            xpc_connection_send_message(self.0.as_ptr(), message);
-            xpc_release(message);
-        }
-    }
-
     fn cancel_connection(&self) {
         // SAFETY: the connection is live; a second cancel does nothing.
         unsafe { xpc_connection_cancel(self.0.as_ptr()) };
-    }
-}
-
-impl Connection for Remote {
-    fn send(&self, frame: &[u8]) {
-        self.send_frame(frame);
-    }
-
-    fn cancel(&self) {
-        self.cancel_connection();
     }
 }
 
@@ -332,7 +368,7 @@ impl Peer for Remote {
     }
 
     fn send(&self, frame: &[u8]) {
-        self.send_frame(frame);
+        send_frame(self.0, frame);
     }
 
     fn cancel(&self) {

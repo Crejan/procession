@@ -285,3 +285,10 @@ property, date, commit, macOS version and result.
   makes the repository only (`:666-667`). What follows on a Mac is the draft
   [`on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`](../../crates/p-reserve/adr/on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask.md),
   proposed. The decision is unchanged.
+- 2026-12-07: points 5.2 and 5.3 no longer say how the daemon asks: it is not
+  admitted for `backup.target` on `control.sock`, and asks over pledge's Mach
+  service `de.c-it-work.procession.pledge.target` instead:
+  [`preserve-asks-pledge-for-its-target-over-xpc`](preserve-asks-pledge-for-its-target-over-xpc.md),
+  accepted 2026-12-07. `target.from-site` answers `unsupported` where pledge
+  does not admit the daemon there. That a target comes from pledge and never
+  from the peer is unchanged.
