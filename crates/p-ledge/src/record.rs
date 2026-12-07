@@ -324,6 +324,19 @@ impl Record {
         Self { path: PathBuf::from("/nonexistent"), file: Box::new(Broken), tip: Tip::default() }
     }
 
+    /// From now on entries are written and not flushed, for a test that judges time and not the disk.
+    #[cfg(test)]
+    pub(crate) fn unflushed(&mut self) {
+        struct Unflushed(File);
+        impl Sink for Unflushed {
+            fn write_durably(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                self.0.write_all(bytes)
+            }
+        }
+        let file = fs::OpenOptions::new().append(true).open(&self.path).expect("the record");
+        self.file = Box::new(Unflushed(file));
+    }
+
     /// From now on, an entry of `type` `request` (the ending of a request) is written only when `gate` lets it pass.
     #[cfg(test)]
     pub(crate) fn gate_requests(&mut self, gate: crate::testing::Gate) {

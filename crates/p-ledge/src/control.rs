@@ -14,6 +14,7 @@
 //! alone.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::io::AsRawFd as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -301,9 +302,16 @@ pub fn serve_as(shared: &Arc<Shared>, stream: UnixStream, access: &Access) {
 /// The writing end of a connection: replies and events are whole lines, one at a time.
 type Out = Arc<Mutex<UnixStream>>;
 
+/// A line that is not taken within the socket's write timeout closes the connection, for the commands and for the
+/// events: part of it may be out, so that nothing may follow.
 fn send(out: &Out, message: &Value) -> io::Result<()> {
     let mut stream = out.lock().map_err(|_| io::Error::other("the connection's lock is poisoned"))?;
-    write_line(&mut stream, message)
+    let written = write_line(&mut stream, message);
+    if written.is_err() {
+        // With the lock held, so that no other thread writes in between. It fails only where the connection is over.
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    written
 }
 
 /// Tells the thread that pushes events that the connection is over.
@@ -981,6 +989,7 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::sync::Arc;
     use std::thread;
 
@@ -1271,13 +1280,16 @@ mod tests {
         let mut slow = connect(&rig);
         let mut lines = Lines::of(&slow);
         assert_eq!(call(&mut slow, "events.subscribe", json!({}))["result"], "ok");
+        // Written without the flush of each entry, which on a Mac alone takes more than the time judged here.
+        rig.shared.record.lock().expect("record").unflushed();
         // Nobody reads: the socket buffer and the queue fill, and the subscriber is dropped, never waited for.
         let padding = "x".repeat(8 * 1024);
         let started = Instant::now();
         for n in 0..(crate::events::QUEUE as u64 + 64) {
             rig.shared.event("probe", json!({"n": n, "padding": padding}));
         }
-        assert!(started.elapsed() < Duration::from_secs(5), "writing the record never waits for a front end");
+        // A writer that waited for the front end would wait until the connection's write timeout ended it.
+        assert!(started.elapsed() < WRITE_TIMEOUT / 2, "writing the record never waits for a front end");
         let mut last = 0;
         loop {
             let event = lines.next();
@@ -1292,6 +1304,20 @@ mod tests {
         let page = call(&mut conn, "record", json!({"after": last, "limit": 1}));
         assert_eq!(page["data"]["entries"][0]["seq"].as_u64(), Some(last + 1));
         assert_eq!(call(&mut slow, "events.subscribe", json!({}))["result"], "ok", "again");
+    }
+
+    #[test]
+    fn a_connection_that_does_not_take_a_line_is_closed() {
+        let (mut front_end, server) = UnixStream::pair().expect("pair");
+        // Set while both ends are there: macOS refuses it on a socket whose peer has gone.
+        front_end.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        server.set_write_timeout(Some(Duration::from_millis(200))).expect("timeout");
+        let out: Out = Arc::new(Mutex::new(server));
+        // Nobody reads: the buffer fills, and a write runs into the timeout.
+        let line = json!({"padding": "x".repeat(8 * 1024)});
+        assert!((0..4096).any(|_| send(&out, &line).is_err()), "the socket's buffer has an end");
+        // The end comes after what was written, part of a line perhaps, although `out` still holds the socket.
+        front_end.read_to_end(&mut Vec::new()).expect("closed, not only silent");
     }
 
     #[test]
