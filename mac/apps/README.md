@@ -30,8 +30,13 @@ swift run front-checks --pledge ../../target/debug/pledge
 On Linux the two SwiftUI targets are not part of the package. The checks start a
 `pledge serve` of the development form with directories of their own under
 `TMPDIR`, whose path has to be short enough for a socket; without `--pledge`
-those checks are skipped and the run says so. No sweep runs them: the build
-machines have no Swift compiler.
+those checks are skipped and the run says so.
+
+The sweep's step `mac-apps` builds `front-checks` and what it needs and runs it
+against the `pledge` of the checkout: in the full sweep, and with `--since` where
+the apps or `pledge`'s side of `control.sock` changed. Without a Swift compiler it
+says `SKIPPED`. The head of `ci/sweep/sweep.sh` names the paths and says how a
+machine with no installed compiler gets one.
 
 ## pledge's app
 

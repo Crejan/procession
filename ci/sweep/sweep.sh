@@ -3,13 +3,13 @@
 # TMPDIR: a new directory /tmp/sweep.*, named at the start), exit 1 if any step failed.
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
-#                                          round over the workspace, the p-reserve engine tests, clippy and the clippy
-#                                          sets below, the Linux check, ci/linux's tests and every flow test of a hand
-#                                          script
+#                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
+#                                          clippy and the clippy sets below, the Linux check, ci/linux's tests and every
+#                                          flow test of a hand script
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
-#                                          the shell tests below by the paths that changed; docslint alone when only
-#                                          documentation changed
+#                                          the shell tests and the checks of mac/apps below by the paths that changed;
+#                                          docslint alone when only documentation changed
 #
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
@@ -17,6 +17,28 @@
 #                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
 #                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
 #                        They run under a TMPDIR of their own with a short name, which control-run's socket needs.
+#
+# The checks of mac/apps (the step mac-apps) build its targets that need no Apple framework and run front-checks against
+# the `pledge` built from this checkout. With --since they run where one of these changed (a `.md` file runs nothing):
+#   mac/apps/                        the apps themselves
+#   crates/p-ledge/src/control.rs    control.sock: its framing, its commands, the replies for keys, programs, the record
+#   crates/p-ledge/src/control_rules.rs  who may say which command there
+#   crates/p-ledge/src/events.rs     what events.subscribe delivers
+#   crates/p-ledge/src/record.rs     the record's entries
+#   crates/p-ledge/src/agents.rs     the replies for delegations
+#   crates/p-ledge/src/status.rs     the reply to status
+# A change elsewhere that alters what the app is told runs them in the full set only. The text check holds the apps' own
+# copy of the escape rule against fixed strings: a change of the rule in p-ermit or p-ledge does not turn it red.
+#
+# The step needs a Swift compiler, 5.9 or later. On a Mac it is the `swift` on the PATH. Elsewhere the run is given the
+# directory a copy was unpacked into, in SWEEP_SWIFT (an absolute path), and without it the step says SKIPPED. The copy is
+# Debian's own (trixie), checked by apt against the signed index and never installed; nothing of it goes into a build or
+# a commit. In a new, empty directory outside the checkout, which needs about 3 GB:
+#   apt-get download swiftlang libswiftlang libncurses6 libpython3.13
+#   for f in ./*.deb; do dpkg-deb -x "$f" root; done
+# and then SWEEP_SWIFT="$PWD/root" for the sweep. The host's own gcc, binutils and the other libraries those packages
+# depend on are used as installed. The build's output and the compiler's caches go to swift/ under cargo's target
+# directory.
 #
 # The p-reserve engine tests (the step reserve-engine) need `restic` on the PATH, and their SFTP tests an `sshd` at
 # /usr/sbin/sshd or /usr/bin/sshd (the PATH is not searched for it), `ssh`, `ssh-keygen`, `ssh-agent` and a local TCP
@@ -149,6 +171,41 @@ linux_check() {
   fi
 }
 
+# apps_checks [pledge]: front-checks of mac/apps against the pledge of this checkout; with `pledge`, that is built first
+# (a run with a workspace build has it already).
+apps_checks() {
+  if [ -n "$SWEEP_SWIFT" ]; then
+    swift="$SWEEP_SWIFT/usr/libexec/swift/bin/swift"
+    if [ ! -x "$swift" ]; then
+      echo "mac-apps exit 2: SWEEP_SWIFT is set and $swift is not there"
+      failed=1
+      return
+    fi
+  elif [ "$(uname -s)" = Darwin ] && command -v swift > /dev/null 2>&1; then
+    swift=swift
+  else
+    echo "mac-apps SKIPPED: no Swift compiler is given (SWEEP_SWIFT; this script's head says how the copy is made)"
+    return 0
+  fi
+  short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "mac-apps exit 2: no directory under /tmp"; failed=1; return; }
+  run mac-apps '^FAIL|error:|^SKIPPED|checks, [0-9]+ failures|^ +[a-z_]+: ' apps_run "$@"
+  rm -rf "${short:?}"
+}
+apps_run() {
+  target_dir=${CARGO_TARGET_DIR:-target}
+  case "$target_dir" in /*) ;; *) target_dir="$PWD/$target_dir" ;; esac
+  [ "$1" != pledge ] || cargo build -p p-ledge --bin pledge --offline || return
+  (
+    # An unpacked copy has libraries of its own, and writes nothing into the person's home.
+    if [ -n "$SWEEP_SWIFT" ]; then
+      export LD_LIBRARY_PATH="$SWEEP_SWIFT/usr/lib/$(uname -m)-linux-gnu" HOME="$target_dir/swift/home"
+      mkdir -p "$HOME" || exit
+    fi
+    "$swift" build --package-path mac/apps --scratch-path "$target_dir/swift" --product front-checks &&
+      TMPDIR="$short" "$target_dir/swift/debug/front-checks" --pledge "$target_dir/debug/pledge"
+  )
+}
+
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
 
 # flow_tests TEST...: one step for each flow test named.
@@ -171,6 +228,7 @@ if [ -z "$since" ]; then
   run build '^error' cargo build --workspace --offline --all-targets --features p-layer/service-tests
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features p-layer/service-tests
   run reserve-engine "$tests" reserve_engine
+  apps_checks
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
   clippy_sets
   linux_check $linux_only
@@ -184,6 +242,7 @@ else
   linux_ci=
   hand_dirs=
   hand_script=
+  apps=
   # --no-renames: a file moved away counts where it was, too.
   for f in $(git diff --name-only --no-renames "$since"); do
     case "$f" in
@@ -193,6 +252,12 @@ else
         d=${f%%/hand-test/*}/hand-test
         case " $hand_dirs " in *" $d "*) ;; *) hand_dirs="$hand_dirs $d" ;; esac
         case "$f" in */hand-test/tests/*) ;; *) hand_script=1 ;; esac ;;
+    esac
+    case "$f" in
+      *.md) ;;
+      mac/apps/*) apps=1 ;;
+      crates/p-ledge/src/control.rs|crates/p-ledge/src/control_rules.rs|crates/p-ledge/src/events.rs) apps=1 ;;
+      crates/p-ledge/src/record.rs|crates/p-ledge/src/agents.rs|crates/p-ledge/src/status.rs) apps=1 ;;
     esac
     case "$f" in
       *.md) docs="$docs $f" ;;
@@ -207,6 +272,7 @@ else
   [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then
     if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
+    [ -z "$apps" ] || apps_checks pledge
   else
     format_check
     run build '^error' cargo build --workspace --offline --all-targets
@@ -231,6 +297,7 @@ else
     session=ci/hand-test/tests/session-test.sh
     [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
     flow_tests $flows
+    [ -z "$apps" ] || apps_checks
     [ -z "$docs" ] || run docslint '' docslint check
   fi
 fi
