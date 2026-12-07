@@ -5,8 +5,9 @@
 //! entries, and a marker is written and locked for the life of the job. `run` records every pair after it
 //! is done, saving the ledger each time, and ends the marker with the last of them. Exit codes of `run`: 0 every
 //! pair stored a clean snapshot, 1 the worst is a snapshot with files that could not be read, 3 some pair did
-//! not store one (the outcome is named), 4 usage error. Of `reprovision`: 0 a repository was made or is there,
-//! 3 failed, 4 usage error. The password comes from the target's `password_file` only.
+//! not store one (the outcome is named), 4 usage error. `reprovision` also brings back the instances of the dump
+//! sources (`crate::instances`): 0 done, or nothing to decide over a repository that could not be looked at, 3
+//! failed, 4 usage error. The password comes from the target's `password_file` only.
 //!
 //! Both hold the lock of the targets they open (`lock_file`) until they end. A lock not had within `--lock-wait` is
 //! the outcome `locked`: `run` records it for the target's pairs, goes on with the others and exits 75 where nothing
@@ -30,6 +31,7 @@ use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, DumpConfig, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
+use crate::instances::{DumpRecord, Provisioned};
 use crate::repo::{EXIT_LOCKED, Failure, HAS_ENGINE, lock, lock_wait, plain};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -292,7 +294,7 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     };
     let result = match verb {
         Verb::Run => backups(&options, &Machine::system(), out, err),
-        Verb::Reprovision => reprovision(&options, out),
+        Verb::Reprovision => reprovision(&options, out, err),
     };
     match result {
         Ok(code) => code,
@@ -305,8 +307,9 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
                 // the engine's own words are not forwarded to a machine reader: the outcome is the code
                 let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
             }
-            // a lock's holder is named on stderr in either format
-            if !options.json || failure.outcome == Outcome::Locked {
+            // A lock's holder is named on stderr in either format, and so is why a reprovision failed: a converge
+            // runs it with JSON and stops on it.
+            if !options.json || failure.outcome == Outcome::Locked || verb == Verb::Reprovision {
                 let _ = writeln!(err, "preserve {}: {}: {}", verb.name(), failure.outcome.name(), failure.detail);
             }
             failure.exit_code()
@@ -418,25 +421,33 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
     Ok(code)
 }
 
+/// Make the repository of `target` where it is proven absent: `initialised` or `exists`. A failure says with `true`
+/// that the location could not be looked at, so that nothing is known of what it holds.
 #[cfg(feature = "engine-rustic")]
-pub(crate) fn initialise(target: &crate::config::TargetConfig, password: &str) -> Result<&'static str, Failure> {
+pub(crate) fn look(target: &TargetConfig, password: &str) -> Result<&'static str, (Failure, bool)> {
     use p_reserve_core::rustic::{Reprovisioned, reprovision, reprovision_sftp};
     let found = match &target.sftp {
-        Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password)?,
-        None => reprovision(&crate::repo::location(target), password)?,
+        Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password),
+        None => reprovision(&crate::repo::location(target), password),
     };
-    Ok(match found {
-        Reprovisioned::Initialised => "initialised",
-        Reprovisioned::Exists => "exists",
-    })
+    match found {
+        Ok(Reprovisioned::Initialised) => Ok("initialised"),
+        Ok(Reprovisioned::Exists) => Ok("exists"),
+        Err(e) => Err((Failure { outcome: e.outcome, detail: e.detail }, e.unseen)),
+    }
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-pub(crate) fn initialise(_target: &crate::config::TargetConfig, _password: &str) -> Result<&'static str, Failure> {
-    Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
+pub(crate) fn look(_target: &TargetConfig, _password: &str) -> Result<&'static str, (Failure, bool)> {
+    Err((plain("this build has no repository engine (built without the engine-rustic feature)"), false))
 }
 
-fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
+/// The repository alone, for the daemon's job: no dump source is restored over a socket.
+pub(crate) fn initialise(target: &TargetConfig, password: &str) -> Result<&'static str, Failure> {
+    look(target, password).map_err(|(failure, _)| failure)
+}
+
+fn reprovision(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
@@ -457,20 +468,25 @@ fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
         .map(|p| Pair::new(&p.source, &p.target))
         .collect();
     let marker = session.books.begin(&session.job(JobKind::Reprovision, pairs)).map_err(|e| plain(e.to_string()))?;
-    let result = initialise(target, &password);
+    let result = crate::instances::provision(&session.config, target, &password, err);
     // Reprovision records no run: the marker goes, the ledger is not touched.
     marker.end().map_err(|e| plain(e.to_string()))?;
-    let state = result?;
+    let Provisioned { repository, dumps } = result?;
     let io = |e: std::io::Error| plain(format!("cannot write the result: {e}"));
     if options.json {
         #[derive(Serialize)]
         struct Body<'a> {
             target: &'a str,
-            result: &'static str,
+            repository: &'static str,
+            dumps: Vec<DumpRecord<'a>>,
         }
-        emit(out, "reprovision", Body { target: &target.name, result: state }).map_err(io)?;
+        emit(out, "reprovision", Body { target: &target.name, repository, dumps }).map_err(io)?;
     } else {
-        writeln!(out, "{}: {state}", target.name).map_err(io)?;
+        writeln!(out, "{}: {repository}", target.name).map_err(io)?;
+        for dump in dumps {
+            let seed = if dump.seed { ", seed" } else { "" };
+            writeln!(out, "{} -> {}: {}{seed}", dump.source, target.name, dump.state).map_err(io)?;
+        }
     }
     Ok(0)
 }

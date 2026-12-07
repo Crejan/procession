@@ -105,7 +105,10 @@ fn a_run_stores_the_tree_records_the_pair_and_leaves_no_marker_and_what_it_store
     let w = World::new(&[("home", "good")]);
     let made = w.preserve(&["reprovision", "good", "--format", "json"]);
     assert_eq!(code(&made), Some(0), "{made:?}");
-    assert_eq!(json(&made)["result"], "initialised");
+    assert_eq!(
+        (json(&made)["repository"].clone(), json(&made)["dumps"].clone()),
+        ("initialised".into(), serde_json::json!([]))
+    );
 
     let out = w.preserve(&["run", "--format", "json"]);
     assert_eq!(code(&out), Some(0), "{out:?}");
@@ -409,4 +412,208 @@ fn a_dump_that_fails_stores_nothing_and_is_recorded_as_a_failed_pair() {
     let s = json(&w.preserve(&["snapshots", "good", "--format", "json"]));
     assert!(s["snapshots"].as_array().unwrap().is_empty(), "{s}");
     assert_eq!(code(&w.preserve(&["health"])), Some(1));
+}
+
+/// A service on this machine: the dump source `db` of [`add_dump`] with a `stop`, a `load` and a `staging`. Its data
+/// is the file `live`; `stop` and `load` write what they did to `log`, and `load` puts what it finds in the staging
+/// directory it is given into `loaded`.
+struct Service {
+    live: PathBuf,
+    guard: PathBuf,
+    staging: PathBuf,
+    log: PathBuf,
+    loaded: PathBuf,
+}
+
+impl Service {
+    fn new(w: &World, directory: bool) -> Service {
+        let service = Service {
+            live: w.root.join("live"),
+            guard: w.root.join("db.initialized"),
+            staging: w.root.join("restore/db.staging"),
+            log: w.root.join("log"),
+            loaded: w.root.join("loaded"),
+        };
+        let dump = if directory {
+            format!("mkdir \"$1\" && cp {} \"$1/database\"", service.live.display())
+        } else {
+            format!("cat {}", service.live.display())
+        };
+        add_dump(w, directory, &dump);
+        let log = service.log.display();
+        let stop = serde_json::json!(["/bin/sh", "-c", format!("echo stop >> {log}")]);
+        let load = format!(
+            "echo \"load $1 $(stat -c %a \"$1\")\" >> {log}; echo from-the-load; rm -rf {loaded}; cp -r \"$1\" {loaded}",
+            loaded = service.loaded.display()
+        );
+        service.declare(w, &format!("stop = {stop}\nload = {}\n", serde_json::json!(["/bin/sh", "-c", load, "load"])));
+        let staging = format!("staging = \"{}\"\n", service.staging.display());
+        service.declare(w, &staging);
+        service
+    }
+
+    /// Put `keys` into the source's `[source.dump]` table.
+    fn declare(&self, w: &World, keys: &str) {
+        let end = "\n[[pair]]\nsource = \"db\"";
+        let text = fs::read_to_string(&w.config).unwrap();
+        assert!(text.contains(end));
+        write_mode(&w.config, &text.replace(end, &format!("{keys}{end}")), 0o644);
+    }
+
+    /// Back up `data` as the service's data.
+    fn backed_up(&self, w: &World, data: &str) {
+        fs::write(&self.live, data).unwrap();
+        let out = w.preserve(&["run"]);
+        assert_eq!(code(&out), Some(0), "{out:?}");
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+/// The answer of a `reprovision good` that has to end with 0: the repository, and the state and seed of `db`.
+fn provisioned(w: &World) -> (String, String, bool) {
+    let out = w.preserve(&["reprovision", "good", "--format", "json"]);
+    assert_eq!(code(&out), Some(0), "{out:?}");
+    let j = json(&out);
+    assert_eq!((j["type"].clone(), j["target"].clone()), ("reprovision".into(), "good".into()));
+    assert_eq!(j["dumps"].as_array().map(Vec::len), Some(1), "{j}");
+    assert_eq!(j["dumps"][0]["source"], "db");
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+    (text(&j["repository"]), text(&j["dumps"][0]["state"]), j["dumps"][0]["seed"].as_bool().unwrap())
+}
+
+fn answer(repository: &str, state: &str, seed: bool) -> (String, String, bool) {
+    (repository.to_owned(), state.to_owned(), seed)
+}
+
+#[test]
+fn a_fresh_instance_gets_the_latest_dump_into_staging_stopped_then_loaded_and_only_then_its_guard() {
+    for (directory, file) in [(true, "database"), (false, "db.dump")] {
+        let w = World::new(&[]);
+        let service = Service::new(&w, directory);
+        assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+        service.backed_up(&w, "yesterday");
+        service.backed_up(&w, "today");
+        // a new machine: no guard, and the leftovers of a try that did not end
+        fs::remove_file(&service.guard).unwrap();
+        mkdir(&service.staging);
+        fs::write(service.staging.join("half"), "of another try").unwrap();
+
+        assert_eq!(provisioned(&w), answer("exists", "restored", false));
+        assert_eq!(service.log(), format!("stop\nload {} 700\n", service.staging.display()));
+        assert_eq!(fs::read_to_string(service.loaded.join(file)).unwrap(), "today");
+        assert!(!service.loaded.join("half").exists(), "two tries are mixed");
+        assert!(service.guard.is_file());
+        assert!(!service.staging.exists(), "the staging directory is still there");
+        assert!(w.markers().is_empty());
+
+        // with its guard it is left as it is
+        assert_eq!(provisioned(&w), answer("exists", "kept", false));
+        assert_eq!(service.log().matches("load").count(), 1, "loaded twice");
+    }
+}
+
+#[test]
+fn a_fresh_instance_bootstraps_only_where_there_is_nothing_of_it_and_a_guarded_one_over_nothing_is_a_seed() {
+    let w = World::new(&[("home", "good")]);
+    let service = Service::new(&w, true);
+    fs::remove_file(&service.guard).unwrap();
+    // proven absent: made here, and not a seed, since the service has not started
+    assert_eq!(provisioned(&w), answer("initialised", "bootstrapped", false));
+    assert!(service.guard.is_file());
+    assert_eq!(service.log(), "", "nothing was stopped or loaded");
+    // the guard is there and the repository holds nothing of it
+    assert_eq!(provisioned(&w), answer("exists", "kept", true));
+
+    // the snapshot of another source is not one of this one
+    fs::remove_file(&service.guard).unwrap();
+    assert_eq!(code(&w.preserve(&["run"])), Some(3), "db has no guard, home is stored");
+    assert_eq!(provisioned(&w), answer("exists", "bootstrapped", false));
+    assert_eq!(provisioned(&w), answer("exists", "kept", true));
+    service.backed_up(&w, "rows");
+    assert_eq!(provisioned(&w), answer("exists", "kept", false));
+
+    let text = w.preserve(&["reprovision", "good"]);
+    assert_eq!(String::from_utf8_lossy(&text.stdout), "good: exists\ndb -> good: kept\n");
+}
+
+#[test]
+fn could_not_tell_is_never_empty_a_fresh_instance_fails_and_a_guarded_one_is_left_as_it_is() {
+    let w = World::new(&[]);
+    let service = Service::new(&w, false);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    service.backed_up(&w, "rows");
+    let repo = w.root.join("repo");
+    let password = w.root.join("good.pw");
+    // a repository that is there and cannot be opened, then a place that cannot be looked at
+    for (outcome, looks) in [("wrong-password", "exists"), ("failed", "unknown")] {
+        if looks == "exists" {
+            write_mode(&password, "not the password\n", 0o600);
+        } else {
+            write_mode(&password, &format!("{PASSWORD}\n"), 0o600);
+            fs::remove_dir_all(&repo).unwrap();
+            write_mode(&repo, "not a directory", 0o644);
+        }
+        write_mode(&service.guard, "", 0o600);
+        let out = w.preserve(&["reprovision", "good", "--format", "json"]);
+        assert_eq!(code(&out), Some(0), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not be looked at"), "{out:?}");
+        assert_eq!(provisioned(&w), answer(looks, "kept", false), "no seed on what is not known");
+
+        fs::remove_file(&service.guard).unwrap();
+        let out = w.preserve(&["reprovision", "good", "--format", "json"]);
+        assert_eq!(code(&out), Some(3), "{out:?}");
+        assert_eq!((json(&out)["type"].clone(), json(&out)["outcome"].clone()), ("error".into(), outcome.into()));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(outcome), "a converge is told why: {out:?}");
+        assert!(!service.guard.exists(), "{outcome}: bootstrapped on an unknown state");
+    }
+    // a config lost beside what survives was looked at: no instance passes over it
+    fs::remove_file(&repo).unwrap();
+    mkdir(&repo.join("keys"));
+    write_mode(&repo.join("keys").join("a".repeat(64)), "x", 0o644);
+    write_mode(&service.guard, "", 0o600);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(3));
+    assert!(!repo.join("config").exists());
+    assert_eq!(service.log(), "");
+}
+
+#[test]
+fn a_restore_that_cannot_end_in_a_load_leaves_the_instance_fresh_for_the_next_try() {
+    let w = World::new(&[]);
+    let service = Service::new(&w, true);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    service.backed_up(&w, "rows");
+    fs::remove_file(&service.guard).unwrap();
+    let whole = fs::read_to_string(&w.config).unwrap();
+
+    // without a `load` the data would be restored, thrown away and called done
+    let without: String = whole.lines().filter(|l| !l.starts_with("load = ")).map(|l| format!("{l}\n")).collect();
+    write_mode(&w.config, &without, 0o644);
+    let out = w.preserve(&["reprovision", "good"]);
+    assert_eq!(code(&out), Some(3), "{out:?}");
+    assert!(!service.guard.exists());
+    assert_eq!(service.log(), "", "the service was stopped with nothing to load it with");
+
+    // a `stop` that fails stops before the load, a `load` that fails leaves what it was given to look at
+    let fails = serde_json::json!(["/bin/sh", "-c", "exit 7"]);
+    for key in ["stop", "load"] {
+        let broken: String = whole
+            .lines()
+            .map(|l| if l.starts_with(&format!("{key} = ")) { format!("{key} = {fails}\n") } else { format!("{l}\n") })
+            .collect();
+        write_mode(&w.config, &broken, 0o644);
+        let out = w.preserve(&["reprovision", "good"]);
+        assert_eq!(code(&out), Some(3), "{key}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("the {key} command failed")), "{out:?}");
+        assert!(!service.guard.exists(), "{key}");
+        assert!(!service.loaded.exists(), "{key}");
+        assert!(service.staging.join("database").is_file(), "{key}");
+    }
+
+    write_mode(&w.config, &whole, 0o644);
+    assert_eq!(provisioned(&w), answer("exists", "restored", false));
+    assert_eq!(fs::read_to_string(service.loaded.join("database")).unwrap(), "rows");
+    assert!(service.guard.is_file() && !service.staging.exists());
 }

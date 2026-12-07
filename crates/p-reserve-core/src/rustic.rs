@@ -462,6 +462,34 @@ pub enum Reprovisioned {
     Exists,
 }
 
+/// Why [`reprovision`] has no answer: the outcome and the words, as an [`EngineError`] has them, and what is known of
+/// the location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReprovisionError {
+    pub outcome: Outcome,
+    pub detail: String,
+    /// The location could not be looked at (unreachable, a refused host key or key, a directory that cannot be read):
+    /// nothing is known of what it holds. `false` is a location that was looked at and is neither a repository nor
+    /// empty, an initialisation that failed, or an option that was refused before anything was tried.
+    pub unseen: bool,
+}
+
+impl std::fmt::Display for ReprovisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.outcome, self.detail)
+    }
+}
+
+impl std::error::Error for ReprovisionError {}
+
+fn seen(error: EngineError) -> ReprovisionError {
+    ReprovisionError { outcome: error.outcome, detail: error.detail, unseen: false }
+}
+
+fn unseen(error: EngineError) -> ReprovisionError {
+    ReprovisionError { outcome: error.outcome, detail: error.detail, unseen: true }
+}
+
 /// How many entries a directory holds; `None` if it is not there. A directory that cannot be looked at is an
 /// error, never an empty one.
 fn entries_in(dir: &Path) -> Result<Option<usize>, EngineError> {
@@ -481,12 +509,12 @@ fn entries_in(dir: &Path) -> Result<Option<usize>, EngineError> {
 /// Initialise the repository at `location` with `password`, only if it is proven absent: its `config` is not
 /// there, and neither is anything else of a repository (keys, snapshots, index, data), and its directory
 /// holds nothing at all or is not there. A location that cannot be looked at (unreachable, refused, not a
-/// directory) is not proven absent: it is `failed`, and nothing is written. Where a repository is there,
-/// nothing is written either ([`Reprovisioned::Exists`]).
-pub fn reprovision(location: &Location, password: &str) -> Result<Reprovisioned, EngineError> {
+/// directory) is not proven absent: it is `failed` (and [`ReprovisionError::unseen`]), and nothing is written. Where a
+/// repository is there, nothing is written either ([`Reprovisioned::Exists`]).
+pub fn reprovision(location: &Location, password: &str) -> Result<Reprovisioned, ReprovisionError> {
     let mut options = BackendOptions::default().repository(location.repository.as_str());
     options.options = location.options.clone();
-    let backends = options.to_backends().map_err(|e| named(&e))?;
+    let backends = options.to_backends().map_err(|e| seen(named(&e)))?;
     // A plain path is a directory this process can look at itself; other schemes only through the backend.
     let local = location.repository.starts_with('/').then(|| PathBuf::from(&location.repository));
     let entries = local.map(|dir| move || entries_in(&dir));
@@ -495,8 +523,10 @@ pub fn reprovision(location: &Location, password: &str) -> Result<Reprovisioned,
 
 /// [`reprovision`] on an SFTP server, through [`SftpBackend`]; the connection's refusals are named as
 /// [`RusticEngine::open_sftp`] names them.
-pub fn reprovision_sftp(options: &SftpOptions, password: &str) -> Result<Reprovisioned, EngineError> {
-    let backend = Arc::new(connect(options)?);
+pub fn reprovision_sftp(options: &SftpOptions, password: &str) -> Result<Reprovisioned, ReprovisionError> {
+    // `not-run` is an option that was refused, or `ssh` that did not start: the server was never asked.
+    let connected = connect(options).map_err(|e| if e.outcome == Outcome::NotRun { seen(e) } else { unseen(e) });
+    let backend = Arc::new(connected?);
     let probe = backend.clone();
     let entries = move || probe.entries_in_root().map_err(|e| named(&e));
     reprovision_backends(&RepositoryBackends::new(backend, None), password, Some(&entries))
@@ -506,12 +536,12 @@ fn reprovision_backends(
     backends: &RepositoryBackends,
     password: &str,
     entries: Option<&dyn Fn() -> Result<Option<usize>, EngineError>>,
-) -> Result<Reprovisioned, EngineError> {
-    let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| named(&e))?;
+) -> Result<Reprovisioned, ReprovisionError> {
+    let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| seen(named(&e)))?;
     match repo.config_id() {
         Ok(Some(_)) => return Ok(Reprovisioned::Exists),
         Ok(None) => {}
-        Err(e) => return Err(named(&e)),
+        Err(e) => return Err(unseen(named(&e))),
     }
     let refuse = |what: &str, count: usize| {
         fail(
@@ -529,19 +559,19 @@ fn reprovision_backends(
         (FileType::Index, "index files"),
         (FileType::Pack, "pack files"),
     ] {
-        let held = backend.list(tpe).map_err(|e| named(&e))?.len();
+        let held = backend.list(tpe).map_err(|e| unseen(named(&e)))?.len();
         if held > 0 {
-            return Err(refuse(what, held));
+            return Err(seen(refuse(what, held)));
         }
     }
     if let Some(entries) = entries
-        && let Some(held) = entries()?
+        && let Some(held) = entries().map_err(unseen)?
         && held > 0
     {
-        return Err(refuse("entries in its directory", held));
+        return Err(seen(refuse("entries in its directory", held)));
     }
     repo.init(&Credentials::password(password), &KeyOptions::default(), &ConfigOptions::default())
-        .map_err(|e| named(&e))?;
+        .map_err(|e| seen(named(&e)))?;
     Ok(Reprovisioned::Initialised)
 }
 
@@ -869,6 +899,9 @@ mod tests {
         for (what, path) in &cases {
             let err = reprovision(&Location::local(path.to_str().unwrap()), PASSWORD).unwrap_err();
             assert_eq!(err.outcome, Outcome::Failed, "{what}: {err}");
+            // what a running instance may pass over: a place nothing is known of, never one found to be wrong
+            let looked_at = ["keys beside no config", "a stray file"].contains(what);
+            assert_eq!(err.unseen, !looked_at, "{what}: {err}");
         }
         if closed_at_all {
             use std::os::unix::fs::PermissionsExt;

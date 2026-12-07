@@ -98,7 +98,7 @@ fn hold(guard: &Path) -> Result<File, DumpError> {
 }
 
 /// A directory that is there keeps its mode; one that is made gets 0700, and so does every level made above it.
-fn make_private(dir: &Path) -> io::Result<()> {
+pub(crate) fn make_private(dir: &Path) -> io::Result<()> {
     match fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(io::Error::new(ErrorKind::NotADirectory, "it is not a directory")),
@@ -124,7 +124,7 @@ fn remove_left(path: &Path, directory: bool) -> io::Result<()> {
 }
 
 /// A file, a link (never what it points to) or a directory with all in it; nothing there is done.
-fn remove_whatever_is_at(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_whatever_is_at(path: &Path) -> io::Result<()> {
     let removed = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),

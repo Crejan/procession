@@ -97,9 +97,9 @@ fn every_verb_that_opens_a_repository_reaches_it_over_sftp_with_the_pinned_host_
     let home = w.root.join("home");
     let home = home.to_str().unwrap();
 
-    assert_eq!(w.json(&config, &["reprovision", "off"])["result"], "initialised");
+    assert_eq!(w.json(&config, &["reprovision", "off"])["repository"], "initialised");
     assert!(w.root.join("login/chat/config").is_file(), "the repository is below the login directory");
-    assert_eq!(w.json(&config, &["reprovision", "off"])["result"], "exists");
+    assert_eq!(w.json(&config, &["reprovision", "off"])["repository"], "exists");
 
     assert_eq!(w.json(&config, &["run"])["outcome"], "ok");
     write_mode(&w.root.join("home/b.txt"), "more\n", 0o644);
@@ -135,4 +135,20 @@ fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty(
         assert!(String::from_utf8_lossy(&out.stderr).contains("HostKey"), "{args:?}: {out:?}");
     }
     assert!(!w.root.join("login/chat").exists(), "nothing was made behind a refused host key");
+
+    // A running service, its guard there, over a server that cannot be looked at: the converge goes on.
+    let guard = w.root.join("db.initialized");
+    write_mode(&guard, "", 0o600);
+    let dump = format!(
+        "{}\n[[source]]\nname = \"db\"\n[source.dump]\ncommand = [\"/bin/true\"]\npath = \"{}\"\nguard = \"{}\"\n\
+         [[pair]]\nsource = \"db\"\ntarget = \"off\"\n",
+        fs::read_to_string(&config).unwrap(),
+        w.root.join("dumps/db.dump").display(),
+        guard.display()
+    );
+    write_mode(&config, &dump, 0o644);
+    let answer = w.json(&config, &["reprovision", "off"]);
+    assert_eq!(answer["repository"], "unknown", "{answer}");
+    assert_eq!(answer["dumps"][0], serde_json::json!({"source": "db", "state": "kept", "seed": false}));
+    assert!(!w.root.join("login/chat").exists());
 }

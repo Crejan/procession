@@ -98,8 +98,8 @@ pub struct SourceConfig {
 }
 
 /// `[source.dump]` (`p_reserve_core::dump`). Commands are argument lists, run as the user preserve runs as; the file's
-/// owner and mode rules are what holds them. `stop`, `load` and `staging` are for `reprovision`, `verify` and
-/// `scratch` for `verify`: neither verb reads them yet.
+/// owner and mode rules are what holds them. `stop`, `load` and `staging` are for `reprovision`
+/// (`p_reserve_core::instance`); `verify` and `scratch` are for `verify`, which does not read them yet.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct DumpConfig {
@@ -146,9 +146,11 @@ impl DumpConfig {
                 return Err(format!("dump.{key} is an absolute path without `..`"));
             }
         }
-        // What is at `path` is removed before and after a dump.
-        if self.path.parent().is_none_or(|parent| parent.parent().is_none()) {
-            return Err("dump.path lies in a directory below `/`".to_owned());
+        // What is at `path` is removed before and after a dump, what is at `staging` before and after a restore.
+        for (key, path) in [("path", Some(&self.path)), ("staging", self.staging.as_ref())] {
+            if path.is_some_and(|path| path.parent().is_none_or(|parent| parent.parent().is_none())) {
+                return Err(format!("dump.{key} lies in a directory below `/`"));
+            }
         }
         if self.guard.starts_with(&self.path) {
             return Err("dump.guard is not at or inside dump.path, which is removed".to_owned());
@@ -442,6 +444,14 @@ impl Config {
                 dumps.push(&dump.path);
             }
         }
+        // A guard that is removed with a staging directory makes its instance fresh, and the next reprovision
+        // restores over it.
+        let tables = || self.source.iter().filter_map(|source| source.dump.as_ref());
+        for staging in tables().filter_map(|dump| dump.staging.as_ref()) {
+            if tables().any(|dump| dump.guard.starts_with(staging)) {
+                return Err("no dump.guard is at or inside a dump.staging, which is removed".to_owned());
+            }
+        }
         if self.marker_dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
             return Err("marker_dir is an absolute path".to_owned());
         }
@@ -686,6 +696,8 @@ mod tests {
             dump.replace(path, "path = \"dumps/chat.dump\""),
             dump.replace(path, "path = \"/chat.dump\""),
             dump.replace(path, "path = \"/var/lib/fundament/restore\""),
+            dump.replace("restore/chat.staging\"", "restore\""),
+            dump.replace("\"/var/lib/fundament/restore/chat.staging\"", "\"/var\""),
             format!("{dump}{}", dump.replace("name = \"chat\"", "name = \"other\"")),
         ] {
             assert!(load(&bad).is_err(), "{bad}");

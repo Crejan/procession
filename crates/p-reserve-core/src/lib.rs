@@ -14,6 +14,7 @@ pub mod dump;
 pub mod engine;
 pub mod freshness;
 pub mod health;
+pub mod instance;
 pub mod ledger;
 pub mod lock;
 pub mod marker;

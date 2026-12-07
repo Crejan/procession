@@ -355,7 +355,7 @@ fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where
     fs::create_dir_all(lost.join("keys")).expect("lost");
     fs::write(lost.join("keys").join("a".repeat(64)), b"x").expect("key");
     let refused = reprovision_sftp(&server.options(&lost), PASSWORD).expect_err("keys without a config");
-    assert_eq!(refused.outcome, Outcome::Failed, "{refused}");
+    assert_eq!((refused.outcome, refused.unseen), (Outcome::Failed, false), "{refused}");
     assert!(!lost.join("config").exists());
 
     // A server that cannot be told from the pinned one is not an empty place: nothing is made.
@@ -369,6 +369,6 @@ fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where
     let mut options = server.options(&new);
     options.known_hosts = pinned;
     let refused = reprovision_sftp(&options, PASSWORD).expect_err("a changed host key");
-    assert_eq!(refused.outcome, Outcome::Failed, "{refused}");
+    assert_eq!((refused.outcome, refused.unseen), (Outcome::Failed, true), "{refused}");
     assert!(!new.exists(), "nothing was made behind a refused host key");
 }

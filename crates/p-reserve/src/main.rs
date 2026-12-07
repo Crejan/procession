@@ -5,6 +5,7 @@
 
 mod config;
 mod health;
+mod instances;
 mod maintain;
 mod repo;
 mod serve;
@@ -40,7 +41,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "verify", summary: "restore a sample and compare it with its source", implemented: repo::HAS_ENGINE },
     Verb {
         name: "reprovision",
-        summary: "initialise a repository only when it is proven absent",
+        summary: "make a repository only when it is proven absent, and restore or bootstrap a fresh dump source",
         implemented: repo::HAS_ENGINE,
     },
 ];
