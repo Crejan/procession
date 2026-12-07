@@ -1,0 +1,285 @@
+#!/bin/sh
+# The flow of session.sh, against stand-ins for the hand scripts it calls and for the tools of macOS. It runs on Linux. It
+# shows nothing of a Mac and nothing of the parts themselves. It shows what the driver does with them: what it owes and
+# what it skips, the order of the parts, that it never removes the package while a part's keys are left, what it writes
+# down and leaves; and, against the real scripts, that each option it passes is one they have and each line it reads is
+# one they write.
+#   sh ci/hand-test/tests/session-test.sh
+set -u
+LC_ALL=C
+export LC_ALL
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+ROOT=$(cd "$HERE/../../.." && pwd -P) || exit 2
+T=$(mktemp -d "${TMPDIR:-/tmp}/session-test.XXXXXX") || exit 2
+trap 'rm -rf "${T:?}"' EXIT
+
+FAILS=0
+ok() { printf 'ok: %s\n' "$1"; }
+bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+REPO=$T/repo STUBS=$T/stubs CALLS=$T/calls
+export CALLS
+mkdir -p "$REPO/ci/hand-test" "$STUBS" "$T/tmp" || exit 2
+
+# -- a checkout with the driver, stand-ins for the parts and a file of each property's code ---------------------------------------
+cp "$ROOT/ci/hand-test/session.sh" "$REPO/ci/hand-test/"
+PH=$REPO/crates/p-ledge/mac/hand-test RH=$REPO/crates/p-reserve/mac/hand-test
+mkdir -p "$PH" "$RH" "$REPO/crates/p-ledge/mac/dialog/window" "$REPO/crates/p-ledge/mac/src" "$REPO/crates/p-ledge/src" \
+  "$REPO/crates/p-ledge/doc" "$REPO/crates/p-reserve-core/src" "$REPO/ci/package" || exit 2
+cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$ROOT/crates/p-ledge/mac/hand-test/bundle-facts.pl" "$PH/"
+echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
+echo one > "$REPO/crates/p-ledge/mac/src/Holder.swift"
+echo one > "$REPO/crates/p-ledge/mac/Makefile"
+echo one > "$REPO/crates/p-ledge/src/backup.rs"
+echo one > "$REPO/crates/p-ledge/src/control_rules.rs"
+echo one > "$REPO/crates/p-reserve-core/src/sftp.rs"
+echo one > "$REPO/ci/package/package.sh"
+printf '/target\n' > "$REPO/.gitignore"
+
+# What every stand-in for a part does: it writes down its call, and a record as the part does.
+cat > "$STUBS/part.sh" <<'STUB'
+me=$1
+shift
+echo "$me $*" >> "$CALLS"
+R=$HOME/procession-archives/hand-checks
+head=$(git -C "$(dirname "$0")" rev-parse HEAD)
+phase=all steps='' log='' undo=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --phase) phase=$2; shift 2 ;;
+    --steps) steps=$2; shift 2 ;;
+    --log) log=$2; shift 2 ;;
+    --undo) undo=1; shift ;;
+    *) shift ;;
+  esac
+done
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+good='every step as expected, or to see'
+work=${TMPDIR:-/tmp}/preserve-$me-hand-test
+case $me in
+  package)
+    if [ "$undo" = 1 ] || [ "$phase" = remove ]; then rm -f "$R/package.state"; else echo "INSTALLED='1'" > "$R/package.state"; fi
+    [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n' "$phase" "$head" "$good" > "$R/package-$stamp.log" ;;
+  setup)
+    if [ "$undo" = 1 ]; then [ -e "$HOME/keys-stay" ] || rm -f "$R/setup.state"; exit 0; fi
+    if [ -e "$HOME/keys-stay" ]; then echo "R=x" > "$R/setup.state"; exit 1; fi
+    printf 'commit of this checkout: %s\nbundle: b; person noa, site lab, broker x, vpn 0, backup 1\nmac_backup_key_is_the_enrolled_bound_key: so\n== result\n%s\n' "$head" "$good" > "$R/setup-$stamp.log" ;;
+  run)
+    [ "$undo" = 0 ] || exit 0
+    printf 'commit of the run (HEAD): %s\n== result\n  | P24: as expected\n  | P28: as expected\n  | P29: as expected\ndifferences: 0\n' "$head" > "$R/installed-approval-$stamp.log" ;;
+  window)
+    { printf '+ git -C x rev-parse HEAD\n%s\n== summary, step by step\n1: as expected\n' "$head"
+      for n in $(echo "$steps" | tr ',' ' '); do echo "$n: as expected"; done; } > "$R/window-$stamp.log" ;;
+  identity|control)
+    if [ "$undo" = 1 ] || [ "$phase" = check ]; then rm -f "$R/$me.state"; else echo "R=x" > "$R/$me.state"; fi
+    four=''
+    [ "$phase" != check ] || four='== step 4: x'
+    printf '+ git -C x rev-parse HEAD\n%s\n%s\n== summary, step by step\n%s\n' "$head" "$four" 'every step as expected or to see' > "$R/$me-$stamp-$phase.log" ;;
+  pty) printf 'HEAD: %s\n== summary\n%s\n' "$head" "$good" > "$R/pty-$stamp.log" ;;
+  helper|sftp)
+    if [ "$undo" = 1 ]; then rm -rf "${work:?}"; exit 0; fi
+    mkdir -p "$work"
+    printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
+esac
+exit 0
+STUB
+# part FILE NAME: FILE is the stand-in for the part NAME. The stand-ins' common body lies in the checkout, whose commit it
+# asks git for.
+cp "$STUBS/part.sh" "$REPO/ci/stand-in.sh"
+part() { printf '#!/bin/sh\nexec sh "%s" %s "$@"\n' "$REPO/ci/stand-in.sh" "$2" > "$1"; }
+for name in package setup window identity control; do part "$PH/$name-run.sh" "$name"; done
+part "$PH/run.sh" run
+part "$REPO/ci/hand-test/pty-check.sh" pty
+part "$RH/helper-run.sh" helper
+part "$RH/sftp-run.sh" sftp
+
+g() { git -C "$REPO" -c user.email=t@example.org -c user.name=t "$@"; }
+commit() { g add -A && g commit -q -m "$1" && g tag -f release-test > /dev/null; }
+g init -q . && commit one || exit 2
+
+# -- the stand-ins for the tools -------------------------------------------------------------------------------------------------
+mkdir "$STUBS/bin" || exit 2
+tool() { printf '#!/bin/sh\n%s\n' "$2" > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/$1"; }
+for name in cargo make; do tool "$name" "echo \"$name \$*\" >> \"\$CALLS\""; done
+for name in swiftc codesign; do tool "$name" 'exit 0'; done
+tool sudo 'echo "sudo $*" >> "$CALLS"'
+tool pgrep 'exit 1'
+tool security 'if [ "$1" = cms ]; then
+  echo "<key>com.apple.application-identifier</key><string>ABCDE12345.de.c-it-work.procession.pledge.holder</string>"
+else
+  echo "  1) 0123456789012345678901234567890123456789 \"Developer ID Application: A Person (ABCDE12345)\""
+fi'
+PATH=$STUBS/bin:$PATH
+export PATH
+
+HOME_DIR=$T/home
+RECORDS=$HOME_DIR/procession-archives/hand-checks
+# fresh: a person's home with the package of the release, the holder's profile and a bundle with a backup.
+fresh() {
+  rm -rf "${HOME_DIR:?}"
+  mkdir -p "$HOME_DIR/Downloads" "$HOME_DIR/procession-archives/release-test/mac/release" "$RECORDS"
+  echo pkg > "$HOME_DIR/procession-archives/release-test/mac/release/procession-release-test-arm64.pkg"
+  echo profile > "$HOME_DIR/Downloads/holder.provisionprofile"
+  cp "$ROOT/crates/p-ledge/contrib/noa-lab.pledge" "$HOME_DIR/Downloads/"
+}
+printf 'y\n\n\n\n\n' > "$T/yes"
+printf 'n\n' > "$T/no"
+
+# session ANSWERS ARGUMENTS...: one run of the driver, under limits of the kernel; RC, its output in $T/out.
+session() {
+  answers=$1
+  shift
+  : > "$CALLS"
+  # The stand-ins name a record by the second: a run starts in a new one.
+  sleep 1
+  (ulimit -t 60; ulimit -f 20000
+   HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$answers SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
+     sh "$REPO/ci/hand-test/session.sh" --any-os "$@") < /dev/null > "$T/out" 2>&1
+  RC=$?
+}
+called() { grep -qF -- "$1" "$CALLS"; }
+# ran PART...: one of those parts or tools was called at all.
+ran() { for name in "$@"; do ! grep -q "^$name " "$CALLS" || return 0; done; return 1; }
+# order WORDS...: each is called, in that order.
+order() {
+  last=0
+  for words in "$@"; do
+    at=$(grep -nF -- "$words" "$CALLS" | head -n 1 | cut -d : -f 1)
+    { [ -n "$at" ] && [ "$at" -gt "$last" ]; } || { echo "not in order: $words"; cat "$CALLS"; return 1; }
+    last=$at
+  done
+}
+record() { tail -n 1 "$T/out"; }
+
+# -- a first session: everything is owed --------------------------------------------------------------------------------------------
+fresh
+session "$T/yes"
+check "a first session goes through" '[ "$RC" = 0 ] || { cat "$T/out"; false; }'
+check "what needs nobody, then the person's block in the designer's order, then the checks" \
+  'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
+    "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "setup --tag release-test --bundle" \
+    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "identity --phase check" "control --phase check"'
+check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
+check "the second candidate's parts are not run" '! ran helper sftp'
+check "the record is the last line, and has the parts' results" \
+  '[ -f "$(record)" ] && grep -q "the setup: as expected" "$(record)" && grep -q "nothing of a part is left" "$(record)" && grep -q "the VPN profiles" "$(record)"'
+check "the record names neither the team nor the identity" '! grep -qE "ABCDE12345|0123456789012345678901234567890123456789" "$(record)"'
+check "nothing is left in the temporary directory" '[ -z "$(ls "$T/tmp")" ]'
+
+# -- the same commit again: nothing is owed but what this session does not run -----------------------------------------------------
+session "$T/yes"
+check "a second session runs nothing" '[ "$RC" = 0 ] && [ ! -s "$CALLS" ] || { cat "$T/out" "$CALLS"; false; }'
+check "it names the records that cover" 'grep -q "covered  a person.s setup against the installed package: setup-" "$T/out"'
+
+# -- a change of a hand script asks for nothing; a change of a property's code asks for that property alone ----------------------
+echo "# changed" >> "$PH/window-run.sh"
+commit script
+session "$T/yes" --list
+check "a changed hand script asks for no new run" '[ "$RC" = 0 ] && grep -q "A person is needed for nothing" "$T/out"'
+echo two > "$REPO/crates/p-ledge/src/control_rules.rs"
+commit rules
+session "$T/yes"
+check "a changed rule runs control alone: no package, no sudo, no window" \
+  '[ "$RC" = 0 ] && order "control --phase build" "control --phase sign" "control --phase check" \
+    && ! ran package sudo window setup identity run || { cat "$T/out" "$CALLS"; false; }'
+echo two > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
+commit window
+session "$T/yes" --list
+check "a changed window owes its looks, and the setup and approval that show it" \
+  'grep -q "owed     the window as a person sees it" "$T/out" && grep -q "owed     the window and the system" "$T/out" \
+    && grep -q "covered  who a program is" "$T/out" && grep -q "covered  install and removal" "$T/out"'
+check "--list calls nothing and writes no record" '[ ! -s "$CALLS" ]'
+
+# -- keys that stay keep the package ------------------------------------------------------------------------------------------------
+fresh
+: > "$HOME_DIR/keys-stay"
+session "$T/yes"
+check "a setup that leaves keys ends the session with 1" '[ "$RC" = 1 ]'
+check "its undo is tried while the person is there" 'order "setup --tag" "setup --undo"'
+check "the package is not removed while keys are left" '! called "package --phase remove" && ! called "package --undo" && [ -e "$RECORDS/package.state" ]'
+check "the other parts still run, and the record says what is left" \
+  'called "window --steps" && grep -q "STILL THERE" "$(record)" && grep -q "the package: removal: keys of a part are left" "$(record)"'
+session "$T/yes"
+check "a session over what is left refuses" '[ "$RC" = 2 ] && grep -q -- "session.sh --undo" "$T/out" && [ ! -s "$CALLS" ]'
+session "$T/yes" --undo
+check "an undo that cannot retire the keys keeps the package" '[ "$RC" = 1 ] && ! called "package --undo"'
+rm "$HOME_DIR/keys-stay"
+session "$T/yes" --undo
+check "--undo retires first and removes the package last" '[ "$RC" = 0 ] && order "setup --undo" "package --undo" || { cat "$T/out" "$CALLS"; false; }'
+
+# -- refusals change nothing ----------------------------------------------------------------------------------------------------------
+fresh
+session "$T/no"
+check "no to \"go on?\" runs nothing" '[ "$RC" = 2 ] && [ ! -s "$CALLS" ] && [ -z "$(ls "$RECORDS")" ]'
+echo changed >> "$REPO/crates/p-ledge/src/backup.rs"
+session "$T/yes"
+check "changed tracked files refuse" '[ "$RC" = 2 ] && grep -q "not clean" "$T/out" && [ ! -s "$CALLS" ]'
+g checkout -q -- crates
+rm "$HOME_DIR/procession-archives/release-test/mac/release/"*.pkg
+session "$T/yes"
+check "a missing package refuses before anything runs" '[ "$RC" = 2 ] && [ ! -s "$CALLS" ]'
+
+# -- a bundle without a backup does not ask for the setup again and again -------------------------------------------------------
+fresh
+session "$T/yes"
+echo three > "$REPO/crates/p-ledge/src/backup.rs"
+commit backup
+rm "$HOME_DIR/Downloads/noa-lab.pledge"
+cp "$ROOT/crates/p-ledge/contrib/kim-harbor.pledge" "$HOME_DIR/Downloads/"
+session "$T/yes"
+check "only preserve's key owed and a bundle without a backup: no setup, and it says why" \
+  '! ran setup && grep -q "the bundle states no backup" "$(record)" || { cat "$T/out" "$CALLS"; false; }'
+
+# -- the second candidate -----------------------------------------------------------------------------------------------------------
+fresh
+session "$T/yes" --rc 2
+check "the second candidate runs sftp unattended and the helper inside the person's block" \
+  '[ "$RC" = 0 ] && order "sftp --commit" "sudo -v" "package --phase install" "helper --commit" "package --phase remove" "helper --undo" \
+    || { cat "$T/out" "$CALLS"; false; }'
+check "it names the Full Disk Access entry a person removes" 'grep -q "Full Disk Access, remove the entry" "$T/out"'
+
+# -- against the real scripts -------------------------------------------------------------------------------------------------------
+# has_option SCRIPT OPTION: the script's argument loop takes it.
+has_option() { grep -qE "^ +$2\)" "$ROOT/$1"; }
+PL=crates/p-ledge/mac/hand-test PR=crates/p-reserve/mac/hand-test
+for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile --undo" "$PL/setup-run.sh --tag --bundle --undo" \
+  "$PL/run.sh --installed --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
+  "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
+  "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo"; do
+  script=${pair%% *}
+  for option in ${pair#* }; do
+    has_option "$script" "$option" || bad "$script has no option $option"
+  done
+done
+ok "the options the driver passes were looked for in the real scripts"
+# writes SCRIPT WORDS: the script has the words the driver reads in its records.
+writes() { grep -qF -- "$2" "$ROOT/$1" || bad "$1 does not write: $2"; }
+for script in "$PL/package-run.sh" "$PL/setup-run.sh"; do
+  writes "$script" "commit of this checkout: "
+  writes "$script" "every step as expected, or to see"
+done
+writes "$PL/package-run.sh" 'part: $PHASE'
+writes "$PL/package-run.sh" "INSTALLED"
+writes "$PL/run.sh" "commit of the run (HEAD): "
+writes "$PL/run.sh" "differences: "
+writes "$PL/window-run.sh" 'rev-parse HEAD'
+writes "$PL/window-run.sh" 'echo "$STEP: as expected"'
+for script in "$PL/identity-run.sh" "$PL/control-run.sh"; do
+  writes "$script" "every step as expected or to see"
+  writes "$script" "begin 4 "
+done
+writes "ci/hand-test/pty-check.sh" 'echo "HEAD: '
+writes "ci/hand-test/pty-check.sh" "every step as expected, or to see"
+for script in "$PR/helper-run.sh" "$PR/sftp-run.sh"; do
+  writes "$script" "all checks as expected, for commit "
+  writes "$script" 'note "HEAD:        '
+done
+writes "$PL/setup-run.sh" "mac_backup_key_is_the_enrolled_bound_key"
+writes "$PL/setup-run.sh" '; person $PERSON, site $SITE, broker $BROKER, vpn $VPN, backup $BACKUP'
+ok "the lines the driver reads were looked for in the real scripts"
+
+if [ "$FAILS" = 0 ]; then echo "session-test: all as expected"; exit 0; fi
+echo "session-test: $FAILS failed"
+exit 1

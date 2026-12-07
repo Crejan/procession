@@ -67,7 +67,15 @@ case "$1" in
     [ "$(cat "$STUBS/chosen")" = go ] || { echo "pledge: presence denied. Nothing was made"; exit 1; }
     perl "$STUBS/facts.pl" "$2" > "$S/facts" || exit 3
     person=$(of person) site=$(of site) dir=$(dirname "$2")
-    (umask 077; echo request > "$dir/$person-$site.enrolment")
+    # The request, as pledge writes it: the document in base64, with preserve's key where the bundle has a backup. A file
+    # "$STUBS/other-key" makes it name another key than the one the holder lists.
+    named=AAAAbound
+    [ ! -e "$STUBS/other-key" ] || named=AAAAother
+    (umask 077; perl -MJSON::PP -MMIME::Base64 -e '
+       my %doc = (person => $ARGV[0]);
+       $doc{backup_key} = "ecdsa-sha2-nistp256 $ARGV[2]" if $ARGV[1];
+       print encode_json({ doc => encode_base64(encode_json(\%doc), "") });' \
+       "$person" "$(of backup_login)" "$named" > "$dir/$person-$site.enrolment")
     sleep 1
     case "$dir" in
       */second)
@@ -99,7 +107,11 @@ case "$1" in
   keys)
     case "$2" in
       list)
-        while read -r purpose print protection; do printf '%-7s %s  ssh x\n        %s, usable\n' "$purpose" "$print" "$protection"; done < "$S/keys"
+        while read -r purpose print protection; do
+          public='ssh x'
+          [ "$purpose" != bound ] || public='ecdsa-sha2-nistp256 AAAAbound'
+          printf '%-7s %s  %s\n        %s, usable\n' "$purpose" "$print" "$public" "$protection"
+        done < "$S/keys"
         printf 'shared  SHA256:other  ssh y\n        none, not-own\n'
         [ ! -e "$S/vpn/key.pk8" ] || echo "vpn     no certificate" ;;
       retire)
@@ -251,6 +263,19 @@ check "exit 0" '[ "$RC" = 0 ]'
 check "the title and the labels name the backup" 'said "and the VPN key, and preserve'"'"'s backup key\"" && said "VPN client CA, preserve'"'"'s backup key logs in as, backup host key"'
 check "five keys retired" '[ "$(record | grep -c "the prompt names: retire the key SHA256:")" = 5 ]'
 check "nothing is left" 'nothing_left'
+check "the request names the bound key" 'said "mac_backup_key_is_the_enrolled_bound_key: the request names the key of the line \"bound\""'
+show_on_failure "$before"
+
+echo "== setup: a request that names another key than the bound one"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/noa-lab.pledge" "$T/home/Downloads/"
+: > "$T/stubs/other-key"
+printf 'y\ny\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+rm "$T/stubs/other-key"
+check "another key in the request is a difference" '[ "$RC" = 1 ] && said "differs: mac_backup_key_is_the_enrolled_bound_key: the request names"'
+check "the keys are retired nevertheless" 'nothing_left'
 show_on_failure "$before"
 
 echo "== setup: a title that is not the one: Decline, nothing is made"

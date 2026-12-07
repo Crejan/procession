@@ -8,6 +8,37 @@ by the operator on a Mac. The record lands in
 top of the script itself. The checks of `p-ledge` that have a page of their own
 are in `crates/p-ledge/mac/hand-test/`.
 
+## The one session at a release candidate
+
+What only a person at a Mac can show is gathered into one command, run on the
+Mac, in Terminal of the logged-in session, from the root of the checkout on the
+candidate, once the candidate's package is made (`doc/mvp-install.md`,
+section 2):
+
+```
+sh ci/hand-test/session.sh
+sh ci/hand-test/session.sh --undo
+```
+
+`--rc 2` adds preserve on a Mac, for the second candidate. `--list` prints only
+the list and changes nothing.
+
+The script lists each property as owed or covered. A property is covered while
+its code is as it was at the commit of its newest clean record in
+`~/procession-archives/hand-checks/`; a change of a hand script or page asks for
+no new run. It says for how many minutes a person is needed (estimates), asks
+once whether to go on, runs what needs nobody, rings, runs the one block that
+needs the person, and then again what needs nobody. The record,
+`session-` with the commit and the time, has each property, each step's result
+and what was not shown; its path is the last line: send that file back. The
+parts' own records stay beside it, since the next session measures against them.
+The VPN profiles are not part of it: they are shown at a site's first dial.
+
+A part that fails does not end the session where another can still run. Keys
+that a part could not retire keep the package installed, and the record says
+`STILL THERE`; `--undo` runs every part's undo. `ci/hand-test/tests/session-test.sh`
+tests the flow against stand-ins on any system and shows nothing of a Mac.
+
 ## How a script asks the person
 
 A hand run costs a person's time and attention. A script checks itself whatever

@@ -1,0 +1,711 @@
+#!/bin/sh
+# The one hand session at a release candidate, on a Mac: what only a person at a Mac can show, and only where the code of
+# that property changed since its newest clean record. It finds what it needs, lists each property as owed or covered with
+# the minutes a person is needed, asks once whether to go on, and then runs the hand scripts that exist for what is owed:
+# first what needs nobody (the builds, the Mac's own tests), then one block with the person (sudo, every signature, the
+# package, the setup, the approval, the windows, the removal), then again what needs nobody. One record of it. The
+# operator's, on a Mac, in Terminal of the logged-in session (not over ssh), from the root of the checkout on the candidate,
+# whose package ci/package/build-mac.sh and sign-mac.sh have made (doc/mvp-install.md, section 2):
+#   sh ci/hand-test/session.sh
+#   sh ci/hand-test/session.sh --rc 2      the second candidate: preserve on a Mac too
+#   sh ci/hand-test/session.sh --list      only the list; changes nothing, on any machine
+#   sh ci/hand-test/session.sh --undo      every part's undo
+# SESSION_TTY and SESSION_ROOT are for its test (tests/session-test.sh) alone.
+# It takes no value: the commit is the checkout's own, the release the tag release-* on it, the package the one sign-mac.sh
+# made of that tag, the identity and the team those of the keychain's Developer ID Application identity, the key holder's
+# profile and the site bundle the ones in Downloads. Where there are several of one, one question asks for its number.
+# Exit code: 0 every part this session runs for what is owed went as expected, or nothing is owed, or the undo or the list is
+# done (the list and the record name what is owed and no part of this session shows); 1 a part differed or was not run, or
+# something is left; 2 it could not start.
+#
+# WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); that the administrator's `person enrol
+# --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it (the keys of this
+# session are retired at its end); the apps, which have no hand script; and whatever the record lists as not run. The
+# minutes are estimates, not measured.
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+unset CARGO_TARGET_DIR CDPATH
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+ROOT=$(cd "$HERE/../.." && pwd -P) || exit 2
+PLEDGE_HAND=$ROOT/crates/p-ledge/mac/hand-test
+RESERVE_HAND=$ROOT/crates/p-reserve/mac/hand-test
+TARGET=$ROOT/target
+. "$PLEDGE_HAND/found.sh" || exit 2
+
+HOLDER_ID=de.c-it-work.procession.pledge.holder
+SNAPSHOT_ID=de.c-it-work.procession.preserve.helper
+
+usage() {
+  cat <<'USAGE'
+usage, from the root of the checkout on the release candidate:
+  sh ci/hand-test/session.sh [--rc 1|2]
+      lists what a person at a Mac has to show for this commit, asks whether to go on, and runs it
+  sh ci/hand-test/session.sh --list [--rc 1|2]
+      only the list; it changes nothing
+  sh ci/hand-test/session.sh --undo
+      runs the undo of every part that left something, and says what is still there
+  --records DIR   for --list and a test: where the records are; ~/procession-archives/hand-checks otherwise
+  --any-os        for a test: run on a machine that is no Mac; the record says so
+USAGE
+}
+
+refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
+
+MODE=run RC_NO=1 RECORDS='' ANY_OS=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --rc) [ "$#" -ge 2 ] || refuse "--rc needs 1 or 2"; RC_NO=$2; shift 2 ;;
+    --list) MODE=list; shift ;;
+    --undo) MODE=undo; shift ;;
+    --records) [ "$#" -ge 2 ] || refuse "--records needs a directory"; RECORDS=$2; shift 2 ;;
+    --any-os) ANY_OS=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) refuse "an argument this script does not have: $1" ;;
+  esac
+done
+case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
+[ -n "${HOME:-}" ] || refuse "HOME is not set"
+[ -n "$RECORDS" ] || RECORDS=$HOME/procession-archives/hand-checks
+
+# -- the properties ------------------------------------------------------------------------------------------------------------
+# Each property only a Mac shows: what it is, the code it is about, and what a record has to show for it. A property is
+# covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
+# a change of theirs asks for no new run.
+PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift"
+PROPERTIES_2="helper sftp"
+
+title_of() {
+  case $1 in
+    holder) echo "the key holder itself" ;;
+    package) echo "install and removal of the signed package" ;;
+    setup) echo "a person's setup against the installed package" ;;
+    backup) echo "preserve's bound key, made at setup and named to the site" ;;
+    approval) echo "the window and the system's prompt in a request (steps 24, 28, 29)" ;;
+    look) echo "the window as a person sees it (window steps 3, 6)" ;;
+    answers) echo "the window's own endings (window steps 4, 5, 7)" ;;
+    reads) echo "what pledge makes of each button (window steps 8 to 12)" ;;
+    identity) echo "who a program is, as macOS says it" ;;
+    control) echo "who is let in on control.sock, and what each may say" ;;
+    pty) echo "the terminal tests of p-ledge and p-ermit" ;;
+    swift) echo "the Swift tests of the holder and the window" ;;
+    helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
+    sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
+  esac
+}
+
+# paths_of PROPERTY: git pathspecs of its code.
+paths_of() {
+  l=crates/p-ledge s=crates/p-ledge/src
+  window="$l/mac/dialog $l/mac/src/Wire.swift $l/mac/tools/dialog-drive :(exclude)$l/mac/dialog/scripted"
+  asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
+  case $1 in
+    holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
+    package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh $l/mac/package $l/mac/service $s/package_form.rs" ;;
+    setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
+    backup) echo "$s/backup.rs $s/bound_service.rs $s/enrolment.rs $s/setup.rs $s/own_keys.rs" ;;
+    approval) echo "$s/approvals.rs $asking $l/mac/src $l/mac/dialog :(exclude)$l/mac/dialog/scripted" ;;
+    look|answers) echo "$window" ;;
+    reads) echo "$window $s/dialog.rs $s/dialog_process.rs $l/examples/dialog-ask.rs" ;;
+    identity) echo "$s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $l/examples/program-identity.rs" ;;
+    control) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $l/examples/control-peer.rs" ;;
+    pty) echo "$l/src $l/tests $l/Cargo.toml crates/p-ermit/src crates/p-ermit/Cargo.toml" ;;
+    swift) echo "$l/mac/src $l/mac/dialog $l/mac/tests $l/mac/tools $l/mac/service $l/mac/Makefile" ;;
+    helper) echo "crates/p-reserve/src/helper.rs crates/p-reserve/src/owner.rs crates/p-reserve/mac/owner.m crates/p-reserve/mac/package crates/p-reserve-core/src/snapshot crates/p-ermit/src/xpc.rs" ;;
+    sftp) echo "crates/p-reserve/src crates/p-reserve/tests crates/p-reserve/mac/owner.m crates/p-reserve-core/src crates/p-reserve-core/tests" ;;
+  esac
+}
+
+# needs_of PROPERTY: what has to have a clean record, one a line: the records' prefixes, the kind of look, its argument.
+needs_of() {
+  case $1 in
+    holder) echo "first-approval holder -" ;;
+    package) printf 'package part %s\n' install checks remove ;;
+    setup) echo "setup every -" ;;
+    backup) echo "setup backup -" ;;
+    approval) printf 'installed-approval,first-approval step %s\n' P24 P28 P29 ;;
+    look) printf 'window step %s\n' 3 6 ;;
+    answers) printf 'window step %s\n' 4 5 7 ;;
+    reads) printf 'window step %s\n' 8 9 10 11 12 ;;
+    identity) echo "identity phase -" ;;
+    control) echo "control phase -" ;;
+    pty) echo "pty every -" ;;
+    swift) echo "mac-tests every -" ;;
+    helper) echo "helper checks -" ;;
+    sftp) echo "sftp checks -" ;;
+  esac
+}
+
+# -- the records ---------------------------------------------------------------------------------------------------------------
+every_step() { grep -Eq '^every step as expected,? or to see$' "$1"; }
+
+# commit_of RECORD: the commit it was made on, in the words of whichever script wrote it.
+commit_of() {
+  awk '/^commit of this checkout: |^commit of the run \(HEAD\): |^this record is for the commit / { print $NF; exit }
+       /^HEAD: / { print $2; exit }
+       /^\+ git -C .* rev-parse HEAD$/ { if ((getline) > 0) print $1; exit }' "$1"
+}
+
+# clean RECORD KIND ARG: whether the record shows that need as expected.
+clean() {
+  case $2 in
+    every) every_step "$1" ;;
+    part) grep -Eqx "part: ($3|all)" "$1" && every_step "$1" ;;
+    # The line of the check that the enrolment request names the bound key: a record without it does not show that.
+    backup) every_step "$1" && grep -Eq '^bundle: .* backup 1$' "$1" && grep -q 'mac_backup_key_is_the_enrolled_bound_key: ' "$1" ;;
+    step) grep -Eq "^( *\| )?$3: as expected\$" "$1" && ! grep -Eq "^( *\| )?$3: (differs|STOP)" "$1" ;;
+    phase) grep -q '^== step 4: ' "$1" && every_step "$1" ;;
+    checks) grep -q '^all checks as expected, for commit ' "$1" ;;
+    # A whole first signed run without a difference; or the run of 2026-12-06 at b7d8467, whose differences were judged
+    # and are none of the key holder's.
+    holder)
+      grep -q '^== the first signed run' "$1" || return 1
+      grep -qx 'differences: 0' "$1" && return 0
+      case "$(commit_of "$1")" in b7d8467*) return 0 ;; esac
+      return 1 ;;
+  esac
+}
+
+# newest_clean PREFIXES KIND ARG: the path of the newest record of those that is clean for it; nothing where none is.
+newest_clean() {
+  for prefix in $(printf '%s' "$1" | tr ',' ' '); do
+    for f in "$RECORDS/$prefix"-[0-9a-f]*; do
+      [ -f "$f" ] || continue
+      stamp=$(printf '%s' "${f##*/}" | sed -n 's/.*\([0-9]\{8\}T[0-9]\{6\}Z\).*/\1/p')
+      [ -z "$stamp" ] || printf '%s %s\n' "$stamp" "$f"
+    done
+  done | sort -r | while IFS=' ' read -r stamp f; do
+    if clean "$f" "$2" "$3"; then printf '%s\n' "$f"; break; fi
+  done
+}
+
+# measure PROPERTY: STATE is covered or owed, WHY the records that cover it or what is missing.
+measure() {
+  STATE=covered WHY=''
+  needs_of "$1" > "$WORK/needs"
+  while IFS=' ' read -r prefixes kind arg <&4; do
+    f=$(newest_clean "$prefixes" "$kind" "$arg")
+    if [ -z "$f" ]; then
+      STATE=owed WHY="no clean record"
+      [ "$arg" = - ] || WHY="no clean record of $arg"
+      break
+    fi
+    c=$(commit_of "$f")
+    if ! git -C "$ROOT" rev-parse --verify -q "$c^{commit}" > /dev/null 2>&1; then
+      STATE=owed WHY="${f##*/} names a commit this checkout does not have"
+      break
+    fi
+    c=$(git -C "$ROOT" rev-parse --short=7 "$c^{commit}")
+    # The pathspecs are for git, not for the shell.
+    if ! (set -f; git -C "$ROOT" diff --quiet "$c" HEAD -- $(paths_of "$1")) 2> /dev/null; then
+      STATE=owed WHY="its code changed since ${f##*/} ($c)"
+      break
+    fi
+    case "$WHY" in *"${f##*/}"*) ;; *) WHY="${WHY:+$WHY, }${f##*/} ($c)" ;; esac
+  done 4< "$WORK/needs"
+}
+
+owed() { case " $OWED " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# measure_all: OWED, the properties to show; the list in $WORK/list.
+measure_all() {
+  OWED=''
+  properties=$PROPERTIES_1
+  [ "$RC_NO" = 1 ] || properties="$properties $PROPERTIES_2"
+  : > "$WORK/list"
+  for p in $properties; do
+    measure "$p"
+    [ "$STATE" = covered ] || OWED="$OWED $p"
+    printf '  %-7s  %s: %s\n' "$STATE" "$(title_of "$p")" "$WHY" >> "$WORK/list"
+  done
+}
+
+# plan: what the session runs for what is owed, and the minutes a person is needed (estimates).
+plan() {
+  SETUP=0 APPROVAL=0 HELPER=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS=''
+  if owed setup || owed backup; then SETUP=1; fi
+  if owed approval; then APPROVAL=1; fi
+  if owed helper; then HELPER=1; fi
+  if owed look; then WINDOW_STEPS="3,6"; fi
+  if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
+  if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
+  WINDOW_STEPS=${WINDOW_STEPS#,}
+  if owed package || [ "$SETUP$APPROVAL$HELPER" != 000 ]; then NEED_PKG=1; fi
+  if owed identity || owed control; then SIGNS=1; fi
+  add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
+  [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
+  [ "$SIGNS" = 0 ] || add "signing (if the keychain asks)" 1
+  [ "$SETUP" = 0 ] || add "the setup" 6
+  [ "$APPROVAL" = 0 ] || add "the approval" 5
+  ! owed look || add "two looks at the window" 2
+  ! owed answers || add "the window's endings" 1
+  ! owed reads || add "the window's buttons" 3
+  [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
+}
+
+print_list() {
+  echo "What only a Mac shows of the commit $COMMIT, candidate $RC_NO:"
+  cat "$WORK/list"
+  if [ "$MINUTES" = 0 ]; then echo "A person is needed for nothing."
+  else echo "A person is needed for about $MINUTES minutes (estimates, not measured): $PARTS."
+  fi
+  if owed holder; then
+    echo "NOT run by this session: the key holder, owed above, has a run of its own, from crates/p-ledge/mac: sh hand-test/run.sh"
+  fi
+  echo "Not part of this session: the VPN profiles (shown at a site's first dial)."
+  [ "$RC_NO" = 2 ] || echo "Not listed: preserve on a Mac, which is the second candidate's (--rc 2)."
+}
+
+# -- what is left --------------------------------------------------------------------------------------------------------------
+tmp=${TMPDIR:-/tmp}
+HELPER_WORK=${tmp%/}/preserve-helper-hand-test
+SFTP_WORK=${tmp%/}/preserve-sftp-hand-test
+# left: each thing a part has left, one a line. The VPN run is no part of this session.
+left() {
+  for name in package setup installed-approval first-approval window identity control pty; do
+    [ ! -e "$RECORDS/$name.state" ] || printf '%s\n' "$RECORDS/$name.state"
+  done
+  [ ! -e "$HELPER_WORK" ] || printf '%s\n' "$HELPER_WORK"
+  [ ! -e "$SFTP_WORK" ] || printf '%s\n' "$SFTP_WORK"
+}
+# keys_left: a run's keys are in the package's key holder: only the installed package can retire them.
+keys_left() {
+  [ -e "$RECORDS/setup.state" ] || [ -e "$RECORDS/installed-approval.state" ]
+}
+
+# installed: the package that this session installed is there, by what package-run.sh wrote down.
+installed() { grep -qx "INSTALLED='1'" "$RECORDS/package.state" 2> /dev/null; }
+
+# undo_unattended: the undos that ask nothing of a person.
+undo_unattended() {
+  [ ! -e "$RECORDS/window.state" ] || sh "$PLEDGE_HAND/window-run.sh" --undo
+  [ ! -e "$RECORDS/identity.state" ] || sh "$PLEDGE_HAND/identity-run.sh" --undo
+  [ ! -e "$RECORDS/control.state" ] || sh "$PLEDGE_HAND/control-run.sh" --undo
+  [ ! -e "$RECORDS/pty.state" ] || sh "$HERE/pty-check.sh" --undo
+  [ ! -e "$HELPER_WORK" ] || sh "$RESERVE_HAND/helper-run.sh" --undo
+  [ ! -e "$SFTP_WORK" ] || sh "$RESERVE_HAND/sftp-run.sh" --undo
+}
+
+# undo_all: the undo of every part that left something; retiring keys and removing the package need the person. The
+# package goes last, and not while keys of a part are left.
+undo_all() {
+  if [ -e "$RECORDS/installed-approval.state" ] || [ -e "$RECORDS/first-approval.state" ]; then sh "$PLEDGE_HAND/run.sh" --undo; fi
+  [ ! -e "$RECORDS/setup.state" ] || sh "$PLEDGE_HAND/setup-run.sh" --undo
+  undo_unattended
+  if [ -e "$RECORDS/package.state" ]; then
+    if keys_left; then echo "the package stays installed: keys of a part are left, and only it can retire them"
+    else sh "$PLEDGE_HAND/package-run.sh" --undo
+    fi
+  fi
+}
+
+# -- the start -----------------------------------------------------------------------------------------------------------------
+if [ "$MODE" != list ]; then
+  if [ "$ANY_OS" = 0 ]; then [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"; fi
+  [ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
+  mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
+fi
+
+if [ "$MODE" = undo ]; then
+  if [ -z "$(left)" ]; then echo "nothing is left of any part"; exit 0; fi
+  undo_all
+  if [ -z "$(left)" ]; then echo "nothing is left of any part"; exit 0; fi
+  echo "STILL THERE:"
+  left
+  exit 1
+fi
+
+command -v git > /dev/null 2>&1 || refuse "git is not installed"
+HEAD_COMMIT=$(git -C "$ROOT" rev-parse --verify HEAD 2> /dev/null) || refuse "$ROOT is no git checkout with a commit"
+COMMIT=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/hand-session.XXXXXX") || refuse "cannot make a temporary directory"
+trap 'rm -rf "${WORK:?}"' EXIT
+trap 'exit 2' HUP INT TERM
+
+measure_all
+
+if [ "$MODE" = list ]; then
+  plan
+  print_list
+  exit 0
+fi
+
+# -- preflight: nothing is changed before all of it holds ------------------------------------------------------------------------
+TTY=${SESSION_TTY:-/dev/tty}
+( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to answer at: run it in Terminal"
+[ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] || refuse "this is a session over ssh: run it in Terminal on the Mac itself"
+git -C "$ROOT" status --porcelain > "$WORK/status" 2>&1 || refuse "git status failed"
+if [ -s "$WORK/status" ]; then
+  cat "$WORK/status" >&2
+  refuse "the checkout is not clean (above): the session is for a commit"
+fi
+if [ -n "$(left)" ]; then
+  left >&2
+  refuse "an earlier run left what is listed above: sh ci/hand-test/session.sh --undo"
+fi
+
+TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0
+# The bundle first: whether preserve's key can be shown is the bundle's to say, and so what is owed.
+if owed setup || owed backup; then
+  command -v perl > /dev/null 2>&1 || refuse "perl is not installed"
+  echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
+  for file in "$HOME"/Downloads/*.pledge; do
+    [ -f "$file" ] && perl "$PLEDGE_HAND/bundle-facts.pl" "$file" > /dev/null 2>&1 && printf '%s\n' "$file"
+  done > "$WORK/bundles"
+  [ -s "$WORK/bundles" ] || refuse "no site bundle (a file *.pledge) is in Downloads: the file the administrator sent"
+  pick "$WORK/bundles" "site bundles in Downloads" || refuse "no bundle was chosen"
+  BUNDLE=$PICKED
+  perl "$PLEDGE_HAND/bundle-facts.pl" "$BUNDLE" > "$WORK/facts" || refuse "$BUNDLE cannot be read as a site bundle"
+  if owed backup && ! grep -q '^backup_login ' "$WORK/facts"; then
+    NO_BACKUP=1
+    OWED=$(printf '%s' "$OWED" | sed 's/ backup//')
+  fi
+fi
+plan
+if [ -n "$OWED" ]; then
+  for tool in cargo make swiftc perl codesign security pgrep sudo; do
+    command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
+  done
+fi
+if [ "$NEED_PKG" = 1 ]; then
+  ! pgrep -f 'pledge serve' > /dev/null 2>&1 || refuse "a pledge serve is running (pgrep -fl 'pledge serve'): end it first"
+  for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge"; do
+    [ ! -e "$there" ] || refuse "$there is there: pledge is installed already; sudo sh /usr/local/libexec/pledge/uninstall.sh first"
+  done
+  git -C "$ROOT" tag --points-at HEAD --list 'release-*' > "$WORK/tags" 2> /dev/null
+  pick "$WORK/tags" "release tags on this commit" \
+    || refuse "no tag release-* is on this commit, or none was chosen: the session runs the release's package (doc/mvp-install.md, section 2)"
+  TAG=$PICKED
+  PKG=$HOME/procession-archives/$TAG/mac/release/procession-$TAG-arm64.pkg
+  [ -f "$PKG" ] && [ -r "$PKG" ] || refuse "$PKG is not there: ci/package/build-mac.sh and sign-mac.sh make it (doc/mvp-install.md, section 2)"
+fi
+if [ "$NEED_PKG$SIGNS" != 00 ]; then
+  security find-identity -v -p codesigning > "$WORK/keychain" 2>&1
+  developer_identities "$WORK/keychain" > "$WORK/developer"
+  pick "$WORK/developer" "Developer ID Application identities" \
+    || refuse "no Developer ID Application identity was found or chosen: security find-identity -v -p codesigning"
+  IDENTITY=${PICKED%% *}
+  TEAM=$(team_of "${PICKED#* }")
+  [ -n "$TEAM" ] || refuse "the identity's name ends in no team of ten characters"
+fi
+if [ "$NEED_PKG" = 1 ]; then
+  echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
+  downloaded_profiles | awk -v want="$TEAM.$HOLDER_ID" '$1 == want' | cut -d ' ' -f 2- > "$WORK/profiles"
+  if [ -s "$WORK/profiles" ]; then
+    pick "$WORK/profiles" "profiles of the key holder in Downloads" || refuse "no profile was chosen"
+    PROFILE=$PICKED
+  else
+    printf 'No profile of the key holder is in Downloads: the file build-mac.sh and sign-mac.sh were given.\nType its full path, or drag the file here, then return: ' >&2
+    read -r PROFILE || PROFILE=''
+    PROFILE=$(printf '%s' "$PROFILE" | sed -e 's/\\\(.\)/\1/g' -e 's/ *$//')
+    [ -f "$PROFILE" ] || refuse "no profile of the key holder"
+  fi
+fi
+
+# One opening of the terminal for what the driver itself asks.
+exec 3< "$TTY" || refuse "cannot read $TTY"
+echo
+print_list
+[ "$NO_BACKUP" = 0 ] || echo "The bundle states no backup: preserve's key is not shown by this session."
+echo
+if [ -n "$OWED" ] && [ "$OWED" != " holder" ]; then
+  printf 'Go on? Type y and return: '
+  answer=''
+  read -r answer <&3 || answer=''
+  [ "$answer" = y ] || refuse "not gone on"
+fi
+
+# -- the record ------------------------------------------------------------------------------------------------------------------
+RECORD=$RECORDS/session-$COMMIT-$(date -u +%Y%m%dT%H%M%SZ).log
+[ ! -e "$RECORD" ] || refuse "$RECORD is there already: start again"
+( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+
+FAILS=0 NOW='' PART_RC=0
+: > "$WORK/results"
+: > "$WORK/not-run"
+
+note() { printf '%s\n' "$*" >> "$RECORD"; }
+say() { note "$*"; printf '%s\n' "$*"; }
+redact() {
+  if [ -n "$TEAM" ]; then sed -e "s/$TEAM/<team>/g" -e "s/$IDENTITY/<identity>/g"; else cat; fi
+}
+
+# verdicts RECORD: each step's result as the part's record says it.
+verdicts() {
+  if grep -Eq '^== (result|summary)' "$1"; then
+    awk '/^== (result|summary)/ { on = 1; next } /^the record, to send back:$/ { on = 0 } on' "$1"
+  else
+    grep -E '^(ok  |DIFFERS|to see|STOP|differs:|HEAD:|all checks|a check differed|every step)' "$1"
+  fi
+}
+
+# part NAME PREFIX COMMAND...: runs a part with the terminal on its input and output, and takes its steps' results from the
+# records it wrote. PART_RC is its exit status.
+part() {
+  NOW=$1 prefix=$2
+  shift 2
+  say ""
+  say "== $NOW"
+  # Some scripts name their record by the second and refuse one that is there.
+  sleep 1
+  ls "$RECORDS" > "$WORK/before"
+  "$@"
+  PART_RC=$?
+  case $PART_RC in 0) word="as expected" ;; 2) word="NOT RUN (it could not start)" ;; *) word="DIFFERS (exit $PART_RC)" ;; esac
+  say "$NOW: $word"
+  printf '%s: %s\n' "$NOW" "$word" >> "$WORK/results"
+  [ "$PART_RC" = 0 ] || FAILS=$((FAILS + 1))
+  ls "$RECORDS" | grep "^$prefix-" | while IFS= read -r f; do
+    grep -qxF "$f" "$WORK/before" && continue
+    note "its record: $RECORDS/$f"
+    verdicts "$RECORDS/$f" | redact | sed 's/^/  | /' >> "$RECORD"
+  done
+  NOW=''
+}
+
+not_run() {
+  say "NOT RUN: $1: $2"
+  printf '%s: %s\n' "$1" "$2" >> "$WORK/not-run"
+  FAILS=$((FAILS + 1))
+}
+
+finish_record() {
+  say ""
+  say "== result"
+  say "commit: $HEAD_COMMIT; candidate $RC_NO${TAG:+; release $TAG}"
+  say "per property, as measured before the run:"
+  while IFS= read -r line; do say "$line"; done < "$WORK/list"
+  if [ -s "$WORK/results" ]; then
+    say "the parts that ran:"
+    while IFS= read -r line; do say "  $line"; done < "$WORK/results"
+  fi
+  say "not shown:"
+  while IFS= read -r line; do say "  $line"; done < "$WORK/not-run"
+  [ "$NO_BACKUP" = 0 ] || say "  preserve's bound key: the bundle states no backup"
+  ! owed holder || say "  the key holder: a run of its own (crates/p-ledge/mac, sh hand-test/run.sh)"
+  say "  the VPN profiles: at a site's first dial"
+  say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
+  say "  the apps: they have no hand script"
+  [ "$RC_NO" = 2 ] || say "  preserve on a Mac: the second candidate's"
+  [ "$RC_NO" = 1 ] || say "  preserve's first backup and restore, with backup_target_only_from_pledge, target_service_serves_only_preserve, release_never_takes_the_development_form and checkout_build_reads_as_no_team: they have no hand script"
+  if [ -n "$(left)" ]; then
+    FAILS=$((FAILS + 1))
+    say "STILL THERE (sh ci/hand-test/session.sh --undo):"
+    left | while IFS= read -r line; do say "  $line"; done
+  else
+    say "nothing of a part is left"
+  fi
+}
+
+# leave CODE: the last line is the record's path.
+leave() {
+  trap - EXIT
+  rm -rf "${WORK:?}"
+  say "the record, to send back:"
+  say "$RECORD"
+  exit "$1"
+}
+
+interrupted() {
+  trap '' HUP INT TERM
+  say ""
+  say "INTERRUPTED${NOW:+ in: $NOW}"
+  printf '%s: interrupted; what came after it did not run\n' "${NOW:-the session}" >> "$WORK/not-run"
+  FAILS=$((FAILS + 1))
+  finish_record
+  leave 1
+}
+trap interrupted HUP INT TERM
+
+note "the hand session at a release candidate"
+note "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+note "commit: $HEAD_COMMIT; candidate $RC_NO${TAG:+; release $TAG}"
+if command -v sw_vers > /dev/null 2>&1; then note "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"; fi
+note "uname: $(uname -srm)"
+[ "$ANY_OS" = 0 ] || note "NOT A MAC: --any-os was given; this record shows nothing of a Mac"
+print_list >> "$RECORD"
+
+if [ -z "$OWED" ] || [ "$OWED" = " holder" ]; then
+  finish_record
+  [ "$FAILS" = 0 ] || leave 1
+  leave 0
+fi
+
+# -- 1: what needs nobody ----------------------------------------------------------------------------------------------------------
+say ""
+say "== first part: nobody is needed (the builds and the Mac's own tests); a bell rings at its end"
+
+# build NAME CARGO-ARGUMENTS...: into the one target directory of the checkout, so that no part builds while a person waits.
+build() {
+  name=$1
+  shift
+  say "building for $name: cargo build $*"
+  if (cd "$ROOT" && cargo build "$@" --target-dir "$TARGET") < /dev/null > "$WORK/build.log" 2>&1; then return 0; fi
+  tail -n 20 "$WORK/build.log" | redact | tee -a "$RECORD"
+  return 1
+}
+
+IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0
+if [ -n "$WINDOW_STEPS" ]; then
+  if build "the window" -p p-ledge --example dialog-ask; then WINDOW_OK=1; else not_run "the window" "its build failed"; fi
+fi
+if [ "$APPROVAL" = 1 ]; then
+  if build "the approval" --release -p p-ledge --example ask-pledge; then APPROVAL_OK=1; else not_run "the approval" "its build failed"; fi
+fi
+if [ "$HELPER" = 1 ]; then
+  if build "the snapshot helper" -p p-reserve --features engine-rustic --bin preserve --example helper-drive; then HELPER_OK=1
+  else not_run "the snapshot helper" "its build failed"
+  fi
+fi
+
+# swift_tests: `make test` on a copy of the sources and the pages the tests read, so that the checkout stays as it is.
+swift_tests() {
+  log=$RECORDS/mac-tests-$STAMP.log
+  mkdir -p "$WORK/swift/mac" || return 2
+  for f in "$ROOT"/crates/p-ledge/mac/*; do
+    case ${f##*/} in build|hand-test) ;; *) cp -R "$f" "$WORK/swift/mac/" || return 2 ;; esac
+  done
+  [ ! -d "$ROOT/crates/p-ledge/doc" ] || cp -R "$ROOT/crates/p-ledge/doc" "$WORK/swift/doc" || return 2
+  { echo "HEAD: $HEAD_COMMIT"; echo "+ make -C mac test"; } > "$log"
+  make -C "$WORK/swift/mac" test < /dev/null >> "$log" 2>&1
+  status=$?
+  if [ "$status" = 0 ]; then
+    printf '== summary\nmake test: as expected\nevery step as expected, or to see\n' >> "$log"
+    return 0
+  fi
+  tail -n 20 "$log"
+  printf '== summary\nmake test: differs: it exited %s\n' "$status" >> "$log"
+  return 1
+}
+! owed swift || part "the Swift tests" mac-tests swift_tests
+! owed pty || part "the terminal tests" pty sh "$HERE/pty-check.sh"
+! owed sftp || part "preserve over ssh" sftp sh "$RESERVE_HAND/sftp-run.sh" --commit "$HEAD_COMMIT" --target-dir "$TARGET" --log "$RECORDS/sftp-$STAMP.log"
+# Last: the tests above build the same programs with the tests' features into the same directory, and what is signed and
+# served in the second part is what these two build.
+if owed identity; then
+  part "identity: build" identity sh "$PLEDGE_HAND/identity-run.sh" --phase build --target-dir "$TARGET"
+  [ "$PART_RC" != 0 ] || IDENTITY_OK=1
+fi
+if owed control; then
+  part "control: build" control sh "$PLEDGE_HAND/control-run.sh" --phase build --target-dir "$TARGET"
+  [ "$PART_RC" != 0 ] || CONTROL_OK=1
+fi
+
+# -- 2: with the person ------------------------------------------------------------------------------------------------------------
+# wait_return WORDS: until the person presses return.
+wait_return() {
+  printf '%s' "$1"
+  read -r _ <&3 || return 1
+}
+
+INSTALLED=0
+if [ "$MINUTES" != 0 ]; then
+  say ""
+  printf '\a'
+  say "== second part: you are needed now, about $MINUTES minutes (estimates): $PARTS."
+  wait_return "Press return when you are at the Mac: " || interrupted
+  if [ "$NEED_PKG" = 1 ]; then
+    say "The password of sudo, once; it may ask again at the removal."
+    sudo -v < "$TTY" || say "sudo gave no leave now: the installation asks again"
+  fi
+  if [ "$SIGNS" = 1 ]; then
+    say "Where the keychain asks for its password during a signature: Allow, never Always Allow."
+  fi
+  if [ "$IDENTITY_OK" = 1 ]; then
+    part "identity: signatures" identity sh "$PLEDGE_HAND/identity-run.sh" --phase sign --identity "$IDENTITY" --target-dir "$TARGET"
+    [ "$PART_RC" = 0 ] || IDENTITY_OK=0
+  fi
+  if [ "$CONTROL_OK" = 1 ]; then
+    part "control: signatures" control sh "$PLEDGE_HAND/control-run.sh" --phase sign --identity "$IDENTITY" --target-dir "$TARGET"
+    [ "$PART_RC" = 0 ] || CONTROL_OK=0
+  fi
+  if [ "$NEED_PKG" = 1 ]; then
+    part "the package: installation" package sh "$PLEDGE_HAND/package-run.sh" --phase install \
+      --tag "$TAG" --package "$PKG" --team "$TEAM" --holder-profile "$PROFILE"
+    # A part of the package that stops takes the package away; one that only differed leaves it installed.
+    if installed; then
+      INSTALLED=1
+      ! owed package || part "the package: checks" package sh "$PLEDGE_HAND/package-run.sh" --phase checks
+      installed || INSTALLED=0
+    fi
+  fi
+  if [ "$SETUP" = 1 ]; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "the setup" setup sh "$PLEDGE_HAND/setup-run.sh" --tag "$TAG" --bundle "$BUNDLE"
+      if [ -e "$RECORDS/setup.state" ]; then part "the setup: undo" setup sh "$PLEDGE_HAND/setup-run.sh" --undo; fi
+    else
+      not_run "the setup" "the package is not installed"
+    fi
+  fi
+  if [ "$APPROVAL_OK" = 1 ]; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "the approval" installed-approval sh "$PLEDGE_HAND/run.sh" --installed
+      if [ -e "$RECORDS/installed-approval.state" ]; then part "the approval: undo" installed-approval sh "$PLEDGE_HAND/run.sh" --undo; fi
+    else
+      not_run "the approval" "the package is not installed"
+    fi
+  fi
+  if [ "$WINDOW_OK" = 1 ]; then
+    part "the window, steps $WINDOW_STEPS" window sh "$PLEDGE_HAND/window-run.sh" --steps "$WINDOW_STEPS" --target-dir "$TARGET"
+    [ ! -e "$RECORDS/window.state" ] || part "the window: undo" window sh "$PLEDGE_HAND/window-run.sh" --undo
+  fi
+  if [ "$HELPER_OK" = 1 ]; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "the snapshot helper" helper sh "$RESERVE_HAND/helper-run.sh" --commit "$HEAD_COMMIT" --team "$TEAM" \
+        --identity "$IDENTITY" --target-dir "$TARGET" --log "$RECORDS/helper-$STAMP.log"
+    else
+      not_run "the snapshot helper" "the package is not installed"
+    fi
+  fi
+  if [ -e "$RECORDS/package.state" ]; then
+    if keys_left; then
+      not_run "the package: removal" "keys of a part are left, and only the installed package can retire them"
+    else
+      part "the package: removal" package sh "$PLEDGE_HAND/package-run.sh" --phase remove
+    fi
+  fi
+  if [ "$HELPER_OK" = 1 ] && [ -e "$HELPER_WORK" ]; then
+    say ""
+    say "One thing no script can do: in System Settings, Privacy and Security, Full Disk Access, remove the entry of"
+    say "$HELPER_WORK/bin/preserve (and of preserve's helper, if you added it). Then press return."
+    wait_return "" || interrupted
+  fi
+  say ""
+  say "You are no longer needed."
+fi
+
+# -- 3: what needs nobody ------------------------------------------------------------------------------------------------------------
+if [ "$IDENTITY_OK" = 1 ]; then
+  part "identity: checks" identity sh "$PLEDGE_HAND/identity-run.sh" --phase check --target-dir "$TARGET"
+fi
+if [ "$CONTROL_OK" = 1 ]; then
+  part "control: checks" control sh "$PLEDGE_HAND/control-run.sh" --phase check --target-dir "$TARGET"
+fi
+if [ "$HELPER_OK" = 1 ] && [ "$INSTALLED" = 1 ] && [ ! -e "$RECORDS/package.state" ]; then
+  gone=''
+  for f in "/Library/LaunchDaemons/$SNAPSHOT_ID.plist" /usr/local/libexec/preserve "/private/var/db/$SNAPSHOT_ID" "/private/var/run/$SNAPSHOT_ID"; do
+    [ ! -e "${SESSION_ROOT:-}$f" ] || gone="$gone $f"
+  done
+  if [ -z "$gone" ]; then
+    say "after the removal, the snapshot helper's files are gone"
+    echo "the snapshot helper's files after the removal: as expected" >> "$WORK/results"
+  else
+    say "DIFFERS: after the removal there is still:$gone"
+    echo "the snapshot helper's files after the removal: DIFFERS:$gone" >> "$WORK/results"
+    FAILS=$((FAILS + 1))
+  fi
+fi
+# The parts that keep something after a good run, and whatever a part that stopped left behind. Keys and a package that
+# are left need the person: finish_record names them.
+if [ -n "$(left)" ]; then
+  say ""
+  say "== the undo of what is left"
+  undo_unattended
+fi
+
+finish_record
+[ "$FAILS" = 0 ] || leave 1
+leave 0

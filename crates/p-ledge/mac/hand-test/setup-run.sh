@@ -499,7 +499,20 @@ s_13() {
   expect_count 2 "$(w 13.presence)"
   expect_count $((2 + BACKUP)) "$(w 13.none)"
   if [ "$VPN" = 1 ]; then expect "$(w 13.vpn)"; else refuse_words "vpn     "; fi
+  [ "$BACKUP" = 0 ] || backup_key_enrolled
   finish
+}
+# backup_key_enrolled: of what pledge keys list printed in $WORK/out, the run's own key "bound" is the key the enrolment
+# request names, so that the site is told the key that is there.
+backup_key_enrolled() {
+  name=mac_backup_key_is_the_enrolled_bound_key
+  asked=$(requested_backup_key "$R/$PERSON-$SITE.enrolment")
+  held=$(awk '/^bound / { key = $3 " " $4; next }
+              /^        / && key != "" { if ($0 !~ /not-own/) print key; key = "" }' "$WORK/out")
+  if [ -z "$asked" ]; then differ "$name: the enrolment request names no backup_key"
+  elif [ "$asked" != "$held" ]; then differ "$name: the request names $asked, the key \"bound\" is ${held:-not there}"
+  else say "$name: the request names the key of the line \"bound\""
+  fi
 }
 s_14() {
   begin 14

@@ -12,12 +12,13 @@
 #
 # On the Mac, in Terminal, from the root of a checkout of the commit under test. TEAM is your team identifier and IDENTITY the
 # hash of the Developer ID Application identity (`security find-identity -v -p codesigning`):
-#   sh crates/p-reserve/mac/hand-test/helper-run.sh --commit COMMIT --team TEAM --identity IDENTITY [--uninstall] [--work DIR] [--log FILE]
+#   sh crates/p-reserve/mac/hand-test/helper-run.sh --commit COMMIT --team TEAM --identity IDENTITY [--uninstall] [--work DIR] [--log FILE] [--target-dir DIR]
 #   sh crates/p-reserve/mac/hand-test/helper-run.sh --undo [--work DIR]
 # --uninstall  also runs H10: `sudo sh /usr/local/libexec/pledge/uninstall.sh`, which takes the WHOLE package away (pledge too);
 #              install it again afterwards. Without it H10 is not run and the run says so.
 # --work       default ${TMPDIR:-/tmp}/preserve-helper-hand-test (the name must end so): builds, copies, config.
 # --log        default ${TMPDIR:-/tmp}/preserve-helper-hand-test.log; the record of the run, kept by --undo.
+# --target-dir cargo's build directory; default WORK/target, so that --undo removes it too.
 # --undo       ends what the run started, removes the snapshot, the file and the directory the run made, and WORK. A stopped
 #              run (Ctrl-C, a failed step) leaves such things; run --undo before the next try.
 #
@@ -53,6 +54,7 @@ WORK=${TMPDIR:-/tmp}
 WORK=${WORK%/}/preserve-helper-hand-test
 LOG=${TMPDIR:-/tmp}
 LOG=${LOG%/}/preserve-helper-hand-test.log
+TARGET=
 while [ $# -gt 0 ]; do
   case $1 in
     --commit) [ $# -ge 2 ] || { echo "--commit needs a value" >&2; exit 2; }; COMMIT=$2; shift 2 ;;
@@ -60,6 +62,7 @@ while [ $# -gt 0 ]; do
     --identity) [ $# -ge 2 ] || { echo "--identity needs a value" >&2; exit 2; }; IDENTITY=$2; shift 2 ;;
     --work) [ $# -ge 2 ] || { echo "--work needs a value" >&2; exit 2; }; WORK=${2%/}; shift 2 ;;
     --log) [ $# -ge 2 ] || { echo "--log needs a value" >&2; exit 2; }; LOG=$2; shift 2 ;;
+    --target-dir) [ $# -ge 2 ] || { echo "--target-dir needs a value" >&2; exit 2; }; TARGET=$2; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --undo) UNDO=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -145,6 +148,7 @@ if [ -e "$WORK" ]; then
 fi
 mkdir -p "$WORK/tmp" "$WORK/bin" || exit 2
 WORK=$(cd "$WORK" && pwd -P) || exit 2
+[ -n "$TARGET" ] || TARGET=$WORK/target
 : >"$WORK/.made-by-helper-run"
 : >"$LOG" || exit 2
 
@@ -217,15 +221,15 @@ check "launchd knows the helper's service" "$(sudo launchctl print "system/$HELP
 note "--- cargo build"
 (
   cd "$ROOT" &&
-    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$WORK/target \
+    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
       cargo build -p p-reserve --features engine-rustic --bin preserve --example helper-drive
 ) >"$WORK/cargo.out" 2>&1
 STATUS=$?
 cat "$WORK/cargo.out" >>"$LOG"
 check "cargo build exits 0" "$(ret "$STATUS")" "exit code $STATUS; the log has its output"
 [ "$STATUS" = 0 ] || stop "the programs are not built"
-for pair in "preserve:$WORK/target/debug/preserve:$PRESERVE_ID" "drive-preserve:$WORK/target/debug/examples/helper-drive:$PRESERVE_ID" \
-  "drive-other:$WORK/target/debug/examples/helper-drive:$OTHER_ID"; do
+for pair in "preserve:$TARGET/debug/preserve:$PRESERVE_ID" "drive-preserve:$TARGET/debug/examples/helper-drive:$PRESERVE_ID" \
+  "drive-other:$TARGET/debug/examples/helper-drive:$OTHER_ID"; do
   name=${pair%%:*}; rest=${pair#*:}; from=${rest%%:*}; id=${rest#*:}
   cp "$from" "$WORK/bin/$name" || stop "cannot copy $from"
   # No --timestamp: the requirement the helper holds does not ask for one, and the test needs no network. Whether the
@@ -236,7 +240,7 @@ for pair in "preserve:$WORK/target/debug/preserve:$PRESERVE_ID" "drive-preserve:
   check "$name is signed under $id" "$(ret "$r")" "codesign exit code $r; the log has its words"
 done
 # A copy signed by no team: the linker's ad-hoc signature is all it has.
-cp "$WORK/target/debug/examples/helper-drive" "$WORK/bin/drive-unsigned" || stop "cannot copy the drive tool"
+cp "$TARGET/debug/examples/helper-drive" "$WORK/bin/drive-unsigned" || stop "cannot copy the drive tool"
 codesign --force --sign - "$WORK/bin/drive-unsigned" </dev/null >>"$LOG" 2>&1
 codesign --display --verbose=2 "$WORK/bin/drive-unsigned" 2>&1 | sed -n 's/^\(Identifier\|TeamIdentifier\|Signature\)=/drive-unsigned: \1=/p' >>"$LOG"
 [ "$FAILED" = 0 ] || stop "the test's programs are not signed"

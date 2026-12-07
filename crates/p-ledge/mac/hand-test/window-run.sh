@@ -77,6 +77,7 @@ usage, from the root of the checkout:
       takes away what an earlier run left that this script made, and says what is still there
   --steps LIST      only these steps of 3 to 12, separated by commas, for example 3,6
   --commit COMMIT   stop unless this checkout is on that commit; without it the run is for the commit the checkout is on
+  --target-dir DIR  cargo's build directory, for a script that calls this one; one of this run's own without it
 USAGE
 }
 
@@ -84,7 +85,7 @@ refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
 # Where the answers are typed: the terminal. Only the test of this script (tests/window-run-test.sh) gives another.
 TTY=${WINDOW_RUN_TTY:-/dev/tty}
-MODE=run COMMIT='' ANY_OS=0
+MODE=run COMMIT='' ANY_OS=0 TARGET=''
 ALL_STEPS='3 4 5 6 7 8 9 10 11 12'
 SELECTED=$ALL_STEPS
 while [ "$#" -gt 0 ]; do
@@ -100,6 +101,7 @@ while [ "$#" -gt 0 ]; do
       for n in $ALL_STEPS; do case "$named" in *" $n "*) SELECTED="${SELECTED:+$SELECTED }$n" ;; esac; done
       [ -n "$SELECTED" ] || refuse "--steps names no step"
       shift 2 ;;
+    --target-dir) [ "$#" -ge 2 ] || refuse "--target-dir needs a directory"; TARGET=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -466,8 +468,9 @@ run "make -C $R/mac dialog dialog-drive"; must
 W=$R/mac/build/pledge-dialog
 V=$R/mac/build/pledge-dialog-drive
 [ -x "$W" ] && [ -x "$V" ] || stop "the build made no $W or no $V"
-run "cd $ROOT && cargo build -p p-ledge --example dialog-ask --target-dir $R/target"; must
-A=$R/target/debug/examples/dialog-ask
+[ -n "$TARGET" ] || TARGET=$R/target
+run "cd $ROOT && cargo build -p p-ledge --example dialog-ask --target-dir $TARGET"; must
+A=$TARGET/debug/examples/dialog-ask
 [ -x "$A" ] || stop "the build made no $A"
 finish
 

@@ -75,6 +75,17 @@ anchors() {
   [ -z "$(fact "$1" backup_host_key)" ] || see "compare: backup host key $(fact "$1" backup_host_key)"
 }
 
+# requested_backup_key FILE: "TYPE BASE64" of the member backup_key of an enrolment request; fails where there is none.
+requested_backup_key() {
+  perl -MJSON::PP -MMIME::Base64 -e '
+    local $/;
+    open my $in, "<", $ARGV[0] or exit 1;
+    my $doc = eval { decode_json(decode_base64(decode_json(<$in>)->{doc})) } or exit 1;
+    my ($type, $blob) = split " ", ($doc->{backup_key} // "");
+    defined $blob or exit 1;
+    print "$type $blob\n";' "$1" 2> /dev/null
+}
+
 # -- pledge serve and what runs beside the script ---------------------------------------------------------------------------
 # serve_start LINE: pledge serve in the background, with no terminal to ask at: on a Mac it asks in its window.
 serve_start() {

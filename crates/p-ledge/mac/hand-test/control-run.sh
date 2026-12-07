@@ -87,17 +87,20 @@ usage, from the root of the checkout:
   --phase PART      one part of the run: build, then sign (every signature), then check; without it, all three
   --commit COMMIT   for a test: the commit this checkout must be on; without it, the checkout's own
   --identity HASH   for a test: the identity to sign with, 40 hex digits; without it, found in the keychain
+  --target-dir DIR  cargo's build directory, the same for every part, for a script that calls this one; one of this
+                    run's own without it
 USAGE
 }
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run COMMIT='' IDENTITY='' ANY_OS=0 PHASE=all
+MODE=run COMMIT='' IDENTITY='' ANY_OS=0 PHASE=all TARGET=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --commit) [ "$#" -ge 2 ] || refuse "--commit needs a commit"; COMMIT=$2; shift 2 ;;
     --identity) [ "$#" -ge 2 ] || refuse "--identity needs the 40 hex digits"; IDENTITY=$2; shift 2 ;;
     --phase) [ "$#" -ge 2 ] || refuse "--phase needs build, sign or check"; PHASE=$2; shift 2 ;;
+    --target-dir) [ "$#" -ge 2 ] || refuse "--target-dir needs a directory"; TARGET=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -292,8 +295,9 @@ ok() { expect '"result":"ok"'; }
 refused() { expect '"error":"refused"'; }
 
 # -- 1 the checkout ----------------------------------------------------------------------------------------------------
-PLEDGE=$R/target/debug/pledge
-PEER=$R/target/debug/examples/control-peer
+[ -n "$TARGET" ] || TARGET=$R/target
+PLEDGE=$TARGET/debug/pledge
+PEER=$TARGET/debug/examples/control-peer
 STARTED=1
 save
 begin 1 "the checkout is on $COMMIT, tracked files unchanged"
@@ -309,7 +313,7 @@ finish
 if in_phase build; then
 # -- 2 the build -------------------------------------------------------------------------------------------------------------
 begin 2 "the build"
-run "cd $ROOT && cargo build -p p-ledge --bin pledge --example control-peer --target-dir $R/target"; must
+run "cd $ROOT && cargo build -p p-ledge --bin pledge --example control-peer --target-dir $TARGET"; must
 mkdir -p "$R/bin" "$R/state" "$R/run" || stop "cannot make the directories of the run"
 chmod 700 "$R/state" "$R/run"
 [ -x "$PLEDGE" ] || stop "the build made no $PLEDGE"
