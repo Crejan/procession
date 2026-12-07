@@ -91,6 +91,7 @@ HOLDER_PROFILE=$(sed -n 's/^holder_profile=//p' $HOME/procession-archives/mac-re
 SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
+APP=/Applications/pledge.app
 R=$(mktemp -d /tmp/pledge-package.XXXXXX)
 mkdir -p $R/state $R/run
 chmod 700 $R $R/state $R/run
@@ -113,8 +114,8 @@ run.
 |---|---|---|
 | 1 | `pkgutil --check-signature $PKG` | `Status: signed by a developer certificate issued by Apple for distribution`, `Developer ID Installer:` and `Signed with a trusted timestamp on:`. **To see**: the line about the notarization, as the Mac words it. **Stop** if the status is another |
 | 2 | `spctl --assess --type install --verbose $PKG` | `accepted` and `source=Notarized Developer ID`. **Stop** if it says rejected |
-| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge` | three times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
-| 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there |
+| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP` | four times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
+| 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there. Before and after it, `ls -ld /Applications`: the same mode, owner and group, since that directory is the system's |
 | 5 | `sudo grep 'pledge package:' /var/log/install.log` | the scripts' lines of this installation (older ones of earlier installations may stand above), among them `pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user` `pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user` `pledge package: loaded de.c-it-work.procession.pledge.serve for the user` and `pledge package: loaded de.c-it-work.procession.preserve.serve for the user`. **To see**: whether the installer logs a script's output at all; where the lines are not there, steps 13 and 14 show whether the services are loaded |
 | 6 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist /usr/local/bin/pledge` | eleven lines, each owned by `root` and with no `w` for group or others. **Stop** if the account owns `/usr/local` or `/usr/local/libexec`: `pledge serve` refuses the dialog there; say which |
 | 7 | `codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app` | five times `valid on disk` and five times `satisfies its Designated Requirement` |
@@ -123,6 +124,8 @@ run.
 | 10 | `codesign --display --verbose=4 /usr/local/bin/pledge` | `Identifier=de.c-it-work.procession.pledge`, the team, `flags=0x10000(runtime)` and a `Timestamp=` |
 | 11 | `codesign --display --entitlements - $LIB/pledge-key-holder.app` | exactly three entitlements: `com.apple.application-identifier` and `keychain-access-groups`, with the team, a dot and the holder identifier, and `com.apple.developer.team-identifier` with the team; no `get-task-allow` |
 | 12 | `cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile` | nothing, exit 0: the bundle carries the profile that was given |
+| 39 | `ls -ld $APP $APP/Contents/Info.plist $APP/Contents/MacOS/pledge-app; codesign --verify --strict --verbose=2 $APP; codesign --display --verbose=4 $APP` | pledge's app is where the package puts it, `root`'s alone; `valid on disk`, `satisfies its Designated Requirement`, `Identifier=de.c-it-work.procession.pledge.app`, the team's `TeamIdentifier`, `flags=0x10000(runtime)`, `Authority=Developer ID Application:`, `Timestamp=` |
+| 40 | `codesign --display --entitlements - $APP` | no entitlement: nothing that names one, neither `[Key]` nor `<key>` |
 | 13 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `state = not running` and `program = ` with the path of the program inside the bundle in `/usr/local/libexec/pledge`. **To see**: whether the service is loaded here at all: the installer loads it only for the person logged in at the console. If `Could not find service`: the next login loads it; log out and in again, then go on with step 13 |
 | 14 | `launchctl print gui/$(id -u)/$HOLDER_ID.automatic` | as step 13 |
 | 38 | `launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID; ls "$HOME/Library/Application Support/p-reserve"` | `preserve serve` runs as its launch agent, with or without a configuration of the person's: `state = running`, `program = /usr/local/bin/preserve`, under `arguments` the one argument `serve`, and its socket `p-reserve.sock` in the state directory. Where it does not run, the person's `p-reserve.toml` there may be one that is refused |
@@ -143,7 +146,7 @@ run.
 | 29 | `rm $R/state/config.json; launchctl bootout gui/$(id -u)/$HOLDER_ID.asking; launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic; /usr/local/bin/pledge serve --state-dir $R/state --socket-dir $R/run` | nothing from the two `bootout`s; then pledge ends and says `the key holder service is not there: it comes with the package`; never `pledge: serving.` and never the warning of the development form: it does not fall back to keys in files. **To see**: the whole line |
 | 30 | `launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist` | no output: the three services are loaded again, and `pledge serve` starts at its load (the script looks for it for 40 seconds; **to see** if it does not run, since the next step ends it either way) |
 | 31 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.` |
-| 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist` | eight times `No such file or directory` |
+| 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP` | nine times `No such file or directory` |
 | 33 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `Could not find service` |
 | 34 | `launchctl print gui/$(id -u)/$SERVE_ID; launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID` | twice `Could not find service`: the removal ended the jobs of `pledge serve` and of `preserve serve` too |
 | 35 | `pgrep -fl 'pledge serve'` | no output: no `pledge serve` is running |
@@ -167,6 +170,10 @@ that names no run, and that stays: `uninstall.sh` removes no state.
 
 ## What this page does not show
 
+- **pledge's app in use**: steps 39 and 40 look at where it lies and at its
+  signature, and nothing starts it. That a release's `pledge` admits it is shown
+  by no check yet; what a person sees of it is
+  [`app-on-a-mac.md`](app-on-a-mac.md), against a `pledge` of the checkout.
 - **A backup by the installed `preserve`**: step 38 shows only that its
   daemon runs. Its first backup and restore have a hand check of their own,
   which is not written yet.

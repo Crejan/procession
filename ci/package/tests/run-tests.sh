@@ -42,6 +42,10 @@ same "where the package puts preserve's snapshot helper" "$(sed -n 's/^MAC_PRESE
 same "the launch agent of preserve serve is preserve's identifier and .serve, in both" "$(sed -n 's/^MAC_PRESERVE_SERVE_ID=//p' "$PKGSH")" "$(sed -n 's/^IDENTIFIERS=//p' "$SIGN").preserve.serve"
 same "preserve, which that agent runs, is the same in both" "$(sed -n 's/^MAC_PRESERVE_PROGRAM=//p' "$PKGSH")" "$(sed -n 's/^PRESERVE_PROGRAM=//p' "$SIGN")"
 check "and the property list of the commit names it" grep -qF '<string>/usr/local/bin/preserve</string>' "$HERE/../../../crates/p-reserve/mac/package/de.c-it-work.procession.preserve.serve.plist"
+same "the apps are the same in package.sh, build-mac.sh and sign-mac.sh" "$(sed -n 's/^MAC_APPS=//p' "$PKGSH") $(sed -n 's/^APPS=//p' "$BUILD")" "$(sed -n 's/^APPS=//p' "$SIGN") $(sed -n 's/^APPS=//p' "$SIGN")"
+same "and uninstall.sh removes those" "\"$(sed -n 's/^for app in \(.*\); do$/\1/p' "$HERE/../../../crates/p-ledge/mac/package/uninstall.sh")\"" "$(sed -n 's/^APPS=//p' "$SIGN")"
+check "pledge's app's identifier is the one control.sock's rules name" grep -qF 'PLEDGE_APP: &str = "de.c-it-work.procession.pledge.app";' "$HERE/../../../crates/p-ledge/src/control_rules.rs"
+check "and the one its Info.plist names" grep -qF '<string>de.c-it-work.procession.pledge.app</string>' "$HERE/../../../mac/apps/bundle/pledge.plist"
 same "the directory the package fixes" "$(sed -n 's/^MAC_LIBEXEC=//p' "$PKGSH")" "$(sed -n 's/^LIBEXEC=//p' "$SIGN")"
 same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MAC_LIBEXEC//p' "$PKGSH")" "$(sed -n 's/^HOLDER_PROGRAM=[$]LIBEXEC//p' "$SIGN")"
 same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
@@ -91,7 +95,7 @@ SERVE_ID=de.c-it-work.procession.pledge.serve
 LIBEXEC=/usr/local/libexec/pledge
 BIN=$T/bin
 mkdir "$BIN"
-for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl xcodebuild xcode-select cargo rustc mktemp package.sh wheel.sh; do
+for tool in gh security codesign pkgbuild productsign pkgutil xcrun spctl curl xcodebuild swift xcode-select cargo rustc mktemp package.sh wheel.sh; do
   cp "$HERE/fake-mac-tools.sh" "$BIN/$tool"; chmod 0755 "$BIN/$tool"
 done
 SYSTEM=/usr/bin:/bin:/usr/sbin:/sbin
@@ -194,13 +198,13 @@ make() { run sh "$MAKE" "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$
 make_public() { run "$@" sh "$MAKE" "$TAG" --repo "$REPO" --team "$TEAM" --holder-profile "$HP" --publish; }
 # The calls by their names, one per line.
 order() {
-  sed -E -n -e 's/^(gh|xcrun) \[([^]]*)\] \[([^]]*)\].*/\1 \2 \3/p' -e 's/^(codesign|xcodebuild|rustc|cargo) \[([^]]*)\].*/\1 \2/p' \
+  sed -E -n -e 's/^(gh|xcrun) \[([^]]*)\] \[([^]]*)\].*/\1 \2 \3/p' -e 's/^(codesign|xcodebuild|swift|rustc|cargo) \[([^]]*)\].*/\1 \2/p' \
     -e 's/^(pkgbuild|pkgutil|spctl|security|productsign|curl|xcode-select|package\.sh|wheel\.sh)( .*)?$/\1/p' -e '/^pledge /p' "$S/calls" \
     | grep -Ev '^xcrun --find|^gh api'
 }
 unpublished() { if grep -qE '^gh \[release\] \[(create|edit|upload|delete)' "$S/calls" 2> /dev/null; then bad "$1: $(grep '^gh .release' "$S/calls" | tr '\n' ' ')"; else ok "$1"; fi; }
 unsigned() { if grep -qE '^(codesign|pkgbuild|productsign) ' "$S/calls" 2> /dev/null; then bad "$1: $(grep -E '^(codesign|pkgbuild)' "$S/calls" | head -n 1)"; else ok "$1"; fi; }
-unbuilt() { if grep -qE '^(xcodebuild|rustc|cargo|package\.sh|wheel\.sh) ' "$S/calls" 2> /dev/null; then bad "$1: $(grep -E '^(xcodebuild|rustc|cargo|package|wheel)' "$S/calls" | head -n 1)"; else ok "$1"; fi; }
+unbuilt() { if grep -qE '^(xcodebuild|swift|rustc|cargo|package\.sh|wheel\.sh) ' "$S/calls" 2> /dev/null; then bad "$1: $(grep -E '^(xcodebuild|rustc|cargo|package|wheel)' "$S/calls" | head -n 1)"; else ok "$1"; fi; }
 # stopped WHAT WORDS: exit code 1, a STOP line with the words, a NOT DONE line that says nothing was published, and nothing was.
 stopped() {
   if [ "$RC" = 1 ] && grep "^STOP: " "$SCREEN" | grep -qF -- "$2" && grep -q "^NOT DONE: .*nothing was .*published" "$SCREEN"; then ok "$1"
@@ -226,6 +230,7 @@ same "exit code 0" "$RC" 0
 UNTIL_PLEDGE="gh release view
 gh release download
 xcodebuild -version
+swift --version
 rustc --version
 cargo fetch
 cargo test
@@ -336,6 +341,9 @@ fresh; make_public FAKE_FAIL=xcodebuild
 stopped "Xcode does not answer" "Xcode does not answer"
 has "Xcode does not answer: it says what the operator runs for the licence" "$SCREEN" "xcodebuild -license accept"
 no_work_dir "Xcode does not answer: nothing is cloned, and the work directory is taken away again"
+fresh; make_public FAKE_FAIL=swift
+stopped "swift does not answer" "swift does not answer"
+hasnot "swift does not answer: nothing is fetched or tested" "$S/calls" "cargo ["
 fresh; make_public FAKE_RUSTC=1.96.0
 stopped "another Rust than ci/linux/run.sh of the tag names" "this is not Rust 1.97.0"
 hasnot "another Rust: nothing is fetched or tested" "$S/calls" "cargo ["
@@ -398,6 +406,7 @@ $PROGRAM
 $PROGRAM
 $PROGRAM
 $BUNDLE
+$BUNDLE
 pledge --version
 pkgbuild
 pkgutil
@@ -414,21 +423,28 @@ done
 has "the snapshot helper is signed under its own identifier, with the hardened runtime and a timestamp, by the identity's hash" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.preserve.helper] [--sign] [$APP_HASH] [$W/signed/preserve-helper]"
 has "pkgbuild: the package's identifier, the place, the owner, the Installer identity as one argument, a timestamp" "$S/calls" \
-  "pkgbuild [--root] [$W/payload] [--scripts] [$W/scripts] [--identifier] [de.c-it-work.procession.pkg] [--install-location] [/] [--ownership] [recommended] [--sign] [$INST] [--timestamp] [$PKG]"
+  "pkgbuild [--root] [$W/payload] [--component-plist] [$W/components.plist] [--scripts] [$W/scripts] [--identifier] [de.c-it-work.procession.pkg] [--install-location] [/] [--ownership] [recommended] [--sign] [$INST] [--timestamp] [$PKG]"
 has "the scripts of the package are the two that load and end the services" "$S/calls" "[--scripts] [$W/scripts]"
 same "and they are the two" "$(tr '\n' ' ' < "$S/scripts")" "postinstall preinstall "
 APP_IN=./usr/local/libexec/pledge/pledge-key-holder.app
+OWN=./Applications/pledge.app
 PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
-same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the four property lists of the agents and the one of the helper's daemon, and nothing else" \
+same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the four property lists of the agents and the one of the helper's daemon, pledge's app in /Applications (whose directory keeps the mode a Mac has), and nothing else" \
   "$(tr '\n' ';' < "$S/payload")" \
-  "755 .;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;644 ./Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist;755 ./Library/LaunchDaemons;644 ./Library/LaunchDaemons/$PRESERVE_HELPER_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;755 ./usr/local/libexec/preserve;755 ./usr/local/libexec/preserve/preserve-helper;"
+  "755 .;775 ./Applications;755 $OWN;755 $OWN/Contents;644 $OWN/Contents/Info.plist;755 $OWN/Contents/MacOS;755 $OWN/Contents/MacOS/pledge-app;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;644 ./Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist;755 ./Library/LaunchDaemons;644 ./Library/LaunchDaemons/$PRESERVE_HELPER_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;755 ./usr/local/libexec/preserve;755 ./usr/local/libexec/preserve/preserve-helper;"
 same "the programs in the package are the signed copies" "$(tr '\n' ';' < "$S/payload-signed")" \
-  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;# signed as de.c-it-work.procession.preserve.helper;"
+  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;# signed as de.c-it-work.procession.preserve.helper;# signed as de.c-it-work.procession.pledge.app;"
 has "the dialog program is signed under its own identifier, hardened runtime, timestamp" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.dialog] [--sign] [$APP_HASH] [$W/signed/pledge-dialog]"
 has "the key holder's bundle is signed under the holder identifier with the entitlements the archive holds" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [$HOLDER_ID] [--entitlements] [$W/unpacked/$NAME/libexec/pledge-key-holder.entitlements] [--sign] [$APP_HASH] [$W/signed/pledge-key-holder.app]"
 has "what the signed bundle carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge-key-holder.app]"
+has "pledge's app is signed as a bundle under its fixed identifier, hardened runtime, timestamp, and with no entitlements given" "$S/calls" \
+  "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.pledge.app] [--sign] [$APP_HASH] [$W/signed/pledge.app]"
+has "what the signed app carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge.app]"
+same "no bundle of the package is relocatable" \
+  "$(grep -c '<key>BundleIsRelocatable</key><false/>' "$S/components") $(sed -n 's|^<key>RootRelativeBundlePath</key><string>\(.*\)</string>$|\1|p' "$S/components" | tr '\n' ' ')" \
+  "2 usr/local/libexec/pledge/pledge-key-holder.app Applications/pledge.app "
 has "the profile read is the file given, through security" "$S/calls" "security [cms] [-D] [-i] [$HP]"
 has "the notary: the profile's name as one argument, --wait, JSON" "$S/calls" \
   "xcrun [notarytool] [submit] [$PKG] [--keychain-profile] [$PROFILE] [--wait] [--output-format] [json]"
@@ -545,6 +561,14 @@ signable; publish FAKE_FAIL=cms; stopped "a profile security cannot read" "canno
 signable; publish FAKE_SIGNED_ENT=extra
 stopped "a signed bundle that carries one more entitlement than was meant" "the signed pledge-key-holder: its entitlements are not the release's three"
 hasnot "a signed bundle with one more entitlement: no package is made" "$S/calls" "pkgbuild "
+
+signable; publish FAKE_SIGNED_ENT=app
+stopped "a signed app that carries an entitlement" "the signed pledge.app carries entitlements"
+hasnot "a signed app with an entitlement: no package is made" "$S/calls" "pkgbuild "
+signable; built "$B" FAKE_APP=otherid; publish
+stopped "an app under another identifier" "does not name the identifier de.c-it-work.procession.pledge.app"; unsigned "another identifier of the app: nothing is signed"
+signable; built "$B" FAKE_APP=more; publish
+stopped "an app's bundle that holds more than its list and its program" "holds something else"; unsigned "more in the bundle: nothing is signed"
 
 echo "== sign-mac.sh: the signatures read back"
 for s in "Identifier=de.c-it-work.procession.other" "TeamIdentifier=OTHER12345" "Authority=Developer ID Application: Other ($TEAM)" \

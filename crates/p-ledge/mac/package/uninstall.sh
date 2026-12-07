@@ -1,8 +1,8 @@
 #!/bin/sh
 # Takes the package of a release away, as root: sudo sh /usr/local/libexec/pledge/uninstall.sh
 # Ends preserve serve, pledge serve and the key holder's two services of the person logged in, removes the four property
-# lists, the key holder, the dialog program and the three programs in /usr/local/bin, and makes the system forget the
-# package. It removes no key and no state: the keys lie in the keychain under the holder's group, which only this holder
+# lists, the key holder, the dialog program, the three programs in /usr/local/bin and pledge's app in /Applications (only
+# where it is that app, by its identifier; one that is running is not ended), and makes the system forget the package. It removes no key and no state: the keys lie in the keychain under the holder's group, which only this holder
 # reaches, and the state of pledge and of preserve (its configuration, ledger and repository password) lies in the person's
 # own directories. It asks nothing.
 # preserve's snapshot helper goes too: it is ended, every snapshot its record still names is unmounted and removed by its exact
@@ -53,6 +53,17 @@ for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic"; do
 done
 rm -rf "$LIBEXEC/pledge-key-holder.app" "$LIBEXEC/pledge-dialog" || { echo "STOP: cannot remove the key holder and the dialog" >&2; exit 1; }
 rm -f /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve || { echo "STOP: cannot remove the programs" >&2; exit 1; }
+# The apps (ci/package/package.sh: MAC_APPS). /Applications is not the package's: only a bundle that says it is the app goes.
+for app in pledge; do
+  bundle=/Applications/$app.app
+  [ -e "$bundle" ] || continue
+  is=$(plutil -extract CFBundleIdentifier raw -o - "$bundle/Contents/Info.plist" 2> /dev/null)
+  if [ "$is" = "de.c-it-work.procession.$app.app" ]; then
+    rm -rf "/Applications/$app.app" || { echo "STOP: cannot remove $bundle" >&2; exit 1; }
+  else
+    echo "pledge package: $bundle stays: it does not say that it is $app's app"
+  fi
+done
 # This script is the last of the directory.
 rm -f "$LIBEXEC/uninstall.sh"
 rmdir "$LIBEXEC" 2> /dev/null

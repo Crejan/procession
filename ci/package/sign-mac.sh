@@ -17,13 +17,17 @@
 #   3. the one Developer ID Application and the one Developer ID Installer identity of the team; the key holder's profile is
 #      the team's and has not expired
 #   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back: pledge, pact, preserve,
-#      preserve's snapshot helper (identifier de.c-it-work.procession.preserve.helper), the dialog program, and the key holder's bundle with its entitlements, whose entitlements and profile are read back
+#      preserve's snapshot helper (identifier de.c-it-work.procession.preserve.helper), the dialog program, the key holder's
+#      bundle with its entitlements, whose entitlements and profile are read back, and pledge's app (the bundle, identifier
+#      de.c-it-work.procession.pledge.app, with no entitlement at all, which is read back)
 #   5. pledge --version of the signed copy names TAG
 #   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
-#      program in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the property lists of the
+#      program in /usr/local/libexec/pledge, pledge's app in /Applications, the snapshot helper in
+#      /usr/local/libexec/preserve, the property lists of the
 #      holder's two launch agents and of the launch agents of `pledge serve` and `preserve serve` in /Library/LaunchAgents,
 #      the helper's launch
-#      daemon in /Library/LaunchDaemons, and the scripts that load them at the installation
+#      daemon in /Library/LaunchDaemons, and the scripts that load them at the installation. No bundle of the package is
+#      relocatable: the installer puts each where the payload has it, not over a copy of the same identifier elsewhere
 #   7. the notary's Accepted, the staple, Gatekeeper's accepted
 #   8. the digest, taken after the staple, and the line for the site's pin
 #   9. only with --publish: the release mac-TAG with the package and its SHA256SUMS
@@ -58,6 +62,10 @@ PRESERVE_HELPER_PROGRAM=$PRESERVE_LIBEXEC/preserve-helper
 # The launch agent of `preserve serve` and the preserve it runs (ci/package/package.sh has the same lines).
 PRESERVE_SERVE_ID=$IDENTIFIERS.preserve.serve
 PRESERVE_PROGRAM=/usr/local/bin/preserve
+# The apps (ci/package/package.sh: MAC_APPS): the bundle apps/<name>.app of the archive, signed under
+# de.c-it-work.procession.<name>.app (crates/p-ledge/src/control_rules.rs names the two), installed in /Applications.
+APPS="pledge"
+APP_MINIMUM_MACOS=13.0
 WORKFLOW=.github/workflows/release.yml
 
 RC=2
@@ -340,6 +348,20 @@ plist=$UNPACKED/libexec/agents/$PRESERVE_SERVE_ID.plist
   && [ "$(plutil -extract ProgramArguments.1 raw -expect string -o - "$plist" 2> /dev/null)" = serve ] \
   && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
   || stop "the property list of $PRESERVE_SERVE_ID in $NAME.tar.gz does not name the label $PRESERVE_SERVE_ID, the program $PRESERVE_PROGRAM and the one argument serve"
+for app in $APPS; do
+  for f in "apps/$app.app/Contents/Info.plist" "apps/$app.app/Contents/MacOS/$app-app"; do
+    if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
+    grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
+  done
+  # Nothing else is in the bundle: what is signed is the property list and the one program.
+  [ "$(cd "$UNPACKED/apps/$app.app" && find . ! -type d | sort | tr '\n' ' ')" = "./Contents/Info.plist ./Contents/MacOS/$app-app " ] \
+    || stop "apps/$app.app in $NAME.tar.gz holds something else than its Info.plist and its program: build it: $BUILD"
+  plist=$UNPACKED/apps/$app.app/Contents/Info.plist
+  [ "$(plutil -extract CFBundleIdentifier raw -expect string -o - "$plist" 2> /dev/null)" = "$IDENTIFIERS.$app.app" ] \
+    && [ "$(plutil -extract CFBundleExecutable raw -expect string -o - "$plist" 2> /dev/null)" = "$app-app" ] \
+    && [ "$(plutil -extract LSMinimumSystemVersion raw -expect string -o - "$plist" 2> /dev/null)" = "$APP_MINIMUM_MACOS" ] \
+    || stop "the Info.plist of apps/$app.app in $NAME.tar.gz does not name the identifier $IDENTIFIERS.$app.app, the program $app-app and the minimum system $APP_MINIMUM_MACOS"
+done
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
 echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
@@ -370,7 +392,7 @@ echo "   the key holder's profile: team $TEAM, good until $EXPIRES"
 
 # -- 4. the programs ---------------------------------------------------------------------------------------------------------
 LEFT="the programs are not all signed and checked; there is no package, and nothing was published"
-step 4 "signing $PROGRAMS, the snapshot helper, the dialog program and the key holder (codesign asks for the key of the first identity: Allow, never Always Allow)"
+step 4 "signing $PROGRAMS, the snapshot helper, the dialog program, the key holder and the apps of $APPS (codesign asks for the key of the first identity: Allow, never Always Allow)"
 for p in $PROGRAMS; do
   file=$WORK/signed/$p
   cp -X "$UNPACKED/bin/$p" "$file" || stop "cannot copy $p"
@@ -406,6 +428,19 @@ holder_entitlements "$LOG/entitlements.signed" "the signed pledge-key-holder"
 cmp -s "$HOLDER_PROFILE" "$HOLDER/Contents/embedded.provisionprofile" \
   || stop "the signed pledge-key-holder does not carry the profile $HOLDER_PROFILE"
 echo "   pledge-key-holder: the release's three entitlements, the profile $HOLDER_PROFILE embedded"
+# The apps' bundles, signed as bundles with no entitlement: control.sock lets in only a program of the team under the app's
+# identifier with the hardened runtime and nothing that lets code in (crates/p-ledge/src/control_rules.rs).
+for app in $APPS; do
+  bundle=$WORK/signed/$app.app
+  cp -R "$UNPACKED/apps/$app.app" "$bundle" || stop "cannot copy the bundle of $app's app"
+  codesign --force --options runtime --timestamp --identifier "$IDENTIFIERS.$app.app" --sign "$APP_HASH" "$bundle" \
+    > "$LOG/sign-$app-app" 2>&1 || stop_with "$LOG/sign-$app-app" "codesign did not sign $app.app"
+  read_back "$bundle" "$app.app" "$IDENTIFIERS.$app.app"
+  codesign --display --entitlements :- "$bundle" > "$LOG/entitlements.$app-app" 2> "$LOG/entitlements.err" \
+    || stop_with "$LOG/entitlements.err" "codesign cannot show the entitlements of $app.app"
+  [ ! -s "$LOG/entitlements.$app-app" ] || stop_with "$LOG/entitlements.$app-app" "the signed $app.app carries entitlements, and an app has none"
+  echo "   $app.app: no entitlement"
+done
 
 # -- 5. the version ----------------------------------------------------------------------------------------------------------
 LEFT="there is no package, and nothing was published"
@@ -425,8 +460,12 @@ PAYLOAD_LIBEXEC=$WORK/payload$LIBEXEC
 PAYLOAD_PRESERVE=$WORK/payload$PRESERVE_LIBEXEC
 AGENTS=$WORK/payload/Library/LaunchAgents
 DAEMONS=$WORK/payload/Library/LaunchDaemons
+APPLICATIONS=$WORK/payload/Applications
 mkdir "$WORK/payload" "$WORK/payload/usr" "$WORK/payload/usr/local" "$BIN" "$WORK/payload/usr/local/libexec" "$PAYLOAD_LIBEXEC" \
-  "$PAYLOAD_PRESERVE" "$WORK/payload/Library" "$AGENTS" "$DAEMONS" "$WORK/scripts" || stop "cannot make the payload"
+  "$PAYLOAD_PRESERVE" "$WORK/payload/Library" "$AGENTS" "$DAEMONS" "$APPLICATIONS" "$WORK/scripts" || stop "cannot make the payload"
+for app in $APPS; do
+  cp -R "$WORK/signed/$app.app" "$APPLICATIONS/$app.app" || stop "cannot copy the signed $app.app"
+done
 for p in $PROGRAMS; do
   cp -X "$WORK/signed/$p" "$BIN/$p" || stop "cannot copy the signed $p"
   chmod 0755 "$BIN/$p" || stop "cannot set the mode of the signed $p"
@@ -458,12 +497,35 @@ done
 chmod 0755 "$PAYLOAD_LIBEXEC/pledge-dialog" "$PAYLOAD_LIBEXEC/uninstall.sh" || stop "cannot set the modes of the libexec files"
 # Every directory of the payload: root's to write only (recommended gives them to root:wheel).
 find "$WORK/payload" -type d -exec chmod 0755 {} + || stop "cannot set the modes of the payload's directories"
+# But /Applications, which a Mac has with 0775: the installation is not to change it.
+chmod 0775 "$APPLICATIONS" || stop "cannot set the mode of the payload's Applications"
+# pkgbuild lets the installer put a bundle where a bundle of the same identifier already lies, so a copy in a build
+# directory would take the installation and the place where launchd and the person look would stay empty. This list says
+# no, for every bundle of the payload.
+COMPONENTS=$WORK/components.plist
+{
+  echo '<?xml version="1.0" encoding="UTF-8"?>'
+  echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+  echo '<plist version="1.0">'
+  echo '<array>'
+  for path in "${LIBEXEC#/}/pledge-key-holder.app" $(for app in $APPS; do echo "Applications/$app.app"; done); do
+    echo '<dict>'
+    echo "<key>RootRelativeBundlePath</key><string>$path</string>"
+    echo '<key>BundleIsRelocatable</key><false/>'
+    echo '<key>BundleIsVersionChecked</key><false/>'
+    echo '<key>BundleHasStrictIdentifier</key><true/>'
+    echo '<key>BundleOverwriteAction</key><string>upgrade</string>'
+    echo '</dict>'
+  done
+  echo '</array>'
+  echo '</plist>'
+} > "$COMPONENTS" || stop "cannot write $COMPONENTS"
 PKG=procession-$TAG-arm64.pkg
 FILE=$WORK/release/$PKG
 # recommended: root:wheel for what goes into the system. The scripts of the package: preinstall ends an earlier release's
 # holder, pledge serve and preserve serve, postinstall loads the four services into the session of the person who is logged in
 # (crates/p-ledge/mac/package).
-pkgbuild --root "$WORK/payload" --scripts "$WORK/scripts" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
+pkgbuild --root "$WORK/payload" --component-plist "$COMPONENTS" --scripts "$WORK/scripts" --identifier "$IDENTIFIERS.pkg" --install-location / --ownership recommended \
   --sign "$PKG_IDENTITY" --timestamp "$FILE" > "$LOG/pkgbuild" 2>&1 || stop_with "$LOG/pkgbuild" "pkgbuild did not make the package"
 pkgutil --check-signature "$FILE" > "$LOG/package" 2>&1 || stop_with "$LOG/package" "the signature of the package does not check"
 awk -v want="1. $PKG_IDENTITY" '{ sub(/^ +/, "") } $0 == want { found = 1 } END { exit !found }' "$LOG/package" \
@@ -518,7 +580,7 @@ LEFT="nothing was published; the package of this run is $FILE"
 step 9 "the release $MAC"
 mac_tag_is_free
 {
-  echo "The signed and notarized package of the release $TAG for macOS on arm64: pledge, pact and preserve, of the commit"
+  echo "The signed and notarized package of the release $TAG for macOS on arm64: pledge, pact, preserve and pledge's app, of the commit"
   echo "$COMMIT. pledge --version names $TAG."
   echo
   echo "    sha256:$DIGEST"

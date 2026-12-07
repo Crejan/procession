@@ -22,9 +22,10 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 30 "$T/out" 2> /dev
 SYS=$T/sys
 F=$T/fake
 TREE=$T/repo/crates/p-ledge
-mkdir -p "$TREE/mac/hand-test" "$TREE/doc" "$T/home/Downloads" "$T/stubs" "$F" "$SYS/usr/local" "$SYS/Library/LaunchAgents"
+mkdir -p "$TREE/mac/hand-test" "$TREE/doc" "$T/home/Downloads" "$T/stubs" "$F" "$SYS/usr/local" "$SYS/Library/LaunchAgents" "$SYS/Applications"
 moved() {
   sed -e "s#/usr/local#$SYS/usr/local#g" -e "s#/Library/LaunchAgents#$SYS/Library/LaunchAgents#g" \
+    -e "s#/Applications#$SYS/Applications#g" \
     -e "s#/tmp/pledge-package\\.#$T/pledge-package.#g" "$1" > "$2"
 }
 moved "$HERE/../package-run.sh" "$TREE/mac/hand-test/package-run.sh"
@@ -78,9 +79,14 @@ stub codesign <<S
 #!/bin/sh
 case "\$1 \$2" in
   "--verify "*) shift 3; for f in "\$@"; do echo "\$f: valid on disk"; echo "\$f: satisfies its Designated Requirement"; done ;;
-  "--display --entitlements") printf '%s\n' com.apple.application-identifier keychain-access-groups com.apple.developer.team-identifier TESTTEAM00.$HOLDER ;;
+  "--display --entitlements")
+    # The app carries none, unless a case says otherwise.
+    case "\$4" in
+      */pledge.app) if [ -e "$F/app-entitled" ]; then echo "[Key] com.apple.security.get-task-allow"; fi ;;
+      *) printf '%s\n' com.apple.application-identifier keychain-access-groups com.apple.developer.team-identifier TESTTEAM00.$HOLDER ;;
+    esac ;;
   "--display "*)
-    case "\$3" in *holder.app) id=$HOLDER ;; *dialog) id=de.c-it-work.procession.dialog ;; *) id=de.c-it-work.procession.pledge ;; esac
+    case "\$3" in *holder.app) id=$HOLDER ;; */pledge.app) id=de.c-it-work.procession.pledge.app ;; *dialog) id=de.c-it-work.procession.dialog ;; *) id=de.c-it-work.procession.pledge ;; esac
     printf '%s\n' "Identifier=\$id" "TeamIdentifier=TESTTEAM00" "CodeDirectory flags=0x10000(runtime)" "Authority=Developer ID Application: Test" "Timestamp=now" ;;
 esac
 S
@@ -126,6 +132,9 @@ cp "$T/home/Downloads/release holder.provisionprofile" "\$lib/pledge-key-holder.
 cp "$T/pledge" "$SYS/usr/local/bin/pledge"
 : > "$SYS/usr/local/bin/pact"
 : > "$SYS/usr/local/bin/preserve"
+mkdir -p "$SYS/Applications/pledge.app/Contents/MacOS"
+: > "$SYS/Applications/pledge.app/Contents/Info.plist"
+: > "$SYS/Applications/pledge.app/Contents/MacOS/pledge-app"
 mkdir -p "$T/home/Library/Application Support/p-reserve"
 : > "$T/home/Library/Application Support/p-reserve/p-reserve.sock"
 for id in $HOLDER.asking $HOLDER.automatic de.c-it-work.procession.pledge.serve de.c-it-work.procession.preserve.serve; do
@@ -133,7 +142,7 @@ for id in $HOLDER.asking $HOLDER.automatic de.c-it-work.procession.pledge.serve 
 done
 echo 100 > "$F/pid"
 cat > "\$lib/uninstall.sh" <<U
-rm -rf "$SYS/usr/local/libexec/pledge" "$SYS/usr/local/bin/pledge" "$SYS/usr/local/bin/pact" "$SYS/usr/local/bin/preserve"
+rm -rf "$SYS/Applications/pledge.app" "$SYS/usr/local/libexec/pledge" "$SYS/usr/local/bin/pledge" "$SYS/usr/local/bin/pact" "$SYS/usr/local/bin/preserve"
 rm -f "$SYS"/Library/LaunchAgents/*.plist "$F"/loaded.*
 echo "pledge package: removed."
 U
@@ -181,7 +190,7 @@ installed() { test -e "$SYS/usr/local/libexec/pledge/uninstall.sh"; }
 sudos() { cat "$F/sudo.log" 2> /dev/null | wc -l | tr -d ' '; }
 steps() { sed -n 's/^== step //p' "$T/out" | tr '\n' ' '; }
 nothing_left() { ! installed && ! test -e "$STATE" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1; }
-ALL="1 2 3 4 5 6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 "
+ALL="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 "
 
 go; rc=$?
 check "a whole run without a value: tag, package, team and profile are found, every step as expected" \
@@ -215,10 +224,17 @@ check "install: steps 1 to 5 with sudo, and the package stays" \
 go --phase install
 check "install again: refused, the package stays" 'grep -q "an earlier run left something" "$T/out" && installed'
 go --phase checks; rc=$?
-check "checks: steps 6 to 30, 38 and 37, no sudo, the package stays with its services loaded" \
-  'test "$rc" -eq 0 && test "$(steps)" = "6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37 " && test "$(sudos)" = 0 && installed && test -e "$F/loaded.$HOLDER.asking" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
+check "checks: steps 6 to 30 and 37 to 40, no sudo, the package stays with its services loaded" \
+  'test "$rc" -eq 0 && test "$(steps)" = "6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37 " && test "$(sudos)" = 0 && installed && test -e "$F/loaded.$HOLDER.asking" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
 go --phase remove; rc=$?
 check "remove: steps 31 to 36, and nothing is left" 'test "$rc" -eq 0 && test "$(steps)" = "31 32 33 34 35 36 " && test "$(sudos)" = 1 && nothing_left'
+
+go --phase install
+: > "$F/app-entitled"
+go --phase checks; rc=$?
+check "an installed app that carries an entitlement differs" 'test "$rc" -eq 1 && grep -q "40: differs: " "$T/out"'
+rm "$F/app-entitled"
+go --undo
 
 go --phase install
 go --undo; rc=$?

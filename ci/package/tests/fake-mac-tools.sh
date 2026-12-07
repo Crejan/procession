@@ -35,6 +35,9 @@
 #   FAKE_HOLDER_PROFILE=other  the profile in its key holder's bundle is not the file --holder-profile names
 #   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
 #   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
+#   FAKE_SIGNED_ENT=app      codesign shows an entitlement on what it signed without any
+#   FAKE_APP=otherid         the Info.plist of its app names another identifier
+#   FAKE_APP=more            its app's bundle holds one file more
 #   FAKE_AGENT=other         the property list of the asking agent names another program
 #   FAKE_AGENT=serveother    the property list of pledge serve's agent names another program
 #   FAKE_AGENT=serveargs     the property list of pledge serve's agent gives the program one more argument
@@ -83,7 +86,8 @@ case "$TOOL" in
         if has --timestamp "$@"; then echo "Timestamp=Nov 30, 2026 at 15:00:00"; else echo "Signed Time=Nov 30, 2026 at 15:00:00"; fi
         echo "TeamIdentifier=${team%\)}"
       } > "$sig"
-      if [ -f "$file" ]; then echo "# signed as $(after --identifier "$@")" >> "$file"; fi
+      # A file is changed by its signing, and so is an app's program when its bundle is signed.
+      for f in "$file" "$file"/Contents/MacOS/*-app; do if [ -f "$f" ]; then echo "# signed as $(after --identifier "$@")" >> "$f"; fi; done
       if has --entitlements "$@"; then cp "$(after --entitlements "$@")" "$FAKE_STATE/ent.${file##*/}" || exit 1; fi
     elif has --verify "$@"; then
       fails codesign-verify && { echo "stand-in: invalid signature"; exit 1; }
@@ -91,7 +95,12 @@ case "$TOOL" in
       [ -f "$sig" ] || { echo "stand-in: not signed at all"; exit 1; }
     elif has --display "$@" && has --entitlements "$@"; then
       fails codesign-entitlements && exit 1
-      [ -f "$FAKE_STATE/ent.${file##*/}" ] || exit 1
+      [ -f "$sig" ] || exit 1
+      if [ ! -f "$FAKE_STATE/ent.${file##*/}" ]; then
+        # What was signed without entitlements shows none.
+        if [ "${FAKE_SIGNED_ENT:-}" = app ]; then echo '<dict><key>com.apple.security.get-task-allow</key><true/></dict>'; fi
+        exit 0
+      fi
       if [ "${FAKE_SIGNED_ENT:-}" = extra ]; then
         sed 's|^</dict>|<key>com.apple.security.get-task-allow</key><true/></dict>|' "$FAKE_STATE/ent.${file##*/}"
       else cat "$FAKE_STATE/ent.${file##*/}"; fi
@@ -108,7 +117,8 @@ case "$TOOL" in
     fails pkgbuild && { echo "stand-in: pkgbuild fails"; exit 1; }
     root=$(after --root "$@"); out=$(last "$@")
     ( cd "$root" && find . -exec stat -f '%Lp %N' {} + | LC_ALL=C sort -k 2 ) > "$FAKE_STATE/payload"
-    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog usr/local/libexec/preserve/preserve-helper; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
+    cp "$(after --component-plist "$@")" "$FAKE_STATE/components" || exit 1
+    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog usr/local/libexec/preserve/preserve-helper Applications/pledge.app/Contents/MacOS/pledge-app; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
     ls "$(after --scripts "$@")" > "$FAKE_STATE/scripts"
     { echo "name=$(after --sign "$@")"; if has --timestamp "$@"; then echo stamp; fi; } > "$FAKE_STATE/pkg"
     { echo "a package"; cat "$root"/usr/local/bin/*; } > "$out" ;;
@@ -159,6 +169,11 @@ case "$TOOL" in
   mktemp)
     [ "$*" = "-d /tmp/pb.XXXXXX" ] || unknown "$@"
     /usr/bin/mktemp -d "$FAKE_STATE/pb.XXXXXX" | tee "$FAKE_STATE/tmp" ;;
+
+  swift)
+    [ "$*" = --version ] || unknown "$@"
+    fails swift && { echo "stand-in: swift cannot answer" >&2; exit 1; }
+    echo "swift-driver version: 0.0 (stand-in)" ;;
 
   rustc)
     [ "$*" = --version ] || unknown "$@"
@@ -283,8 +298,24 @@ AGENT
 </plist>
 DAEMON
       for f in preinstall postinstall uninstall.sh; do printf '#!/bin/sh\necho %s\n' "$f" > "$work/$name/package/$f"; chmod 0755 "$work/$name/package/$f"; done
+      # pledge's app, as bundle.sh lays it out.
+      app_id=de.c-it-work.procession.pledge.app; [ "${FAKE_APP:-}" = otherid ] && app_id=org.example.app
+      mkdir -p "$work/$name/apps/pledge.app/Contents/MacOS" || exit 1
+      cat > "$work/$name/apps/pledge.app/Contents/Info.plist" <<APP
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleIdentifier</key><string>$app_id</string>
+<key>CFBundleExecutable</key><string>pledge-app</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict>
+</plist>
+APP
+      printf '#!/bin/sh\necho app\n' > "$work/$name/apps/pledge.app/Contents/MacOS/pledge-app"; chmod 0755 "$work/$name/apps/pledge.app/Contents/MacOS/pledge-app"
+      [ "${FAKE_APP:-}" != more ] || echo more > "$work/$name/apps/pledge.app/Contents/more"
     fi
-    ( cd "$work/$name" && find BUILD-INFO bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1
+    ( cd "$work/$name" && find BUILD-INFO apps bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1
     if [ "${FAKE_BUILT:-}" = tampered ]; then echo other >> "$work/$name/bin/pledge"; fi
     ( cd "$work" && tar -czf "$out/$name.tar.gz" "$name" ) || exit 1
     rm -rf "$work"

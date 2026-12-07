@@ -10,11 +10,13 @@
 #      run's own; nothing outside the two is written by this script, but the file of the operator's values (mac-values.sh)
 #   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
 #      Linux archive and wheel of that commit
-#   3. Xcode answers xcodebuild -version
+#   3. Xcode answers xcodebuild -version, and its swift answers (pledge's app is built with it)
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
 #   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
 #   6. in the clone: ci/package/package.sh --offline --release TAG --team TEAMID --holder-profile PATH, into out (the archive then
-#      also holds the key holder with that profile in it, the dialog program and the launch agents' property lists, unsigned); then ci/package/wheel.sh, into wheel, with
+#      also holds the key holder with that profile in it, the dialog program, the launch agents' property lists and pledge's app,
+#      unsigned; the first compile of the app's views is this one, and a failure shows the compiler's errors); then
+#      ci/package/wheel.sh, into wheel, with
 #      its maturin from PyPI by digest
 #   7. what came out: the one archive, both digests, BUILD-INFO's commit and release, what the built pledge says it is,
 #      the one wheel of that commit and its digest
@@ -41,6 +43,8 @@ LC_ALL=C
 export LC_ALL
 
 PROGRAMS="pledge pact preserve"
+# The apps the archive holds (package.sh: MAC_APPS).
+APPS="pledge"
 WORKFLOW=.github/workflows/release.yml
 XCODE_APP=/Applications/Xcode.app/Contents/Developer
 
@@ -167,7 +171,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
 # Nothing of the account's environment says how or where the build is made.
 unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in git security xcodebuild shasum tar tee env dirname awk sed grep cut head tr cat cmp chmod cp mkdir mktemp mv rm ls sort; do
+for tool in git security xcodebuild swift shasum tar tee env dirname awk sed grep cut head tr cat cmp chmod cp mkdir mktemp mv rm ls sort; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 BUILD_PATH=$PATH:${CARGO%/*}
@@ -271,6 +275,10 @@ if ! tools xcodebuild -version > "$LOG/xcode" 2>&1 < /dev/null; then
   stop "Xcode does not answer xcodebuild -version (DEVELOPER_DIR: ${XCODE:-not set, so what xcode-select -p names})"
 fi
 echo "   $(sed -n 1p "$LOG/xcode"), DEVELOPER_DIR: ${XCODE:-not set}"
+# Before the tests, which take long: package.sh builds pledge's app with this swift.
+tools swift --version > "$LOG/swift" 2>&1 < /dev/null \
+  || stop_with "$LOG/swift" "swift does not answer --version: pledge's app is built with it (mac/apps/README.md, what the Mac needs)"
+echo "   $(sed -n 1p "$LOG/swift")"
 
 # -- 4. the clone ------------------------------------------------------------------------------------------------------------
 LEFT="there is no clone of the tag; nothing was built or published"
@@ -352,6 +360,12 @@ for f in libexec/pledge-key-holder.app/Contents/embedded.provisionprofile libexe
 done
 cmp -s "$HOLDER_PROFILE" "$UNPACKED/libexec/pledge-key-holder.app/Contents/embedded.provisionprofile" \
   || stop "the profile in the key holder's bundle is not the file $HOLDER_PROFILE"
+for app in $APPS; do
+  for f in "apps/$app.app/Contents/Info.plist" "apps/$app.app/Contents/MacOS/$app-app"; do
+    [ ! -L "$UNPACKED/$f" ] && [ -f "$UNPACKED/$f" ] || stop "$NAME.tar.gz has no $f"
+    grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
+  done
+done
 SAYS=$("$UNPACKED/bin/pledge" --version 2> "$LOG/version" < /dev/null) || stop_with "$LOG/version" "the built pledge does not say its version"
 VERSION=${SAYS#pledge }; VERSION=${VERSION%% *}
 # The site's pin compares this tag with the one the pin names (doc/approval-formats.md, section 10).
@@ -373,6 +387,7 @@ echo "   $NAME.tar.gz, both digests checked"
 echo "   $WHEEL, its digest checked"
 echo "   BUILD-INFO: commit $COMMIT, release $TAG, package form: the key holder and the dialog built in"
 echo "   the key holder's bundle holds the profile $HOLDER_PROFILE"
+for app in $APPS; do echo "   $app's app: apps/$app.app, unsigned"; done
 echo "   $SAYS"
 
 # -- 8. the digest -----------------------------------------------------------------------------------------------------------

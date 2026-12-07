@@ -53,6 +53,10 @@ MAC_PRESERVE_HELPER_PROGRAM=/usr/local/libexec/preserve/preserve-helper
 # preserve the package installs.
 MAC_PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 MAC_PRESERVE_PROGRAM=/usr/local/bin/preserve
+# The Mac apps a release carries, by name (mac/apps): the product <name>-app, the bundle apps/<name>.app in the archive under
+# the identifier de.c-it-work.procession.<name>.app (sign-mac.sh has the same list; ci/package/tests/run-tests.sh checks it).
+# An app joins with its name here and in sign-mac.sh, uninstall.sh and mac/apps/bundle/<name>.plist.
+MAC_APPS="pledge"
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -72,9 +76,9 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
                 for a release's pledge on a Mac, and only then, both: the team of the Developer ID the release is signed
                 with, and the Developer ID provisioning profile for the App ID of the key holder
                 ($MAC_HOLDER_ID). The archive then also holds the key holder (the bundle with that profile in it, its
-                entitlements), the dialog program, the property lists of the holder's two launch agents and the property
-                list of the launch agent of `pledge serve`, which sign-mac.sh signs and packs; pledge has the holder and
-                the dialog built in
+                entitlements), the dialog program, the property lists of the holder's two launch agents, the property
+                list of the launch agent of pledge serve and pledge's app (built with swift from mac/apps), which
+                sign-mac.sh signs and packs; pledge has the holder and the dialog built in
   --offline     pass --offline to cargo (the crates are fetched already)
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
                 archive's name says the system
@@ -279,6 +283,7 @@ if [ -n "$FORM_HOLDER" ]; then
   [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] \
     || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
   for tool in make swiftc; do command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed: the key holder and the dialog program are built with it"; done
+  command -v swift >/dev/null 2>&1 || stop "swift is not installed: pledge's app is built with it (mac/apps/README.md, what the Mac needs)"
 else
   [ -z "$TEAM$HOLDER_PROFILE" ] || stop "--team and --holder-profile are for the pledge of a release on a Mac, and none is built here"
 fi
@@ -370,6 +375,28 @@ if [ -n "$FORM_HOLDER" ]; then
   done
   cp "$MAC/package/preinstall" "$MAC/package/postinstall" "$MAC/package/uninstall.sh" "$WORK/$NAME/package/" || fail "cannot copy the package's scripts"
   echo "holder: pledge-key-holder.app (identifier $MAC_HOLDER_ID, the profile in it), dialog: pledge-dialog, unsigned" >> "$INFO"
+
+  # The apps, from the commit's own files in a copy. The first compile of their views is the one a person's Mac does, so a
+  # failure names the app, shows the compiler's errors with the paths of the commit, and stops: no archive without them.
+  APPS_SRC=$WORK/apps-src
+  mkdir "$APPS_SRC" "$WORK/$NAME/apps" || fail "cannot make $APPS_SRC"
+  git -C "$TOP" archive --format=tar HEAD mac/apps | tar -xf - -C "$APPS_SRC" || fail "cannot take mac/apps of the commit"
+  SWIFT_SAYS=$(swift --version 2>/dev/null | sed -n '1p')
+  for app in $MAC_APPS; do
+    set -- --package-path "$APPS_SRC/mac/apps" --scratch-path "$WORK/apps-build" -c release --product "$app-app"
+    echo "== swift build -c release --product $app-app (mac/apps of the commit, in a copy)"
+    swift build "$@" > "$WORK/swift-$app.log" 2>&1
+    rc=$?
+    sed "s|$APPS_SRC/||g" "$WORK/swift-$app.log"
+    if [ "$rc" != 0 ]; then
+      echo "---- $app's app did not compile. The compiler's errors, each with its file and line in the commit:" >&2
+      sed "s|$APPS_SRC/||g" "$WORK/swift-$app.log" | grep -E '(^|: )(fatal )?error:' | awk '!seen[$0]++' | head -n 40 >&2
+      fail "$app's app: swift build of mac/apps, product $app-app, ended with $rc (swift: ${SWIFT_SAYS:-unknown}); what the Mac needs: mac/apps/README.md"
+    fi
+    BUILT=$(swift build "$@" --show-bin-path) || fail "swift does not say where it built $app-app"
+    sh "$APPS_SRC/mac/apps/bundle.sh" "$app" "$BUILT/$app-app" "$WORK/$NAME/apps" || fail "the bundle of $app's app was not made"
+    echo "app: $app.app (identifier de.c-it-work.procession.$app.app), unsigned; ${SWIFT_SAYS:-swift unknown}" >> "$INFO"
+  done
 fi
 
 # -- the launch daemon of preserve's snapshot helper on a Mac: the property list of the commit's own files, which names the
@@ -418,6 +445,7 @@ chmod 0755 "$NAME"/bin/* || fail "chmod failed"
 if [ -n "$FORM_HOLDER" ]; then
   chmod 0755 "$NAME/libexec/pledge-dialog" "$NAME/libexec/pledge-key-holder.app/Contents/MacOS/pledge-key-holder" \
     "$NAME/package/preinstall" "$NAME/package/postinstall" "$NAME/package/uninstall.sh" || fail "chmod failed"
+  chmod 0755 "$NAME"/apps/*.app/Contents/MacOS/* || fail "chmod failed"
 fi
 find "$NAME" -exec env TZ=UTC touch -t "$STAMP" {} + || fail "touch failed"
 find "$NAME" | LC_ALL=C sort > list || fail "cannot list the files"

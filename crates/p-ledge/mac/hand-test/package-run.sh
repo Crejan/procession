@@ -17,7 +17,7 @@
 #
 # In parts, so that other checks run while the package is installed:
 #   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
-#   sh hand-test/package-run.sh --phase checks     steps 6 to 30, 38 and 37; asks nothing; the package stays installed, its
+#   sh hand-test/package-run.sh --phase checks     steps 6 to 30 and 37 to 40; asks nothing; the package stays installed, its
 #                                                  services loaded
 #   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
 # Each part writes its own record. A part that stops takes the package away, as a whole run does.
@@ -38,10 +38,11 @@ HOLDER_ID=de.c-it-work.procession.pledge.holder
 SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+APP=/Applications/pledge.app
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
 # The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
 PLAN_INSTALL="1 2 3 4 5"
-PLAN_CHECKS="6 7 8 9 10 11 12 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
+PLAN_CHECKS="6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
 PLAN_REMOVE="31 32 33 34 35 36"
 BLOCK_HEADING='## The values and the state directory'
 
@@ -56,10 +57,11 @@ words() {
 2.run spctl --assess --type install --verbose $PKG
 2.accepted accepted
 2.source source=Notarized Developer ID
-3.run ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge
+3.run ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP
 3.none No such file or directory
 4.run sudo installer -pkg $PKG -target /
 4.done installer: The install was successful.
+4.applications ls -ld /Applications
 5.run sudo grep 'pledge package:' /var/log/install.log
 5.asking pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user
 5.automatic pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user
@@ -90,6 +92,17 @@ words() {
 11.team com.apple.developer.team-identifier
 11.never get-task-allow
 12.run cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile
+39.run ls -ld $APP $APP/Contents/Info.plist $APP/Contents/MacOS/pledge-app; codesign --verify --strict --verbose=2 $APP; codesign --display --verbose=4 $APP
+39.owner root
+39.valid valid on disk
+39.satisfies satisfies its Designated Requirement
+39.identifier Identifier=de.c-it-work.procession.pledge.app
+39.flags flags=0x10000(runtime)
+39.authority Authority=Developer ID Application:
+39.timestamp Timestamp=
+40.run codesign --display --entitlements - $APP
+40.key [Key]
+40.xml <key>
 13.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
 13.idle state = not running
 13.program program =
@@ -139,7 +152,7 @@ words() {
 30.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist
 31.run sudo sh $LIB/uninstall.sh
 31.removed pledge package: removed.
-32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist
+32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP
 32.none No such file or directory
 33.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
 33.gone Could not find service
@@ -464,17 +477,23 @@ s_2() {
 s_3() {
   begin 3
   run "$(w 3.run)"
-  expect_count 3 "$(w 3.none)"
+  expect_count 4 "$(w 3.none)"
   [ "$DIFF" = 0 ] || stop "something of an earlier installation is there: sudo sh $LIB/uninstall.sh first, or use another Mac"
   finish
 }
 s_4() {
   begin 4
+  # /Applications is the system's: its mode, owner and group are the same after the installation as before it.
+  run "$(w 4.applications)"
+  before=$(awk '{ print $1, $3, $4 }' "$WORK/out")
   INSTALLED=1; save
   say "The installation asks for the password of sudo."
   run_tty "$(w 4.run)"
   expect "$(w 4.done)"
   must
+  run "$(w 4.applications)"
+  after=$(awk '{ print $1, $3, $4 }' "$WORK/out")
+  [ "$after" = "$before" ] || differ "the installation changed /Applications: it was $before, it is $after"
   finish
 }
 s_5() {
@@ -532,6 +551,24 @@ s_12() {
   run "$(w 12.run)"
   HOLDER_PROFILE=$given
   expect_silent
+  finish
+}
+s_39() {
+  begin 39
+  run "$(w 39.run)"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 3 ] || differ "expected the app at $APP with its list and its program; it said: $(said)"
+  awk -v owner="$(w 39.owner)" '/^[-d]/ && ($3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
+  [ ! -s "$WORK/bad" ] || differ "$(head -n 1 "$WORK/bad")"
+  expect "$(w 39.valid)"; expect "$(w 39.satisfies)"
+  grep -qxF "$(w 39.identifier)" "$WORK/out" || differ "expected \"$(w 39.identifier)\"; it said: $(said)"
+  expect "TeamIdentifier=$TEAM"; expect "$(w 39.flags)"; expect "$(w 39.authority)"; expect "$(w 39.timestamp)"
+  finish
+}
+s_40() {
+  begin 40
+  run "$(w 40.run)"
+  [ "$RC" = 0 ] || differ "codesign cannot show the app's entitlements: $(said)"
+  refuse_words "$(w 40.key)"; refuse_words "$(w 40.xml)"
   finish
 }
 service_state() {
@@ -685,7 +722,7 @@ s_31() {
 s_32() {
   begin 32
   run "$(w 32.run)"
-  expect_count 8 "$(w 32.none)"
+  expect_count 9 "$(w 32.none)"
   finish
 }
 s_33() {
@@ -772,8 +809,8 @@ if [ "$MODE" = undo ]; then
   if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
   undo
   if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ] \
-    || [ -e "/Library/LaunchAgents/$PRESERVE_SERVE_ID.plist" ]; then
-    say "still there: $LIB or the property lists. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
+    || [ -e "/Library/LaunchAgents/$PRESERVE_SERVE_ID.plist" ] || [ -e "$APP" ]; then
+    say "still there: $LIB, the property lists or $APP. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
     leave 1
   fi
   say "nothing of the package is left"
@@ -796,7 +833,7 @@ case "$PHASE" in
     R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
     mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run" ;;
 esac
-export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID PRESERVE_SERVE_ID LIB R
+export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID PRESERVE_SERVE_ID LIB APP R
 STARTED=1
 save
 for n in $STEPS; do

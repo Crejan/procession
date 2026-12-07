@@ -6,11 +6,12 @@
 # What it protects: pledge serve is loaded after the key holder's two services and ended before them, a script that cannot
 # load or end something still ends with status 0 (the installation never fails for it), nobody at the console means no call
 # to the person's launchctl domain, and the removal takes the property list of pledge serve away with the others. preserve's
-# snapshot helper, a daemon of the system, is loaded, ended and removed whoever is logged in. preserve serve is loaded after
+# snapshot helper, a daemon of the system, is loaded, ended and removed whoever is logged in. Of /Applications the removal
+# takes pledge's app alone, and a bundle of that name that is another's stays. preserve serve is loaded after
 # pledge serve, ended before the helper, and removed with its property list. WHAT THIS DOES NOT TEST: that
 # launchctl on a Mac takes these arguments and loads what the property lists name; that is the hand run, hand-test/package-run.sh.
 # Nor the removal of the snapshots a helper's record names: the hand checks of the helper's record.
-# Each script runs as a copy in which the paths of the system (the PATH line, /Library, /usr/local, /private/var) lie in a
+# Each script runs as a copy in which the paths of the system (the PATH line, /Applications, /Library, /usr/local, /private/var) lie in a
 # directory of its own; it writes only there, in a directory under $TMPDIR that it removes at the end.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,7 +49,12 @@ echo "${WHO:-0}"
 FAKE
 # The scripts' PATH ends in /usr/bin and /bin, where a Mac has the real ones: each tool they call that changes the system
 # is in the model, so that a run on a Mac reaches none of them.
-for tool in pkgutil tccutil tmutil umount plutil; do
+cat > "$T/bin/plutil" <<'FAKE'
+#!/bin/sh
+# It reads only, so it is not among the calls. The identifier of a bundle's Info.plist: in the model the file holds nothing else.
+case "$*" in *CFBundleIdentifier*) for last; do :; done; cat "$last" 2> /dev/null ;; esac
+FAKE
+for tool in pkgutil tccutil tmutil umount; do
   printf '#!/bin/sh\necho "%s $*" >> "$MODEL/calls"\n' "$tool" > "$T/bin/$tool" || exit 2
 done
 chmod 0755 "$T"/bin/*
@@ -63,13 +69,15 @@ prepare() {
   for label in "$HOLDER.asking" "$HOLDER.automatic" "$SERVE" "$PRESERVE_SERVE"; do : > "$MODEL/LaunchAgents/$label.plist"; done
   : > "$MODEL/bin/pledge"; : > "$MODEL/bin/pact"; : > "$MODEL/bin/preserve"; : > "$MODEL/libexec/pledge/pledge-dialog"
   : > "$MODEL/libexec/pledge/uninstall.sh"
+  mkdir -p "$MODEL/Applications/pledge.app/Contents" "$MODEL/Applications/other.app" || exit 2
+  echo de.c-it-work.procession.pledge.app > "$MODEL/Applications/pledge.app/Contents/Info.plist"
   export MODEL
 }
 # script NAME: a copy of the package's script with the system's paths moved into the model.
 script() {
   sed -e "s|^PATH=.*|PATH=$T/bin:/usr/bin:/bin|" -e "s|/Library/LaunchAgents|$MODEL/LaunchAgents|g" \
     -e "s|/Library/LaunchDaemons|$MODEL/LaunchDaemons|g" -e "s|/usr/local/libexec/preserve|$MODEL/libexec/preserve|g" \
-    -e "s|/private/var/|$MODEL/var/|g" \
+    -e "s|/private/var/|$MODEL/var/|g" -e "s|/Applications/|$MODEL/Applications/|g" \
     -e "s|^LIBEXEC=.*|LIBEXEC=$MODEL/libexec/pledge|" -e "s|/usr/local/bin|$MODEL/bin|g" "$PKG/$1" > "$MODEL/$1" || exit 2
 }
 # run NAME: runs it; its words in $MODEL/out, its status in $RC.
@@ -110,6 +118,9 @@ same "removes all four property lists" "$(ls "$MODEL/LaunchAgents" | wc -l | tr 
 same "removes the snapshot helper, its property list and its directory" "$(ls "$MODEL/LaunchDaemons" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/preserve" ] && echo there || echo gone)" "0 gone"
 same "removes the programs and the holder and the dialog, and the directory of pledge" "$(ls "$MODEL/bin" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/pledge" ] && echo there || echo gone)" "0 gone"
 grep -q "pledge package: removed" "$MODEL/out" && ok "it says that the package is removed" || bad "no line that the package is removed"
+same "removes pledge's app and nothing else of Applications" "$(ls "$MODEL/Applications" | tr '\n' ' ')" "other.app "
+prepare; echo org.example.other > "$MODEL/Applications/pledge.app/Contents/Info.plist"; run uninstall.sh
+same "a pledge.app that is another's stays, and the removal goes on" "$RC $(ls "$MODEL/Applications" | tr '\n' ' ')" "0 other.app pledge.app "
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run uninstall.sh
 same "with nobody at the console the property lists still go and nothing of a person is ended" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') [$(calls | tr ';' '\n' | grep 'bootout gui')]" "0 0 []"
 unset CONSOLE_USER
