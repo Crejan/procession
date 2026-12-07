@@ -459,6 +459,8 @@ fn reprovision(options: &Options, out: &mut impl Write, err: &mut impl Write) ->
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "reprovision")?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
+    // What shows that a tree has backed up, read before the job's marker so that a failure here leaves none.
+    let ledger = session.books.load().map_err(|e| plain(e.to_string()))?;
     // The pairs of this target are what a job that dies half-way leaves unknown.
     let pairs: Vec<Pair> = session
         .config
@@ -468,7 +470,7 @@ fn reprovision(options: &Options, out: &mut impl Write, err: &mut impl Write) ->
         .map(|p| Pair::new(&p.source, &p.target))
         .collect();
     let marker = session.books.begin(&session.job(JobKind::Reprovision, pairs)).map_err(|e| plain(e.to_string()))?;
-    let result = crate::instances::provision(&session.config, target, &password, err);
+    let result = crate::instances::provision(&session.config, target, &password, &ledger, err);
     // Reprovision records no run: the marker goes, the ledger is not touched.
     marker.end().map_err(|e| plain(e.to_string()))?;
     let Provisioned { repository, dumps } = result?;

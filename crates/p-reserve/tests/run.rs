@@ -579,6 +579,105 @@ fn could_not_tell_is_never_empty_a_fresh_instance_fails_and_a_guarded_one_is_lef
     assert_eq!(service.log(), "");
 }
 
+impl World {
+    /// Put a file where the repository's directory is looked for: the location cannot be looked at.
+    fn cannot_be_looked_at(&self) {
+        let repo = self.root.join("repo");
+        if repo.is_dir() {
+            fs::rename(&repo, self.root.join("repo.away")).unwrap();
+        }
+        write_mode(&repo, "not a directory", 0o644);
+    }
+
+    /// A `reprovision good` over such a location that has to fail, naming `missing` as what has not backed up.
+    fn refused_naming(&self, missing: &str) {
+        let out = self.preserve(&["reprovision", "good", "--format", "json"]);
+        assert_eq!(code(&out), Some(3), "{out:?}");
+        assert_eq!((json(&out)["type"].clone(), json(&out)["outcome"].clone()), ("error".into(), "failed".into()));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(missing), "{missing}: {out:?}");
+        assert_eq!(fs::read_to_string(self.root.join("repo")).unwrap(), "not a directory");
+        assert!(self.markers().is_empty());
+    }
+}
+
+#[test]
+fn a_tree_that_never_backed_up_fails_a_reprovision_that_cannot_look() {
+    let w = World::new(&[("home", "good")]);
+    w.cannot_be_looked_at();
+    w.refused_naming("home: no success in the ledger");
+    // a run that stored nothing is an entry in the ledger and no success
+    assert_eq!(code(&w.preserve(&["run"])), Some(3));
+    assert!(fs::read_to_string(w.root.join("state/ledger.prom")).unwrap().contains("home"));
+    w.refused_naming("home: no success in the ledger");
+
+    // every tree of the target must have one: here `gone` never does
+    let w = World::new(&[("home", "good"), ("gone", "good")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    assert_eq!(code(&w.preserve(&["run"])), Some(3), "home is stored, gone is not");
+    w.cannot_be_looked_at();
+    w.refused_naming("gone: no success in the ledger");
+
+    // a ledger that lost its entries, or that cannot be read, shows no success
+    let w = World::new(&[("home", "good")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    assert_eq!(code(&w.preserve(&["run"])), Some(0));
+    w.cannot_be_looked_at();
+    let ledger = w.root.join("state/ledger.prom");
+    fs::remove_file(&ledger).unwrap();
+    w.refused_naming("home: no success in the ledger");
+    write_mode(&ledger, "not a ledger {\n", 0o644);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(3));
+
+    // a target without a declared pair has nothing to show for itself
+    let w = World::new(&[]);
+    w.cannot_be_looked_at();
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(3));
+}
+
+#[test]
+fn a_tree_with_a_success_in_the_ledger_passes_and_nothing_changes() {
+    let w = World::new(&[("home", "good")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    assert_eq!(code(&w.preserve(&["run"])), Some(0));
+    let ledger = w.root.join("state/ledger.prom");
+    let before = fs::read_to_string(&ledger).unwrap();
+    w.cannot_be_looked_at();
+    let out = w.preserve(&["reprovision", "good", "--format", "json"]);
+    assert_eq!(code(&out), Some(0), "{out:?}");
+    let j = json(&out);
+    assert_eq!(
+        (j["type"].clone(), j["repository"].clone(), j["dumps"].clone()),
+        ("reprovision".into(), "unknown".into(), serde_json::json!([]))
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("could not be looked at") && said.contains("nothing is changed"), "{out:?}");
+    assert_eq!(fs::read_to_string(w.root.join("repo")).unwrap(), "not a directory");
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), before);
+    assert!(w.markers().is_empty());
+
+    // a later run that fails keeps the success
+    assert_eq!(code(&w.preserve(&["run"])), Some(3));
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+
+    // a target with a dump and a tree: each pair by its own evidence, and all must hold
+    let w = World::new(&[("home", "good")]);
+    let service = Service::new(&w, false);
+    write_mode(&service.guard, "", 0o600);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    w.cannot_be_looked_at();
+    w.refused_naming("home: no success in the ledger");
+    fs::remove_file(w.root.join("repo")).unwrap();
+    fs::rename(w.root.join("repo.away"), w.root.join("repo")).unwrap();
+    service.backed_up(&w, "rows");
+    // a repository that is there and cannot be opened counts as one that cannot be looked at
+    write_mode(&w.root.join("good.pw"), "not the password\n", 0o600);
+    assert_eq!(provisioned(&w), answer("exists", "kept", false));
+    w.cannot_be_looked_at();
+    assert_eq!(provisioned(&w), answer("unknown", "kept", false));
+    fs::remove_file(&service.guard).unwrap();
+    w.refused_naming("db: no guard");
+}
+
 #[test]
 fn a_restore_that_cannot_end_in_a_load_leaves_the_instance_fresh_for_the_next_try() {
     let w = World::new(&[]);

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use p_reserve_core::testing::Sshd;
+use p_reserve_core::textfile::{DEFAULT_PREFIX, Textfile};
+use p_reserve_core::{Pair, Run};
 
 fn write_mode(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).unwrap();
@@ -136,7 +138,7 @@ fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty(
     }
     assert!(!w.root.join("login/chat").exists(), "nothing was made behind a refused host key");
 
-    // A running service, its guard there, over a server that cannot be looked at: the converge goes on.
+    // A running service, its guard there, beside a tree that never backed up there: the guard does not speak for it.
     let guard = w.root.join("db.initialized");
     write_mode(&guard, "", 0o600);
     let dump = format!(
@@ -147,6 +149,16 @@ fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty(
         guard.display()
     );
     write_mode(&config, &dump, 0o644);
+    let out = w.preserve(&config, &["reprovision", "off"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("home: no success in the ledger"), "{out:?}");
+
+    // With the tree's success in the ledger both are established, over a server that cannot be looked at: the
+    // converge goes on.
+    let store = Textfile::new(w.root.join("state/ledger.prom"), DEFAULT_PREFIX).unwrap();
+    let mut ledger = store.load().unwrap();
+    ledger.record(Pair::new("home", "off"), Run::stored(1, 0), std::time::SystemTime::now());
+    store.save(&ledger).unwrap();
     let answer = w.json(&config, &["reprovision", "off"]);
     assert_eq!(answer["repository"], "unknown", "{answer}");
     assert_eq!(answer["dumps"][0], serde_json::json!({"source": "db", "state": "kept", "seed": false}));
