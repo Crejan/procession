@@ -259,3 +259,15 @@ property, date, commit, macOS version and result.
   choice the operator would own is the other way: to accept that any program
   of the person reads a Mac's backups through preserve, without a check; that
   would change point 3 only.
+
+## Corrections
+
+- 2026-12-07: point 5.4 ("Targets the person writes stay in preserve's
+  configuration") holds on Linux only. On a Mac a `[[target]]` in the
+  configuration is refused at load and preserve has one target, `site`,
+  whose values come from pledge before every verb that opens a repository:
+  [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../../crates/p-reserve/adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md),
+  accepted 2026-12-07. The two drafts the Consequences name as "Not decided
+  here" are accepted on 2026-12-07, that one and
+  [`preserves-bound-key-only-over-xpc`](preserves-bound-key-only-over-xpc.md).
+  The decision is unchanged.

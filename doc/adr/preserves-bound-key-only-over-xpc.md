@@ -2,10 +2,19 @@
 id: preserves-bound-key-only-over-xpc
 title: On a Mac pledge offers preserve its bound key only over XPC with preserve's code signing requirement, and preserve serves its own ssh a private agent socket; agent.sock offers that key to nobody
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # On a Mac pledge offers preserve its bound key only over XPC with preserve's code signing requirement, and preserve serves its own ssh a private agent socket; agent.sock offers that key to nobody
+
+Accepted on 2026-12-07 by the mayor, option B, as working out requirement 8
+of [`mac-apps-from-atticus-behind-the-sockets`](mac-apps-from-atticus-behind-the-sockets.md)
+with the operator's own choice for the same finding on the key holder (XPC
+with a code signing requirement,
+`crates/p-ledge/adr/mac-holder-binds-each-request-to-pledge.md:43-46`).
+Entered on acceptance: `crates/p-ledge/SPEC.md` sections 3 and 9,
+`crates/p-reserve/SPEC.md` on keys, and the backup target record's
+`## Corrections` on its hand check `bound_key_serves_only_preserve`.
 
 Sources are `path:line` on procession `agent/main` at `268559a` with the
 changes of the commit that adds this draft. Nothing was

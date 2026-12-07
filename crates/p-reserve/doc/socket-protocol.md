@@ -100,7 +100,12 @@ approves. A declined or timed-out question ends the waiting request with
   and `seq`, the number of the last event reflected in it.
 - `health`: the same health as `preserve health`, its exit code included.
 - `targets`, `sources`, `jobs`, `job {job}`: one list per noun. `targets`
-  only lists; no request adds a target or changes a target's values.
+  only lists; no request adds a target or changes a target's values. On
+  macOS (since 2026-12-07,
+  [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md))
+  `targets` holds one target, `site`, whose values preserve takes from
+  pledge before each verb that opens a repository; a `[[target]]` in the
+  configuration is refused there at load.
 - `target.from-site`, no arguments: the daemon asks pledge `backup.target`
   on pledge's `control.sock` and takes the site's target; it keeps no copy
   of the values and asks pledge again before each run. It answers

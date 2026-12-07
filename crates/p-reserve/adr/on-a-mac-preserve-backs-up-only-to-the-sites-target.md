@@ -2,10 +2,21 @@
 id: on-a-mac-preserve-backs-up-only-to-the-sites-target
 title: On a Mac preserve backs up only to the site's target, taken from pledge before each use; a target in its configuration is refused there
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # On a Mac preserve backs up only to the site's target, taken from pledge before each use; a target in its configuration is refused there
+
+Accepted on 2026-12-07 by the mayor, option A, as working out requirement 8
+of
+[`mac-apps-from-atticus-behind-the-sockets`](../../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)
+and point 5 of
+[`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md)
+within the mayor's bound of 2026-12-06. Entered on acceptance: the socket
+record's `## Corrections` (its point 5.4 holds on Linux only),
+`crates/p-reserve/SPEC.md` on a target, the backup target record's
+`## Corrections` on the password file of setup step 6, and the socket page
+on `targets`.
 
 Sources are `path:line` on procession `agent/main` at `268559a` with the
 changes of the commit that adds this draft. Nothing was

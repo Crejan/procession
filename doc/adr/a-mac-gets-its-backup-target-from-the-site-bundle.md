@@ -319,3 +319,21 @@ first backup and restore.
   A target written into preserve's configuration is the draft
   [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../../crates/p-reserve/adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md).
 - **The cost** of an account per person at the provider is the site's.
+
+## Corrections
+
+- 2026-12-07: setup step 6 says preserve writes the repository password to
+  "its `password_file`" (`crates/p-reserve/SPEC.md`, a member of a
+  configuration's target). On a Mac that file is preserve's own fixed path
+  in its state directory, no member of the configuration, and the site's
+  target names none:
+  [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../../crates/p-reserve/adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md),
+  accepted 2026-12-07, point 3. Under "What is left open", the target
+  written into preserve's configuration is answered there: on a Mac it is
+  refused at load. The hand check `bound_key_serves_only_preserve` is worked
+  out by
+  [`preserves-bound-key-only-over-xpc`](preserves-bound-key-only-over-xpc.md),
+  accepted 2026-12-07: pledge offers that key only over its XPC service to
+  the signed preserve, and the check is run as that record's
+  `bound_key_not_on_agent_sock` and `bound_service_serves_only_preserve`.
+  The decision is unchanged.

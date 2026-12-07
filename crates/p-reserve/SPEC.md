@@ -247,6 +247,14 @@ repository themselves (no daemon), through `RusticEngine` on `rustic_core`;
 here writes to a repository. A snapshot is `latest`, an id or a prefix of one.
 A target is a `[[target]]` of the configuration: `name`, `repository` (a local
 path, or `opendal:sftp`, `rest:...`), `password_file`, optional `options`.
+On macOS a `[[target]]` in the configuration is refused at load, with the
+rule named: on a Mac a target comes from the site. There preserve has one
+target, `site`; every verb that opens a repository, in the daemon and on the
+command line, takes its values from pledge's `backup.target` just before it
+opens it and keeps no copy, and ends `failed` with pledge's code as the cause
+(`no-backup` where pledge keeps none) without that answer; its password file
+is preserve's own fixed path in its state directory, and it has no `options`
+(ADR `on-a-mac-preserve-backs-up-only-to-the-sites-target`; not built).
 The password is only ever in the file named by `password_file`, which must be a
 regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the
@@ -436,10 +444,16 @@ differs sits behind seams in the core, one implementation per platform:
 A server has no idle or power state; the gates that read them are simply not
 configured there.
 
-p-reserve holds no SSH key and contains no SSH agent. It gives the `ssh` it
-starts an SSH agent socket or a key file, and that is all it knows about
-keys. On macOS the socket is p-ledge's, which recognises p-reserve by its
-code signature and offers it the one key bound to it. Setup stays one flow
+p-reserve holds no SSH key and interprets nothing of the agent protocol. It
+gives the `ssh` it starts an SSH agent socket or a key file, and that is all
+it knows about keys. On macOS the key is p-ledge's, offered over pledge's XPC
+service `de.c-it-work.procession.pledge.bound` to the signed p-reserve only,
+judged by its code signing requirement on each message: p-reserve gives each
+`ssh` it starts a socket of its own (a directory of mode 0700, only that
+`ssh` as peer, frames of at most 256 KiB) and relays each frame to that
+service; pledge's `agent.sock` offers that key to nobody (ADR
+`preserves-bound-key-only-over-xpc` in `doc/adr/`; not built, until then the
+key is offered on `agent.sock`). Setup stays one flow
 in the desktop app (create the key, show the public key for the server, run the first
 backup) although two programs are behind it.
 

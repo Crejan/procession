@@ -207,7 +207,13 @@ first match wins:
 2. A key is offered only for its purpose: a bound key to its program for
    its login, a shared key to every program that has no bound key. A signing
    request for any other key is refused without a dialog.
-3. A bound key signs without a dialog.
+3. A bound key signs without a dialog. On macOS a release's pledge offers a
+   bound key whose program is a `signed:` name of pledge's own team only over
+   its XPC service `de.c-it-work.procession.pledge.bound`, never here: a
+   request for it on this socket is refused without a dialog, with the
+   reason in the record; a pledge that is not a release's keeps it here and
+   says so at its start (ADR `preserves-bound-key-only-over-xpc` in
+   `doc/adr/`; not built).
 4. For a shared key:
    - a **blocked** program is refused without a dialog;
    - an **unknown** program is put to the person;
@@ -1462,9 +1468,13 @@ involved.
 
 ## 9. Relation to p-reserve
 
-- p-reserve reaches its repository through the SSH agent socket. pledge
-  recognises it by its code signature and offers it its bound key, for the
-  login to the repository server only.
+- p-reserve reaches its repository over pledge's XPC service
+  `de.c-it-work.procession.pledge.bound`, whose listener requires p-reserve's
+  code signature on each message, and pledge offers it its bound key there,
+  for the login to the repository server only; on a release's pledge
+  `agent.sock` offers that key to nobody (ADR
+  `preserves-bound-key-only-over-xpc` in `doc/adr/`; not built, until then
+  the key is offered on `agent.sock`).
 - Setup stays one flow in p-reserve's desktop app: create the bound key
   (pledge), show its public part for the server, run the first backup.
 - p-reserve's part that takes snapshots runs as root, a helper reached over
