@@ -10,7 +10,7 @@ are in `crates/p-ledge/mac/hand-test/`.
 
 ## The one session at a release candidate
 
-What only a person at a Mac can show is gathered into one command, run on the
+What only a Mac can show is gathered into one command, run on the
 Mac, in Terminal of the logged-in session, from the root of the checkout on the
 candidate, once the candidate's package is made. That is two commands before it,
 from the same directory, which find their values themselves
@@ -37,9 +37,10 @@ setup). `--list` prints only the list and changes nothing.
 The script lists each property as owed or covered. A property is covered while
 its code is as it was at the commit of its newest clean record in
 `~/procession-archives/hand-checks/`; a change of a hand script or page asks for
-no new run. It says for how many minutes a person is needed (estimates), asks
+no new run by a person (the full sweep, below, tests the scripts and needs
+nobody). It says for how many minutes a person is needed (estimates), asks
 once whether to go on, runs what needs nobody, rings, runs the one block that
-needs the person, and then again what needs nobody. The record,
+needs the person, then again what needs nobody, and last the full sweep. The record,
 `session-` with the commit and the time, has each property, each step's result
 and what was not shown; its path is the last line: send that file back. Where a
 work directory of a hand script is left on the Mac, a line for each follows it,
@@ -47,6 +48,50 @@ work directory of a hand script is left on the Mac, a line for each follows it,
 `--undo` end with the same lines. The
 parts' own records stay beside it, since the next session measures against them.
 The VPN profiles are not part of it: they are shown at a site's first dial.
+
+### The full sweep
+
+The session runs `sh ci/sweep/sweep.sh` on the candidate's checkout, with
+nobody. It is what shows the Mac side of the checks that name "the full sweep on
+a Mac": the flow tests of the hand scripts on stock macOS, the step `mac-apps`
+with the Mac's own `swift`, the Darwin branches of the code in the workspace
+tests, and `package-mac-tests`. `--list` has it as a property with 0 minutes of a
+person, owed where any file but a `.md` changed since its newest clean record,
+and gives its unattended time as not known until a record holds one.
+
+It runs last. Nobody is needed by then and the parts have ended (the package is
+removed where no keys are left in it), and it builds into `target/` over the
+programs they ran, so it disturbs none of them. The session builds nothing beside it; start no other build on the Mac while
+it runs. It gets nothing on its input, a temporary directory of its own under
+`/tmp` (the one of a person's session is too long for the tests' Unix sockets),
+the locale the session was started with, and `caffeinate -i` where the Mac has
+it, so that the Mac does not sleep for want of a person.
+
+Its record is `sweep-` with the time, `.log`: what the sweep printed, then a
+summary with a line for each step, and the time it took. The steps' logs are
+kept in `steps-of-sweep-` with the same time, beside it. A red step is named
+there with its log; it does not end the session. A step that says `SKIPPED` is
+named with its reason, also under what the session's record lists as not shown,
+and the sweep stays owed. The one exception is `linux-check`: it checks the code
+for Linux, which the landing check does on Linux itself, so a Mac without that
+Rust target still covers the sweep. A `SKIPPED` line inside a step that passed is
+listed too, and does not keep it owed. A test of the workspace that skips itself
+with a line the test runner holds back is not seen at all
+(`ci/sweep/sweep.sh`, at its head, says which tests can on a Mac).
+
+Beyond what the build needs (`doc/mvp-install.md`, section 2), the Mac needs for
+the sweep:
+
+- `rustfmt` and `clippy` (`rustup component add rustfmt clippy`; the build asks
+  for a toolchain without them): without them the steps `fmt`, `clippy` and
+  `clippy-sets` are red;
+- `restic` on the `PATH`: without it the step `reserve-engine` says `SKIPPED`;
+- room for the checkout's `target/`.
+
+The session says which of the first two it does not find before it asks whether
+to go on. It installs nothing.
+
+### pledge's app and the other parts
 
 pledge's app is a part of it (`crates/p-ledge/mac/hand-test/app-run.sh`), with two
 properties: that it compiles on a Mac and the front ends' checks pass there,
@@ -127,6 +172,8 @@ about 630 s of running them one after another), so the number of CPUs does not
 set how many run at once. `session` alone takes 188 s, so a fourth slot could
 save at most 43 s of the 231 s. Nothing was measured on a Mac. Since then
 `package-run` has the part `app` and takes 60 s alone; the table is from before.
+So has `session`: on 2026-12-07 it took 221 s alone without its cases of the full
+sweep and 250 s with them (the same guest, load about 2.5).
 
 No test is kept in a serial group. A flow test runs beside others, of this run
 and of other checkouts: it matches processes and files by its own directory

@@ -837,6 +837,27 @@ run them against stand-ins that model neither Apple, GitHub, cargo nor
 `package.sh` (`ci/package/README.md`). The first run of each, without
 `--publish`, is the hand check.
 
+**The hand session.** With the package made, one command on the same Mac, in
+Terminal of the logged-in session, from the root of the checkout on the
+candidate, runs what only a Mac can show and only what is owed:
+
+```
+sh ci/hand-test/session.sh --list
+sh ci/hand-test/session.sh
+```
+
+The first only lists; the second asks once whether to go on. It ends with the
+path of its record: send that file back. Its last part is the full sweep,
+`sh ci/sweep/sweep.sh` on the candidate, which needs nobody and so is not run by
+hand beside the session. A red step of it does not end the session; the record
+names it with its log, and names every step that said `SKIPPED` as not shown.
+The Mac needs for the sweep what the build does not: `rustfmt` and `clippy`
+(`rustup component add rustfmt clippy`) and `restic` on the `PATH`; the session
+installs nothing. How long the sweep takes on a Mac is not measured: `--list`
+says it once a record holds a time. What the session does, part by part:
+[`ci/hand-test/README.md`](../ci/hand-test/README.md). It has not run on a Mac
+with the sweep in it.
+
 #### What the package installs
 
 | Where | What | Owner, mode |

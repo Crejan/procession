@@ -1,11 +1,12 @@
 #!/bin/sh
-# The one hand session at a release candidate, on a Mac: what only a person at a Mac can show, and only where the code of
-# that property changed since its newest clean record. It finds what it needs, lists each property as owed or covered with
+# The one hand session at a release candidate, on a Mac: what only a Mac can show, and only where the code of that
+# property changed since its newest clean record. It finds what it needs, lists each property as owed or covered with
 # the minutes a person is needed, asks once whether to go on, and then runs the hand scripts that exist for what is owed:
 # first what needs nobody (the builds, the Mac's own tests), then one block with the person (sudo, every signature, the
-# package, the setup, the approval, the windows, the removal), then again what needs nobody. One record of it. The
-# operator's, on a Mac, in Terminal of the logged-in session (not over ssh), from the root of the checkout on the candidate,
-# whose package ci/package/build-mac.sh and sign-mac.sh have made (doc/mvp-install.md, section 2):
+# package, the setup, the approval, the windows, the removal), then again what needs nobody, and last the full sweep
+# (below). One record of it. The operator's, on a Mac, in Terminal of the logged-in session (not over ssh), from the root of
+# the checkout on the candidate, whose package ci/package/build-mac.sh and sign-mac.sh have made (doc/mvp-install.md,
+# section 2):
 #   sh ci/hand-test/session.sh
 #   sh ci/hand-test/session.sh --rc 2      the second candidate: preserve on a Mac too
 #   sh ci/hand-test/session.sh --list      only the list; changes nothing, on any machine
@@ -17,6 +18,17 @@
 # (~/procession-archives/mac-release.values, holder_profile=), else the one doc/mvp-install.md, section 2, keeps, else the
 # one in Downloads; it is asked for only where none of them has it. Where there are several of one, one question asks for
 # its number.
+# The full sweep (sh ci/sweep/sweep.sh) is a property of the session that needs nobody. It is owed where any file but a
+# `.md` changed since its newest clean record. It runs last: nobody is needed any more, the parts have ended (the package among them,
+# removed where no keys are left in it), and it builds into target/ over the programs they ran, so none of them is disturbed.
+# The session builds nothing beside it; start no other build on the Mac while it runs. It gets nothing on its input, a short temporary directory of its own (the one of a
+# person's session is too long for the tests' Unix sockets), the locale this script was started with, and `caffeinate -i`
+# where that is there, so that the Mac does not sleep for want of a person. Its record is sweep-<time>.log, with each step's
+# result, and the steps' logs lie beside it in steps-of-sweep-<time>/. A red step does not end the session. A step that says
+# SKIPPED is named and not counted as shown: the sweep stays owed, except where only linux-check was skipped, a check for
+# Linux that the landing check makes there. Beyond what the build needs, the Mac needs for it rustfmt and clippy (without
+# them its steps fmt, clippy and clippy-sets are red) and restic on the PATH (without it reserve-engine says SKIPPED); the
+# session names what is missing before it asks whether to go on, and installs nothing.
 # Exit code: 0 every part this session runs for what is owed went as expected, or nothing is owed, or the undo or the list is
 # done (the list and the record name what is owed and no part of this session shows); 1 a part differed or was not run, or
 # something is left; 2 it could not start.
@@ -36,6 +48,9 @@
 # package-run.sh --phase app); and whatever the record lists as not run. The minutes are estimates, not measured.
 set -u
 umask 022
+# The sweep keeps the locale this was started with, as the Mac build does.
+unset START_LC_ALL
+if [ "${LC_ALL+set}" = set ]; then START_LC_ALL=$LC_ALL; fi
 LC_ALL=C
 export LC_ALL
 unset CARGO_TARGET_DIR CDPATH
@@ -101,8 +116,9 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 
 # -- the properties ------------------------------------------------------------------------------------------------------------
 # Each property only a Mac shows: what it is, the code it is about, and what a record has to show for it. A property is
-# covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
-# a change of theirs asks for no new run.
+# covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list
+# of a person's property: a change of theirs asks for no new run of a person. The sweep, which tests the scripts and needs
+# nobody, is owed after a change of any file but a `.md`.
 PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
 FIRST_BACKUP="first asks schedule account pruned refusals relay xpctarget form"
@@ -138,6 +154,7 @@ title_of() {
     relay) echo "preserve's own ssh alone gets preserve's login" ;;
     xpctarget) echo "preserve takes its target from pledge alone" ;;
     form) echo "a release never takes the development form" ;;
+    sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
 
@@ -150,6 +167,7 @@ paths_of() {
   # The app's own files. That its front ends and pledge understand each other, the sweep's step mac-apps shows.
   app="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PledgeModel mac/apps/Sources/AppFrame mac/apps/Sources/PledgeApp mac/apps/bundle.sh mac/apps/bundle/pledge.plist"
   case $1 in
+    sweep) echo ". :(exclude)*.md" ;;
     pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;
     pledgeapp) echo "$app" ;;
     # Who is let in. The app's signature itself is looked at by the package's checks (steps 39 and 40).
@@ -204,6 +222,7 @@ needs_of() {
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
     first|asks|schedule|account|pruned|refusals|relay|xpctarget|form) echo "first-backup step $1" ;;
+    sweep) echo "sweep every -" ;;
   esac
 }
 
@@ -284,6 +303,8 @@ measure_all() {
   OWED=''
   properties=$PROPERTIES_1
   [ "$RC_NO" = 1 ] || properties="$properties $PROPERTIES_2"
+  # Last, as it runs.
+  properties="$properties sweep"
   : > "$WORK/list"
   for p in $properties; do
     measure "$p"
@@ -325,11 +346,24 @@ plan() {
   ! owed pruned || add "a pruned backup" 1
 }
 
+# sweep_time: how long the sweep runs, by the newest of its records that holds it.
+sweep_time() {
+  newest=$(for f in "$RECORDS"/sweep-[0-9]*.log; do
+    if [ -f "$f" ] && grep -q '^took: [0-9]* seconds$' "$f"; then printf '%s\n' "$f"; fi
+  done | sort | tail -n 1)
+  if [ -z "$newest" ]; then echo "not known: no record holds one"; return; fi
+  seconds=$(sed -n 's/^took: \([0-9]*\) seconds$/\1/p' "$newest" | tail -n 1)
+  echo "about $(((seconds + 59) / 60)) minutes, as in ${newest##*/}"
+}
+
 print_list() {
   echo "What only a Mac shows of the commit $COMMIT, candidate $RC_NO:"
   cat "$WORK/list"
   if [ "$MINUTES" = 0 ]; then echo "A person is needed for nothing."
   else echo "A person is needed for about $MINUTES minutes (estimates, not measured): $PARTS."
+  fi
+  if owed sweep; then
+    echo "The full sweep needs 0 minutes of a person and runs last. Its unattended time is $(sweep_time)."
   fi
   if owed holder; then
     echo "NOT run by this session: the key holder, owed above, has a run of its own, from crates/p-ledge/mac: sh hand-test/run.sh"
@@ -521,6 +555,13 @@ enrolment file to the administrator, wait until the administrator has run `perso
 site, take the package away (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay), then run the session.
 WORDS
 fi
+# What the Mac lacks for the sweep, said while the person can still say no. Nothing is installed.
+if owed sweep; then
+  command -v restic > /dev/null 2>&1 \
+    || echo "For the sweep: no restic on the PATH, so its step reserve-engine says SKIPPED and the sweep stays owed."
+  { cargo fmt --version && cargo clippy --version; } < /dev/null > /dev/null 2>&1 \
+    || echo "For the sweep: rustfmt or clippy is missing, so steps of it will be red: rustup component add rustfmt clippy"
+fi
 echo
 if [ -n "$OWED" ] && [ "$OWED" != " holder" ]; then
   printf 'Go on? Type y and return: '
@@ -584,6 +625,103 @@ not_run() {
   FAILS=$((FAILS + 1))
 }
 
+# -- the full sweep ------------------------------------------------------------------------------------------------------------
+SWEEP_TMP='' SWEEP_LOGS=''
+# keep_sweep_logs: the steps' logs go from the sweep's temporary directory to the records, and the directory away.
+keep_sweep_logs() {
+  [ -n "$SWEEP_TMP" ] || return 0
+  if [ -d "$SWEEP_TMP/sweep" ] && ! { mkdir -p "$SWEEP_LOGS" && cp "$SWEEP_TMP/sweep/"* "$SWEEP_LOGS/"; }; then
+    say "the sweep's logs could not be copied: they are in $SWEEP_TMP/sweep"
+  else
+    rm -rf "${SWEEP_TMP:?}"
+  fi
+  SWEEP_TMP=''
+}
+
+# sweep_steps RECORD: one line a step, from the lines sweep.sh prints for it: `NAME ran`, `NAME red N` or `NAME skipped WHY`.
+# The first line it prints is the commit's, which is passed over.
+sweep_steps() {
+  awk '!on { if ($0 == "== the output of ci/sweep/sweep.sh") on = 1; next }
+       !past { past = 1; next }
+       /^[a-z0-9-]+ exit [0-9]+/ { n = $3; sub(/:.*/, "", n); if (n == "0") print $1, "ran"; else print $1, "red", n; next }
+       /^[a-z0-9-]+ SKIPPED: / { name = $1; sub(/^[a-z0-9-]+ SKIPPED: /, ""); print name, "skipped", $0 }' "$1"
+}
+
+# sweep_summary RECORD STATUS TOOK: the record's summary. 0 where the sweep ran steps, exited 0 and none differs. It runs in a
+# subshell: its output is turned into a file, and a signal's words are for the terminal.
+sweep_summary() {
+  red=0 ran=0 unshown=''
+  sweep_steps "$1" > "$WORK/steps"
+  echo "== summary"
+  while IFS=' ' read -r name what rest; do
+    case $what in
+      ran) ran=$((ran + 1)); echo "$name: as expected" ;;
+      red)
+        red=$((red + 1))
+        if [ -f "$SWEEP_LOGS/$name.log" ]; then echo "$name: differs (exit $rest); its log: $SWEEP_LOGS/$name.log"
+        else echo "$name: differs (exit $rest); the sweep's output above says why"
+        fi ;;
+      skipped)
+        echo "$name: SKIPPED, not shown: $rest"
+        printf "the sweep's step %s: SKIPPED: %s\n" "$name" "$rest" >> "$WORK/not-run"
+        [ "$name" = linux-check ] || unshown="${unshown:+$unshown, }$name" ;;
+    esac
+  done < "$WORK/steps"
+  # A step that passed may hold a test that did not run.
+  for f in "$SWEEP_LOGS"/*.log; do
+    [ ! -f "$f" ] || { name=${f##*/}; grep '^SKIPPED' "$f" | sed "s/^/inside ${name%.log}, not shown: /"; }
+  done
+  echo "took: $3 seconds"
+  if [ "$2" != 0 ] && [ "$red" = 0 ]; then echo "the sweep: differs: it exited $2, and no step says why"
+  elif [ "$ran$red" = 00 ]; then echo "the sweep: differs: no step of it ran"
+  elif [ "$red" != 0 ]; then echo "$red of its steps differ"
+  elif [ -n "$unshown" ]; then echo "no step differs; not shown: $unshown"
+  else echo "every step as expected, or to see"
+  fi
+  [ "$2" = 0 ] && [ "$red" = 0 ] && [ "$ran" != 0 ]
+}
+
+# full_sweep: sh ci/sweep/sweep.sh on the checkout, with nobody and nothing on its input. What it prints goes to the terminal
+# and, as it comes, to its own record. 0 where no step differs, 1 where one does, 2 where it could not start.
+full_sweep() {
+  log=$RECORDS/sweep-$STAMP.log
+  SWEEP_LOGS=$RECORDS/steps-of-sweep-$STAMP
+  ( umask 077; : > "$log" ) || return 2
+  # A short name: the tests bind Unix sockets below it, and a socket's path has about 100 bytes.
+  SWEEP_TMP=$(mktemp -d /tmp/hs.XXXXXX) || { SWEEP_TMP=''; return 2; }
+  awake=''
+  ! command -v caffeinate > /dev/null 2>&1 || awake="caffeinate -i"
+  say "nobody is needed; its time is $(sweep_time)"
+  say "its output, as it comes, is in $log"
+  (
+    echo "the full sweep, with nobody"
+    echo "commit of this checkout: $HEAD_COMMIT"
+    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "== the output of ci/sweep/sweep.sh"
+  ) >> "$log"
+  start=$(date +%s)
+  rm -f "$WORK/sweep.rc"
+  # tee ignores the signals: it ends when the sweep, which ends on them, has cleaned up and closed its output.
+  {
+    (
+      cd "$ROOT" || exit 2
+      if [ "${START_LC_ALL+set}" = set ]; then LC_ALL=$START_LC_ALL; export LC_ALL; else unset LC_ALL; fi
+      TMPDIR=$SWEEP_TMP
+      export TMPDIR
+      $awake sh ci/sweep/sweep.sh
+    )
+    echo "$?" > "$WORK/sweep.rc"
+  } < /dev/null 2>&1 | ( trap '' HUP INT TERM; exec tee -a "$log" )
+  took=$(($(date +%s) - start))
+  status=$(cat "$WORK/sweep.rc" 2> /dev/null)
+  keep_sweep_logs
+  ( sweep_summary "$log" "${status:-unknown}" "$took" ) > "$WORK/summary"
+  result=$?
+  cat "$WORK/summary" >> "$log"
+  cat "$WORK/summary"
+  return "$result"
+}
+
 finish_record() {
   say ""
   say "== result"
@@ -630,6 +768,7 @@ interrupted() {
   say "INTERRUPTED${NOW:+ in: $NOW}"
   printf '%s: interrupted; what came after it did not run\n' "${NOW:-the session}" >> "$WORK/not-run"
   FAILS=$((FAILS + 1))
+  keep_sweep_logs
   finish_record
   leave 1
 }
@@ -876,6 +1015,10 @@ if [ -n "$(left)" ]; then
   say ""
   say "== the undo of what is left"
   undo_unattended
+fi
+# Last: nobody is needed any more, and nothing of a part is built, signed or installed that it could disturb.
+if owed sweep; then
+  part "the full sweep" sweep full_sweep
 fi
 
 finish_record

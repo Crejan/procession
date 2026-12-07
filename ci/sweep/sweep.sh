@@ -5,7 +5,9 @@
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
 #                                          clippy and the clippy sets below, the Linux check, ci/linux's tests, the
-#                                          tests of the Mac package's scripts and every flow test of a hand script
+#                                          tests of the Mac package's scripts and every flow test of a hand script. On a
+#                                          Mac the hand session at a release candidate runs it, last and with nobody
+#                                          (ci/hand-test/session.sh, which reads the line each step prints here)
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
@@ -60,7 +62,8 @@
 #
 # The p-reserve engine tests (the step reserve-engine) need `restic` on the PATH, and their SFTP tests an `sshd` at
 # /usr/sbin/sshd or /usr/bin/sshd (the PATH is not searched for it), `ssh`, `ssh-keygen`, `ssh-agent` and a local TCP
-# port. A missing `restic` fails the step; so does a missing `sshd` on Linux, and the step's log says why. On a Mac the
+# port. A missing `restic` fails the step on Linux, and on a Mac, where none is installed with the system, the step says
+# SKIPPED; a missing `sshd` fails it on Linux, and the step's log says why. On a Mac the
 # SFTP tests that cannot start an `sshd` say SKIPPED and pass. p-ledge's login test, in the step test, needs the same
 # `sshd`, `ssh`, `ssh-keygen`, a local TCP port and $USER: on Linux it fails without an `sshd`, on a Mac it says SKIPPED.
 #
@@ -165,6 +168,13 @@ reserve_skip=
 reserve_engine() {
   env $strict cargo test -p p-reserve-core -p p-reserve --offline --no-fail-fast \
     --features p-reserve-core/testing,p-reserve/engine-tests -- $reserve_skip
+}
+reserve_step() {
+  if [ "$(uname -s)" = Darwin ] && ! command -v restic > /dev/null 2>&1; then
+    echo "reserve-engine SKIPPED: restic is not on the PATH"
+  else
+    run reserve-engine "$tests" reserve_engine
+  fi
 }
 
 # clippy_sets [CRATES]: the sets of ci/clippy-sets.txt but those in skip_sets; of the named crates only, if any are named.
@@ -306,7 +316,7 @@ if [ -z "$since" ]; then
   format_check
   run build '^error' cargo build --workspace --offline --all-targets --features p-layer/service-tests
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features p-layer/service-tests
-  run reserve-engine "$tests" reserve_engine
+  reserve_step
   apps_checks
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
   clippy_sets
@@ -375,7 +385,7 @@ else
         case " $linux_only " in *" $c "*) lx="$lx $c" ;; esac
       done
       run test "$tests" env $strict cargo test $p --offline --no-fail-fast $feats
-      case "$changed " in *" p-reserve-core "*|*" p-reserve "*) run reserve-engine "$tests" reserve_engine ;; esac
+      case "$changed " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
       run clippy "$lints" cargo clippy $p --offline --all-targets $feats -- -D warnings
       clippy_sets $changed
       linux_check $lx

@@ -4,7 +4,8 @@
 # what it skips, the order of the parts, that it never removes the package while a part's keys are left, what it writes
 # down and leaves; and, against the real scripts, that each option it passes is one they have and each line it reads is
 # one they write. And session_names_a_work_directory_left: where a work directory of a hand script is there, the session's
-# last lines name it with the command that removes it.
+# last lines name it with the command that removes it. The full sweep is a stand-in that prints as sweep.sh does:
+# session_runs_the_full_sweep_last_and_never_counts_a_red_or_skipped_step_as_shown.
 #   sh ci/hand-test/tests/session-test.sh
 set -u
 LC_ALL=C
@@ -13,6 +14,7 @@ export LC_ALL
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../.." && pwd -P) || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/session-test.XXXXXX") || exit 2
+. "$HERE/time-limit.sh" || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 
 FAILS=0
@@ -28,7 +30,7 @@ mkdir -p "$REPO/ci/hand-test" "$STUBS" "$T/tmp" || exit 2
 cp "$ROOT/ci/hand-test/session.sh" "$REPO/ci/hand-test/"
 PH=$REPO/crates/p-ledge/mac/hand-test RH=$REPO/crates/p-reserve/mac/hand-test
 mkdir -p "$PH" "$RH" "$REPO/crates/p-ledge/mac/dialog/window" "$REPO/crates/p-ledge/mac/src" "$REPO/crates/p-ledge/src" \
-  "$REPO/crates/p-ledge/doc" "$REPO/crates/p-reserve-core/src" "$REPO/ci/package" "$REPO/mac/apps/Sources/AppFrame" || exit 2
+  "$REPO/crates/p-ledge/doc" "$REPO/crates/p-reserve-core/src" "$REPO/ci/package" "$REPO/ci/sweep" "$REPO/mac/apps/Sources/AppFrame" || exit 2
 echo one > "$REPO/mac/apps/Sources/AppFrame/Frame.swift"
 cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$ROOT/crates/p-ledge/mac/hand-test/bundle-facts.pl" "$PH/"
 echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
@@ -117,6 +119,33 @@ part "$RH/sftp-run.sh" sftp
 part "$PH/bound-run.sh" bound
 part "$RH/first-backup-run.sh" first-backup
 
+# The stand-in for the sweep: the lines sweep.sh prints, and a log a step under TMPDIR/sweep. Files in HOME choose a red step,
+# skipped steps, or a Ctrl-C while it runs (INT to its process group, which is the session's).
+cat > "$REPO/ci/sweep/sweep.sh" <<'STUB'
+#!/bin/sh
+echo "sweep args=$# TMPDIR=$TMPDIR LC_ALL=${LC_ALL-unset} stdin=$(wc -c | tr -d ' ')" >> "$CALLS"
+out=$TMPDIR/sweep
+mkdir -p "$out" || exit 2
+echo "1234567 exit 9 is the commit's subject, no step"
+date
+failed=0
+step() { echo "log of $1" > "$out/$1.log"; echo "$1 exit $2"; [ "$2" = 0 ] || failed=1; }
+step fmt 0
+if [ -e "$HOME/sweep-int" ]; then
+  trap 'exit 130' INT
+  echo "half a log" > "$out/build.log"
+  kill -INT 0
+  sleep 5
+  exit 130
+fi
+if [ -e "$HOME/sweep-red" ]; then step test 101; echo "      1 test x ... FAILED"; else step test 0; fi
+echo "SKIPPED the checks of a stand-in" >> "$out/test.log"
+if [ -e "$HOME/sweep-no-restic" ]; then echo "reserve-engine SKIPPED: restic is not on the PATH"; else step reserve-engine 0; fi
+[ ! -e "$HOME/sweep-no-target" ] || echo "linux-check SKIPPED: the target is not installed"
+step flow-ci-session 0
+exit $failed
+STUB
+
 g() { git -C "$REPO" -c user.email=t@example.org -c user.name=t "$@"; }
 commit() { g add -A && g commit -q -m "$1" && g tag -f release-test > /dev/null; }
 g init -q . && commit one || exit 2
@@ -124,7 +153,9 @@ g init -q . && commit one || exit 2
 # -- the stand-ins for the tools -------------------------------------------------------------------------------------------------
 mkdir "$STUBS/bin" || exit 2
 tool() { printf '#!/bin/sh\n%s\n' "$2" > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/$1"; }
-for name in cargo make; do tool "$name" "echo \"$name \$*\" >> \"\$CALLS\""; done
+# cargo is also asked for the versions of rustfmt and clippy, before anything runs: no call to write down.
+for name in cargo make; do tool "$name" "[ \"\${2:-}\" = --version ] || echo \"$name \$*\" >> \"\$CALLS\""; done
+tool caffeinate 'echo "caffeinate $1" >> "$CALLS"; shift; exec "$@"'
 for name in swiftc codesign swift pbcopy pbpaste; do tool "$name" 'exit 0'; done
 tool sudo 'echo "sudo $*" >> "$CALLS"'
 tool pgrep 'exit 1'
@@ -177,13 +208,16 @@ record() { tail -n 1 "$T/out"; }
 
 # -- a first session: everything is owed --------------------------------------------------------------------------------------------
 fresh
+LC_ALL=POSIX
 session "$T/yes"
+LC_ALL=C
 check "a first session goes through" '[ "$RC" = 0 ] || { cat "$T/out"; false; }'
 check "what needs nobody, then the person's block in the designer's order, then the checks" \
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "package --phase app" \
     "setup --tag release-test --bundle" \
-    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check"'
+    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check" \
+    "sweep args=0"'
 check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
 check "the second candidate's parts are not run" '! ran helper sftp bound'
@@ -193,6 +227,63 @@ check "the record names neither the team nor the identity" '! grep -qE "ABCDE123
 check "nothing is left in the temporary directory" '[ -z "$(ls "$T/tmp")" ]'
 check "with no value of the build scripts and no kept file, the profile is the one in Downloads" \
   'called "--holder-profile $HOME_DIR/Downloads/holder.provisionprofile"'
+
+# -- the full sweep ----------------------------------------------------------------------------------------------------------------
+# The first session has covered everything, so from here a change that is no person's property owes the sweep alone.
+NAME=session_runs_the_full_sweep_last_and_never_counts_a_red_or_skipped_step_as_shown
+# its_tmp: the temporary directory the stand-in sweep was given. its_record: the newest record of the sweep itself.
+its_tmp() { sed -n 's/^sweep .* TMPDIR=\([^ ]*\) .*/\1/p' "$CALLS"; }
+its_record() { ls "$RECORDS"/sweep-*.log | tail -n 1; }
+listed() { session "$T/yes" --list; grep -q "$1 *the full sweep on this Mac" "$T/out"; }
+change() { echo more >> "$REPO/ci/neutral" && commit neutral; }
+# chosen FILE: the next sessions' stand-in sweep goes that way, and no other.
+chosen() { rm -f "${HOME_DIR:?}"/sweep-*; : > "$HOME_DIR/$1"; }
+
+check "$NAME: with nothing on its input, the starting locale, awake, and a short temporary directory that is then gone" \
+  'grep -q "^sweep args=0 TMPDIR=/tmp/hs\.[^ ]* LC_ALL=POSIX stdin=0$" "$CALLS" && called "caffeinate -i" \
+    && [ -n "$(its_tmp)" ] && [ ! -e "$(its_tmp)" ] || { cat "$T/out" "$CALLS"; false; }'
+check "$NAME: each step is in the records, a test that skipped itself is named, and the logs are kept" \
+  'grep -q "| flow-ci-session: as expected" "$(record)" && grep -qx "inside test, not shown: SKIPPED the checks of a stand-in" "$(its_record)" \
+    && ls "$RECORDS"/steps-of-sweep-*/test.log > /dev/null && ! grep -q "^1234567: " "$(its_record)" || { cat "$T/out"; false; }'
+check "$NAME: a clean run covers it" 'listed covered || { cat "$T/out"; false; }'
+echo words > "$REPO/crates/p-ledge/doc/page.md" && commit page
+check "$NAME: a changed .md asks for nothing" 'listed covered || { cat "$T/out"; false; }'
+change
+check "$NAME: any other change owes it, with no minute of a person and the time of the record" \
+  'listed owed && grep -q "A person is needed for nothing" "$T/out" \
+    && grep -q "needs 0 minutes of a person.*unattended time is about [0-9]* minutes, as in sweep-" "$T/out" || { cat "$T/out"; false; }'
+
+chosen sweep-red
+session "$T/yes"
+check "$NAME: a red step is named with its log, and the session ends its record" \
+  '[ "$RC" = 1 ] && grep -q "the full sweep: DIFFERS" "$(record)" && grep -q "nothing of a part is left" "$(record)" \
+    && log=$(sed -n "s/^test: differs (exit 101); its log: //p" "$(its_record)") && [ -f "$log" ] && grep -qF "its log: $log" "$(record)" \
+    || { cat "$T/out"; false; }'
+check "$NAME: a red run covers nothing" 'listed owed || { cat "$T/out"; false; }'
+
+chosen sweep-no-restic
+session "$T/yes"
+check "$NAME: a skipped step is said with its reason under what is not shown" \
+  '[ "$RC" = 0 ] && sed -n "/^not shown:\$/,\$p" "$(record)" | grep -q "step reserve-engine: SKIPPED: restic is not on the PATH" \
+    && grep -qx "no step differs; not shown: reserve-engine" "$(its_record)" || { cat "$T/out"; false; }'
+check "$NAME: and the sweep stays owed" 'listed owed || { cat "$T/out"; false; }'
+
+# Ctrl-C while it runs: the session in a process group of its own, which the stand-in signals.
+chosen sweep-int
+: > "$CALLS"
+sleep 1
+(ulimit -t 60; ulimit -f 20000
+ HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$T/yes SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
+   time_limit 120 sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
+RC=$?
+check "$NAME: a Ctrl-C in it is said at the terminal, its logs are kept and its temporary directory is gone" \
+  '[ "$RC" = 1 ] && grep -q "^INTERRUPTED in: the full sweep" "$T/out" && [ -f "$(record)" ] && [ -n "$(its_tmp)" ] && [ ! -e "$(its_tmp)" ] \
+    && grep -q "half a log" "$RECORDS"/steps-of-sweep-*/build.log && listed owed || { echo "exit $RC"; cat "$T/out"; false; }'
+
+chosen sweep-no-target
+session "$T/yes"
+check "$NAME: linux-check alone skipped is said and leaves it covered" \
+  '[ "$RC" = 0 ] && grep -q "step linux-check: SKIPPED" "$(record)" && listed covered || { cat "$T/out"; false; }'
 
 # The build scripts' value comes before the kept path, and both before the file in Downloads.
 fresh
@@ -413,6 +504,10 @@ writes "$PR/helper-run.sh" 'WORK%/}/preserve-helper-hand-test'
 writes "$PR/sftp-run.sh" 'WORK%/}/preserve-sftp-hand-test'
 writes "$PL/bound-run.sh" 'WORK%/}/pledge-bound-hand-test'
 writes "$PR/first-backup-run.sh" 'WORK=${tmp%/}/preserve-first-backup-hand-test'
+writes "ci/sweep/sweep.sh" 'echo "$name exit $rc"'
+writes "ci/sweep/sweep.sh" 'echo "reserve-engine SKIPPED: '
+writes "ci/sweep/sweep.sh" 'echo "linux-check SKIPPED: '
+writes "ci/sweep/sweep.sh" 'git log --oneline -1'
 ok "the lines the driver reads were looked for in the real scripts"
 
 if [ "$FAILS" = 0 ]; then echo "session-test: all as expected"; exit 0; fi

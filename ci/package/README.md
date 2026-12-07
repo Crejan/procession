@@ -124,7 +124,8 @@ not run on a Mac yet. The engine's tests are
 not in the workspace tests: they are the step `reserve-engine` of `ci/sweep` and
 `ci/linux`, and `build-in-container.sh` runs them before it packages the Linux
 archive. `build-mac.sh` does not run them: on a Mac they run in the full sweep
-(`sh ci/sweep/sweep.sh`), before a rollout. `package.sh` run on its own runs no
+(`sh ci/sweep/sweep.sh`), which the hand session at a release candidate runs
+(`ci/hand-test/README.md`), where `restic` is on the `PATH`. `package.sh` run on its own runs no
 test. Each build is
 `cargo build --release --locked -p <package> --bin <binary>`, with
 `PROBE_BUILT_FROM` set to the commit, which `probe`, `page --version`,
