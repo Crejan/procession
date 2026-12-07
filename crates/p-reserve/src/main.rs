@@ -51,7 +51,7 @@ const VERBS: &[Verb] = &[
     Verb {
         name: "target-from-site",
         summary: "on a Mac: take the site's backup target; its repository password is made and shown once",
-        implemented: true,
+        implemented: cfg!(target_os = "macos"),
     },
 ];
 
