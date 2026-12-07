@@ -118,36 +118,33 @@ fn emit<T: Serialize>(out: &mut impl Write, kind: &'static str, body: T) -> std:
 }
 
 /// The configuration and the books (the ledger and the markers) of one writing job's process.
-struct Session {
-    config: Config,
-    books: Books,
+pub(crate) struct Session {
+    pub(crate) config: Config,
+    pub(crate) books: Books,
 }
 
 impl Session {
     /// Load the configuration, make sure the ledger can be written before anything is backed up, and turn the
     /// markers of jobs that never ended into `interrupted` entries.
-    fn open(options: &Options) -> Result<Session, Failure> {
-        let config = Config::load(&options.config)
+    pub(crate) fn open(config: &std::path::Path, ledger: Option<&std::path::Path>) -> Result<Session, Failure> {
+        let config = Config::load(config)
             .map_err(|e| plain(e.to_string()))?
-            .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
-        let books = open_books(&config, options.ledger.as_deref())?;
+            .ok_or_else(|| plain(format!("{} does not exist", config.display())))?;
+        let books = open_books(&config, ledger)?;
         books.recover().map_err(|e| plain(e.to_string()))?;
         Ok(Session { config, books })
     }
 
-    fn job(&self, kind: JobKind, pairs: Vec<Pair>) -> Job {
+    pub(crate) fn job(&self, kind: JobKind, pairs: Vec<Pair>) -> Job {
         let started = SystemTime::now();
         let millis = started.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        Job {
-            id: format!(
-                "{}-{millis}-{}",
-                if kind == JobKind::Backup { "run" } else { "reprovision" },
-                std::process::id()
-            ),
-            kind,
-            pairs,
-            started,
-        }
+        let name = match kind {
+            JobKind::Backup => "run",
+            JobKind::Prune => "prune",
+            JobKind::Check => "check",
+            JobKind::Reprovision => "reprovision",
+        };
+        Job { id: format!("{name}-{millis}-{}", std::process::id()), kind, pairs, started }
     }
 }
 
@@ -218,7 +215,7 @@ fn backups(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Res
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
-    let session = Session::open(options)?;
+    let session = Session::open(&options.config, options.ledger.as_deref())?;
     if session.config.pair.is_empty() {
         return Err(plain("the configuration declares no [[pair]]: there is nothing to back up"));
     }
@@ -301,7 +298,7 @@ fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
     let name = options.target.as_deref().unwrap_or_default();
-    let session = Session::open(options)?;
+    let session = Session::open(&options.config, options.ledger.as_deref())?;
     let target = session.config.target(name).ok_or_else(|| {
         plain(format!("no target called {:?} in the configuration", p_reserve_core::text::shown(name)))
     })?;

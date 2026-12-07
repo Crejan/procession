@@ -122,7 +122,8 @@ fn the_catalog_marks_health_as_implemented_and_forget_is_not_a_verb() {
     let verbs = json["verbs"].as_array().unwrap();
     let find = |name: &str| verbs.iter().find(|v| v["name"] == name);
     assert_eq!(find("health").unwrap()["implemented"], true);
-    assert_eq!(find("prune").unwrap()["implemented"], false);
+    assert_eq!(find("status").unwrap()["implemented"], false);
+    assert!(find("prune").is_some() && find("check").is_some() && find("verify").is_some());
     assert!(find("run").is_some() && find("reprovision").is_some());
     for gone in ["forget", "unlock", "mount", "unmount"] {
         assert!(find(gone).is_none(), "{gone}");

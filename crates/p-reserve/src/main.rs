@@ -1,10 +1,11 @@
 //! `preserve`: the command line of p-reserve.
 //!
-//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision` and
-//! `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
+//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision`, `prune`,
+//! `check`, `verify` and `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
 
 mod config;
 mod health;
+mod maintain;
 mod repo;
 mod serve;
 mod write;
@@ -34,9 +35,9 @@ const VERBS: &[Verb] = &[
     Verb { name: "snapshots", summary: "list the snapshots of a target", implemented: repo::HAS_ENGINE },
     Verb { name: "ls", summary: "list a directory of a snapshot", implemented: repo::HAS_ENGINE },
     Verb { name: "restore", summary: "restore a file or a directory of a snapshot", implemented: repo::HAS_ENGINE },
-    Verb { name: "prune", summary: "forget by the retention policy, then prune", implemented: false },
-    Verb { name: "check", summary: "verify the repository", implemented: false },
-    Verb { name: "verify", summary: "restore a sample and compare it with its source", implemented: false },
+    Verb { name: "prune", summary: "forget by the retention policy, then prune", implemented: repo::HAS_ENGINE },
+    Verb { name: "check", summary: "verify the repository", implemented: repo::HAS_ENGINE },
+    Verb { name: "verify", summary: "restore a sample and compare it with its source", implemented: repo::HAS_ENGINE },
     Verb {
         name: "reprovision",
         summary: "initialise a repository only when it is proven absent",
@@ -77,6 +78,10 @@ fn run_write(verb: write::Verb, args: &[&str]) -> ExitCode {
     ExitCode::from(write::run(verb, args, &mut std::io::stdout().lock(), &mut std::io::stderr().lock()))
 }
 
+fn run_maintain(verb: maintain::Verb, args: &[&str]) -> ExitCode {
+    ExitCode::from(maintain::run(verb, args, &mut std::io::stdout().lock(), &mut std::io::stderr().lock()))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -105,6 +110,9 @@ fn main() -> ExitCode {
         ["restore", rest @ ..] => run_repo(repo::Verb::Restore, rest),
         ["run", rest @ ..] => run_write(write::Verb::Run, rest),
         ["reprovision", rest @ ..] => run_write(write::Verb::Reprovision, rest),
+        ["prune", rest @ ..] => run_maintain(maintain::Verb::Prune, rest),
+        ["check", rest @ ..] => run_maintain(maintain::Verb::Check, rest),
+        ["verify", rest @ ..] => run_maintain(maintain::Verb::Verify, rest),
         ["serve", rest @ ..] => ExitCode::from(serve::run(rest)),
         [verb, ..] if VERBS.iter().any(|known| known.name == *verb) => {
             eprintln!("preserve {verb}: not implemented yet");

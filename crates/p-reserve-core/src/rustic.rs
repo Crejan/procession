@@ -3,8 +3,9 @@
 //!
 //! Opening takes the repository's location (a local path, or a `rustic_backend` scheme with its options) and
 //! the password, which the caller reads from a 0600 file or the key store; this module never sees where it
-//! came from. What writes: [`Engine::backup`] stores a snapshot of a tree, and [`reprovision`] initialises
-//! a repository that is proven absent. Nothing else here writes to a repository.
+//! came from. What writes: [`Engine::backup`] stores a snapshot of a tree, [`reprovision`] initialises
+//! a repository that is proven absent, and [`Engine::prune`] forgets snapshots by a policy and prunes. Nothing else
+//! here writes to a repository.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -15,14 +16,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use rustic_backend::BackendOptions;
+use rustic_core::jiff::{Span, Zoned};
 use rustic_core::repofile::{Node as RepoNode, NodeType};
 use rustic_core::{
-    BackupOptions, ConfigOptions, Credentials, FileType, IndexedFullStatus, KeyOptions, LocalDestination, LsOptions,
-    PathList, ReadBackend, Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError,
+    BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, ForgetGroups, Grouped, IndexedFullStatus,
+    KeepOptions, KeyOptions, LocalDestination, LsOptions, PathList, PruneOptions, ReadBackend, ReadSubsetOption,
+    Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError, SnapshotGroupCriterion,
     SnapshotOptions,
 };
 
-use crate::engine::{BackupSummary, Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
+use crate::engine::{
+    BackupSummary, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreSummary, Retention, Snapshot,
+};
 use crate::outcome::Outcome;
 use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
 
@@ -233,6 +238,87 @@ impl Engine for RusticEngine {
             files: summary.total_files_processed,
         })
     }
+
+    fn prune(&self, retention: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {
+        if retention.is_empty() {
+            return Err(fail(Outcome::Failed, "no retention policy is set: nothing is forgotten without one"));
+        }
+        if retention.has_zero() {
+            return Err(fail(Outcome::Failed, "a retention rule of 0 would keep nothing of what it governs"));
+        }
+        let keep = keep_options(retention)?;
+        let snapshots = self.repo.get_all_snapshots().map_err(|e| named(&e))?;
+        // by host and path (not by label or tag): the snapshots of one tree are one history
+        let criterion = SnapshotGroupCriterion::default();
+        let groups = ForgetGroups::from_grouped_snapshots_with_retention(
+            Grouped::from_items(snapshots, criterion),
+            &keep,
+            &Zoned::now(),
+        )
+        .map_err(|e| named(&e))?;
+        let mut forgotten = Vec::new();
+        let mut kept = 0;
+        for group in groups.0 {
+            for item in group.items {
+                if item.keep {
+                    kept += 1;
+                } else {
+                    forgotten.push((item.snapshot.time.timestamp(), item.snapshot.id));
+                }
+            }
+        }
+        forgotten.sort_by_key(|(time, _)| *time);
+        let ids: Vec<_> = forgotten.into_iter().map(|(_, id)| id).collect();
+        let listed: Vec<String> = ids.iter().map(|id| id.to_hex().to_string()).collect();
+        if dry_run {
+            return Ok(PruneSummary { forgotten: listed, kept, reclaimable_bytes: 0, dry_run: true });
+        }
+        if !ids.is_empty() {
+            self.repo.delete_snapshots(&ids).map_err(|e| named(&e))?;
+        }
+        // rustic's own default: what no snapshot uses is marked first and removed by a later prune, a day on
+        let options = PruneOptions::default().keep_marked(Span::new().hours(23));
+        let plan = self.repo.prune_plan(&options).map_err(|e| named(&e))?;
+        let reclaimable_bytes = plan.stats.size_sum().unused;
+        self.repo.prune(&options, plan).map_err(|e| named(&e))?;
+        Ok(PruneSummary { forgotten: listed, kept, reclaimable_bytes, dry_run: false })
+    }
+
+    fn check(&self, read_subset: Option<(u32, u32)>) -> Result<CheckSummary, EngineError> {
+        let mut options = CheckOptions::default();
+        if let Some((n, m)) = read_subset {
+            if m == 0 || n == 0 || n > m {
+                return Err(fail(Outcome::Failed, "a read subset is n of m with 1 <= n <= m"));
+            }
+            // rustic counts its parts from 0
+            options = options.read_data(true).read_data_subset(ReadSubsetOption::IdSubSet((n - 1, m)));
+        }
+        let results = self.repo.check(options).map_err(|e| named(&e))?;
+        let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+        for (level, finding) in results.0 {
+            let text = crate::text::for_log(&finding.to_string());
+            // the level's type is not exported by rustic_core: its name is
+            if format!("{level:?}") == "Error" { errors.push(text) } else { warnings.push(text) }
+        }
+        Ok(CheckSummary { errors, warnings, read_subset })
+    }
+}
+
+/// The rules of a policy as rustic's `KeepOptions`.
+fn keep_options(retention: &Retention) -> Result<KeepOptions, EngineError> {
+    let count = |n: Option<u32>| n.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+    let mut keep = KeepOptions::default()
+        .keep_last(count(retention.keep_last))
+        .keep_hourly(count(retention.keep_hourly))
+        .keep_daily(count(retention.keep_daily))
+        .keep_weekly(count(retention.keep_weekly))
+        .keep_monthly(count(retention.keep_monthly))
+        .keep_yearly(count(retention.keep_yearly));
+    if let Some(days) = retention.keep_within_days {
+        let span = Span::new().try_days(i64::from(days)).map_err(|e| fail(Outcome::Failed, e.to_string()))?;
+        keep = keep.keep_within(Some(span));
+    }
+    Ok(keep)
 }
 
 /// What [`reprovision`] found and did.
@@ -778,5 +864,201 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// Bytes that do not compress and differ per `salt`.
+    fn noise(len: usize, salt: u64) -> Vec<u8> {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    fn reopen(repo: &Path) -> RusticEngine {
+        RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap()
+    }
+
+    /// `n` snapshots of one tree, oldest first. The first holds a file of its own (`old.bin`) that the rest do not.
+    fn history(root: &Path, n: usize) -> (PathBuf, PathBuf, Vec<String>) {
+        let (repo, _) = made(root);
+        let source = root.join("tree");
+        mkdir(&source).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..n {
+            if i == 0 {
+                put(source.join("old.bin"), noise(1 << 20, 1)).unwrap();
+            } else if i == 1 {
+                fs::remove_file(source.join("old.bin")).unwrap();
+                put(source.join("kept.bin"), noise(1 << 20, 2)).unwrap();
+            }
+            put(source.join("note.txt"), format!("revision {i}\n")).unwrap();
+            ids.push(reopen(&repo).backup(&source, &["home".to_owned()]).unwrap().snapshot);
+        }
+        (repo, source, ids)
+    }
+
+    #[test]
+    fn a_prune_forgets_by_the_policy_keeps_the_newest_and_what_stays_restores_and_checks_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, source, ids) = history(&root, 4);
+        let policy = Retention { keep_last: Some(2), ..Retention::default() };
+
+        // a policy that is none, or keeps nothing of a rule, changes nothing
+        let before = tree_listing(&repo);
+        for refused in [Retention::default(), Retention { keep_daily: Some(0), ..policy }] {
+            assert_eq!(reopen(&repo).prune(&refused, false).unwrap_err().outcome, Outcome::Failed);
+        }
+        // and a dry run says what it would do and changes nothing
+        let dry = reopen(&repo).prune(&policy, true).unwrap();
+        assert_eq!((dry.forgotten.clone(), dry.kept, dry.dry_run), (ids[..2].to_vec(), 2, true));
+        assert_eq!(tree_listing(&repo), before);
+
+        let done = reopen(&repo).prune(&policy, false).unwrap();
+        assert_eq!(done.forgotten, ids[..2].to_vec());
+        assert_eq!(done.kept, 2);
+        assert!(done.reclaimable_bytes >= 1 << 20, "the file only the first snapshots held: {done:?}");
+
+        let engine = reopen(&repo);
+        let left: Vec<String> = engine.snapshots().unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(left, ids[2..].to_vec(), "the newest are what is kept");
+        let into = root.join("restored");
+        engine.restore("latest", source.to_str().unwrap(), &into).unwrap();
+        assert_eq!(fs::read(into.join("note.txt")).unwrap(), b"revision 3\n");
+        assert!(fs::read(into.join("kept.bin")).unwrap() == noise(1 << 20, 2));
+        let checked = engine.check(Some((1, 1))).unwrap();
+        assert!(checked.sound(), "{checked:?}");
+
+        // the same policy again has nothing more to forget
+        let again = reopen(&repo).prune(&policy, false).unwrap();
+        assert_eq!((again.forgotten.len(), again.kept), (0, 2));
+    }
+
+    #[test]
+    fn a_policy_is_applied_to_each_tree_on_its_own_so_one_tree_cannot_use_up_anothers_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _) = made(&root);
+        let mut newest = Vec::new();
+        for name in ["one", "two"] {
+            let tree = root.join(name);
+            mkdir(&tree).unwrap();
+            for i in 0..3 {
+                put(tree.join("f.txt"), format!("{name} {i}")).unwrap();
+                newest.push(reopen(&repo).backup(&tree, &[name.to_owned()]).unwrap().snapshot);
+            }
+        }
+        let done = reopen(&repo).prune(&Retention { keep_last: Some(1), ..Retention::default() }, false).unwrap();
+        assert_eq!((done.forgotten.len(), done.kept), (4, 2));
+        let left: Vec<String> = reopen(&repo).snapshots().unwrap().into_iter().map(|s| s.id).collect();
+        assert!(left.contains(&newest[2]) && left.contains(&newest[5]) && left.len() == 2, "{left:?}");
+    }
+
+    /// The data packs of a repository, as files.
+    fn packs(repo: &Path) -> Vec<PathBuf> {
+        tree_listing(&repo.join("data")).into_iter().map(|(path, _)| path).collect()
+    }
+
+    #[test]
+    fn a_check_that_reads_the_data_finds_a_pack_damaged_in_place_and_the_parts_together_cover_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _, _) = history(&root, 3);
+        let engine = reopen(&repo);
+        for subset in [None, Some((1, 1)), Some((1, 3)), Some((2, 3)), Some((3, 3))] {
+            let summary = engine.check(subset).unwrap();
+            assert!(summary.sound(), "{subset:?}: {summary:?}");
+            assert_eq!(summary.read_subset, subset);
+        }
+        assert_eq!(engine.check(Some((0, 3))).unwrap_err().outcome, Outcome::Failed);
+        assert_eq!(engine.check(Some((4, 3))).unwrap_err().outcome, Outcome::Failed);
+
+        // a byte flipped in the middle of the largest pack, which holds file data and no tree: same size, and the
+        // trees that the structure check reads are whole
+        let largest = packs(&repo).into_iter().max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
+        let mut bytes = fs::read(&largest).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        fs::write(&largest, bytes).unwrap();
+        let engine = reopen(&repo);
+        assert!(engine.check(None).unwrap().sound(), "a check of the structure does not read the data");
+        let whole = engine.check(Some((1, 1))).unwrap();
+        assert!(!whole.sound() && !whole.errors.is_empty(), "{whole:?}");
+        let found_by_parts = (1..=3).filter(|n| !engine.check(Some((*n, 3))).unwrap().sound()).count();
+        assert!(found_by_parts >= 1, "at least one of the parts reads a damaged pack");
+    }
+
+    #[test]
+    fn the_restore_test_compares_a_file_by_hash_skips_what_changed_since_and_fails_what_differs() {
+        use crate::verify::{Verdict, verify_source};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _) = made(&root);
+        let source = root.join("tree");
+        mkdir_all(source.join("d")).unwrap();
+        put(source.join("a.txt"), "hello\n").unwrap();
+        put(source.join("d/b.bin"), noise(300_000, 7)).unwrap();
+        reopen(&repo).backup(&source, &["home".to_owned()]).unwrap();
+        let engine = reopen(&repo);
+
+        // no snapshot of another source, and none of another path
+        let missing = verify_source(&engine, "other", &source, 0).unwrap();
+        assert!(matches!(missing, Verdict::Failed(_)), "{missing:?}");
+        // every seed lands on a file, and the file is the source's
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..4 {
+            match verify_source(&engine, "home", &source, seed).unwrap() {
+                Verdict::Verified { path, bytes, .. } => {
+                    assert_eq!(bytes, fs::metadata(source.join(&path)).unwrap().len());
+                    seen.insert(path);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(seen.len(), 2, "the seed moves the sample over the files: {seen:?}");
+
+        // a file edited since the backup proves nothing: with every file edited, the answer is skipped, never verified
+        put(source.join("a.txt"), "edited\n").unwrap();
+        put(source.join("d/b.bin"), noise(300_001, 8)).unwrap();
+        assert!(matches!(verify_source(&engine, "home", &source, 0).unwrap(), Verdict::Skipped(_)));
+
+        // a file whose size and time are those of the snapshot but whose content is not is the fault the test is for
+        let (repo, _) = made(&root.join("second"));
+        let source = root.join("second/tree");
+        mkdir_all(&source).unwrap();
+        put(source.join("only.bin"), noise(4096, 9)).unwrap();
+        reopen(&repo).backup(&source, &["home".to_owned()]).unwrap();
+        let modified = fs::metadata(source.join("only.bin")).unwrap().modified().unwrap();
+        let mut rotten = noise(4096, 9);
+        rotten[100] ^= 1;
+        put(source.join("only.bin"), rotten).unwrap();
+        fs::File::options().write(true).open(source.join("only.bin")).unwrap().set_modified(modified).unwrap();
+        let verdict = verify_source(&reopen(&repo), "home", &source, 0).unwrap();
+        assert!(matches!(&verdict, Verdict::Failed(why) if why.contains("checksum")), "{verdict:?}");
+    }
+
+    #[test]
+    fn the_restore_test_fails_when_the_snapshot_cannot_be_read_back() {
+        use crate::verify::{Verdict, verify_source};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _) = made(&root);
+        let source = root.join("tree");
+        mkdir(&source).unwrap();
+        put(source.join("only.bin"), noise(4096, 3)).unwrap();
+        reopen(&repo).backup(&source, &["home".to_owned()]).unwrap();
+        for pack in packs(&repo) {
+            let mut bytes = fs::read(&pack).unwrap();
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 0xff;
+            fs::write(&pack, bytes).unwrap();
+        }
+        let verdict = verify_source(&reopen(&repo), "home", &source, 0).unwrap();
+        assert!(matches!(verdict, Verdict::Failed(_)), "{verdict:?}");
     }
 }

@@ -357,9 +357,55 @@ schedule, an open repository and the measurement of one. The configuration is re
   leave their markers, and the next start records them. Exit 0 after a signal, 3 where it could not start, 4
   usage.
 
+### Keeping a repository in order
+
+`preserve prune`, `preserve check` and `preserve verify` work like the writing verbs: no daemon, the password
+only from the target's `password_file`. A Mac prunes its own repository; the account can write and delete, and
+what stands against a Mac that is taken over is the provider's snapshots of the repository, not this program.
+
+A `[[target]]` may carry two tables:
+
+```toml
+[target.retention]       # at least one rule, none of them 0
+keep_last = 3            # the newest N snapshots
+keep_daily = 7           # also keep_hourly, keep_weekly, keep_monthly, keep_yearly
+keep_within_days = 30    # every snapshot within N days of the newest
+[target.check]
+read_groups = 12         # split the data into N parts; each check reads one
+```
+
+- `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. The
+  rules apply to each tree on its own (the snapshots of one host and path), and the newest snapshot of a tree is
+  always kept. A target without `[target.retention]` is refused, and so is a rule set to 0: nothing is forgotten
+  without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,
+  a day on, removes it, so `reclaimable_bytes` is what this prune found, not what has left the disk. A dry run
+  names the snapshots it would forget and writes nothing, not even a start marker. Otherwise the job takes a
+  start marker with the target's pairs and ends it with the job, like `reprovision`, and records no ledger entry:
+  the ledger is the freshness of backups. Exit 0 done, 3 failed, 4 usage. `--format json` gives one `prune`
+  record: `target`, `dry_run`, `forgotten` (ids), `kept`, `reclaimable_bytes`.
+- `check <target>` checks the structure of the repository, and with `read_groups = N` also reads one of its N
+  parts back and checks it against its hashes. The part moves on every 30 days, so N checks 30 days apart read the
+  whole repository; without `read_groups` only the structure is checked. A repository that is not sound is exit 3,
+  with the engine's findings on stderr in text output (never in JSON); a warning is shown and does not change the
+  exit code. Same start marker, no ledger entry. `--format json` gives one `check` record: `target`, `sound`,
+  `errors`, `warnings` and `read_subset` (`[n, m]` or `null`).
+- `verify` is the restore test of every declared pair: it takes the latest snapshot of the source in the target,
+  picks one regular file of it (a size of up to 64 MiB; the pick moves with the day) and compares the SHA-256 of
+  what the repository gives back with that of the file in the source. The file is read out of the snapshot into
+  a hash and never written to a disk, so the test leaves nothing behind. A tree is read live, so a file edited
+  since the backup (its size or modification time no longer those of the snapshot) is not compared and the next
+  candidate is tried, at most 20; if none can be compared the pair is `skipped`, which is not a pass. A file
+  that matches in size and time and not in content, a snapshot that cannot be read back, and no snapshot of the
+  source are `failed`. Exit 0 every pair verified, 1 no pair failed and some could not be compared, 3 a pair
+  failed, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
+  `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
+
 Not built: a `[[target]]` that names the SFTP connection (so `run` and `reprovision` on a Mac reach a
-server only through the library, not the command line, until the setup record's part is built), a lock
-that keeps two runs of one ledger apart, a deadline per pair, an exclude list, retention.
+server only through the library, not the command line, until the setup record's part is built; `prune`, `check`
+and `verify` reach a repository by the same command line and the library only), a lock
+that keeps two runs of one ledger apart, a deadline per pair, an exclude list, a metric or ledger entry for
+the result of a check or a restore test, a restore test of a source that is an APFS snapshot (the file is
+then compared with the snapshot, not with a tree that is read live).
 
 ### The schedule
 
@@ -404,12 +450,8 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
 
 To come, in the order of "Order of work":
 
-- The engine on `rustic_core`: forget and prune, check.
 - Sources: snapshot (through a platform seam), dump command with a
   guard file.
-- Policy: retention.
-- Restore test: restore one file of a snapshot and compare its SHA-256 with
-  the source snapshot it was taken from.
 
 ## What the two predecessors require
 
@@ -619,7 +661,7 @@ single core and loses the open index.
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget
    and prune; check. From here a repository can switch its writer. (Backup of a tree,
-   `preserve run` and `reprovision` are built, tested against local repositories and, for the library,
+   `preserve run`, `reprovision`, `prune`, `check` and `verify` are built, tested against local repositories and, for the library,
    against a local `sshd`; not run on a Mac.)
 7. **Schedule and gates.** (Built in the daemon, tested on Linux with the seams faked and, for the target
    gate, as a process against a real repository; the macOS seams are not run.)

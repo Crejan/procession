@@ -1,15 +1,19 @@
 #!/bin/sh
-# The operator's hand test of preserve's SFTP backend, of its writing verbs and of its daemon on a Mac, as one run with one log: what
-# only a Mac shows, which is Apple's own ssh and sshd under the backend, and a tree of a Mac file system backed up,
-# recorded and restored. It runs the backend's integration test (tests/sftp.rs of p-reserve-core, which also makes a
-# repository and backs up a tree over SFTP) against an sshd it starts as you, on a port of its own, in a work
-# directory of its own, with throwaway keys; then `preserve run` and `preserve reprovision` as processes
-# (tests/run.rs of p-reserve) against a repository in the work directory; then `preserve serve` as a process
+# The operator's hand test of preserve's SFTP backend, of its writing and maintaining verbs and of its daemon on a
+# Mac, as one run with one log: what only a Mac shows, which is Apple's own ssh and sshd under the backend, and a tree
+# of a Mac file system backed up, recorded and restored, then pruned, checked and tested by a restore (whose file-time
+# comparison between a snapshot and the live file is what a Mac's file system decides). It runs the backend's
+# integration test (tests/sftp.rs of p-reserve-core, which also makes a repository and backs up a tree over SFTP)
+# against an sshd it starts as you, on a port of its own, in a work directory of its own, with throwaway keys; then
+# `preserve run` and `preserve reprovision` as processes (tests/run.rs of p-reserve) against a repository in the work
+# directory; then `preserve prune`, `check` and `verify` as processes (tests/maintain.rs of p-reserve, and the library
+# tests of p-reserve-core, which hold the engine's own tests of the three); then `preserve serve` as a process
 # (tests/serve.rs of p-reserve): its socket and directory on a Mac's file system (modes 0600 and 0700, a dead
 # daemon's socket replaced, a live one not), the peer read of the kernel through `getpeereid` and `LOCAL_PEERPID`
 # (every request of the test passes through it), the conversation of the protocol, and a backup and a reprovision
 # as jobs that go on when their client leaves. The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
-# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test. Nothing is installed, nothing outside the
+# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test.
+# Nothing is installed, nothing outside the
 # work directory and the log is written, and your
 # ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
 # minutes, a few GB in the work directory); no other step needs a quiet machine.
@@ -171,8 +175,35 @@ for t in \
   if grep -q "^test $t \.\.\. ok" "$WORK/run.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
+# 5c. preserve prune, check and verify as processes, and the engine's tests of them, on this Mac's file system.
+note "--- cargo test, preserve prune, check and verify"
+(
+  cd "$ROOT" &&
+    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve --features engine-tests --test maintain -- --test-threads=1 --nocapture &&
+    TMPDIR=$WORK/tmp CARGO_TARGET_DIR=$TARGET \
+      cargo test -p p-reserve-core --features testing --lib -- --test-threads=1 --nocapture
+) >"$WORK/maintain.out" 2>&1
+STATUS=$?
+cat "$WORK/maintain.out" >>"$LOG"
+note "--- end of cargo test (exit code $STATUS)"
+check "cargo test of preserve prune, check and verify exits 0" "$([ "$STATUS" = 0 ] && echo 0 || echo 1)" "exit code $STATUS; the log has its output"
+for t in \
+  a_prune_forgets_by_the_targets_policy_and_what_stays_restores_and_a_dry_run_and_a_target_without_a_policy_change_nothing \
+  a_check_reads_the_data_back_and_a_pack_damaged_in_place_makes_it_fail_with_the_engines_words_on_stderr_only \
+  the_restore_test_proves_a_file_and_says_so_when_it_could_prove_nothing_and_fails_what_differs \
+  the_restore_test_of_a_source_that_was_never_backed_up_fails \
+  a_retention_that_keeps_nothing_or_a_check_of_no_parts_is_refused_when_the_configuration_is_read \
+  a_prune_forgets_by_the_policy_keeps_the_newest_and_what_stays_restores_and_checks_sound \
+  a_policy_is_applied_to_each_tree_on_its_own_so_one_tree_cannot_use_up_anothers_snapshots \
+  a_check_that_reads_the_data_finds_a_pack_damaged_in_place_and_the_parts_together_cover_the_repository \
+  the_restore_test_compares_a_file_by_hash_skips_what_changed_since_and_fails_what_differs \
+  the_restore_test_fails_when_the_snapshot_cannot_be_read_back; do
+  if grep -q "^test .*$t \.\.\. ok" "$WORK/maintain.out"; then r=0; else r=1; fi
+  check "test $t" "$r" "did not pass"
+done
 
-# 5c. preserve serve as a process: the socket, the peer, the protocol, and the jobs.
+# 5d. preserve serve as a process: the socket, the peer, the protocol, and the jobs.
 note "--- cargo test, preserve serve"
 (
   cd "$ROOT" &&
@@ -194,8 +225,8 @@ for t in \
   check "test $t" "$r" "did not pass"
 done
 
-if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/serve.out"; then r=1; else r=0; fi
-check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/serve.out" | head -n 2 | tr '\n' ' ')"
+if grep -q SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/maintain.out" "$WORK/serve.out"; then r=1; else r=0; fi
+check "no test said SKIPPED" "$r" "a test did not run: $(grep SKIPPED "$WORK/cargo.out" "$WORK/run.out" "$WORK/maintain.out" "$WORK/serve.out" | head -n 2 | tr '\n' ' ')"
 if pgrep -f "preserve serve .*--socket-dir /tmp/preserve-serve-test-" >/dev/null 2>&1; then r=1; else r=0; fi
 check "no daemon of the run is still running" "$r" "run --undo"
 

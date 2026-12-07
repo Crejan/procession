@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use p_reserve_core::engine::Retention;
 use p_reserve_core::platform::can_ask;
 use p_reserve_core::schedule::Policy;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
@@ -99,6 +100,48 @@ pub struct TargetConfig {
     /// `key`, `known_hosts_strategy`).
     #[serde(default)]
     pub options: std::collections::BTreeMap<String, String>,
+    /// What `prune` keeps; without it `prune` of this target is refused.
+    #[serde(default)]
+    pub retention: Option<RetentionConfig>,
+    /// How `check` reads this repository back; without it `check` looks at the structure only.
+    #[serde(default)]
+    pub check: Option<CheckConfig>,
+}
+
+/// The retention policy of a target: how many snapshots of each tree to keep, by the rules of
+/// `p_reserve_core::engine::Retention`. At least one rule, none of them 0.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    pub keep_last: Option<u32>,
+    pub keep_hourly: Option<u32>,
+    pub keep_daily: Option<u32>,
+    pub keep_weekly: Option<u32>,
+    pub keep_monthly: Option<u32>,
+    pub keep_yearly: Option<u32>,
+    pub keep_within_days: Option<u32>,
+}
+
+impl RetentionConfig {
+    pub fn policy(&self) -> Retention {
+        Retention {
+            keep_last: self.keep_last,
+            keep_hourly: self.keep_hourly,
+            keep_daily: self.keep_daily,
+            keep_weekly: self.keep_weekly,
+            keep_monthly: self.keep_monthly,
+            keep_yearly: self.keep_yearly,
+            keep_within_days: self.keep_within_days,
+        }
+    }
+}
+
+/// How a check of a target reads data back: `read_groups = N` splits the data into N parts and each check reads one,
+/// the next part 30 days after the last, so N checks 30 days apart read all of it.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckConfig {
+    pub read_groups: Option<u32>,
 }
 
 /// Limits as text (`"90m"`, `"3days"`); a key left out takes the default.
@@ -208,6 +251,15 @@ impl Config {
             check_name("target", &target.name)?;
             if !seen.insert(&target.name) {
                 return Err("two targets have the same name".to_owned());
+            }
+            if let Some(retention) = &target.retention {
+                let policy = retention.policy();
+                if policy.is_empty() || policy.has_zero() {
+                    return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
+                }
+            }
+            if target.check.is_some_and(|check| check.read_groups == Some(0)) {
+                return Err("check.read_groups is at least 1".to_owned());
             }
         }
         let mut seen = std::collections::BTreeSet::new();

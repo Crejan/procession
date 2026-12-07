@@ -1,0 +1,415 @@
+//! The verbs that keep a repository in order: `prune`, `check` and `verify`.
+//!
+//! Like the others they work without a daemon and read the password only from the target's `password_file`.
+//!
+//! - `prune <target> [--dry-run]` forgets the snapshots the target's `[target.retention]` does not keep, then
+//!   prunes what no snapshot uses. A target without a policy is refused: nothing is forgotten without one. It is a
+//!   writing job: a start marker with the target's pairs is written first and ends with the job, and the markers of
+//!   jobs that never ended become `interrupted` entries before it starts (`p_reserve_core::marker`). A dry run
+//!   writes nothing and takes no marker. Exit 0 done, 3 failed, 4 usage.
+//! - `check <target>` checks the structure of the repository and, where `[target.check] read_groups = N` is set,
+//!   reads back one of N parts of its data, the next part 30 days later. Same marker. Exit 0 sound, 3 not sound or
+//!   failed, 4 usage. A warning is shown and does not change the exit code.
+//! - `verify` is the restore test of every declared pair: one file of the latest snapshot of the source is read
+//!   back out of the target and compared by SHA-256 with the file in the source. It writes nothing, to the
+//!   repository or to a disk. Exit 0 every pair verified, 1 a pair could not be compared (nothing proved), 3 a pair
+//!   failed, 4 usage.
+//!
+//! None of the three writes a ledger entry: the ledger is the freshness of backups.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use p_reserve_core::Pair;
+use p_reserve_core::marker::JobKind;
+use p_reserve_core::verify::{Verdict, check_part, verify_source};
+use serde::Serialize;
+
+use crate::config::{Config, DEFAULT_CONFIG, read_secret};
+use crate::health::{EXIT_FAILED, EXIT_USAGE};
+use crate::repo::{Failure, HAS_ENGINE, plain};
+use crate::write::Session;
+
+const SCHEMA_VERSION: u32 = 1;
+/// The exit code of a `verify` in which no pair failed and some could not be compared.
+pub const EXIT_NOT_PROVED: u8 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Prune,
+    Check,
+    Verify,
+}
+
+impl Verb {
+    fn name(self) -> &'static str {
+        match self {
+            Verb::Prune => "prune",
+            Verb::Check => "check",
+            Verb::Verify => "verify",
+        }
+    }
+
+    fn usage(self) -> &'static str {
+        match self {
+            Verb::Prune => {
+                "usage: preserve prune <target> [--dry-run] [--config FILE] [--ledger FILE] [--format text|json]\n"
+            }
+            Verb::Check => "usage: preserve check <target> [--config FILE] [--ledger FILE] [--format text|json]\n",
+            Verb::Verify => "usage: preserve verify [--config FILE] [--format text|json]\n",
+        }
+    }
+}
+
+struct Options {
+    config: PathBuf,
+    ledger: Option<PathBuf>,
+    json: bool,
+    dry_run: bool,
+    target: Option<String>,
+}
+
+fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
+    let mut options =
+        Options { config: PathBuf::from(DEFAULT_CONFIG), ledger: None, json: false, dry_run: false, target: None };
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
+        match arg {
+            "--config" => options.config = value("a file")?.into(),
+            "--ledger" if verb != Verb::Verify => options.ledger = Some(value("a file")?.into()),
+            "--dry-run" if verb == Verb::Prune => options.dry_run = true,
+            "--format" => {
+                options.json = match value("text or json")? {
+                    "json" => true,
+                    "text" => false,
+                    other => return Err(format!("unknown format {}", p_reserve_core::text::shown(other))),
+                }
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!("unknown argument {}", p_reserve_core::text::shown(flag)));
+            }
+            positional if verb != Verb::Verify && options.target.is_none() => {
+                options.target = Some(positional.to_owned());
+            }
+            _ => return Err("wrong number of arguments".to_owned()),
+        }
+    }
+    if verb != Verb::Verify && options.target.is_none() {
+        return Err("wrong number of arguments".to_owned());
+    }
+    Ok(options)
+}
+
+#[derive(Serialize)]
+struct Envelope<T: Serialize> {
+    schema_version: u32,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    body: T,
+}
+
+fn emit<T: Serialize>(out: &mut impl Write, kind: &'static str, body: T) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, &Envelope { schema_version: SCHEMA_VERSION, kind, body })?;
+    writeln!(out)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Run the verb; returns the process exit code.
+pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let options = match parse(verb, args) {
+        Ok(options) => options,
+        Err(message) => {
+            let _ = write!(err, "preserve {}: {message}\n{}", verb.name(), verb.usage());
+            return EXIT_USAGE;
+        }
+    };
+    let result = if !HAS_ENGINE {
+        Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
+    } else {
+        match verb {
+            Verb::Prune => prune(&options, out),
+            Verb::Check => check(&options, out, err),
+            Verb::Verify => verify(&options, out, err),
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(failure) => {
+            if options.json {
+                #[derive(Serialize)]
+                struct Body {
+                    outcome: &'static str,
+                }
+                // the engine's own words are not forwarded to a machine reader: the outcome is the code
+                let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
+            } else {
+                let _ = writeln!(err, "preserve {}: {}: {}", verb.name(), failure.outcome.name(), failure.detail);
+            }
+            EXIT_FAILED
+        }
+    }
+}
+
+/// The target `name` of the configuration, and its password.
+fn target_of<'a>(config: &'a Config, name: &str) -> Result<(&'a crate::config::TargetConfig, String), Failure> {
+    let target = config.target(name).ok_or_else(|| {
+        plain(format!("no target called {:?} in the configuration", p_reserve_core::text::shown(name)))
+    })?;
+    let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
+    Ok((target, password))
+}
+
+/// The pairs of `target` that the configuration declares: what a job on it that dies half-way leaves unknown.
+fn pairs_of(config: &Config, target: &str) -> Vec<Pair> {
+    config.pair.iter().filter(|p| p.target == target).map(|p| Pair::new(&p.source, &p.target)).collect()
+}
+
+fn io(e: std::io::Error) -> Failure {
+    plain(format!("cannot write the result: {e}"))
+}
+
+fn prune(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
+    let name = options.target.as_deref().unwrap_or_default();
+    let session = Session::open(&options.config, options.ledger.as_deref())?;
+    let (target, password) = target_of(&session.config, name)?;
+    let policy = target
+        .retention
+        .ok_or_else(|| {
+            plain(format!("target {} declares no [target.retention]: nothing is forgotten without one", target.name))
+        })?
+        .policy();
+    let engine = crate::repo::engine(target, &password)?;
+    // a dry run writes nothing, so it has no job to begin
+    let marker = if options.dry_run {
+        None
+    } else {
+        let job = session.job(JobKind::Prune, pairs_of(&session.config, &target.name));
+        Some(session.books.begin(&job).map_err(|e| plain(e.to_string()))?)
+    };
+    let result = engine.prune(&policy, options.dry_run);
+    // the ledger is the freshness of backups: a prune records no run
+    if let Some(marker) = marker {
+        marker.end().map_err(|e| plain(e.to_string()))?;
+    }
+    let summary = result?;
+    if options.json {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            target: &'a str,
+            dry_run: bool,
+            forgotten: &'a [String],
+            kept: u64,
+            reclaimable_bytes: u64,
+        }
+        let body = Body {
+            target: &target.name,
+            dry_run: summary.dry_run,
+            forgotten: &summary.forgotten,
+            kept: summary.kept,
+            reclaimable_bytes: summary.reclaimable_bytes,
+        };
+        emit(out, "prune", body).map_err(io)?;
+    } else if summary.dry_run {
+        writeln!(out, "{}: would forget {} snapshots and keep {}", target.name, summary.forgotten.len(), summary.kept)
+            .map_err(io)?;
+        for id in &summary.forgotten {
+            writeln!(out, "  {id}").map_err(io)?;
+        }
+    } else {
+        writeln!(
+            out,
+            "{}: forgot {} snapshots, kept {}, {} bytes no snapshot uses any more",
+            target.name,
+            summary.forgotten.len(),
+            summary.kept,
+            summary.reclaimable_bytes
+        )
+        .map_err(io)?;
+    }
+    Ok(0)
+}
+
+fn check(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+    let name = options.target.as_deref().unwrap_or_default();
+    let session = Session::open(&options.config, options.ledger.as_deref())?;
+    let (target, password) = target_of(&session.config, name)?;
+    let part = check_part(target.check.and_then(|c| c.read_groups).unwrap_or(0), unix_now());
+    let engine = crate::repo::engine(target, &password)?;
+    let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name));
+    let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
+    let result = engine.check(part);
+    marker.end().map_err(|e| plain(e.to_string()))?;
+    let summary = result?;
+    if options.json {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            target: &'a str,
+            sound: bool,
+            errors: usize,
+            warnings: usize,
+            read_subset: Option<(u32, u32)>,
+        }
+        let body = Body {
+            target: &target.name,
+            sound: summary.sound(),
+            errors: summary.errors.len(),
+            warnings: summary.warnings.len(),
+            read_subset: summary.read_subset,
+        };
+        emit(out, "check", body).map_err(io)?;
+    } else {
+        let read = match summary.read_subset {
+            Some((n, m)) => format!("data read: part {n} of {m}"),
+            None => "structure only".to_owned(),
+        };
+        let state = if summary.sound() { "sound" } else { "NOT sound" };
+        writeln!(
+            out,
+            "{}: {state} ({read}, {} errors, {} warnings)",
+            target.name,
+            summary.errors.len(),
+            summary.warnings.len()
+        )
+        .map_err(io)?;
+        for line in summary.errors.iter().chain(&summary.warnings) {
+            let _ = writeln!(err, "preserve check: {}: {line}", target.name);
+        }
+    }
+    Ok(if summary.sound() { 0 } else { EXIT_FAILED })
+}
+
+/// How the restore test of one pair ended.
+enum Tested {
+    Verified { snapshot: String, path: String, bytes: u64 },
+    Skipped(&'static str),
+    Failed(String),
+}
+
+fn verify_pair(config: &Config, pair: &Pair, seed: u64) -> Tested {
+    let attempt = || -> Result<Verdict, Failure> {
+        let source = config
+            .source(&pair.source)
+            .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
+        let (target, password) = target_of(config, &pair.target)?;
+        let engine = crate::repo::engine(target, &password)?;
+        Ok(verify_source(engine.as_ref(), &source.name, &source.path, seed)?)
+    };
+    match attempt() {
+        Ok(Verdict::Verified { snapshot, path, bytes }) => Tested::Verified { snapshot, path, bytes },
+        Ok(Verdict::Skipped(reason)) => Tested::Skipped(reason),
+        Ok(Verdict::Failed(reason)) => Tested::Failed(reason),
+        Err(failure) => Tested::Failed(format!("{}: {}", failure.outcome.name(), failure.detail)),
+    }
+}
+
+fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+    let config = Config::load(&options.config)
+        .map_err(|e| plain(e.to_string()))?
+        .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
+    if config.pair.is_empty() {
+        return Err(plain("the configuration declares no [[pair]]: there is nothing to verify"));
+    }
+    // a seed that changes by the day: the next test samples another file
+    let seed = unix_now() / 86_400;
+    let done: Vec<(Pair, Tested)> = config
+        .pair
+        .iter()
+        .map(|p| {
+            let pair = Pair::new(&p.source, &p.target);
+            let result = verify_pair(&config, &pair, seed);
+            (pair, result)
+        })
+        .collect();
+    let failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(_)));
+    let unproved = done.iter().any(|(_, r)| matches!(r, Tested::Skipped(_)));
+    let code = if failed {
+        EXIT_FAILED
+    } else if unproved {
+        EXIT_NOT_PROVED
+    } else {
+        0
+    };
+    if options.json {
+        #[derive(Serialize)]
+        struct PairRecord<'a> {
+            source: &'a str,
+            target: &'a str,
+            result: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            snapshot: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            path: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bytes: Option<u64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reason: Option<&'static str>,
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            result: &'static str,
+            pairs: Vec<PairRecord<'a>>,
+        }
+        let pairs = done
+            .iter()
+            .map(|(pair, r)| {
+                let mut record = PairRecord {
+                    source: &pair.source,
+                    target: &pair.target,
+                    result: "failed",
+                    snapshot: None,
+                    path: None,
+                    bytes: None,
+                    reason: None,
+                };
+                match r {
+                    Tested::Verified { snapshot, path, bytes } => {
+                        record.result = "verified";
+                        record.snapshot = Some(snapshot);
+                        record.path = Some(path);
+                        record.bytes = Some(*bytes);
+                    }
+                    Tested::Skipped(reason) => {
+                        record.result = "skipped";
+                        record.reason = Some(reason);
+                    }
+                    // the engine's own words are not forwarded to a machine reader
+                    Tested::Failed(_) => {}
+                }
+                record
+            })
+            .collect();
+        let result = if failed {
+            "failed"
+        } else if unproved {
+            "skipped"
+        } else {
+            "verified"
+        };
+        emit(out, "verify", Body { result, pairs }).map_err(io)?;
+    } else {
+        for (pair, r) in &done {
+            let head = format!("{} -> {}", pair.source, pair.target);
+            match r {
+                Tested::Verified { snapshot, path, bytes } => writeln!(
+                    out,
+                    "{head}: verified ({}, {bytes} bytes, snapshot {})",
+                    p_reserve_core::text::shown(path),
+                    &snapshot[..snapshot.len().min(8)]
+                ),
+                Tested::Skipped(reason) => writeln!(out, "{head}: skipped ({reason})"),
+                Tested::Failed(reason) => {
+                    let _ = writeln!(err, "preserve verify: {head}: {reason}");
+                    writeln!(out, "{head}: failed")
+                }
+            }
+            .map_err(io)?;
+        }
+    }
+    Ok(code)
+}

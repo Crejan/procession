@@ -1080,6 +1080,8 @@ mod tests {
                     repository: "unused".into(),
                     password_file: root.join("pw"),
                     options: Default::default(),
+                    retention: None,
+                    check: None,
                 })
                 .into(),
             source: vec![SourceConfig { name: "home".into(), path: root.join("home") }],
