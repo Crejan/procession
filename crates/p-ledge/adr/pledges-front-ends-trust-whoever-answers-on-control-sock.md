@@ -8,7 +8,8 @@ status: proposed
 # pledge's command line and app take whoever answers on control.sock for pledge, and the SPEC says what that leaves open, setup included
 
 Sources are `path:line` on procession `agent/main` at `bb2fd34` with the
-changes of the commit that adds this draft. Nothing was built or run for the
+changes of the commit that adds this draft; those of "What the person hands
+on" at `70ee66e`. Nothing was built or run for the
 draft; what a Mac does is named as not tried where it is.
 
 ## Context
@@ -82,6 +83,60 @@ line checks on the socket. For the app, which is started from its installed
 place and sends no code, what is left without the socket is a look-alike
 window or menu bar item, which the person can see.
 
+### What the person hands on from what a front end shows
+
+The enrolment request is not the only thing a front end shows that the person
+takes off the machine by hand:
+
+- **A public key line for a server or a forge.** A bound or shared key's
+  public part "goes wherever the person wants to log in with it, as with any
+  SSH key" (`crates/p-ledge/SPEC.md:151-153`); a shared key also signs SSHSIG
+  in the namespace `git` (`:349-350`), so its line goes to a forge too.
+  `pledge keys list` prints it, the app copies it to the pasteboard ("Copy
+  public key", `mac/apps/Sources/PledgeApp/KeysPane.swift:72`), both from
+  `keys.list`.
+- **A block of the four lower keys for an administrator.** Made one by one
+  with `pledge keys create` (`keys.create` on the socket), they go "as one
+  block, as `pledge keys list` prints them", and the administrator enters them
+  in the site project (`crates/p-ledge/SPEC.md:146-149`; `doc/approvals.md:357-358`,
+  flow D `:531-534`). No code and no tag covers such a block: what the site
+  takes rests on how the administrator received it.
+- **A fingerprint compared in person.** Where the administrator compares
+  preserve's bound key in person, it is with the fingerprint `pledge keys
+  list` shows on the line that begins `bound` (`crates/p-ledge/SPEC.md:1138-1141`).
+
+A false answerer answers `keys.list` and `keys.create` with keys of its own,
+held where it likes. What it gains:
+
+- On a server: a login as the person with a key outside key hardware and
+  outside every presence check, until the line is removed there. pledge never
+  sees that key, and nothing done in pledge ends it.
+- On a forge: signatures the forge shows as the person's.
+- At the site, by a block: what the code gives it at setup, an approval, a
+  delegation and a connection key under the person's name outside key
+  hardware, without any code.
+- By a fingerprint compared in person: nothing beyond the setup. The answerer
+  that shows the fingerprint wrote the request too, so the two agree; the
+  comparison guards the request on its way to the administrator, not against
+  a program of the account.
+
+It is the setup's limit, not one of its own, and no check on the socket
+closes it: every one of these passes through the person's account on its way
+off the machine, the line through the terminal or the pasteboard, the block
+and the request through a file and the person's mail. A program of the
+account rewrites the pasteboard or the file at the same effort as it answers
+on the socket. For a server it has a third way: the person installs the line
+over a login of their own, and a program that writes the person's
+`~/.ssh/config` can make that login carry sessions of its own (`ControlMaster`,
+"a rule for the setup, not a check", `crates/p-ledge/SPEC.md:343-347`) and add
+its own line there. What is wider than point 2 below says: the setup is one
+instance, and two receivers are not the site (a server, a forge).
+
+The `IdentityAgent` line `pledge setup` prints takes its path from `status`
+(`crates/p-ledge/SPEC.md:1186-1189`). From a false answerer it names a socket of its
+own, which the person writes into `~/.ssh/config`. That stays on the
+machine, where the program can write the file itself: point 1.
+
 ## Decision
 
 ### The options
@@ -115,13 +170,19 @@ What A writes, once decided, in `crates/p-ledge/SPEC.md` section 7 under
    withdrawal, a retirement) while saying it was done; it cannot make pledge
    approve or sign. What pledge's own dialog and the key holder's prompt show
    is pledge's.
-2. `pledge setup` sends the one-time code: a setup on an account that a
-   program has taken over is that program's, by the socket or by the
-   terminal, and the site takes its keys as the person's. A setup is as safe
-   as the person's account at that moment.
+2. What the person hands on from what a front end shows is as safe as the
+   person's account at that moment: the enrolment request of `pledge setup`
+   and the one-time code it sends, a block of keys for an administrator, a
+   public key line for a server or a forge, a fingerprint compared in person.
+   A program of the account can put keys of its own in their place, by the
+   socket, the terminal, the pasteboard or the file, and the site, the server
+   or the forge takes them as the person's: outside key hardware and every
+   presence check, until an administrator blocks them or the line is removed.
+   Nothing done in pledge ends such a key. A fingerprint compared in person
+   checks the way a request travelled, not the account it came from.
 3. A front end that is to send a secret other than the code at setup, or a
-   command whose reply leaves the machine, is a question for the designer
-   first.
+   command whose reply leaves the machine other than those of point 2, is a
+   question for the designer first.
 
 ### Whose decision
 
@@ -132,7 +193,9 @@ What A writes, once decided, in `crates/p-ledge/SPEC.md` section 7 under
   "shown only" for preserve's app
   (`doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md:166-168`).
 - Point 2 accepts a risk at the site that no record accepts: an enrolment of
-  keys outside key hardware under the person's name. That is a risk only the
+  keys outside key hardware under the person's name, by a setup or by a block
+  of keys without a code, and the same for a public key on a server or a
+  forge, whose owner is not the site. That is a risk only the
   operator owns, as option C of the target record was
   (`doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md:215-217`).
 
@@ -150,15 +213,15 @@ Under A nothing is asked of the release candidate's session: what a program
 of the person can do to a socket or a shell is the attacker's means, and a
 run that shows it working protects nothing. Not tried on a Mac, and leaned on
 by the reasoning: that a program of the person can remove and bind
-`control.sock` in the default socket directory while pledge runs, and that a
+`control.sock` in the default socket directory while pledge runs, that a
 shell's start files can put a terminal of their own around the person's
-shell.
+shell, and that a program of the person can rewrite the pasteboard.
 
 ## Consequences
 
 - With A, the app's piece builds on as the command line is; the SPEC and the
   app's page get the three points.
-- With A, the operator accepts point 2 or names what setup should be instead;
-  none of B, C or D gives it.
+- With A, the operator accepts point 2 or names what setup, a block of keys
+  or a key handed on should be instead; none of B, C or D gives it.
 - The question is asked again if a front end gains a secret or a command whose
   reply leaves the machine (point 3).
