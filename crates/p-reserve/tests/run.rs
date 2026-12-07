@@ -1,7 +1,7 @@
 #![cfg(feature = "engine-tests")]
 //! Built only with the engine and its test helper: `cargo test -p p-reserve --features engine-tests`.
 //!
-//! `preserve run` and `preserve reprovision` as processes, each in a temporary directory of its own: a repository
+//! `preserve run`, `preserve reprovision` and the restore test of a dump source as processes, each in a temporary directory of its own: a repository
 //! made, a tree backed up and restored byte for byte, the ledger and the markers as the rules say.
 
 use std::fs;
@@ -616,4 +616,150 @@ fn a_restore_that_cannot_end_in_a_load_leaves_the_instance_fresh_for_the_next_tr
     assert_eq!(provisioned(&w), answer("exists", "restored", false));
     assert_eq!(fs::read_to_string(service.loaded.join("database")).unwrap(), "rows");
     assert!(service.guard.is_file() && !service.staging.exists());
+}
+
+/// Declare a restore test for `db`: `script` runs with the argument the configuration spells `word`.
+fn declare_verify(w: &World, service: &Service, script: &str, word: &str) -> PathBuf {
+    let scratch = w.root.join("scratch/verify-db");
+    let verify = serde_json::json!(["/bin/sh", "-c", script, "verify", word]);
+    service.declare(w, &format!("verify = {verify}\nscratch = \"{}\"\n", scratch.display()));
+    scratch
+}
+
+/// The exit code of a `verify` and its one pair's record.
+fn tested(w: &World, more: &[&str]) -> (Option<i32>, serde_json::Value, Output) {
+    let out = w.preserve(&[&["verify", "--format", "json"], more].concat());
+    (code(&out), json(&out)["pairs"][0].clone(), out)
+}
+
+#[test]
+fn a_dumps_restore_test_passes_only_where_its_command_ends_well_on_the_restored_dump_and_leaves_no_copy() {
+    for (directory, word) in [(true, "{path}/database"), (false, "{path}")] {
+        let w = World::new(&[]);
+        let service = Service::new(&w, directory);
+        let seen = w.root.join("seen");
+        let scratch = w.root.join("scratch/verify-db");
+        // what it is given, and how closed the directory is that holds the copy
+        let script = format!(
+            "ls -ld {} | cut -c1-10 > {seen}.mode; cat \"$1\" > {seen}; echo the-listing; echo to-the-log >&2",
+            scratch.display(),
+            seen = seen.display()
+        );
+        declare_verify(&w, &service, &script, word);
+        assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+        // nothing to restore is a failure, and the command is not run
+        let (exit, pair, out) = tested(&w, &[]);
+        assert_eq!((exit, pair["result"].clone()), (Some(3), "failed".into()), "{out:?}");
+        assert!(!seen.exists());
+
+        service.backed_up(&w, "yesterday");
+        service.backed_up(&w, "today");
+        mkdir(&scratch);
+        fs::write(scratch.join("left"), "of a test that was killed").unwrap();
+        let (exit, pair, out) = tested(&w, &[]);
+        assert_eq!((exit, pair["result"].clone()), (Some(0), "verified".into()), "{out:?}");
+        assert_eq!(pair["path"], w.root.join("dumps/db.dump").to_str().unwrap(), "{pair}");
+        assert_eq!(pair["bytes"], 5, "{pair}");
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "today", "the newest dump");
+        assert_eq!(fs::read_to_string(w.root.join("seen.mode")).unwrap(), "drwx------\n");
+        // the report is JSON alone, which `tested` read
+        assert!(String::from_utf8_lossy(&out.stderr).contains("to-the-log"), "{out:?}");
+        assert!(!scratch.exists(), "a copy of the dump stays");
+        assert!(w.markers().is_empty());
+    }
+}
+
+#[test]
+fn a_dumps_restore_test_fails_where_the_command_does_or_the_dump_does_not_come_back_and_skips_without_a_command() {
+    let w = World::new(&[]);
+    let service = Service::new(&w, false);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    // large enough that its data is the repository's largest pack
+    fs::copy(w.root.join("home/d/big.bin"), &service.live).unwrap();
+    assert_eq!(code(&w.preserve(&["run"])), Some(0));
+    let (exit, pair, out) = tested(&w, &[]);
+    assert_eq!((exit, pair["result"].clone()), (Some(1), "skipped".into()), "{out:?}");
+
+    let without = fs::read_to_string(&w.config).unwrap();
+    let scratch = declare_verify(&w, &service, "exit 4", "{path}");
+    let (exit, pair, out) = tested(&w, &[]);
+    assert_eq!((exit, pair["result"].clone()), (Some(3), "failed".into()), "{out:?}");
+    assert!(!scratch.exists());
+    let text = w.preserve(&["verify"]);
+    assert!(String::from_utf8_lossy(&text.stderr).contains("the verify command failed"), "{text:?}");
+
+    // a command that looks at nothing does not make a dump that cannot be read back pass
+    write_mode(&w.config, &without, 0o644);
+    declare_verify(&w, &service, "true", "{path}");
+    assert_eq!(tested(&w, &[]).0, Some(0));
+    let mut packs = Vec::new();
+    for dir in fs::read_dir(w.root.join("repo/data")).unwrap() {
+        packs.extend(fs::read_dir(dir.unwrap().path()).unwrap().map(|e| e.unwrap().path()));
+    }
+    let largest = packs.into_iter().max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
+    let mut bytes = fs::read(&largest).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::set_permissions(&largest, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&largest, bytes).unwrap();
+    let (exit, pair, out) = tested(&w, &[]);
+    assert_eq!((exit, pair["result"].clone()), (Some(3), "failed".into()), "{out:?}");
+    assert!(!scratch.exists(), "half a copy stays");
+}
+
+#[test]
+fn the_register_gets_one_line_per_run_of_the_restore_test_and_none_from_one_that_ends_locked() {
+    let w = World::new(&[]);
+    let service = Service::new(&w, true);
+    declare_verify(&w, &service, "test -f \"$1\"", "{path}/database");
+    let lock = w.root.join("repo.lock");
+    let text = fs::read_to_string(&w.config).unwrap();
+    let locked = format!("name = \"good\"\nlock_file = \"{}\"\n", lock.display());
+    write_mode(&w.config, &text.replace("name = \"good\"\n", &locked), 0o644);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    service.backed_up(&w, "rows");
+    let register = w.root.join("restore-tests.log");
+    let by_hand = "# by hand:\n2026-01-02 | the whole host | 2h | ok | -\n";
+    fs::write(&register, by_hand).unwrap();
+    let arg = register.to_str().unwrap();
+
+    let held = hold(&lock);
+    assert_eq!(code(&w.preserve(&["verify", "--register", arg])), Some(75));
+    assert_eq!(fs::read_to_string(&register).unwrap(), by_hand, "a test that did not run is not recorded");
+    drop(held);
+
+    let today = |line: &str| {
+        let date = Command::new("date").arg("+%Y-%m-%d").output().unwrap();
+        assert_eq!(&line[..10], String::from_utf8_lossy(&date.stdout).trim(), "{line}");
+    };
+    assert_eq!(tested(&w, &["--register", arg]).0, Some(0));
+    let written = fs::read_to_string(&register).unwrap();
+    let line = written.strip_prefix(by_hand).unwrap().strip_suffix('\n').unwrap();
+    today(line);
+    let fields: Vec<&str> = line.split(" | ").collect();
+    assert_eq!(fields[1], "auto: restored and listed out of restic:good", "{line}");
+    assert!(fields[2].strip_suffix('s').unwrap().parse::<u64>().unwrap() >= 1, "{line}");
+    assert_eq!(fields[3..], ["ok", "1 verified, 0 failed, 0 skipped"], "{line}");
+
+    // a dump the command refuses, and a repository that cannot be opened: each a line that says fail and why
+    let whole = fs::read_to_string(&w.config).unwrap();
+    for (from, to, why) in
+        [("test -f", "test -d", "db: the verify command failed"), ("good.pw", "bad.pw", "db: wrong-password")]
+    {
+        write_mode(&w.config, &whole.replace(from, to), 0o644);
+        fs::write(&register, "").unwrap();
+        assert_eq!(tested(&w, &["--register", arg]).0, Some(3), "{why}");
+        let written = fs::read_to_string(&register).unwrap();
+        assert_eq!(written.lines().count(), 1, "{written}");
+        let fields: Vec<&str> = written.trim_end().split(" | ").collect();
+        assert_eq!(fields[3], "fail", "{written}");
+        assert!(fields[4].contains("0 verified, 1 failed, 0 skipped - nothing was verified"), "{written}");
+        assert!(fields[4].contains(&format!(" - {why}")), "{written}");
+    }
+
+    // a line that cannot be written is not a passed run, whatever the test found
+    write_mode(&w.config, &whole, 0o644);
+    let (exit, pair, out) = tested(&w, &["--register", w.root.to_str().unwrap()]);
+    assert_eq!((exit, pair["result"].clone()), (Some(3), "verified".into()), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("register"), "{out:?}");
 }

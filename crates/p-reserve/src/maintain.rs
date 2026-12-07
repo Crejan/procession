@@ -10,10 +10,12 @@
 //! - `check <target>` checks the structure of the repository and, where `[target.check] read_groups = N` is set,
 //!   reads back one of N parts of its data, the next part 30 days later. Same marker. Exit 0 sound, 3 not sound or
 //!   failed, 4 usage. A warning is shown and does not change the exit code.
-//! - `verify` is the restore test of every declared pair: one file of the latest snapshot of the source is read
-//!   back out of the target and compared by SHA-256 with the file in the source. It writes nothing, to the
-//!   repository or to a disk. Exit 0 every pair verified, 1 a pair could not be compared (nothing proved), 3 a pair
-//!   failed, 4 usage.
+//! - `verify [--register FILE]` is the restore test of every declared pair. Of a tree: one file of the latest snapshot
+//!   of the source is read back out of the target and compared by SHA-256 with the file in the source; nothing is
+//!   written, to the repository or to a disk. Of a dump source: the latest dump is restored into `dump.scratch` and
+//!   `dump.verify` run on it (`p_reserve_core::verify`). Exit 0 every pair verified, 1 a pair could not be tested
+//!   (nothing proved), 3 a pair failed or the register's line could not be written, 4 usage. `--register` appends the
+//!   run's one line to fundament's restore-test register (`p_reserve_core::register`).
 //!
 //! None of the three writes a ledger entry: the ledger is the freshness of backups.
 //!
@@ -21,12 +23,13 @@
 //! all of them before its first pair. A lock not had within `--lock-wait` ends the verb: outcome `locked`, exit 75.
 
 use std::io::Write;
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::JobKind;
-use p_reserve_core::verify::{Verdict, check_part, verify_source};
+use p_reserve_core::register;
+use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source};
 use p_reserve_core::{Outcome, Pair};
 use serde::Serialize;
 
@@ -63,7 +66,9 @@ impl Verb {
             Verb::Check => {
                 "usage: preserve check <target> [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
-            Verb::Verify => "usage: preserve verify [--config FILE] [--lock-wait SECONDS] [--format text|json]\n",
+            Verb::Verify => {
+                "usage: preserve verify [--register FILE] [--config FILE] [--lock-wait SECONDS] [--format text|json]\n"
+            }
         }
     }
 }
@@ -71,6 +76,7 @@ impl Verb {
 struct Options {
     config: PathBuf,
     ledger: Option<PathBuf>,
+    register: Option<PathBuf>,
     json: bool,
     dry_run: bool,
     lock_wait: Duration,
@@ -81,6 +87,7 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
     let mut options = Options {
         config: PathBuf::from(DEFAULT_CONFIG),
         ledger: None,
+        register: None,
         json: false,
         dry_run: false,
         lock_wait: Duration::ZERO,
@@ -94,6 +101,7 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
             "--lock-wait" => options.lock_wait = lock_wait(value("seconds")?)?,
             "--ledger" if verb != Verb::Verify => options.ledger = Some(value("a file")?.into()),
             "--dry-run" if verb == Verb::Prune => options.dry_run = true,
+            "--register" if verb == Verb::Verify => options.register = Some(value("a file")?.into()),
             "--format" => {
                 options.json = match value("text or json")? {
                     "json" => true,
@@ -311,18 +319,27 @@ enum Tested {
     Failed(String),
 }
 
-fn verify_pair(config: &Config, pair: &Pair, seed: u64) -> Tested {
-    let attempt = || -> Result<Verdict, Failure> {
+fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) -> Tested {
+    let mut attempt = || -> Result<Verdict, Failure> {
         let source = config
             .source(&pair.source)
             .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
-        // A dump is gone once it is stored: there is nothing live to compare with.
-        if source.dump.is_some() {
-            return Ok(Verdict::Skipped("the restore test of a dump source is not built"));
+        let open = || {
+            let (target, password) = target_of(config, &pair.target)?;
+            crate::repo::engine(target, &password)
+        };
+        // A dump is gone once it is stored: there is nothing live to compare with, so its own command reads it.
+        let Some(dump) = &source.dump else {
+            return Ok(verify_source(open()?.as_ref(), &source.name, source.root(), seed)?);
+        };
+        let (Some(command), Some(scratch)) = (&dump.verify, &dump.scratch) else {
+            return Ok(Verdict::Skipped("the source declares no dump.verify and dump.scratch"));
+        };
+        let (verdict, left) = verify_dump(open()?.as_ref(), &source.name, command, scratch)?;
+        if let Some(note) = left {
+            let _ = writeln!(err, "preserve verify: {}: {note}", source.name);
         }
-        let (target, password) = target_of(config, &pair.target)?;
-        let engine = crate::repo::engine(target, &password)?;
-        Ok(verify_source(engine.as_ref(), &source.name, source.root(), seed)?)
+        Ok(verdict)
     };
     match attempt() {
         Ok(Verdict::Verified { snapshot, path, bytes }) => Tested::Verified { snapshot, path, bytes },
@@ -332,7 +349,29 @@ fn verify_pair(config: &Config, pair: &Pair, seed: u64) -> Tested {
     }
 }
 
+/// Append the line of this run to the restore-test register.
+fn record(file: &Path, config: &Config, done: &[(Pair, Tested)], took: Duration) -> Result<(), String> {
+    let mut run = register::Run { seconds: took.as_secs(), ..register::Run::default() };
+    for (pair, tested) in done {
+        match config.source(&pair.source).map(|source| source.dump.is_some()) {
+            Some(true) => run.dumps = true,
+            _ => run.trees = true,
+        }
+        if !run.targets.contains(&pair.target.as_str()) {
+            run.targets.push(&pair.target);
+        }
+        match tested {
+            Tested::Verified { .. } => run.verified += 1,
+            Tested::Skipped(_) => run.skipped += 1,
+            Tested::Failed(reason) => run.failed.push((&pair.source, reason)),
+        }
+    }
+    let date = register::local_date(unix_now()).ok_or("the local date cannot be told")?;
+    register::append(file, &run.line(&date)).map_err(|e| e.to_string())
+}
+
 fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+    let began = Instant::now();
     let config = Config::load(&options.config)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
@@ -353,13 +392,18 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
         .iter()
         .map(|p| {
             let pair = Pair::new(&p.source, &p.target);
-            let result = verify_pair(&config, &pair, seed);
+            let result = verify_pair(&config, &pair, seed, err);
             (pair, result)
         })
         .collect();
     let failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(_)));
     let unproved = done.iter().any(|(_, r)| matches!(r, Tested::Skipped(_)));
-    let code = if failed {
+    // before the report: a reader of the report that goes away does not lose the line
+    let unrecorded = options.register.as_deref().and_then(|file| record(file, &config, &done, began.elapsed()).err());
+    if let Some(why) = &unrecorded {
+        let _ = writeln!(err, "preserve verify: the register's line is not written: {why}");
+    }
+    let code = if failed || unrecorded.is_some() {
         EXIT_FAILED
     } else if unproved {
         EXIT_NOT_PROVED

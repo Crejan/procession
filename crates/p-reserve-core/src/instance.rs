@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use crate::dump::{make_private, remove_whatever_is_at};
-use crate::engine::{BrowseError, Engine, EngineError, NodeKind, Snapshot};
+use crate::engine::{BrowseError, Engine, EngineError, NodeKind, RestoreSummary, Snapshot};
 use crate::outcome::Outcome;
 
 /// What a restore into an instance needs. All paths are absolute.
@@ -107,19 +107,19 @@ pub fn restore(
     // Before anything is stopped or loaded: a guard that cannot be made would leave a loaded instance fresh.
     prepare_guard(how.guard)?;
     fresh_directory(how.staging).map_err(InstanceError::Staging)?;
-    into_staging(&*engine, snapshot, how.staging)?;
+    restore_dump(&*engine, snapshot, how.staging)?;
     drop(engine);
     if let Some(stop) = how.stop {
-        step("stop", stop, None)?;
+        step("stop", stop, None, io::stderr().into())?;
     }
-    step("load", how.load, Some(how.staging))?;
+    step("load", how.load, Some(how.staging), io::stderr().into())?;
     make_guard(how.guard)?;
     let left = remove_whatever_is_at(how.staging).err();
     Ok(left.map(|e| format!("the instance is loaded and the staging directory could not be removed: {e}")))
 }
 
 /// Remove what is at `dir` (a link, never what it points to) and make it anew, 0700.
-fn fresh_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn fresh_directory(dir: &Path) -> io::Result<()> {
     remove_whatever_is_at(dir)?;
     if let Some(parent) = dir.parent() {
         make_private(parent)?;
@@ -128,9 +128,14 @@ fn fresh_directory(dir: &Path) -> io::Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
-/// The dump is what the snapshot holds under its one path, which is the path as the engine recorded it (symlinks
-/// resolved), not necessarily as the configuration has it now.
-fn into_staging(engine: &dyn Engine, snapshot: &Snapshot, staging: &Path) -> Result<(), InstanceError> {
+/// Restore the dump of `snapshot` into the empty directory `into`: a directory as its contents, a file as a file of its
+/// own name in it. Returns where the dump then is. The dump is what the snapshot holds under its one path, which is the
+/// path as the engine recorded it (symlinks resolved), not necessarily as the configuration has it now.
+pub(crate) fn restore_dump(
+    engine: &dyn Engine,
+    snapshot: &Snapshot,
+    into: &Path,
+) -> Result<(PathBuf, RestoreSummary), InstanceError> {
     let [recorded] = snapshot.paths.as_slice() else { return Err(InstanceError::NotADump) };
     let recorded_path = PathBuf::from(recorded);
     let (Some(parent), Some(name)) = (recorded_path.parent(), recorded_path.file_name()) else {
@@ -141,21 +146,27 @@ fn into_staging(engine: &dyn Engine, snapshot: &Snapshot, staging: &Path) -> Res
         BrowseError::Failed(error) => InstanceError::Restore(error),
     })?;
     let destination = match nodes.iter().find(|node| node.name == name.as_encoded_bytes()).map(|node| node.kind) {
-        Some(NodeKind::Dir) => staging.to_owned(),
-        Some(NodeKind::File) => staging.join(name),
+        Some(NodeKind::Dir) => into.to_owned(),
+        Some(NodeKind::File) => into.join(name),
         _ => return Err(InstanceError::NotADump),
     };
-    engine.restore(&snapshot.id, recorded, &destination).map(drop).map_err(InstanceError::Restore)
+    let summary = engine.restore(&snapshot.id, recorded, &destination).map_err(InstanceError::Restore)?;
+    Ok((destination, summary))
 }
 
-/// Run a declared command: an argument list, never a shell line, in this process's environment and umask. Its standard
-/// output goes to this process's standard error, since preserve's standard output is its report.
-fn step(what: &'static str, command: &[String], last: Option<&Path>) -> Result<(), InstanceError> {
+/// Run a declared command: an argument list, never a shell line, in this process's environment and umask. `stdout` is
+/// never this process's: preserve's standard output is its report.
+pub(crate) fn step(
+    what: &'static str,
+    command: &[String],
+    last: Option<&Path>,
+    stdout: Stdio,
+) -> Result<(), InstanceError> {
     let [program, arguments @ ..] = command else {
         return Err(InstanceError::Start(what, io::Error::new(ErrorKind::InvalidInput, "no command")));
     };
     let mut child = Command::new(program);
-    child.args(arguments).args(last).stdin(Stdio::null()).stdout(io::stderr());
+    child.args(arguments).args(last).stdin(Stdio::null()).stdout(stdout);
     let status = child.status().map_err(|e| InstanceError::Start(what, e))?;
     if status.success() { Ok(()) } else { Err(InstanceError::Step(what, status)) }
 }

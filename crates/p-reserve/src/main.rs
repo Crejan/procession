@@ -38,7 +38,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "restore", summary: "restore a file or a directory of a snapshot", implemented: repo::HAS_ENGINE },
     Verb { name: "prune", summary: "forget by the retention policy, then prune", implemented: repo::HAS_ENGINE },
     Verb { name: "check", summary: "verify the repository", implemented: repo::HAS_ENGINE },
-    Verb { name: "verify", summary: "restore a sample and compare it with its source", implemented: repo::HAS_ENGINE },
+    Verb { name: "verify", summary: "restore a sample or a dump and test it", implemented: repo::HAS_ENGINE },
     Verb {
         name: "reprovision",
         summary: "make a repository only when it is proven absent, and restore or bootstrap a fresh dump source",

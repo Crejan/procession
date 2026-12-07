@@ -1,5 +1,6 @@
-//! The restore test: one file of the latest snapshot of a source, read back out of the repository and compared by
-//! SHA-256 with the file it was taken from.
+//! The restore test. Of a tree: one file of the latest snapshot of the source, read back out of the repository and
+//! compared by SHA-256 with the file it was taken from ([`verify_source`]). Of a dump source, which has nothing live to
+//! compare with: the latest dump restored and the source's own command run on it ([`verify_dump`]).
 //!
 //! A tree is read live, so the file a snapshot holds may have changed since. A file whose size or modification time
 //! no longer match the snapshot's is not compared (a difference there would prove nothing): the next candidate is
@@ -10,11 +11,14 @@
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
+use crate::dump::remove_whatever_is_at;
 use crate::engine::{Engine, EngineError, Node, NodeKind};
+use crate::instance::{fresh_directory, latest_of, restore_dump, step};
 
 /// A file larger than this is not a sample: the proof is one file that reads quickly, not a large one.
 pub const MAX_FILE_BYTES: u64 = 64 << 20;
@@ -27,10 +31,10 @@ const MAX_TRIES: usize = 20;
 /// How a restore test ended for one source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// A file of the snapshot came back as it is in the source.
+    /// A file of the snapshot came back as it is in the source, or a dump came back and its command ended well on it.
     Verified {
         snapshot: String,
-        /// The file, relative to the source's directory.
+        /// The file, relative to the source's directory; for a dump, the path it is stored under.
         path: String,
         bytes: u64,
     },
@@ -183,6 +187,45 @@ pub fn verify_source(
         });
     }
     Ok(Verdict::Skipped("every file tried had changed since the snapshot"))
+}
+
+/// The word in a dump's `verify` command that stands for the restored dump's path.
+const PATH_WORD: &str = "{path}";
+
+/// Test the restore of the latest dump tagged `source_name`: it is restored into `scratch` (removed first, made 0700,
+/// removed afterwards) and `command` is run with [`PATH_WORD`] in each of its words replaced by the restored dump's
+/// path. Only the command's exit 0 is a pass; its standard output is discarded (a listing of a database is long and
+/// says nothing more than the exit), its standard error is this process's.
+///
+/// The second value is a note where `scratch`, with a copy of the service's data, could not be removed.
+///
+/// # Errors
+/// Only if the snapshots cannot be listed. Everything after that is `Failed`.
+pub fn verify_dump(
+    engine: &dyn Engine,
+    source_name: &str,
+    command: &[String],
+    scratch: &Path,
+) -> Result<(Verdict, Option<String>), EngineError> {
+    let snapshots = engine.snapshots()?;
+    let Some(latest) = latest_of(&snapshots, source_name) else {
+        return Ok((Verdict::Failed("the target holds no snapshot of the source".to_owned()), None));
+    };
+    let attempt = || -> Result<Verdict, String> {
+        fresh_directory(scratch).map_err(|e| format!("cannot clear and make the scratch directory: {e}"))?;
+        let (restored, summary) = restore_dump(engine, latest, scratch).map_err(|e| e.to_string())?;
+        let restored = restored.to_str().ok_or("the restored dump's path is not UTF-8")?;
+        let words: Vec<String> = command.iter().map(|word| word.replace(PATH_WORD, restored)).collect();
+        step("verify", &words, None, Stdio::null()).map_err(|e| e.to_string())?;
+        // one path, or the dump would not have been restored
+        let path = latest.paths.concat();
+        Ok(Verdict::Verified { snapshot: latest.id.clone(), path, bytes: summary.bytes })
+    };
+    let verdict = attempt().unwrap_or_else(Verdict::Failed);
+    let left = remove_whatever_is_at(scratch)
+        .err()
+        .map(|e| format!("the scratch directory, with a copy of the dump, could not be removed: {e}"));
+    Ok((verdict, left))
 }
 
 /// Which part of the data a check reads on `unix_secs`: the n-th of `groups`, moving on every 30 days, so that

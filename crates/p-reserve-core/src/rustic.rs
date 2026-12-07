@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -359,7 +360,16 @@ impl Engine for RusticEngine {
         let options = RestoreOptions::default();
         let plan = self.repo.prepare_restore(&options, ls.clone(), &local, false).map_err(|e| named(&e))?;
         let summary = RestoreSummary { files: plan.stats.files.restore, bytes: plan.restore_size };
-        self.repo.restore(plan, &options, ls, &local).map_err(|e| named(&e))?;
+        // rustic_core unwraps in the threads that read the data and write the files: a damaged pack, a connection that
+        // broke or a full disk is a panic there, re-raised here once they have all ended. It is an error like any other.
+        std::panic::catch_unwind(AssertUnwindSafe(|| self.repo.restore(plan, &options, ls, &local)))
+            .map_err(|_| {
+                fail(
+                    Outcome::Failed,
+                    "the restore broke off: data could not be read from the repository or written to the destination",
+                )
+            })?
+            .map_err(|e| named(&e))?;
         Ok(summary)
     }
 

@@ -99,7 +99,7 @@ pub struct SourceConfig {
 
 /// `[source.dump]` (`p_reserve_core::dump`). Commands are argument lists, run as the user preserve runs as; the file's
 /// owner and mode rules are what holds them. `stop`, `load` and `staging` are for `reprovision`
-/// (`p_reserve_core::instance`); `verify` and `scratch` are for `verify`, which does not read them yet.
+/// (`p_reserve_core::instance`), `verify` and `scratch` for `verify` (`p_reserve_core::verify`).
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct DumpConfig {
@@ -146,8 +146,11 @@ impl DumpConfig {
                 return Err(format!("dump.{key} is an absolute path without `..`"));
             }
         }
-        // What is at `path` is removed before and after a dump, what is at `staging` before and after a restore.
-        for (key, path) in [("path", Some(&self.path)), ("staging", self.staging.as_ref())] {
+        // What is at `path` is removed before and after a dump, what is at `staging` and `scratch` before and after a
+        // restore.
+        for (key, path) in
+            [("path", Some(&self.path)), ("staging", self.staging.as_ref()), ("scratch", self.scratch.as_ref())]
+        {
             if path.is_some_and(|path| path.parent().is_none_or(|parent| parent.parent().is_none())) {
                 return Err(format!("dump.{key} lies in a directory below `/`"));
             }
@@ -444,12 +447,22 @@ impl Config {
                 dumps.push(&dump.path);
             }
         }
-        // A guard that is removed with a staging directory makes its instance fresh, and the next reprovision
-        // restores over it.
+        // A guard that is removed with a staging or scratch directory makes its instance fresh, and the next
+        // reprovision restores over it.
         let tables = || self.source.iter().filter_map(|source| source.dump.as_ref());
-        for staging in tables().filter_map(|dump| dump.staging.as_ref()) {
-            if tables().any(|dump| dump.guard.starts_with(staging)) {
-                return Err("no dump.guard is at or inside a dump.staging, which is removed".to_owned());
+        for removed in tables().flat_map(|dump| dump.staging.iter().chain(&dump.scratch)) {
+            if tables().any(|dump| dump.guard.starts_with(removed)) {
+                return Err(
+                    "no dump.guard is at or inside a dump.staging or dump.scratch, which are removed".to_owned()
+                );
+            }
+        }
+        // A restore test removes what is at its scratch: never a dump that waits to be stored, never what a restore
+        // into an instance has put into its staging.
+        for scratch in tables().filter_map(|dump| dump.scratch.as_ref()) {
+            let mut others = tables().flat_map(|dump| std::iter::once(&dump.path).chain(&dump.staging));
+            if others.any(|other| other.starts_with(scratch) || scratch.starts_with(other)) {
+                return Err("every dump.scratch is apart from every dump.path and dump.staging".to_owned());
             }
         }
         if self.marker_dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
@@ -698,6 +711,11 @@ mod tests {
             dump.replace(path, "path = \"/var/lib/fundament/restore\""),
             dump.replace("restore/chat.staging\"", "restore\""),
             dump.replace("\"/var/lib/fundament/restore/chat.staging\"", "\"/var\""),
+            // what a restore test removes: not a directory of `/`, not around a guard, not a dump or a staging
+            dump.replace("\"/var/lib/fundament/restore/chat.verify\"", "\"/var\""),
+            dump.replace("restore/chat.verify\"", "restore/chat.initialized\""),
+            dump.replace("restore/chat.verify\"", "dumps/chat.dump/verify\""),
+            dump.replace("restore/chat.verify\"", "restore/chat.staging\""),
             format!("{dump}{}", dump.replace("name = \"chat\"", "name = \"other\"")),
         ] {
             assert!(load(&bad).is_err(), "{bad}");
