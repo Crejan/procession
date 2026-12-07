@@ -163,9 +163,45 @@ impl Server {
     }
 }
 
+/// A server dropped by a test that fails says where it stood: a command that did not end says nothing of that itself,
+/// and what only another system shows has to be read from the record of one run.
 impl Drop for Server {
     fn drop(&mut self) {
+        if !thread::panicking() {
+            end("pledge serve", &mut self.child);
+            return;
+        }
+        // Whole lines so far. A question still open ends no line: it comes only once the server has ended.
+        let before: Vec<String> = self.lines.try_iter().collect();
         end("pledge serve", &mut self.child);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let after: Vec<String> =
+            std::iter::from_fn(|| self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok())
+                .collect();
+        let mut files = Vec::new();
+        list_files(&self.state, &self.state, &mut files);
+        files.sort();
+        eprintln!(
+            "pledge serve of this test, whole lines not yet read:\n{}\nwhat came only when it was ended:\n{}\n\
+             its state directory (bytes, name):\n{}",
+            before.join("\n"),
+            after.join("\n"),
+            files.join("\n")
+        );
+    }
+}
+
+/// The files below `dir`, each with its length and its path from `root`; nothing of what they hold.
+fn list_files(root: &Path, dir: &Path, found: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.metadata() {
+            Ok(meta) if meta.is_dir() => list_files(root, &entry.path(), found),
+            Ok(meta) => {
+                let name = entry.path().strip_prefix(root).map(|p| p.display().to_string()).unwrap_or_default();
+                found.push(format!("{:>8} {name}", meta.len()));
+            }
+            Err(_) => {}
+        }
     }
 }
 
