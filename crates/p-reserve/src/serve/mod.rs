@@ -2,8 +2,9 @@
 //!
 //! What it does in this build: `hello` with `can`, `status`, `health`, the listings, `subscribe`, `jobs`, `attach` and
 //! `cancel`, and the jobs `backup` and `reprovision` that the commands `run` and `reprovision` also do, kept by one
-//! rule (`p_reserve_core::books`). It does not browse a repository, restore, prune, check, verify, keep a schedule or
-//! hold a repository open; those requests answer `unsupported` and are not in `can`.
+//! rule (`p_reserve_core::books`). With a `[schedule]` it starts the backups that are due itself
+//! (`p_reserve_core::schedule`). It does not browse a repository, restore, prune, check, verify or hold a repository
+//! open; those requests answer `unsupported` and are not in `can`.
 //!
 //! **Who may connect.** A peer of the daemon's own user and no other (`p_ermit::peer::Policy::OwnUser`), read at
 //! accept from the kernel. Nothing rests on a program's code signature. Every request this build serves only does,
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle, accept};
+use p_reserve_core::platform::{HAS_PLATFORM, MacOs};
 
 use crate::config::{Config, DEFAULT_CONFIG};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
@@ -155,6 +157,11 @@ fn serve(options: &Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("{} does not exist", options.config.display()))?;
     config.declared()?;
+    let schedule = config.policy()?;
+    if !HAS_PLATFORM && schedule.is_some_and(|s| s.idle_for.is_some() || s.external_power || s.network) {
+        // Every run would be held for good: say so now.
+        return Err("[schedule] idle_for, external_power and network cannot be read on this system".to_owned());
+    }
     let books = crate::write::open_books(&config, options.ledger.as_deref()).map_err(|f| f.detail)?;
     // Jobs that began and never ended are told before anything is served.
     for found in books.recover().map_err(|e| e.to_string())? {
@@ -169,8 +176,20 @@ fn serve(options: &Options) -> Result<(), String> {
     let listener = bind(&path)?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     catch_signals();
-    let daemon = Arc::new(Daemon::new(config, books, Arc::new(Engine), HAS_ENGINE));
+    let mut daemon = Daemon::new(config, books, Arc::new(Engine), HAS_ENGINE);
+    if let Some(policy) = schedule {
+        if !HAS_ENGINE {
+            log("this build has no repository engine: no schedule is kept");
+        }
+        daemon = daemon.with_schedule(policy, Arc::new(MacOs));
+    }
+    let daemon = Arc::new(daemon);
     log(&format!("serving on {}", path.display()));
+    let scheduler = Arc::clone(&daemon);
+    std::thread::Builder::new()
+        .name("schedule".to_owned())
+        .spawn(move || scheduler.keep_schedule(&STOP))
+        .map_err(|e| format!("cannot start the schedule: {e}"))?;
     let mut throttle = Throttle::new("preserve serve", LOG_INTERVAL);
     while !STOP.load(Ordering::SeqCst) {
         let mut ready = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };

@@ -228,3 +228,10 @@ daemon does not list them in `can`, and no front end reads a file instead.
     engine; a cancel after that is `cancel_late` and the job ends with its real outcome. `cancelled` still means
     that nothing was stored and the ledger was not touched.
   - **Limits.** See `SPEC.md`, "The daemon".
+- 2026-12-07: the schedule, which the page names and leaves to its unit (`SPEC.md`, "The schedule").
+  - A daemon that keeps one lists `schedule` in `can`, gives `status` the member `schedule` (`every`, `max_age` in
+    seconds, `pairs`: `source`, `target`, `state`, and `next` for `later` or `holds` for `deferred`) and serves
+    the topic `schedule`, whose event carries that whole object as `schedule`. Without one the member is absent and
+    the topic is `unsupported`.
+  - A scheduled backup is a job like any other; nothing in the job says who asked for it.
+  - No request changes the schedule yet: it is the configuration's, read once at start.

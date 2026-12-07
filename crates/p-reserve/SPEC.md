@@ -26,7 +26,8 @@ writing job, the engine trait and the engine on `rustic_core`
 (`snapshots`, `list`, `dump`, `restore`, `backup` of a tree, and `reprovision`; behind the cargo feature
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
 `preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
-`preserve serve` runs the daemon with the state, jobs and events of its socket (below); `preserve catalog` lists
+`preserve serve` runs the daemon with the state, jobs and events of its socket and, where one is configured, its
+schedule (below); `preserve catalog` lists
 the verbs. No other verb does anything, the desktop app has no window.
 
 ## Problem
@@ -318,8 +319,8 @@ local `sshd` (`crates/p-reserve-core/tests/sftp.rs`).
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
 `attach`, `cancel`, and the jobs `backup` and `reprovision` (the last two only in a build with the engine; `can`
 says which). Not built, answered `unsupported` and absent from `can`: `snapshots`, `ls`, `stat`, `find`, `read`,
-`restore`, `prune`, `check`, `verify`, `target.from-site`, the topics `targets` and `schedule`, a schedule, an open
-repository and the measurement of one. The configuration is read once at start.
+`restore`, `prune`, `check`, `verify`, `target.from-site`, the topic `targets`, a request that changes the
+schedule, an open repository and the measurement of one. The configuration is read once at start.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is
@@ -360,13 +361,53 @@ Not built: a `[[target]]` that names the SFTP connection (so `run` and `reprovis
 server only through the library, not the command line, until the setup record's part is built), a lock
 that keeps two runs of one ledger apart, a deadline per pair, an exclude list, retention.
 
+### The schedule
+
+`preserve serve` keeps a schedule for the declared pairs where the configuration has a `[schedule]`, in a build with
+the engine; `can` then lists `schedule`. Without the table it keeps none, and a host goes on running `preserve run`
+from a systemd timer. Tested on Linux with the platform seams faked; nothing of it has run on a Mac.
+
+| Key | Meaning | Left out |
+|---|---|---|
+| `every` | a pair is due this long after its last snapshot; at least a minute | a day |
+| `max_age` | past this age of the last snapshot a quiet moment is not waited for; not below `every` | twice `every` |
+| `idle_for` | the quiet moment: no input for this long | none is waited for |
+| `external_power` | `true`: run only on external power | not asked |
+| `network` | `true`: run only with a network | not asked |
+| `reachable` | `true`: run only when the target answers | not asked |
+
+- **Due** (`p_reserve_core::schedule`). A pair is due when its last snapshot is `every` old, when it has none, and
+  when that snapshot is dated after now (a clock that was set back). A run that stored nothing, failed or
+  cancelled, is not repeated for an hour.
+- **Quiet moment and maximum age.** A due run waits for the quiet moment until the last snapshot is `max_age` old;
+  from then it is forced. A pair that never had a snapshot is forced from the start.
+- **Gates.** Network, power and the target hold a run, forced or not. Every gate defaults to defer on ambiguous
+  input: a seam that cannot tell holds the run as a "no" does. The target gate asks only whether a directory is
+  there or a server takes a TCP connection (a directory, `opendal:sftp` with an `endpoint`, a `rest:` URL); a
+  target of another form is refused at load where `reachable` is set, since no run to it could ever start. A name
+  that does not resolve is "cannot tell".
+- **Deferred.** A held run is `deferred` and is looked at again within a minute. The ledger says `deferred` where it
+  said `ok` or nothing, and starts the grace period of a pair that never succeeded; a failure or an `incomplete`
+  stays, so that waiting lifts no warning, and the time of the last attempt does not move. A backup of the pair
+  that runs, the daemon's or a `preserve run` beside it (seen by its start marker), counts as its run; another
+  writing job of the daemon on the repository defers it (`busy`).
+- **When it looks.** At start, once a minute and after each job.
+- **What a front end reads.** `status` has `schedule`: `every` and `max_age` in seconds and per pair `state`
+  (`later` with `next`, `running`, or `deferred` with `holds`). The holds are `offline`, `network-unknown`,
+  `on-battery`, `power-unknown`, `target-unreachable`, `target-unknown`, `not-idle`, `idle-unknown`, `busy`. The
+  topic `schedule` carries the whole object when it changes, and the daemon's log has a line for each pair that
+  changes.
+- **Seams** (`p_reserve_core::platform`). On macOS: the idle time from `ioreg`, the power source from `pmset`, the
+  network from `scutil --nwi`, each at its fixed path, with no environment, and its output read strictly. Written
+  from the commands' output as documented and commonly seen, not captured or run on a Mac. On Linux none is built:
+  a `[schedule]` with `idle_for`, `external_power` or `network` stops the daemon at start.
+
 To come, in the order of "Order of work":
 
 - The engine on `rustic_core`: forget and prune, check.
 - Sources: snapshot (through a platform seam), dump command with a
   guard file.
-- Policy: retention; the schedule and its gates. Every gate defaults to
-  defer on ambiguous input.
+- Policy: retention.
 - Restore test: restore one file of a snapshot and compare its SHA-256 with
   the source snapshot it was taken from.
 
@@ -442,7 +483,9 @@ differs sits behind seams in the core, one implementation per platform:
 | Updates | app updater | the distribution's packages |
 
 A server has no idle or power state; the gates that read them are simply not
-configured there.
+configured there. Of the idle, power and network seam the macOS side is written
+(above, "The schedule"), by the system's commands rather than by calls of its
+own, and the Linux side is not built.
 
 p-reserve holds no SSH key and interprets nothing of the agent protocol. It
 gives the `ssh` it starts an SSH agent socket or a key file, and that is all
@@ -578,7 +621,8 @@ single core and loses the open index.
    and prune; check. From here a repository can switch its writer. (Backup of a tree,
    `preserve run` and `reprovision` are built, tested against local repositories and, for the library,
    against a local `sshd`; not run on a Mac.)
-7. **Schedule and gates.**
+7. **Schedule and gates.** (Built in the daemon, tested on Linux with the seams faked and, for the target
+   gate, as a process against a real repository; the macOS seams are not run.)
 8. **The desktop app**, read-only views first.
 9. Platform seams for secrets as each front end needs them; the bound key
    from p-ledge once p-ledge serves one.

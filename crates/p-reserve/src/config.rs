@@ -11,11 +11,14 @@
 //! `read_secret_checked` for a password file), not copies.
 //!
 //! Provisional: the keys below are what `preserve health`, `snapshots`, `ls`, `restore`, `run` and `reprovision`
-//! need. The full shape (the schedule, a target that names its SFTP connection) is not designed yet.
+//! need; `[schedule]` is what `preserve serve` keeps a schedule by. The full shape (a target that names its SFTP
+//! connection) is not designed yet.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use p_reserve_core::platform::can_ask;
+use p_reserve_core::schedule::Policy;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
 use p_reserve_core::{Pair, Thresholds};
 use serde::Deserialize;
@@ -32,6 +35,11 @@ pub const DEFAULT_LIMITS: Thresholds = Thresholds {
     first_run_grace: Duration::from_secs(3600),
 };
 
+/// How often a pair is due when `[schedule]` does not say.
+const DEFAULT_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// The shortest `every`: the daemon looks once a minute.
+const SHORTEST_EVERY: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -47,6 +55,26 @@ pub struct Config {
     pub source: Vec<SourceConfig>,
     /// Where the start markers of writing jobs are kept; by default `markers` next to the ledger.
     pub marker_dir: Option<PathBuf>,
+    /// The schedule `preserve serve` keeps for the declared pairs. Without this table it keeps none.
+    pub schedule: Option<ScheduleConfig>,
+}
+
+/// The schedule and its gates. A gate that is not named is not asked.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScheduleConfig {
+    /// A pair is due this long after its last snapshot (by default a day).
+    pub every: Option<String>,
+    /// Past this age a quiet moment is no longer waited for (by default twice `every`).
+    pub max_age: Option<String>,
+    /// The quiet moment: no input for this long.
+    pub idle_for: Option<String>,
+    /// Run only on external power.
+    pub external_power: bool,
+    /// Run only with a network.
+    pub network: bool,
+    /// Run only when the target answers.
+    pub reachable: bool,
 }
 
 /// A tree that is backed up: a directory, named as a source is named in the ledger.
@@ -195,7 +223,55 @@ impl Config {
         if self.marker_dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
             return Err("marker_dir is an absolute path".to_owned());
         }
+        self.policy()?;
         Ok(())
+    }
+
+    /// The schedule, with its defaults filled in; `None` without a `[schedule]`.
+    pub fn policy(&self) -> Result<Option<Policy>, String> {
+        let Some(schedule) = &self.schedule else { return Ok(None) };
+        let read = |key: &str, text: &Option<String>| {
+            text.as_deref()
+                .map(|text| {
+                    humantime::parse_duration(text)
+                        .map_err(|_| format!("schedule.{key} is not a duration such as \"90m\" or \"3days\""))
+                })
+                .transpose()
+        };
+        let every = read("every", &schedule.every)?.unwrap_or(DEFAULT_EVERY);
+        if every < SHORTEST_EVERY {
+            return Err("schedule.every is at least a minute".to_owned());
+        }
+        let max_age = read("max_age", &schedule.max_age)?.unwrap_or(every.saturating_mul(2));
+        if max_age < every {
+            return Err("schedule.max_age is shorter than schedule.every".to_owned());
+        }
+        let idle_for = read("idle_for", &schedule.idle_for)?;
+        if idle_for.is_some_and(|d| d.is_zero()) {
+            return Err("schedule.idle_for is longer than nothing; leave it out to wait for no quiet moment".to_owned());
+        }
+        if schedule.reachable {
+            // A gate that could never get an answer would hold every run for good.
+            for pair in &self.pair {
+                if let Some(target) = self.target(&pair.target)
+                    && !can_ask(&target.repository, target.options.get("endpoint").map(String::as_str))
+                {
+                    return Err(
+                        "schedule.reachable cannot ask about a pair's target: only a directory, `opendal:sftp` \
+                                with an `endpoint`, or a `rest:` URL"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(Some(Policy {
+            every,
+            max_age,
+            idle_for,
+            external_power: schedule.external_power,
+            network: schedule.network,
+            reachable: schedule.reachable,
+        }))
     }
 
     /// The source called `name`.
@@ -355,6 +431,33 @@ mod tests {
             "[[source]]\nname = \"h\"\npath = \"/a\"\n[[source]]\nname = \"h\"\npath = \"/b\"",
             "[[source]]\nname = \"h\"\npath = \"/a\"\nextra = 1",
             "marker_dir = \"relative\"",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_has_defaults_every_gate_off_and_refuses_what_could_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        assert_eq!(load("").unwrap().unwrap().policy().unwrap(), None);
+        let plain = load("[schedule]\n").unwrap().unwrap().policy().unwrap().unwrap();
+        assert_eq!((plain.every, plain.max_age), (DEFAULT_EVERY, 2 * DEFAULT_EVERY));
+        assert_eq!((plain.idle_for, plain.external_power, plain.network, plain.reachable), (None, false, false, false));
+        let target = |repository: &str| {
+            format!(
+                "[schedule]\nreachable = true\n[[pair]]\nsource = \"a\"\ntarget = \"t\"\n\
+                 [[target]]\nname = \"t\"\nrepository = \"{repository}\"\npassword_file = \"/p\"\n"
+            )
+        };
+        assert!(load(&target("/srv/repo")).is_ok());
+        assert!(load(&target("rclone:remote:x")).is_err());
+        for bad in [
+            "[schedule]\nevery = \"soon\"",
+            "[schedule]\nevery = \"5s\"",
+            "[schedule]\nevery = \"2days\"\nmax_age = \"1day\"",
+            "[schedule]\nidle_for = \"0s\"",
+            "[schedule]\non_battery = true",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }

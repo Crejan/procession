@@ -156,6 +156,23 @@ impl Ledger {
         }
     }
 
+    /// The schedule put off a run of `pair` that was due: nothing ran. The entry says `deferred` where it said `ok` or
+    /// nothing, and starts the grace period of a pair that never succeeded. A failure or an `incomplete` stays as it
+    /// is, so that waiting lifts no warning, and the time of the last attempt does not move: there was none. Whether
+    /// the entry changed.
+    pub fn defer(&mut self, pair: Pair, at: SystemTime) -> bool {
+        let entry = self.entries.entry(pair).or_default();
+        if !matches!(entry.last_outcome, None | Some(Outcome::Ok)) {
+            return false;
+        }
+        entry.last_outcome = Some(Outcome::Deferred);
+        entry.last_cause = None;
+        if entry.last_success.is_none() {
+            entry.first_attempt.get_or_insert(at);
+        }
+        true
+    }
+
     /// Set a pair's entry as read back from storage.
     pub fn insert(&mut self, pair: Pair, entry: Entry) {
         self.entries.insert(pair, entry);
@@ -233,6 +250,24 @@ mod tests {
         assert_eq!(entry.first_attempt, Some(t(0)));
         assert_eq!(ledger.freshness(&pair, t(0), &limits()), Freshness::Pending);
         assert_eq!(ledger.freshness(&pair, t(1), &limits()), Freshness::Stale);
+    }
+
+    #[test]
+    fn putting_a_run_off_is_no_attempt_and_lifts_no_warning() {
+        let (done, failed, new) = (Pair::new("a", "t"), Pair::new("b", "t"), Pair::new("c", "t"));
+        let mut ledger = Ledger::default();
+        ledger.record(done.clone(), Run::stored(1, 0), t(0));
+        ledger.record(failed.clone(), Run::ended(Outcome::Failed), t(0));
+        assert!(ledger.defer(done.clone(), t(9)));
+        assert!(!ledger.defer(done.clone(), t(10)), "once is enough");
+        let entry = ledger.entry(&done).unwrap();
+        assert_eq!((entry.last_success, entry.last_attempt), (Some(t(0)), Some(t(0))));
+        assert_eq!(entry.last_outcome, Some(Outcome::Deferred));
+        assert!(!ledger.defer(failed.clone(), t(9)));
+        assert_eq!(ledger.entry(&failed).unwrap().last_outcome, Some(Outcome::Failed));
+        assert!(ledger.defer(new.clone(), t(9)));
+        assert_eq!(ledger.freshness(&new, t(9), &limits()), Freshness::Pending);
+        assert_eq!(ledger.freshness(&new, t(10), &limits()), Freshness::Stale);
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub enum Request {
 pub enum Topic {
     Jobs,
     Health,
+    /// Served only by a daemon that keeps a schedule.
+    Schedule,
 }
 
 impl Topic {
@@ -91,6 +93,7 @@ impl Topic {
         match self {
             Topic::Jobs => "jobs",
             Topic::Health => "health",
+            Topic::Schedule => "schedule",
         }
     }
 }
@@ -237,8 +240,8 @@ fn job_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
     if short(&args.job) { Ok(args.job) } else { Err(bad(id, "bad-member")) }
 }
 
-/// The topics of a `subscribe`: one to four names, none twice. `targets` and `schedule` are in the protocol and not
-/// served by this daemon (nothing opens a repository for it to report, and it has no schedule): `unsupported`.
+/// The topics of a `subscribe`: one to four names, none twice. `targets` is in the protocol and not served by this
+/// daemon (nothing opens a repository for it to report): `unsupported`.
 fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> {
     if names.is_empty() || names.len() > 4 {
         return Err(bad(id, "bad-member"));
@@ -248,7 +251,8 @@ fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> 
         let topic = match name.as_str() {
             "jobs" => Topic::Jobs,
             "health" => Topic::Health,
-            "targets" | "schedule" => return Err(Refusal { id: id.clone(), code: Code::Unsupported, reason: "topic" }),
+            "schedule" => Topic::Schedule,
+            "targets" => return Err(Refusal { id: id.clone(), code: Code::Unsupported, reason: "topic" }),
             _ => return Err(bad(id, "bad-member")),
         };
         if out.contains(&topic) {
@@ -369,7 +373,7 @@ mod tests {
             let line = read(&format!(r#"{{"schema_version":1,"type":"{name}","id":"1"}}"#)).unwrap();
             assert_eq!(line.request, Request::Unserved(name));
         }
-        let refused = read(r#"{"schema_version":1,"type":"subscribe","id":"1","topics":["schedule"]}"#).unwrap_err();
+        let refused = read(r#"{"schema_version":1,"type":"subscribe","id":"1","topics":["targets"]}"#).unwrap_err();
         assert_eq!(refused.code, Code::Unsupported);
     }
 

@@ -177,6 +177,44 @@ impl MarkerDir {
         Ok(Marker { file, path })
     }
 
+    /// The pairs of the backup jobs that are running now, in this program or another: those named by a marker that
+    /// its job holds. Nothing is changed.
+    pub fn running_backups(&self) -> Result<Vec<Pair>, MarkerError> {
+        let shown = self.dir.display().to_string();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(MarkerError::Io { what: format!("cannot read {shown}"), source: e }),
+        };
+        self.check_dir()?;
+        let mut running = Vec::new();
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            if path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+                continue;
+            }
+            // A marker that ends while this looks is a job that is over.
+            let Ok(mut file) = File::open(&path) else { continue };
+            // An empty file is not asked for its lock: its writer may be about to take it. One with a job in it
+            // was locked before it was written.
+            if file.metadata().map_or(true, |meta| meta.len() == 0 || meta.uid() != own_uid()) {
+                continue;
+            }
+            if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            if (&mut file).take(MAX_MARKER_BYTES).read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            if let Ok(stored) = p_ermit::json::from_slice::<Stored>(&bytes)
+                && stored.kind == JobKind::Backup
+            {
+                running.extend(stored.pairs);
+            }
+        }
+        Ok(running)
+    }
+
     /// Find the jobs that began and did not end, give each of their pairs an
     /// `interrupted` entry in `ledger`, save the ledger to `store`, then remove
     /// those markers. Markers whose job is still running are left alone, and
@@ -381,6 +419,26 @@ mod tests {
         assert_eq!(health.level, Level::Warning);
         assert!(health.pairs[0].reasons.contains(&Reason::Interrupted));
         assert!(health.pairs[0].reasons.contains(&Reason::LastRun(Outcome::Failed)));
+    }
+
+    #[test]
+    fn a_backup_that_holds_its_marker_is_running_and_one_that_died_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let markers = MarkerDir::new(dir.path().join("markers"));
+        assert!(markers.running_backups().unwrap().is_empty());
+        let job = |id: &str, kind, target: &str| Job {
+            id: id.to_owned(),
+            kind,
+            pairs: vec![Pair::new("home", target)],
+            started: SystemTime::now(),
+        };
+        let held = markers.begin(&job("j-1", JobKind::Backup, "a")).unwrap();
+        let other = markers.begin(&job("j-2", JobKind::Reprovision, "b")).unwrap();
+        drop(markers.begin(&job("j-3", JobKind::Backup, "c")).unwrap());
+        assert_eq!(markers.running_backups().unwrap(), [Pair::new("home", "a")]);
+        held.end().unwrap();
+        other.end().unwrap();
+        assert!(markers.running_backups().unwrap().is_empty());
     }
 
     #[test]

@@ -66,6 +66,11 @@ impl Books {
         Ok(self.store.load()?)
     }
 
+    /// The pairs of the backups running now, whoever runs them (`marker::MarkerDir::running_backups`).
+    pub fn running_backups(&self) -> Result<Vec<Pair>, BooksError> {
+        Ok(self.markers.running_backups()?)
+    }
+
     /// Turn the markers of jobs that began and never ended into `interrupted` entries (`marker::MarkerDir::recover`).
     pub fn recover(&self) -> Result<Vec<Recovered>, BooksError> {
         let mut ledger = self.store.load()?;
@@ -75,6 +80,17 @@ impl Books {
     /// Write and lock the marker of `job`, which is about to start.
     pub fn begin(&self, job: &Job) -> Result<Marker, BooksError> {
         Ok(self.markers.begin(job)?)
+    }
+
+    /// Note that a due run of `pair` was put off ([`Ledger::defer`]): the saved ledger, or `None` where nothing
+    /// changed and nothing was written.
+    pub fn defer(&self, pair: Pair, at: SystemTime) -> Result<Option<Ledger>, BooksError> {
+        let mut ledger = self.store.load()?;
+        if !ledger.defer(pair, at) {
+            return Ok(None);
+        }
+        self.store.save(&ledger).map_err(BooksError::Unwritable)?;
+        Ok(Some(ledger))
     }
 
     /// Record how `pair` ended: read the ledger, add the entry, save it.

@@ -1,5 +1,5 @@
-//! The daemon's state and what it does with a request: the connections and their subscriptions, the jobs, and the
-//! one counter of events. Nothing here reads a socket; the connections of `conn` hand it lines, and what it says goes
+//! The daemon's state and what it does with a request: the connections and their subscriptions, the jobs, the
+//! schedule's view of the pairs, and the one counter of events. Nothing here reads a socket; the connections of `conn` hand it lines, and what it says goes
 //! into each connection's queue.
 //!
 //! **One lock.** The jobs, the subscriptions and the sequence number are behind one mutex, and an answer or an event
@@ -7,18 +7,20 @@
 //! first and then only events that happened after it. Queueing never waits: a client whose queue is full is dropped,
 //! and an event carries the whole changed object, so a client that comes back is right again after its next `status`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
 use p_reserve_core::marker::{Job, JobKind};
+use p_reserve_core::platform::{Platform, reachable};
+use p_reserve_core::schedule::{Due, Hold, Policy};
 use p_reserve_core::{Ledger, Pair, Run};
 use serde_json::{Value, json};
 
@@ -35,6 +37,8 @@ pub const MAX_CONNECTIONS: usize = 64;
 pub const MAX_SUBSCRIPTIONS: usize = 8;
 /// The messages queued for one connection before it is dropped as too slow.
 pub const QUEUE: usize = 256;
+/// How often the schedule looks, when nothing else makes it look sooner.
+const TICK: Duration = Duration::from_secs(60);
 
 /// What a job does against a repository. The daemon's own code is the real one ([`Engine`]); a test supplies another.
 pub trait Runner: Send + Sync {
@@ -144,6 +148,58 @@ impl JobRecord {
     }
 }
 
+/// Where a pair stood when the schedule last looked at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stand {
+    /// Its turn has not come.
+    Later { next: u64 },
+    /// A job for the pair runs, whoever started it.
+    Running,
+    /// Its turn has come and something holds it back.
+    Deferred(Vec<Hold>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Standing {
+    pair: Pair,
+    stand: Stand,
+}
+
+impl Standing {
+    fn json(&self) -> Value {
+        let mut one = json!({"source": self.pair.source, "target": self.pair.target});
+        match &self.stand {
+            Stand::Later { next } => {
+                one["state"] = json!("later");
+                one["next"] = json!(next);
+            }
+            Stand::Running => one["state"] = json!("running"),
+            Stand::Deferred(holds) => {
+                one["state"] = json!("deferred");
+                one["holds"] = json!(holds.iter().map(|h| h.name()).collect::<Vec<_>>());
+            }
+        }
+        one
+    }
+
+    /// For the daemon's log: what a person reads to see why nothing runs.
+    fn words(&self) -> String {
+        let stand = match &self.stand {
+            Stand::Later { .. } => "not due".to_owned(),
+            Stand::Running => "running".to_owned(),
+            Stand::Deferred(holds) => {
+                format!("deferred: {}", holds.iter().map(|h| h.name()).collect::<Vec<_>>().join(", "))
+            }
+        };
+        format!("schedule: {} -> {}: {stand}", self.pair.source, self.pair.target)
+    }
+}
+
+struct Scheduled {
+    policy: Policy,
+    platform: Arc<dyn Platform>,
+}
+
 enum Watch {
     Topics(Vec<Topic>),
     Job(String),
@@ -172,6 +228,10 @@ struct State {
     /// The writing job that holds each target's repository.
     holders: HashMap<String, String>,
     conns: HashMap<u64, Conn>,
+    /// The schedule's view, in the configuration's order of pairs.
+    standing: Vec<Standing>,
+    /// When a pair's last backup job ended without a snapshot (a cancelled one leaves no ledger entry).
+    gave_up: HashMap<Pair, SystemTime>,
 }
 
 impl State {
@@ -226,6 +286,16 @@ impl State {
     fn find(&self, id: &str) -> Option<usize> {
         self.jobs.iter().position(|job| job.id == id)
     }
+
+    /// The backup job of `pair` that has not finished, if there is one.
+    fn job_of(&self, pair: &Pair) -> Option<&JobRecord> {
+        self.jobs.iter().find(|job| {
+            job.state != JobState::Finished
+                && job.kind == JobKind::Backup
+                && job.target == pair.target
+                && job.source.as_deref() == Some(pair.source.as_str())
+        })
+    }
 }
 
 /// What a connection remembers between its lines.
@@ -276,6 +346,9 @@ pub struct Daemon {
     boot: u64,
     started: u64,
     can: Vec<&'static str>,
+    schedule: Option<Scheduled>,
+    /// A job ended: the schedule looks again without waiting for its next minute.
+    look_again: AtomicBool,
     stop: AtomicBool,
     /// One writer of the ledger at a time (a record is a read, an addition and a save).
     books_lock: Mutex<()>,
@@ -306,9 +379,119 @@ impl Daemon {
             boot: unix(now),
             started: unix(now),
             can,
+            schedule: None,
+            look_again: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             books_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Keep a schedule by `policy`, its gates read from `platform`. Where no job can run there is none to keep.
+    pub fn with_schedule(mut self, policy: Policy, platform: Arc<dyn Platform>) -> Daemon {
+        if self.can.contains(&"backup") {
+            self.can.push("schedule");
+            self.schedule = Some(Scheduled { policy, platform });
+        }
+        self
+    }
+
+    /// Look at the schedule now, then once a minute and after each job, until `stop` is set.
+    pub fn keep_schedule(self: &Arc<Self>, stop: &AtomicBool) {
+        while !stop.load(Ordering::SeqCst) && !self.stopping() {
+            self.look_again.store(false, Ordering::SeqCst);
+            self.tick(SystemTime::now());
+            let next = Instant::now() + TICK;
+            while Instant::now() < next && !self.look_again.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// One look of the schedule at every declared pair: start what is due and held by nothing, note what is held.
+    pub fn tick(self: &Arc<Self>, now: SystemTime) {
+        let Some(schedule) = &self.schedule else { return };
+        let mut seen = BTreeSet::new();
+        let mut standing = Vec::new();
+        for declared in &self.config.pair {
+            let pair = Pair::new(&declared.source, &declared.target);
+            if !seen.insert(pair.clone()) {
+                continue;
+            }
+            if self.stopping() {
+                return;
+            }
+            // Without the ledger nothing says what is due: the pair is left as it was.
+            if let Some(stand) = self.consider(schedule, &pair, now) {
+                standing.push(Standing { pair, stand });
+            }
+        }
+        let mut state = self.lock();
+        if state.standing == standing {
+            return;
+        }
+        for one in standing.iter().filter(|one| !state.standing.contains(one)) {
+            log(&one.words());
+        }
+        state.standing = standing;
+        let value = schedule_json(&schedule.policy, &state.standing);
+        state.emit(Topic::Schedule, "schedule", None, &value);
+    }
+
+    fn consider(self: &Arc<Self>, schedule: &Scheduled, pair: &Pair, now: SystemTime) -> Option<Stand> {
+        // A job for the pair counts as its run, one of this daemon's or one of a command beside it, which holds a
+        // marker. Both are asked before the ledger is read: a job records before it finishes.
+        let gave_up = {
+            let state = self.lock();
+            if state.job_of(pair).is_some() {
+                return Some(Stand::Running);
+            }
+            state.gave_up.get(pair).copied()
+        };
+        match self.books.running_backups() {
+            Ok(running) if running.contains(pair) => return Some(Stand::Running),
+            Ok(_) => {}
+            Err(e) => {
+                log(&format!("the markers cannot be read: {}", p_reserve_core::text::for_log(&e.to_string())));
+                return None;
+            }
+        }
+        let ledger = match self.books.load() {
+            Ok(ledger) => ledger,
+            Err(e) => {
+                log(&format!("the ledger cannot be read: {}", p_reserve_core::text::for_log(&e.to_string())));
+                return None;
+            }
+        };
+        let forced = match schedule.policy.due(now, ledger.entry(pair), gave_up) {
+            Due::Later { next } => return Some(Stand::Later { next: unix(next) }),
+            Due::Now { forced } => forced,
+        };
+        let mut holds = schedule.policy.holds(forced, schedule.platform.as_ref(), || {
+            let target = self.config.target(&pair.target)?;
+            reachable(&target.repository, target.options.get("endpoint").map(String::as_str))
+        });
+        if holds.is_empty() {
+            match self.start_job(Plan::Backup(pair.clone()), None) {
+                Ok(_) => return Some(Stand::Running),
+                Err(Refused::Busy(_)) if self.lock().job_of(pair).is_some() => return Some(Stand::Running),
+                Err(Refused::Busy(_)) => holds.push(Hold::Busy),
+                Err(Refused::ShuttingDown | Refused::Unsupported) => return None,
+            }
+        }
+        self.put_off(pair, now);
+        Some(Stand::Deferred(holds))
+    }
+
+    fn put_off(&self, pair: &Pair, now: SystemTime) {
+        let changed = {
+            let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.books.defer(pair.clone(), now)
+        };
+        match changed {
+            Ok(Some(ledger)) => self.health_event(&ledger, pair),
+            Ok(None) => {}
+            Err(e) => log(&format!("the ledger cannot be written: {}", p_reserve_core::text::for_log(&e.to_string()))),
         }
     }
 
@@ -423,6 +606,9 @@ impl Daemon {
                     }
                 }
             }
+            Request::Subscribe { topics } if topics.contains(&Topic::Schedule) && self.schedule.is_none() => {
+                self.refuse(conn, Some(&id), Code::Unsupported, Some("topic"));
+            }
             Request::Subscribe { topics } => self.subscribe(conn, &id, Watch::Topics(topics)),
             Request::Attach { job } => self.attach(conn, &id, &job),
             Request::Unsubscribe { subscription } => {
@@ -499,7 +685,7 @@ impl Daemon {
         };
         let jobs: Vec<Value> = state.jobs.iter().map(JobRecord::json).collect();
         let targets: Vec<Value> = self.config.target.iter().map(|t| json!({"name": t.name, "open": false})).collect();
-        let result = json!({
+        let mut result = json!({
             "daemon": {"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": self.started},
             "can": self.can,
             "targets": targets,
@@ -508,6 +694,9 @@ impl Daemon {
             "jobs": jobs,
             "seq": state.seq,
         });
+        if let Some(schedule) = &self.schedule {
+            result["schedule"] = schedule_json(&schedule.policy, &state.standing);
+        }
         state.send(conn, answer_bytes(id, result));
     }
 
@@ -775,6 +964,18 @@ impl Daemon {
         job.state = JobState::Finished;
         job.finished = Some(unix(SystemTime::now()));
         let target = job.target.clone();
+        let backup_of = (job.kind == JobKind::Backup)
+            .then(|| job.source.as_ref().map(|source| Pair::new(source, &target)))
+            .flatten();
+        let stored = matches!(job.outcome, Some("ok" | "incomplete"));
+        if let Some(pair) = backup_of {
+            if stored {
+                state.gave_up.remove(&pair);
+            } else {
+                state.gave_up.insert(pair, SystemTime::now());
+            }
+        }
+        self.look_again.store(true, Ordering::SeqCst);
         if state.holders.get(&target).is_some_and(|holder| holder == id) {
             state.holders.remove(&target);
         }
@@ -788,6 +989,15 @@ impl Daemon {
     }
 }
 
+/// The schedule as `status` and its events give it.
+fn schedule_json(policy: &Policy, standing: &[Standing]) -> Value {
+    json!({
+        "every": policy.every.as_secs(),
+        "max_age": policy.max_age.as_secs(),
+        "pairs": standing.iter().map(Standing::json).collect::<Vec<_>>(),
+    })
+}
+
 /// `answer`, or `too-large` where the result would not fit a message.
 fn answer_bytes(id: &str, result: Value) -> Vec<u8> {
     let bytes = proto::answer(id, result);
@@ -798,6 +1008,9 @@ fn answer_bytes(id: &str, result: Value) -> Vec<u8> {
 mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
     use std::time::{Duration, Instant};
+
+    use p_reserve_core::Outcome;
+    use p_reserve_core::platform::Fixed;
 
     use super::*;
     use crate::config::{PairConfig, SourceConfig, TargetConfig};
@@ -833,7 +1046,27 @@ mod tests {
         go: Sender<Result<BackupSummary, ()>>,
     }
 
+    /// The machine as the gates see it, changeable while the daemon runs.
+    #[derive(Default)]
+    struct Machine(Mutex<Fixed>);
+
+    impl Platform for Machine {
+        fn idle(&self) -> Option<Duration> {
+            self.0.lock().unwrap().idle
+        }
+        fn external_power(&self) -> Option<bool> {
+            self.0.lock().unwrap().external_power
+        }
+        fn network(&self) -> Option<bool> {
+            self.0.lock().unwrap().network
+        }
+    }
+
     fn world_with(engine: bool) -> World {
+        world_scheduled(engine, None)
+    }
+
+    fn world_scheduled(engine: bool, schedule: Option<(Policy, Arc<Machine>)>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = Config {
@@ -856,7 +1089,11 @@ mod tests {
         let (entered_tx, entered) = channel();
         let (go, go_rx) = channel();
         let runner = Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx) };
-        World { _dir: dir, root, daemon: Arc::new(Daemon::new(config, books, Arc::new(runner), engine)), entered, go }
+        let mut daemon = Daemon::new(config, books, Arc::new(runner), engine);
+        if let Some((policy, machine)) = schedule {
+            daemon = daemon.with_schedule(policy, machine);
+        }
+        World { _dir: dir, root, daemon: Arc::new(daemon), entered, go }
     }
 
     fn world() -> World {
@@ -1209,5 +1446,162 @@ mod tests {
         assert_eq!((done["outcome"].clone(), done["repository"].clone()), ("ok".into(), "initialised".into()));
         assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_none());
         assert_eq!(markers(&w), 0);
+    }
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn policy() -> Policy {
+        Policy {
+            every: 24 * HOUR,
+            max_age: 48 * HOUR,
+            idle_for: Some(Duration::from_secs(600)),
+            external_power: true,
+            network: false,
+            reachable: false,
+        }
+    }
+
+    /// A daemon with a schedule over the pairs `home -> a` and `home -> b`, on a machine that is quiet and on power.
+    fn scheduled() -> (World, Arc<Machine>) {
+        let machine = Arc::new(Machine::default());
+        *machine.0.lock().unwrap() = Fixed { idle: Some(HOUR), external_power: Some(true), network: Some(true) };
+        (world_scheduled(true, Some((policy(), Arc::clone(&machine)))), machine)
+    }
+
+    fn schedule_of(client: &mut Client) -> Value {
+        client.ask(r#"{"schema_version":1,"type":"status","id":"s"}"#)["result"]["schedule"]["pairs"].clone()
+    }
+
+    fn last(w: &World, target: &str) -> Option<Outcome> {
+        w.daemon.books.load().unwrap().entry(&Pair::new("home", target)).and_then(|e| e.last_outcome)
+    }
+
+    /// Let `n` jobs that are in the engine finish, and wait until they have.
+    fn finish_jobs(w: &World, client: &mut Client, n: usize, how: Result<(), ()>) {
+        for _ in 0..n {
+            w.entered.recv_timeout(WAIT).unwrap();
+        }
+        for _ in 0..n {
+            w.go.send(how.map(|()| summary())).unwrap();
+        }
+        let jobs = client.ask(r#"{"schema_version":1,"type":"jobs","id":"j"}"#)["result"]["jobs"].clone();
+        for job in jobs.as_array().unwrap() {
+            client.wait_finished(job["job"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn the_schedule_starts_what_is_due_and_leaves_a_fresh_pair_alone() {
+        let (w, _machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        assert!(w.daemon.can.contains(&"schedule"));
+        let now = SystemTime::now();
+        w.daemon.tick(now);
+        assert_eq!(schedule_of(&mut client)[0]["state"], "running");
+        finish_jobs(&w, &mut client, 2, Ok(()));
+        w.daemon.tick(now + HOUR);
+        let pairs = schedule_of(&mut client);
+        assert_eq!((pairs[0]["state"].clone(), pairs[1]["state"].clone()), ("later".into(), "later".into()));
+        assert!(w.entered.try_recv().is_err());
+        w.daemon.tick(now + 25 * HOUR);
+        finish_jobs(&w, &mut client, 2, Ok(()));
+    }
+
+    #[test]
+    fn a_held_run_is_deferred_with_its_reasons_and_runs_when_they_are_gone() {
+        let (w, machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        client.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["schedule"]}"#);
+        machine.0.lock().unwrap().external_power = None;
+        w.daemon.tick(SystemTime::now());
+        let event = client.next();
+        assert_eq!(event["topic"], "schedule", "{event}");
+        assert_eq!(event["schedule"]["pairs"][0]["holds"], json!(["power-unknown"]), "{event}");
+        assert!(w.entered.try_recv().is_err(), "a held run started");
+        assert_eq!((last(&w, "a"), last(&w, "b")), (Some(Outcome::Deferred), Some(Outcome::Deferred)));
+        assert_eq!(markers(&w), 0);
+        machine.0.lock().unwrap().external_power = Some(true);
+        w.daemon.tick(SystemTime::now());
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+    }
+
+    #[test]
+    fn a_job_for_the_pair_counts_as_its_run_and_another_holding_the_repository_defers_it() {
+        let (w, _machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        let asked = accepted(&client.backup("1", "a"));
+        let reply = client.ask(r#"{"schema_version":1,"type":"reprovision","id":"2","target":"b"}"#);
+        client.wait_finished(&accepted(&reply));
+        // a reprovision that is still running holds `b`'s repository
+        let held = w.daemon.accept_job(&Plan::Reprovision("b".into()), None).unwrap();
+        w.daemon.tick(SystemTime::now());
+        let pairs = schedule_of(&mut client);
+        assert_eq!(pairs[0]["state"], "running", "{pairs}");
+        assert_eq!(pairs[1]["holds"], json!(["busy"]), "{pairs}");
+        assert_eq!((last(&w, "a"), last(&w, "b")), (None, Some(Outcome::Deferred)));
+        w.daemon.finish(&held, Finish::failed());
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&asked);
+        w.daemon.tick(SystemTime::now());
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+    }
+
+    #[test]
+    fn a_backup_of_a_command_beside_the_daemon_counts_as_the_pairs_run() {
+        let (w, _machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        let job = Job {
+            id: "run-1".to_owned(),
+            kind: JobKind::Backup,
+            pairs: ["a", "b"].map(|t| Pair::new("home", t)).into(),
+            started: SystemTime::now(),
+        };
+        let marker = w.daemon.books.begin(&job).unwrap();
+        w.daemon.tick(SystemTime::now());
+        assert_eq!(schedule_of(&mut client)[0]["state"], "running");
+        assert!(w.entered.try_recv().is_err(), "a second backup was started");
+        assert_eq!(last(&w, "a"), None);
+        marker.end().unwrap();
+    }
+
+    #[test]
+    fn a_job_that_stored_nothing_or_was_cancelled_is_not_started_again_at_once() {
+        let (w, _machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        w.daemon.tick(SystemTime::now());
+        finish_jobs(&w, &mut client, 2, Err(()));
+        w.daemon.tick(SystemTime::now());
+        assert_eq!(schedule_of(&mut client)[0]["state"], "later");
+        assert!(w.entered.try_recv().is_err());
+        // cancelled before the engine: no ledger entry says so, the daemon remembers it
+        let (w, _machine) = scheduled();
+        let mut client = Client::new(&w.daemon);
+        for target in ["a", "b"] {
+            let plan = Plan::Backup(Pair::new("home", target));
+            let job = w.daemon.accept_job(&plan, None).unwrap();
+            client.cancel(&job);
+            w.daemon.spawn_job(&job, plan);
+            client.wait_finished(&job);
+        }
+        w.daemon.tick(SystemTime::now());
+        assert_eq!(schedule_of(&mut client)[1]["state"], "later");
+        assert!(w.entered.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_daemon_without_a_schedule_offers_none() {
+        let w = world();
+        let mut client = Client::new(&w.daemon);
+        w.daemon.tick(SystemTime::now());
+        let status = client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"].clone();
+        assert!(status.get("schedule").is_none() && !w.daemon.can.contains(&"schedule"), "{status}");
+        let refused = client.ask(r#"{"schema_version":1,"type":"subscribe","id":"2","topics":["schedule"]}"#);
+        assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("unsupported".into(), "topic".into()));
+        assert!(w.entered.try_recv().is_err());
     }
 }

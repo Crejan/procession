@@ -16,8 +16,10 @@ pub mod health;
 pub mod ledger;
 pub mod marker;
 pub mod outcome;
+pub mod platform;
 #[cfg(feature = "engine-rustic")]
 pub mod rustic;
+pub mod schedule;
 #[cfg(feature = "engine-rustic")]
 pub mod sftp;
 #[cfg(all(feature = "engine-rustic", any(test, feature = "testing")))]
