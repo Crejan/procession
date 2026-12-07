@@ -110,6 +110,9 @@ pub struct TargetConfig {
     #[serde(default)]
     pub repository: Option<String>,
     pub password_file: PathBuf,
+    /// The file every verb that opens this repository holds a lock on while it runs; without it no lock is taken.
+    #[serde(default)]
+    pub lock_file: Option<PathBuf>,
     /// The backend's options (for `opendal:sftp`: `endpoint`, `root`, `user`,
     /// `key`, `known_hosts_strategy`).
     #[serde(default)]
@@ -323,6 +326,9 @@ impl Config {
             }
             if target.sftp.is_some() && !target.options.is_empty() {
                 return Err("`options` belong to `repository`; a `[target.sftp]` target has none".to_owned());
+            }
+            if target.lock_file.as_ref().is_some_and(|file| !file.is_absolute()) {
+                return Err("a target's lock_file is an absolute path".to_owned());
             }
             if let Some(retention) = &target.retention {
                 let policy = retention.policy();
@@ -555,6 +561,7 @@ mod tests {
             "[[source]]\nname = \"h\"\npath = \"/a\"\n[[source]]\nname = \"h\"\npath = \"/b\"",
             "[[source]]\nname = \"h\"\npath = \"/a\"\nextra = 1",
             "marker_dir = \"relative\"",
+            "[[target]]\nname = \"t\"\nrepository = \"/r\"\npassword_file = \"/p\"\nlock_file = \"run/x.lock\"",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }

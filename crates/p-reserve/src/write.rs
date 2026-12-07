@@ -7,13 +7,19 @@
 //! pair stored a clean snapshot, 1 the worst is a snapshot with files that could not be read, 3 some pair did
 //! not store one (the outcome is named), 4 usage error. Of `reprovision`: 0 a repository was made or is there,
 //! 3 failed, 4 usage error. The password comes from the target's `password_file` only.
+//!
+//! Both hold the lock of the targets they open (`lock_file`) until they end. A lock not had within `--lock-wait` is
+//! the outcome `locked`: `run` records it for the target's pairs, goes on with the others and exits 75 where nothing
+//! worse happened; `reprovision` ends with exit 75.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::BackupSummary;
+use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::{Job, JobKind};
 use p_reserve_core::snapshot::fda::{self, Access};
 use p_reserve_core::snapshot::machine::Machine;
@@ -23,7 +29,7 @@ use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
-use crate::repo::{Failure, HAS_ENGINE, plain};
+use crate::repo::{EXIT_LOCKED, Failure, HAS_ENGINE, lock, lock_wait, plain};
 
 const SCHEMA_VERSION: u32 = 1;
 /// The exit code of a run whose worst pair stored a snapshot with files it could not read.
@@ -45,9 +51,11 @@ impl Verb {
 
     fn usage(self) -> &'static str {
         match self {
-            Verb::Run => "usage: preserve run [--config FILE] [--ledger FILE] [--format text|json]\n",
+            Verb::Run => {
+                "usage: preserve run [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
+            }
             Verb::Reprovision => {
-                "usage: preserve reprovision <target> [--config FILE] [--ledger FILE] [--format text|json]\n"
+                "usage: preserve reprovision <target> [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
         }
     }
@@ -57,17 +65,25 @@ struct Options {
     config: PathBuf,
     ledger: Option<PathBuf>,
     json: bool,
+    lock_wait: Duration,
     target: Option<String>,
 }
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
-    let mut options = Options { config: PathBuf::from(DEFAULT_CONFIG), ledger: None, json: false, target: None };
+    let mut options = Options {
+        config: PathBuf::from(DEFAULT_CONFIG),
+        ledger: None,
+        json: false,
+        lock_wait: Duration::ZERO,
+        target: None,
+    };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
         match arg {
             "--config" => options.config = value("a file")?.into(),
             "--ledger" => options.ledger = Some(value("a file")?.into()),
+            "--lock-wait" => options.lock_wait = lock_wait(value("seconds")?)?,
             "--format" => {
                 options.json = match value("text or json")? {
                     "json" => true,
@@ -263,10 +279,12 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
                 }
                 // the engine's own words are not forwarded to a machine reader: the outcome is the code
                 let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
-            } else {
+            }
+            // a lock's holder is named on stderr in either format
+            if !options.json || failure.outcome == Outcome::Locked {
                 let _ = writeln!(err, "preserve {}: {}: {}", verb.name(), failure.outcome.name(), failure.detail);
             }
-            EXIT_FAILED
+            failure.exit_code()
         }
     }
 }
@@ -280,6 +298,18 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
         return Err(plain("the configuration declares no [[pair]]: there is nothing to back up"));
     }
     let pairs: Vec<Pair> = session.config.pair.iter().map(|p| Pair::new(&p.source, &p.target)).collect();
+    // Every lock before the first pair, in the order of the files, so that two verbs ask for them in one order. A
+    // target whose lock is not had stops its own pairs only.
+    let mut targets: Vec<_> =
+        session.config.target.iter().filter(|t| pairs.iter().any(|p| p.target == t.name)).collect();
+    targets.sort_by_key(|target| &target.lock_file);
+    let mut locks = Locks::default();
+    let mut unlocked = BTreeMap::new();
+    for target in targets {
+        if let Err(failure) = lock(&mut locks, target, options.lock_wait, "run") {
+            unlocked.insert(target.name.as_str(), failure);
+        }
+    }
     let job = session.job(JobKind::Backup, pairs.clone());
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let mut done = Vec::new();
@@ -287,7 +317,11 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
         let _ = writeln!(err, "preserve run: Full Disk Access could not be checked; the run goes on");
     }
     for pair in pairs {
-        let (run, snapshot, read, detail) = match back_up(&session.config, &pair, machine) {
+        let stored = match unlocked.get(pair.target.as_str()) {
+            Some(failure) => Err(Stopped { run: Run::ended(failure.outcome), detail: failure.detail.clone() }),
+            None => back_up(&session.config, &pair, machine),
+        };
+        let (run, snapshot, read, detail) = match stored {
             Ok(backed) => (
                 backed.summary.run(),
                 Some(backed.summary.snapshot.clone()),
@@ -308,6 +342,8 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
     let code = match worst {
         Outcome::Ok | Outcome::Deferred => 0,
         Outcome::Incomplete => EXIT_INCOMPLETE,
+        // `locked` is the least of the failures: it is the worst only where every pair that stored nothing is locked
+        Outcome::Locked => EXIT_LOCKED,
         _ => EXIT_FAILED,
     };
     let io = |e: std::io::Error| plain(format!("cannot write the result: {e}"));
@@ -331,6 +367,10 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
             })
             .collect();
         emit(out, "run", Body { outcome: worst.name(), pairs }).map_err(io)?;
+        for d in done.iter().filter(|d| d.run.outcome == Outcome::Locked) {
+            let detail = d.detail.as_deref().unwrap_or_default();
+            let _ = writeln!(err, "preserve run: {} -> {}: {detail}", d.pair.source, d.pair.target);
+        }
     } else {
         for d in &done {
             let cause = d.run.cause.map_or(String::new(), |cause| format!(" [{}]", cause.name()));
@@ -380,6 +420,8 @@ fn reprovision(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
     let target = session.config.target(name).ok_or_else(|| {
         plain(format!("no target called {:?} in the configuration", p_reserve_core::text::shown(name)))
     })?;
+    let mut locks = Locks::default();
+    lock(&mut locks, target, options.lock_wait, "reprovision")?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     // The pairs of this target are what a job that dies half-way leaves unknown.
     let pairs: Vec<Pair> = session
@@ -502,7 +544,7 @@ mod snapshot_tests {
             write_mode(&config, &text, 0o644);
             let location = Location::local(root.join("repo").to_str().unwrap());
             assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
-            let options = Options { config, ledger: None, json: true, target: None };
+            let options = Options { config, ledger: None, json: true, lock_wait: Duration::ZERO, target: None };
             World {
                 _dir: dir,
                 root,

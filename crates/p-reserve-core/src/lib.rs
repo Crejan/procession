@@ -14,6 +14,7 @@ pub mod engine;
 pub mod freshness;
 pub mod health;
 pub mod ledger;
+pub mod lock;
 pub mod marker;
 pub mod outcome;
 pub mod platform;

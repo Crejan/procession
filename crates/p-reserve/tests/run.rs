@@ -5,12 +5,16 @@
 //! made, a tree backed up and restored byte for byte, the ledger and the markers as the rules say.
 
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
-use p_reserve_core::Pair;
+use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::{Job, JobKind, MarkerDir};
+use p_reserve_core::textfile::{DEFAULT_PREFIX, Textfile};
+use p_reserve_core::{Entry, Outcome, Pair};
 
 const PASSWORD: &str = "pw-for-the-run-test";
 
@@ -220,4 +224,132 @@ fn reprovision_makes_the_repository_once_and_does_not_guess_where_it_cannot_tell
     // a target that is not declared, and no target given, are not guessed either
     assert_eq!(code(&w.preserve(&["reprovision", "nowhere"])), Some(3));
     assert_eq!(code(&w.preserve(&["reprovision"])), Some(4));
+}
+
+impl World {
+    /// Give `target` a lock file (and a retention, for `prune`), and return its path.
+    fn locked_by_file(&self, target: &str) -> PathBuf {
+        let lock = self.root.join(format!("{target}.lock"));
+        let head = format!("name = \"{target}\"\nrepository");
+        let text = fs::read_to_string(&self.config).unwrap();
+        assert!(text.contains(&head));
+        let with = format!(
+            "name = \"{target}\"\nlock_file = \"{}\"\nretention = {{ keep_last = 1 }}\nrepository",
+            lock.display()
+        );
+        write_mode(&self.config, &text.replace(&head, &with), 0o644);
+        lock
+    }
+}
+
+/// Another program holding the lock at `path`, as a unit of fundament's would.
+fn hold(path: &Path) -> Locks {
+    let mut locks = Locks::default();
+    locks.take(path, Duration::ZERO, "backup-chat.service pid 7").unwrap();
+    locks
+}
+
+fn ledger_entry(w: &World, source: &str, target: &str) -> Entry {
+    let store = Textfile::new(w.root.join("state/ledger.prom"), DEFAULT_PREFIX).unwrap();
+    *store.load().unwrap().entry(&Pair::new(source, target)).unwrap()
+}
+
+#[test]
+fn every_verb_that_opens_a_repository_ends_locked_with_75_and_names_the_holder() {
+    let w = World::new(&[("home", "good")]);
+    let lock = w.locked_by_file("good");
+    let home = w.root.join("home");
+    let into = w.root.join("restored");
+    let verbs: [&[&str]; 8] = [
+        &["reprovision", "good"],
+        &["snapshots", "good"],
+        &["ls", "good", "latest"],
+        &["restore", "good", "latest", home.to_str().unwrap(), "--to", into.to_str().unwrap()],
+        &["prune", "good"],
+        &["prune", "good", "--dry-run"],
+        &["check", "good"],
+        &["verify"],
+    ];
+    let held = hold(&lock);
+    for verb in verbs {
+        let out = w.preserve(&[verb, &["--format", "json"]].concat());
+        assert_eq!(code(&out), Some(75), "{verb:?}: {out:?}");
+        assert_eq!((json(&out)["type"].clone(), json(&out)["outcome"].clone()), ("error".into(), "locked".into()));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("held by backup-chat.service pid 7"), "{verb:?}: {said}");
+    }
+    assert!(!w.root.join("repo").exists(), "a repository that is not there is not made without the lock");
+    assert!(!into.exists());
+    assert!(w.markers().is_empty(), "a job that did not get the lock never began");
+    // the lock is free again: the same verbs go on, and each leaves the file empty for the next
+    drop(held);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    assert_eq!(code(&w.preserve(&["run"])), Some(0));
+    for verb in verbs {
+        let out = w.preserve(verb);
+        assert_eq!(code(&out), Some(0), "{verb:?}: {out:?}");
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "", "{verb:?}");
+    }
+}
+
+#[test]
+fn a_pair_without_its_lock_is_recorded_locked_keeps_its_success_and_75_is_only_for_runs_with_nothing_worse() {
+    let w = World::new(&[("home", "good"), ("home", "wrongpw")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    let good = w.locked_by_file("good");
+    let wrong = w.locked_by_file("wrongpw");
+    w.preserve(&["run"]);
+    let success = ledger_entry(&w, "home", "good").last_success.unwrap();
+
+    // the locked pair beside one that fails for another reason: that failure is what the run ends with
+    let held = hold(&good);
+    let out = w.preserve(&["run", "--format", "json"]);
+    assert_eq!(code(&out), Some(3), "{out:?}");
+    assert_eq!(json(&out)["pairs"][0]["outcome"], "locked");
+    assert_eq!(json(&out)["pairs"][1]["outcome"], "wrong-password");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("held by backup-chat.service pid 7"), "{out:?}");
+    let entry = ledger_entry(&w, "home", "good");
+    assert_eq!((entry.last_outcome, entry.last_success), (Some(Outcome::Locked), Some(success)));
+    drop(held);
+
+    // the other way round: one pair stores, the other has no lock: 75
+    let _held = hold(&wrong);
+    let out = w.preserve(&["run", "--format", "json"]);
+    assert_eq!(code(&out), Some(75), "{out:?}");
+    let j = json(&out);
+    assert_eq!((j["outcome"].clone(), j["pairs"][0]["outcome"].clone()), ("locked".into(), "ok".into()));
+    assert_eq!(ledger_entry(&w, "home", "wrongpw").last_outcome, Some(Outcome::Locked));
+    assert!(w.markers().is_empty());
+}
+
+#[test]
+fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
+    let w = World::new(&[("home", "good")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    // more names than a pipe holds, so that `ls` below is still writing while it is looked at
+    for i in 0..1500 {
+        fs::write(w.root.join(format!("home/{i:0>100}")), "").unwrap();
+    }
+    assert_eq!(code(&w.preserve(&["run"])), Some(0));
+    let lock = w.locked_by_file("good");
+    assert_eq!(code(&w.preserve(&["snapshots", "good", "--lock-wait", "soon"])), Some(4));
+
+    let held = hold(&lock);
+    let home = w.root.join("home");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_preserve"))
+        .args(["ls", "good", "latest", home.to_str().unwrap(), "--lock-wait", "120"])
+        .args(["--config", w.config.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "it waits");
+    drop(held);
+    let mut out = child.stdout.take().unwrap();
+    out.read_exact(&mut [0]).unwrap();
+    let busy = Locks::default().take(&lock, Duration::ZERO, "x").unwrap_err().to_string();
+    assert!(busy.contains(&format!("held by preserve ls pid {}", child.id())), "{busy}");
+    out.read_to_end(&mut Vec::new()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "");
 }

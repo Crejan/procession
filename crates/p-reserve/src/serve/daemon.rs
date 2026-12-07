@@ -1221,6 +1221,7 @@ mod tests {
                     name: t.into(),
                     repository: Some("unused".into()),
                     password_file: root.join("pw"),
+                    lock_file: None,
                     options: Default::default(),
                     sftp: None,
                     retention: None,

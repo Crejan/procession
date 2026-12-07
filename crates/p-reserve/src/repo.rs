@@ -2,8 +2,12 @@
 //!
 //! They open the repository themselves: they work without a daemon. Exit
 //! codes: 0 done; 3 failed (the outcome is named on stderr, or in the JSON
-//! `error` object); 4 usage error. The password comes from the target's
+//! `error` object); 4 usage error; 75 the target's lock was not had (the
+//! holder is named on stderr). The password comes from the target's
 //! `password_file`, never from an argument or the environment.
+//!
+//! Here too, for every verb of the command line that opens a repository: the
+//! lock of a target (`lock_file`, `--lock-wait`; `p_reserve_core::lock`).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,12 +15,15 @@ use std::time::{Duration, SystemTime};
 
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::{Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
+use p_reserve_core::lock::{LockError, Locks};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, read_secret};
+use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 
 const SCHEMA_VERSION: u32 = 1;
+/// The exit code of a verb that did not get a target's lock (`EX_TEMPFAIL`, which fundament's units read).
+pub const EXIT_LOCKED: u8 = 75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -36,10 +43,14 @@ impl Verb {
 
     fn usage(self) -> &'static str {
         match self {
-            Verb::Snapshots => "usage: preserve snapshots <target> [--config FILE] [--format text|json]\n",
-            Verb::Ls => "usage: preserve ls <target> <snapshot> [path] [--config FILE] [--format text|json]\n",
+            Verb::Snapshots => {
+                "usage: preserve snapshots <target> [--config FILE] [--lock-wait SECONDS] [--format text|json]\n"
+            }
+            Verb::Ls => {
+                "usage: preserve ls <target> <snapshot> [path] [--config FILE] [--lock-wait SECONDS] [--format text|json]\n"
+            }
             Verb::Restore => {
-                "usage: preserve restore <target> <snapshot> <path> --to <absolute destination> [--config FILE] [--format text|json]\n"
+                "usage: preserve restore <target> <snapshot> <path> --to <absolute destination> [--config FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
         }
     }
@@ -48,17 +59,25 @@ impl Verb {
 struct Options {
     config: PathBuf,
     json: bool,
+    lock_wait: Duration,
     to: Option<PathBuf>,
     positional: Vec<String>,
 }
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
-    let mut options = Options { config: PathBuf::from(DEFAULT_CONFIG), json: false, to: None, positional: Vec::new() };
+    let mut options = Options {
+        config: PathBuf::from(DEFAULT_CONFIG),
+        json: false,
+        lock_wait: Duration::ZERO,
+        to: None,
+        positional: Vec::new(),
+    };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
         match arg {
             "--config" => options.config = value("a file")?.into(),
+            "--lock-wait" => options.lock_wait = lock_wait(value("seconds")?)?,
             "--format" => {
                 options.json = match value("text or json")? {
                     "json" => true,
@@ -190,6 +209,35 @@ pub(crate) fn plain(detail: impl Into<String>) -> Failure {
     Failure { outcome: Outcome::NotRun, detail: p_reserve_core::text::for_log(&detail.into()) }
 }
 
+impl Failure {
+    /// The process exit code of a verb that ended here.
+    pub(crate) fn exit_code(&self) -> u8 {
+        if self.outcome == Outcome::Locked { EXIT_LOCKED } else { EXIT_FAILED }
+    }
+}
+
+impl From<LockError> for Failure {
+    fn from(e: LockError) -> Failure {
+        let outcome = if matches!(e, LockError::Busy { .. }) { Outcome::Locked } else { Outcome::NotRun };
+        // what comes from outside is escaped in the error already
+        Failure { outcome, detail: e.to_string() }
+    }
+}
+
+/// The value of `--lock-wait`.
+pub(crate) fn lock_wait(text: &str) -> Result<Duration, String> {
+    text.parse().map(Duration::from_secs).map_err(|_| "--lock-wait needs a whole number of seconds".to_owned())
+}
+
+/// Take the lock of `target`, if it has a `lock_file`, and keep it as long as `locks` lives. Every verb of the command
+/// line that opens a repository comes through here before it does; the daemon's jobs do not.
+pub(crate) fn lock(locks: &mut Locks, target: &TargetConfig, wait: Duration, verb: &str) -> Result<(), Failure> {
+    if let Some(path) = &target.lock_file {
+        locks.take(path, wait, &format!("preserve {verb} pid {}", std::process::id()))?;
+    }
+    Ok(())
+}
+
 /// An opened repository that the daemon can share between its threads.
 pub(crate) type OpenedEngine = dyn Engine + Send + Sync;
 
@@ -229,14 +277,16 @@ pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> 
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
-fn open(options: &Options) -> Result<(String, Box<OpenedEngine>), Failure> {
+fn open(verb: Verb, options: &Options) -> Result<(String, Locks, Box<OpenedEngine>), Failure> {
     let config = Config::load(&options.config)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     let name = &options.positional[0];
     let target = config.target(name).ok_or_else(|| plain(format!("no target called {name:?} in the configuration")))?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
-    Ok((name.clone(), engine(target, &password)?))
+    let mut locks = Locks::default();
+    lock(&mut locks, target, options.lock_wait, verb.name())?;
+    Ok((name.clone(), locks, engine(target, &password)?))
 }
 
 /// Run the verb; returns the process exit code.
@@ -258,17 +308,19 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
                 }
                 // the engine's own words are not forwarded to a machine reader: the outcome is the code
                 let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
-            } else {
+            }
+            // a lock's holder is named on stderr in either format
+            if !options.json || failure.outcome == Outcome::Locked {
                 let _ = writeln!(err, "preserve {}: {}: {}", verb.name(), failure.outcome.name(), failure.detail);
             }
-            EXIT_FAILED
+            failure.exit_code()
         }
     }
 }
 
 fn execute(verb: Verb, options: &Options, out: &mut impl Write) -> Result<(), Failure> {
     let io = |e: std::io::Error| plain(format!("cannot write the result: {e}"));
-    let (target, engine) = open(options)?;
+    let (target, _locks, engine) = open(verb, options)?;
     match verb {
         Verb::Snapshots => {
             let snapshots = engine.snapshots()?;

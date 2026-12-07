@@ -16,19 +16,23 @@
 //!   failed, 4 usage.
 //!
 //! None of the three writes a ledger entry: the ledger is the freshness of backups.
+//!
+//! Each holds the lock of the targets it opens (`lock_file`) from before it opens them until it ends; `verify` takes
+//! all of them before its first pair. A lock not had within `--lock-wait` ends the verb: outcome `locked`, exit 75.
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use p_reserve_core::Pair;
+use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::JobKind;
 use p_reserve_core::verify::{Verdict, check_part, verify_source};
+use p_reserve_core::{Outcome, Pair};
 use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
-use crate::repo::{Failure, HAS_ENGINE, plain};
+use crate::repo::{Failure, HAS_ENGINE, lock, lock_wait, plain};
 use crate::write::Session;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -54,10 +58,12 @@ impl Verb {
     fn usage(self) -> &'static str {
         match self {
             Verb::Prune => {
-                "usage: preserve prune <target> [--dry-run] [--config FILE] [--ledger FILE] [--format text|json]\n"
+                "usage: preserve prune <target> [--dry-run] [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
-            Verb::Check => "usage: preserve check <target> [--config FILE] [--ledger FILE] [--format text|json]\n",
-            Verb::Verify => "usage: preserve verify [--config FILE] [--format text|json]\n",
+            Verb::Check => {
+                "usage: preserve check <target> [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
+            }
+            Verb::Verify => "usage: preserve verify [--config FILE] [--lock-wait SECONDS] [--format text|json]\n",
         }
     }
 }
@@ -67,17 +73,25 @@ struct Options {
     ledger: Option<PathBuf>,
     json: bool,
     dry_run: bool,
+    lock_wait: Duration,
     target: Option<String>,
 }
 
 fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
-    let mut options =
-        Options { config: PathBuf::from(DEFAULT_CONFIG), ledger: None, json: false, dry_run: false, target: None };
+    let mut options = Options {
+        config: PathBuf::from(DEFAULT_CONFIG),
+        ledger: None,
+        json: false,
+        dry_run: false,
+        lock_wait: Duration::ZERO,
+        target: None,
+    };
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         let mut value = |what: &str| args.next().copied().ok_or_else(|| format!("{arg} needs {what}"));
         match arg {
             "--config" => options.config = value("a file")?.into(),
+            "--lock-wait" => options.lock_wait = lock_wait(value("seconds")?)?,
             "--ledger" if verb != Verb::Verify => options.ledger = Some(value("a file")?.into()),
             "--dry-run" if verb == Verb::Prune => options.dry_run = true,
             "--format" => {
@@ -148,10 +162,12 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
                 }
                 // the engine's own words are not forwarded to a machine reader: the outcome is the code
                 let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
-            } else {
+            }
+            // a lock's holder is named on stderr in either format
+            if !options.json || failure.outcome == Outcome::Locked {
                 let _ = writeln!(err, "preserve {}: {}: {}", verb.name(), failure.outcome.name(), failure.detail);
             }
-            EXIT_FAILED
+            failure.exit_code()
         }
     }
 }
@@ -184,6 +200,8 @@ fn prune(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
             plain(format!("target {} declares no [target.retention]: nothing is forgotten without one", target.name))
         })?
         .policy();
+    let mut locks = Locks::default();
+    lock(&mut locks, target, options.lock_wait, "prune")?;
     let engine = crate::repo::engine(target, &password)?;
     // a dry run writes nothing, so it has no job to begin
     let marker = if options.dry_run {
@@ -239,6 +257,8 @@ fn check(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resul
     let name = options.target.as_deref().unwrap_or_default();
     let session = Session::open(&options.config, options.ledger.as_deref())?;
     let (target, password) = target_of(&session.config, name)?;
+    let mut locks = Locks::default();
+    lock(&mut locks, target, options.lock_wait, "check")?;
     let part = check_part(target.check.and_then(|c| c.read_groups).unwrap_or(0), unix_now());
     let engine = crate::repo::engine(target, &password)?;
     let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name));
@@ -314,6 +334,13 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     if config.pair.is_empty() {
         return Err(plain("the configuration declares no [[pair]]: there is nothing to verify"));
+    }
+    // every lock before the first pair, in the order of the files, so that two verbs ask for them in one order
+    let mut targets: Vec<_> = config.pair.iter().filter_map(|p| config.target(&p.target)).collect();
+    targets.sort_by_key(|target| &target.lock_file);
+    let mut locks = Locks::default();
+    for target in targets {
+        lock(&mut locks, target, options.lock_wait, "verify")?;
     }
     // a seed that changes by the day: the next test samples another file
     let seed = unix_now() / 86_400;
