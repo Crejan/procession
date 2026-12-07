@@ -94,6 +94,29 @@ stand-ins and needs nobody. A time limit in one is `time_limit` of
 A change of a page that a test reads (`crates/p-ledge/doc/`) runs none of them
 with `--since`.
 
+The selected tests run side by side, three at a time, so that the landing check
+of a hand script change fits one foreground run of 10 minutes. Measured on
+2026-12-07 on the Linux guest (12 CPUs, shared by every build there), with a
+built tree and a `--since` change that selects every flow test:
+
+| `--since` sweep | whole run | of it the flow tests |
+|---|---|---|
+| one test after another | 738 s | 676 s |
+| three side by side | 305 s | 231 s |
+
+One after another, in seconds: `session` 188, `setup-run` 153, `run` 86,
+`bound-run` 66, `pty-check` 60, `window-run` 33, `package-run` 29,
+`first-backup-run` 25, `helper-run` 18, `control-run` 12, `identity-run` 6. The
+three longest start first. The tests mostly wait (about 23 s of CPU time in
+about 630 s of running them one after another), so the number of CPUs does not
+set how many run at once. `session` alone takes 188 s, so a fourth slot could
+save at most 43 s of the 231 s. Nothing was measured on a Mac.
+
+No test is kept in a serial group. A flow test runs beside others, of this run
+and of other checkouts: it matches processes and files by its own directory
+only, or by a stand-in of its own for `pgrep`, never by a name that another test
+or session could carry.
+
 ## How a script asks the person
 
 A hand run costs a person's time and attention. A script checks itself whatever

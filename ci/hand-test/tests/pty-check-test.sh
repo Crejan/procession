@@ -10,7 +10,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../pty-check.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/pty-check-tests.XXXXXX") || { echo "STOP: no directory under ${TMPDIR:-/tmp}"; exit 2; }
-trap 'pkill -f "$T/repo/target/" 2> /dev/null; rm -rf "${T:?}"' EXIT
+trap 'pkill -f "$T/repo/target/" 2> /dev/null; pkill -f "$T/bin/hang-wait" 2> /dev/null; rm -rf "${T:?}"' EXIT
 FAILED=0
 ok() { echo "PASS: $*"; }
 bad() { FAILED=1; echo "FAIL: $*"; }
@@ -23,6 +23,9 @@ cp "$SCRIPT" "$T/repo/ci/hand-test/pty-check.sh"
 ( cd "$T/repo" && git init -q && git config user.email t@example.org && git config user.name t && echo a > file && \
   git add -A && git commit -q -m one ) || { echo "STOP: no repository"; exit 2; }
 COMMIT=$(git -C "$T/repo" rev-parse HEAD)
+# What the hanging stand-in waits in: sleep under a name in this test's own directory, so that no other process is taken for
+# it. A link, not a copy: macOS may kill a copy of a system program.
+ln -s "$(command -v sleep)" "$T/bin/hang-wait" || { echo "STOP: no link to sleep"; exit 2; }
 # The stand-in for cargo: FAKE says what the run does.
 cat > "$T/bin/cargo" <<'CARGO'
 #!/bin/sh
@@ -38,7 +41,7 @@ case "${FAKE:-pass}" in
   skipped) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ignored"; echo "test result: ok. 0 passed; 0 failed; 1 ignored"; exit 0 ;;
   fail) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"; exit 101 ;;
   nopty) echo "P_ERMIT_REQUIRE_PTY is set and this environment does not allow opening a pty"; exit 101 ;;
-  hang) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"; sleep 100 ;;
+  hang) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"; "$(dirname "$0")/hang-wait" 100 ;;
   leave)
     # one directory of this run, named as the tests name theirs, and two that another run made meanwhile
     mkdir -p "$FAKE_ROOT/target/debug" "$TMPDIR/pl-it-${PL_TEST_RUN:?}-1-leftover" "$TMPDIR/pl-it-2-of-another-run" "$TMPDIR/pl-r1-3-of-another-run"
@@ -103,7 +106,7 @@ echo "== a run that stands still is ended and fails"
 FAKE=hang go --commit "$COMMIT" --stall 4
 same "hang: exit 1" "$RC" 1
 has "hang: says why" "$T/out" "differs: the run was ended: no output for"
-same "hang: nothing of the fake is left" "$(pgrep -f 'sleep 100' | wc -l | tr -d ' ')" 0
+same "hang: nothing of the fake is left" "$(pgrep -f "$T/bin/hang-wait" | wc -l | tr -d ' ')" 0
 
 echo "== a run that leaves a process and a directory"
 FAKE=leave go --commit "$COMMIT" --stall 10

@@ -75,9 +75,12 @@ case "$1" in
   *) echo "The specified item could not be found in the keychain."; exit 44 ;;
 esac
 S
+# No key holder of the stand-ins is a process. A real pgrep would take another test's or session's command line that names
+# one for it.
 stub pgrep <<S
 #!/bin/sh
 case "\$*" in
+  *pledge-key-holder*) exit 1 ;;
   *pledge-dialog*) [ -e "$F/window" ] ;;
   *) exec /usr/bin/pgrep "\$@" ;;
 esac

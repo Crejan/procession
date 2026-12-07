@@ -17,7 +17,10 @@
 #   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
 #                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
 #                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
-#                        They run under a TMPDIR of their own with a short name, which control-run's socket needs.
+#                        They run side by side, three at a time, the three longest first, each under a TMPDIR of its
+#                        own with a short name, which control-run's socket needs; their lines come once all have ended.
+#                        A test that runs beside others matches processes and files by its own directory only, never by
+#                        a name another test or session could carry.
 #
 # The checks of mac/apps (the step mac-apps) build its targets that need no Apple framework and run front-checks against
 # the `pledge` built from this checkout. With --since they run where one of these changed (a `.md` file runs nothing):
@@ -237,14 +240,44 @@ apps_run() {
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
 sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
 
-# flow_tests TEST...: one step for each flow test named.
+# flow_name TEST: the step's name, flow-<owner>-<name>.
+flow_name() {
+  case "$1" in crates/*) owner=${1#crates/}; owner=${owner%%/*} ;; *) owner=ci ;; esac
+  n=${1##*/}
+  echo "flow-$owner-${n%-test.sh}"
+}
+
+# flow_tests TEST...: one step for each flow test named, flow_jobs of them at a time. Their time is mostly waiting, so the
+# number is not the number of CPUs; ci/hand-test/README.md has the times it was chosen by.
+flow_jobs=3
 flow_tests() {
   [ $# -gt 0 ] || return 0
   short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
+  # The three longest start first, so that none of them is left to run alone at the end.
+  first= rest=
   for t in "$@"; do
-    case "$t" in crates/*) owner=${t#crates/}; owner=${owner%%/*} ;; *) owner=ci ;; esac
-    n=${t##*/}
-    run "flow-$owner-${n%-test.sh}" '^(FAIL|STOP)' env TMPDIR="$short" sh "$t"
+    rm -f "$out/$(flow_name "$t").rc"
+    case "$t" in */session-test.sh|*/setup-run-test.sh|*/run-test.sh) first="$first $t" ;; *) rest="$rest $t" ;; esac
+  done
+  # xargs, not `&`: a shell starts a background command with SIGINT and SIGQUIT ignored, which a script under test cannot
+  # undo, and a Ctrl-C would not end it.
+  i=0
+  for t in $first $rest; do
+    i=$((i + 1))
+    echo "$i $(flow_name "$t") $t"
+  done | xargs -n 3 -P "$flow_jobs" sh -c '
+    mkdir "$1/$3" || exit
+    TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
+    echo "$?" > "$2/$4.rc"' sh "$short" "$out"
+  for t in "$@"; do
+    name=$(flow_name "$t")
+    rc=$(cat "$out/$name.rc" 2> /dev/null)
+    echo "$name exit ${rc:-2}"
+    if [ "$rc" != 0 ]; then
+      failed=1
+      echo "  log: $out/$name.log"
+    fi
+    grep -E '^(FAIL|STOP)' "$out/$name.log" 2> /dev/null | sort | uniq -c | sort -rn | head -20
   done
   leave_nothing
 }
