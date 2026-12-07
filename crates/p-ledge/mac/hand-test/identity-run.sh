@@ -236,6 +236,7 @@ finish() {
 stop() {
   say "STOP: $*"
   [ -z "$STEP" ] || printf '%s: STOP: %s\n' "$STEP" "$*" >> "$WORK/verdicts"
+  STOPPED=1
   summary
   leave 1
 }
@@ -251,7 +252,10 @@ summary() {
   say ""
   say "== summary, step by step"
   while IFS= read -r line; do say "$line"; done < "$WORK/verdicts"
-  if [ "$DIFFS" = 0 ]; then say "every step as expected or to see"; else say "$DIFFS steps differed"; fi
+  if [ "${STOPPED:-0}" = 1 ]; then say "the run stopped: the steps after it did not run"
+  elif [ "$DIFFS" = 0 ]; then say "every step as expected or to see"
+  else say "$DIFFS steps differed"
+  fi
 }
 
 trap 'say "interrupted"; leave 1' INT TERM
