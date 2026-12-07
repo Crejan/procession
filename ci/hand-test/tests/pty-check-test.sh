@@ -40,7 +40,8 @@ case "${FAKE:-pass}" in
   nopty) echo "P_ERMIT_REQUIRE_PTY is set and this environment does not allow opening a pty"; exit 101 ;;
   hang) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"; sleep 100 ;;
   leave)
-    mkdir -p "$FAKE_ROOT/target/debug" "$TMPDIR/pl-it-1-leftover"
+    # one directory of this run, named as the tests name theirs, and two that another run made meanwhile
+    mkdir -p "$FAKE_ROOT/target/debug" "$TMPDIR/pl-it-${PL_TEST_RUN:?}-1-leftover" "$TMPDIR/pl-it-2-of-another-run" "$TMPDIR/pl-r1-3-of-another-run"
     cp "$(command -v sleep)" "$FAKE_ROOT/target/debug/leftover"
     "$FAKE_ROOT/target/debug/leftover" 300 > /dev/null 2>&1 &
     ;;
@@ -106,9 +107,12 @@ echo "== a run that leaves a process and a directory"
 FAKE=leave go --commit "$COMMIT" --stall 10
 same "leave: exit 1" "$RC" 1
 has "leave: lists the process" "$T/out" "target/debug/leftover 300"
-has "leave: lists the directory" "$T/out" "pl-it-1-leftover"
+has "leave: lists the directory" "$T/out" "-1-leftover"
 has "leave: says it took them away" "$T/out" "taken away"
-same "leave: the directory is gone" "$(ls "$T/tmp" | grep -c '^pl-')" 0
+same "leave: the directory is gone" "$(ls "$T/tmp" | grep -c 'leftover')" 0
+same "leave: the directories of another run stay" "$(ls "$T/tmp" | grep -c 'of-another-run')" 2
+hasnot "leave: another run's directory is not listed" "$T/out" "of-another-run"
+rm -rf "$T/tmp/pl-it-2-of-another-run" "$T/tmp/pl-r1-3-of-another-run"
 same "leave: the process is gone" "$(ps -axo command= | grep -c "^$T/repo/target/debug/leftover")" 0
 same "leave: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/" | grep -c state)" 0
 

@@ -29,6 +29,11 @@ pub fn under(base: &Path, prefix: &str, pid: u32, n: u32, name: &str) -> Option<
     Some(base.join(unique + named.trim_end_matches('-')))
 }
 
+/// The environment variable by which a script says which run a directory is of: what it holds is part of the name,
+/// `<prefix>-<run>-<pid>-<n>-<name>`. `ci/hand-test/pty-check.sh` looks for what its own run left, and removes it, by
+/// that; without it a run could not be told from another one's at the same time.
+const RUN_VAR: &str = "PL_TEST_RUN";
+
 /// Makes the directory of test `name`, mode 0700: under the temporary directory if its path is short enough, else under
 /// `/tmp`, else under `/tmp/claude`, the one place where the sandbox of this development environment lets a socket be
 /// bound.
@@ -38,12 +43,16 @@ pub fn under(base: &Path, prefix: &str, pid: u32, n: u32, name: &str) -> Option<
 /// If none of them takes a directory in which a socket can be bound.
 pub fn make(prefix: &str, name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
+    let prefix = match std::env::var(RUN_VAR) {
+        Ok(run) if !run.is_empty() => format!("{prefix}-{run}"),
+        _ => prefix.to_owned(),
+    };
     let bases = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/tmp/claude")];
     for base in &bases {
         // A name that is taken (left by an earlier process of this id) is passed over, never used.
         for _ in 0..100 {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let Some(dir) = under(base, prefix, std::process::id(), n, name) else { break };
+            let Some(dir) = under(base, &prefix, std::process::id(), n, name) else { break };
             match DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) if can_bind(&dir) => return dir,
                 Ok(()) => {

@@ -13,15 +13,17 @@
 #   1 the checkout is on COMMIT and its tracked files are unchanged:  git rev-parse HEAD; git status --porcelain
 #   2 the session: not root, not over ssh, TMPDIR is a directory of its own (it is not changed, only recorded)
 #   3 the build, so that no compile is counted as a stand-still:
-#       env P_ERMIT_REQUIRE_PTY=1 CARGO_TARGET_DIR=$ROOT/target cargo test -p p-ermit -p p-ledge --offline --no-fail-fast --no-run
+#       env P_ERMIT_REQUIRE_PTY=1 PL_TEST_RUN=$RUN CARGO_TARGET_DIR=$ROOT/target cargo test -p p-ermit -p p-ledge --offline --no-fail-fast --no-run
 #   4 the run, which is stopped (and fails) if it prints nothing for STALL seconds, 120 unless --stall says another:
-#       env P_ERMIT_REQUIRE_PTY=1 CARGO_TARGET_DIR=$ROOT/target cargo test -p p-ermit -p p-ledge --offline --no-fail-fast
+#       env P_ERMIT_REQUIRE_PTY=1 PL_TEST_RUN=$RUN CARGO_TARGET_DIR=$ROOT/target cargo test -p p-ermit -p p-ledge --offline --no-fail-fast
 #   5 what it printed: exit status 0; every "test result:" line with 0 failed; the two tests that need a terminal
 #     (a_child_whose_output_nobody_read_ends_when_killed_and_when_waited_for in p-ermit and
 #     a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open in p-ledge) listed as ok, not ignored;
 #     no line that names P_ERMIT_REQUIRE_PTY (that is a test that could not open a pty); how long after its last output
 #     the run ended (to see)
-#   6 what is left: no process of a program under $ROOT/target and no directory pl-* new in TMPDIR or /tmp
+#   6 what is left: no process of a program under $ROOT/target and no directory of this run in TMPDIR or /tmp: RUN is "r"
+#     and this script's process number, which the tests of p-ledge put into the names of their directories
+#     (crates/p-ledge/src/testing/short_dir.rs). Directories of another run are neither listed nor removed
 # With --heavy PATH the two cargo lines run as "sh PATH env ...", the operator's lock for heavy commands; it may wait for a
 # long time without output, so give --stall a larger value then.
 # WHAT THIS DOES NOT SHOW: a test that returns early where no pty opens says nothing; P_ERMIT_REQUIRE_PTY=1 turns that into a
@@ -94,6 +96,8 @@ RECORD=$RECORDS/pty-$(date -u +%Y%m%dT%H%M%SZ).log
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pty-check.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
+# The mark of this run in the names of the directories its tests make: only those are looked for, and removed.
+RUN=r$$
 
 STARTED=0 STEP='' DIFFS=0 PID='' INTR=0 WHY='' RC=0 QUIET=0
 
@@ -118,10 +122,11 @@ see() { say "to see: $*"; printf '%s: to see: %s\n' "$STEP" "$*" >> "$WORK/verdi
 procs() {
   ps -axo pid=,command= | awk -v p="$ROOT/target/" '{ pid = $1; sub(/^ *[0-9]+ +/, ""); if (index($0, p) == 1) print pid " " $0 }'
 }
-# pl_dirs: the directories pl-* in TMPDIR and /tmp that the tests of p-ledge make, one a line.
+# pl_dirs: the directories in TMPDIR and /tmp that the tests of p-ledge made in this run, one a line. Never every pl-*:
+# other runs make and use theirs at the same time.
 pl_dirs() {
   for base in "${TMPDIR:-/tmp}" /tmp; do
-    for d in "$base"/pl-*; do [ -d "$d" ] && [ ! -L "$d" ] && printf '%s\n' "$d"; done
+    for d in "$base"/pl-"$RUN"-* "$base"/pl-it-"$RUN"-*; do [ -d "$d" ] && [ ! -L "$d" ] && printf '%s\n' "$d"; done
   done | sort -u
 }
 
@@ -317,15 +322,15 @@ fi
 # -- step 3 ------------------------------------------------------------------------------------------------------------------
 cargo_test() { # the arguments after "cargo test": runs it as the page's line says, under the lock program if there is one
   if [ -n "$HEAVY" ]; then
-    sh "$HEAVY" env P_ERMIT_REQUIRE_PTY=1 "CARGO_TARGET_DIR=$ROOT/target" cargo test -p p-ermit -p p-ledge --offline --no-fail-fast "$@"
+    sh "$HEAVY" env P_ERMIT_REQUIRE_PTY=1 "PL_TEST_RUN=$RUN" "CARGO_TARGET_DIR=$ROOT/target" cargo test -p p-ermit -p p-ledge --offline --no-fail-fast "$@"
   else
-    env P_ERMIT_REQUIRE_PTY=1 "CARGO_TARGET_DIR=$ROOT/target" cargo test -p p-ermit -p p-ledge --offline --no-fail-fast "$@"
+    env P_ERMIT_REQUIRE_PTY=1 "PL_TEST_RUN=$RUN" "CARGO_TARGET_DIR=$ROOT/target" cargo test -p p-ermit -p p-ledge --offline --no-fail-fast "$@"
   fi
 }
 cd "$ROOT" || stop "cannot enter $ROOT"
 
 begin 3 "the build"
-say "+ cargo test -p p-ermit -p p-ledge --offline --no-fail-fast --no-run   (P_ERMIT_REQUIRE_PTY=1, CARGO_TARGET_DIR=$ROOT/target${HEAVY:+, under $HEAVY})"
+say "+ cargo test -p p-ermit -p p-ledge --offline --no-fail-fast --no-run   (P_ERMIT_REQUIRE_PTY=1, PL_TEST_RUN=$RUN, CARGO_TARGET_DIR=$ROOT/target${HEAVY:+, under $HEAVY})"
 watch build "$BUILD_LIMIT" "$BUILD_LIMIT" cargo_test --no-run
 say "(exit $RC)"
 [ -z "$WHY" ] || stop "the build was ended: $WHY"
@@ -336,7 +341,7 @@ fi
 
 # -- step 4 ------------------------------------------------------------------------------------------------------------------
 begin 4 "the run"
-say "+ cargo test -p p-ermit -p p-ledge --offline --no-fail-fast   (P_ERMIT_REQUIRE_PTY=1, CARGO_TARGET_DIR=$ROOT/target${HEAVY:+, under $HEAVY})"
+say "+ cargo test -p p-ermit -p p-ledge --offline --no-fail-fast   (P_ERMIT_REQUIRE_PTY=1, PL_TEST_RUN=$RUN, CARGO_TARGET_DIR=$ROOT/target${HEAVY:+, under $HEAVY})"
 watch run "$RUN_LIMIT" "$STALL" cargo_test
 say "(exit $RC; the whole output is in the record)"
 RUN_RC=$RC
@@ -375,7 +380,7 @@ if [ -s "$WORK/left" ]; then
   differ "the run left processes or directories (listed above)"
   if undo; then say "taken away"; else say "not all went: sh ci/hand-test/pty-check.sh --undo, then see the lines above"; fi
 else
-  say "no process under $ROOT/target and no new pl-* directory"
+  say "no process under $ROOT/target and no directory of this run"
   rm -f "$STATE"
 fi
 

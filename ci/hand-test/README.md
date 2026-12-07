@@ -47,7 +47,9 @@ script that calls this one.
 
 - `pty-check.sh`: the tests of `p-ermit` and `p-ledge` that need a pseudo-terminal,
   built and run in a person's session with the session's own `TMPDIR`. They must
-  end by themselves and leave nothing behind.
+  end by themselves and leave nothing behind. What a run left it tells by a mark
+  of its own in the names of the test directories (`PL_TEST_RUN`); it lists and
+  removes no directory of another run.
 - `ci/hand-test/tests/pty-check-test.sh`: the tests of the script's own flow, against a
   stand-in for `cargo`; they run on any system. They show nothing of `cargo`, a
   pty or macOS.
