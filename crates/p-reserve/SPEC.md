@@ -271,6 +271,7 @@ when the repository is opened: one that is refused, or a `known_hosts` or
 `identity` that is not a file, is `not-run`; a connection that does not come up
 (an unreachable server, a host key that is not the pinned one, a refused key) is
 `failed`.
+A target of either form takes an optional `lock_file` (below, "On a host").
 On macOS a `[[target]]` in the configuration is refused at load, with the
 rule named: on a Mac a target comes from the site. There preserve has one
 target, `site`; every verb that opens a repository, in the daemon and on the
@@ -291,6 +292,7 @@ directory, whose contents are restored into it).
 | 0 | done |
 | 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused) |
 | 4 | usage error |
+| 75 | `locked`: the target's lock was not had; the holder is named on stderr (as for every verb that opens a repository) |
 
 ### Writing to a repository
 
@@ -319,7 +321,8 @@ other:
   recorded with its outcome, keeps its last success so that it ages, and the next pair goes on. The marker
   ends with the last of them.
 - Exit codes of `run`: 0 every pair stored a clean snapshot; 1 the worst is a snapshot with entries that
-  could not be read (`incomplete`); 3 some pair stored none, and the worst outcome is named; 4 usage error.
+  could not be read (`incomplete`); 3 some pair stored none, and the worst outcome is named; 4 usage error; 75
+  every pair that stored none is `locked`.
   `--format json` gives one `run` record: the worst outcome and per pair `source`, `target`, `outcome`,
   `added_bytes`, `unreadable` and the `snapshot` id when one was stored; the engine's own words go to
   stderr in text output and never into the JSON.
@@ -333,7 +336,7 @@ tell" is never "empty", as in fundament). A config lost beside surviving files, 
 other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
 opening it or trying the password. Restoring a dump source into a fresh instance is not built ("On a host" below). The job's marker covers the
 declared pairs of the target and no ledger entry is written. Exit 0 for `initialised` and `exists`, 3 for a
-failure, 4 usage. For a `[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
+failure, 4 usage, 75 locked. For a `[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
 
 ### Snapshots as the source on a Mac
 
@@ -537,8 +540,9 @@ To come, in the order of "Order of work":
 Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)): on a Linux
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
-`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]` is
-built and nothing else; the keys below are fixed so that fundament can render them before they are.
+`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`
+and `--lock-wait` are built (tested on Linux, not on a host) and nothing else; the other keys below are fixed so that
+fundament can render them before they are.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
@@ -593,6 +597,13 @@ identity = "/etc/fundament/backup/chat.key"
   not had within the wait ends the verb with the outcome `locked` and exit 75, the holder named on stderr; in
   `run` a pair that did not get its target's lock is recorded `locked` in the ledger and keeps its last success,
   and `run` exits 75 where every pair that stored nothing is `locked`. The daemon's jobs do not take it.
+  Built so (`p_reserve_core::lock`): the holder's line is `preserve <verb> pid <number>`; a target without
+  `lock_file` is not locked, whatever `--lock-wait` says; `run` and `verify` take the locks of all their targets
+  before the first pair, one after the other in the order of the files' paths, each with the whole wait, and a
+  `verify` that does not get one of them tests nothing; targets that name one file share one lock; `prune
+  --dry-run` and the reading verbs lock like the others; a lock file that cannot be opened, is a symlink or is no
+  regular file is `not-run` and is not written to. `--format json` gives the usual `error` record with the outcome
+  `locked` (a `run` gives its `run` record), and the holder goes to stderr in both formats.
 - **`[source.dump]`** (P3). `run` of a dump source: without its `guard` file the pair fails and nothing is
   dumped (an instance never restored or bootstrapped is not backed up). Otherwise the parent of `path` is made
   0700, a dump left from before is removed, and the command runs with umask 077: with `directory = true` it gets
