@@ -297,3 +297,14 @@ daemon does not list them in `can`, and no front end reads a file instead.
     of the connection that was waiting by then; one sent afterwards asks again. `declined` is also what a prompt
     macOS could not show ends with.
   - `subscribe` takes one to five topics.
+- 2026-12-07: `target.from-site`, which this daemon now serves on a Mac (the two records on a Mac's target), so that
+  the correction of the same day that calls it not built no longer holds. What the page left open, and where it says
+  less than the daemon does. Nothing of a decision changes.
+  - A daemon on a Mac with the engine lists `target-from-site` in `can`. Elsewhere the request is `unsupported`.
+  - The answer is `{target: "site"}`, and has `password` where this request made the repository password: that one
+    answer holds it, and no event, job or log does. A front end shows it to the person and keeps no copy.
+  - Errors: `no-backup`; `unsupported` where pledge does not admit the daemon or says no; `failed` where pledge does
+    not answer or cannot give the target, or the password cannot be kept. A read of the site's repository ends with
+    the same codes where pledge gives no answer, and says nothing about `reachable` then.
+  - A finished job may carry `cause`, a ledger cause: for a Mac's target `no-backup`, `unavailable`, `refused` or
+    `pledge-unreachable`.

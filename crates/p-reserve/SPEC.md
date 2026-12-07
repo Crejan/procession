@@ -283,13 +283,47 @@ when the repository is opened: one that is refused, or a `known_hosts` or
 `failed`.
 A target of either form takes an optional `lock_file` (below, "On a host").
 On macOS a `[[target]]` in the configuration is refused at load, with the
-rule named: on a Mac a target comes from the site. There preserve has one
-target, `site`; every verb that opens a repository, in the daemon and on the
-command line, takes its values from pledge's `backup.target` just before it
-opens it and keeps no copy, and ends `failed` with pledge's code as the cause
-(`no-backup` where pledge keeps none) without that answer; its password file
-is preserve's own fixed path in its state directory, and it has no `options`
-(ADR `on-a-mac-preserve-backs-up-only-to-the-sites-target`; not built).
+rule named: on a Mac a target comes from the site (ADR
+`on-a-mac-preserve-backs-up-only-to-the-sites-target`). There preserve has one
+target, `site`, which every `[[pair]]` names. The configuration says of it only
+`[site.retention]` and `[site.check]` (the tables of "Keeping a repository in
+order"); `[site]` is refused elsewhere.
+
+- Every verb that opens a repository, in the daemon and on the command line,
+  takes the host, port, user, path and host key from pledge's `backup.target`
+  just before it opens it, and keeps no copy. The command is asked on pledge's
+  `control.sock` in the user's temporary directory as the system gives it,
+  never as the environment or an argument says. The daemon's reads ask when
+  they open the repository, which they then hold.
+- Without a usable answer a verb ends `failed` with a cause: `no-backup`
+  (pledge keeps none), `unavailable` (pledge cannot give it, or gave a value
+  that cannot be used), `refused` (pledge says no, or closes the connection
+  because it does not admit this program) or `pledge-unreachable`. The cause
+  is in the ledger of a pair, in the `error` and `pair` records and in a
+  daemon's job.
+- preserve's state directory there is `~/Library/Application Support/p-reserve`,
+  home by the user database, mode 0700. The repository password lies in
+  `repository-password` in it, mode 0600, and the `known_hosts` that holds the
+  answer's host key is written anew before each use. Without the password file
+  a verb is `not-run` and names `target-from-site`.
+- The login names no identity file: `ssh` takes what the agent offers
+  ("Platforms"). The target has no `options` and no `lock_file`.
+- `preserve target-from-site [--format json]`, and the daemon's request
+  `target.from-site`, are the setup's step that makes the repository password
+  (record `a-mac-gets-its-backup-target-from-the-site-bundle`): where pledge
+  keeps a target and no password file is there, preserve writes one of 32
+  random bytes (43 characters) and gives it in that one output or answer, never
+  again, and in no log, event or job. A password that is there is never
+  replaced. An output or answer that is lost leaves the password in its file.
+- **Not settled:** nothing proves to preserve that what answers on
+  `control.sock` is pledge. A program of the person that took pledge's place
+  there could name a server of its own, and a backup would then store there
+  what preserve reads, Full Disk Access included.
+
+Built and tested on Linux against a model of pledge's answer and a local
+`sshd`, type-checked for macOS, never run on a Mac. The site's freshness limits
+(`fresh_within_hours`, `stale_after_hours`) are not taken from the answer: not
+built.
 The password is only ever in the file named by `password_file`, which must be a
 regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the
@@ -403,9 +437,10 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
 `attach`, `cancel`, the jobs `backup` and `reprovision`, `snapshots`, `ls` and `read`, and `decline` (all after
 `cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built, answered
-`unsupported` and absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify`, `target.from-site` and a
-request that
-changes the schedule. The configuration is read once at start.
+`unsupported` and absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify` and a request that
+changes the schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
+`target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. The configuration
+is read once at start.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is
@@ -491,8 +526,8 @@ read_groups = 12         # split the data into N parts; each check reads one
 
 - `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. The
   rules apply to each tree on its own (the snapshots of one host and path), and the newest snapshot of a tree is
-  always kept. A target without `[target.retention]` is refused, and so is a rule set to 0: nothing is forgotten
-  without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,
+  always kept. A target without `[target.retention]` (on a Mac `[site.retention]`) is refused, and so is a rule set
+  to 0: nothing is forgotten without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,
   a day on, removes it, so `reclaimable_bytes` is what this prune found, not what has left the disk. A dry run
   names the snapshots it would forget and writes nothing, not even a start marker. Otherwise the job takes a
   start marker with the target's pairs and ends it with the job, like `reprovision`, and records no ledger entry:
@@ -546,7 +581,8 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
   input: a seam that cannot tell holds the run as a "no" does. The target gate asks only whether a directory is
   there or a server takes a TCP connection (a directory, `[target.sftp]` at its host and port, `opendal:sftp` with
   an `endpoint`, a `rest:` URL); a target of another form is refused at load where `reachable` is set, since no run
-  to it could ever start. A name that does not resolve is "cannot tell".
+  to it could ever start. A name that does not resolve is "cannot tell". On a Mac the host and port are those of
+  pledge's answer, asked each time; without an answer it cannot tell.
 - **Deferred.** A held run is `deferred` and is looked at again within a minute. The ledger says `deferred` where it
   said `ok` or nothing, and starts the grace period of a pair that never succeeded; a failure or an `incomplete`
   stays, so that waiting lifts no warning, and the time of the last attempt does not move. A backup of the pair
@@ -786,7 +822,7 @@ differs sits behind seams in the core, one implementation per platform:
 | Source snapshot | APFS local snapshot, mounted read-only | ZFS snapshot; btrfs or LVM later; none (live tree) |
 | The person's yes before contents are read | device owner authentication (`LAContext`), a part in Objective-C linked into `preserve` | none: a program of the person reads what preserve reads |
 | SSH identity | an agent socket (p-ledge, which holds the Secure Enclave key) | key file; or any agent socket |
-| Secrets (repository password) | Keychain | file with mode 0600; Secret Service on a desktop |
+| Secrets (repository password) | file with mode 0600 in preserve's state directory | file with mode 0600; Secret Service on a desktop |
 | Service manager | launchd (a daemon for snapshots, an agent for the user) | systemd (system unit; user unit on a desktop) |
 | Idle, power, network state | IOKit, NWPathMonitor | logind, UPower, NetworkManager or netlink; absent on a server |
 | Permissions preflight | Full Disk Access (TCC) | none |
@@ -808,7 +844,9 @@ judged by its code signing requirement on each message: p-reserve gives each
 service; pledge's `agent.sock` offers that key to nobody (ADR
 `preserves-bound-key-only-over-xpc` in `doc/adr/`; pledge's side is built,
 p-reserve's socket and relay are not, and until they are a release's pledge
-leaves p-reserve no way to that key). Setup stays one flow
+leaves p-reserve no way to that key). As built, the `ssh` of the site's target
+is given pledge's `agent.sock` instead, which offers a program its bound keys,
+or the shared ones where it has none. Setup stays one flow
 in the desktop app (create the key, show the public key for the server, run the first
 backup) although two programs are behind it.
 
@@ -894,13 +932,15 @@ and `UpdateHostKeys=no` so that an unknown or changed key ends the connection an
 ssh never writes to the pinned file, `BatchMode`, nothing forwarded, and one
 named identity with `IdentitiesOnly`: a key file, or the public half of a key
 held by the agent on `agent_socket` (no agent given is no agent, never
-`SSH_AUTH_SOCK`). The layout is restic's; a file is written under a temporary
+`SSH_AUTH_SOCK`). The site's target of a Mac names no identity file
+(`IdentityFile=none`, `IdentitiesOnly=no`) and logs in with what the agent on
+`agent_socket` offers. The layout is restic's; a file is written under a temporary
 name and renamed, with mode 0600, directories 0700 (best effort where a server
 refuses the mode). There is no reconnect: an operation on an ended connection
 fails and the repository is opened again. `RusticEngine::open_sftp` opens a
 repository through it, and a `[target.sftp]` of the configuration names it with
-a key file. Where the host key, the identity and the agent socket come from on a
-Mac is the setup record's part. Tested against a local `sshd` only
+a key file. On a Mac the host key is the one of pledge's answer ("Reading a
+repository"). Tested against a local `sshd` only
 (`crates/p-reserve-core/tests/sftp.rs`, and as processes with a relative `path`
 `crates/p-reserve/tests/sftp.rs`); not run against a provider. The other fallback
 remains: the restic command line behind the same `Engine` trait, which keeps the

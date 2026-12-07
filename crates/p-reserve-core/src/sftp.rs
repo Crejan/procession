@@ -17,8 +17,8 @@
 //! - the one identity is named (`-i`, with `IdentitiesOnly`): a key file, or
 //!   the public half of a key an agent holds, reached on `agent_socket`; or no
 //!   file is named and the keys are those the agent on `agent_socket` offers,
-//!   for an agent that offers this program only the keys made for it. Either
-//!   way another key of the person's `~/.ssh` is never offered.
+//!   which is the agent's to decide. Either way no other key file of the
+//!   person's `~/.ssh` is offered.
 //!
 //! The protocol is `openssh-sftp-client` over the child's pipes. The
 //! repository layout is restic's (`config`, `keys/`, `snapshots/`, `index/`,

@@ -7,8 +7,8 @@
 //! repository password, made once ([`Site::make_password`]), and the `known_hosts` that holds the answer's host key,
 //! written anew before each use for the `ssh` that reads it.
 //!
-//! The login's key is pledge's. preserve names no identity file: its `ssh` takes what the agent offers, and pledge
-//! offers preserve only the keys made for it.
+//! The login's key is pledge's. preserve names no identity file: its `ssh` takes what the agent offers, which is
+//! pledge's to decide.
 //!
 //! **Not settled:** nothing here proves that what answers on pledge's socket is pledge. The socket's directory comes
 //! from the system, never from the environment or an argument, and that is all.
