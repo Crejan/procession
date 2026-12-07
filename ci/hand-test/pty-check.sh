@@ -3,14 +3,16 @@
 # and run in a person's session, with a pseudo-terminal that must open (P_ERMIT_REQUIRE_PTY=1) and the session's own TMPDIR,
 # must end by themselves and leave nothing behind. One record of it. What it runs, what it expects and what it cannot show
 # are in the comments below. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), with a quiet
-# machine (no other test run of p-ledge at the same time), the checkout on the commit to check:
-#   sh ci/hand-test/pty-check.sh --commit COMMIT [--heavy PATH] [--stall SECONDS]
+# machine (no other test run of p-ledge at the same time), from the root of the checkout that is on the commit to check:
+#   sh ci/hand-test/pty-check.sh
 #   sh ci/hand-test/pty-check.sh --undo
+# The record is for the commit the checkout is on, which the script finds and shows; it stops where tracked files differ from
+# it. --commit says which commit it must be, for a script that calls this one; --heavy PATH and --stall SECONDS are below.
 # Exit code: 0 every step as expected or to see, or the undo is done; 1 a step differed, the run stopped or something is
 # left; 2 it could not start.
 #
 # The steps, each with the line it runs:
-#   1 the checkout is on COMMIT and its tracked files are unchanged:  git rev-parse HEAD; git status --porcelain
+#   1 the checkout's commit (that of --commit where given), tracked files unchanged:  git rev-parse HEAD; git status --porcelain
 #   2 the session: not root, not over ssh, TMPDIR is a directory of its own (it is not changed, only recorded)
 #   3 the build, so that no compile is counted as a stand-still:
 #       env P_ERMIT_REQUIRE_PTY=1 PL_TEST_RUN=$RUN CARGO_TARGET_DIR=$ROOT/target cargo test -p p-ermit -p p-ledge --offline --no-fail-fast --no-run
@@ -45,12 +47,12 @@ RUN_LIMIT=3600
 usage() {
   cat <<'USAGE'
 usage, from the root of the checkout:
-  sh ci/hand-test/pty-check.sh --commit COMMIT [--heavy PATH] [--stall SECONDS]
+  sh ci/hand-test/pty-check.sh [--commit COMMIT] [--heavy PATH] [--stall SECONDS]
       builds and runs the tests of p-ermit and p-ledge with a pty that must open, looks at what they print, and says what
       they left. It makes no key and installs nothing; it writes into target/ of the checkout and into its record
   sh ci/hand-test/pty-check.sh --undo
       takes away what an earlier run left that this script made, and says what is still there
-  --commit COMMIT   the commit this checkout must be on (any form git resolves to a commit)
+  --commit COMMIT   stop unless this checkout is on that commit; without it the run is for the commit the checkout is on
   --heavy PATH      the lock program for heavy commands, run as: sh PATH env ... cargo test ...
   --stall SECONDS   stop the run after this many seconds without output (default 120)
 USAGE
@@ -79,7 +81,6 @@ STATE=$RECORDS/pty.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 
 if [ "$MODE" = run ]; then
-  [ -n "$COMMIT" ] || refuse "--commit is needed: the commit this check is for"
   case "$STALL" in ''|*[!0-9]*|0) refuse "--stall is a number of seconds, more than 0" ;; esac
   if [ -n "$HEAVY" ]; then
     case "$HEAVY" in /*) ;; *) refuse "--heavy takes an absolute path" ;; esac
@@ -277,7 +278,7 @@ trap interrupted HUP INT TERM
 {
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "checkout: $ROOT"
-  echo "commit named: $COMMIT"
+  echo "commit named: ${COMMIT:-none, the commit of the checkout}"
   echo "HEAD: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
   echo "system: $(uname -srm)"
   if command -v sw_vers > /dev/null 2>&1; then echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"; fi
@@ -294,14 +295,14 @@ save
 
 # -- step 1 ------------------------------------------------------------------------------------------------------------------
 begin 1 "the checkout is on the commit and its tracked files are unchanged"
-want=$(git -C "$ROOT" rev-parse --verify "$COMMIT^{commit}" 2> /dev/null)
-head=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null)
+head=$(git -C "$ROOT" rev-parse --verify HEAD 2> /dev/null) || stop "$ROOT is no checkout with a commit"
+want=$(git -C "$ROOT" rev-parse --verify "${COMMIT:-$head}^{commit}" 2> /dev/null)
 if [ -z "$want" ]; then
   stop "this checkout knows no commit $COMMIT"
 elif [ "$want" != "$head" ]; then
   stop "this checkout is on $head, not on $COMMIT ($want)"
 fi
-say "on $head"
+say "this record is for the commit $head"
 changes=$(git -C "$ROOT" status --porcelain --untracked-files=no 2> /dev/null)
 if [ -n "$changes" ]; then
   printf '%s\n' "$changes" | while IFS= read -r l; do say "  $l"; done

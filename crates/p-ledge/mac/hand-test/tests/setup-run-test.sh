@@ -1,0 +1,346 @@
+#!/bin/sh
+# The flow of setup-run.sh and vpn-run.sh, against stand-ins for pledge, its window and the tools of macOS they call. It
+# runs on Linux. It shows nothing of a window, of pledge or of macOS. It shows that the scripts find the release, the
+# bundles, the signer's files and the segments themselves, ask about the setup's window while it is up, say to press Decline
+# after an answer that is not y, count an answer that comes after the window ended as a difference, ask nothing on the
+# terminal of pledge serve, go through to their ends and leave nothing behind. The answers come from a file or a pipe: that
+# typed-ahead letters are dropped at a terminal is not shown here.
+#   sh crates/p-ledge/mac/hand-test/tests/setup-run-test.sh
+set -u
+LC_ALL=C
+export LC_ALL
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+HAND=$(cd "$HERE/.." && pwd -P) || exit 2
+CRATE=$(cd "$HAND/../.." && pwd -P) || exit 2
+T=$(mktemp -d "${TMPDIR:-/tmp}/setup-run-test.XXXXXX") || exit 2
+trap 'pkill -f "$T/stubs/" 2> /dev/null; rm -rf "${T:?}"' EXIT
+
+FAILS=0
+ok() { printf 'ok: %s\n' "$1"; }
+bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+REAL_PGREP=$(command -v pgrep) || exit 2
+REAL_SLEEP=$(command -v sleep) || exit 2
+
+# A checkout the scripts can look at, on a commit with a release tag.
+REPO=$T/repo/crates/p-ledge
+mkdir -p "$REPO/mac/hand-test" "$REPO/doc" "$T/stubs" || exit 2
+for file in setup-run.sh vpn-run.sh found.sh setup-parts.sh bundle-facts.pl chain-pem.pl; do cp "$HAND/$file" "$REPO/mac/hand-test/"; done
+(
+  cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
+    && git add -A && git commit -q -m one && git tag release-test
+) || exit 2
+C12=$(git -C "$T/repo" rev-parse --short=12 HEAD)
+cp "$HAND/bundle-facts.pl" "$T/stubs/facts.pl"
+
+# -- the stand-ins -------------------------------------------------------------------------------------------------------------
+cat > "$T/stubs/pledge" <<'STUB'
+#!/bin/sh
+S='' D='' words=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --state-dir) S=$2; shift 2 ;;
+    --socket-dir) D=$2; shift 2 ;;
+    *) words="$words $1"; shift ;;
+  esac
+done
+set -- $words
+of() { sed -n "s/^$1 //p" "$S/facts"; }
+case "$1" in
+  --version) echo "pledge 0.1 (release release-test, built from $(cat "$STUBS/commit"))" ;;
+  serve)
+    echo "pledge: use these directories with every command: --state-dir $S --socket-dir $D"
+    echo "pledge: the keys are held by the key holder built into this release, and a presence check is its prompt."
+    echo "pledge: serving. SSH agent socket: $D/agent.sock"
+    while :; do
+      if [ -e "$STUBS/ask" ]; then rm "$STUBS/ask"; sh "$STUBS/pledge-dialog"; fi
+      sleep 1
+    done ;;
+  setup)
+    printf 'One-time code (it is not shown): \n'
+    rm -f "$STUBS/chosen"
+    : > "$STUBS/ask"
+    n=0
+    until [ -s "$STUBS/chosen" ]; do n=$((n + 1)); [ "$n" -lt 40 ] || exit 3; sleep 1; done
+    [ "$(cat "$STUBS/chosen")" = go ] || { echo "pledge: presence denied. Nothing was made"; exit 1; }
+    perl "$STUBS/facts.pl" "$2" > "$S/facts" || exit 3
+    person=$(of person) site=$(of site) dir=$(dirname "$2")
+    (umask 077; echo request > "$dir/$person-$site.enrolment")
+    sleep 1
+    case "$dir" in
+      */second)
+        echo "pledge: the keys of $person are there already, and the request names the four keys there are."
+        echo "Send this file to the administrator, who enrols you again: $dir/$person-$site.enrolment"
+        echo signer > "$HOME/Downloads/$person-$site (1).vpn" ;;
+      *)
+        printf 'confirmed SHA256:c presence\nautomatic SHA256:a none\ndelegation SHA256:d presence\nconnection SHA256:o none\n' > "$S/keys"
+        [ -z "$(of backup_login)" ] || echo "bound SHA256:b none" >> "$S/keys"
+        echo '{}' > "$S/own-keys.json"
+        if [ -n "$(of vpn_domain)" ]; then
+          mkdir -m 700 "$S/vpn"; (umask 077; echo opaque > "$S/vpn/key.pk8")
+          [ ! -e "$STUBS/signer" ] || echo signer > "$HOME/Downloads/$person-$site.vpn"
+        fi
+        echo "pledge is set up for $person at the site $site."
+        echo "Send this file to the administrator: $dir/$person-$site.enrolment"
+        echo "    IdentityAgent \"$D/agent.sock\""
+        echo "To register pact with Claude Code, run:" ;;
+    esac ;;
+  status)
+    if [ ! -e "$S/keys" ]; then printf 'person: not set\nbroker: not configured\n'; exit 0; fi
+    printf 'person: %s\nsite: %s\nbroker: not reached\nkeys:\n' "$(of person)" "$(of site)"
+    awk '{ print "  " $1 "  " $2 }' "$S/keys"
+    if [ -e "$S/vpn/$(of site).mobileconfig" ]; then
+      echo "vpn: $(of site): profile written now: $(of person)@admins.$(of vpn_domain), $(of person)@users.$(of vpn_domain)"
+      echo "vpn: renewal at later; the certificate ends later still"
+    elif [ -e "$S/vpn/key.pk8" ]; then echo "vpn: no certificate taken yet"
+    fi ;;
+  keys)
+    case "$2" in
+      list)
+        while read -r purpose print protection; do printf '%-7s %s  ssh x\n        %s, usable\n' "$purpose" "$print" "$protection"; done < "$S/keys"
+        printf 'shared  SHA256:other  ssh y\n        none, not-own\n'
+        [ ! -e "$S/vpn/key.pk8" ] || echo "vpn     no certificate" ;;
+      retire)
+        if [ -e "$STUBS/refuse" ]; then echo "pledge: presence denied"; exit 1; fi
+        if [ "$3" = vpn ]; then rm -f "$S"/vpn/*; echo "pledge: the VPN key is deleted; the profile is removed in System Settings"
+        else grep -v " $3 " "$S/keys" > "$S/keys.new"; mv "$S/keys.new" "$S/keys"; fi ;;
+    esac ;;
+  history)
+    while read -r purpose _; do echo "now #1 event key-created $purpose"; done < "$S/keys"
+    echo "now #2 event setup"
+    [ ! -e "$S/vpn/key.pk8" ] || echo "now #3 event vpn-key-created"
+    echo "pledge: the record verified" ;;
+  vpn)
+    if [ "$2" = profile ]; then : > "$STUBS/trusted"; exit 0; fi
+    person=$(of person) site=$(of site) domain=$(of vpn_domain)
+    (umask 077; echo profile > "$S/vpn/$site.mobileconfig")
+    cp "$STUBS/root.pem" "$S/vpn/tls-root.pem"
+    echo "profile: written"
+    echo "identity: $person@admins.$domain"
+    case "$3" in
+      */in2/*) echo '"'"$site"' admins"' > "$STUBS/services" ;;
+      *) echo "identity: $person@users.$domain"; printf '"%s admins"\n"%s users"\n' "$site" "$site" > "$STUBS/services" ;;
+    esac
+    echo "trusted: no"
+    echo "pledge: the profile waits in System Settings"
+    : > "$STUBS/installed" ;;
+esac
+STUB
+# The window: it ends as soon as the script has said what to press.
+cat > "$T/stubs/pledge-dialog" <<'STUB'
+n=0
+while [ "$n" -lt 30 ]; do
+  said=$(awk '/^\+ .* setup /{ t = "" } /^NOW: press/{ t = $0 } END { print t }' "$HOME"/procession-archives/hand-checks/*.log)
+  case "$said" in
+    *"press Go on to the touch"*) echo go > "$STUBS/chosen"; exit 0 ;;
+    *"press Decline"*) echo decline > "$STUBS/chosen"; exit 0 ;;
+  esac
+  n=$((n + 1))
+  sleep 1
+done
+echo none > "$STUBS/chosen"
+STUB
+cat > "$T/stubs/codesign" <<'STUB'
+#!/bin/sh
+case "$1" in
+  --verify) echo "pledge: valid on disk"; echo "pledge: satisfies its Designated Requirement" ;;
+  *) printf 'Identifier=de.c-it-work.procession.pledge\nCodeDirectory flags=0x10000(runtime)\nTeamIdentifier=STANDIN\n' ;;
+esac
+STUB
+printf '#!/bin/sh\necho "    program = /usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"\n' > "$T/stubs/launchctl"
+cat > "$T/stubs/pgrep" <<STUB
+#!/bin/sh
+if [ "\$*" = "-fl pledge-key-holder" ]; then echo "1 pledge-key-holder asking"; echo "2 pledge-key-holder automatic"; exit 0; fi
+exec $REAL_PGREP "\$@"
+STUB
+# The waits of a VPN connection are not waited for.
+cat > "$T/stubs/sleep" <<STUB
+#!/bin/sh
+[ "\$1" = 20 ] && exit 0
+exec $REAL_SLEEP "\$@"
+STUB
+printf '#!/bin/sh\necho 0\n' > "$T/stubs/sw_vers"
+cat > "$T/stubs/security" <<'STUB'
+#!/bin/sh
+case "$1" in
+  find-identity)
+    echo "  1) 0000000000000000000000000000000000000000 \"another\""
+    [ ! -e "$STUBS/installed" ] || echo "  2) 1111111111111111111111111111111111111111 \"this run's\"" ;;
+  verify-cert) [ -e "$STUBS/trusted" ] ;;
+  # The export of M8 is denied; the person then removes the profile (step 29).
+  export) rm -f "$STUBS/installed" "$STUBS/services"; exit 1 ;;
+esac
+STUB
+cat > "$T/stubs/scutil" <<'STUB'
+#!/bin/sh
+case "$2" in
+  list) [ ! -e "$STUBS/services" ] || cat "$STUBS/services" ;;
+  status) if [ -e "$STUBS/trusted" ]; then echo Connected; else echo Disconnected; fi ;;
+esac
+STUB
+cat > "$T/stubs/plutil" <<'STUB'
+#!/bin/sh
+[ "$1" != -lint ] || { echo "$2: OK"; exit 0; }
+case "$2" in
+  PayloadIdentifier) echo pledge.vpn.lab ;;
+  PayloadContent.1.IKEv2.LocalIdentifier) echo eva@admins.vpn.lab.example ;;
+  PayloadContent.2.IKEv2.LocalIdentifier) echo eva@users.vpn.lab.example ;;
+  *RemoteIdentifier) echo gate.lab.example ;;
+  *RemoteAddress) echo vpn.lab.example ;;
+  *UUID) echo one-identity ;;
+  PayloadContent) echo 2 ;;
+esac
+STUB
+chmod +x "$T/stubs"/*
+
+# fresh: a person's home with nothing of an earlier run.
+fresh() {
+  rm -rf "$T/home" "$T/tmp"
+  rm -f "$T/stubs/ask" "$T/stubs/chosen" "$T/stubs/trusted" "$T/stubs/installed" "$T/stubs/services" "$T/stubs/signer" "$T/stubs/refuse"
+  mkdir -p "$T/home/Downloads" "$T/tmp"
+  echo "$C12" > "$T/stubs/commit"
+  awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' "$CRATE/testdata/tls_root.pem" > "$T/stubs/root.pem" 2> /dev/null
+}
+
+# go SCRIPT ANSWERS [ARGS]: runs the scripts' copy with the stand-ins first on PATH; its output in $T/out, status in RC. A run
+# that does not end is ended and fails.
+go() {
+  script=$1 answers=$2
+  shift 2
+  (
+    ulimit -t 60
+    ulimit -f 20000
+    PATH="$T/stubs:$PATH" HOME="$T/home" TMPDIR="$T/tmp" STUBS="$T/stubs" SETUP_RUN_TTY="$answers" VPN_RUN_TTY="$answers" \
+      timeout 240 sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
+  )
+  RC=$?
+}
+record() { cat "$T"/home/procession-archives/hand-checks/*.log 2> /dev/null; }
+said() { grep -qF -- "$1" "$T/out"; }
+nothing_left() { [ -z "$(find "$T/home/procession-archives/hand-checks" -name '*.state')" ] && [ -z "$(ls "$T/tmp")" ] && ! $REAL_PGREP -f "$T/stubs/pledge serve" > /dev/null; }
+show_on_failure() { [ "$FAILS" = "$1" ] || { echo "--- the output of that run:"; tail -n 60 "$T/out"; }; }
+
+for script in setup-run.sh vpn-run.sh; do
+  check "$script: the syntax" "sh -n '$HAND/$script'"
+done
+
+echo "== setup: every answer y, a bundle with a VPN found in Downloads"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/eva-lab.pledge"
+printf 'y\ny\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+check "exit 0" '[ "$RC" = 0 ]'
+check "names whom the bundle is for" 'said "The bundle is for eva at the site lab"'
+check "says the title before the window" 'said "its title, in bold: \"set up pledge for eva at the site lab: make the keys confirmed, automatic, delegation and connection, and the VPN key\""'
+check "says what to press after the questions" 'said "NOW: press Go on to the touch"'
+check "four keys retired, each with its prompt named" '[ "$(record | grep -c "the prompt names: retire the key SHA256:")" = 4 ]'
+check "the anchors are in the record to compare" 'said "compare with what the administrator published: TLS root CC:D6:"'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+echo "== setup: a bundle with a backup, whose name has a blank"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/noa-lab.pledge" "$T/home/Downloads/noa-lab (1).pledge"
+printf 'y\ny\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+check "exit 0" '[ "$RC" = 0 ]'
+check "the title and the labels name the backup" 'said "and the VPN key, and preserve'"'"'s backup key\"" && said "VPN client CA, preserve'"'"'s backup key logs in as, backup host key"'
+check "five keys retired" '[ "$(record | grep -c "the prompt names: retire the key SHA256:")" = 5 ]'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+echo "== setup: a title that is not the one: Decline, nothing is made"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/kim-harbor.pledge" "$T/home/Downloads/"
+printf 'another title\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+check "exit 1" '[ "$RC" = 1 ]'
+check "the answer is a difference" 'said "differs: Is the title the one at 1? -- answered: another title"'
+check "says to press Decline" 'said "NOW: press Decline in the window: nothing is made." && ! said "NOW: press Go on"'
+check "stops" 'said "the setup did not go as the bundle says"'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+echo "== setup: the window ends before the answer"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/kim-harbor.pledge" "$T/home/Downloads/"
+rm -f "$T/pipe"
+mkfifo "$T/pipe" || exit 2
+exec 9<> "$T/pipe"
+(
+  n=0
+  until record | grep -q "^Is the title the one at 1" || [ "$n" -ge 60 ]; do n=$((n + 1)); sleep 1; done
+  sleep 1
+  pkill -f "$T/stubs/pledge-dialog"
+  echo none > "$T/stubs/chosen"
+  sleep 1
+  echo y >&9
+) &
+driver=$!
+go setup-run.sh "$T/pipe" < /dev/null
+wait "$driver"
+exec 9>&-
+check "exit 1" '[ "$RC" = 1 ]'
+check "a late answer is a difference" 'said "differs: the window ended before the answer: Is the title the one at 1? -- answered: y"'
+check "nothing more is asked about the window" '! said "Are the labels as at 2"'
+check "no button is named for a window that is gone" 'said "there is nothing to press" && ! said "NOW: press"'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+echo "== setup: a key that is not retired stays, and --undo retires it"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/"
+: > "$T/stubs/refuse"
+printf 'y\ny\ny\n' > "$T/answers"
+go setup-run.sh "$T/answers" < /dev/null
+check "exit 1, and it says what is still there and how it goes" '[ "$RC" = 1 ] && said "STILL THERE: keys of this run" && said "sh crates/p-ledge/mac/hand-test/setup-run.sh --undo"'
+rm "$T/stubs/refuse"
+go setup-run.sh /dev/null --undo < /dev/null
+check "--undo: exit 0, the keys and the VPN key retired" '[ "$RC" = 0 ] && said "the prompt names: retire the key SHA256:c (it is deleted)" && said "the prompt names: retire the VPN key for the site lab (it is deleted)"'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+echo "== vpn: a whole run, with a second bundle and the signer's files from Downloads"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/eva-lab.pledge"
+perl -MJSON::PP -MMIME::Base64 -0e '
+  my $e = JSON::PP->new->decode(<>);
+  my $d = decode_base64($e->{doc});
+  $d =~ s/2bd37a85/3bd37a85/ or die;
+  $e->{doc} = encode_base64($d, q());
+  print JSON::PP->new->canonical->encode($e), "\n"' "$CRATE/contrib/eva-lab.pledge" > "$T/home/Downloads/eva-lab-second.pledge"
+: > "$T/stubs/signer"
+{
+  printf 'y\ny\ny\n'                                           # step 9: title, labels, the touch came
+  printf '\n'                                                  # 11: the signer's file is there
+  printf '\ny\nGeneral, Device Management\n'                   # 17
+  printf 'eva@admins.vpn.lab.example\nadmins-connection\naes\n' # 21
+  printf 'eva@users.vpn.lab.example\nusers-connection\naes\n'   # 22
+  printf 'y\ny\ny\n'                                           # 23
+  printf '\n\n'                                                # 24, 25
+  printf '\ny\ny\nthe VPN key\n'                               # 28
+  printf '\n'                                                  # 29
+} > "$T/answers"
+# One question: which of the two bundles in Downloads is the first. The names sort the second one first.
+echo 2 > "$T/stdin"
+go vpn-run.sh "$T/answers" < "$T/stdin"
+check "exit 0" '[ "$RC" = 0 ]'
+check "asks which bundle is first" 'said "There are several site bundles in Downloads"'
+check "takes the segments from the certificate" 'said "the certificate'"'"'s segments: admins and users"'
+check "the second setup is asked in the window too" '[ "$(record | grep -c "^NOW: press Go on to the touch")" = 2 ]'
+check "the second file, whose name has a blank, is taken" 'said "the signer'"'"'s second file: $T/home/Downloads/eva-lab (1).vpn"'
+check "every step ran" 'said "== step 36" && said "every step as expected, or to see"'
+check "nothing is left" 'nothing_left'
+show_on_failure "$before"
+
+if [ "$FAILS" = 0 ]; then echo "all as expected"; exit 0; fi
+echo "$FAILS failed"
+exit 1

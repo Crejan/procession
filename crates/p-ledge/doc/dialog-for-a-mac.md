@@ -85,6 +85,12 @@ its sources; otherwise those tests say `SKIPPED`, and fail under
 
 ## A look at the window
 
+What a person is asked about the window is the run of the next section: its
+script names what to look at before the window opens, keeps it up and asks one
+thing at a time. This look is only for what that script does not show: a list
+longer than the screen, a message that must not be shown, a window whose starter
+is ended, and where the window comes up. No hand check asks for it on its own.
+
 A hand check for the owner, on their own Mac, in a terminal of the logged-in
 session (not over `ssh`). It needs no key, no keychain and no signature. It
 is valid for the commit it ran on: record the date, `git rev-parse HEAD`,
@@ -92,10 +98,10 @@ is valid for the commit it ran on: record the date, `git rev-parse HEAD`,
 it says, write down what, and go on. A step marked **to see** has no known
 answer.
 
-From the root of the checkout, in zsh:
+From anywhere in the checkout, in zsh:
 
 ```sh
-cd crates/p-ledge/mac
+cd "$(git rev-parse --show-toplevel)/crates/p-ledge/mac"
 make clean && make dialog dialog-drive
 W=$PWD/build/pledge-dialog
 V=$PWD/build/pledge-dialog-drive
@@ -105,18 +111,21 @@ The second line prints two `swiftc` lines and no warning. The tool starts the
 dialog program, sends it one sample request and prints what comes back, with
 the time since the start.
 
-| | Command | What to see |
+Read a step before running its command: it names the one thing to look at. The
+window of steps 1 to 4 is one and the same, opened by step 1 and up for ten
+minutes; press `Decline` only after step 4.
+
+| | Command | The one thing to see |
 |---|---|---|
-| 1 | `$V $W short`, then look, then press `Decline` | the terminal says `11 lines, 0 buttons besides Decline, timeout 60000 ms`, then `showing, version 2` after well under a second. A window named `pledge` is above the other windows. In it, from the top: the title `an agent asks for this to be carried out` in bold; eleven lines in this order: `person`, `agent`, `service`, `action`, `parameter`, `parameter`, `the agent's claim`, `exposure`, `damage`, `disruption`, `deadline`, each label small and grey with its value below it; the sentence `This window cannot approve anything. It can only decline.`; one button, `Decline`. No other button, no menu of its own, no icon in the Dock. After the press the window is gone at once and the terminal says `declined` |
-| 2 | `$V $W short`, then type a few letters on the keyboard | **to see:** the letters arrive in the terminal, not in the window: it did not take the keyboard. Then close the window with the red button in its title bar: `closed by the person` |
-| 3 | `$V $W short --timeout 5000` | the window goes away by itself; `after 5.0 s: closed at the deadline` |
-| 4 | `$V $W short --stop-after 3000` | `stop`, the window goes away, `after 3.0 s: closed by stop` |
-| 5 | `$V $W long --timeout 600000`, then read as in step 6, then press `Decline` | `70 lines`, and ten minutes to read them. The window is not taller than the screen, has a scroller at its right edge, and under the lines the sentence `There is more below. Scroll to read every line.` |
-| 6 | in the window of step 5, scroll to the end, line by line | nothing is cut and nothing ends in three dots. The fifth line, a path of about 500 characters, wraps and ends in `/end`. The sixth, `0123456789abcdef` 32 times without a space, breaks inside the word and ends in `89abcdef`. The seventh shows `Zürich, Øresund, Łódź, 東京都, Αθήνα, Санкт-Петербург`, every letter legible. The eighth shows `l1lI1l0OoO0`, and small L, one, capital i, zero and capital o can be told apart. Then `option-5` to `option-60`, none missing, in order. The last line says `the last line: if this is in view, every line was reachable`, and with it in view the sentence about more below is gone. `Decline` was in view the whole time |
-| 7 | `$V $W refused` | no window. `pledge-dialog: the first message is not a show that reads and can be shown: nothing is shown`, then `the program ended without an answer (status 2)`: a value with a line break in it is not shown, not even without the break |
-| 8 | `$V $W short & sleep 3; kill $!; sleep 1; pgrep -fl pledge-dialog` | the window comes up and goes away after 3 seconds, when the tool is ended: the dialog program does not outlive whoever started it. The last command prints nothing |
-| 9 | **to see:** `$V $W short --timeout 20000` while another program is in full screen, and once more with a second display attached, if there is one | whether the window comes up where the person is looking, and above the full screen. Write down where it came up |
-| 10 | `make clean` | `build/` is gone |
+| 1 | `$V $W long --timeout 600000` | the terminal says `70 lines`; the window is not taller than the screen and has, under the lines, the sentence `There is more below. Scroll to read every line.` |
+| 2 | scroll to the fifth and sixth line | nothing is cut: the path of about 500 characters ends in `/end`, and `0123456789abcdef`, 32 times without a space, ends in `89abcdef` |
+| 3 | look at the seventh and eighth line | every letter of `Zürich, Øresund, Łódź, 東京都, Αθήνα, Санкт-Петербург` is legible, and in `l1lI1l0OoO0` small L, one, capital i, zero and capital o can be told apart |
+| 4 | scroll to the end, then press `Decline` | the last line says `the last line: if this is in view, every line was reachable`; `option-5` to `option-60` came before it, in order |
+| 5 | `$V $W refused` | no window: `pledge-dialog: the first message is not a show that reads and can be shown: nothing is shown`, then `the program ended without an answer (status 2)` |
+| 6 | `$V $W short & sleep 3; kill $!; sleep 1; pgrep -fl pledge-dialog` | the window goes away with the tool, and the last command prints nothing: the dialog program does not outlive whoever started it |
+| 7 | **to see:** `$V $W short --timeout 20000` while another program is in full screen | where the window came up, and whether above the full screen |
+| 8 | **to see**, with a second display attached: `$V $W short --timeout 20000` | whether the window came up on the display being looked at |
+| 9 | `make clean` | `build/` is gone |
 
 Not in this look: `pledge serve` starting the dialog program and the window
 together with the key holder's prompt (both are

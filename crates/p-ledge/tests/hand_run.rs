@@ -48,3 +48,26 @@ fn the_vpn_hand_scripts_pem_helper_prints_the_first_certificate_of_the_chain_as_
     let expected = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", wrapped.join("\n"));
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
 }
+
+/// The values are those `openssl x509 -fingerprint -sha256` and `ssh-keygen -lf` give for the bundle's anchors: the
+/// scripts put them into the record for the person to compare with what the administrator published.
+#[test]
+fn the_setup_hand_scripts_bundle_reader_names_whom_a_bundle_is_for_and_its_anchors_fingerprints() {
+    let out = run(Command::new("perl")
+        .args(["mac/hand-test/bundle-facts.pl", "contrib/noa-lab.pledge"])
+        .current_dir(env!("CARGO_MANIFEST_DIR")));
+    assert!(out.status.success(), "{}", text(&out));
+    let expected = "site lab
+person noa
+broker page.example:8443
+server_name page.example
+tls_root CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F
+approvals_ca SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
+ssh_ca SHA256:y1054pQV/92oJHyxC0+CV/lY6ubjfeAiSN0ItuUgNtQ
+vpn_domain vpn.lab.example
+vpn_client_ca E6:F1:E1:24:04:73:0C:29:D2:00:54:28:21:6E:40:9A:9D:44:13:F3:75:04:03:47:B4:08:3B:65:AB:A3:53:78
+backup_login mac-noa on backup.lab.example
+backup_host_key SHA256:MSSpFYSXmXl/cyNplk8OGojGIpTO4M3K4Fqaih4OjDg
+";
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+}

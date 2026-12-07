@@ -4,14 +4,22 @@
 # ../../doc/vpn-on-a-mac.md says what each step runs and shows. The commands and the expected words are listed below,
 # and --check-pages holds each to the row of its step. It runs against the state directory and the socket directory of
 # its own, never the person's. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), with the
-# package of a release installed (package-run.sh leaves none), from crates/p-ledge/mac:
-#   sh hand-test/vpn-run.sh --bundle FILE --person NAME --site SITE --segments A,B --tag TAG [--bundle2 FILE] [--renewal MINUTES] [--broker HOST:PORT] [--pledge PATH]
-#   sh hand-test/vpn-run.sh --undo
-#   sh hand-test/vpn-run.sh --check-pages     (on any machine; runs nothing of the test)
+# package of a release installed, from the root of the checkout that is on that release's commit:
+#   sh crates/p-ledge/mac/hand-test/vpn-run.sh
+#   sh crates/p-ledge/mac/hand-test/vpn-run.sh --renewal 60     (M6 too: wait up to 60 minutes for the renewal)
+#   sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo
+#   sh crates/p-ledge/mac/hand-test/vpn-run.sh --check-pages     (on any machine; runs nothing of the test)
+# It takes no value: the release is the tag release-* on the checkout's commit, the bundle the file *.pledge in Downloads,
+# a second bundle there for the same person the one for M5, whom they are for what they say, the two segments those the
+# certificate names, and the signer's files *.vpn the new ones in Downloads. Where there are several of one, one question
+# asks for its number. --tag, --bundle and --bundle2 name them for a test and for a script that calls this one.
 # Unlike the setup test this one sends the enrolment file to the site: the person is enrolled for real, with a VPN
 # certificate that the administrator revokes after the run. The one-time codes are typed at the terminal when pledge
-# asks for them; they are no argument. Exit code: 0 every step as expected or to see, or the undo or the check is done;
-# 1 a step differed, the run stopped, something is left, or the page and this script differ; 2 it could not start.
+# asks for them; they are no argument. The questions of a setup are asked in pledge's window (steps 9 and 23): the script
+# says first what to look at, asks one thing at a time while the window is up, and only then says what to press
+# (../../../../ci/hand-test/README.md); pledge itself closes that window after 60 seconds. Exit code: 0 every step as
+# expected or to see, or the undo or the check is done; 1 a step differed, the run stopped, something is left, or the page
+# and this script differ; 2 it could not start.
 set -u
 umask 022
 LC_ALL=C
@@ -22,6 +30,8 @@ MAC=$(cd "$HERE/.." && pwd -P) || exit 2
 ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE=$MAC/../doc/vpn-on-a-mac.md
 PEM=hand-test/chain-pem.pl
+. "$HERE/found.sh" || exit 2
+. "$HERE/setup-parts.sh" || exit 2
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 LIB=/usr/local/libexec/pledge
@@ -30,7 +40,7 @@ PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
-# page. $PERSON, $SITE, $SEGA, $SEGB, $BROKER, $FILE, $FILE2 and $R in what a step expects are put in by the script.
+# page. $PERSON, $SITE, $SEGA, $SEGB, $FILE, $FILE2 and $R in what a step expects are put in by the script.
 words() {
   cat <<'WORDS'
 1.run $PLEDGE --version
@@ -55,15 +65,14 @@ words() {
 8.person person: not set
 9.run env PATH=/usr/bin:/bin:/usr/sbin:/sbin $PLEDGE setup $R/bundle.pledge --state-dir $R/state --socket-dir $R/run
 9.code One-time code (it is not shown):
-9.allow Allow? [y/N]
+9.terminal Allow? [y/N]
 9.title set up pledge for $PERSON at the site $SITE: make the keys confirmed, automatic, delegation and connection, and the VPN key
-9.site site: $SITE
-9.person person: $PERSON
-9.broker broker:
-9.client VPN client CA:
-9.tls TLS root:
-9.approvals approvals CA:
-9.sshca SSH CA:
+9.backup , and preserve's backup key
+9.labels site, person, broker, TLS root, approvals CA, SSH CA, VPN client CA
+9.lines , preserve's backup key logs in as, backup host key
+9.holder set up pledge for $PERSON at the site $SITE: make the keys confirmed, automatic, delegation and connection
+9.button Go on to the touch
+9.decline Decline
 9.done pledge is set up for $PERSON at the site $SITE.
 9.send Send this file to the administrator: $R/$PERSON-$SITE.enrolment
 9.mcp To register pact with Claude Code, run:
@@ -109,6 +118,9 @@ words() {
 22.stop scutil --nc stop "$SITE $SEGB"
 23.run env PATH=/usr/bin:/bin:/usr/sbin:/sbin $PLEDGE setup $R/second/bundle.pledge --state-dir $R/state --socket-dir $R/run
 23.title name the four existing keys of $PERSON to the site $SITE again: confirmed, automatic, delegation and connection; none is made; the VPN request is over the VPN key there is
+23.labels site, person, broker, TLS root, approvals CA, SSH CA, VPN client CA, confirmed key, automatic key, delegation key, connection key
+23.lines , preserve's backup key logs in as, backup host key, backup key
+23.holder name the four existing keys of $PERSON to the site $SITE again: confirmed, automatic, delegation and connection; none is made
 23.done already, and the request names the four keys there are.
 23.send Send this file to the administrator, who enrols you again: $R/second/$PERSON-$SITE.enrolment
 24.run mkdir $R/in2; chmod 700 $R/in2; cp $FILE2 $R/in2/$PERSON-$SITE.vpn; chmod 600 $R/in2/$PERSON-$SITE.vpn
@@ -139,7 +151,7 @@ words() {
 30.retire $PLEDGE keys retire $FINGERPRINT --state-dir $R/state --socket-dir $R/run
 30.question retire the key
 31.run $PLEDGE keys retire vpn --state-dir $R/state --socket-dir $R/run
-31.question retire the VPN key
+31.question retire the VPN key for the site $SITE (it is deleted)
 31.deleted the VPN key is deleted
 31.settings in System Settings
 32.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
@@ -162,7 +174,7 @@ w() {
 # wv NAME: the same, with this run's values put in.
 wv() {
   w "$1" | sed -e "s|[\$]PERSON|${PERSON:-}|g" -e "s|[\$]SITE|${SITE:-}|g" -e "s|[\$]SEGA|${SEGA:-}|g" -e "s|[\$]SEGB|${SEGB:-}|g" \
-    -e "s|[\$]BROKER|${BROKER:-}|g" -e "s|[\$]FILE2|${FILE2:-}|g" -e "s|[\$]FILE|${FILE:-}|g" -e "s|[\$]R/|${R:-}/|g" -e "s|[\$]R\$|${R:-}|"
+    -e "s|[\$]FILE2|${FILE2:-}|g" -e "s|[\$]FILE|${FILE:-}|g" -e "s|[\$]R/|${R:-}/|g" -e "s|[\$]R\$|${R:-}|"
 }
 
 # rows: the rows of the steps, on the page.
@@ -200,6 +212,8 @@ check_page() {
   done < "$tmp/used"
   [ -n "$(block "$PAGE" "$BLOCK_HEADING")" ] || echo "no sh block under \"$BLOCK_HEADING\"" >> "$tmp/bad"
   [ -f "$HERE/chain-pem.pl" ] || echo "no hand-test/chain-pem.pl" >> "$tmp/bad"
+  { [ "$(w 9.button)" = "$GO_ON" ] && [ "$(w 9.decline)" = "$DECLINE" ]; } \
+    || echo "setup-parts.sh says other words of the window's buttons than this script lists" >> "$tmp/bad"
   if [ -s "$tmp/bad" ]; then
     cat "$tmp/bad"
     rm -rf "$tmp"
@@ -214,83 +228,89 @@ check_page() {
 # -- arguments -----------------------------------------------------------------------------------------------------------------
 usage() {
   cat <<'USAGE'
-usage, from crates/p-ledge/mac:
-  sh hand-test/vpn-run.sh --bundle FILE --person NAME --site SITE --segments A,B --tag TAG [--bundle2 FILE] [--renewal MINUTES] [--broker HOST:PORT] [--pledge PATH]
-      sets pledge up from the site bundle FILE, has the administrator enrol the person, takes the VPN certificate, and
-      runs the hand checks M1 to M8 of the VPN profiles record with the profile pledge writes; then retires it all. The
-      one-time codes are typed at the terminal when pledge asks for them; they are no argument
-  sh hand-test/vpn-run.sh --undo
+usage, from the root of the checkout:
+  sh crates/p-ledge/mac/hand-test/vpn-run.sh [--renewal MINUTES]
+      sets pledge up from the site bundle in Downloads, has the administrator enrol the person, takes the VPN certificate,
+      and runs the hand checks M1 to M8 of the VPN profiles record with the profile pledge writes; then retires it all.
+      The one-time codes are typed at the terminal when pledge asks for them; they are no argument. With a second bundle
+      for the same person in Downloads M5 is run. --renewal keeps pledge serve until it renews the certificate, for at
+      most that many minutes (M6): the site's certificate must be so short that the renewal falls due within that time
+  sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo
       retires what an earlier run left, and says what is still there
-  sh hand-test/vpn-run.sh --check-pages
+  sh crates/p-ledge/mac/hand-test/vpn-run.sh --check-pages
       compares the script with its page and runs nothing else
-  --person NAME, --site SITE   whom the bundle is for and for which site: the question pledge asks must say so
-  --segments A,B               the two segments the person's certificate names, as the administrator has them (lower case)
-  --tag TAG                    the release the installed package is of, a tag of this checkout
-  --bundle2 FILE               a second bundle for the same person and site, made before the run: M5 (a certificate with
-                               segment B left out); without it M5 is not run
-  --renewal MINUTES            keep pledge serve until it renews the certificate, for at most MINUTES: M6; without it M6 is
-                               not run. The site's certificate must be so short that the renewal falls due within that time
-  --broker HOST:PORT           the broker's address as the question must show it (otherwise it is shown only)
-  --pledge PATH                the pledge to run; /usr/local/bin/pledge, the package's, if not given
+  For a test and for a script that calls this one; without them they are found:
+  --bundle FILE    the site bundle
+  --bundle2 FILE   the second bundle for the same person and site, for M5
+  --tag TAG        the release the installed package is of, a tag of this checkout
+  --pledge PATH    the pledge to run; /usr/local/bin/pledge, the package's, if not given (also for --undo)
 USAGE
 }
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run BUNDLE='' BUNDLE2='' PERSON='' SITE='' SEGMENTS='' SEGA='' SEGB='' TAG='' BROKER='' RENEWAL=0 PLEDGE=/usr/local/bin/pledge
+MODE=run BUNDLE_AT='' BUNDLE2_AT='' PERSON='' SITE='' SEGA='' SEGB='' TAG='' BROKER='' VPN=0 BACKUP=0 RENEWAL=0
+PLEDGE=/usr/local/bin/pledge ANY_OS=0 COMMIT12='' DOMAIN=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --bundle) [ "$#" -ge 2 ] || refuse "--bundle needs the bundle's path"; BUNDLE=$2; shift 2 ;;
-    --bundle2) [ "$#" -ge 2 ] || refuse "--bundle2 needs the bundle's path"; BUNDLE2=$2; shift 2 ;;
-    --person) [ "$#" -ge 2 ] || refuse "--person needs a name"; PERSON=$2; shift 2 ;;
-    --site) [ "$#" -ge 2 ] || refuse "--site needs a name"; SITE=$2; shift 2 ;;
-    --segments) [ "$#" -ge 2 ] || refuse "--segments needs A,B"; SEGMENTS=$2; shift 2 ;;
+    --bundle) [ "$#" -ge 2 ] || refuse "--bundle needs the bundle's path"; BUNDLE_AT=$2; shift 2 ;;
+    --bundle2) [ "$#" -ge 2 ] || refuse "--bundle2 needs the bundle's path"; BUNDLE2_AT=$2; shift 2 ;;
     --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; shift 2 ;;
-    --broker) [ "$#" -ge 2 ] || refuse "--broker needs HOST:PORT"; BROKER=$2; shift 2 ;;
     --renewal) [ "$#" -ge 2 ] || refuse "--renewal needs the minutes"; RENEWAL=$2; shift 2 ;;
     --pledge) [ "$#" -ge 2 ] || refuse "--pledge needs a path"; PLEDGE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
+    --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) refuse "an argument this script does not have: $1" ;;
   esac
 done
 
-[ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
+if [ "$ANY_OS" = 0 ]; then [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"; fi
 [ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
 cd "$MAC" || refuse "cannot enter $MAC"
 RECORDS=$HOME/procession-archives/hand-checks
 STATE=$RECORDS/vpn.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
+# Where the answers are typed: the terminal. Only a test of this script gives another.
+TTY=${VPN_RUN_TTY:-/dev/tty}
 
+# second_bundle: BUNDLE2_AT, where --bundle2 did not name one: another bundle in Downloads for the same person and site.
+second_bundle() {
+  [ -z "$BUNDLE2_AT" ] || return 0
+  for file in "$HOME"/Downloads/*.pledge; do
+    [ -f "$file" ] && [ "$(bundle_for "$file")" = "$PERSON $SITE" ] && ! cmp -s "$file" "$BUNDLE_AT" && printf '%s\n' "$file"
+  done > "$FOUND/others"
+  [ -s "$FOUND/others" ] || return 0
+  pick "$FOUND/others" "other bundles for $PERSON at the site $SITE in Downloads (the second one, for M5)" || refuse "no second bundle was chosen"
+  BUNDLE2_AT=$PICKED
+}
+
+FOUND=$(mktemp -d "${TMPDIR:-/tmp}/vpn-found.XXXXXX") || refuse "cannot make a temporary directory"
+trap 'rm -rf "${FOUND:?}"' EXIT
 if [ "$MODE" = run ]; then
-  for file in "$BUNDLE" "$BUNDLE2" "$PLEDGE"; do
-    [ -z "$file" ] && continue
-    case "$file" in /*) ;; *) refuse "a file argument takes an absolute path: $file" ;; esac
-    case "$file" in *[!A-Za-z0-9._/@+-]*) refuse "$file: copy the file to a path with letters, digits and . _ / @ + - only" ;; esac
-  done
-  [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "$BUNDLE is no file"
-  [ -z "$BUNDLE2" ] || { [ -f "$BUNDLE2" ] && [ ! -L "$BUNDLE2" ]; } || refuse "$BUNDLE2 is no file"
-  [ -f "$PLEDGE" ] && [ -x "$PLEDGE" ] || refuse "$PLEDGE is no program: the package of the release is not installed"
-  printf '%s\n' "$PERSON" | grep -qx '[a-z][a-z0-9-]*' || refuse "--person is lower-case letters, digits and hyphens"
-  printf '%s\n' "$SITE" | grep -qx '[a-z][a-z0-9-]*' || refuse "--site is lower-case letters, digits and hyphens"
-  printf '%s\n' "$SEGMENTS" | grep -qx '[a-z][a-z0-9-]*,[a-z][a-z0-9-]*' || refuse "--segments is two lower-case names with a comma: A,B"
-  SEGA=${SEGMENTS%%,*}
-  SEGB=${SEGMENTS#*,}
-  [ "$SEGA" != "$SEGB" ] || refuse "--segments names one segment twice"
-  printf '%s\n' "$RENEWAL" | grep -qx '[0-9][0-9]*' || refuse "--renewal is a number of minutes"
-  case "$TAG" in release-?*) ;; *) refuse "--tag is a tag release-*" ;; esac
-  case "$TAG" in *[!A-Za-z0-9._-]*) refuse "--tag may hold letters, digits and . _ - only" ;; esac
-  [ -z "$BROKER" ] || printf '%s\n' "$BROKER" | grep -qx '[A-Za-z0-9.-][A-Za-z0-9.:-]*:[0-9][0-9]*' || refuse "--broker is HOST:PORT"
-  COMMIT12=$(git -C "$ROOT" rev-parse --verify --short=12 "refs/tags/$TAG^{commit}" 2> /dev/null) || refuse "this checkout has no tag $TAG"
-  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh hand-test/vpn-run.sh --undo"
-  for tool in codesign launchctl pgrep pkill mkfifo mktemp awk sed grep find tee stty security scutil plutil openssl perl; do
+  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo"
+  for tool in git codesign launchctl pgrep pkill mktemp awk sed grep find tee stty cmp security scutil plutil openssl perl; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
-  perl -MJSON::PP -MMIME::Base64 -e 1 2> /dev/null || refuse "perl lacks JSON::PP or MIME::Base64"
-  [ -f "$PEM" ] || refuse "no $PEM: run this from crates/p-ledge/mac"
+  perl -MJSON::PP -MMIME::Base64 -MDigest::SHA -e 1 2> /dev/null || refuse "perl lacks JSON::PP, MIME::Base64 or Digest::SHA"
+  [ -f "$PEM" ] || refuse "no $MAC/$PEM"
+  ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal for the one-time codes: run it in Terminal"
+  case "$PLEDGE" in /*) ;; *) refuse "--pledge takes an absolute path" ;; esac
+  case "$PLEDGE" in *[!A-Za-z0-9._/@+-]*) refuse "--pledge may hold letters, digits and . _ / @ + - only" ;; esac
+  [ -f "$PLEDGE" ] && [ -x "$PLEDGE" ] || refuse "$PLEDGE is no program: the package of the release is not installed"
+  printf '%s\n' "$RENEWAL" | grep -qx '[0-9][0-9]*' || refuse "--renewal is a number of minutes"
   # setup registers pact with Claude Code where it finds `claude`; this run must not touch that.
   [ -z "$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v claude 2> /dev/null)" ] || refuse "a claude is on the path this run gives pledge setup: it would register pact with it"
+  the_release
+  the_bundle
+  [ "$VPN" = 1 ] || refuse "the bundle $BUNDLE_AT has no VPN"
+  DOMAIN=$(fact "$FOUND/facts" vpn_domain)
+  second_bundle
+  if [ -n "$BUNDLE2_AT" ]; then
+    [ "$(bundle_for "$BUNDLE2_AT")" = "$PERSON $SITE" ] || refuse "$BUNDLE2_AT is no bundle for $PERSON at the site $SITE"
+    cp "$FOUND/one" "$FOUND/facts2"
+  fi
 fi
 
 RECORD=$RECORDS/vpn-$(date -u +%Y%m%dT%H%M%SZ).log
@@ -298,13 +318,26 @@ RECORD=$RECORDS/vpn-$(date -u +%Y%m%dT%H%M%SZ).log
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vpn-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
-TTY=/dev/tty
-( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal for the one-time codes: run it in Terminal"
-exec 3< "$TTY"
+BUNDLE='' BUNDLE2=''
+if [ "$MODE" = run ]; then
+  # The page's lines take the paths unquoted: copies under names without blanks.
+  BUNDLE=$WORK/given.pledge
+  cp "$BUNDLE_AT" "$BUNDLE" || refuse "cannot copy $BUNDLE_AT"
+  cp "$FOUND/facts" "$WORK/facts"
+  if [ -n "$BUNDLE2_AT" ]; then
+    BUNDLE2=$WORK/given2.pledge
+    cp "$BUNDLE2_AT" "$BUNDLE2" || refuse "cannot copy $BUNDLE2_AT"
+    cp "$FOUND/facts2" "$WORK/facts2"
+  fi
+fi
+( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to answer at: run it in Terminal"
+exec 3< "$TTY" || refuse "cannot read $TTY"
+rm -rf "${FOUND:?}"
+trap - EXIT
 # What the terminal's modes were: pledge turns the echo off for the code, and a pledge that is ended does not turn it on.
 TTYMODES=$(stty -g < "$TTY" 2> /dev/null || true)
 
-QUESTIONS=0 BEFORE=0 STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVING=0 SHOWN=0 FINGERPRINT='' RETIRED=0 LEFT=0
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVING=0 SHOWN=0 FINGERPRINT='' RETIRED=0 LEFT=0 WINDOW='' GONE=0 WRONG=0
 FILE='' FILE2='' IDS0=0 TRUSTED=0 TRUST_ADDED=0 INSTALLED=0 ANSWER='' OLDHASH='' NEWHASH='' ROOTHASH='' M6=0
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
@@ -383,9 +416,10 @@ expect_entries() {
 must() { [ "$RC" = 0 ] || stop "step $STEP failed (exit $RC): $(said)"; }
 
 # -- the person --------------------------------------------------------------------------------------------------------------
-# put TEXT: the text, and the person's answer to it in ANSWER, in the record.
+# put TEXT: the text, and the person's answer to it in ANSWER, in the record. What was typed before is dropped.
 put() {
   say "$1"
+  drop_typed
   ANSWER=''
   read -r ANSWER <&3 || stop "no answer can be read from the terminal"
   printf 'answer: %s\n' "$ANSWER" >> "$RECORD"
@@ -401,12 +435,15 @@ tell() {
   put "To see: $* Type what you saw:"
   see "$* $ANSWER"
 }
-# path_of TEXT: an absolute path of a file, in ANSWER, of the characters this script allows.
-path_of() {
-  put "$1"
-  case "$ANSWER" in /*) ;; *) differ "the path is not absolute: $ANSWER"; return 1 ;; esac
-  case "$ANSWER" in *[!A-Za-z0-9._/@+-]*) differ "the path may hold letters, digits and . _ / @ + - only"; return 1 ;; esac
-  { [ -f "$ANSWER" ] && [ ! -L "$ANSWER" ]; } || { differ "$ANSWER is no file"; return 1; }
+# vpn_file REQUEST: the signer's file for REQUEST, once the person has put it into Downloads: PICKED is the one there that is
+# newer than the request, else the one the person names. Fails where the person named no file.
+vpn_file() {
+  ready "Save the file $PERSON-$SITE.vpn that the administrator gives you into Downloads."
+  find "$HOME/Downloads" -maxdepth 1 -type f -name "$PERSON-$SITE*.vpn" -newer "$1" > "$WORK/vpnfiles" 2> /dev/null
+  drop_typed
+  if [ -s "$WORK/vpnfiles" ]; then pick "$WORK/vpnfiles" "new files $PERSON-$SITE.vpn in Downloads" <&3
+  else typed_path "No new file $PERSON-$SITE*.vpn is in Downloads." <&3
+  fi
 }
 
 # ids: the number of identities in the login keychain, from what `security find-identity` printed in $WORK/out.
@@ -416,165 +453,11 @@ first_line() { head -n 1 "$WORK/out" | tr -d '\r '; }
 # connected SERVICE-SEGMENT: whether the status says that the service is connected.
 is_connected() { [ "$(first_line)" = Connected ]; }
 
-# -- pledge serve and what runs beside the script ---------------------------------------------------------------------------
-# serve_start LINE: pledge serve in the background; what it asks is answered through descriptor 4, and only by this script.
-serve_start() {
-  rm -f "$WORK/serve.rc" "$WORK/serve.in"
-  : > "$WORK/serve.out"
-  SHOWN=0
-  mkfifo "$WORK/serve.in" || return 1
-  say "+ $1   (in the background)"
-  { ( eval "$1" ) >> "$WORK/serve.out" 2>&1; echo "$?" > "$WORK/serve.rc"; } < "$WORK/serve.in" &
-  exec 4> "$WORK/serve.in"
-  SERVING=1
-}
-
-# serve_show: what pledge serve printed and the record does not have yet.
-serve_show() {
-  # By bytes: what pledge asks ends in no new line.
-  size=$(wc -c < "$WORK/serve.out" | tr -d ' ')
-  tail -c "+$((SHOWN + 1))" "$WORK/serve.out" | head -c "$((size - SHOWN))" > "$WORK/serve.new"
-  if [ -s "$WORK/serve.new" ]; then
-    say "-- from pledge serve:"
-    quote "$WORK/serve.new"
-    [ -z "$(tail -c 1 "$WORK/serve.new")" ] || say ""
-  fi
-  SHOWN=$size
-}
-
-# await FILE WORDS SECONDS ENDED: until FILE holds WORDS; not once ENDED is there or the time is up.
-await() {
-  waited=0
-  until grep -qF -- "$2" "$1"; do
-    { [ ! -s "$4" ] && [ "$waited" -lt "$3" ]; } || return 1
-    sleep 1
-    waited=$((waited + 1))
-  done
-}
-
 # serving: pledge serve, up to the line that it serves.
 serving() {
   serve_start "$(w 6.run)" || return 1
   await "$WORK/serve.out" "$(w 6.serving)" 40 "$WORK/serve.rc"
 }
-
-# serve_end: this run's pledge serve alone, by its state directory; the path is matched as it is written.
-serve_end() {
-  pattern="serve --state-dir $(printf '%s' "$R" | sed 's/[.+]/\\&/g')/state "
-  if pgrep -f "$pattern" > /dev/null 2>&1; then
-    pkill -f "$pattern"
-    waited=0
-    while pgrep -f "$pattern" > /dev/null 2>&1; do
-      [ "$waited" -lt 10 ] || { pkill -9 -f "$pattern"; break; }
-      sleep 1
-      waited=$((waited + 1))
-    done
-  fi
-}
-serve_stop() {
-  [ -n "$R" ] || return 0
-  serve_end
-  if [ "$SERVING" = 1 ]; then exec 4>&-; SERVING=0; serve_show; fi
-}
-
-# beside IN LINE: runs LINE while the script goes on, with IN as its standard input; ended SECONDS waits for it. What
-# the command printed is in $WORK/beside.out, and, where IN is the terminal, on the terminal as it comes: the person
-# reads the prompt for the code there.
-beside() {
-  rm -f "$WORK/beside.rc"
-  : > "$WORK/beside.out"
-  # The questions asked before the command starts are not its own; counted before it can ask one.
-  BEFORE=$(grep -cF -- "$(w 9.allow)" "$WORK/serve.out")
-  if [ "$1" = "$TTY" ]; then
-    say "+ $2   (in the background; the terminal is its standard input)"
-    { { ( eval "$2" ) < "$1" 2>&1; echo "$?" > "$WORK/beside.rc"; } | tee -a "$RECORD" "$WORK/beside.out"; } &
-  else
-    say "+ $2   (in the background)"
-    { ( eval "$2" ) < "$1" > "$WORK/beside.out" 2>&1; echo "$?" > "$WORK/beside.rc"; } &
-  fi
-}
-ended() {
-  waited=0
-  until [ -s "$WORK/beside.rc" ]; do
-    if [ "$waited" -ge "$1" ]; then
-      differ "the command did not end within $1 s"
-      break
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  sleep 1
-  cp "$WORK/beside.out" "$WORK/out"
-  [ "${2:-}" = quiet ] || quote "$WORK/out"
-  RC=$(cat "$WORK/beside.rc" 2> /dev/null || echo 255)
-  say "(exit $RC)"
-}
-
-# serve_answers GATE SECONDS PATTERN: while the command that runs beside the script has not ended, each question pledge serve asks
-# on its terminal is shown, and GATE says whether it is the one expected: only then the answer is y, else n. Nothing else
-# answers a question of pledge serve. SECONDS: how long without a question, from the start or the last one, is too long;
-# then the command that matches PATTERN is ended.
-serve_answers() {
-  gate=$1
-  asked=$BEFORE
-  waited=0
-  while [ ! -s "$WORK/beside.rc" ]; do
-    found=$(grep -cF -- "$(w 9.allow)" "$WORK/serve.out")
-    if [ "$found" -gt "$asked" ]; then
-      asked=$((asked + 1))
-      sleep 1
-      serve_show
-      awk -v n="$asked" '/^pledge: presence check$/ { c++ } c == n' "$WORK/serve.out" > "$WORK/question"
-      if "$gate" "$WORK/question"; then
-        say "the question is the one expected: answering y"
-        printf 'y\n' >&4
-      else
-        say "the question is not the one expected: answering n"
-        printf 'n\n' >&4
-      fi
-      waited=0
-    fi
-    [ -s "$WORK/serve.rc" ] && { differ "pledge serve ended while the command waited"; break; }
-    sleep 1
-    waited=$((waited + 1))
-    if [ "$waited" -ge "$2" ]; then
-      differ "no question and no end within $2 s"
-      pkill -f "$3"
-      break
-    fi
-  done
-  QUESTIONS=$((asked - BEFORE))
-  serve_show
-}
-
-# gate_setup QUESTION: the question of the first setup is for this person and this site, names the VPN key, and shows the
-# VPN client CA and the broker. The anchors are shown, and only the person can compare them with what the site says.
-gate_setup() {
-  good=0
-  line_is() { grep -qxF -- "$1" "$2" || { differ "the question has no line \"$1\""; good=1; }; }
-  line_has() { grep -qF -- "$1" "$2" || { differ "the question has no \"$1\""; good=1; }; }
-  line_is "  $(wv 9.title)" "$1"
-  line_has "    $(w 9.client)" "$1"
-  line_is "    $(wv 9.site)" "$1"
-  line_is "    $(wv 9.person)" "$1"
-  if [ -n "$BROKER" ]; then line_has "    $(w 9.broker) $BROKER (TLS name" "$1"; else line_has "    $(w 9.broker) " "$1"; fi
-  line_has "    $(w 9.tls)" "$1"
-  line_has "    $(w 9.approvals)" "$1"
-  line_has "    $(w 9.sshca)" "$1"
-  return "$good"
-}
-# gate_again QUESTION: the question of the setup again names the four keys there are and the VPN key there is, for this
-# person and this site, and shows the anchors.
-gate_again() {
-  good=0
-  grep -qxF -- "  $(wv 23.title)" "$1" || { differ "the question has no line \"$(wv 23.title)\""; good=1; }
-  grep -qF -- "    $(wv 9.site)" "$1" || { differ "the question has no \"$(wv 9.site)\""; good=1; }
-  grep -qF -- "    $(wv 9.person)" "$1" || { differ "the question has no \"$(wv 9.person)\""; good=1; }
-  return "$good"
-}
-# gate_key QUESTION: the question names the key that is being retired and no other.
-gate_key() { grep -qF -- "$(w 30.question) $FINGERPRINT (it is deleted)" "$1"; }
-gate_vpn() { grep -qF -- "$(w 31.question)" "$1"; }
 
 # own_fingerprints: of what pledge keys list printed in $WORK/out, the fingerprints of the keys that are pledge's own.
 # The key holder lists every key of its group, the person's own pledge's among them, and those are marked not-own: this
@@ -585,6 +468,7 @@ own_fingerprints() {
 }
 
 # retire_own_keys: retires each key that pledge made in this run's state directory, one by one; RETIRED counts them.
+# The key holder asks the person itself, with a prompt that names the key.
 retire_own_keys() {
   RETIRED=0
   count=0
@@ -593,9 +477,10 @@ retire_own_keys() {
     run "$(w 30.run)"
     FINGERPRINT=$(own_fingerprints | head -n 1)
     [ -n "$FINGERPRINT" ] || return 0
+    say "The Mac asks for your touch or password; the prompt names: $(w 30.question) $FINGERPRINT (it is deleted)"
+    say "Give it only if it names that."
     beside /dev/null "$(w 30.retire)"
-    serve_answers gate_key 120 "keys retire $FINGERPRINT"
-    ended 5
+    ended 120 "keys retire .*--state-dir $R/state "
     if [ "$RC" = 0 ]; then
       RETIRED=$((RETIRED + 1))
     else
@@ -610,9 +495,10 @@ retire_own_keys() {
 # retire_vpn_key: retires the VPN key where there is one.
 retire_vpn_key() {
   [ -e "$R/state/vpn/key.pk8" ] || return 0
+  say "The Mac asks for your touch or password; the prompt names: $(wv 31.question)"
+  say "Give it only if it names that."
   beside /dev/null "$(w 31.run)"
-  serve_answers gate_vpn 120 "keys retire vpn"
-  ended 5
+  ended 120 "keys retire vpn .*--state-dir $R/state "
   if [ "$RC" != 0 ]; then
     differ "the VPN key was not retired: $(said)"
     LEFT=1
@@ -625,6 +511,8 @@ thumb() { sed -e 's/^.*=//' -e 's/://g' "$WORK/out" | head -n 1; }
 
 # services_left: whether a VPN service of this run's profile is still listed.
 services_left() {
+  # Before the certificate is taken no service is this run's.
+  [ -n "$SEGA" ] || return 1
   scutil --nc list 2> /dev/null | grep -qF -e "\"$SITE $SEGA\"" -e "\"$SITE $SEGB\""
 }
 
@@ -664,7 +552,7 @@ s_5() {
     expect_silent
     must
   else
-    see "no --bundle2: M5 is not run"
+    see "no second bundle: M5 is not run"
   fi
   finish
 }
@@ -689,8 +577,8 @@ s_7() {
   IDS0=$(ids)
   see "the login keychain holds $IDS0 identities before the run; the later steps count from here"
   run "$(w 7.list)"
-  if services_left; then
-    differ "a VPN service named $SITE $SEGA or $SITE $SEGB is there already: $(said)"
+  if grep -qF -- "\"$SITE " "$WORK/out"; then
+    differ "a VPN service of the site $SITE is there already: $(said)"
     stop "remove the profile $SITE VPN in System Settings first, or the later checks cannot tell what this run made"
   fi
   save
@@ -704,16 +592,17 @@ s_8() {
 }
 s_9() {
   begin 9
-  say "pledge asks for the one-time code of the bundle, not shown as it is typed: type it, then return."
-  say "Then pledge serve asks a question of its own; the script shows it, checks it and answers it."
-  say "A system prompt follows (the touch or the login password) for the key holder: that is yours."
-  beside "$TTY" "$(wv 9.run)"
-  serve_answers gate_setup 240 "setup $R/bundle.pledge"
-  ended 5 quiet
-  [ "$QUESTIONS" -gt 0 ] || differ "pledge serve asked no question on its terminal: the setup was answered elsewhere, and its question was not checked"
+  title=$(wv 9.title)
+  labels=$(w 9.labels)
+  if [ "$BACKUP" = 1 ]; then title="$title$(w 9.backup)"; labels="$labels$(w 9.lines)"; fi
+  say "The bundle is for $PERSON at the site $SITE, broker $BROKER. If that is not whom you meant, press $(w 9.decline) in the window."
+  setup_question "$(wv 9.run)" "setup $R/bundle.pledge" "$BUNDLE_AT" "$title" "$labels" "$(wv 9.holder)"
+  ! grep -qF -- "$(w 9.terminal)" "$WORK/serve.out" || differ "pledge serve asked on its terminal, not in its window"
   [ "$RC" = 0 ] || { differ "pledge setup ended with status $RC: $(said)"; stop "the setup did not go as the bundle says"; }
   expect "$(w 9.code)"; expect "$(wv 9.done)"; expect "$(wv 9.send)"; expect "$(w 9.mcp)"
   refuse_words "Registering pact with Claude Code"
+  asked_after "Did the Mac ask for your touch or password after you pressed $(w 9.button)?"
+  anchors "$WORK/facts"
   [ "$DIFF" = 0 ] || stop "the setup did not go as the bundle says"
   finish
 }
@@ -726,15 +615,12 @@ s_10() {
 s_11() {
   begin 11
   say "The file $R/$PERSON-$SITE.enrolment is the person's request. This run SENDS it: the administrator enrols the person"
-  say "for the segments $SEGA and $SEGB, as the site's documentation says (fundament: doc/network.md, \"A person's VPN"
+  say "for two segments, as the site's documentation says (fundament: doc/network.md, \"A person's VPN"
   say "certificate at enrolment\"), and gives you the file $PERSON-$SITE.vpn the signer made. It holds no secret."
-  FILE=''
-  while [ -z "$FILE" ]; do
-    if path_of "Type the absolute path of the file $PERSON-$SITE.vpn the administrator gave you:"; then FILE=$ANSWER
-    else
-      [ "$DIFF" = 0 ] || { DIFF=0; say "again."; }
-    fi
-  done
+  until vpn_file "$R/$PERSON-$SITE.enrolment"; do say "again."; done
+  say "the signer's file: $PICKED"
+  FILE=$WORK/given.vpn
+  cp "$PICKED" "$FILE" || stop "cannot copy $PICKED"
   run "$(wv 11.run)"
   expect_silent
   must
@@ -748,12 +634,22 @@ s_12() {
   say "and the run says so."
   run "$(wv 12.run)"
   [ "$RC" = 0 ] || differ "exit $RC, not 0; it said: $(said)"
-  expect "$(w 12.profiles)"; expect "$(wv 12.identity)$SEGA."; expect "$(wv 12.identity)$SEGB."; expect "$(w 12.waits)"
+  expect "$(w 12.profiles)"; expect "$(w 12.waits)"
+  # The segments are those the certificate names: A stays at M5, B is the one left out.
+  suffix=$(printf '%s' "$DOMAIN" | sed 's/[.]/\\&/g')
+  segments=$(sed -n "s/^$(wv 12.identity)\([a-z0-9-]*\)\.$suffix\$/\1/p" "$WORK/out")
+  if [ "$(printf '%s\n' "$segments" | grep -c .)" = 2 ]; then
+    SEGA=$(printf '%s\n' "$segments" | sed -n 1p)
+    SEGB=$(printf '%s\n' "$segments" | sed -n 2p)
+    see "the certificate's segments: $SEGA and $SEGB"
+  else
+    differ "the certificate does not name two identities $PERSON@SEGMENT.$DOMAIN: $(said)"
+  fi
   serve_show
   [ "$DIFF" = 0 ] || stop "the certificate was not taken or no profile was written"
   if has "$(w 12.trusted)"; then
     TRUSTED=1
-    put "The site's root is trusted for the VPN already. Did macOS ask for your login password just now, and did you allow it? Type y, or n if no dialog came (the root was trusted before this run):"
+    put "The site's root is trusted for the VPN already. Did you allow a dialog of macOS just now? Type y, or n if no dialog came (the root was trusted before this run):"
     if [ "$ANSWER" = y ]; then TRUST_ADDED=1; see "the root was trusted by this run's allowed dialog: M3's refusal before the trust is not shown"
     else see "the site's root was trusted for IPsec before this run: M3's refusal before the trust is not shown"; fi
   else
@@ -816,11 +712,11 @@ s_16() {
 }
 s_17() {
   begin 17
-  say "System Settings lists the profile $SITE VPN (pledge opened it). Install it there. You may be asked for a password:"
-  say "answer it, and say below whether it came. The profile shows as not verified: that is expected."
+  say "System Settings lists the profile $SITE VPN (pledge opened it). Install it there. The profile shows as not verified:"
+  say "that is expected. Watch for one thing while you install it: whether you are asked for a password. If you are, answer it."
   ready "Install the profile $SITE VPN in System Settings now."
-  tell "where in System Settings you found the profile (the panes you went through, and the macOS version)."
   was "the installation asked for no password."
+  tell "which panes of System Settings you went through to find the profile."
   run "$(w 17.run)"
   expect "\"$SITE $SEGA\""; expect "\"$SITE $SEGB\""
   run "$(w 17.run2)"
@@ -890,15 +786,15 @@ s_22() { begin 22; connect "$(w 22.run)" "$(w 22.stop)" "$SEGB"; finish; }
 s_23() {
   begin 23
   if [ -z "$BUNDLE2" ]; then
-    see "no --bundle2: M5 is not run"
+    see "no second bundle: M5 is not run"
   else
-    say "pledge asks for the one-time code of the second bundle: type it, then return. The question follows on pledge serve's terminal."
-    beside "$TTY" "$(wv 23.run)"
-    serve_answers gate_again 240 "setup $R/second/bundle.pledge"
-    ended 5 quiet
-    [ "$QUESTIONS" -gt 0 ] || differ "pledge serve asked no question on its terminal"
+    labels=$(w 23.labels)
+    [ -z "$(fact "$WORK/facts2" backup_login)" ] || labels="$labels$(w 23.lines)"
+    setup_question "$(wv 23.run)" "setup $R/second/bundle.pledge" "$BUNDLE2_AT" "$(wv 23.title)" "$labels" "$(wv 23.holder)"
+    ! grep -qF -- "$(w 9.terminal)" "$WORK/serve.out" || differ "pledge serve asked on its terminal, not in its window"
     [ "$RC" = 0 ] || { differ "pledge setup again ended with status $RC: $(said)"; stop "the setup again did not go as the bundle says"; }
     expect "$(w 9.code)"; expect "$(w 23.done)"; expect "$(wv 23.send)"
+    asked_after "Did the Mac ask for your touch or password after you pressed $(w 9.button)?"
     [ "$DIFF" = 0 ] || stop "the setup again did not go as the bundle says"
   fi
   finish
@@ -906,17 +802,14 @@ s_23() {
 s_24() {
   begin 24
   if [ -z "$BUNDLE2" ]; then
-    see "no --bundle2: M5 is not run"
+    see "no second bundle: M5 is not run"
   else
     say "Now the site's part of M5: remove $PERSON from the members of the segment $SEGB, then the administrator enrols the file"
     say "$R/second/$PERSON-$SITE.enrolment and gives you the file $PERSON-$SITE.vpn the signer made: it names $SEGA alone."
-    FILE2=''
-    while [ -z "$FILE2" ]; do
-      if path_of "Type the absolute path of that second file $PERSON-$SITE.vpn:"; then FILE2=$ANSWER
-      else
-        [ "$DIFF" = 0 ] || { DIFF=0; say "again."; }
-      fi
-    done
+    until vpn_file "$R/second/$PERSON-$SITE.enrolment"; do say "again."; done
+    say "the signer's second file: $PICKED"
+    FILE2=$WORK/given2.vpn
+    cp "$PICKED" "$FILE2" || stop "cannot copy $PICKED"
     run "$(wv 24.run)"
     expect_silent
     must
@@ -935,7 +828,7 @@ s_24() {
 s_25() {
   begin 25
   if [ -z "$BUNDLE2" ]; then
-    see "no --bundle2: M5 is not run"
+    see "no second bundle: M5 is not run"
   else
     ready "Install the new profile $SITE VPN in System Settings now: it replaces the earlier one."
     run "$(w 25.run)"
@@ -1009,12 +902,16 @@ s_27() {
 s_28() {
   begin 28
   say "M8: a program of its own (security) exports the identity from the login keychain."
-  say "macOS must ask you first, naming the key. DENY every prompt: nothing is to leave the keychain."
   say "The command exports every identity of the keychain it is let to; the file it writes is deleted at once."
+  say "Watch for two things: 1 whether a keychain prompt comes before the command ends, 2 which key it names."
+  say "DENY every prompt: nothing is to leave the keychain."
+  ready "The command runs when you go on."
   run "$(w 28.run)"
+  if [ -s "$R/export.p12" ]; then see "the export wrote a file, exit $RC"; else see "the export wrote no file, exit $RC"; fi
   run "$(w 28.clear)"
-  was "a keychain prompt asked whether security may export a key BEFORE the command ended, and you denied it."
-  tell "what the prompt said, in your words (which key, which program)."
+  was "a keychain prompt came before the command ended."
+  was "you denied every prompt."
+  tell "which key the prompt named."
   finish
 }
 s_29() {
@@ -1037,9 +934,8 @@ s_29() {
 }
 s_30() {
   begin 30
-  say "The holder may ask for a touch or the login password at each key that asks: that is yours."
   retire_own_keys
-  [ "$RETIRED" = 4 ] || differ "expected 4 keys retired, there were $RETIRED"
+  [ "$RETIRED" = $((4 + BACKUP)) ] || differ "expected $((4 + BACKUP)) keys retired, there were $RETIRED"
   [ "$LEFT" = 0 ] || stop "a key of this run was not retired"
   finish
 }
@@ -1084,7 +980,7 @@ s_34() {
   begin 34
   if [ "$TRUST_ADDED" = 1 ]; then
     distrust
-    [ "$LEFT" = 0 ] || stop "the trust for the VPN is left: sh hand-test/vpn-run.sh --undo"
+    [ "$LEFT" = 0 ] || stop "the trust for the VPN is left: sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo"
   else
     see "this run gave no trust: nothing to take away"
   fi
@@ -1109,7 +1005,7 @@ s_36() {
 summary() {
   say ""
   say "== result"
-  say "bundle for: $PERSON at the site $SITE, segments $SEGA and $SEGB"
+  say "bundle for: $PERSON at the site $SITE, segments ${SEGA:-not taken} and ${SEGB:-not taken}"
   say "release: $TAG, commit $COMMIT12"
   say "macOS: $(sw_vers -productVersion 2> /dev/null) ($(sw_vers -buildVersion 2> /dev/null))"
   quote "$WORK/verdicts"
@@ -1160,7 +1056,7 @@ undo() {
     if services_left; then LEFT=1; say "STILL THERE: the profile $SITE VPN in System Settings"; fi
   fi
   if [ "$LEFT" = 0 ] && [ -n "$R" ] && [ -d "$R" ]; then rm -rf "$R" && R=''; fi
-  if [ "$LEFT" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; say "STILL THERE: in $R; in $MAC: sh hand-test/vpn-run.sh --undo"; fi
+  if [ "$LEFT" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; say "STILL THERE: in $R; sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo"; fi
   STEP=''
 }
 
@@ -1198,12 +1094,12 @@ trap interrupted HUP INT TERM
   echo "commit of this checkout: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
   echo "release tag $TAG: $(git -C "$ROOT" rev-parse "refs/tags/$TAG^{commit}" 2> /dev/null)"
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
-  echo "bundle: $BUNDLE; person $PERSON, site $SITE, segments $SEGA and $SEGB, broker ${BROKER:-not given}"
-  echo "second bundle (M5): ${BUNDLE2:-not given}; renewal wait (M6): $RENEWAL minutes"
+  echo "bundle: $BUNDLE_AT; person $PERSON, site $SITE, broker $BROKER, backup $BACKUP"
+  echo "second bundle (M5): ${BUNDLE2_AT:-none}; renewal wait (M6): $RENEWAL minutes"
 } | while IFS= read -r line; do say "$line"; done
 R=$(mktemp -d /tmp/pledge-vpn.XXXXXX) || stop "cannot make the state directory"
 mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
-export PLEDGE BUNDLE BUNDLE2 PERSON SITE SEGA SEGB TAG BROKER COMMIT12 HOLDER_ID LIB R PEM KEYCHAIN
+export PLEDGE BUNDLE BUNDLE2 PERSON SITE TAG COMMIT12 HOLDER_ID LIB R PEM KEYCHAIN
 STARTED=1
 save
 for n in $PLAN; do

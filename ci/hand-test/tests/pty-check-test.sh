@@ -65,15 +65,17 @@ echo "== syntax"
 for sh in sh dash bash; do command -v $sh > /dev/null 2>&1 && { $sh -n "$SCRIPT" && ok "$sh -n pty-check.sh" || bad "$sh -n pty-check.sh"; }; done
 
 echo "== refusals before anything runs"
-FAKE=pass go
-same "no --commit: exit 2" "$RC" 2
-has "no --commit: says so" "$T/out" "--commit is needed"
 FAKE=pass go --commit "$COMMIT" --stall 0
 same "--stall 0: exit 2" "$RC" 2
 FAKE=pass go --commit "$COMMIT" --heavy relative.sh
 same "--heavy not absolute: exit 2" "$RC" 2
 FAKE=pass go --nonsense
 same "an unknown argument: exit 2" "$RC" 2
+
+echo "== no --commit: the run is for the commit the checkout is on"
+FAKE=pass go --stall 10
+same "no --commit: exit 0" "$RC" 0
+has "no --commit: names the commit it is for" "$T/out" "this record is for the commit $COMMIT"
 
 echo "== a run that passes"
 FAKE=pass go --commit "$COMMIT" --stall 10

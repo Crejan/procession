@@ -55,15 +55,17 @@ script that calls this one.
   pty or macOS.
 
 ```
-sh ci/hand-test/pty-check.sh --commit COMMIT [--heavy PATH] [--stall SECONDS]
+sh ci/hand-test/pty-check.sh
 sh ci/hand-test/pty-check.sh --undo
 sh ci/hand-test/tests/pty-check-test.sh
 ```
 
-Run `pty-check.sh` in a terminal of the logged-in session (not over ssh), in the
-checkout that is on `COMMIT`, with no other test run of `p-ledge` at the same
-time. It exits 0 when every step is as expected, 1 when a step differed, the run
-was stopped or something is left, 2 when it could not start. It prints the path
-of its record last; send that file back. A run that stops leaves nothing but
-`target/` and the record; if it says something is left, `--undo` takes away what
-it listed.
+Run `pty-check.sh` in a terminal of the logged-in session (not over ssh), from the
+root of the checkout to check, with no other test run of `p-ledge` at the same
+time. The run is for the commit the checkout is on: the script prints it and stops
+where tracked files differ from it. Its options (`--commit`, `--heavy`,
+`--stall`) are for its test and for a script that calls it. It exits 0 when every
+step is as expected, 1 when a step differed, the run was stopped or something is
+left, 2 when it could not start. It prints the path of its record last; send that
+file back. A run that stops leaves nothing but `target/` and the record; if it
+says something is left, `--undo` takes away what it listed.

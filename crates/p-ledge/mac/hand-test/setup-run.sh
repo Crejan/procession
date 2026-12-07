@@ -4,14 +4,20 @@
 # status` and `pledge keys list`, and then what retires all of it, with one record. ../../doc/setup-on-a-mac.md says what
 # each step runs and shows. The commands and the expected words are listed below, and --check-pages holds each to the row
 # of its step. It runs against the state directory and the socket directory of its own, never the person's, and against
-# any site's broker: the bundle and what is known of it are arguments. The operator's, on a Mac, in a terminal of the
-# logged-in session (not over ssh), with the package of a release installed (package-run.sh leaves none), from
-# crates/p-ledge/mac:
-#   sh hand-test/setup-run.sh --bundle FILE --person NAME --site SITE --tag TAG [--broker HOST:PORT] [--vpn]
-#   sh hand-test/setup-run.sh --undo
-#   sh hand-test/setup-run.sh --check-pages     (on any machine; runs nothing of the test)
+# any site's broker. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), with the package of
+# a release installed, from the root of the checkout that is on that release's commit:
+#   sh crates/p-ledge/mac/hand-test/setup-run.sh
+#   sh crates/p-ledge/mac/hand-test/setup-run.sh --undo
+#   sh crates/p-ledge/mac/hand-test/setup-run.sh --check-pages     (on any machine; runs nothing of the test)
+# It takes no value: the release is the tag release-* on the checkout's commit, the bundle the file *.pledge in Downloads,
+# and whom it is for, the site, the broker, the VPN and the backup are what the bundle says. Where there are several of
+# one, one question asks for its number. --tag and --bundle name them for a test and for a script that calls this one.
 # The one-time code is typed by the operator at the terminal when pledge asks for it: it is no argument. Nothing is sent to
 # the site: the enrolment file this makes is deleted with the run.
+#
+# The question of the setup is asked in pledge's window (step 10). The script says first what to look at, asks one thing at
+# a time while the window is up, and only then says what to press (../../../../ci/hand-test/README.md). pledge itself
+# closes that window after 60 seconds.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
 # something is left, or the page and this script differ; 2 it could not start.
 set -u
@@ -23,6 +29,8 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 MAC=$(cd "$HERE/.." && pwd -P) || exit 2
 ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE=$MAC/../doc/setup-on-a-mac.md
+. "$HERE/found.sh" || exit 2
+. "$HERE/setup-parts.sh" || exit 2
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 LIB=/usr/local/libexec/pledge
@@ -30,7 +38,7 @@ PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24"
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
-# page. $PERSON, $SITE, $BROKER and $R in what a step expects are put in by the script.
+# page. $PERSON, $SITE and $R in what a step expects are put in by the script.
 words() {
   cat <<'WORDS'
 1.run $PLEDGE --version
@@ -58,16 +66,15 @@ words() {
 9.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
 10.run env PATH=/usr/bin:/bin:/usr/sbin:/sbin $PLEDGE setup $R/bundle.pledge --state-dir $R/state --socket-dir $R/run
 10.code One-time code (it is not shown):
-10.allow Allow? [y/N]
+10.terminal Allow? [y/N]
 10.title set up pledge for $PERSON at the site $SITE: make the keys confirmed, automatic, delegation and connection
 10.vpn , and the VPN key
-10.site site: $SITE
-10.person person: $PERSON
-10.broker broker:
-10.client VPN client CA:
-10.tls TLS root:
-10.approvals approvals CA:
-10.sshca SSH CA:
+10.backup , and preserve's backup key
+10.labels site, person, broker, TLS root, approvals CA, SSH CA
+10.client , VPN client CA
+10.lines , preserve's backup key logs in as, backup host key
+10.button Go on to the touch
+10.decline Decline
 10.done pledge is set up for $PERSON at the site $SITE.
 10.send Send this file to the administrator: $R/$PERSON-$SITE.enrolment
 10.agent IdentityAgent "
@@ -106,7 +113,7 @@ words() {
 19.run $PLEDGE keys retire $FINGERPRINT --state-dir $R/state --socket-dir $R/run
 19.question retire the key
 20.run $PLEDGE keys retire vpn --state-dir $R/state --socket-dir $R/run
-20.question retire the VPN key
+20.question retire the VPN key for the site $SITE (it is deleted)
 20.deleted the VPN key is deleted
 20.settings in System Settings
 21.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
@@ -123,8 +130,8 @@ w() {
   echo "setup-run.sh: no words are listed as $1" >&2
   kill -TERM $$
 }
-# wv NAME: the same, with this run's person, site, broker and directory put in.
-wv() { w "$1" | sed -e "s|[\$]PERSON|${PERSON:-}|g" -e "s|[\$]SITE|${SITE:-}|g" -e "s|[\$]BROKER|${BROKER:-}|g" -e "s|[\$]R|${R:-}|g"; }
+# wv NAME: the same, with this run's person, site and directory put in.
+wv() { w "$1" | sed -e "s|[\$]PERSON|${PERSON:-}|g" -e "s|[\$]SITE|${SITE:-}|g" -e "s|[\$]R|${R:-}|g"; }
 
 # rows: the rows of the steps, on the page.
 rows() { sed -n '/^## The steps$/,/^## What it leaves$/p' "$PAGE" | grep -E '^\| [0-9]+ \|'; }
@@ -160,6 +167,8 @@ check_page() {
     cut -f 1 "$tmp/words" | grep -qxF "$name" || echo "$name: used and not listed" >> "$tmp/bad"
   done < "$tmp/used"
   [ -n "$(block "$PAGE" "$BLOCK_HEADING")" ] || echo "no sh block under \"$BLOCK_HEADING\"" >> "$tmp/bad"
+  { [ "$(w 10.button)" = "$GO_ON" ] && [ "$(w 10.decline)" = "$DECLINE" ]; } \
+    || echo "setup-parts.sh says other words of the window's buttons than this script lists" >> "$tmp/bad"
   if [ -s "$tmp/bad" ]; then
     cat "$tmp/bad"
     rm -rf "$tmp"
@@ -174,66 +183,60 @@ check_page() {
 # -- arguments -----------------------------------------------------------------------------------------------------------------
 usage() {
   cat <<'USAGE'
-usage, from crates/p-ledge/mac:
-  sh hand-test/setup-run.sh --bundle FILE --person NAME --site SITE --tag TAG [--broker HOST:PORT] [--vpn] [--pledge PATH]
-      sets pledge up from the site bundle FILE in a state directory of its own, looks at what that made, and retires it
-      all. The one-time code is typed at the terminal when pledge asks for it; it is no argument
-  sh hand-test/setup-run.sh --undo
+usage, from the root of the checkout:
+  sh crates/p-ledge/mac/hand-test/setup-run.sh
+      sets pledge up from the site bundle in Downloads in a state directory of its own, looks at what that made, and
+      retires it all. The one-time code is typed at the terminal when pledge asks for it; it is no argument
+  sh crates/p-ledge/mac/hand-test/setup-run.sh --undo
       retires what an earlier run left, and says what is still there
-  sh hand-test/setup-run.sh --check-pages
+  sh crates/p-ledge/mac/hand-test/setup-run.sh --check-pages
       compares the script with its page and runs nothing else
-  --person NAME, --site SITE   whom the bundle is for and for which site: the question pledge asks must say so
-  --tag TAG                    the release the installed package is of, a tag of this checkout
-  --broker HOST:PORT           the broker's address as the question must show it (otherwise it is shown only)
-  --vpn                        the bundle has a VPN: the question must name the VPN key and show the VPN client CA
-  --pledge PATH                the pledge to run; /usr/local/bin/pledge, the package's, if not given
+  For a test and for a script that calls this one; without them they are found:
+  --bundle FILE    the site bundle
+  --tag TAG        the release the installed package is of, a tag of this checkout
+  --pledge PATH    the pledge to run; /usr/local/bin/pledge, the package's, if not given (also for --undo)
 USAGE
 }
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run BUNDLE='' PERSON='' SITE='' TAG='' BROKER='' VPN=0 PLEDGE=/usr/local/bin/pledge
+MODE=run BUNDLE_AT='' PERSON='' SITE='' TAG='' BROKER='' VPN=0 BACKUP=0 PLEDGE=/usr/local/bin/pledge ANY_OS=0 COMMIT12=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --bundle) [ "$#" -ge 2 ] || refuse "--bundle needs the bundle's path"; BUNDLE=$2; shift 2 ;;
-    --person) [ "$#" -ge 2 ] || refuse "--person needs a name"; PERSON=$2; shift 2 ;;
-    --site) [ "$#" -ge 2 ] || refuse "--site needs a name"; SITE=$2; shift 2 ;;
+    --bundle) [ "$#" -ge 2 ] || refuse "--bundle needs the bundle's path"; BUNDLE_AT=$2; shift 2 ;;
     --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; shift 2 ;;
-    --broker) [ "$#" -ge 2 ] || refuse "--broker needs HOST:PORT"; BROKER=$2; shift 2 ;;
-    --vpn) VPN=1; shift ;;
     --pledge) [ "$#" -ge 2 ] || refuse "--pledge needs a path"; PLEDGE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
+    --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) refuse "an argument this script does not have: $1" ;;
   esac
 done
 
-[ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
+if [ "$ANY_OS" = 0 ]; then [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"; fi
 [ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
 RECORDS=$HOME/procession-archives/hand-checks
 STATE=$RECORDS/setup.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
+# Where the answers are typed: the terminal. Only a test of this script gives another.
+TTY=${SETUP_RUN_TTY:-/dev/tty}
 
+FOUND=$(mktemp -d "${TMPDIR:-/tmp}/setup-found.XXXXXX") || refuse "cannot make a temporary directory"
+trap 'rm -rf "${FOUND:?}"' EXIT
 if [ "$MODE" = run ]; then
-  case "$BUNDLE" in /*) ;; *) refuse "--bundle takes an absolute path" ;; esac
-  case "$BUNDLE" in *[!A-Za-z0-9._/@+-]*) refuse "--bundle: copy the file to a path with letters, digits and . _ / @ + - only" ;; esac
-  case "$PLEDGE" in /*) ;; *) refuse "--pledge takes an absolute path" ;; esac
-  case "$PLEDGE" in *[!A-Za-z0-9._/@+-]*) refuse "--pledge may hold letters, digits and . _ / @ + - only" ;; esac
-  [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "$BUNDLE is no file"
-  [ -f "$PLEDGE" ] && [ -x "$PLEDGE" ] || refuse "$PLEDGE is no program: the package of the release is not installed"
-  printf '%s\n' "$PERSON" | grep -qx '[a-z][a-z0-9-]*' || refuse "--person is lower-case letters, digits and hyphens"
-  printf '%s\n' "$SITE" | grep -qx '[a-z][a-z0-9-]*' || refuse "--site is lower-case letters, digits and hyphens"
-  case "$TAG" in release-?*) ;; *) refuse "--tag is a tag release-*" ;; esac
-  case "$TAG" in *[!A-Za-z0-9._-]*) refuse "--tag may hold letters, digits and . _ - only" ;; esac
-  [ -z "$BROKER" ] || printf '%s\n' "$BROKER" | grep -qx '[A-Za-z0-9.-][A-Za-z0-9.:-]*:[0-9][0-9]*' || refuse "--broker is HOST:PORT"
-  COMMIT12=$(git -C "$ROOT" rev-parse --verify --short=12 "refs/tags/$TAG^{commit}" 2> /dev/null) || refuse "this checkout has no tag $TAG"
-  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh hand-test/setup-run.sh --undo"
-  for tool in codesign launchctl pgrep pkill mkfifo mktemp awk sed grep find tee stty; do
+  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/setup-run.sh --undo"
+  for tool in git perl codesign launchctl pgrep pkill mktemp awk sed grep find tee stty cmp; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
+  ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal for the one-time code: run it in Terminal"
+  case "$PLEDGE" in /*) ;; *) refuse "--pledge takes an absolute path" ;; esac
+  case "$PLEDGE" in *[!A-Za-z0-9._/@+-]*) refuse "--pledge may hold letters, digits and . _ / @ + - only" ;; esac
+  [ -f "$PLEDGE" ] && [ -x "$PLEDGE" ] || refuse "$PLEDGE is no program: the package of the release is not installed"
   # setup registers pact with Claude Code where it finds `claude`; this run must not touch that.
   [ -z "$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v claude 2> /dev/null)" ] || refuse "a claude is on the path this run gives pledge setup: it would register pact with it"
+  the_release
+  the_bundle
 fi
 
 RECORD=$RECORDS/setup-$(date -u +%Y%m%dT%H%M%SZ).log
@@ -241,12 +244,20 @@ RECORD=$RECORDS/setup-$(date -u +%Y%m%dT%H%M%SZ).log
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/setup-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
-TTY=/dev/tty
-( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal for the one-time code: run it in Terminal"
+BUNDLE=''
+if [ "$MODE" = run ]; then
+  # The page's line takes the path unquoted: a copy under a name without blanks.
+  BUNDLE=$WORK/given.pledge
+  cp "$BUNDLE_AT" "$BUNDLE" || refuse "cannot copy $BUNDLE_AT"
+  cp "$FOUND/facts" "$WORK/facts"
+  exec 3< "$TTY" || refuse "cannot read $TTY"
+fi
+rm -rf "${FOUND:?}"
+trap - EXIT
 # What the terminal's modes were: pledge turns the echo off for the code, and a pledge that is ended does not turn it on.
 TTYMODES=$(stty -g < "$TTY" 2> /dev/null || true)
 
-QUESTIONS=0 BEFORE=0 STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVING=0 SHOWN=0 FINGERPRINT='' RETIRED=0 LEFT=0
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVING=0 SHOWN=0 FINGERPRINT='' RETIRED=0 LEFT=0 WINDOW='' GONE=0 WRONG=0 ANSWER=''
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
@@ -261,7 +272,7 @@ leave() {
   exit "$1"
 }
 
-save() { { printf "R='%s'\nPLEDGE='%s'\n" "$R" "$PLEDGE"; } > "$STATE"; }
+save() { { printf "R='%s'\nPLEDGE='%s'\nSITE='%s'\n" "$R" "$PLEDGE" "$SITE"; } > "$STATE"; }
 
 # run LINE: shows it as the page has it and runs it as the shell reads it; RC its status, what it printed in $WORK/out.
 run() {
@@ -318,161 +329,11 @@ expect_entries() {
 # must: the last command has to have succeeded, since nothing after it could run.
 must() { [ "$RC" = 0 ] || stop "step $STEP failed (exit $RC): $(said)"; }
 
-# -- pledge serve and what runs beside the script ---------------------------------------------------------------------------
-# serve_start LINE: pledge serve in the background; what it asks is answered through descriptor 4, and only by this script.
-serve_start() {
-  rm -f "$WORK/serve.rc" "$WORK/serve.in"
-  : > "$WORK/serve.out"
-  SHOWN=0
-  mkfifo "$WORK/serve.in" || return 1
-  say "+ $1   (in the background)"
-  { ( eval "$1" ) >> "$WORK/serve.out" 2>&1; echo "$?" > "$WORK/serve.rc"; } < "$WORK/serve.in" &
-  exec 4> "$WORK/serve.in"
-  SERVING=1
-}
-
-# serve_show: what pledge serve printed and the record does not have yet.
-serve_show() {
-  # By bytes: what pledge asks ends in no new line.
-  size=$(wc -c < "$WORK/serve.out" | tr -d ' ')
-  tail -c "+$((SHOWN + 1))" "$WORK/serve.out" | head -c "$((size - SHOWN))" > "$WORK/serve.new"
-  if [ -s "$WORK/serve.new" ]; then
-    say "-- from pledge serve:"
-    quote "$WORK/serve.new"
-    [ -z "$(tail -c 1 "$WORK/serve.new")" ] || say ""
-  fi
-  SHOWN=$size
-}
-
-# await FILE WORDS SECONDS ENDED: until FILE holds WORDS; not once ENDED is there or the time is up.
-await() {
-  waited=0
-  until grep -qF -- "$2" "$1"; do
-    { [ ! -s "$4" ] && [ "$waited" -lt "$3" ]; } || return 1
-    sleep 1
-    waited=$((waited + 1))
-  done
-}
-
 # serving: pledge serve, up to the line that it serves.
 serving() {
   serve_start "$(w 7.run)" || return 1
   await "$WORK/serve.out" "$(w 7.serving)" 40 "$WORK/serve.rc"
 }
-
-# serve_end: this run's pledge serve alone, by its state directory; the path is matched as it is written.
-serve_end() {
-  pattern="serve --state-dir $(printf '%s' "$R" | sed 's/[.+]/\\&/g')/state "
-  if pgrep -f "$pattern" > /dev/null 2>&1; then
-    pkill -f "$pattern"
-    waited=0
-    while pgrep -f "$pattern" > /dev/null 2>&1; do
-      [ "$waited" -lt 10 ] || { pkill -9 -f "$pattern"; break; }
-      sleep 1
-      waited=$((waited + 1))
-    done
-  fi
-}
-serve_stop() {
-  [ -n "$R" ] || return 0
-  serve_end
-  if [ "$SERVING" = 1 ]; then exec 4>&-; SERVING=0; serve_show; fi
-}
-
-# beside IN LINE: runs LINE while the script goes on, with IN as its standard input; ended SECONDS waits for it. What
-# the command printed is in $WORK/beside.out, and, where IN is the terminal, on the terminal as it comes: the person
-# reads the prompt for the code there.
-beside() {
-  rm -f "$WORK/beside.rc"
-  : > "$WORK/beside.out"
-  # The questions asked before the command starts are not its own; counted before it can ask one.
-  BEFORE=$(grep -cF -- "$(w 10.allow)" "$WORK/serve.out")
-  if [ "$1" = "$TTY" ]; then
-    say "+ $2   (in the background; the terminal is its standard input)"
-    { { ( eval "$2" ) < "$1" 2>&1; echo "$?" > "$WORK/beside.rc"; } | tee -a "$RECORD" "$WORK/beside.out"; } &
-  else
-    say "+ $2   (in the background)"
-    { ( eval "$2" ) < "$1" > "$WORK/beside.out" 2>&1; echo "$?" > "$WORK/beside.rc"; } &
-  fi
-}
-ended() {
-  waited=0
-  until [ -s "$WORK/beside.rc" ]; do
-    if [ "$waited" -ge "$1" ]; then
-      differ "the command did not end within $1 s"
-      break
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  sleep 1
-  cp "$WORK/beside.out" "$WORK/out"
-  [ "${2:-}" = quiet ] || quote "$WORK/out"
-  RC=$(cat "$WORK/beside.rc" 2> /dev/null || echo 255)
-  say "(exit $RC)"
-}
-
-# serve_answers GATE SECONDS PATTERN: while the command that runs beside the script has not ended, each question pledge serve asks
-# on its terminal is shown, and GATE says whether it is the one expected: only then the answer is y, else n. Nothing else
-# answers a question of pledge serve. SECONDS: how long without a question, from the start or the last one, is too long;
-# then the command that matches PATTERN is ended.
-serve_answers() {
-  gate=$1
-  asked=$BEFORE
-  waited=0
-  while [ ! -s "$WORK/beside.rc" ]; do
-    found=$(grep -cF -- "$(w 10.allow)" "$WORK/serve.out")
-    if [ "$found" -gt "$asked" ]; then
-      asked=$((asked + 1))
-      sleep 1
-      serve_show
-      awk -v n="$asked" '/^pledge: presence check$/ { c++ } c == n' "$WORK/serve.out" > "$WORK/question"
-      if "$gate" "$WORK/question"; then
-        say "the question is the one expected: answering y"
-        printf 'y\n' >&4
-      else
-        say "the question is not the one expected: answering n"
-        printf 'n\n' >&4
-      fi
-      waited=0
-    fi
-    [ -s "$WORK/serve.rc" ] && { differ "pledge serve ended while the command waited"; break; }
-    sleep 1
-    waited=$((waited + 1))
-    if [ "$waited" -ge "$2" ]; then
-      differ "no question and no end within $2 s"
-      pkill -f "$3"
-      break
-    fi
-  done
-  QUESTIONS=$((asked - BEFORE))
-  serve_show
-}
-
-# gate_setup QUESTION: the question of the setup is for this person and this site, names the VPN key as the bundle does or
-# does not, and shows the broker. The anchors are shown, and only the person can compare them with what the site says.
-gate_setup() {
-  good=0
-  line_is() { grep -qxF -- "$1" "$2" || { differ "the question has no line \"$1\""; good=1; }; }
-  line_has() { grep -qF -- "$1" "$2" || { differ "the question has no \"$1\""; good=1; }; }
-  if [ "$VPN" = 1 ]; then
-    line_is "  $(wv 10.title)$(w 10.vpn)" "$1"
-    line_has "    $(w 10.client)" "$1"
-  else
-    line_is "  $(wv 10.title)" "$1"
-    ! grep -qF -- "$(w 10.client)" "$1" || { differ "the question shows a VPN client CA, and --vpn was not given"; good=1; }
-  fi
-  line_is "    $(wv 10.site)" "$1"
-  line_is "    $(wv 10.person)" "$1"
-  if [ -n "$BROKER" ]; then line_has "    $(w 10.broker) $BROKER (TLS name" "$1"; else line_has "    $(w 10.broker) " "$1"; fi
-  line_has "    $(w 10.tls)" "$1"
-  line_has "    $(w 10.approvals)" "$1"
-  line_has "    $(w 10.sshca)" "$1"
-  return "$good"
-}
-# gate_key QUESTION: the question names the key that is being retired and no other.
-gate_key() { grep -qF -- "$(w 19.question) $FINGERPRINT (it is deleted)" "$1"; }
-gate_vpn() { grep -qF -- "$(w 20.question)" "$1"; }
 
 # own_fingerprints: of what pledge keys list printed in $WORK/out, the fingerprints of the keys that are pledge's own.
 # The key holder lists every key of its group, the person's own pledge's among them, and those are marked not-own: this
@@ -483,7 +344,7 @@ own_fingerprints() {
 }
 
 # retire_own_keys: retires each key that pledge made in this run's state directory, one by one; RETIRED counts them.
-# A touch or the login password may be asked for by the holder itself, as the question of pledge serve is answered here.
+# The key holder asks the person itself, with a prompt that names the key.
 retire_own_keys() {
   RETIRED=0
   count=0
@@ -492,9 +353,10 @@ retire_own_keys() {
     run "$(w 9.run)"
     FINGERPRINT=$(own_fingerprints | head -n 1)
     [ -n "$FINGERPRINT" ] || return 0
+    say "The Mac asks for your touch or password; the prompt names: $(w 19.question) $FINGERPRINT (it is deleted)"
+    say "Give it only if it names that."
     beside /dev/null "$(w 19.run)"
-    serve_answers gate_key 120 "keys retire $FINGERPRINT"
-    ended 5
+    ended 120 "keys retire .*--state-dir $R/state "
     if [ "$RC" = 0 ]; then
       RETIRED=$((RETIRED + 1))
     else
@@ -509,9 +371,10 @@ retire_own_keys() {
 # retire_vpn_key: retires the VPN key where there is one.
 retire_vpn_key() {
   [ -e "$R/state/vpn/key.pk8" ] || return 0
+  say "The Mac asks for your touch or password; the prompt names: $(wv 20.question)"
+  say "Give it only if it names that."
   beside /dev/null "$(w 20.run)"
-  serve_answers gate_vpn 120 "keys retire vpn"
-  ended 5
+  ended 120 "keys retire vpn .*--state-dir $R/state "
   if [ "$RC" != 0 ]; then
     differ "the VPN key was not retired: $(said)"
     LEFT=1
@@ -590,18 +453,20 @@ s_9() {
 }
 s_10() {
   begin 10
-  say "pledge asks for the one-time code of the bundle, not shown as it is typed: type it, then return."
-  say "Then pledge serve asks a question of its own; the script shows it, checks it and answers it."
-  say "A system prompt follows (the touch or the login password) for the key holder: that is yours."
-  beside "$TTY" "$(w 10.run)"
-  serve_answers gate_setup 240 "setup $R/bundle.pledge"
-  ended 5 quiet
-  [ "$QUESTIONS" -gt 0 ] || differ "pledge serve asked no question on its terminal: the setup was answered elsewhere, and its question was not checked"
+  title=$(wv 10.title)
+  labels=$(w 10.labels)
+  if [ "$VPN" = 1 ]; then title="$title$(w 10.vpn)"; labels="$labels$(w 10.client)"; fi
+  if [ "$BACKUP" = 1 ]; then title="$title$(w 10.backup)"; labels="$labels$(w 10.lines)"; fi
+  say "The bundle is for $PERSON at the site $SITE, broker $BROKER. If that is not whom you meant, press $(w 10.decline) in the window."
+  setup_question "$(w 10.run)" "setup $R/bundle.pledge" "$BUNDLE_AT" "$title" "$labels" "$(wv 10.title)"
+  ! grep -qF -- "$(w 10.terminal)" "$WORK/serve.out" || differ "pledge serve asked on its terminal, not in its window"
   [ "$RC" = 0 ] || { differ "pledge setup ended with status $RC: $(said)"; stop "the setup did not go as the bundle says"; }
   expect "$(w 10.code)"; expect "$(wv 10.done)"; expect "$(wv 10.send)"; expect "$(w 10.agent)"; expect "$(w 10.mcp)"
   see "$(grep -F "$(w 10.agent)" "$WORK/out" | head -n 1 | sed 's/.*\(IdentityAgent\)/\1/')"
   refuse_words "Registering pact with Claude Code"
   if has "$(w 10.pinned)"; then see "the site pins another release than this package: $(grep -F "$(w 10.pinned)" "$WORK/out" | head -n 1)"; fi
+  asked_after "Did the Mac ask for your touch or password after you pressed $(w 10.button)?"
+  anchors "$WORK/facts"
   [ "$DIFF" = 0 ] || stop "the setup did not go as the bundle says"
   finish
 }
@@ -630,9 +495,9 @@ s_12() {
 s_13() {
   begin 13
   run "$(w 13.run)"
-  expect_count 4 "$(w 13.usable)"
+  expect_count $((4 + BACKUP)) "$(w 13.usable)"
   expect_count 2 "$(w 13.presence)"
-  expect_count 2 "$(w 13.none)"
+  expect_count $((2 + BACKUP)) "$(w 13.none)"
   if [ "$VPN" = 1 ]; then expect "$(w 13.vpn)"; else refuse_words "vpn     "; fi
   finish
 }
@@ -670,16 +535,15 @@ s_18() {
   begin 18
   run "$(w 18.run)"
   expect "$(w 18.verified)"
-  expect_entries 4 "$(w 18.created)"
+  expect_entries $((4 + BACKUP)) "$(w 18.created)"
   expect_entries 1 "$(w 18.setup)"
   if [ "$VPN" = 1 ]; then expect_entries 1 "$(w 18.vpnkey)"; else expect_entries 0 "$(w 18.vpnkey)"; fi
   finish
 }
 s_19() {
   begin 19
-  say "The holder may ask for a touch or the login password at each key that asks: that is yours."
   retire_own_keys
-  [ "$RETIRED" = 4 ] || differ "expected 4 keys retired, there were $RETIRED"
+  [ "$RETIRED" = $((4 + BACKUP)) ] || differ "expected $((4 + BACKUP)) keys retired, there were $RETIRED"
   # What is left must not go with the directory: its record is what says which keys are pledge's own.
   [ "$LEFT" = 0 ] || stop "a key of this run was not retired"
   finish
@@ -768,7 +632,7 @@ undo() {
     serve_stop
   fi
   if [ "$LEFT" = 0 ] && [ -n "$R" ] && [ -d "$R" ]; then rm -rf "$R" && R=''; fi
-  if [ "$LEFT" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; say "STILL THERE: keys of this run, in $R/state; in $MAC: sh hand-test/setup-run.sh --undo"; fi
+  if [ "$LEFT" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; say "STILL THERE: keys of this run, in $R/state; sh crates/p-ledge/mac/hand-test/setup-run.sh --undo"; fi
   STEP=''
 }
 
@@ -806,11 +670,11 @@ trap interrupted HUP INT TERM
   echo "commit of this checkout: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
   echo "release tag $TAG: $(git -C "$ROOT" rev-parse "refs/tags/$TAG^{commit}" 2> /dev/null)"
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
-  echo "bundle: $BUNDLE; person $PERSON, site $SITE, broker ${BROKER:-not given}, vpn $VPN"
+  echo "bundle: $BUNDLE_AT; person $PERSON, site $SITE, broker $BROKER, vpn $VPN, backup $BACKUP"
 } | while IFS= read -r line; do say "$line"; done
 R=$(mktemp -d /tmp/pledge-setup.XXXXXX) || stop "cannot make the state directory"
 mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
-export PLEDGE BUNDLE PERSON SITE TAG BROKER COMMIT12 HOLDER_ID LIB R
+export PLEDGE BUNDLE PERSON SITE TAG COMMIT12 HOLDER_ID LIB R
 STARTED=1
 save
 for n in $PLAN; do
