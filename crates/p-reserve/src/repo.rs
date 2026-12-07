@@ -26,6 +26,8 @@ use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::{self, Reading};
 #[cfg(feature = "engine-rustic")]
 use crate::site::Link;
+#[cfg(feature = "engine-rustic")]
+use crate::site::Login;
 use crate::site::{Located, Targets};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -282,14 +284,14 @@ pub(crate) fn engine(at: &Located<'_>, password: &str) -> Result<Box<OpenedEngin
 /// The connection of the site's target: the host key pledge named, the login by the agent's key.
 #[cfg(feature = "engine-rustic")]
 pub(crate) fn link_options(link: &Link) -> p_reserve_core::sftp::SftpOptions {
-    p_reserve_core::sftp::SftpOptions::through_agent(
-        &link.host,
-        link.port,
-        &link.user,
-        &link.path,
-        &link.known_hosts,
-        &link.agent_socket,
-    )
+    use p_reserve_core::sftp::SftpOptions;
+    let Link { host, port, user, path, known_hosts, login } = link;
+    match login {
+        Login::Agent(socket) => SftpOptions::through_agent(host, *port, user, path, known_hosts, socket),
+        Login::Relay(relay) => {
+            SftpOptions::through_relay(host, *port, user, path, known_hosts, std::sync::Arc::clone(relay))
+        }
+    }
 }
 
 /// Where the backend of a target that is not `[target.sftp]` is.

@@ -1518,10 +1518,9 @@ involved.
   code signature on each message, and pledge offers it its bound key there,
   for the login to the repository server only; on a release's pledge
   `agent.sock` offers that key to nobody (ADR
-  `preserves-bound-key-only-over-xpc` in `doc/adr/`). pledge's side is built
-  (section 3, rule 3); p-reserve's relay and its XPC client are not, and until
-  they are, p-reserve on a Mac cannot use its bound key with a release's
-  pledge.
+  `preserves-bound-key-only-over-xpc` in `doc/adr/`). Both sides are built
+  (section 3, rule 3; p-reserve's `SPEC.md`, "Platforms", for its relay);
+  neither has run on a Mac.
 - Setup stays one flow in p-reserve's desktop app: create the bound key
   (pledge), show its public part for the server, run the first backup.
 - p-reserve's part that takes snapshots runs as root, a helper reached over

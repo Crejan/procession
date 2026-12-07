@@ -845,11 +845,32 @@ judged by its code signing requirement on each message: p-reserve gives each
 `ssh` it starts a socket of its own (a directory of mode 0700, only that
 `ssh` as peer, frames of at most 256 KiB) and relays each frame to that
 service; pledge's `agent.sock` offers that key to nobody (ADR
-`preserves-bound-key-only-over-xpc` in `doc/adr/`; pledge's side is built,
-p-reserve's socket and relay are not, and until they are a release's pledge
-leaves p-reserve no way to that key). As built, the `ssh` of the site's target
-is given pledge's `agent.sock` instead, which offers a program its bound keys,
-or the shared ones where it has none. Setup stays one flow
+`preserves-bound-key-only-over-xpc` in `doc/adr/`).
+
+Built (`p_reserve_core::relay`), tested on Linux against a model of libxpc
+and, with a real `ssh`, `sshd` and `ssh-agent`, never on a Mac:
+
+- The socket is `agent` in a new directory `p-reserve-ssh-<pid>-<n>` of the
+  user's temporary directory as the system gives it. It is there as long as
+  its `ssh` is.
+- A connection is served only if its peer's process id (`LOCAL_PEERPID`) is
+  that of the `ssh`, and only until preserve closes the socket, which it does
+  before it reaps the `ssh`. Any other is dropped, with a line on stderr.
+- Each of `ssh`'s connections has an XPC connection of its own, made at its
+  first frame, with the requirement on pledge set before anything is sent:
+  Developer ID of preserve's own team, the identifier
+  `de.c-it-work.procession.pledge`. A frame is at most 256 KiB after its
+  length and goes as it is, the length included; one message answers it,
+  within 30 seconds.
+- Without an answer the connection to `ssh` is closed, `ssh` is refused by
+  the server, and the failure says what pledge's service did.
+- A preserve whose signature names no team has no requirement to set: its
+  `ssh` is given pledge's `agent.sock`, and a line on stderr says so. A pledge
+  that is not a release's offers the bound key there; a release's does not.
+  A release's preserve never uses `agent.sock`, so against a pledge that is
+  not a release's it has no way to the key.
+
+Setup stays one flow
 in the desktop app (create the key, show the public key for the server, run the first
 backup) although two programs are behind it.
 
@@ -937,7 +958,8 @@ named identity with `IdentitiesOnly`: a key file, or the public half of a key
 held by the agent on `agent_socket` (no agent given is no agent, never
 `SSH_AUTH_SOCK`). The site's target of a Mac names no identity file
 (`IdentityFile=none`, `IdentitiesOnly=no`) and logs in with what the agent on
-`agent_socket` offers. The layout is restic's; a file is written under a temporary
+`agent_socket` offers; with a `relay` that socket is one of the connection's own
+("Platforms"). The layout is restic's; a file is written under a temporary
 name and renamed, with mode 0600, directories 0700 (best effort where a server
 refuses the mode). There is no reconnect: an operation on an ended connection
 fails and the repository is opened again. `RusticEngine::open_sftp` opens a

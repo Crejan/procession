@@ -4,7 +4,9 @@
 # of a Mac file system backed up, restored, pruned, checked and tested by a restore (whose file-time comparison between a
 # snapshot and the live file is what a Mac's file system decides). It runs the backend's integration test (tests/sftp.rs
 # of p-reserve-core, which also makes a repository and backs up a tree over SFTP) against an sshd it starts as you, on a
-# port of its own, in a work directory of its own, with throwaway keys; then the tests of the site's side of p-reserve:
+# port of its own, in a work directory of its own, with throwaway keys; among them the relay of preserve's own agent
+# socket, with Apple's ssh in front of it and a model in the place of pledge's XPC service (what only a Mac shows there:
+# that the process id the system reads of that ssh's connection is its own); then the tests of the site's side of p-reserve:
 # a Mac's preserve takes no [[target]], so every verb that opens a repository runs inside the test program, with a model
 # of pledge's answer that names such an sshd, a state directory in the work directory and an ssh-agent that holds the key
 # (your pledge is not asked); then the library tests of p-reserve-core, which hold the engine's own tests of prune, check
@@ -15,7 +17,8 @@
 # against a repository here, and no step asks your pledge. Nothing here puts a prompt on the screen. The build is the
 # first compilation of the Objective-C that asks for your yes (mac/owner.m).
 # The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
-# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test.
+# Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test; so
+# are the relay tests' directories /tmp/preserve-relay-XXXXXX.
 # Nothing is installed, nothing outside the
 # work directory and the log is written, and your
 # ~/.ssh/known_hosts is checked to be as it was. The first run builds the crate and its dependencies (several
@@ -73,6 +76,12 @@ if [ "$UNDO" = 1 ]; then
     [ -d "$d" ] || continue
     rm -f "$d/s/p-reserve.sock"
     rmdir "$d/s" "$d" 2>/dev/null
+  done
+  # the same of a stopped relay test
+  for d in /tmp/preserve-relay-*; do
+    [ -d "$d" ] || continue
+    rm -f "$d"/p-reserve-ssh-*/agent
+    rmdir "$d"/p-reserve-ssh-* "$d" 2>/dev/null
   done
   if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
     echo "$WORK exists and was not made by this script; left alone" >&2
@@ -155,7 +164,8 @@ for t in \
   a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where_absence_is_not_proven \
   a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_stays_as_it_was \
   an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_means_no_key \
-  the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one; do
+  the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one \
+  ssh_logs_in_through_the_relay_which_serves_no_other_process_meanwhile; do
   if grep -q "^test $t \.\.\. ok" "$WORK/cargo.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done
@@ -198,7 +208,10 @@ for t in \
   a_policy_is_applied_to_each_tree_on_its_own_so_one_tree_cannot_use_up_anothers_snapshots \
   a_check_that_reads_the_data_finds_a_pack_damaged_in_place_and_the_parts_together_cover_the_repository \
   the_restore_test_compares_a_file_by_hash_skips_what_changed_since_and_fails_what_differs \
-  the_restore_test_fails_when_the_snapshot_cannot_be_read_back; do
+  the_restore_test_fails_when_the_snapshot_cannot_be_read_back \
+  relay_answers_only_its_ssh \
+  each_frame_is_one_message_to_pledge_and_none_over_the_limit_goes \
+  where_pledge_gives_no_answer_ssh_loses_its_agent_and_the_words_say_why; do
   if grep -q "^test .*$t \.\.\. ok" "$WORK/maintain.out"; then r=0; else r=1; fi
   check "test $t" "$r" "did not pass"
 done

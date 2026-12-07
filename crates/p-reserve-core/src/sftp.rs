@@ -18,7 +18,9 @@
 //!   the public half of a key an agent holds, reached on `agent_socket`; or no
 //!   file is named and the keys are those the agent on `agent_socket` offers,
 //!   which is the agent's to decide. Either way no other key file of the
-//!   person's `~/.ssh` is offered.
+//!   person's `~/.ssh` is offered. The agent may be a socket of this
+//!   connection's own, relayed to pledge's bound key service
+//!   ([`crate::relay`], on a Mac).
 //!
 //! The protocol is `openssh-sftp-client` over the child's pipes. The
 //! repository layout is restic's (`config`, `keys/`, `snapshots/`, `index/`,
@@ -46,6 +48,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::{Child, Command};
 use tokio::runtime::{Builder, Runtime};
 
+use crate::relay::{Relay, Serving};
+
 /// Where the repository is and how to reach it. Every path is absolute.
 #[derive(Debug, Clone)]
 pub struct SftpOptions {
@@ -59,11 +63,15 @@ pub struct SftpOptions {
     pub known_hosts: PathBuf,
     /// The identity: a private key file, or the public half of a key the
     /// agent on `agent_socket` holds. `None`: whatever that agent offers, and
-    /// no file; then there must be an `agent_socket`. Never defaulted.
+    /// no file; then there must be an `agent_socket` or a `relay`. Never
+    /// defaulted.
     pub identity: Option<PathBuf>,
     /// The agent that signs. `None` is no agent at all, never the
     /// environment's `SSH_AUTH_SOCK`.
     pub agent_socket: Option<PathBuf>,
+    /// In place of `agent_socket`: each connection makes a socket of its own,
+    /// which serves only its `ssh`, and relays it to pledge.
+    pub relay: Option<Arc<Relay>>,
     /// The `ssh` to run; `/usr/bin/ssh` on both Debian and macOS.
     pub ssh_program: PathBuf,
     /// How long the connection may take to come up, in seconds.
@@ -87,6 +95,7 @@ impl SftpOptions {
             known_hosts: known_hosts.into(),
             identity: Some(identity.into()),
             agent_socket: None,
+            relay: None,
             ssh_program: PathBuf::from("/usr/bin/ssh"),
             connect_timeout: 20,
         }
@@ -108,6 +117,21 @@ impl SftpOptions {
     ) -> SftpOptions {
         let mut options = SftpOptions::new(host, port, user, root, known_hosts, PathBuf::new()).agent_socket(socket);
         options.identity = None;
+        options
+    }
+
+    /// A connection that names no identity file and logs in with what pledge offers over `relay`.
+    pub fn through_relay(
+        host: impl Into<String>,
+        port: u16,
+        user: impl Into<String>,
+        root: impl Into<String>,
+        known_hosts: impl Into<PathBuf>,
+        relay: Arc<Relay>,
+    ) -> SftpOptions {
+        let mut options = SftpOptions::new(host, port, user, root, known_hosts, PathBuf::new());
+        options.identity = None;
+        options.relay = Some(relay);
         options
     }
 }
@@ -176,7 +200,8 @@ fn option_path(what: &str, path: &Path) -> Result<String, SftpError> {
 }
 
 /// The whole command line of the `ssh` that carries the connection (without
-/// the program). Everything that makes the connection strict is here.
+/// the program). Everything that makes the connection strict is here. With a
+/// `relay`, `agent_socket` is the socket it made for this connection.
 pub fn ssh_arguments(options: &SftpOptions) -> Result<Vec<OsString>, SftpError> {
     word("host", &options.host)?;
     word("user", &options.user)?;
@@ -274,6 +299,9 @@ pub struct SftpBackend {
     // Declared before `rt`: dropped (by `Drop`) while the runtime still runs.
     sftp: Option<Sftp>,
     child: Mutex<Option<Child>>,
+    /// The agent socket of this `ssh`, where it has one of its own; closed before the `ssh` is reaped, and removed
+    /// with the backend.
+    relayed: Option<Serving>,
     stderr: Arc<Mutex<Vec<u8>>>,
     root: String,
     location: String,
@@ -292,7 +320,8 @@ static TEMP: AtomicU64 = AtomicU64::new(0);
 /// of `ssh` is known.
 enum Start {
     Spawn(String),
-    Hello(String),
+    /// With what the relay says of pledge, where it got no answer.
+    Hello(String, Option<String>),
 }
 
 fn timed_out() -> ClientError {
@@ -304,7 +333,17 @@ impl SftpBackend {
     /// server has answered the protocol's hello, so a refused host key or
     /// identity is an error here, not at the first operation.
     pub fn connect(options: &SftpOptions) -> Result<SftpBackend, SftpError> {
-        let args = ssh_arguments(options)?;
+        let (args, socket) = match &options.relay {
+            None => (ssh_arguments(options)?, None),
+            Some(_) if options.agent_socket.is_some() => return Err(refuse("both an agent_socket and a relay")),
+            Some(relay) => {
+                let socket = relay.bind().map_err(|e| SftpError {
+                    failure: SftpFailure::Other,
+                    detail: format!("no socket for the agent of ssh: {e}"),
+                })?;
+                (ssh_arguments(&options.clone().agent_socket(socket.path()))?, Some(socket))
+            }
+        };
         let identity = options.identity.as_ref().map(|path| ("identity", path));
         for (what, path) in std::iter::once(("known_hosts", &options.known_hosts)).chain(identity) {
             if !path.is_file() {
@@ -337,6 +376,13 @@ impl SftpBackend {
         let sink = stderr.clone();
         let started = rt.block_on(async move {
             let mut child = command.spawn().map_err(|e| Start::Spawn(format!("could not start {program}: {e}")))?;
+            // Served from here, where the process id of this `ssh` is known: it has not been reaped.
+            let relayed = match (socket, child.id()) {
+                (Some(socket), Some(ssh)) => Some(
+                    socket.serve(ssh).map_err(|e| Start::Spawn(format!("could not serve the agent of ssh: {e}")))?,
+                ),
+                _ => None,
+            };
             let stdin = child.stdin.take().expect("piped");
             let stdout = child.stdout.take().expect("piped");
             let mut err = child.stderr.take().expect("piped");
@@ -357,25 +403,31 @@ impl SftpBackend {
                 Err(_) => Err(timed_out()),
             };
             match hello {
-                Ok(sftp) => Ok((sftp, child)),
+                Ok(sftp) => Ok((sftp, child, relayed)),
                 Err(e) => {
+                    // Before `ssh` can be reaped: its process id is another program's to get from then on.
+                    if let Some(relayed) = &relayed {
+                        relayed.close();
+                    }
                     // ssh says why it ended on its stderr: give it a moment to end and say it.
                     if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
                         let _ = child.start_kill();
                         let _ = child.wait().await;
                     }
                     let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
-                    Err(Start::Hello(e.to_string()))
+                    let relay = relayed.as_ref().and_then(Serving::failure).map(str::to_owned);
+                    Err(Start::Hello(e.to_string(), relay))
                 }
             }
         });
         match started {
-            Ok((sftp, child)) => {
+            Ok((sftp, child, relayed)) => {
                 let root = options.root.trim_end_matches('/').to_owned();
                 let root = if root.is_empty() && options.root.starts_with('/') { "/".to_owned() } else { root };
                 Ok(SftpBackend {
                     sftp: Some(sftp),
                     child: Mutex::new(Some(child)),
+                    relayed,
                     stderr,
                     location: format!("sftp://{}@{}:{}/{}", options.user, options.host, options.port, options.root),
                     root,
@@ -383,13 +435,17 @@ impl SftpBackend {
                 })
             }
             Err(Start::Spawn(detail)) => Err(SftpError { failure: SftpFailure::Spawn, detail }),
-            Err(Start::Hello(why)) => {
+            Err(Start::Hello(why, relay)) => {
                 let (all, shown) = said(&stderr);
-                if all.trim().is_empty() {
-                    Err(SftpError { failure: SftpFailure::Other, detail: format!("the protocol did not start: {why}") })
+                let (failure, mut detail) = if all.trim().is_empty() {
+                    (SftpFailure::Other, format!("the protocol did not start: {why}"))
                 } else {
-                    Err(SftpError { failure: classify(&all), detail: shown })
+                    (classify(&all), shown)
+                };
+                if let Some(relay) = relay {
+                    detail = format!("{detail} | {}", crate::text::for_log(&relay));
                 }
+                Err(SftpError { failure, detail })
             }
         }
     }
@@ -718,6 +774,10 @@ impl Drop for SftpBackend {
     fn drop(&mut self) {
         let sftp = self.sftp.take();
         let child = self.child.lock().unwrap_or_else(|p| p.into_inner()).take();
+        // Before `ssh` can be reaped: its process id is another program's to get from then on.
+        if let Some(relayed) = &self.relayed {
+            relayed.close();
+        }
         self.rt.block_on(async {
             if let Some(sftp) = sftp {
                 let _ = tokio::time::timeout(Duration::from_secs(5), sftp.close()).await;

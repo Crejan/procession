@@ -8,7 +8,8 @@
 //! written anew before each use for the `ssh` that reads it.
 //!
 //! The login's key is pledge's. preserve names no identity file: its `ssh` takes what the agent offers, which is
-//! pledge's to decide.
+//! pledge's to decide. The agent of a release's preserve is a socket of its own for each `ssh`, relayed to pledge's
+//! bound key service (`p_reserve_core::relay`; [`Login`]).
 //!
 //! **Not settled:** nothing here proves that what answers on pledge's socket is pledge. The socket's directory comes
 //! from the system, never from the environment or an argument, and that is all. [`Pledge`] is the seam where a
@@ -29,6 +30,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use p_reserve_core::platform::server_reachable;
+use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::{Cause, Outcome};
 use serde_json::Value;
 
@@ -196,19 +198,40 @@ pub(crate) struct Site {
     pub(crate) pledge: Box<dyn Pledge>,
     /// preserve's state directory; `None` where the user database names no home.
     pub(crate) state: Option<PathBuf>,
-    /// The SSH agent that holds the login's key.
-    pub(crate) agent_socket: PathBuf,
+    /// How `ssh` reaches the login's key.
+    pub(crate) login: Login,
+}
+
+/// How `ssh` reaches the login's key, which is pledge's.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "engine-rustic"), allow(dead_code))]
+pub(crate) enum Login {
+    /// An SSH agent's socket: pledge's `agent.sock`.
+    Agent(PathBuf),
+    /// For each `ssh` a socket of preserve's own, relayed to pledge's bound key service.
+    Relay(Arc<Relay>),
+}
+
+/// How a Mac's preserve logs in. One that a team signed sets that team's requirement on pledge and goes through its
+/// relay, never `agent.sock`, where a release's pledge does not offer the bound key. One that no team signed has no
+/// requirement to set, and takes `agent.sock`, where a pledge that is no release's offers it.
+fn login(team: Option<&str>, temporary: &Path, sockets: &Path, system: Arc<dyn relay::System>) -> Login {
+    match team.and_then(|team| Relay::new(team, temporary, system)) {
+        Some(relay) => Login::Relay(Arc::new(relay)),
+        None => Login::Agent(sockets.join("agent.sock")),
+    }
 }
 
 /// The site's target for one use of its repository: where it is and how to log in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "engine-rustic"), allow(dead_code))]
 pub(crate) struct Link {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) user: String,
     pub(crate) path: String,
     pub(crate) known_hosts: PathBuf,
-    pub(crate) agent_socket: PathBuf,
+    pub(crate) login: Login,
 }
 
 /// A target as it can be opened. Only [`Targets::locate`] makes one, so that no repository is opened without it.
@@ -276,7 +299,13 @@ impl Site {
             .and_then(|new| fs::rename(new, &known_hosts))
             .map_err(|e| plain(format!("cannot write {}: {e}", known_hosts.display())))?;
         let Answer { host, port, user, path, .. } = answer;
-        Ok(Link { host, port, user, path, known_hosts, agent_socket: self.agent_socket.clone() })
+        if cfg!(target_os = "macos") && matches!(self.login, Login::Agent(_)) {
+            eprintln!(
+                "preserve: no team signed this preserve: it logs in through pledge's agent.sock, where a release's \
+                 pledge does not offer preserve's key"
+            );
+        }
+        Ok(Link { host, port, user, path, known_hosts, login: self.login.clone() })
     }
 
     /// `target.from-site`: where pledge keeps a target, make the repository password if there is none.
@@ -376,6 +405,9 @@ mod mac {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use p_reserve_core::relay::LibXpc;
 
     use super::{ControlSocket, Site};
 
@@ -393,11 +425,15 @@ mod mac {
     }
 
     pub(super) fn site() -> Site {
-        let sockets = temporary_directory().map_or_else(PathBuf::new, |dir| dir.join("pledge"));
+        // Without one nothing is found there and no socket can be made: both are said where they are used.
+        let temporary = temporary_directory();
+        let sockets = temporary.as_ref().map_or_else(PathBuf::new, |dir| dir.join("pledge"));
+        let team = p_ermit::xpc::own_team();
+        let login = super::login(team.as_deref(), &temporary.unwrap_or_default(), &sockets, Arc::new(LibXpc));
         Site {
             pledge: Box::new(ControlSocket(sockets.join("control.sock"))),
             state: super::home().map(|home| home.join("Library/Application Support/p-reserve")),
-            agent_socket: sockets.join("agent.sock"),
+            login,
         }
     }
 }
@@ -495,7 +531,7 @@ pub(crate) mod model {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::{Answer, Pledge, Site, Targets, Without};
+    use super::{Answer, Login, Pledge, Site, Targets, Without};
 
     #[derive(Clone)]
     pub(crate) struct Model {
@@ -521,7 +557,7 @@ pub(crate) mod model {
             Targets::Site(Arc::new(Site {
                 pledge: Box::new(self.clone()),
                 state: Some(state.to_owned()),
-                agent_socket: agent_socket.to_owned(),
+                login: Login::Agent(agent_socket.to_owned()),
             }))
         }
     }
@@ -554,6 +590,41 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    struct NoXpc;
+
+    impl relay::System for NoXpc {
+        fn connect(
+            &self,
+            _: &str,
+            _: &str,
+            _: p_ermit::xpc::Handler,
+        ) -> Result<Arc<dyn p_ermit::xpc::Connection>, String> {
+            Err("none".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_preserve_that_a_team_signed_logs_in_through_its_relay_and_never_agent_sock() {
+        let (temporary, sockets) = (Path::new("/t"), Path::new("/t/pledge"));
+        let of = |team| login(team, temporary, sockets, Arc::new(NoXpc));
+        assert!(matches!(of(Some("ABCDE12345")), Login::Relay(_)));
+        let Login::Agent(socket) = of(None) else { panic!("no team, no requirement to set on pledge") };
+        assert_eq!(socket, sockets.join("agent.sock"));
+        #[cfg(feature = "engine-rustic")]
+        {
+            let link = Link {
+                host: "h".to_owned(),
+                port: 22,
+                user: "u".to_owned(),
+                path: "p".to_owned(),
+                known_hosts: PathBuf::from("/k"),
+                login: of(Some("ABCDE12345")),
+            };
+            let options = crate::repo::link_options(&link);
+            assert!(options.relay.is_some() && options.agent_socket.is_none() && options.identity.is_none());
+        }
     }
 
     fn site(state: &Path, pledge: &Model) -> Arc<Site> {

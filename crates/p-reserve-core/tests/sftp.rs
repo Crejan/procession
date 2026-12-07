@@ -9,16 +9,21 @@
 //! `PRESERVE_REQUIRE_SSHD=1` in the environment not running is a failure, so that a pass means it ran.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use p_ermit::xpc::{Connection, End, Event, Handler};
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::Engine;
+use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::rustic::{Reprovisioned, RusticEngine, reprovision_sftp};
 use p_reserve_core::sftp::{SftpBackend, SftpFailure, SftpOptions};
 use p_reserve_core::testing;
@@ -52,6 +57,27 @@ impl Drop for Reaped {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// An `ssh-agent` on `socket` that holds `key`.
+fn agent(socket: &Path, key: &Path) -> Reaped {
+    let agent = Command::new("ssh-agent")
+        .arg("-D")
+        .arg("-a")
+        .arg(socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ssh-agent");
+    let agent = Reaped(agent);
+    let started = Instant::now();
+    while !socket.exists() {
+        assert!(started.elapsed() < Duration::from_secs(10), "ssh-agent did not make its socket");
+        thread::sleep(Duration::from_millis(50));
+    }
+    run(Command::new("ssh-add").arg(key).env("SSH_AUTH_SOCK", socket));
+    agent
 }
 
 fn keygen(file: &Path) {
@@ -226,22 +252,7 @@ fn a_host_key_other_than_the_pinned_one_ends_the_connection_and_the_pinned_file_
 fn an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_means_no_key() {
     let Some(server) = Server::start() else { return };
     let socket = server.dir.path().join("agent.sock");
-    let agent = Command::new("ssh-agent")
-        .arg("-D")
-        .arg("-a")
-        .arg(&socket)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("ssh-agent");
-    let _agent = Reaped(agent);
-    let started = Instant::now();
-    while !socket.exists() {
-        assert!(started.elapsed() < Duration::from_secs(10), "ssh-agent did not make its socket");
-        thread::sleep(Duration::from_millis(50));
-    }
-    run(Command::new("ssh-add").arg(&server.key).env("SSH_AUTH_SOCK", &socket));
+    let _agent = agent(&socket, &server.key);
     // From here only the agent has the private half.
     let public = server.dir.path().join("only_public.pub");
     fs::copy(server.key.with_extension("pub"), &public).expect("pub");
@@ -397,4 +408,96 @@ fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where
     let refused = reprovision_sftp(&options, PASSWORD).expect_err("a changed host key");
     assert_eq!((refused.outcome, refused.unseen), (Outcome::Failed, true), "{refused}");
     assert!(!new.exists(), "nothing was made behind a refused host key");
+}
+
+/// pledge's bound key service as the relay meets it, with an `ssh-agent` holding the key behind it: one connection to
+/// the agent for each XPC connection, one answer for each message. `away`: no such service.
+struct Pledge {
+    agent: PathBuf,
+    away: bool,
+    connections: AtomicUsize,
+}
+
+struct ToAgent {
+    agent: Option<Mutex<UnixStream>>,
+    handler: Handler,
+}
+
+impl Connection for ToAgent {
+    fn send(&self, frame: &[u8]) {
+        let Some(agent) = &self.agent else {
+            let _ = (self.handler)(Event::End(End::Invalid));
+            return;
+        };
+        let mut agent = agent.lock().expect("lock");
+        agent.write_all(frame).expect("to the agent");
+        let mut answer = vec![0; 4];
+        agent.read_exact(&mut answer).expect("length");
+        answer.resize(4 + u32::from_be_bytes(answer[..4].try_into().expect("four")) as usize, 0);
+        agent.read_exact(&mut answer[4..]).expect("answer");
+        let _ = (self.handler)(Event::Data(&answer));
+    }
+
+    fn cancel(&self) {}
+}
+
+impl relay::System for Pledge {
+    fn connect(&self, _service: &str, _requirement: &str, handler: Handler) -> Result<Arc<dyn Connection>, String> {
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        let agent = (!self.away).then(|| Mutex::new(UnixStream::connect(&self.agent).expect("the agent")));
+        Ok(Arc::new(ToAgent { agent, handler }))
+    }
+
+    // Nothing is printed: the hand script of a Mac reads the line that names the test and its result.
+    fn log(&self, _line: &str) {}
+}
+
+/// The command line's `ssh` logs in through a socket of the connection's own, which this process, another one of the
+/// same user, cannot use while that `ssh` runs.
+#[test]
+fn ssh_logs_in_through_the_relay_which_serves_no_other_process_meanwhile() {
+    let Some(server) = Server::start() else { return };
+    let socket = server.dir.path().join("agent.sock");
+    let _agent = agent(&socket, &server.key);
+    fs::remove_file(&server.key).expect("only the agent has the private half");
+    // A short path: a Unix socket's path is at most 103 bytes on a Mac, and `TMPDIR` can be long.
+    let short = tempfile::Builder::new().prefix("preserve-relay-").tempdir_in("/tmp").expect("a directory in /tmp");
+    let sockets = short.path();
+    let repo = server.dir.path().join("repo");
+    let options = |pledge: &Arc<Pledge>| {
+        let system = Arc::clone(pledge) as Arc<dyn relay::System>;
+        let relay = Relay::new("ABCDE12345", sockets, system).expect("a team");
+        SftpOptions::through_relay(
+            "127.0.0.1",
+            server.port,
+            &server.user,
+            repo.to_str().expect("utf-8"),
+            &server.known_hosts,
+            Arc::new(relay),
+        )
+    };
+
+    let away = Arc::new(Pledge { agent: socket.clone(), away: true, connections: AtomicUsize::new(0) });
+    let refused = SftpBackend::connect(&options(&away)).expect_err("no service, no login");
+    assert_eq!(refused.failure, SftpFailure::Auth, "{refused}");
+    assert!(refused.detail.contains("bound key service is not there"), "{refused}");
+
+    let pledge = Arc::new(Pledge { agent: socket.clone(), away: false, connections: AtomicUsize::new(0) });
+    let backend = SftpBackend::connect(&options(&pledge)).expect("through the relay");
+    assert_eq!(backend.list(FileType::Config).expect("list"), Vec::<Id>::new());
+    assert_eq!(pledge.connections.load(Ordering::SeqCst), 1);
+
+    // One directory, this connection's: the one of the refused connection is gone.
+    let made: Vec<PathBuf> = fs::read_dir(sockets).expect("read").map(|e| e.expect("entry").path()).collect();
+    let [directory] = made.as_slice() else { panic!("{made:?}") };
+    assert_eq!(mode(directory), 0o700);
+    let mut other = UnixStream::connect(directory.join("agent")).expect("connect");
+    other.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+    let _ = other.write_all(&[0, 0, 0, 1, 11]);
+    let mut answer = [0; 1];
+    assert!(!matches!(other.read(&mut answer), Ok(n) if n > 0), "another process is answered nothing");
+    assert_eq!(pledge.connections.load(Ordering::SeqCst), 1, "and reaches nobody");
+
+    drop(backend);
+    assert_eq!(fs::read_dir(sockets).expect("read").count(), 0);
 }

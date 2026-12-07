@@ -21,6 +21,7 @@ pub mod marker;
 pub mod outcome;
 pub mod platform;
 pub mod register;
+pub mod relay;
 #[cfg(feature = "engine-rustic")]
 pub mod rustic;
 pub mod schedule;
