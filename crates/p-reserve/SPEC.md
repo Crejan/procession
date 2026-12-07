@@ -285,7 +285,10 @@ regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the
 configuration. A restore never overwrites or deletes: the destination is
 absolute and does not exist (a file) or does not exist or is empty (a
-directory, whose contents are restored into it).
+directory, whose contents are restored into it). A restore that breaks off while
+the data is read or written (a damaged pack, a lost connection, a full disk;
+the engine panics there and preserve catches it) is `failed`, and what it wrote
+so far stays.
 
 | Code | Meaning (snapshots, ls, restore) |
 |---|---|
@@ -477,16 +480,17 @@ read_groups = 12         # split the data into N parts; each check reads one
   with the engine's findings on stderr in text output (never in JSON); a warning is shown and does not change the
   exit code. Same start marker, no ledger entry. `--format json` gives one `check` record: `target`, `sound`,
   `errors`, `warnings` and `read_subset` (`[n, m]` or `null`).
-- `verify` is the restore test of every declared pair: it takes the latest snapshot of the source in the target,
-  picks one regular file of it (a size of up to 64 MiB; the pick moves with the day) and compares the SHA-256 of
+- `verify` is the restore test of every declared pair. Of a tree it takes the latest snapshot of the source in the
+  target, picks one regular file of it (a size of up to 64 MiB; the pick moves with the day) and compares the SHA-256 of
   what the repository gives back with that of the file in the source. The file is read out of the snapshot into
   a hash and never written to a disk, so the test leaves nothing behind. A tree is read live, so a file edited
   since the backup (its size or modification time no longer those of the snapshot) is not compared and the next
   candidate is tried, at most 20; if none can be compared the pair is `skipped`, which is not a pass. A file
   that matches in size and time and not in content, a snapshot that cannot be read back, and no snapshot of the
-  source are `failed`. A pair of a dump source is `skipped`: its restore test is not built ("On a host" below).
-  Exit 0 every pair verified, 1 no pair failed and some could not be compared, 3 a pair
-  failed, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
+  source are `failed`. A dump source is tested by its own command instead, and `--register` writes the run down
+  ("On a host" below).
+  Exit 0 every pair verified, 1 no pair failed and some could not be tested, 3 a pair
+  failed or the register's line could not be written, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
 Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
@@ -545,9 +549,9 @@ Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-comm
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
 `zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`,
-`--lock-wait` and `[source.dump]` in `run` and `reprovision` are built (tested on Linux, not on a host) and nothing
-else; the other keys below are fixed so that fundament can render them before they are. The whole `[source.dump]`
-table loads; `verify` and `scratch` are checked for their form and read by no verb yet.
+`--lock-wait`, `[source.dump]` in `run`, `reprovision` and `verify`, and `--register` are built (tested on Linux,
+not on a host) and nothing else; the other keys below are fixed so that fundament can render them before they
+are.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
@@ -623,8 +627,9 @@ identity = "/etc/fundament/backup/chat.key"
   Commands are argument lists and never a shell line; they run as the user preserve runs as, which is why the
   configuration's owner rule above holds them. A dump source takes no `snapshot` key. Refused at load: a command
   that does not begin with a program, a path that is not absolute or has `..`, a `path` directly in `/`, a `guard`
-  at or inside `path`, two dump sources whose paths are equal or one inside the other, a `staging` directly in `/`,
-  and a `guard` of any dump source at or inside a `staging`.
+  at or inside `path`, two dump sources whose paths are equal or one inside the other, a `staging` or `scratch`
+  directly in `/`, a `guard` of any dump source at or inside a `staging` or `scratch`, and a `scratch` of one that
+  is a `path` or `staging` of any, or holds one or lies in one.
 - **`reprovision` of a dump source** (P4), for each dump source paired with the target, as fundament's kit does
   it today: the instance is fresh when its `guard` is absent. A fresh instance on a repository that holds a
   snapshot of the source gets `latest` of it restored into `staging` (removed first, made 0700), then `stop`
@@ -656,12 +661,26 @@ identity = "/etc/fundament/backup/chat.key"
   first, made 0700, removed afterwards), `{path}` in each argument of `verify` becomes the restored dump's path,
   and the command's exit 0 makes the pair `verified`, anything else `failed`; no snapshot of the source is
   `failed`. A dump source without `verify` and `scratch` is `skipped`, which is not a pass.
+  Built so (`p_reserve_core::verify`): the newest snapshot is found as `reprovision` finds it and restored as into
+  `staging`, so `{path}` is `scratch` itself for a dump that is a directory and the file in it for one that is a
+  file. A source with only one of `verify` and `scratch` is `skipped` too. The command's standard error goes to
+  preserve's, its standard output is discarded, it runs in preserve's environment and umask and has no deadline.
+  A directory made above `scratch` is 0700. A `scratch` that cannot be removed afterwards is said on stderr and
+  does not change the verdict; a run that is killed leaves it until the next one removes it. Two runs of one
+  source at once are kept apart by the target's `lock_file` only. A verified dump's `path` is the one it is
+  stored under and `bytes` what was restored.
 - **`--register <file>`** on `verify` (P5, option R1 of the ADR): one line per run is appended, in fundament's
   format: `<date> | auto: <how> out of <target> | <n>s | ok|fail | <notes>`, the local date as `YYYY-MM-DD`,
   `<how>` `restored and listed` for a dump and `sha256 round-trip` for a tree, `<n>` the seconds the run took (at
   least 1), `ok` where some pair was verified and none failed, `<notes>` `<v> verified, <f> failed, <s> skipped`
   with ` - nothing was verified` where none was and ` - <source>: <why>` for each failure. One line, no line
   break inside it, every string through `p_ermit::text`. Running the exporter after it stays fundament's.
+  Built so (`p_reserve_core::register`): `<target>` is `restic:<name>`, the words fundament's kit writes there,
+  and every target of the pairs, separated by commas, where they have several; `<how>` names both where a file has
+  dumps and trees. The file is made where it is not there, and a last line without its break is ended first. A run
+  that tests nothing (a lock not had, a configuration that does not load or declares no pair) writes no line; one
+  whose repository cannot be opened writes `fail` with why. A line that cannot be written is said on stderr and
+  ends the run with exit 3.
 - **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
   `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
   `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
