@@ -718,7 +718,7 @@ impl Daemon {
             .source
             .iter()
             .map(|s| {
-                let shown = p_reserve_core::text::escape_bytes_clipped(s.path.as_os_str().as_bytes(), 8192);
+                let shown = p_reserve_core::text::escape_bytes_clipped(s.root().as_os_str().as_bytes(), 8192);
                 json!({"name": s.name, "path": shown.text, "escaped": shown.flagged > 0 || shown.clipped})
             })
             .collect()
@@ -1171,6 +1171,9 @@ mod tests {
         ) -> Result<BackupSummary, EngineError> {
             unreachable!("a backup opens its own")
         }
+        fn backup_file(&self, _: &std::path::Path, _: &[String]) -> Result<BackupSummary, EngineError> {
+            unreachable!("a backup opens its own")
+        }
         fn prune(&self, _: &Retention, _: bool) -> Result<PruneSummary, EngineError> {
             unreachable!("not served")
         }
@@ -1228,7 +1231,12 @@ mod tests {
                     check: None,
                 })
                 .into(),
-            source: vec![SourceConfig { name: "home".into(), path: root.join("home"), snapshot: None }],
+            source: vec![SourceConfig {
+                name: "home".into(),
+                path: Some(root.join("home")),
+                snapshot: None,
+                dump: None,
+            }],
             ..Config::default()
         };
         let books = crate::write::open_books(&config, None).ok().unwrap();

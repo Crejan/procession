@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
+use p_reserve_core::dump::{self, Dump};
 use p_reserve_core::engine::BackupSummary;
 use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::{Job, JobKind};
@@ -27,7 +28,7 @@ use p_reserve_core::snapshot::source;
 use p_reserve_core::{Cause, Outcome, Pair, Run};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, read_secret};
+use crate::config::{Config, DEFAULT_CONFIG, DumpConfig, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::repo::{EXIT_LOCKED, Failure, HAS_ENGINE, lock, lock_wait, plain};
 
@@ -213,6 +214,27 @@ impl From<Failure> for Stopped {
     }
 }
 
+/// Dump a source and store the dump, tagged with the source's name, under its own path; once it is stored it is
+/// removed. A dump that could not be stored stays until the next run removes it.
+fn back_up_dump(name: &str, dump: &DumpConfig, target: &TargetConfig, password: &str) -> Result<Backed, Stopped> {
+    // Nothing is dumped for a repository that cannot be opened. The engine of this look is dropped: a dump may take
+    // long, and what stores it opens the repository again, with a fresh connection and index.
+    drop(crate::repo::engine(target, password)?);
+    let dumped = dump::take(&Dump {
+        command: &dump.command,
+        directory: dump.directory,
+        path: &dump.path,
+        guard: &dump.guard,
+    })
+    .map_err(|why| Failure { outcome: Outcome::Failed, detail: p_reserve_core::text::for_log(&why.to_string()) })?;
+    let engine = crate::repo::engine(target, password)?;
+    let tags = [name.to_owned()];
+    let summary = if dump.directory { engine.backup(&dump.path, &tags) } else { engine.backup_file(&dump.path, &tags) }
+        .map_err(Failure::from)?;
+    let note = dumped.remove().err().map(|e| format!("the dump is stored and could not be removed: {e}"));
+    Ok(Backed { summary, from_snapshot: false, note })
+}
+
 /// Back up one source into one target. The repository is opened for this pair alone: an engine's index does not hold
 /// what its own backup stored, so a second pair through it would store its blobs again. On a Mac a source on the
 /// Data volume is read from a snapshot the root helper mounts and recorded under its own path, and the hold is
@@ -231,13 +253,16 @@ pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result
         .target(&pair.target)
         .ok_or_else(|| plain(format!("no target called {:?} in the configuration", pair.target)))?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
+    if let Some(dump) = &source.dump {
+        return back_up_dump(&source.name, dump, target, &password);
+    }
     let engine = crate::repo::engine(target, &password)?;
     // After the repository is open, so that the snapshot is as fresh as the backup that reads it.
     let (reading, fallback) =
-        source::plan(&source.path, source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
+        source::plan(source.root(), source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
             .map_err(|why| Stopped { run: Run::failed_because(why.cause()), detail: why.to_string() })?;
     let mut note = fallback.map(|why| format!("{why}; the tree is read live, as its configuration allows"));
-    let stored = engine.backup_as(&reading.tree, &source.path, std::slice::from_ref(&source.name));
+    let stored = engine.backup_as(&reading.tree, source.root(), std::slice::from_ref(&source.name));
     if let Some(hold) = &reading.hold
         && let Err(why) = machine.helper.release(hold)
     {

@@ -192,6 +192,70 @@ fn kind(node: &RepoNode) -> NodeKind {
     }
 }
 
+/// What [`RusticEngine::store`] is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Tree,
+    File,
+}
+
+impl RusticEngine {
+    fn store(
+        &self,
+        tree: &Path,
+        kind: Kind,
+        recorded_as: &Path,
+        tags: &[String],
+    ) -> Result<BackupSummary, EngineError> {
+        if self.backed_up.load(Ordering::Relaxed) {
+            return Err(fail(
+                Outcome::Failed,
+                "this engine has made a backup and its index does not hold what that stored: open the repository again",
+            ));
+        }
+        if !tree.is_absolute() || tree.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(fail(Outcome::Failed, "the tree must be an absolute path without `..`"));
+        }
+        if !recorded_as.is_absolute()
+            || recorded_as.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        {
+            return Err(fail(Outcome::Failed, "the path to record must be absolute, without `..` and `.`"));
+        }
+        match std::fs::metadata(tree) {
+            Ok(meta) if kind == Kind::Tree && meta.is_dir() => {}
+            Ok(meta) if kind == Kind::File && meta.is_file() => {}
+            Ok(_) if kind == Kind::Tree => return Err(fail(Outcome::Failed, "the tree is not a directory")),
+            Ok(_) => return Err(fail(Outcome::Failed, "the file to store is not a regular file")),
+            Err(e) => return Err(fail(Outcome::Failed, format!("cannot look at the tree: {e}"))),
+        }
+        let text = tree.to_str().ok_or_else(|| fail(Outcome::Failed, "the tree is not UTF-8"))?;
+        let paths = PathList::from_string(text)
+            .map_err(|e| named(&e))?
+            .sanitize()
+            .map_err(|e| fail(Outcome::Failed, e.to_string()))?;
+        let mut options = SnapshotOptions::default();
+        for tag in tags {
+            options = options.add_tags(tag).map_err(|e| named(&e))?;
+        }
+        let snapshot = options.to_snapshot().map_err(|e| named(&e))?;
+        // set before the backup, not after: one that fails half-way has stored blobs this index lacks as well
+        self.backed_up.store(true, Ordering::Relaxed);
+        let mut backup_options = BackupOptions::default();
+        if recorded_as != tree {
+            backup_options.as_path = Some(recorded_as.to_path_buf());
+        }
+        let stored = self.repo.backup(&backup_options, &paths, snapshot).map_err(|e| named(&e))?;
+        let summary =
+            stored.summary.as_ref().ok_or_else(|| fail(Outcome::Failed, "the stored snapshot has no summary"))?;
+        Ok(BackupSummary {
+            snapshot: stored.id.to_hex().to_string(),
+            added_bytes: summary.data_added,
+            unreadable: summary.error_count,
+            files: summary.total_files_processed,
+        })
+    }
+}
+
 impl Engine for RusticEngine {
     fn snapshots(&self) -> Result<Vec<Snapshot>, EngineError> {
         let mut all = self.repo.get_all_snapshots().map_err(|e| named(&e))?;
@@ -300,50 +364,11 @@ impl Engine for RusticEngine {
     }
 
     fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
-        if self.backed_up.load(Ordering::Relaxed) {
-            return Err(fail(
-                Outcome::Failed,
-                "this engine has made a backup and its index does not hold what that stored: open the repository again",
-            ));
-        }
-        if !tree.is_absolute() || tree.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(fail(Outcome::Failed, "the tree must be an absolute path without `..`"));
-        }
-        if !recorded_as.is_absolute()
-            || recorded_as.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-        {
-            return Err(fail(Outcome::Failed, "the path to record must be absolute, without `..` and `.`"));
-        }
-        match std::fs::metadata(tree) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(fail(Outcome::Failed, "the tree is not a directory")),
-            Err(e) => return Err(fail(Outcome::Failed, format!("cannot look at the tree: {e}"))),
-        }
-        let text = tree.to_str().ok_or_else(|| fail(Outcome::Failed, "the tree is not UTF-8"))?;
-        let paths = PathList::from_string(text)
-            .map_err(|e| named(&e))?
-            .sanitize()
-            .map_err(|e| fail(Outcome::Failed, e.to_string()))?;
-        let mut options = SnapshotOptions::default();
-        for tag in tags {
-            options = options.add_tags(tag).map_err(|e| named(&e))?;
-        }
-        let snapshot = options.to_snapshot().map_err(|e| named(&e))?;
-        // set before the backup, not after: one that fails half-way has stored blobs this index lacks as well
-        self.backed_up.store(true, Ordering::Relaxed);
-        let mut backup_options = BackupOptions::default();
-        if recorded_as != tree {
-            backup_options.as_path = Some(recorded_as.to_path_buf());
-        }
-        let stored = self.repo.backup(&backup_options, &paths, snapshot).map_err(|e| named(&e))?;
-        let summary =
-            stored.summary.as_ref().ok_or_else(|| fail(Outcome::Failed, "the stored snapshot has no summary"))?;
-        Ok(BackupSummary {
-            snapshot: stored.id.to_hex().to_string(),
-            added_bytes: summary.data_added,
-            unreadable: summary.error_count,
-            files: summary.total_files_processed,
-        })
+        self.store(tree, Kind::Tree, recorded_as, tags)
+    }
+
+    fn backup_file(&self, file: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
+        self.store(file, Kind::File, file, tags)
     }
 
     fn prune(&self, retention: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {

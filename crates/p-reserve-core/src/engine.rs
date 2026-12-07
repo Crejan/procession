@@ -190,7 +190,7 @@ impl CheckSummary {
 
 /// An opened repository.
 ///
-/// Reading, restoring, the backup of a tree, prune and check. A snapshot is named by its id, an
+/// Reading, restoring, the backup of a tree or of one file, prune and check. A snapshot is named by its id, an
 /// unambiguous prefix of it, or `latest`.
 pub trait Engine {
     /// The snapshots, oldest first.
@@ -244,6 +244,10 @@ pub trait Engine {
     /// Mac's volume is read from a mount and recorded under the files' own paths. `recorded_as` is absolute and has
     /// no `..`.
     fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
+
+    /// As [`Engine::backup`], for one regular file in place of a tree: a dump that is a file. It is recorded under its
+    /// own path.
+    fn backup_file(&self, file: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
 
     /// Forget the snapshots the policy does not keep, then prune what no snapshot uses. Refuses an empty policy and a
     /// rule set to 0 (`failed`, nothing changed). With `dry_run` it only says what it would do. Only this program

@@ -353,3 +353,60 @@ fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
     assert!(child.wait().unwrap().success());
     assert_eq!(fs::read_to_string(&lock).unwrap(), "");
 }
+
+/// Declare the dump source `db` in place of what `World::new` declares, paired with `good`.
+fn add_dump(w: &World, directory: bool, script: &str) -> PathBuf {
+    let path = w.root.join("dumps/db.dump");
+    write_mode(&w.root.join("db.initialized"), "", 0o600);
+    let command = serde_json::json!(["/bin/sh", "-c", script, "dump"]);
+    let text = format!(
+        "{}[[source]]\nname = \"db\"\n[source.dump]\ncommand = {command}\ndirectory = {directory}\npath = \"{}\"\n\
+         guard = \"{}\"\n\n[[pair]]\nsource = \"db\"\ntarget = \"good\"\n",
+        fs::read_to_string(&w.config).unwrap(),
+        path.display(),
+        w.root.join("db.initialized").display(),
+    );
+    write_mode(&w.config, &text, 0o644);
+    path
+}
+
+#[test]
+fn a_dump_is_stored_under_its_path_with_the_sources_name_and_is_gone_once_stored() {
+    for (directory, script, file) in [
+        (false, "echo the-rows; echo to-the-log >&2", ""),
+        (true, "echo to-the-log; mkdir \"$1\" && echo the-rows > \"$1/database\"", "/database"),
+    ] {
+        let w = World::new(&[]);
+        let path = add_dump(&w, directory, script);
+        assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+        let out = w.preserve(&["run", "--format", "json"]);
+        assert_eq!(code(&out), Some(0), "{out:?}");
+        // the report is JSON alone: what the command printed went to standard error
+        assert_eq!(json(&out)["pairs"][0]["outcome"], "ok");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("to-the-log"), "{out:?}");
+        assert!(!path.exists(), "the dump is still there");
+
+        let s = json(&w.preserve(&["snapshots", "good", "--format", "json"]));
+        assert_eq!(s["snapshots"][0]["tags"][0], "db", "{s}");
+        assert_eq!(s["snapshots"][0]["paths"][0], path.to_str().unwrap(), "{s}");
+        let into = w.root.join("restored");
+        let inside = format!("{}{file}", path.display());
+        let restored = w.preserve(&["restore", "good", "latest", &inside, "--to", into.to_str().unwrap()]);
+        assert_eq!(code(&restored), Some(0), "{restored:?}");
+        assert_eq!(fs::read_to_string(&into).unwrap(), "the-rows\n");
+    }
+}
+
+#[test]
+fn a_dump_that_fails_stores_nothing_and_is_recorded_as_a_failed_pair() {
+    let w = World::new(&[]);
+    let path = add_dump(&w, false, "echo half; exit 3");
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    let out = w.preserve(&["run", "--format", "json"]);
+    assert_eq!(code(&out), Some(3), "{out:?}");
+    assert_eq!(json(&out)["pairs"][0]["outcome"], "failed");
+    assert!(!path.exists());
+    let s = json(&w.preserve(&["snapshots", "good", "--format", "json"]));
+    assert!(s["snapshots"].as_array().unwrap().is_empty(), "{s}");
+    assert_eq!(code(&w.preserve(&["health"])), Some(1));
+}

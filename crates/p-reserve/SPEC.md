@@ -129,7 +129,7 @@ Implemented, with tests:
   A failure keeps the last success so the pair ages; a deferred run is never
   a success, but it starts the grace period of a pair that has none yet; a
   pair leaves only when it is no longer declared.
-- **`Engine`**: an opened repository: `snapshots`, `list`, `dump`, `restore` and `backup` of a tree.
+- **`Engine`**: an opened repository: `snapshots`, `list`, `dump`, `restore` and `backup` of a tree or of one file.
 - **`Run`**: how one run of one pair ended. A snapshot with unreadable files
   is `incomplete`, never `ok`, and `Run::stored` is the one place that says so;
   the run over several sources is the worst of its sources' outcomes
@@ -303,10 +303,11 @@ a marker of its own is written and locked for the life of the job (`p_reserve_co
 written once before anything is backed up, so that a ledger that cannot be written stops the run before it
 stores anything.
 
-The configuration gains `[[source]]` (`name`, by the same rule as every name, and `path`, an absolute
-directory without `..`) and `marker_dir` (an absolute path; by default `markers` next to the ledger). A
-`[[pair]]` names a declared source and a declared target; `run` backs up every declared pair, one after the
-other:
+The configuration gains `[[source]]` (`name`, by the same rule as every name, and either `path`, an absolute
+directory without `..`, or the table `[source.dump]` of "On a host" below) and `marker_dir` (an absolute path;
+by default `markers` next to the ledger). A `[[pair]]` names a declared source and a declared target; `run`
+backs up every declared pair, one after the other (what a dump source does around its backup is "On a host"
+below):
 
 - The engine's `backup` stores a snapshot of the directory, tagged with the source's name, and reports the
   snapshot, the bytes it added, how many files it holds and how many entries it could not read. An entry that
@@ -480,7 +481,8 @@ read_groups = 12         # split the data into N parts; each check reads one
   since the backup (its size or modification time no longer those of the snapshot) is not compared and the next
   candidate is tried, at most 20; if none can be compared the pair is `skipped`, which is not a pass. A file
   that matches in size and time and not in content, a snapshot that cannot be read back, and no snapshot of the
-  source are `failed`. Exit 0 every pair verified, 1 no pair failed and some could not be compared, 3 a pair
+  source are `failed`. A pair of a dump source is `skipped`: its restore test is not built ("On a host" below).
+  Exit 0 every pair verified, 1 no pair failed and some could not be compared, 3 a pair
   failed, 4 usage. `--format json` gives one `verify` record with `result` and per pair `source`, `target`,
   `result` (`verified`, `skipped`, `failed`) and, for a verified one, `snapshot`, `path` and `bytes`.
 
@@ -532,17 +534,17 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
 
 To come, in the order of "Order of work":
 
-- Sources: snapshot (through a platform seam); the dump command with a
-  guard file, as the next section has it.
+- Sources: snapshot (through a platform seam).
 
 ### On a host: the contract with fundament
 
 Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)): on a Linux
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
-`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`
-and `--lock-wait` are built (tested on Linux, not on a host) and nothing else; the other keys below are fixed so that
-fundament can render them before they are.
+`zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`,
+`--lock-wait` and `[source.dump]` in `run` are built (tested on Linux, not on a host) and nothing else; the other
+keys below are fixed so that fundament can render them before they are. The whole `[source.dump]` table loads;
+`stop`, `load`, `staging`, `verify` and `scratch` are checked for their form and read by no verb yet.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
@@ -604,14 +606,21 @@ identity = "/etc/fundament/backup/chat.key"
   --dry-run` and the reading verbs lock like the others; a lock file that cannot be opened, is a symlink or is no
   regular file is `not-run` and is not written to. `--format json` gives the usual `error` record with the outcome
   `locked` (a `run` gives its `run` record), and the holder goes to stderr in both formats.
-- **`[source.dump]`** (P3). `run` of a dump source: without its `guard` file the pair fails and nothing is
+- **`[source.dump]`** (P3, built). `run` of a dump source: without its `guard` file the pair fails and nothing is
   dumped (an instance never restored or bootstrapped is not backed up). Otherwise the parent of `path` is made
-  0700, a dump left from before is removed, and the command runs with umask 077: with `directory = true` it gets
-  `path` as its last argument and makes that directory; with `false` its standard output is written to `path`. A
-  command that fails, or ends well and leaves no file (or an empty directory), fails the pair and what it left is
-  removed. The dump is stored under its own path, tagged with the source's name, and removed once stored.
+  0700 (one that is there keeps its mode), a dump left from before is removed, and the command runs with umask
+  077: with `directory = true` it gets `path` as its last argument and makes that directory; with `false`, or the
+  key left out, its standard output is written to `path`. A command that fails, or ends well and leaves no file,
+  an empty one or an empty directory, fails the pair and what it left is removed. The dump is stored under its
+  own path, tagged with the source's name, and removed once stored; one that could not be stored stays until the
+  next run removes it. The repository is opened before anything is dumped, so that nothing is dumped for one
+  that cannot be opened, and again to store it. The command's standard error, and in the directory form its
+  standard output, go to preserve's standard error as they are. Two jobs of one source would write one path: each
+  holds an exclusive `flock` on the guard file from the dump to its removal, and the second waits.
   Commands are argument lists and never a shell line; they run as the user preserve runs as, which is why the
-  configuration's owner rule above holds them. A dump source takes no `snapshot` key.
+  configuration's owner rule above holds them. A dump source takes no `snapshot` key. Refused at load: a command
+  that does not begin with a program, a path that is not absolute or has `..`, a `path` directly in `/`, a `guard`
+  at or inside `path`, and two dump sources whose paths are equal or one inside the other.
 - **`reprovision` of a dump source** (P4), for each dump source paired with the target, as fundament's kit does
   it today: the instance is fresh when its `guard` is absent. A fresh instance on a repository that holds a
   snapshot of the source gets `latest` of it restored into `staging` (removed first, made 0700), then `stop`

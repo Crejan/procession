@@ -53,7 +53,7 @@ pub struct Config {
     pub pair: Vec<PairConfig>,
     /// The repositories `snapshots`, `ls`, `restore`, `run` and `reprovision` use.
     pub target: Vec<TargetConfig>,
-    /// The trees `run` backs up.
+    /// The trees and dumps `run` backs up.
     pub source: Vec<SourceConfig>,
     /// Where the start markers of writing jobs are kept; by default `markers` next to the ledger.
     pub marker_dir: Option<PathBuf>,
@@ -79,21 +79,98 @@ pub struct ScheduleConfig {
     pub reachable: bool,
 }
 
-/// A tree that is backed up: a directory, named as a source is named in the ledger.
+/// What is backed up, named as a source is named in the ledger: a tree (`path`) or a dump (`dump`), one of the two.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     pub name: String,
     /// An absolute path of a directory on this machine.
-    pub path: PathBuf,
+    #[serde(default)]
+    pub path: Option<PathBuf>,
     /// Whether it is read from a snapshot (`required`, `preferred`, `never`). Left out: `required` on a Mac, where the
     /// root helper takes snapshots, and `never` on any other system. Only a source on a Mac's Data volume is ever read
     /// from one.
     #[serde(default)]
     pub snapshot: Option<Mode>,
+    /// `[source.dump]`: what a command writes, in place of a tree. It takes no `snapshot`.
+    #[serde(default)]
+    pub dump: Option<DumpConfig>,
+}
+
+/// `[source.dump]` (`p_reserve_core::dump`). Commands are argument lists, run as the user preserve runs as; the file's
+/// owner and mode rules are what holds them. `stop`, `load` and `staging` are for `reprovision`, `verify` and
+/// `scratch` for `verify`: neither verb reads them yet.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DumpConfig {
+    pub command: Vec<String>,
+    /// `true`: the command gets `path` as its last argument and makes that directory. `false`, and left out: its
+    /// standard output is the dump.
+    #[serde(default)]
+    pub directory: bool,
+    /// Where the dump is written, and the path it is stored under.
+    pub path: PathBuf,
+    /// Without this file nothing is dumped.
+    pub guard: PathBuf,
+    #[serde(default)]
+    pub stop: Option<Vec<String>>,
+    #[serde(default)]
+    pub load: Option<Vec<String>>,
+    #[serde(default)]
+    pub staging: Option<PathBuf>,
+    #[serde(default)]
+    pub verify: Option<Vec<String>>,
+    #[serde(default)]
+    pub scratch: Option<PathBuf>,
+}
+
+impl DumpConfig {
+    fn check(&self) -> Result<(), String> {
+        for (key, command) in [
+            ("command", Some(&self.command)),
+            ("stop", self.stop.as_ref()),
+            ("load", self.load.as_ref()),
+            ("verify", self.verify.as_ref()),
+        ] {
+            if command.is_some_and(|words| words.first().is_none_or(String::is_empty)) {
+                return Err(format!("dump.{key} is a list that begins with a program"));
+            }
+        }
+        for (key, path) in [
+            ("path", Some(&self.path)),
+            ("guard", Some(&self.guard)),
+            ("staging", self.staging.as_ref()),
+            ("scratch", self.scratch.as_ref()),
+        ] {
+            if path.is_some_and(|path| !is_plain_absolute(path)) {
+                return Err(format!("dump.{key} is an absolute path without `..`"));
+            }
+        }
+        // What is at `path` is removed before and after a dump.
+        if self.path.parent().is_none_or(|parent| parent.parent().is_none()) {
+            return Err("dump.path lies in a directory below `/`".to_owned());
+        }
+        if self.guard.starts_with(&self.path) {
+            return Err("dump.guard is not at or inside dump.path, which is removed".to_owned());
+        }
+        Ok(())
+    }
+}
+
+fn is_plain_absolute(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| c == std::path::Component::ParentDir)
 }
 
 impl SourceConfig {
+    /// The path this source is stored under: the tree, or the dump. A configuration that loaded has one of the two.
+    pub fn root(&self) -> &Path {
+        match (&self.dump, &self.path) {
+            (Some(dump), _) => &dump.path,
+            (None, Some(path)) => path,
+            (None, None) => Path::new(""),
+        }
+    }
+
     /// How this source is read, with the default of this system where the configuration says nothing.
     pub fn mode(&self) -> Mode {
         self.snapshot.unwrap_or_else(Mode::here)
@@ -341,13 +418,28 @@ impl Config {
             }
         }
         let mut seen = std::collections::BTreeSet::new();
+        let mut dumps: Vec<&Path> = Vec::new();
         for source in &self.source {
             check_name("source", &source.name)?;
             if !seen.insert(&source.name) {
                 return Err("two sources have the same name".to_owned());
             }
-            if !source.path.is_absolute() || source.path.components().any(|c| c == std::path::Component::ParentDir) {
+            if source.path.is_some() == source.dump.is_some() {
+                return Err("a source has `path` or `[source.dump]`, one of the two".to_owned());
+            }
+            if source.path.as_deref().is_some_and(|path| !is_plain_absolute(path)) {
                 return Err("a source's path is absolute and has no `..`".to_owned());
+            }
+            if let Some(dump) = &source.dump {
+                if source.snapshot.is_some() {
+                    return Err("a dump source takes no `snapshot` key".to_owned());
+                }
+                dump.check()?;
+                // Each removes what is at its path.
+                if dumps.iter().any(|other| other.starts_with(&dump.path) || dump.path.starts_with(other)) {
+                    return Err("two dump sources have paths that are not apart".to_owned());
+                }
+                dumps.push(&dump.path);
             }
         }
         if self.marker_dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
@@ -549,7 +641,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
         let ok = load("ledger = \"/x/l.prom\"\n[[source]]\nname = \"home\"\npath = \"/Users/a\"\n").unwrap().unwrap();
-        assert_eq!(ok.source("home").unwrap().path, Path::new("/Users/a"));
+        assert_eq!(ok.source("home").unwrap().root(), Path::new("/Users/a"));
         assert_eq!(ok.marker_dir(), Path::new("/x/markers"));
         assert_eq!(Config::default().marker_dir(), Path::new("/var/lib/p-reserve/markers"));
         let set = load("marker_dir = \"/m\"").unwrap().unwrap();
@@ -564,6 +656,39 @@ mod tests {
             "[[target]]\nname = \"t\"\nrepository = \"/r\"\npassword_file = \"/p\"\nlock_file = \"run/x.lock\"",
         ] {
             assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_hosts_file_with_a_whole_dump_table_loads_and_a_source_is_a_tree_or_a_dump_that_can_be_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        // the keys fundament renders, as the SPEC shows them
+        let dump = "[[source]]\nname = \"chat\"\n[source.dump]\ncommand = [\"fundament-zulip-dump\"]\ndirectory = true\n\
+                    path = \"/var/lib/fundament/dumps/chat.dump\"\n\
+                    guard = \"/var/lib/fundament/restore/chat.initialized\"\nstop = [\"fundament-zulip-guard\"]\n\
+                    load = [\"fundament-zulip-load\"]\nstaging = \"/var/lib/fundament/restore/chat.staging\"\n\
+                    verify = [\"pg_restore\", \"--list\", \"{path}/zulip-backup/database\"]\n\
+                    scratch = \"/var/lib/fundament/restore/chat.verify\"\n";
+        let config = load(dump).unwrap().unwrap();
+        let source = config.source("chat").unwrap();
+        assert_eq!(source.root(), Path::new("/var/lib/fundament/dumps/chat.dump"));
+        assert!(source.dump.as_ref().unwrap().directory);
+        let command = "command = [\"fundament-zulip-dump\"]";
+        let path = "path = \"/var/lib/fundament/dumps/chat.dump\"";
+        for bad in [
+            "[[source]]\nname = \"chat\"\n".to_owned(),
+            dump.replace("[source.dump]", "path = \"/srv\"\n[source.dump]"),
+            dump.replace("[source.dump]", "snapshot = \"never\"\n[source.dump]"),
+            dump.replace(command, "command = \"fundament-zulip-dump\""),
+            dump.replace(command, "command = []"),
+            dump.replace("guard = ", "# guard = "),
+            dump.replace(path, "path = \"dumps/chat.dump\""),
+            dump.replace(path, "path = \"/chat.dump\""),
+            dump.replace(path, "path = \"/var/lib/fundament/restore\""),
+            format!("{dump}{}", dump.replace("name = \"chat\"", "name = \"other\"")),
+        ] {
+            assert!(load(&bad).is_err(), "{bad}");
         }
     }
 

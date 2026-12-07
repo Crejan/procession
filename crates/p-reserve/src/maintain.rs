@@ -316,9 +316,13 @@ fn verify_pair(config: &Config, pair: &Pair, seed: u64) -> Tested {
         let source = config
             .source(&pair.source)
             .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
+        // A dump is gone once it is stored: there is nothing live to compare with.
+        if source.dump.is_some() {
+            return Ok(Verdict::Skipped("the restore test of a dump source is not built"));
+        }
         let (target, password) = target_of(config, &pair.target)?;
         let engine = crate::repo::engine(target, &password)?;
-        Ok(verify_source(engine.as_ref(), &source.name, &source.path, seed)?)
+        Ok(verify_source(engine.as_ref(), &source.name, source.root(), seed)?)
     };
     match attempt() {
         Ok(Verdict::Verified { snapshot, path, bytes }) => Tested::Verified { snapshot, path, bytes },
