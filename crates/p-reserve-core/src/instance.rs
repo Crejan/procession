@@ -15,6 +15,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
+use p_ermit::spawn::StdioOnly as _;
+
 use crate::dump::{make_private, remove_whatever_is_at};
 use crate::engine::{BrowseError, Engine, EngineError, NodeKind, RestoreSummary, Snapshot};
 use crate::outcome::Outcome;
@@ -167,12 +169,14 @@ pub(crate) fn step(
     };
     let mut child = Command::new(program);
     child.args(arguments).args(last).stdin(Stdio::null()).stdout(stdout);
-    let status = child.status().map_err(|e| InstanceError::Start(what, e))?;
+    let status = child.stdio_only().status().map_err(|e| InstanceError::Start(what, e))?;
     if status.success() { Ok(()) } else { Err(InstanceError::Step(what, status)) }
 }
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     #[test]
@@ -206,5 +210,15 @@ mod tests {
         let all = [snapshot("old", "chat"), snapshot("new", "chat"), snapshot("newest", "booking")];
         assert_eq!(latest_of(&all, "chat").map(|s| s.id.as_str()), Some("new"));
         assert_eq!(latest_of(&all, "cha"), None);
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let command = ["/bin/sh".to_owned(), "-c".to_owned(), leak.script(&report)];
+        step("restore", &command, None, Stdio::null()).unwrap();
+        assert_free(&report, "a declared command");
     }
 }

@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use p_ermit::spawn::StdioOnly as _;
 use serde_json::json;
 
 use crate::cli::{Done, Failure, client};
@@ -300,7 +301,7 @@ fn register_mcp(around: &Surroundings, say: &mut dyn FnMut(&str)) {
         .map(|word| outside::text(&word.to_string_lossy()))
         .collect();
     say(&format!("Registering pact with Claude Code, running: {}", line.join(" ")));
-    let status = Command::new(&claude).args(&args).stdin(Stdio::null()).status();
+    let status = Command::new(&claude).args(&args).stdin(Stdio::null()).stdio_only().status();
     if !status.is_ok_and(|status| status.success()) {
         say(&format!("That did not succeed. pledge is set up all the same; to register pact later, run: {MCP_LINE}"));
     }
@@ -311,4 +312,24 @@ fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).find(|program| {
         fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
+    use super::*;
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = crate::testing::TestDir::new("fd-claude");
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let claude = dir.path().join("claude");
+        fs::write(&claude, format!("#!/bin/sh\n{}", leak.script(&report))).expect("write");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let around = Surroundings { home: Some(dir.path().into()), path: Some(dir.path().into()) };
+        register_mcp(&around, &mut |_| ());
+        assert_free(&report, "claude");
+    }
 }

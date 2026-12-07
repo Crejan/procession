@@ -32,6 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use p_act::peer::Peer;
+use p_ermit::spawn::StdioOnly as _;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 
@@ -778,7 +779,7 @@ impl ChildHolder {
         let (listener, connection) = private_socket(sockets)?;
         let replies = connection.try_clone().map_err(Error::io("the connection to the key holder"))?;
         command.stdin(Stdio::from(OwnedFd::from(listener))).stdout(Stdio::null());
-        let child = command.spawn().map_err(Error::io(format!("starting {}", program.display())))?;
+        let child = command.stdio_only().spawn().map_err(Error::io(format!("starting {}", program.display())))?;
         // The command holds pledge's copy of the listener. While that is open, a holder that ends before it accepts
         // leaves the connection open, and pledge waits for a reply that never comes.
         drop(command);
@@ -1143,6 +1144,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::thread;
 
+    use p_ermit::spawn::leak::{Leak, assert_free};
     use ring::signature::{ED25519, UnparsedPublicKey};
 
     use super::*;
@@ -1442,5 +1444,17 @@ mod tests {
         for words in ["é".repeat(MAX_WORDS_CHARS + 1), String::new(), "two\nlines".into()] {
             assert!(matches!(sign(&words), Ending::Failed(Failure { reason: FailReason::Words, .. })), "{words:?}");
         }
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = TestDir::new("fd-holder");
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(leak.script(&report));
+        let mut client = ChildHolder::launch(command, Path::new("/bin/sh"), dir.path()).expect("started");
+        assert!(client.child.take().expect("a child").wait().expect("wait").success());
+        assert_free(&report, "the key holder");
     }
 }

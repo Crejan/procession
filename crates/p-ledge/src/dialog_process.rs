@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use p_ermit::spawn::StdioOnly as _;
+
 use crate::agent::wire::{Reader, put_string, put_u32};
 use crate::dialog::{Description, Dialogs, Outcome, Wait};
 use crate::policy::Admission;
@@ -272,7 +274,7 @@ impl ProcessDialogs {
         command.env_clear();
         #[cfg(test)]
         command.args(&self.arguments);
-        let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
+        let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).stdio_only().spawn() {
             Ok(child) => child,
             Err(e) => {
                 eprintln!("pledge: the dialog program {} cannot be started: {e}", self.program.display());
@@ -464,6 +466,8 @@ pub(crate) fn impatient(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::Path;
+
+    use p_ermit::spawn::leak::{Leak, assert_free};
 
     use super::*;
 
@@ -838,5 +842,17 @@ pub(crate) mod tests {
                 assert_eq!(first.join().expect("thread"), Outcome::Timeout);
             });
         }
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = crate::testing::TestDir::new("fd-dialog");
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let script: &'static str = Box::leak(leak.script(&report).into_boxed_str());
+        let dialogs = dialogs(Path::new("/bin/sh"), &["-c", script], GRACE);
+        let asked = dialogs.ask_request(&description("t"), &Wait::up_to(Duration::from_secs(20)));
+        assert_eq!(asked, Outcome::Unavailable);
+        assert_free(&report, "the dialog program");
     }
 }

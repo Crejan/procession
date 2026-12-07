@@ -15,6 +15,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
+use p_ermit::spawn::StdioOnly as _;
+
 use crate::lock::Locked;
 
 /// What is dumped, and where to.
@@ -159,7 +161,7 @@ fn produce(dump: &Dump<'_>) -> Result<(), DumpError> {
             Ok(())
         });
     }
-    let status = command.status().map_err(DumpError::Start)?;
+    let status = command.stdio_only().status().map_err(DumpError::Start)?;
     if !status.success() {
         return Err(DumpError::Failed(status));
     }
@@ -174,6 +176,8 @@ fn produce(dump: &Dump<'_>) -> Result<(), DumpError> {
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     fn sh(script: &str) -> Vec<String> {
@@ -263,5 +267,13 @@ mod tests {
         drop(held);
         // tried, not waited for: the lock is given up, whoever still holds a copy of the descriptor
         other.try_lock().unwrap();
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let w = world();
+        let leak = Leak::new();
+        w.take(&sh(&format!("{}echo data", leak.script(&w.ran))), false).unwrap();
+        assert_free(&w.ran, "a dump command");
     }
 }

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use p_ermit::spawn::StdioOnly as _;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 use crate::error::{Error, Result};
@@ -115,6 +116,7 @@ fn run(program: &str, args: &[&OsStr], wait: Duration) -> std::result::Result<Ra
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .stdio_only()
         .spawn()
         .map_err(|e| format!("{program} did not start: {e}"))?;
     let end = Instant::now() + wait;
@@ -357,6 +359,8 @@ pub(crate) fn words(site: &str, file: &Path, trust: Option<&str>, opened: Option
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     #[test]
@@ -386,5 +390,16 @@ mod tests {
         escape("a<b>&\"'", &mut out).expect("escaped");
         assert_eq!(out, "a&lt;b&gt;&amp;&quot;&apos;");
         assert!(escape("a\u{1}b", &mut out).is_err());
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = crate::testing::TestDir::new("fd-vpn");
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let script = leak.script(&report);
+        let ran = run("/bin/sh", &[OsStr::new("-c"), script.as_ref()], Duration::from_secs(20)).expect("ran");
+        assert!(ran.success, "{}", ran.said);
+        assert_free(&report, "security and open");
     }
 }

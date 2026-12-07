@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use p_ermit::spawn::StdioOnly as _;
+
 /// A wedged syslog socket must not hold the verb that reports on the host.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Where `logger` is looked for. Not `PATH`: this runs under sudo, and the
@@ -62,6 +64,7 @@ impl Audit for Syslog {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .stdio_only()
             .spawn()
             .map_err(|error| format!("cannot start logger: {error}"))?;
         let started = Instant::now();
@@ -185,6 +188,8 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     #[test]
@@ -233,5 +238,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("audit.log")).unwrap(), "one\ntwo\n");
         std::fs::create_dir(dir.join("dir")).unwrap();
         assert!(FileAudit(dir.join("dir")).write("x").is_err());
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let logger = dir.path().join("logger");
+        std::fs::write(&logger, format!("#!/bin/sh\n{}", leak.script(&report))).unwrap();
+        std::fs::set_permissions(&logger, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Syslog { logger: Some(logger), tag: "t", priority: "daemon.info" }.write("line").unwrap();
+        assert_free(&report, "logger");
     }
 }

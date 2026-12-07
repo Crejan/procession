@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+use p_ermit::spawn::StdioOnly as _;
+
 /// Where `ssh-keygen` is looked for: here and nowhere else.
 pub const KEYGEN_PATH: &str = "/usr/bin/ssh-keygen";
 
@@ -155,8 +157,8 @@ impl Keygen {
         &self.program
     }
 
-    /// A command for the program with the environment cleared to what it needs. The caller adds arguments and the
-    /// standard streams.
+    /// A command for the program with the environment cleared to what it needs, and no descriptor of this process
+    /// but the standard streams. The caller adds arguments and those streams.
     #[must_use]
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
@@ -167,7 +169,8 @@ impl Keygen {
             .env("LANG", "C")
             // A key that wants a passphrase must fail, not ask on a terminal: the "askpass program" is `false`.
             .env("SSH_ASKPASS", "false")
-            .env("SSH_ASKPASS_REQUIRE", "force");
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .stdio_only();
         command
     }
 
@@ -222,6 +225,7 @@ pub fn parse_version(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p_ermit::spawn::leak::{Leak, assert_free};
     use std::os::unix::fs::PermissionsExt;
 
     /// A temporary directory with mode 0755 set explicitly: what a directory is created with depends on the umask,
@@ -333,5 +337,17 @@ mod tests {
         with.push("SSH_AUTH_SOCK=/run/agent.sock".to_owned());
         with.sort();
         assert_eq!(seen(keygen.command_with_agent(Path::new("/run/agent.sock"))), with);
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = dir_0755();
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        // What `command` builds, for a shell in place of ssh-keygen; `command_with_agent` and every caller start there.
+        let shell = Keygen { program: "/bin/sh".into(), owner: Owner::Root };
+        let status = shell.command().arg("-c").arg(leak.script(&report)).status().unwrap();
+        assert!(status.success());
+        assert_free(&report, "ssh-keygen");
     }
 }

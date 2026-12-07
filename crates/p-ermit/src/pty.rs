@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::spawn::StdioOnly as _;
+
 /// What to start and how.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -308,7 +310,7 @@ impl Session {
         command.stdout(if options.stdout_pipe { Stdio::piped() } else { dup(&slave)? });
         command.stderr(if options.stderr_pipe { Stdio::piped() } else { dup(&slave)? });
         // SAFETY: the closure runs in the forked child before `exec` and uses only async-signal-safe calls (`setsid`,
-        // `ioctl`, `signal`, `sigemptyset`, `sigprocmask`, `sysconf`, `fcntl`); it allocates nothing.
+        // `ioctl`, `signal`, `sigemptyset`, `sigprocmask`); it allocates nothing.
         unsafe {
             command.pre_exec(|| {
                 // A session of its own, with the pty (already standard input) as its controlling terminal.
@@ -319,16 +321,12 @@ impl Session {
                 let mut set: libc::sigset_t = std::mem::zeroed();
                 libc::sigemptyset(&raw mut set);
                 libc::sigprocmask(libc::SIG_SETMASK, &raw const set, std::ptr::null_mut());
-                // Close-on-exec on everything above 2: a program this child starts cannot inherit the pty or a
-                // descriptor the runner leaked. (Not closed here: the descriptor `std` reports an `exec` failure on.)
-                let max = libc::sysconf(libc::_SC_OPEN_MAX).clamp(256, 65_536);
-                for fd in 3..max {
-                    libc::fcntl(fd as libc::c_int, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
                 Ok(())
             });
         }
-        let child = command.spawn()?;
+        // Close-on-exec on everything above 2: a program this child starts cannot inherit the pty or a descriptor the
+        // runner leaked.
+        let child = command.stdio_only().spawn()?;
         Ok(Session {
             child,
             master: Some(master),

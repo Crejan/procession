@@ -35,6 +35,10 @@ What may be trusted on a Unix system, checked the same way by every program that
   and preserve's snapshot helper). The calls into libxpc build for macOS only (`block2`, only there); the events, the
   connection and the requirement's text are on every system, so that what uses them is tested against a model.
 
+- **a program that is started** (`p_ermit::spawn::StdioOnly`): `command.stdio_only()` gives it descriptors 0 to 2 and no
+  other of this process, by marking every one above 2 close-on-exec in the child. On Apple targets `std` sets
+  close-on-exec on a new socket or pipe in a second call, so a spawn on another thread can pass it on otherwise.
+
 libc only by default (macOS adds `block2` for `p_ermit::xpc`). Unix only (except `text`, which is portable). Minimum Rust 1.91.
 
 ## Use

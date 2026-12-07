@@ -41,6 +41,7 @@ use futures_util::StreamExt;
 use openssh_sftp_client::error::SftpErrorKind;
 use openssh_sftp_client::fs::Fs;
 use openssh_sftp_client::{Error as ClientError, Sftp, SftpOptions as ClientOptions};
+use p_ermit::spawn::StdioOnly as _;
 use rustic_core::{
     ALL_FILE_TYPES, BytesList, ErrorKind, FileType, Id, ReadBackend, RusticError, RusticResult, WriteBackend,
 };
@@ -368,6 +369,7 @@ impl SftpBackend {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        command.as_std_mut().stdio_only();
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
@@ -794,6 +796,8 @@ impl Drop for SftpBackend {
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     fn options() -> SftpOptions {
@@ -876,5 +880,24 @@ mod tests {
         assert_eq!(classify("person@h: Permission denied (publickey)."), SftpFailure::Auth);
         assert_eq!(classify("ssh: connect to host h port 22: Connection refused"), SftpFailure::Unreachable);
         assert_eq!(classify("something else"), SftpFailure::Other);
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let ssh = dir.path().join("ssh");
+        std::fs::write(&ssh, format!("#!/bin/sh\n{}", leak.script(&report))).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (hosts, key) = (dir.path().join("known_hosts"), dir.path().join("key.pub"));
+        std::fs::write(&hosts, "").unwrap();
+        std::fs::write(&key, "").unwrap();
+        let mut o = SftpOptions::new("backup.example", 22, "person", "/srv/repo", hosts, key);
+        o.ssh_program = ssh;
+        // The stand-in speaks no SFTP and ends: the connection fails after it ran.
+        assert!(SftpBackend::connect(&o).is_err());
+        assert_free(&report, "ssh");
     }
 }

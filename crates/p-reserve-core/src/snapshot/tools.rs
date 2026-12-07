@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use p_ermit::spawn::StdioOnly as _;
+
 use super::helper::{Commands, Failure, is_date};
 use super::protocol::DATA_VOLUME;
 
@@ -65,6 +67,7 @@ fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<Ended, Failur
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .stdio_only()
         .spawn()
         .map_err(|e| Failure::new(format!("{} cannot be run: {e}", program.display())))?;
     let stdout = read_some(child.stdout.take().ok_or_else(|| Failure::new("no standard output"))?);
@@ -146,6 +149,8 @@ impl Commands for Tools {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     /// A script that stands in for a command: it appends its arguments and its whole environment to `log`, then
@@ -225,5 +230,16 @@ mod tests {
         let started = Instant::now();
         let ended = run(&slow, &[], Duration::from_millis(200));
         assert!(ended.is_err() && started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = tempfile::tempdir().expect("dir");
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        let script = leak.script(&report);
+        let ended = run(Path::new("/bin/sh"), &[OsStr::new("-c"), script.as_ref()], Duration::from_secs(20));
+        assert!(ended.expect("ran").success);
+        assert_free(&report, "a snapshot tool");
     }
 }

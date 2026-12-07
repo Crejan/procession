@@ -13,6 +13,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use p_ermit::spawn::StdioOnly as _;
+
 /// The machine's state, as far as the gates ask for it.
 pub trait Platform: Send + Sync {
     /// How long there has been no input from the person.
@@ -65,6 +67,7 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .stdio_only()
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
@@ -218,6 +221,8 @@ pub fn server_reachable(host: &str, port: u16) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use p_ermit::spawn::leak::{Leak, assert_free};
+
     use super::*;
 
     // The samples are written from the commands' documented and commonly seen output, not captured on a Mac.
@@ -292,5 +297,14 @@ mod tests {
             assert!(Instant::now() < deadline, "the closed port still answers");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report");
+        let leak = Leak::new();
+        assert!(output("/bin/sh", &["-c", &leak.script(&report)]).is_some());
+        assert_free(&report, "ioreg and pmset");
     }
 }
