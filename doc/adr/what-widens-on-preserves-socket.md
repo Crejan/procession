@@ -1,11 +1,21 @@
 ---
 id: what-widens-on-preserves-socket
 title: On preserve's socket only reading a repository's contents and setting a target widen; the first needs the person's yes on a Mac, the second takes the target from pledge, and the peer rule stays the daemon's own uid
-date: 2026-12-06
-status: proposed
+date: 2026-12-07
+status: accepted
 ---
 
 # On preserve's socket only reading a repository's contents and setting a target widen; the first needs the person's yes on a Mac, the second takes the target from pledge, and the peer rule stays the daemon's own uid
+
+Accepted on 2026-12-07 by the mayor, as working out requirement 8 of
+[`mac-apps-from-atticus-behind-the-sockets`](mac-apps-from-atticus-behind-the-sockets.md)
+with the answer of
+[`control-sock-client-holds-no-decision`](../../crates/p-ledge/adr/control-sock-client-holds-no-decision.md)
+and [`preserve-serves-only-its-own-uid`](../../crates/p-reserve/adr/preserve-serves-only-its-own-uid.md):
+reading a repository's contents on a Mac needs the person's yes (device owner
+authentication, one yes per connection for at most 30 minutes), a target
+comes from pledge, the peer rule stays the daemon's own uid, no restore over
+existing files.
 
 ## Context
 
@@ -26,8 +36,7 @@ other programs of the same user lack:
 
 - **Full Disk Access**, granted to preserve and checked before a run
   (`crates/p-reserve/SPEC.md:310`, `:341`;
-  `crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md:155-164`, a
-  draft). A daemon started by launchd is judged by macOS as itself, so it
+  `crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md:155-164`). A daemon started by launchd is judged by macOS as itself, so it
   reads what macOS shields (Mail, Messages, Safari, the protected folders)
   and copies it into the repository.
 - **The bound key**: pledge "recognises it by its code signature and offers
@@ -39,9 +48,9 @@ Any program of the person reaches preserve's socket. A request that hands that
 program a repository's contents, or that points preserve's copying at a place
 the program chooses, lets it use those two grants. So on a Mac the sentence of
 `preserve-serves-only-its-own-uid.md:29` is wrong; a correction is entered
-there. The draft of the helper names the same path as "left open, from
-accepted decisions" (`mac-snapshots-through-a-root-helper.md:279-283`); with
-requirement 8 accepted, it is not left open but needs a check.
+there. The helper's record, as drafted, named the same path as "left open,
+from accepted decisions"; with requirement 8 accepted, it is not left open
+but needs a check.
 
 The peer's code signature cannot be that check on preserve's socket: over a
 Unix socket the kernel gives no identity of the sender taken when it sent, so
@@ -53,13 +62,12 @@ settled the same question: what only takes something away needs no more than
 the socket, and what widens needs the person's yes in a dialog the client does
 not draw (`crates/p-ledge/adr/control-sock-client-holds-no-decision.md:33-41`).
 
-This record concerns preserve and pledge, so it lies in `doc/adr/`. The draft
-`a-mac-gets-its-backup-target-from-the-site-bundle` lets preserve's app hand
-the daemon a target's values over the socket
-(`doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md:177-181`) and
-accepts that another program of the person can hand it another target, since
-the bound key gives that target no login (`:306-312`). A target that is a
-local path needs no login; this record changes that step.
+This record concerns preserve and pledge, so it lies in `doc/adr/`. The
+backup target record, as drafted, let preserve's app hand the daemon a
+target's values over the socket (its setup step 7) and accepted that another
+program of the person can hand it another target, since the bound key gives
+that target no login. A target that is a local path needs no login; this
+record changed that step, and the backup target record was accepted with it.
 
 ## Decision
 
@@ -80,7 +88,7 @@ what that peer could not get or do as its user without preserve.
 | `backup`, `check`, `verify` | no | they do to the configured target what the schedule does; nothing comes back but codes and counts | none |
 | `cancel {job}` | no | it only ends something | none |
 | `prune` | no | it forgets only by the configured retention, then prunes (`crates/p-reserve/SPEC.md:283-284`), what the automatic retention after a backup does anyway (`:313`); the peer names no snapshot and no rule | none |
-| a changed retention rule | no, it only takes away | a shorter retention removes history; against a Mac that is taken over the history rests on the provider's snapshots of the account (`doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md:141-146`, a draft) | none; not a request in this version (point 6) |
+| a changed retention rule | no, it only takes away | a shorter retention removes history; against a Mac that is taken over the history rests on the provider's snapshots of the account (`doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md`, decision 6) | none; not a request in this version (point 6) |
 | a changed exclude rule | no | an added rule copies less, a removed one copies more to the same target; neither gives the peer a byte | none; the change is shown (point 6) |
 | a changed schedule | no | a stopped schedule ages the pair, which `health` reports | none |
 | `reprovision` | no | it initialises a repository only where it is proven absent (`crates/p-reserve/SPEC.md:285-286`, `:298`), at the configured target, and returns nothing | that proof, already the verb's |
@@ -95,7 +103,7 @@ only takes away needs no more than the socket); the judgement of each row is
 The peer rule stays as accepted: the uid read from the kernel at accept is the
 daemon's own (`crates/p-reserve/adr/preserve-serves-only-its-own-uid.md:20-23`).
 It does not change when pledge knows a program by its code signature
-(`crates/p-ledge/SPEC.md:1280`): preserve's socket admits and refuses by no
+(`crates/p-ledge/SPEC.md:233-278`, "Who a program is"): preserve's socket admits and refuses by no
 signature, because a Unix socket carries none soundly (Context). Nothing on
 this socket rests on a signature; what widens rests on point 3 or point 5.
 *Works out* `preserve-serves-only-its-own-uid.md:20-23` and
@@ -104,7 +112,7 @@ recognition does not enter this socket is *new*.
 
 Until pledge knows a program by its code signature, pledge offers preserve no
 bound key and admits it to no command of `control.sock`
-(`crates/p-ledge/SPEC.md:822-825`, `:1280`). In that time a Mac's target is
+(`crates/p-ledge/SPEC.md:885-905`, `:275-277`). In that time a Mac's target is
 only what the person writes into preserve's configuration
 (`crates/p-reserve/SPEC.md:248-252`), and point 5's request answers
 `unsupported`. Point 3 holds from the first build on a Mac, because Full Disk
@@ -160,11 +168,11 @@ hand after a restore beside it. *Works out* `SPEC.md:253-256`.
 1. **No request carries a target's values.** No request of the socket adds a
    target or changes a target's `repository`, host, user, path, port, host
    key or password file. *New*; replaces step 7 of the setup flow in
-   `doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md:177-181`,
-   where the app hands the values.
+   `doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md`, where the
+   app handed the values.
 2. **One request without values: `target.from-site`.** The daemon itself asks
    pledge `backup.target` on `control.sock`
-   (`a-mac-gets-its-backup-target-from-the-site-bundle.md:116-123`) and takes
+   (`a-mac-gets-its-backup-target-from-the-site-bundle.md`, decision 3) and takes
    what pledge kept from the tagged bundle. preserve keeps no copy of those
    values: it asks pledge again before each run, so a setup again reaches
    the next run and nothing a program of the person writes is used in their
@@ -173,7 +181,7 @@ hand after a restore beside it. *Works out* `SPEC.md:253-256`.
 3. **The peer rule on `control.sock` widens for the daemon by that command.**
    The daemon, as preserve's app already is, is admitted for `backup.target`
    only. It reads what the site sent and widens nothing, as the backup target
-   draft judges for the app (`:125-133`). *Works out* that point.
+   record judges for the app (its decision 4). *Works out* that point.
 4. **Targets the person writes** stay in preserve's configuration
    (`crates/p-reserve/SPEC.md:248-252`), read under its owner and mode rules
    (`:180-185`); the socket only lists them.
@@ -192,9 +200,9 @@ hand after a restore beside it. *Works out* `SPEC.md:253-256`.
   (`mac-apps-from-atticus-behind-the-sockets.md:41-43`, `:53-54`); the time
   of the last change is *new*.
 
-### What the page gains when this record is accepted
+### What the page gains with this record
 
-In `crates/p-reserve/doc/socket-protocol.md`, by a correction with the date:
+Entered on acceptance in `crates/p-reserve/doc/socket-protocol.md`, with the date:
 under "Transport", after the peer, a paragraph "What widens" that points to
 this record and names the requests of point 3 and point 5; under "No
 questions", the question of point 3 and `decline {question}`; under "Paths
@@ -233,20 +241,19 @@ property, date, commit, macOS version and result.
 - A Mac backs up to the site's target only while pledge runs and keeps the
   bundle's `backup`; a run without it is `failed` with pledge's code as its
   cause.
-- Left open, not widened here: preserve's configuration is a file of the
-  person on a workstation (`crates/p-reserve/SPEC.md:180-185`), so a program
-  of the person can write a target into it without the socket, and on a Mac
-  preserve then copies what Full Disk Access shields to it. That is a file
-  alone, the question pledge answered for its own files
-  (`crates/p-ledge/adr/pledge-state-files-against-a-file-alone-widens-nothing.md`);
-  for preserve it goes to the mayor as a further question.
-- Left open: how pledge knows preserve on `agent.sock`, where the peer is the
-  `ssh` preserve starts, is pledge's open work (`crates/p-ledge/SPEC.md:1280`);
-  this record only takes the bound key as pledge's SPEC states it.
-- When this record is accepted: the helper draft's bullet at
-  `mac-snapshots-through-a-root-helper.md:279-283` is replaced by a pointer
-  here, and the backup target draft's step 7 (`:177-181`) and its bullet
-  "Within the person's own user" (`:306-312`) by point 5.
+- Not decided here: preserve's configuration is a file of the person on a
+  workstation (`crates/p-reserve/SPEC.md:180-185`), so a program of the
+  person can write a target into it without the socket. The draft
+  [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../../crates/p-reserve/adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md)
+  answers it.
+- Not decided here: how pledge knows preserve when the peer of `agent.sock`
+  is the `ssh` preserve starts. The draft
+  [`preserves-bound-key-only-over-xpc`](preserves-bound-key-only-over-xpc.md)
+  answers it.
+- Entered on acceptance: the helper record's bullet on what any program of
+  the person reads through preserve points here, and the backup target
+  record's step 7 and its bullet "Within the person's own user" are replaced
+  by point 5.
 - No question to the operator. Every point works out requirement 8, which
   the owner accepted, with the answer pledge's socket already gives. The one
   choice the operator would own is the other way: to accept that any program

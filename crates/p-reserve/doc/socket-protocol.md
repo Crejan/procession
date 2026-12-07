@@ -5,8 +5,9 @@
 How a front end (the command line, `preserve-gui`, a later web view) talks to
 `preserve serve`: the transport, the messages, state and events, jobs, and
 whose paths are named. The decisions are
-`preserve-jobs-outlive-their-connection` and
-`preserve-serves-only-its-own-uid`.
+`preserve-jobs-outlive-their-connection`,
+`preserve-serves-only-its-own-uid` and, since 2026-12-07,
+[`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md).
 
 ## Transport
 
@@ -19,6 +20,15 @@ whose paths are named. The decisions are
   (also reachable as `p_act::peer`); no copy of the lookup. A peer whose
   credentials cannot be read is dropped, told nothing, and the throttled log
   line is the lookup's.
+- **What widens** (since 2026-12-07,
+  [`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md)):
+  on macOS, preserve carries Full Disk Access and reaches its repository with
+  a key no other program of the person gets, so the peer rule alone is not
+  enough there. `ls`, `stat`, `find`, `read` and `restore` wait for the
+  person's yes (below, "Questions"); no request carries a target's values,
+  and the one request about a target is `target.from-site`, which takes the
+  site's target from pledge. Nothing on this socket rests on a peer's code
+  signature. On Linux nothing is asked.
 - **Framing**: one JSON object per line, UTF-8, ended by `\n`, read with
   `p_act::exchange::LineBuffer::with_limit`: a request at most 64 KiB, an
   answer or an event at most 1 MiB. A longer line ends the connection
@@ -37,7 +47,8 @@ The daemon sends:
   answer. The codes are a closed list: the outcomes by name (`no-repository`,
   `locked`, `wrong-password`, `timed-out`, `failed`), and `bad-request`,
   `unsupported`, `not-found`, `busy` (with the job that holds it),
-  `too-large`, `refused` (a rule said no), `shutting-down`.
+  `too-large`, `refused` (a rule said no, or the person did not say yes),
+  `no-backup` (pledge keeps no target from the site), `shutting-down`.
 - `event`: `{"type":"event","subscription":"<id>","seq":n,"topic":"...", ...}`.
 
 **No engine text on the wire.** There is no `detail`: the engine's own words
@@ -62,14 +73,23 @@ keeps `schema_version`; one that removes or reinterprets a member bumps it.
 **`hello`** is the first message from each side. The client gives its name and
 `schema_version`; the daemon answers with its `schema_version`, its version
 and `can`, the list of what this daemon does (`browse`, `restore`, `backup`,
-`prune`, `check`, `verify`, `excludes`, `schedule`, `jobs`, ...). A front end
-hides what is not listed. A version the daemon does not speak gets
+`prune`, `check`, `verify`, `excludes`, `schedule`, `jobs`, `target-from-site`,
+...). A front end hides what is not listed. A version the daemon does not speak gets
 `error unsupported`, then the close.
 
-**No questions.** The daemon asks the user nothing: the repository password
-comes from a file or the platform's secret store, and an SSH key's approval is
-p-ledge's. A question, if one is ever needed, takes p-ledge's shape: an event
-with an identifier, labelled fields and a deadline, closed with a reason.
+**Questions** (since 2026-12-07; point 3 of the record). The repository
+password comes from a file or the platform's secret store, and an SSH key's
+approval is p-ledge's. The one question is on macOS: the first `ls`, `stat`,
+`find`, `read` or `restore` on a connection waits while the daemon asks macOS
+for the device owner's authentication (Touch ID or the login password), with
+a fixed reason that names what is asked and the targets; macOS draws it, no
+front end does. The yes holds for that connection until it closes, and at
+most 30 minutes. Every front end sees the question as an event: an
+identifier, labelled fields (`asks`: `browse`; `targets`), a deadline of 60
+seconds, closed with a reason (`approved`, `declined`, `timed-out`,
+`connection-closed`). A front end may send `decline {question}`; no request
+approves. A declined or timed-out question ends the waiting request with
+`refused`.
 
 ## Reading: state first, then events
 
@@ -79,7 +99,13 @@ with an identifier, labelled fields and a deadline, closed with a reason.
   unreadable count, reasons as codes), running and recent jobs, the schedule,
   and `seq`, the number of the last event reflected in it.
 - `health`: the same health as `preserve health`, its exit code included.
-- `targets`, `sources`, `jobs`, `job {job}`: one list per noun.
+- `targets`, `sources`, `jobs`, `job {job}`: one list per noun. `targets`
+  only lists; no request adds a target or changes a target's values.
+- `target.from-site`, no arguments: the daemon asks pledge `backup.target`
+  on pledge's `control.sock` and takes the site's target; it keeps no copy
+  of the values and asks pledge again before each run. It answers
+  `no-backup` where pledge keeps none, and `unsupported` until pledge admits
+  the daemon.
 - `subscribe {topics:[...]}`, topics `jobs`, `health`, `targets`, `schedule`.
   The answer carries the current `seq`; each later event carries `seq` one
   higher, so a client that asked for `status` ignores older events and sees a
@@ -152,8 +178,10 @@ the whole job, at most 4 per second per job.
 
 A restore `destination`, an exclude rule and a source are paths on the
 daemon's machine. A front end names them; it does not read or write them. A
-`restore` destination must be absolute and must not exist unless `overwrite`
-is given; the daemon applies the same checks as the command line. The
+`restore` destination must be absolute and must not exist (a file) or must
+not exist or be empty (a directory); there is no `overwrite`. The daemon
+applies the same checks as the command line (`SPEC.md`: a restore never
+overwrites or deletes). The
 exclude rules of a source, the prune marker and the schedule are nouns the
 daemon owns; their names are set when their unit is built. Until then the
 daemon does not list them in `can`, and no front end reads a file instead.

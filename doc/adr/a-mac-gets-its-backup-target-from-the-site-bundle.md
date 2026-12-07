@@ -1,11 +1,21 @@
 ---
 id: a-mac-gets-its-backup-target-from-the-site-bundle
 title: A Mac gets its backup target from the site bundle; pledge keeps it and preserve's app reads it from control.sock
-date: 2026-12-06
-status: proposed
+date: 2026-12-07
+status: accepted
 ---
 
 # A Mac gets its backup target from the site bundle; pledge keeps it and preserve's app reads it from control.sock
+
+Accepted on 2026-12-07 by the mayor, as working out dai's decision on
+off-site backup (dai `main/doc/decisions.md:21`),
+[`mac-apps-from-atticus-behind-the-sockets`](mac-apps-from-atticus-behind-the-sockets.md)
+and `crates/p-ledge/SPEC.md` sections 2 and 9: with the host key line in the
+object and the two freshness limits travelling in it. Step 7 of the setup is
+replaced by point 5 of
+[`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md) (a
+target comes from pledge, never from the peer). Setup step 6 holds the
+operator's answer of 2026-12-06.
 
 Sources are `path:line` on procession `agent/main` at `8c4ffc0`, fundament
 `agent/main` at `1c9ada12` and dai `agent/main` at `c6c05e8`; a path of
@@ -125,7 +135,9 @@ per source on the provider" (dai `main/backups.yml:13-16`); the provider is a
 4. **The peer rule widens by this one command.** New; it widens the rule of
    `doc/adr/mac-apps-from-atticus-behind-the-sockets.md:33-35`, which was the
    designer's part (`:28`). preserve's app is admitted on `control.sock` for
-   exactly `keys.create` of a bound key, `keys.list` and `backup.target`.
+   exactly `keys.create` of a bound key, `keys.list`, `status` and
+   `backup.target`, and the daemon (`de.c-it-work.procession.preserve`) for
+   `backup.target` only (point 5.3 of `what-widens-on-preserves-socket`).
    `backup.target` reads what the site sent the person and widens nothing, so
    it needs no check beyond the peer's code signature; what widens (making
    the bound key) keeps pledge's presence check (requirement 8, `:55-56`).
@@ -165,20 +177,18 @@ per source on the provider" (dai `main/backups.yml:13-16`); the provider is a
       source and writes it to its `password_file`, exactly 0600
       (`crates/p-reserve/SPEC.md:250-252`); never into the bundle, a
       configuration, an argument or a record. Then it shows it once, for
-      the person's password manager, and keeps no other copy. **This step is
-      the one place the operator's answer to "who holds a copy of a Mac's
-      repository password" changes.** With "the person only" it stands as
-      written. With "a copy in the site's store as well" it adds: the app
-      shows it once more for an administrator, who enters it at once into the
-      site's store by a named hand step of fundament, in the slot
-      `person/<login>/backup-password` (fundament's slot names,
-      `doc/operate/add-person.md:26`); the person confirms, and nothing else
-      changes. With "neither" the showing is dropped.
-   7. The app hands preserve the target (`backup.host`, `port`, `user`,
-      `path`, `host_key`, the two limits) over preserve's socket; preserve
-      writes it into its own configuration. A target gains a member for the
-      host key, which preserve's SFTP backend writes into a `known_hosts` of
-      its own with strict checking (`crates/p-reserve/SPEC.md:426-428`).
+      the person's password manager, and keeps no other copy. Decided by the
+      operator on 2026-12-06, verbatim: "a. Only the person holds the
+      repository password of a Mac's backup, in the person's own password
+      manager; no copy in dai's secret store. The setup shows it once for
+      that." There is no copy in a site's store and no hand step for one.
+   7. The app asks the daemon `target.from-site`; the daemon itself asks
+      pledge `backup.target` and takes the values from pledge before each
+      run, never from the app or another peer (point 5 of
+      [`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md),
+      which replaces this step as drafted). preserve's SFTP backend writes
+      the host key into a `known_hosts` of its own with strict checking
+      (`p_reserve_core::sftp::SftpBackend`, built since).
    8. The first backup: `reprovision` initialises the repository only where
       it is proven absent (`crates/p-reserve/SPEC.md:298-299`), then a run.
       Until the key is installed the login fails, and the app says it waits
@@ -268,8 +278,9 @@ first backup and restore.
    per command and peer itself is the cut's piece of `control.sock`'s
    requirements; it names three commands for preserve's app.
 3. **fundament**: What the site delivers 1 to 4, in its own repository.
-4. **preserve**: a target's host key member and the SFTP backend that pins it
-   (the cut's piece 10), and taking a target over its socket.
+4. **preserve**: the site's target through `target.from-site`, its values
+   from pledge before each run, and the SFTP backend that pins its host key
+   (the cut's piece 10).
 5. **preserve's app**: the setup flow of point 7 (the cut's piece 22).
 6. **dai**: its model's rows for the persons' Macs, the host key line, the
    limits and the provider's snapshot retention.
@@ -278,12 +289,10 @@ first backup and restore.
 
 - A site's value reaches a Mac only through the tagged bundle; a new target
   needs a new invitation (an invite and a setup again), as a new VPN does.
-- When this record is accepted, the apps record needs, under
-  `## Corrections`: "`:33-35` names `keys.create` of a bound key and
-  `keys.list` as all preserve's app may ask of `control.sock`; since
-  `a-mac-gets-its-backup-target-from-the-site-bundle` it is also
-  `backup.target`." The same sentence changes in
-  `crates/p-ledge/SPEC.md:822-825`.
+- Entered on acceptance: the apps record's `## Corrections` names
+  `backup.target` (and `status`) beside `keys.create` of a bound key and
+  `keys.list`, and `crates/p-ledge/SPEC.md` section 7 ("The rule per command
+  and peer") names it for preserve's app and its daemon.
 - `crates/p-reserve/SPEC.md:473` (the profile format) is answered for a
   site's Mac; a Mac without a site still has none.
 
@@ -303,11 +312,10 @@ first backup and restore.
   login create a confined account with a quota and write its authorized keys
   is not verified; where it does not, What the site delivers 2 and 3 are
   named hand steps.
-- **Within the person's own user**, a process that is not the signed app can
-  talk to preserve's socket, which serves its own user
-  (`crates/p-reserve/adr/preserve-serves-only-its-own-uid.md`), and hand
-  preserve another target. It gets no login: the bound key signs only for
-  its program and its login (`crates/p-ledge/SPEC.md:67`, `:200`), fixed by
-  the host key's fingerprint. Accepted here; such a process can read the
-  person's files anyway.
+- **Within the person's own user**, a process that is not the signed app
+  cannot hand preserve a target over its socket: no request carries a
+  target's values (point 5 of
+  [`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md)).
+  A target written into preserve's configuration is the draft
+  [`on-a-mac-preserve-backs-up-only-to-the-sites-target`](../../crates/p-reserve/adr/on-a-mac-preserve-backs-up-only-to-the-sites-target.md).
 - **The cost** of an account per person at the provider is the site's.

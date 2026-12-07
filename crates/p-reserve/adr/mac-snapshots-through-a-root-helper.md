@@ -1,11 +1,20 @@
 ---
 id: mac-snapshots-through-a-root-helper
 title: On macOS a root helper, reached over XPC by the signed preserve only, takes, mounts and removes APFS snapshots; preserve carries Full Disk Access and checks it before a run
-date: 2026-12-06
-status: proposed
+date: 2026-12-07
+status: accepted
 ---
 
 # On macOS a root helper, reached over XPC by the signed preserve only, takes, mounts and removes APFS snapshots; preserve carries Full Disk Access and checks it before a run
+
+Accepted on 2026-12-07 by the mayor, as working out
+[`mac-holder-binds-each-request-to-pledge`](../../p-ledge/adr/mac-holder-binds-each-request-to-pledge.md)
+(XPC with a code signing requirement, the operator's choice for the same
+finding), [`preserve-serves-only-its-own-uid`](preserve-serves-only-its-own-uid.md)
+and requirement 8 of
+[`mac-apps-from-atticus-behind-the-sockets`](../../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md):
+XPC in place of the Unix socket of the cut, `tmutil`, and no Apple snapshot
+entitlement.
 
 ## Context
 
@@ -270,17 +279,18 @@ none has run.
 ## Consequences
 
 - The question of `SPEC.md:468-469` and `crates/p-ledge/SPEC.md:1250-1251` is
-  answered; both lines can say so once this record is accepted.
-- The helper waits on no work of pledge's; preserve's bound key still waits on
-  pledge knowing a program by its signature.
+  answered; both lines say so since this record was accepted.
+- The helper waits on no work of pledge's. How pledge offers preserve its
+  bound key is the draft
+  [`preserves-bound-key-only-over-xpc`](../../../doc/adr/preserves-bound-key-only-over-xpc.md).
 - A person grants Full Disk Access once to preserve, perhaps once to the
   helper (H3). A managed Mac can grant it by a profile; whether the Macs of a
   site get it that way is the site's question, not this record's.
-- Left open, from accepted decisions, not widened here: preserve has Full
-  Disk Access and serves every program of the person over its own socket
-  (`preserve-serves-only-its-own-uid`), and a restore writes where the client
-  names. So any program of the person can, through preserve, read what Full
-  Disk Access shields. The helper adds no path beyond that one.
+- What any program of the person could read through preserve's own socket,
+  which carries Full Disk Access, is answered by
+  [`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md)
+  (accepted on 2026-12-07): reading a repository's contents on a Mac needs the
+  person's yes. The helper adds no path beyond that one.
 - Snapshots by `tmutil` are named like Time Machine's and macOS may thin them
   under low space; a hold whose snapshot vanished fails its run with a code,
   and the next run takes a new one.

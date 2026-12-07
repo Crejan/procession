@@ -874,8 +874,10 @@ limit, the directory and `--socket-dir`.
   every SSH client works unchanged. `control.sock` is for pledge's own
   command line and desktop app, checked by code signature; it has a rule per
   command and peer, by which p-reserve's Mac app is admitted for exactly
-  `keys.create` of a bound key and `keys.list` (ADR
-  `mac-apps-from-atticus-behind-the-sockets`; below). `service.sock`
+  `keys.create` of a bound key, `keys.list`, `status` and, once built,
+  `backup.target`, and the p-reserve daemon for `backup.target` only (ADRs
+  `mac-apps-from-atticus-behind-the-sockets` with its correction,
+  `a-mac-gets-its-backup-target-from-the-site-bundle`; below). `service.sock`
   takes requests from services on the same machine, in the broker's place;
   it exists for stage 1 and for a machine without a site. **All three drop a
   connection whose peer credentials cannot be read**: no request is handled
@@ -898,6 +900,10 @@ limit, the directory and `--socket-dir`.
   may call every command; `de.c-it-work.procession.preserve.app` may call `status`, `keys.list` and
   `keys.create` of a bound key whose program is `signed:<team>:de.c-it-work.procession.preserve`,
   and every other command, and every other `keys.create`, is `refused` before anything is asked.
+  Not built: `backup.target` for `de.c-it-work.procession.preserve.app`, and for
+  `de.c-it-work.procession.preserve` (the daemon and its command line) `backup.target` and no
+  other command (ADRs `a-mac-gets-its-backup-target-from-the-site-bundle`, point 4, and
+  `what-widens-on-preserves-socket`, point 5).
   Any other connection is dropped like one whose peer credentials cannot be read: one throttled
   line on the standard error, nothing told to the peer. A bound key is made for a name that a
   signature gives and for no path.
@@ -1454,8 +1460,12 @@ involved.
   login to the repository server only.
 - Setup stays one flow in p-reserve's desktop app: create the bound key
   (pledge), show its public part for the server, run the first backup.
-- Open on p-reserve's side: its part that takes snapshots runs as root, and
-  how that part reaches a socket in the person's session.
+- p-reserve's part that takes snapshots runs as root, a helper reached over
+  XPC by the signed preserve only (ADR `mac-snapshots-through-a-root-helper`
+  of p-reserve); it reaches no socket of pledge.
+- A Mac's backup target comes from the site bundle: pledge keeps its
+  `backup` object and answers `backup.target` (ADR
+  `a-mac-gets-its-backup-target-from-the-site-bundle`; not built).
 
 ## 10. Order of work
 

@@ -71,3 +71,16 @@ Decided on 2026-11-18 (the owner for the two apps; the designer for the rest):
   possible.
 - One menu bar item and one install are given up; the second target can still
   present itself inside the first later.
+
+## Corrections
+
+- 2026-12-07: under Decision, the first bullet names `keys.create` of a bound
+  key and `keys.list` as all preserve's app may ask of pledge's
+  `control.sock`. Since
+  [`a-mac-gets-its-backup-target-from-the-site-bundle`](a-mac-gets-its-backup-target-from-the-site-bundle.md)
+  (accepted 2026-12-07) it is also `backup.target`, and `status` with only
+  the version, the release, the commit and the protocol (requirement 9;
+  `crates/p-ledge/SPEC.md` section 7, "The rule per command and peer"). The
+  preserve daemon itself is admitted for `backup.target` only
+  ([`what-widens-on-preserves-socket`](what-widens-on-preserves-socket.md),
+  point 5). The decision is unchanged.

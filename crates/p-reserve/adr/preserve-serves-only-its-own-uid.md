@@ -40,3 +40,7 @@ alone; a uid read from the kernel needs no signature.
   repository's contents or points preserve at a target the peer names widens
   what that peer can do. The draft `what-widens-on-preserves-socket` in
   `doc/adr/` names those requests and their checks. The decision is unchanged.
+- 2026-12-07: the draft named in the entry above is accepted as
+  [`what-widens-on-preserves-socket`](../../../doc/adr/what-widens-on-preserves-socket.md):
+  on a Mac reading a repository's contents needs the person's yes, and a
+  target comes from pledge, never from the peer. The decision is unchanged.

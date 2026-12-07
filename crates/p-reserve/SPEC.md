@@ -531,12 +531,18 @@ Steps 1 and 2 are days, not weeks, and either can end the plan as written.
   the Linux desktop is decided later; `p-reserve-gui` has no code.
 - Decided: a host runs one-shot verbs from systemd timers; the daemon is for
   where something stays open. The CLI works fully without a daemon.
-- Privilege on macOS: which part runs as root (snapshots), which as the user
-  (Keychain, the agent socket), and how they talk.
+- Decided on 2026-12-07: privilege on macOS. A root helper reached over XPC
+  by the signed preserve only takes, mounts and removes APFS snapshots;
+  preserve runs as the user with Full Disk Access
+  ([the ADR](adr/mac-snapshots-through-a-root-helper.md)). What widens on
+  preserve's socket on a Mac and its checks:
+  [the ADR](../../doc/adr/what-widens-on-preserves-socket.md).
 - Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
   from one Swift code base
   ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
 - The profile format: `.attic` as it is, or a new one that reads `.attic`.
+  For a site's Mac it is answered: the target comes from the site bundle
+  through pledge ([the ADR](../../doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md)).
 - The name of the product a user sees. `preserve` is the binary; an app may
   carry another.
 - Whether p-reserve is published on crates.io like its siblings. The crates
