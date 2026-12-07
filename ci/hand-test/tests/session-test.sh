@@ -28,7 +28,8 @@ mkdir -p "$REPO/ci/hand-test" "$STUBS" "$T/tmp" || exit 2
 cp "$ROOT/ci/hand-test/session.sh" "$REPO/ci/hand-test/"
 PH=$REPO/crates/p-ledge/mac/hand-test RH=$REPO/crates/p-reserve/mac/hand-test
 mkdir -p "$PH" "$RH" "$REPO/crates/p-ledge/mac/dialog/window" "$REPO/crates/p-ledge/mac/src" "$REPO/crates/p-ledge/src" \
-  "$REPO/crates/p-ledge/doc" "$REPO/crates/p-reserve-core/src" "$REPO/ci/package" || exit 2
+  "$REPO/crates/p-ledge/doc" "$REPO/crates/p-reserve-core/src" "$REPO/ci/package" "$REPO/mac/apps/Sources/AppFrame" || exit 2
+echo one > "$REPO/mac/apps/Sources/AppFrame/Frame.swift"
 cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$ROOT/crates/p-ledge/mac/hand-test/bundle-facts.pl" "$PH/"
 echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 echo one > "$REPO/crates/p-ledge/mac/src/Holder.swift"
@@ -79,6 +80,9 @@ case $me in
     four=''
     [ "$phase" != check ] || four='== step 4: x'
     printf '+ git -C x rev-parse HEAD\n%s\n%s\n== summary, step by step\n%s\n' "$head" "$four" 'every step as expected or to see' > "$R/$me-$stamp-$phase.log" ;;
+  app)
+    if [ "$undo" = 1 ]; then rm -f "$R/pledge-app.state"; exit 0; fi
+    printf 'part: %s\nthis record is for the commit %s\n== summary, step by step\nevery step as expected or to see\n' "$phase" "$head" > "$R/pledge-app-$stamp-$phase.log" ;;
   pty) printf 'HEAD: %s\n== summary\n%s\n' "$head" "$good" > "$R/pty-$stamp.log" ;;
   bound)
     if [ "$undo" = 1 ]; then [ -e "$HOME/dirs-stay" ] || rm -rf "${TMPDIR:?}/pledge-bound-hand-test"; exit 0; fi
@@ -101,7 +105,7 @@ STUB
 # asks git for.
 cp "$STUBS/part.sh" "$REPO/ci/stand-in.sh"
 part() { printf '#!/bin/sh\nexec sh "%s" %s "$@"\n' "$REPO/ci/stand-in.sh" "$2" > "$1"; }
-for name in package setup window identity control; do part "$PH/$name-run.sh" "$name"; done
+for name in package setup window identity control app; do part "$PH/$name-run.sh" "$name"; done
 part "$PH/run.sh" run
 part "$REPO/ci/hand-test/pty-check.sh" pty
 part "$RH/helper-run.sh" helper
@@ -117,7 +121,7 @@ g init -q . && commit one || exit 2
 mkdir "$STUBS/bin" || exit 2
 tool() { printf '#!/bin/sh\n%s\n' "$2" > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/$1"; }
 for name in cargo make; do tool "$name" "echo \"$name \$*\" >> \"\$CALLS\""; done
-for name in swiftc codesign; do tool "$name" 'exit 0'; done
+for name in swiftc codesign swift pbcopy pbpaste; do tool "$name" 'exit 0'; done
 tool sudo 'echo "sudo $*" >> "$CALLS"'
 tool pgrep 'exit 1'
 tool security 'if [ "$1" = cms ]; then
@@ -174,7 +178,8 @@ check "a first session goes through" '[ "$RC" = 0 ] || { cat "$T/out"; false; }'
 check "what needs nobody, then the person's block in the designer's order, then the checks" \
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "setup --tag release-test --bundle" \
-    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "identity --phase check" "control --phase check"'
+    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "app --phase look" "package --phase remove" "identity --phase check" "control --phase check"'
+check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
 check "the second candidate's parts are not run" '! ran helper sftp bound'
 check "the record is the last line, and has the parts' results" \
@@ -212,7 +217,7 @@ commit rules
 session "$T/yes"
 check "a changed rule runs control alone: no package, no sudo, no window" \
   '[ "$RC" = 0 ] && order "control --phase build" "control --phase sign" "control --phase check" \
-    && ! ran package sudo window setup identity run || { cat "$T/out" "$CALLS"; false; }'
+    && ! ran package sudo window setup identity run app || { cat "$T/out" "$CALLS"; false; }'
 echo two > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 commit window
 session "$T/yes" --list
@@ -220,6 +225,11 @@ check "a changed window owes its looks, and the setup and approval that show it"
   'grep -q "owed     the window as a person sees it" "$T/out" && grep -q "owed     the window and the system" "$T/out" \
     && grep -q "covered  who a program is" "$T/out" && grep -q "covered  install and removal" "$T/out"'
 check "--list calls nothing and writes no record" '[ ! -s "$CALLS" ]'
+echo two > "$REPO/mac/apps/Sources/AppFrame/Frame.swift"
+commit frame
+session "$T/yes" --list
+check "a changed frame of the app owes its two properties and no other of the app's code" \
+  'grep -q "owed     pledge.s app compiles on a Mac" "$T/out" && grep -q "owed     pledge.s app as a person" "$T/out" && grep -q "covered  who a program is" "$T/out"'
 
 # -- keys that stay keep the package ------------------------------------------------------------------------------------------------
 fresh
@@ -345,7 +355,7 @@ PL=crates/p-ledge/mac/hand-test PR=crates/p-reserve/mac/hand-test
 for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile --undo" "$PL/setup-run.sh --tag --bundle --undo" \
   "$PL/run.sh --installed --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
   "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
-  "$PL/bound-run.sh --team --identity --target-dir --log --undo" \
+  "$PL/bound-run.sh --team --identity --target-dir --log --undo" "$PL/app-run.sh --phase --target-dir --undo" \
   "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo" \
   "$PR/first-backup-run.sh --only --team --identity --target-dir --undo"; do
   script=${pair%% *}
@@ -362,6 +372,10 @@ for script in "$PL/package-run.sh" "$PL/setup-run.sh"; do
 done
 writes "$PL/package-run.sh" 'part: $PHASE'
 writes "$PL/package-run.sh" "INSTALLED"
+writes "$PL/app-run.sh" 'say "part: $PHASE"'
+writes "$PL/app-run.sh" "this record is for the commit "
+writes "$PL/app-run.sh" "every step as expected or to see"
+writes "$PL/app-run.sh" 'STATE=$RECORDS/pledge-app.state'
 writes "$PL/run.sh" "commit of the run (HEAD): "
 writes "$PL/run.sh" "differences: "
 writes "$PL/window-run.sh" 'rev-parse HEAD'

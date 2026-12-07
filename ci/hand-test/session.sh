@@ -30,8 +30,9 @@
 # again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
 # not shown.
 # WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); with --rc 1, that the administrator's `person
-# enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it; the apps,
-# which have no hand script; and whatever the record lists as not run. The minutes are estimates, not measured.
+# enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it; preserve's
+# app, which has no hand script; pledge's app as the package installs it (its part runs a build of the checkout against a
+# pledge of the checkout); and whatever the record lists as not run. The minutes are estimates, not measured.
 set -u
 umask 022
 LC_ALL=C
@@ -101,7 +102,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # Each property only a Mac shows: what it is, the code it is about, and what a record has to show for it. A property is
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list:
 # a change of theirs asks for no new run.
-PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift"
+PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
 FIRST_BACKUP="first asks schedule account pruned refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
@@ -120,6 +121,8 @@ title_of() {
     control) echo "who is let in on control.sock, and what each may say" ;;
     pty) echo "the terminal tests of p-ledge and p-ermit" ;;
     swift) echo "the Swift tests of the holder and the window" ;;
+    pledgeappbuild) echo "pledge's app compiles on a Mac, and the front ends' checks pass there" ;;
+    pledgeapp) echo "pledge's app as a person sees and uses it" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
     service) echo "whom pledge's bound key service serves" ;;
@@ -142,7 +145,11 @@ paths_of() {
   x="crates/p-ermit/src/xpc.rs crates/p-ermit/src/xpc"
   window="$l/mac/dialog $l/mac/src/Wire.swift $l/mac/tools/dialog-drive :(exclude)$l/mac/dialog/scripted"
   asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
+  # The app's own files. That its front ends and pledge understand each other, the sweep's step mac-apps shows.
+  app="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PledgeModel mac/apps/Sources/AppFrame mac/apps/Sources/PledgeApp mac/apps/bundle.sh mac/apps/bundle/pledge.plist"
   case $1 in
+    pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;
+    pledgeapp) echo "$app" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -185,6 +192,8 @@ needs_of() {
     control) echo "control phase -" ;;
     pty) echo "pty every -" ;;
     swift) echo "mac-tests every -" ;;
+    pledgeappbuild) echo "pledge-app part build" ;;
+    pledgeapp) echo "pledge-app part look" ;;
     helper) echo "helper checks -" ;;
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
@@ -300,6 +309,7 @@ plan() {
   ! owed look || add "two looks at the window" 2
   ! owed answers || add "the window's endings" 1
   ! owed reads || add "the window's buttons" 3
+  ! owed pledgeapp || add "pledge's app" 6
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
   [ -z "$FIRST_OWED" ] || add "preserve's first backup: its start" 2
   ! owed first || add "the first backup and restore" 3
@@ -325,7 +335,7 @@ print_list() {
 # -- what is left --------------------------------------------------------------------------------------------------------------
 # left: each thing a part has left, one a line. The VPN run is no part of this session.
 left() {
-  for name in package setup installed-approval first-approval window identity control pty; do
+  for name in package setup installed-approval first-approval window identity control pty pledge-app; do
     [ ! -e "$RECORDS/$name.state" ] || printf '%s\n' "$RECORDS/$name.state"
   done
   [ ! -e "$HELPER_WORK" ] || printf '%s\n' "$HELPER_WORK"
@@ -348,6 +358,7 @@ undo_unattended() {
   [ ! -e "$RECORDS/identity.state" ] || sh "$PLEDGE_HAND/identity-run.sh" --undo
   [ ! -e "$RECORDS/control.state" ] || sh "$PLEDGE_HAND/control-run.sh" --undo
   [ ! -e "$RECORDS/pty.state" ] || sh "$HERE/pty-check.sh" --undo
+  [ ! -e "$RECORDS/pledge-app.state" ] || sh "$PLEDGE_HAND/app-run.sh" --undo
   [ ! -e "$HELPER_WORK" ] || sh "$RESERVE_HAND/helper-run.sh" --undo
   [ ! -e "$SFTP_WORK" ] || sh "$RESERVE_HAND/sftp-run.sh" --undo
   [ ! -e "$BOUND_WORK" ] || sh "$PLEDGE_HAND/bound-run.sh" --undo
@@ -443,6 +454,12 @@ if [ -n "$OWED" ]; then
   for tool in cargo make swiftc perl codesign security pgrep sudo; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
+fi
+if owed pledgeappbuild || owed pledgeapp; then
+  for tool in swift pbcopy pbpaste; do
+    command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
+  done
+  ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then
   ! pgrep -f 'pledge serve' > /dev/null 2>&1 || refuse "a pledge serve is running (pgrep -fl 'pledge serve'): end it first"
@@ -575,7 +592,8 @@ finish_record() {
   ! owed holder || say "  the key holder: a run of its own (crates/p-ledge/mac, sh hand-test/run.sh)"
   say "  the VPN profiles: at a site's first dial"
   [ "$RC_NO" = 2 ] || say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
-  say "  the apps: they have no hand script"
+  say "  preserve's app: it has no hand script"
+  say "  pledge's app as the package installs it, and that a release's pledge lets it in on control.sock"
   [ "$RC_NO" = 2 ] || say "  preserve on a Mac: the second candidate's"
   [ "$NO_TARGET" = 0 ] || say "  preserve's first backup and restore: your pledge keeps no backup target"
   [ "$RC_NO" = 1 ] || say "  of preserve's questions: the prompt leaving after 60 seconds or after Ctrl-C"
@@ -637,7 +655,7 @@ build() {
   return 1
 }
 
-IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0 BOUND_OK=0 FIRST_OK=0
+IDENTITY_OK=0 CONTROL_OK=0 WINDOW_OK=0 APPROVAL_OK=0 HELPER_OK=0 BOUND_OK=0 FIRST_OK=0 APP_OK=0
 if [ -n "$WINDOW_STEPS" ]; then
   if build "the window" -p p-ledge --example dialog-ask; then WINDOW_OK=1; else not_run "the window" "its build failed"; fi
 fi
@@ -684,6 +702,12 @@ swift_tests() {
 ! owed swift || part "the Swift tests" mac-tests swift_tests
 ! owed pty || part "the terminal tests" pty sh "$HERE/pty-check.sh"
 ! owed sftp || part "preserve over ssh" sftp sh "$RESERVE_HAND/sftp-run.sh" --commit "$HEAD_COMMIT" --target-dir "$TARGET" --log "$RECORDS/sftp-$STAMP.log"
+# pledge's app: the build and the front ends' checks, which need nobody. Where only the look is owed it builds all the
+# same, so that the person does not wait.
+if owed pledgeappbuild || owed pledgeapp; then
+  part "pledge's app: build and checks" pledge-app sh "$PLEDGE_HAND/app-run.sh" --phase build --target-dir "$TARGET"
+  [ "$PART_RC" != 0 ] || APP_OK=1
+fi
 # Last: the tests above build the same programs with the tests' features into the same directory, and what is signed and
 # served in the second part is what these two build.
 if owed identity; then
@@ -763,6 +787,14 @@ if [ "$MINUTES" != 0 ]; then
   if [ "$WINDOW_OK" = 1 ]; then
     part "the window, steps $WINDOW_STEPS" window sh "$PLEDGE_HAND/window-run.sh" --steps "$WINDOW_STEPS" --target-dir "$TARGET"
     [ ! -e "$RECORDS/window.state" ] || part "the window: undo" window sh "$PLEDGE_HAND/window-run.sh" --undo
+  fi
+  if owed pledgeapp; then
+    if [ "$APP_OK" = 1 ]; then
+      part "pledge's app" pledge-app sh "$PLEDGE_HAND/app-run.sh" --phase look --target-dir "$TARGET"
+      [ ! -e "$RECORDS/pledge-app.state" ] || part "pledge's app: undo" pledge-app sh "$PLEDGE_HAND/app-run.sh" --undo
+    else
+      not_run "pledge's app" "its build or its checks failed"
+    fi
   fi
   if [ "$HELPER_OK" = 1 ]; then
     if [ "$INSTALLED" = 1 ]; then
