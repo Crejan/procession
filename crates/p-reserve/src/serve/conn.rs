@@ -22,13 +22,14 @@ const PARTIAL_LIMIT: Duration = Duration::from_secs(30);
 /// How long one write may block.
 const WRITE_LIMIT: Duration = Duration::from_secs(10);
 
-/// Serve `stream`, whose peer has been admitted. `Err` only where a thread could not be made; the stream is then closed.
-pub fn start(daemon: &Arc<Daemon>, stream: UnixStream) -> std::io::Result<Option<()>> {
+/// Serve `stream`, whose peer has been admitted and runs `program` as far as that could be read. `Err` only where a
+/// thread could not be made; the stream is then closed.
+pub fn start(daemon: &Arc<Daemon>, stream: UnixStream, program: Option<String>) -> std::io::Result<Option<()>> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(POLL))?;
     stream.set_write_timeout(Some(WRITE_LIMIT))?;
     let (out, queue) = sync_channel(QUEUE);
-    let Some(conn) = daemon.register(out, Some(stream.try_clone()?)) else {
+    let Some(conn) = daemon.register(out, Some(stream.try_clone()?), program) else {
         // At the limit: one line to say so, written without waiting for the client.
         let _ = (&stream).write_all(&super::proto::error(
             None,

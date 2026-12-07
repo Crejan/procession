@@ -1,5 +1,6 @@
 //! The daemon's state and what it does with a request: the connections and their subscriptions, the jobs, the
-//! schedule's view of the pairs, the open repositories (`browse`), and the one counter of events. Nothing here reads a
+//! schedule's view of the pairs, the open repositories (`browse`), the question for the person's yes (`question`),
+//! and the one counter of events. Nothing here reads a
 //! socket; the connections of `conn` hand it lines, and what it says goes
 //! into each connection's queue.
 //!
@@ -27,13 +28,15 @@ use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
 use p_reserve_core::{Ledger, Pair};
 use serde_json::{Value, json};
 
-use super::proto::{self, Browse, Code, Line, MAX_MESSAGE, Request, Topic};
+use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
 use crate::config::Config;
 use crate::health::assess_declared;
+use crate::owner::{DEADLINE, Reading, Yes};
 use crate::repo::{Failure, OpenedEngine};
 use crate::write::Stopped;
 
 mod browse;
+mod question;
 
 /// The jobs kept in memory once they are finished.
 pub const RECENT_JOBS: usize = 100;
@@ -247,7 +250,15 @@ struct Conn {
     subs: Vec<Sub>,
     next_sub: u64,
     /// The queue of this connection's reading thread, once it has asked to read.
-    reads: Option<SyncSender<(String, Browse)>>,
+    reads: Option<SyncSender<browse::Queued>>,
+    /// The peer's program, where it could be read: shown in the question, never decided on.
+    program: Option<String>,
+    /// The requests put on the reading thread's queue so far; each is numbered by it.
+    arrived: u64,
+    /// The person's yes of this connection.
+    yes: Option<Yes>,
+    /// A question of this connection that ended without a yes: the requests up to this number end the same way.
+    no: Option<(u64, question::Closed)>,
 }
 
 #[derive(Default)]
@@ -266,6 +277,9 @@ struct State {
     gave_up: HashMap<Pair, SystemTime>,
     /// The repositories that have been read, by target.
     targets: HashMap<String, browse::Held>,
+    next_question: u64,
+    /// The question that is on the person's screen: one at a time.
+    asking: Option<question::Asking>,
 }
 
 impl State {
@@ -277,6 +291,7 @@ impl State {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         self.release(conn);
+        self.withdraw(conn);
     }
 
     /// Queue `bytes` for `conn` without waiting; a connection whose queue is full or gone is dropped.
@@ -397,6 +412,10 @@ pub struct Daemon {
     look_again: AtomicBool,
     /// Whether this build can read and write a repository.
     engine: bool,
+    /// What handing out a repository's contents takes on this machine.
+    reading: Reading,
+    /// How long a question waits for its answer.
+    deadline: Duration,
     /// Held while the repository of a target is being opened, one per declared target.
     opening: HashMap<String, Mutex<()>>,
     stop: AtomicBool,
@@ -415,17 +434,19 @@ fn unix(time: SystemTime) -> u64 {
 }
 
 impl Daemon {
-    /// A daemon over `config` and `books`. `engine` says whether a repository can be read or written at all.
-    /// `needs_yes` says that handing a peer a repository's contents needs the person's yes on this machine (a Mac);
-    /// the daemon has no way to ask for it yet, so it then serves no request that does.
-    pub fn new(config: Config, books: Books, runner: Arc<dyn Runner>, engine: bool, needs_yes: bool) -> Daemon {
+    /// A daemon over `config` and `books`. `engine` says whether a repository can be read or written at all,
+    /// `reading` what handing a peer a repository's contents takes on this machine.
+    pub(crate) fn new(config: Config, books: Books, runner: Arc<dyn Runner>, engine: bool, reading: Reading) -> Daemon {
         let now = SystemTime::now();
         let mut can = vec!["jobs"];
         if engine {
             can.extend(["backup", "reprovision"]);
         }
-        if engine && !needs_yes {
+        if engine && !matches!(reading, Reading::Never) {
             can.push("browse");
+        }
+        if engine && matches!(reading, Reading::Asks(_)) {
+            can.push("questions");
         }
         let opening = config.target.iter().map(|t| (t.name.clone(), Mutex::new(()))).collect();
         Daemon {
@@ -438,6 +459,8 @@ impl Daemon {
             schedule: None,
             look_again: AtomicBool::new(false),
             engine,
+            reading,
+            deadline: DEADLINE,
             opening,
             stop: AtomicBool::new(false),
             books_lock: Mutex::new(()),
@@ -564,14 +587,17 @@ impl Daemon {
     }
 
     /// Admit a connection whose answers are queued on `out`: its number, or `None` at the limit.
-    pub fn register(&self, out: SyncSender<Vec<u8>>, kill: Option<UnixStream>) -> Option<u64> {
+    /// `program` is the peer's, as far as it could be read.
+    pub fn register(&self, out: SyncSender<Vec<u8>>, kill: Option<UnixStream>, program: Option<String>) -> Option<u64> {
         let mut state = self.lock();
         if state.conns.len() >= MAX_CONNECTIONS {
             return None;
         }
         state.next_conn += 1;
         let id = state.next_conn;
-        state.conns.insert(id, Conn { out, kill, subs: Vec::new(), next_sub: 0, reads: None });
+        let conn =
+            Conn { out, kill, subs: Vec::new(), next_sub: 0, reads: None, program, arrived: 0, yes: None, no: None };
+        state.conns.insert(id, conn);
         Some(id)
     }
 
@@ -629,6 +655,11 @@ impl Daemon {
             self.refuse(conn, Some(&id), Code::ShuttingDown, None);
             return;
         }
+        // What hands out a repository's contents is not done here, beside the reader of the socket, but on the
+        // connection's reading thread, where the person's yes stands before it (`question`).
+        if proto::CONTENTS.contains(&request.name()) && !matches!(request, Request::Unserved(_)) {
+            return self.queue_read(conn, &id, request);
+        }
         match request {
             Request::Hello { .. } => {}
             Request::Status => self.status(conn, &id),
@@ -665,6 +696,9 @@ impl Daemon {
             Request::Subscribe { topics } if topics.contains(&Topic::Schedule) && self.schedule.is_none() => {
                 self.refuse(conn, Some(&id), Code::Unsupported, Some("topic"));
             }
+            Request::Subscribe { topics } if topics.contains(&Topic::Questions) && !self.can.contains(&"questions") => {
+                self.refuse(conn, Some(&id), Code::Unsupported, Some("topic"));
+            }
             Request::Subscribe { topics } => self.subscribe(conn, &id, Watch::Topics(topics)),
             Request::Attach { job } => self.attach(conn, &id, &job),
             Request::Unsubscribe { subscription } => {
@@ -690,7 +724,8 @@ impl Daemon {
                 let plan = self.config.target(&target).map(|_| Plan::Reprovision(target));
                 self.start_reply(conn, &id, plan);
             }
-            Request::Browse(asked) => self.browse(conn, &id, asked),
+            Request::Decline { question } => self.decline(conn, &id, &question),
+            Request::Browse(_) => self.queue_read(conn, &id, request),
             Request::Unserved(_) => self.refuse(conn, Some(&id), Code::Unsupported, None),
         }
     }
@@ -757,6 +792,9 @@ impl Daemon {
         });
         if let Some(schedule) = &self.schedule {
             result["schedule"] = schedule_json(&schedule.policy, &state.standing);
+        }
+        if self.can.contains(&"questions") {
+            result["questions"] = json!(state.open_questions());
         }
         state.send(conn, answer_bytes(id, result));
     }
@@ -1081,6 +1119,8 @@ mod tests {
 
     use super::*;
     use crate::config::{PairConfig, SourceConfig, TargetConfig};
+    use crate::owner::YES_LASTS;
+    use crate::owner::fake::Person;
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -1207,11 +1247,27 @@ mod tests {
         }
     }
 
-    fn world_with(engine: bool, needs_yes: bool) -> World {
-        world_scheduled(engine, needs_yes, None)
+    fn world_with(engine: bool, reading: Reading) -> World {
+        world_built(engine, reading, DEADLINE, None)
     }
 
-    fn world_scheduled(engine: bool, needs_yes: bool, schedule: Option<(Policy, Arc<Machine>)>) -> World {
+    fn world_scheduled(schedule: (Policy, Arc<Machine>)) -> World {
+        world_built(true, Reading::Free, DEADLINE, Some(schedule))
+    }
+
+    /// A Mac: contents need the yes of `Person`, who says nothing until told to.
+    fn world_asking(deadline: Duration) -> (World, Arc<Person>) {
+        let person = Arc::new(Person::default());
+        let reading = Reading::Asks(Arc::clone(&person) as Arc<dyn crate::owner::Owner>);
+        (world_built(true, reading, deadline, None), person)
+    }
+
+    fn world_built(
+        engine: bool,
+        reading: Reading,
+        deadline: Duration,
+        schedule: Option<(Policy, Arc<Machine>)>,
+    ) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = Config {
@@ -1244,7 +1300,8 @@ mod tests {
         let (go, go_rx) = channel();
         let reads = Arc::new(Reads::default());
         let runner = Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx), reads: Arc::clone(&reads) };
-        let mut daemon = Daemon::new(config, books, Arc::new(runner), engine, needs_yes);
+        let mut daemon = Daemon::new(config, books, Arc::new(runner), engine, reading);
+        daemon.deadline = deadline;
         if let Some((policy, machine)) = schedule {
             daemon = daemon.with_schedule(policy, machine);
         }
@@ -1252,7 +1309,7 @@ mod tests {
     }
 
     fn world() -> World {
-        world_with(true, false)
+        world_with(true, Reading::Free)
     }
 
     fn summary() -> BackupSummary {
@@ -1273,8 +1330,13 @@ mod tests {
 
     impl Client {
         fn with_queue(daemon: &Arc<Daemon>, queue: usize) -> Client {
+            Client::of(daemon, queue, None)
+        }
+
+        /// A client whose program the daemon read as `program`.
+        fn of(daemon: &Arc<Daemon>, queue: usize, program: Option<&str>) -> Client {
             let (tx, out) = sync_channel(queue);
-            let conn = daemon.register(tx, None).unwrap();
+            let conn = daemon.register(tx, None, program.map(str::to_owned)).unwrap();
             let mut client = Client { daemon: Arc::clone(daemon), conn, session: Session::default(), out };
             client.say(r#"{"schema_version":1,"type":"hello","client":"test"}"#);
             client
@@ -1297,6 +1359,10 @@ mod tests {
         fn ask(&mut self, line: &str) -> Value {
             self.say(line);
             self.next()
+        }
+
+        fn request_of(&mut self, kind: &str) -> Value {
+            self.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"1"}}"#))
         }
 
         fn backup(&mut self, id: &str, target: &str) -> Value {
@@ -1491,7 +1557,7 @@ mod tests {
 
     #[test]
     fn a_job_that_is_asked_for_but_cannot_be_done_is_refused_at_once() {
-        let none = world_with(false, false);
+        let none = world_with(false, Reading::Free);
         let mut client = Client::new(&none.daemon);
         assert!(!none.daemon.can.contains(&"backup"));
         assert_eq!(client.backup("1", "a")["code"], "unsupported");
@@ -1511,25 +1577,147 @@ mod tests {
 
     #[test]
     fn where_reading_needs_the_persons_yes_no_request_hands_a_peer_a_repositorys_contents() {
-        // a Mac: the question is not built, so nothing that would need it is served
-        let w = world_with(true, true);
+        // What the record names, written out here and not taken from the gate: a name the gate loses must show.
+        const NAMED: [&str; 5] = ["ls", "stat", "find", "read", "restore"];
+        assert!(NAMED.iter().all(|kind| proto::CONTENTS.contains(kind)), "{:?}", proto::CONTENTS);
+        // a Mac whose person says no, asked for everything that reads or restores contents, built or not
+        let (w, person) = world_asking(DEADLINE);
+        person.say(Some(false));
         let mut client = Client::new(&w.daemon);
-        for line in [
-            ls("1", "latest", None, 500),
-            r#"{"schema_version":1,"type":"read","id":"1","target":"a","snapshot":"latest","path":"/f","offset":0,"length":1}"#
-                .to_owned(),
-        ] {
-            assert_eq!(client.ask(&line)["code"], "unsupported", "{line}");
+        for kind in NAMED {
+            let reply = client.ask(&contents(kind));
+            assert!(matches!(reply["code"].as_str(), Some("refused" | "unsupported")), "{kind}: {reply}");
         }
-        for kind in ["stat", "find", "restore", "target.from-site"] {
-            let reply = client.ask(&format!(r#"{{"schema_version":1,"type":"{kind}","id":"1"}}"#));
-            assert_eq!(reply["code"], "unsupported", "{kind}");
-        }
-        assert!(!w.daemon.can.contains(&"browse") && !w.daemon.can.contains(&"restore"));
+        assert_eq!(person.prompts(), 2, "ls and read ask; what is not built asks nothing");
+        assert_eq!(client.request_of("target.from-site")["code"], "unsupported");
         assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0, "a repository was opened for contents");
-        // the list of snapshots is the configuration's own and is served
+        // the list of snapshots is the configuration's own and is served without a question
         let listed = client.ask(r#"{"schema_version":1,"type":"snapshots","id":"2","target":"a"}"#);
         assert_eq!(listed["result"]["snapshots"], json!([]), "{listed}");
+        assert_eq!(person.prompts(), 2);
+
+        // a system nobody has judged: there is no question to ask, so nothing that would need one is served
+        let w = world_with(true, Reading::Never);
+        let mut client = Client::new(&w.daemon);
+        for kind in NAMED {
+            assert_eq!(client.ask(&contents(kind))["code"], "unsupported", "{kind}");
+        }
+        assert!(!w.daemon.can.contains(&"browse") && !w.daemon.can.contains(&"restore"));
+        assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0);
+    }
+
+    /// A request of the protocol page of each kind that hands out contents.
+    fn contents(kind: &str) -> String {
+        match kind {
+            "ls" => ls("1", "latest", None, 500),
+            "read" => json!({"schema_version": 1, "type": "read", "id": "1", "target": "a", "snapshot": "latest",
+                "path": "/f", "offset": 0, "length": 1})
+            .to_string(),
+            "restore" => json!({"schema_version": 1, "type": "restore", "id": "1", "target": "a",
+                "snapshot": "latest", "paths": ["/f"], "destination": "/tmp/out"})
+            .to_string(),
+            other => json!({"schema_version": 1, "type": other, "id": "1"}).to_string(),
+        }
+    }
+
+    #[test]
+    fn a_yes_serves_the_connection_it_was_given_to_for_half_an_hour_and_no_other() {
+        let (w, person) = world_asking(DEADLINE);
+        person.say(Some(true));
+        let mut one = Client::new(&w.daemon);
+        assert_eq!(one.ask(&contents("ls"))["type"], "answer");
+        assert_eq!(one.ask(&contents("read"))["type"], "answer");
+        assert_eq!(person.prompts(), 1);
+        let mut two = Client::new(&w.daemon);
+        assert_eq!(two.ask(&contents("ls"))["type"], "answer");
+        assert_eq!(person.prompts(), 2, "another connection has its own yes to get");
+        // the yes made half an hour old
+        let old = Yes::given(Instant::now(), SystemTime::now() - YES_LASTS);
+        w.daemon.lock().conns.get_mut(&one.conn).unwrap().yes = Some(old);
+        person.say(Some(false));
+        let refused = one.ask(&contents("ls"));
+        assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("refused".into(), "declined".into()));
+        assert_eq!(person.prompts(), 3);
+    }
+
+    #[test]
+    fn a_front_end_can_end_the_question_with_a_no_and_nothing_it_sends_ends_it_with_a_yes() {
+        let (w, person) = world_asking(DEADLINE);
+        let mut watching = Client::new(&w.daemon);
+        watching.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["questions"]}"#);
+        let mut asker = Client::of(&w.daemon, QUEUE, Some("/opt/two\nlines"));
+        assert_eq!(asker.next()["type"], "hello");
+        asker.say(&ls("1", "latest", None, 500));
+        asker.say(&ls("2", "latest", None, 500));
+        let open = watching.next()["question"].clone();
+        assert_eq!((open["asks"].clone(), open["targets"].clone()), ("browse".into(), json!(["a", "b"])), "{open}");
+        assert!(open["deadline"].as_u64().unwrap() > unix(SystemTime::now()) && open.get("closed").is_none());
+        let id = open["question"].as_str().unwrap().to_owned();
+
+        // another front end: it sees the question, has no request that says yes, and its own read waits its turn
+        let mut other = Client::new(&w.daemon);
+        let status = other.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#);
+        assert_eq!(status["result"]["questions"], json!([open]), "{status}");
+        for kind in ["approve", "answer", "yes"] {
+            assert_eq!(other.request_of(kind)["reason"], "unknown-type", "{kind}");
+        }
+        let wrong = r#"{"schema_version":1,"type":"decline","id":"d","question":"q-0-9"}"#;
+        assert_eq!(other.ask(wrong)["code"], "not-found");
+        let with_a_yes = json!({"schema_version": 1, "type": "decline", "id": "d", "question": id, "yes": true});
+        assert_eq!(other.ask(&with_a_yes.to_string())["code"], "bad-request");
+        other.say(&ls("3", "latest", None, 500));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(asker.out.try_recv().is_err() && other.out.try_recv().is_err(), "served without a yes");
+        assert_eq!((person.prompts(), w.reads.opens.load(Ordering::SeqCst)), (1, 0), "one question at a time");
+        // what the prompt says: the targets, and the program in the escape form
+        assert_eq!(
+            person.asked.lock().unwrap()[0],
+            r"show and restore files in the backups of a, b (asked by the program /opt/two\u{a}lines)"
+        );
+
+        let declined =
+            other.ask(&json!({"schema_version": 1, "type": "decline", "id": "d", "question": id}).to_string());
+        assert_eq!(declined["result"]["question"]["closed"], "declined", "{declined}");
+        // both requests that were waiting end, with one question for the two of them
+        for request in ["1", "2"] {
+            let reply = asker.next();
+            assert_eq!((reply["id"].clone(), reply["code"].clone()), (request.into(), "refused".into()), "{reply}");
+        }
+        let closed = watching.next()["question"].clone();
+        assert_eq!((closed["question"].clone(), closed["closed"].clone()), (id.into(), "declined".into()));
+        // now the other connection's question, which ends with that connection
+        let second = watching.next()["question"].clone();
+        assert!(second.get("closed").is_none(), "{second}");
+        w.daemon.unregister(other.conn);
+        assert_eq!(watching.next()["question"]["closed"], "connection-closed");
+        let deadline = Instant::now() + WAIT;
+        while person.taken_off.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "a prompt stayed on the screen");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((person.prompts(), w.reads.opens.load(Ordering::SeqCst)), (2, 0));
+
+        // where nothing is asked there is nothing to decline or to follow
+        let free = world();
+        let mut client = Client::new(&free.daemon);
+        assert_eq!(client.ask(wrong)["code"], "unsupported");
+        let followed = client.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["questions"]}"#);
+        assert_eq!((followed["code"].clone(), followed["reason"].clone()), ("unsupported".into(), "topic".into()));
+        assert!(!free.daemon.can.contains(&"questions"));
+    }
+
+    #[test]
+    fn a_question_nobody_answers_ends_refused_at_its_deadline_and_leaves_the_screen() {
+        let (w, person) = world_asking(Duration::from_millis(300));
+        let mut client = Client::new(&w.daemon);
+        let refused = client.ask(&contents("ls"));
+        assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("refused".into(), "timed-out".into()));
+        assert_eq!(person.taken_off.load(Ordering::SeqCst), 1);
+        assert_eq!(client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"]["questions"], json!([]));
+        // the next request asks anew
+        person.say(Some(true));
+        assert_eq!(client.ask(&contents("ls"))["type"], "answer");
+        assert_eq!(person.prompts(), 2);
     }
 
     fn ls(id: &str, snapshot: &str, cursor: Option<&str>, limit: u64) -> String {
@@ -1622,7 +1810,7 @@ mod tests {
         assert_eq!((again["code"].clone(), again["reason"].clone()), ("bad-request".into(), "hello-again".into()));
         // a connection that never said hello
         let (tx, out) = sync_channel(QUEUE);
-        let conn = w.daemon.register(tx, None).unwrap();
+        let conn = w.daemon.register(tx, None, None).unwrap();
         let mut session = Session::default();
         w.daemon.handle_line(conn, &mut session, br#"{"schema_version":1,"type":"status","id":"1"}"#);
         let reply: Value = serde_json::from_slice(&out.recv_timeout(WAIT).unwrap()).unwrap();
@@ -1721,7 +1909,7 @@ mod tests {
     fn scheduled() -> (World, Arc<Machine>) {
         let machine = Arc::new(Machine::default());
         *machine.0.lock().unwrap() = Fixed { idle: Some(HOUR), external_power: Some(true), network: Some(true) };
-        (world_scheduled(true, false, Some((policy(), Arc::clone(&machine)))), machine)
+        (world_scheduled((policy(), Arc::clone(&machine))), machine)
     }
 
     fn schedule_of(client: &mut Client) -> Value {

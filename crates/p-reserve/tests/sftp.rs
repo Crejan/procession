@@ -109,11 +109,14 @@ fn every_verb_that_opens_a_repository_reaches_it_over_sftp_with_the_pinned_host_
 
     let listed = w.json(&config, &["snapshots", "off"]);
     assert_eq!(listed["snapshots"].as_array().unwrap().len(), 2, "{listed}");
-    let entries = w.json(&config, &["ls", "off", "latest", home]);
-    assert_eq!(entries["entries"].as_array().unwrap().len(), 2, "{entries}");
-    let into = w.root.join("restored");
-    w.json(&config, &["restore", "off", "latest", home, "--to", into.to_str().unwrap()]);
-    assert_eq!(fs::read(into.join("b.txt")).unwrap(), b"more\n");
+    // On a Mac `ls` and `restore` ask for the person's yes, which no test can give.
+    if !cfg!(target_os = "macos") {
+        let entries = w.json(&config, &["ls", "off", "latest", home]);
+        assert_eq!(entries["entries"].as_array().unwrap().len(), 2, "{entries}");
+        let into = w.root.join("restored");
+        w.json(&config, &["restore", "off", "latest", home, "--to", into.to_str().unwrap()]);
+        assert_eq!(fs::read(into.join("b.txt")).unwrap(), b"more\n");
+    }
 
     w.json(&config, &["verify"]);
     w.json(&config, &["check", "off"]);

@@ -1,5 +1,8 @@
 //! Reading a repository for a connection: `snapshots`, `ls`, `read`.
 //!
+//! **Behind the question.** What hands out a repository's contents waits here for the person's yes where this machine
+//! needs one (`question`), before the repository is looked at.
+//!
 //! **Held open.** Opening a repository (connecting, loading its index) is paid once: the daemon keeps it while a
 //! connection that has read it is there, shares it between them, and closes it with the last.
 //!
@@ -24,7 +27,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, State, answer_bytes, log};
 use crate::repo::{Failure, OpenedEngine};
-use crate::serve::proto::{self, Browse, Code, Topic};
+use crate::serve::proto::{self, Browse, CONTENTS, Code, Request, Topic};
 
 /// The reads of one connection that wait for the one that runs.
 pub(super) const QUEUED_READS: usize = 32;
@@ -45,8 +48,11 @@ pub(super) struct Held {
     told: (bool, Option<bool>),
 }
 
-/// Why a read has no answer: the code and, for a `bad-request`, the fixed word.
-type Refusal = (Code, Option<&'static str>);
+/// Why a read has no answer: the code and, where it has one, the fixed word.
+pub(super) type Refusal = (Code, Option<&'static str>);
+
+/// A request on a connection's reading queue: its number there, the client's identifier, and what it asks.
+pub(super) type Queued = (u64, String, Request);
 
 impl State {
     pub(super) fn target_json(&self, name: &str) -> Value {
@@ -87,11 +93,14 @@ impl State {
 impl Daemon {
     /// A request that reads a repository: refused at once where this daemon cannot or may not, else queued for the
     /// connection's reading thread.
-    pub(super) fn browse(self: &Arc<Self>, conn: u64, id: &str, asked: Browse) {
-        if !self.engine || (asked.contents() && !self.can.contains(&"browse")) {
+    pub(super) fn queue_read(self: &Arc<Self>, conn: u64, id: &str, request: Request) {
+        let contents = CONTENTS.contains(&request.name());
+        if !self.engine || (contents && !self.can.contains(&"browse")) {
             return self.refuse(conn, Some(id), Code::Unsupported, None);
         }
-        if self.config.target(asked.target()).is_none() {
+        if let Request::Browse(asked) = &request
+            && self.config.target(asked.target()).is_none()
+        {
             return self.refuse(conn, Some(id), Code::NotFound, None);
         }
         let mut state = self.lock();
@@ -106,11 +115,14 @@ impl Daemon {
                 Err(e) => log(&format!("a read could not be started: {e}")),
             }
         }
+        connection.arrived += 1;
+        let arrival = connection.arrived;
         let refused = match &connection.reads {
             None => Some((Code::Failed, None)),
-            Some(queue) => {
-                queue.try_send((id.to_owned(), asked)).is_err().then_some((Code::Refused, Some("too-many-requests")))
-            }
+            Some(queue) => queue
+                .try_send((arrival, id.to_owned(), request))
+                .is_err()
+                .then_some((Code::Refused, Some("too-many-requests"))),
         };
         if let Some((code, reason)) = refused {
             state.send(conn, proto::error(Some(id), code, reason, None));
@@ -118,12 +130,12 @@ impl Daemon {
     }
 
     /// The reading thread of `conn`: one request after another, until the connection is gone.
-    fn read_for(&self, conn: u64, reads: &Receiver<(String, Browse)>) {
-        while let Ok((id, asked)) = reads.recv() {
+    fn read_for(&self, conn: u64, reads: &Receiver<Queued>) {
+        while let Ok((arrival, id, request)) = reads.recv() {
             if !self.lock().conns.contains_key(&conn) {
                 break;
             }
-            let bytes = match catch_unwind(AssertUnwindSafe(|| self.answer_read(conn, &asked))) {
+            let bytes = match catch_unwind(AssertUnwindSafe(|| self.serve_read(conn, arrival, &request))) {
                 Ok(Ok(result)) => answer_bytes(&id, result),
                 Ok(Err((code, reason))) => proto::error(Some(&id), code, reason, None),
                 Err(_) => {
@@ -132,6 +144,17 @@ impl Daemon {
                 }
             };
             self.send(conn, bytes);
+        }
+    }
+
+    /// One request of the queue: the person's yes first where it hands out contents, then the repository.
+    fn serve_read(&self, conn: u64, arrival: u64, request: &Request) -> Result<Value, Refusal> {
+        if CONTENTS.contains(&request.name()) {
+            self.persons_yes(conn, arrival)?;
+        }
+        match request {
+            Request::Browse(asked) => self.answer_read(conn, asked),
+            _ => Err((Code::Unsupported, None)),
         }
     }
 

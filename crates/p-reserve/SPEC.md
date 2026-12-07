@@ -29,7 +29,8 @@ writing job, the engine trait and the engine on `rustic_core`
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
 `preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
 `preserve serve` runs the daemon with the state, jobs and events of its socket, reads snapshots from
-repositories it holds open and, where one is configured, keeps a schedule (below); `preserve catalog` lists
+repositories it holds open and, where one is configured, keeps a schedule (below); on a Mac reading contents asks
+for the person's yes (below; not run on a Mac); `preserve catalog` lists
 the verbs. No other verb does anything, the desktop app has no window.
 
 ## Problem
@@ -250,6 +251,13 @@ repository themselves (no daemon), through `RusticEngine` on `rustic_core`;
 `--format json` carries `schema_version` and one record type per verb
 (`snapshots`, `ls`, `restore`, and `error` with the outcome's name). Nothing
 here writes to a repository. A snapshot is `latest`, an id or a prefix of one.
+On macOS `ls` and `restore` ask for the device owner's yes (Touch ID or the login password) before they open the
+repository, at most 60 seconds, so that a program that starts the signed preserve does not get past the daemon's
+question ([the ADR](../../doc/adr/what-widens-on-preserves-socket.md), point 3). The prompt names what is asked, the
+target and the program that started preserve. It comes after the arguments and the configuration are accepted and
+before the password is read and the target's lock is taken. Without the yes the verb ends `not-run` and opens
+nothing. `snapshots` asks nothing, and a build without the engine has nothing to ask for. Linux asks nothing. Not run
+on a Mac.
 A target is a `[[target]]` of the configuration: `name`, `password_file`, and
 where its repository is, in one of two forms, never both: `repository` (a local
 path, or `opendal:sftp`, `rest:...`; not empty) with optional `options`, or the
@@ -295,7 +303,7 @@ so far stays.
 | Code | Meaning (snapshots, ls, restore) |
 |---|---|
 | 0 | done |
-| 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused) |
+| 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused, or a yes that was not given on a Mac) |
 | 4 | usage error |
 | 75 | `locked`: the target's lock was not had; the holder is named on stderr (as for every verb that opens a repository) |
 
@@ -393,9 +401,10 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
-`attach`, `cancel`, the jobs `backup` and `reprovision`, and `snapshots`, `ls` and `read` (the last five only in a
-build with the engine, and `ls` and `read` not on a Mac; `can` says which). Not built, answered `unsupported` and
-absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify`, `target.from-site` and a request that
+`attach`, `cancel`, the jobs `backup` and `reprovision`, `snapshots`, `ls` and `read`, and `decline` (all after
+`cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built, answered
+`unsupported` and absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify`, `target.from-site` and a
+request that
 changes the schedule. The configuration is read once at start.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
@@ -404,11 +413,24 @@ changes the schedule. The configuration is read once at start.
   Support/p-reserve` (macOS). A socket that nobody answers on is replaced; one that answers is another daemon and
   the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
   rests on a program's path or code signature, and no request names a target's values. On Linux a peer of that
-  user can read what the daemon reads, and nothing is asked. On a Mac `ls` and `read` hand a peer what it could
-  not read itself and wait for the person's yes (the record `what-widens-on-preserves-socket`). The daemon cannot
-  ask for it yet, so a build for anything but Linux answers both `unsupported` and leaves `browse` out of `can`;
-  `snapshots`, which gives the configuration's paths and no file, is served. `preserve ls` on a Mac does not ask
-  either yet, which the record's point 3 requires of it.
+  user can read what the daemon reads, and nothing is asked. On a Mac `ls`, `stat`, `find`, `read` and `restore`
+  hand a peer what it could not read itself and wait for the person's yes (below). On any other system there is no
+  way to ask, so they answer `unsupported` and `browse` is left out of `can`. `snapshots`, which gives the
+  configuration's paths and no file, is served everywhere.
+- **The question** (macOS; the record `what-widens-on-preserves-socket`, point 3; `doc/socket-protocol.md`,
+  "Questions"). One gate stands before every request that hands out or restores a repository's contents; it names
+  `stat`, `find` and `restore` too, which are not built, so that building one cannot serve it without the question.
+  The first such request of a connection waits while macOS asks for the device owner's authentication, with words
+  that name what is asked, every declared target (the yes is the connection's, whichever it reads) and the peer's
+  program as far as it could be read. The yes holds for that connection until it closes and at most 30 minutes, by
+  the monotonic and the wall clock both, so that a Mac's sleep counts. One question is on the screen at a time;
+  another connection's waits its turn. It closes `approved`, `declined` (a front end's `decline`, the person's
+  Cancel, or macOS being unable to ask), `timed-out` after 60 seconds or `connection-closed`; the prompt is then
+  taken off the screen. A no ends every request of that connection that was waiting by then with `refused` and the
+  reason, so that requests sent ahead ask once. Nothing on the socket says yes. `status` lists the open question and
+  the topic `questions` reports it. A `snapshots` sent behind a waiting request of the same connection waits with it.
+  The seam is `mac/owner.m` (`LAContext`), linked into `preserve`; tested on Linux with the person faked, never
+  compiled or run on a Mac.
 - **Browsing.** `snapshots {target, cursor?, limit?}`, `ls {target, snapshot, path, cursor?, limit?}` and
   `read {target, snapshot, path, offset, length}`, from the repository the daemon holds open: opened at the first
   request that needs it, shared by every connection, closed when the last connection that has read it is gone. A
@@ -440,7 +462,7 @@ changes the schedule. The configuration is read once at start.
   numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) after its
   ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
   never covers an event whose entry it lacks.
-- **Limits.** 64 connections; 32 reads waiting per connection; 8 subscriptions per connection; the last 100
+- **Limits.** One question at a time; 64 connections; 32 reads waiting per connection; 8 subscriptions per connection; the last 100
   finished jobs; 256 messages queued
   per connection, after which the client is dropped (it is right again at its next `status`); a line left
   unfinished for 30 s, or an answer not read for 10 s, drops the client; a request over 64 KiB ends the
@@ -762,6 +784,7 @@ differs sits behind seams in the core, one implementation per platform:
 | Seam | macOS | Linux |
 |---|---|---|
 | Source snapshot | APFS local snapshot, mounted read-only | ZFS snapshot; btrfs or LVM later; none (live tree) |
+| The person's yes before contents are read | device owner authentication (`LAContext`), a part in Objective-C linked into `preserve` | none: a program of the person reads what preserve reads |
 | SSH identity | an agent socket (p-ledge, which holds the Secure Enclave key) | key file; or any agent socket |
 | Secrets (repository password) | Keychain | file with mode 0600; Secret Service on a desktop |
 | Service manager | launchd (a daemon for snapshots, an agent for the user) | systemd (system unit; user unit on a desktop) |
@@ -906,7 +929,8 @@ single core and loses the open index.
    processes against a real repository in a temporary directory, not on a Mac: `hello`, `status`, `health`,
    the listings, `subscribe`, `jobs`, `attach`, `cancel`, `backup` and `reprovision`. Browsing from an open
    repository was built after them: `snapshots`, `ls`, `read`, the reopen rule, and open time and memory measured
-   on Linux ("Risks", index held open). `ls` and `read` on a Mac wait for the question of the person's yes.)
+   on Linux ("Risks", index held open). The question of the person's yes on a Mac, for these and for `preserve ls` and
+   `restore`, is built, tested on Linux with the person faked, and not compiled or run on a Mac.)
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget

@@ -11,9 +11,11 @@
 # (tests/serve.rs of p-reserve): its socket and directory on a Mac's file system (modes 0600 and 0700, a dead
 # daemon's socket replaced, a live one not), the peer read of the kernel through `getpeereid` and `LOCAL_PEERPID`
 # (every request of the test passes through it), the conversation of the protocol, and a backup and a reprovision
-# as jobs that go on when their client leaves; and what a Mac build answers to browsing: the snapshots are listed,
-# `ls` and `read` are `unsupported` and `browse` is not in `can`, because the question for the person's yes is not
-# built. The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
+# as jobs that go on when their client leaves; and what a Mac build says of browsing: `browse` and `questions` are in
+# `can` and the snapshots are listed. No step reads or restores through `preserve` or its daemon, which would ask for
+# your yes: nothing here puts a prompt on the screen, and where a test restores, the engine does it directly. The
+# build is the first compilation of the Objective-C that asks (mac/owner.m).
+# The test's daemon listens in /tmp/preserve-serve-test-XXXXXX (a
 # Unix socket's path is at most 103 bytes on a Mac, and $TMPDIR is too long for it), made and removed by the test.
 # Nothing is installed, nothing outside the
 # work directory and the log is written, and your

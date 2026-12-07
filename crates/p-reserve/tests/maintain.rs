@@ -9,11 +9,28 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use p_reserve_core::engine::Engine;
+use p_reserve_core::rustic::{Location, RusticEngine};
+
 const PASSWORD: &str = "pw-for-the-maintain-test";
 
 fn write_mode(path: &Path, bytes: impl AsRef<[u8]>, mode: u32) {
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The latest snapshot's `path` restored to `into` by `preserve restore`. On a Mac that asks for the person's yes,
+/// which no test can give (it is a hand check of the record `what-widens-on-preserves-socket`), so there the engine
+/// restores the same itself.
+fn restore(w: &World, path: &str, into: &Path) {
+    if cfg!(target_os = "macos") {
+        let repository = w.root.join("repo").display().to_string();
+        let location = Location { repository, options: Default::default() };
+        RusticEngine::open(&location, PASSWORD).unwrap().restore("latest", path, into).unwrap();
+    } else {
+        let restored = w.preserve(&["restore", "good", "latest", path, "--to", into.to_str().unwrap()]);
+        assert_eq!(code(&restored), Some(0), "{restored:?}");
+    }
 }
 
 fn mkdir(path: &Path) {
@@ -172,8 +189,7 @@ fn a_prune_forgets_by_the_targets_policy_and_what_stays_restores_and_a_dry_run_a
     // the newest is what stays, and it comes back as it was
     let into = w.root.join("restored");
     let home = w.root.join("home");
-    let restored = w.preserve(&["restore", "good", "latest", home.to_str().unwrap(), "--to", into.to_str().unwrap()]);
-    assert_eq!(code(&restored), Some(0), "{restored:?}");
+    restore(&w, home.to_str().unwrap(), &into);
     assert_eq!(fs::read(into.join("a.txt")).unwrap(), b"revision 2\n");
     assert!(fs::read(into.join("d/big.bin")).unwrap() == noise(300_000, 1));
     assert_eq!(code(&w.preserve(&["check", "good"])), Some(0));

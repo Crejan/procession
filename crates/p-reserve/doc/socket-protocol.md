@@ -280,3 +280,20 @@ daemon does not list them in `can`, and no front end reads a file instead.
     `no-repository`, `wrong-password`, `failed`; `refused` with the reason `too-many-requests`.
   - **Targets.** A target is `{name, open}` and, after the first try to open it, `reachable`. The topic `targets`
     is served; its event carries `target`, whole.
+- 2026-12-07: the question ("Questions"), which this daemon now asks on a Mac, so that the requests of the first
+  correction that read contents are no longer `unsupported` there: `ls` and `read` are served behind it; `stat`,
+  `find` and `restore` are still not built and `target.from-site` is not. What the page left open, and where it says
+  less than the daemon does. Nothing of a decision changes.
+  - A daemon that asks lists `questions` in `can`, gives `status` the member `questions` (the open ones: none or
+    one) and serves the topic `questions`, whose event carries the whole question as `question`. A front end that
+    does not subscribe is not told. Elsewhere the member is absent, and the topic and `decline` are `unsupported`.
+  - A question is `{question, asks: "browse", targets, deadline}` and, once closed, `closed` with the reason.
+    `deadline` is in seconds of the Unix epoch. `targets` are every declared target: the yes is the connection's.
+  - One question is open at a time. A request of another connection that needs a yes waits its turn, and its 60
+    seconds start when its question is asked.
+  - `decline {question}` answers with the closed question; one that is not open is `not-found`. Any greeted client
+    may send it, whoever asked.
+  - A request that ends without a yes is `refused` with `reason` `declined` or `timed-out`. That ends every request
+    of the connection that was waiting by then; one sent afterwards asks again. `declined` is also what a prompt
+    macOS could not show ends with.
+  - `subscribe` takes one to five topics.

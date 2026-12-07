@@ -219,8 +219,10 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     let can: Vec<&str> = hello["can"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
     assert_eq!(can.contains(&"backup"), cfg!(feature = "engine-tests"));
     assert!(can.contains(&"jobs") && !can.contains(&"restore"));
-    // contents are handed out where the peer could read them without the daemon, which is Linux
-    assert_eq!(can.contains(&"browse"), cfg!(all(feature = "engine-tests", target_os = "linux")));
+    // contents are handed out freely on Linux and behind the person's yes, with its questions, on a Mac
+    let engine = cfg!(feature = "engine-tests");
+    assert_eq!(can.contains(&"browse"), engine && cfg!(any(target_os = "linux", target_os = "macos")));
+    assert_eq!(can.contains(&"questions"), engine && cfg!(target_os = "macos"));
     // what the protocol forbids is a bad-request with the request's id, and the connection stays
     for (line, reason) in [
         (r#"{"schema_version":1,"type":"status","id":"7","extra":1}"#, "bad-member"),
@@ -388,9 +390,8 @@ mod with_the_engine {
             client.request("read", members)
         };
         if !cfg!(target_os = "linux") {
-            // contents would need the person's yes, which the daemon cannot ask for yet
-            assert_eq!(ls(&mut client, &path)["code"], "unsupported");
-            assert_eq!(read(&mut client, format!("{path}/a.txt"), 0, 9)["code"], "unsupported");
+            // contents need the person's yes there: a request would put a prompt on the screen, and answering it is a
+            // hand check of the record `what-widens-on-preserves-socket`
             return;
         }
         let here = ls(&mut client, &path);

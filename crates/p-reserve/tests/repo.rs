@@ -5,6 +5,8 @@
 //! throwaway repository in a temporary directory. The repository is made once
 //! for the whole file (a debug build derives its key slowly); every test reads
 //! it and writes only to its own directory.
+//!
+//! On a Mac `ls` and `restore` ask for the person's yes, which no test can give: their tests are ignored there.
 
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -131,6 +133,7 @@ fn snapshots_lists_the_snapshot_as_text_and_as_json() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn ls_lists_a_directory_and_restore_gives_the_files_back() {
     let f = fixture();
     let out = preserve(&["ls", "good", "latest", f.source.to_str().unwrap(), "--format", "json"]);
@@ -226,6 +229,7 @@ fn a_password_file_others_can_read_an_unknown_target_and_bad_usage_stop_before_o
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn restore_refuses_a_relative_destination_and_writes_nothing() {
     let f = fixture();
     let out = preserve(&["restore", "good", "latest", f.source.to_str().unwrap(), "--to", "relative/out"]);
@@ -240,6 +244,7 @@ fn raw_refused(bytes: &[u8]) -> bool {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn names_with_c1_controls_a_bidi_mark_esc_and_a_newline_are_listed_escaped_and_restored_under_their_real_names() {
     let f = fixture();
     let dir = f.source.join("weird");
@@ -287,6 +292,7 @@ fn names_with_c1_controls_a_bidi_mark_esc_and_a_newline_are_listed_escaped_and_r
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn an_error_about_a_weird_path_does_not_repeat_it_raw() {
     let f = fixture();
     let missing = f.source.join("weird").join("nope\u{202e}\u{85}");
@@ -305,6 +311,7 @@ fn an_error_about_a_weird_path_does_not_repeat_it_raw() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn names_that_are_not_utf8_are_shown_with_x_escapes_apart_and_restored_with_the_real_bytes() {
     let f = fixture();
     let dir = f.source.join("bad");

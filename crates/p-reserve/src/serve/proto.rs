@@ -90,6 +90,10 @@ pub enum Request {
     Reprovision {
         target: String,
     },
+    /// A front end's no to an open question. There is no request that says yes.
+    Decline {
+        question: String,
+    },
     /// A request that reads a repository; it is answered when it has been read.
     Browse(Browse),
     /// A request of the protocol that this daemon does not do (it is not in its `can`): the name, for the log.
@@ -110,10 +114,37 @@ impl Browse {
             Browse::Snapshots { target, .. } | Browse::Ls { target, .. } | Browse::Read { target, .. } => target,
         }
     }
+}
 
-    /// Whether the answer holds names or bytes from inside a snapshot.
-    pub fn contents(&self) -> bool {
-        !matches!(self, Browse::Snapshots { .. })
+/// The requests whose answer holds a repository's contents, or that write them out. Where handing those out needs the
+/// person's yes, the daemon serves none of them without it (`daemon::question`). `stat`, `find` and `restore` are not
+/// built; they are named here so that what builds one cannot serve it without the question.
+pub const CONTENTS: [&str; 5] = ["ls", "stat", "find", "read", "restore"];
+
+impl Request {
+    /// The request's `type`. No arm for "any other": a new request says here what it is, and so whether the question
+    /// stands before it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Request::Hello { .. } => "hello",
+            Request::Status => "status",
+            Request::Health => "health",
+            Request::Targets => "targets",
+            Request::Sources => "sources",
+            Request::Jobs => "jobs",
+            Request::Job { .. } => "job",
+            Request::Subscribe { .. } => "subscribe",
+            Request::Unsubscribe { .. } => "unsubscribe",
+            Request::Attach { .. } => "attach",
+            Request::Cancel { .. } => "cancel",
+            Request::Backup { .. } => "backup",
+            Request::Reprovision { .. } => "reprovision",
+            Request::Decline { .. } => "decline",
+            Request::Browse(Browse::Snapshots { .. }) => "snapshots",
+            Request::Browse(Browse::Ls { .. }) => "ls",
+            Request::Browse(Browse::Read { .. }) => "read",
+            Request::Unserved(name) => name,
+        }
     }
 }
 
@@ -125,6 +156,8 @@ pub enum Topic {
     /// Served only by a daemon that keeps a schedule.
     Schedule,
     Targets,
+    /// Served only by a daemon that asks for the person's yes.
+    Questions,
 }
 
 impl Topic {
@@ -134,6 +167,7 @@ impl Topic {
             Topic::Health => "health",
             Topic::Schedule => "schedule",
             Topic::Targets => "targets",
+            Topic::Questions => "questions",
         }
     }
 }
@@ -185,6 +219,7 @@ shape!(SubscriptionArg { subscription: String });
 shape!(TopicsArg { topics: Vec<String> });
 shape!(BackupArgs { source: String, target: String });
 shape!(TargetArg { target: String });
+shape!(QuestionArg { question: String });
 shape!(SnapshotsArgs { target: String, cursor: Option<String>, limit: Option<u64> });
 shape!(LsArgs { target: String, snapshot: String, path: String, cursor: Option<String>, limit: Option<u64> });
 shape!(ReadArgs { target: String, snapshot: String, path: String, offset: u64, length: u64 });
@@ -262,6 +297,13 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
             }
             Request::Reprovision { target: args.target }
         }
+        "decline" => {
+            let args: QuestionArg = typed(value, &id)?;
+            if !short(&args.question) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Decline { question: args.question }
+        }
         "snapshots" => {
             let args: SnapshotsArgs = typed(value, &id)?;
             if !short(&args.target) {
@@ -325,9 +367,10 @@ fn job_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
     if short(&args.job) { Ok(args.job) } else { Err(bad(id, "bad-member")) }
 }
 
-/// The topics of a `subscribe`: one to four names, none twice. A daemon that keeps no schedule refuses `schedule`.
+/// The topics of a `subscribe`: one to five names, none twice. A daemon that keeps no schedule refuses `schedule`, one
+/// that asks nothing refuses `questions`.
 fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> {
-    if names.is_empty() || names.len() > 4 {
+    if names.is_empty() || names.len() > 5 {
         return Err(bad(id, "bad-member"));
     }
     let mut out = Vec::new();
@@ -337,6 +380,7 @@ fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> 
             "health" => Topic::Health,
             "schedule" => Topic::Schedule,
             "targets" => Topic::Targets,
+            "questions" => Topic::Questions,
             _ => return Err(bad(id, "bad-member")),
         };
         if out.contains(&topic) {

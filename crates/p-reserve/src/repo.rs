@@ -1,6 +1,9 @@
 //! The verbs that read a repository: `snapshots`, `ls`, `restore`.
 //!
-//! They open the repository themselves: they work without a daemon. Exit
+//! They open the repository themselves: they work without a daemon. On a Mac
+//! `ls` and `restore`, which hand out a repository's contents, ask for the
+//! device owner's yes before they open it (`crate::owner`); without it they end
+//! `not-run`. Exit
 //! codes: 0 done; 3 failed (the outcome is named on stderr, or in the JSON
 //! `error` object); 4 usage error; 75 the target's lock was not had (the
 //! holder is named on stderr). The password comes from the target's
@@ -20,6 +23,7 @@ use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
+use crate::owner::{self, Reading};
 
 const SCHEMA_VERSION: u32 = 1;
 /// The exit code of a verb that did not get a target's lock (`EX_TEMPFAIL`, which fundament's units read).
@@ -277,12 +281,46 @@ pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> 
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
-fn open(verb: Verb, options: &Options) -> Result<(String, Locks, Box<OpenedEngine>), Failure> {
+/// The device owner's yes for `ls` and `restore`, where `reading` needs one; `snapshots` gives the configuration's
+/// paths and no file. A build without an engine can hand out nothing and asks nothing.
+fn consent(verb: Verb, target: &str, reading: &Reading, engine: bool) -> Result<(), Failure> {
+    let what = match verb {
+        Verb::Snapshots => return Ok(()),
+        Verb::Ls => "list files",
+        Verb::Restore => "restore files",
+    };
+    if !engine {
+        return Ok(());
+    }
+    match reading {
+        Reading::Free => Ok(()),
+        Reading::Never => Err(plain("this system has no way to ask for the person's yes: contents are not handed out")),
+        Reading::Asks(asked) => {
+            // SAFETY: `getppid` has no preconditions.
+            let parent = p_ermit::peer::program_path(unsafe { libc::getppid() });
+            let reason = owner::reason(what, &[target], parent.as_deref());
+            if owner::wait_for(asked.as_ref(), &reason, owner::DEADLINE) {
+                Ok(())
+            } else {
+                Err(plain("refused: the person's yes was not given, and the repository was not opened"))
+            }
+        }
+    }
+}
+
+fn open(
+    verb: Verb,
+    options: &Options,
+    reading: &Reading,
+    built: bool,
+) -> Result<(String, Locks, Box<OpenedEngine>), Failure> {
     let config = Config::load(&options.config)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     let name = &options.positional[0];
     let target = config.target(name).ok_or_else(|| plain(format!("no target called {name:?} in the configuration")))?;
+    // Before the password is read and before the lock is taken, so that a person who is slow holds up no backup.
+    consent(verb, name, reading, built)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, verb.name())?;
@@ -298,7 +336,7 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
             return EXIT_USAGE;
         }
     };
-    match execute(verb, &options, out) {
+    match execute(verb, &options, &Reading::of_this_system(), HAS_ENGINE, out) {
         Ok(()) => 0,
         Err(failure) => {
             if options.json {
@@ -318,9 +356,10 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     }
 }
 
-fn execute(verb: Verb, options: &Options, out: &mut impl Write) -> Result<(), Failure> {
+/// `reading` is what this system takes to hand out contents, `built` whether this build has an engine at all.
+fn execute(verb: Verb, options: &Options, reading: &Reading, built: bool, out: &mut impl Write) -> Result<(), Failure> {
     let io = |e: std::io::Error| plain(format!("cannot write the result: {e}"));
-    let (target, _locks, engine) = open(verb, options)?;
+    let (target, _locks, engine) = open(verb, options, reading, built)?;
     match verb {
         Verb::Snapshots => {
             let snapshots = engine.snapshots()?;
@@ -441,5 +480,51 @@ pub(crate) fn node_record(n: &Node) -> NodeRecord {
         mtime: n.mtime.map(unix),
         escaped: name.flagged,
         clipped: name.clipped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::owner::fake::Person;
+
+    #[test]
+    fn the_command_line_asks_before_it_opens_a_repository_and_only_where_it_hands_out_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("p-reserve.toml");
+        // no password file and no repository: whatever passes the question ends at the password
+        let text = format!(
+            "[[target]]\nname = \"off\"\nrepository = \"{0}/repo\"\npassword_file = \"{0}/pw\"\n",
+            dir.path().display()
+        );
+        std::fs::write(&config, text).unwrap();
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let person = Arc::new(Person::default());
+        let mac = Reading::Asks(Arc::clone(&person) as Arc<dyn owner::Owner>);
+        let ended = |verb: Verb, args: &[&str], reading: &Reading| {
+            let args = [args, &["--config", config.to_str().unwrap()]].concat();
+            let options = parse(verb, &args).unwrap();
+            let mut out = Vec::new();
+            let failure = execute(verb, &options, reading, true, &mut out).unwrap_err();
+            assert!(out.is_empty());
+            failure.detail
+        };
+        let verbs: [(Verb, &[&str]); 2] =
+            [(Verb::Ls, &["off", "latest"]), (Verb::Restore, &["off", "latest", "/a", "--to", "/nowhere/out"])];
+        for (verb, args) in verbs {
+            person.say(Some(false));
+            assert!(ended(verb, args, &mac).contains("yes was not given"), "{verb:?}");
+            person.say(Some(true));
+            assert!(ended(verb, args, &mac).contains("pw"), "{verb:?}: with the yes it goes on");
+            assert!(ended(verb, args, &Reading::Never).contains("not handed out"), "{verb:?}");
+        }
+        assert_eq!(person.prompts(), 4);
+        assert!(person.asked.lock().unwrap()[0].starts_with("list files in the backups of off (asked by the program "));
+        // the snapshots are the configuration's paths and no file; Linux asks nothing
+        assert!(ended(Verb::Snapshots, &["off"], &mac).contains("pw"));
+        assert!(ended(Verb::Ls, &["off", "latest"], &Reading::Free).contains("pw"));
+        assert_eq!(person.prompts(), 4);
     }
 }

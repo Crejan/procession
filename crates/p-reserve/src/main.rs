@@ -7,6 +7,7 @@ mod config;
 mod health;
 mod instances;
 mod maintain;
+mod owner;
 mod repo;
 mod serve;
 mod write;

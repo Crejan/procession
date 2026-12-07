@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use p_reserve_core::engine::Engine;
 use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::{Job, JobKind, MarkerDir};
+use p_reserve_core::rustic::{Location, RusticEngine};
 use p_reserve_core::textfile::{DEFAULT_PREFIX, Textfile};
 use p_reserve_core::{Entry, Outcome, Pair};
 
@@ -21,6 +23,20 @@ const PASSWORD: &str = "pw-for-the-run-test";
 fn write_mode(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The latest snapshot's `path` restored to `into` by `preserve restore`. On a Mac that asks for the person's yes,
+/// which no test can give (it is a hand check of the record `what-widens-on-preserves-socket`), so there the engine
+/// restores the same itself.
+fn restore(w: &World, path: &str, into: &Path) {
+    if cfg!(target_os = "macos") {
+        let repository = w.root.join("repo").display().to_string();
+        let location = Location { repository, options: Default::default() };
+        RusticEngine::open(&location, PASSWORD).unwrap().restore("latest", path, into).unwrap();
+    } else {
+        let restored = w.preserve(&["restore", "good", "latest", path, "--to", into.to_str().unwrap()]);
+        assert_eq!(code(&restored), Some(0), "{restored:?}");
+    }
 }
 
 fn mkdir(path: &Path) {
@@ -135,8 +151,7 @@ fn a_run_stores_the_tree_records_the_pair_and_leaves_no_marker_and_what_it_store
     assert_eq!(s["snapshots"][0]["tags"][0], "home");
     let into = w.root.join("restored");
     let home = w.root.join("home");
-    let restored = w.preserve(&["restore", "good", "latest", home.to_str().unwrap(), "--to", into.to_str().unwrap()]);
-    assert_eq!(code(&restored), Some(0), "{restored:?}");
+    restore(&w, home.to_str().unwrap(), &into);
     assert_eq!(fs::read(into.join("a.txt")).unwrap(), b"hello\n");
     assert!(fs::read(into.join("d/big.bin")).unwrap() == fs::read(home.join("d/big.bin")).unwrap());
 
@@ -273,8 +288,11 @@ fn every_verb_that_opens_a_repository_ends_locked_with_75_and_names_the_holder()
         &["check", "good"],
         &["verify"],
     ];
+    // On a Mac `ls` and `restore` ask for the person's yes before they take a lock, and no test can give it.
+    let verbs: Vec<&[&str]> =
+        verbs.into_iter().filter(|v| !(cfg!(target_os = "macos") && matches!(v[0], "ls" | "restore"))).collect();
     let held = hold(&lock);
-    for verb in verbs {
+    for &verb in &verbs {
         let out = w.preserve(&[verb, &["--format", "json"]].concat());
         assert_eq!(code(&out), Some(75), "{verb:?}: {out:?}");
         assert_eq!((json(&out)["type"].clone(), json(&out)["outcome"].clone()), ("error".into(), "locked".into()));
@@ -326,6 +344,7 @@ fn a_pair_without_its_lock_is_recorded_locked_keeps_its_success_and_75_is_only_f
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "preserve ls and restore ask for the person's yes there")]
 fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
     let w = World::new(&[("home", "good")]);
     assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
@@ -394,8 +413,7 @@ fn a_dump_is_stored_under_its_path_with_the_sources_name_and_is_gone_once_stored
         assert_eq!(s["snapshots"][0]["paths"][0], path.to_str().unwrap(), "{s}");
         let into = w.root.join("restored");
         let inside = format!("{}{file}", path.display());
-        let restored = w.preserve(&["restore", "good", "latest", &inside, "--to", into.to_str().unwrap()]);
-        assert_eq!(code(&restored), Some(0), "{restored:?}");
+        restore(&w, &inside, &into);
         assert_eq!(fs::read_to_string(&into).unwrap(), "the-rows\n");
     }
 }
