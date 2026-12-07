@@ -413,7 +413,10 @@ configure() { save config "$CONFIG" && save ledger "$LEDGER" && "$@" > "$WORK/co
 
 # -- the end -----------------------------------------------------------------------------------------------------------------------
 NOW='' STOPPED=0 WAITS=0
+# The run's own output: a signal can arrive while a command's redirection is in force, and the end is for the person.
+exec 6>&1 7>&2
 finish() {
+  exec 1>&6 2>&7
   trap '' HUP INT TERM
   trap - EXIT
   say ""
@@ -446,7 +449,7 @@ finish() {
 }
 stop() { say "STOP: $*"; STOPPED=1; finish; }
 trap 'STOPPED=1; finish' EXIT
-trap 'say "INTERRUPTED"; STOPPED=1; finish' HUP INT TERM
+trap 'exec 1>&6 2>&7; say "INTERRUPTED"; STOPPED=1; finish' HUP INT TERM
 
 note "preserve's first backup and restore on a Mac, hand test"
 note "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
