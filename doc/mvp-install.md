@@ -461,17 +461,24 @@ this one.
    - The command above again.
    - A backup: Keychain Access, My Certificates, Export, as a `.p12` with a
      strong passphrase. It never goes into a repository.
-2. The notary profile. In Terminal, with `<apple account>` the mail address of
-   the Apple account and `<profile>` a name of your choice:
+2. The notary profile. Have ready an app-specific password of the Apple
+   account (made at account.apple.com). In Terminal:
 
    ```
-   xcrun notarytool store-credentials '<profile>' --apple-id '<apple account>' --team-id <team>
+   security find-identity -v | sed -n 's/.*"Developer ID Application: .*(\([A-Z0-9]\{10\}\))"$/\1/p' | sort -u
+   xcrun notarytool store-credentials
    ```
 
-   It asks for an app-specific password (made at account.apple.com), shows
-   nothing while it is typed, checks it with Apple and stores it in the login
-   keychain. Do not give it with `--password`: it would stand in the shell's
-   history. The script names the profile and never sees the password.
+   The first prints the team's id, ten characters, which the second asks for.
+   The second takes nothing on its command line and asks for each thing at its
+   own prompt: a name for the profile, of your choice (`sign-mac.sh` asks for
+   the same name once); the path of an App Store Connect API key, where return
+   alone chooses the Apple account instead; the mail address of the Apple
+   account; the app-specific password, which is not shown while it is typed;
+   the team's id. It checks them with Apple and stores them in the login
+   keychain. No value stands in the shell's history, and no script sees the
+   password. The prompts are Apple's tool's, their order and words not seen
+   here: answer what it asks.
 3. The GitHub CLI: `gh auth login`, as an account that may make releases in the
    repository. Expect that `gh auth status` names it.
 4. On GitHub, in the repository's settings, immutable releases are on. A
@@ -497,9 +504,20 @@ this one.
 
    Nothing is selected with `xcode-select -s`: `build-mac.sh` gives that
    directory to its build, or the one `DEVELOPER_DIR` names when it is set.
-   If `rustc` is another version, install the one named
-   (`rustup toolchain install <x.y.z> --profile minimal`) and start
-   `build-mac.sh` with `RUSTUP_TOOLCHAIN=<x.y.z>` before `sh`.
+   If `rustc` is another version, install the one named, in the same
+   directory:
+
+   ```
+   rustup toolchain install "$(sed -n 's/^RUST=//p' ci/linux/run.sh)" --profile minimal
+   ```
+
+   The version `rustc` prints stays what it was. Each `build-mac.sh` of "Per
+   release" is then started like this (options such as `--publish` go after
+   the script's name as there):
+
+   ```
+   RUSTUP_TOOLCHAIN=$(sed -n 's/^RUST=//p' ci/linux/run.sh) sh ci/package/build-mac.sh
+   ```
 6. The key holder's App ID and profile, once (and again when the Developer ID
    Application certificate is renewed, or the profile has expired: below). The
    key holder is a program that only runs with a provisioning profile made for
@@ -530,8 +548,10 @@ this one.
      ls -l "$HOLDER_PROFILE"
      ```
 
-     Expect one line for the file, with its size. Both scripts find it at that
-     path (`<holder profile>` below is that path). The profile is
+     Expect one line for the file, with its size. The build scripts and the
+     hand scripts find it at that path (`<holder profile>` below is that
+     path; the hand scripts take the file `holder_profile=` of the values
+     names first, "Per release"). The profile is
      not secret, and it is no part of the repository. `sign-mac.sh` reads it and
      stops if it is another team's or has expired; the date it expires is the
      last day a release can be signed with it, and a new one is made the same
@@ -1036,13 +1056,16 @@ The archive's `player` is built with the feature `service`, so it carries
 p-layer directory under `contrib` holds `player.json` and the units of the service and its renewal with
 their drop-ins. A build with the test feature `service-tests` is refused.
 
+In a directory that holds one archive with its `SHA256SUMS`, and the wheel
+where that names one:
+
 ```
 sha256sum -c SHA256SUMS
-tar -xzf procession-<commit>-<architecture>-linux.tar.gz
-cd procession-<commit>-<architecture>-linux && sha256sum -c SHA256SUMS
+tar -xzf procession-*-linux.tar.gz
+cd procession-*-linux && sha256sum -c SHA256SUMS
 ```
 
-Expect `OK` for the archive, then for every file. Whether an installed
+Expect `OK` for what the first lists, then for every file. Whether an installed
 binary is the archive's is decided by its digest. `page --version` and
 `player --version` also name the commit they were built from:
 `page 0.0.0 (built from <commit12>)`, where `<commit12>` is the first 12
@@ -1055,52 +1078,69 @@ comparing the output of `/usr/local/bin/page --version` with
 
 ### From a release
 
-The operator's steps, in Terminal on the Mac, any directory. `<main
-checkout>` is the directory of the main checkout of procession, `<owner>`
-the GitHub owner of procession, `<commit>` the full commit to release,
-`<date>` the day, such as `2026-11-27`; `<tag>` is `release-<date>`.
+The operator's steps, in Terminal on the Mac, in the root of the main checkout
+of procession. No value is typed into a command: the commands take the commit,
+the tag and the repository from the checkout and from `gh`. The release is of
+the newest commit of `agent/main`. In what the commands print and in the
+addresses below, `<owner>` is the GitHub owner of procession, `<tag>` is
+`release-<date>` with the day of step 3, `<commit12>` the first 12 characters
+of the commit. A step that needs the tag of an earlier one takes the newest
+release tag of the checkout, so each block also works in a new Terminal.
 
 1. The commit is on `main` on GitHub, the default branch: the operator
-   brings `main` up to it and pushes it. `<branch>` is a branch of the main
-   checkout that is at `<commit>`, `agent/main` when the commit is its
-   newest:
+   brings `main` up to it and pushes it.
 
    ```
-   git -C <main checkout> fetch . <branch>:main
-   git -C <main checkout> push origin main
+   git rev-parse agent/main
+   git fetch . agent/main:main
+   git push origin main
    ```
 
-   Expect `<old>..<new>  <branch> -> main` from the first, with `<new>` the
-   first characters of `<commit>`, and `<old>..<new>  main -> main` from the
-   second. The first moves `main` forward only and refuses anything else.
+   Expect the commit to release from the first, `<old>..<new>  agent/main ->
+   main` from the second and `<old>..<new>  main -> main` from the third, with
+   `<new>` the first characters of that commit (the third says `Everything
+   up-to-date` where GitHub has it already). The second moves `main`
+   forward only and refuses anything else; where `main` is there already it
+   prints nothing. Where `main` is the branch checked out, git refuses it
+   (`refusing to fetch into branch`): then `git merge --ff-only agent/main`
+   does the same.
 2. The dry run, which publishes nothing:
 
    ```
-   gh workflow run release.yml --ref main --repo <owner>/procession
-   gh run watch --repo <owner>/procession
+   gh workflow run release.yml --ref main
+   gh run watch
    ```
 
    The second asks which run: the newest `release`. Expect the job
    `build-x86_64-linux` green and `publish` skipped. A red or a waiting job:
    stop, no tag.
-3. The tag, and its push:
+3. The tag of that commit, named by today's date, and its push:
 
    ```
-   git -C <main checkout> tag release-<date> <commit>
-   git -C <main checkout> push origin release-<date>
-   gh run watch --repo <owner>/procession
+   TAG=release-$(date +%Y-%m-%d)
+   git tag "$TAG" main && git push origin "$TAG"
+   gh run watch
    ```
 
-   Expect both jobs green, then, from
+   Expect `* [new tag]` from the push. `fatal: tag ... already exists` means a
+   release was made of this day already: nothing is pushed; tell the mayor.
+   Then both jobs green, then, from
 
    ```
-   gh release view <tag> --repo <owner>/procession
+   gh release view "$TAG"
    ```
 
    the release `<tag>` with the three assets below.
 4. The Mac archive, and the signed package of it: `build-mac.sh`, then
-   `sign-mac.sh` (section 2, "Per release"). `build-mac.sh` starts only once
-   step 3 has published the release.
+   `sign-mac.sh` (section 2, "Per release"), with the release's commit checked
+   out:
+
+   ```
+   git switch --detach "$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)"
+   ```
+
+   `build-mac.sh` starts only once step 3 has published the release. After the
+   two, `git switch -` goes back to the branch of before.
 5. The digests a site pins: for the guests the archive's line of the release's
    `SHA256SUMS` (below); for a person's Mac what step 8 of `build-mac.sh`
    prints for the unsigned archive, or step 8 of `sign-mac.sh` for the
@@ -1128,27 +1168,30 @@ forms (step 7 below):
   to `github.com` and to `*.githubusercontent.com`, where GitHub redirects
   the download.
 - by path: the controller fetches it and the binding names the path; the
-  guests need no route to GitHub. On the controller:
+  guests need no route to GitHub. On the controller, the Mac, in the root of
+  the checkout of procession, for the newest release tag of the checkout:
 
   ```
-  mkdir -p ~/procession-archives/<tag> && cd ~/procession-archives/<tag>
-  curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
-  curl -fLO "https://github.com/<owner>/procession/releases/download/<tag>/p_ermit-<version>+g<commit12>-cp312-abi3-manylinux_2_41_x86_64.whl"
-  curl -fLO https://github.com/<owner>/procession/releases/download/<tag>/SHA256SUMS
-  shasum -a 256 -c SHA256SUMS
+  TAG=$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)
+  D=$HOME/procession-archives/${TAG:?no release tag in this checkout}
+  mkdir -p "$D" && gh release download "$TAG" --dir "$D"
+  (cd "$D" && shasum -a 256 -c SHA256SUMS && ls "$PWD"/procession-*-x86_64-linux.tar.gz)
   ```
 
-  One directory per tag, since every release has a `SHA256SUMS`. Expect
+  The last line also prints the path the binding names. One directory per tag,
+  since every release has a `SHA256SUMS`. Expect
   `OK` for the wheel and for
   `procession-<commit12>-x86_64-linux.tar.gz`. The directories `mac-build`
   and `mac` of the Mac scripts (section 2) lie beside the three files.
 
 In either form, the attestation of the Linux archive, the only archive that
-has one, is checked where it lies, with the GitHub CLI (the wheel's the same
-way, with its name):
+has one, is checked with the GitHub CLI on the files the commands above fetch
+(for the url form too: run them first), in the root of the checkout (the
+wheel's the same way, `"$D"/p_ermit-*.whl`):
 
 ```
-gh attestation verify procession-<commit12>-x86_64-linux.tar.gz --repo <owner>/procession
+D=$HOME/procession-archives/$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)
+gh attestation verify "$D"/procession-*-x86_64-linux.tar.gz --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 ```
 
 Expect a verified attestation that names the workflow
@@ -1160,9 +1203,15 @@ digests: `package.sh` makes no claim that the bytes repeat. The pinned
 sha256 decides which is meant; when it changes, the role copies or fetches
 again and unpacks again.
 
-A run that fails after it made the draft release leaves the draft: delete
-it (`gh release delete <tag> --repo <owner>/procession`) before the run is
-started again. Started by hand ("Run workflow" in the Actions tab, or step 2
+A run that fails after it made the draft release leaves the draft: before
+the run is started again, delete it, in the root of the checkout (the command
+asks before it deletes):
+
+```
+gh release delete "$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)"
+```
+
+Started by hand ("Run workflow" in the Actions tab, or step 2
 above), the workflow builds and tests the Linux archive and wheel and keeps
 them as an artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
 by hand only when it is on the default branch.
@@ -1188,11 +1237,9 @@ https://github.com/<owner>/procession/releases/download/<tag>/p_ermit-<version>+
 and the sha256 of its line in the release's `SHA256SUMS`. It is for CPython
 3.12 and later on x86_64 Linux with the glibc of Debian 13 (2.41) or later,
 and needs no other package. It installs from the file alone, into the
-environment whose interpreter runs the adapter:
-
-```
-uv pip install --python <environment>/bin/python --no-deps --no-index <the file>
-```
+environment whose interpreter runs the adapter: `uv pip install --no-deps
+--no-index` of the file, with `--python` naming that interpreter. The site's
+role does that; no step of the operator's.
 
 The Mac's wheel, `...-cp312-abi3-macosx_<major>_<minor>_arm64.whl`, is an
 asset of `mac-unsigned-<tag>` (section 2) and has no attestation.
@@ -1256,9 +1303,9 @@ tests run before the archive is made; a red test means no archive.
    git bundle create /tmp/procession.bundle HEAD
    ```
 
-   Expect no output from the first, the commit from the second (write it
-   down: it is `<commit>` below, and its first 12 characters are
-   `<commit12>`), and `/tmp/procession.bundle` from the third. The bundle
+   Expect no output from the first, the commit from the second (below it is
+   `<commit>` in what is printed, and its first 12 characters `<commit12>`),
+   and `/tmp/procession.bundle` from the third. The bundle
    holds the commit with its history and nothing that is not committed.
 
 2. The container: a fresh unprivileged Debian 13 container on the node,
@@ -1271,11 +1318,17 @@ tests run before the archive is made; a red test means no archive.
    toolchain, crates.io (`index.crates.io`, `static.crates.io`) for the one
    `cargo fetch`, and PyPI (`pypi.org`, `files.pythonhosted.org`) for the
    `maturin` that builds the wheel. Copy the bundle and the script in, from the Mac,
-   in the checkout of step 1:
+   in the checkout of step 1. The first command asks for the container's
+   address, which the site gave it when it was made; give it alone and answer
+   it, then the two others:
 
    ```
-   scp /tmp/procession.bundle root@<build container>:/tmp/procession.bundle
-   scp ci/package/build-in-container.sh root@<build container>:/tmp/build-in-container.sh
+   printf 'Address of the build container: '; read -r BUILD
+   ```
+
+   ```
+   scp /tmp/procession.bundle "root@$BUILD:/tmp/procession.bundle"
+   scp ci/package/build-in-container.sh "root@$BUILD:/tmp/build-in-container.sh"
    ```
 
 3. In the container, as root, the environment of `ci/linux/Containerfile`:
@@ -1351,17 +1404,22 @@ tests run before the archive is made; a red test means no archive.
    1) says why; report it with everything above it. A test that cannot run
    in the container says `SKIPPED` and passes; note how many there were.
 
-6. On the Mac (the controller), fetch the three files and check the digests:
+6. On the Mac (the controller), in the checkout of step 1, fetch the three
+   files and check the digests. As in step 2, give the first command alone and
+   answer it:
 
    ```
-   mkdir -p ~/procession-archives/by-hand-<commit12> && cd ~/procession-archives/by-hand-<commit12>
-   scp root@<build container>:/work/out/procession-<commit12>-x86_64-linux.tar.gz .
-   scp "root@<build container>:/work/out/p_ermit-*.whl" .
-   scp root@<build container>:/work/out/SHA256SUMS .
-   shasum -a 256 -c SHA256SUMS
+   printf 'Address of the build container: '; read -r BUILD
    ```
 
-   Expect `OK` for the wheel and for
+   ```
+   D=$HOME/procession-archives/by-hand-$(git rev-parse --short=12 HEAD)
+   mkdir -p "$D"
+   scp "root@$BUILD:/work/out/procession-*-x86_64-linux.tar.gz" "root@$BUILD:/work/out/p_ermit-*.whl" "root@$BUILD:/work/out/SHA256SUMS" "$D"
+   (cd "$D" && shasum -a 256 -c SHA256SUMS && ls "$PWD"/procession-*-x86_64-linux.tar.gz)
+   ```
+
+   The last line also prints the archive's path. Expect `OK` for the wheel and for
    `procession-<commit12>-x86_64-linux.tar.gz`. The archive's line of
    `SHA256SUMS` is the digest the roll-out pins. The directory is not the
    one of a release of the same commit: the two archives have the same
@@ -1370,11 +1428,11 @@ tests run before the archive is made; a red test means no archive.
 7. Where the archive lies for the roll-out: its roles take the archive
    as a path on the controller, from where it is copied to the guest, or
    as an https address, each with the sha256, stated by the site as a
-   parameter of the binding. An archive built by hand has no address: the
-   directory of step 6 is of the operator's choice, outside any tracked
-   files (`~/procession-archives/by-hand-<commit12>` is the example); state
-   its path with the archive's name, and the digest from `SHA256SUMS`, in
-   the hosting site's binding. The archive of a release is stated by its
+   parameter of the binding. An archive built by hand has no address: it
+   lies in the directory of step 6,
+   `~/procession-archives/by-hand-<commit12>`, outside any tracked files;
+   state the path step 6 printed, and the digest from `SHA256SUMS`, in the
+   hosting site's binding. The archive of a release is stated by its
    address,
    `https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz`,
    or by its path on the controller ("From a release", above), with the

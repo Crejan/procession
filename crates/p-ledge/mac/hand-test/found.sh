@@ -1,5 +1,30 @@
-# Sourced by the hand scripts beside it: what they find themselves, so that the operator types no value. Nothing here
-# writes a file; the one thing it asks is a number, where there are several to choose from.
+# Sourced by the hand scripts beside it and by ci/package/mac-values.sh: what they find themselves, so that the operator
+# types no value. Nothing here writes a file; the one thing it asks is a number, where there are several to choose from.
+
+# The operator's own values of the build scripts (ci/package/mac-values.sh writes them), and the place that
+# doc/mvp-install.md, section 2, keeps the key holder's provisioning profile.
+VALUES=${HOME:-}/procession-archives/mac-release.values
+KEPT_PROFILE=${HOME:-}/procession-archives/profiles/pledge-holder-release.provisionprofile
+
+# kept_value KEY: what VALUES says of KEY; nothing where there is no file or no such line.
+kept_value() { if [ -f "$VALUES" ]; then sed -n "s/^$1=//p" "$VALUES" | head -n 1; fi; }
+
+# plain_file PATH: an absolute path of a readable file that is no link.
+plain_file() { case "$1" in /*) [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] ;; *) return 1 ;; esac; }
+
+# kept_holder_profile: PICKED is the key holder's profile that VALUES names, else the one at KEPT_PROFILE. 1: neither is
+# there. A line of VALUES that names no file is said on standard error.
+kept_holder_profile() {
+  PICKED=$(kept_value holder_profile)
+  if [ -n "$PICKED" ]; then
+    ! plain_file "$PICKED" || return 0
+    echo "holder_profile= in $VALUES names no readable file (a link is none): $PICKED" >&2
+  fi
+  PICKED=$KEPT_PROFILE
+  ! plain_file "$PICKED" || return 0
+  PICKED=''
+  return 1
+}
 
 # pick FILE WHAT: PICKED is the one line of FILE. With several, they are listed on standard error and one question asks
 # for a number, read from standard input. 1: FILE has no line, or the answer names none of them.

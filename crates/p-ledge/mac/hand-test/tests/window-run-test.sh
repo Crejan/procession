@@ -144,7 +144,7 @@ check "a button that pledge reads as another answer makes the run differ" '[ "$R
 
 # -- only named steps ------------------------------------------------------------------------------------------------------------
 clear_records; queues
-grep -v "closed by the person\|after 2.0 s: declined" "$T/stubs/v.out" > "$T/v.named"; cp "$T/v.named" "$T/stubs/v.out"
+grep -v -e "closed by the person" -e "after 2.0 s: declined" "$T/stubs/v.out" > "$T/v.named"; cp "$T/v.named" "$T/stubs/v.out"
 printf '%s\n' '' y y y y y y y '' y y y y > "$T/answers"
 run_script --steps 6,3 --commit "$COMMIT"
 check "--steps runs the named steps with the checkout, the builds and the leftovers, and nothing else" \

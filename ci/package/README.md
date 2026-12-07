@@ -573,6 +573,12 @@ a run finds or is told it writes there once it is checked, so the next run asks
 nothing. A work directory of an earlier run is a STOP whose line ends with the
 `mv` command that moves it to a free name.
 
+The hand scripts that want the key holder's profile read `holder_profile=` of
+that file too, first, and write nothing (`kept_holder_profile` in
+`crates/p-ledge/mac/hand-test/found.sh`, which also names the file and the kept
+path for both). They only compare with the profile, and do not stop on the
+file's mode.
+
 ## The tests of the Mac scripts
 
 On a Mac:

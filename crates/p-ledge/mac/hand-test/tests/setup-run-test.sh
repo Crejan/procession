@@ -13,6 +13,7 @@ export LC_ALL
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 HAND=$(cd "$HERE/.." && pwd -P) || exit 2
 CRATE=$(cd "$HAND/../.." && pwd -P) || exit 2
+. "$CRATE/../../ci/hand-test/tests/time-limit.sh" || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/setup-run-test.XXXXXX") || exit 2
 trap 'pkill -f "$T/stubs/" 2> /dev/null; rm -rf "${T:?}"' EXIT
 
@@ -261,7 +262,7 @@ go() {
     ulimit -t 60
     ulimit -f 20000
     PATH="$T/stubs:$PATH" HOME="$T/home" TMPDIR="$T/tmp" STUBS="$T/stubs" SETUP_RUN_TTY="$answers" VPN_RUN_TTY="$answers" \
-      timeout 240 sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
+      time_limit 240 sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
   )
   RC=$?
 }

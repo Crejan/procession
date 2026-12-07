@@ -268,7 +268,7 @@ done
 # A copy signed by no team: the linker's ad-hoc signature is all it has.
 cp "$TARGET/debug/examples/helper-drive" "$WORK/bin/drive-unsigned" || stop "cannot copy the drive tool"
 codesign --force --sign - "$WORK/bin/drive-unsigned" </dev/null >>"$LOG" 2>&1
-codesign --display --verbose=2 "$WORK/bin/drive-unsigned" 2>&1 | sed -n 's/^\(Identifier\|TeamIdentifier\|Signature\)=/drive-unsigned: \1=/p' >>"$LOG"
+codesign --display --verbose=2 "$WORK/bin/drive-unsigned" 2>&1 | sed -n -E 's/^(Identifier|TeamIdentifier|Signature)=/drive-unsigned: \1=/p' >>"$LOG"
 [ "$FAILED" = 0 ] || stop "the test's programs are not signed"
 BEFORE=$WORK/snapshots.before
 snapshots >"$BEFORE"

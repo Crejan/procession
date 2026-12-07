@@ -38,11 +38,15 @@ sh hand-test/package-run.sh --check-pages
 **It takes no value.** The release is the tag `release-*` on the checkout's
 commit, the package the one `sign-mac.sh` made of it under
 `$HOME/procession-archives/`, the team that of the keychain's `Developer ID
-Application` identity, and the key holder's profile the downloaded one for that
-team's holder (macOS may ask whether Terminal may access the Downloads folder).
-Where there are several of one, one question asks for its number; where no
-profile is found, it asks for its path. It stops where tracked files of the
-checkout are changed.
+Application` identity. The key holder's profile is the one the build scripts'
+values name (`holder_profile=` in
+`$HOME/procession-archives/mac-release.values`), else the one
+[`mvp-install.md`](../../../doc/mvp-install.md), section 2, keeps under
+`$HOME/procession-archives/profiles/`, else the downloaded one for that team's
+holder (macOS may ask whether Terminal may access the Downloads folder). Where
+there are several of one, one question asks for its number; where no profile is
+found, it asks for its path. It stops where tracked files of the checkout are
+changed.
 
 **In three parts,** so that other checks run while the package is installed
 ([`setup-on-a-mac.md`](setup-on-a-mac.md), and steps 24, 28 and 29 of
@@ -81,7 +85,9 @@ PKG=$HOME/procession-archives/$TAG/mac/release/procession-$TAG-arm64.pkg
 TEAM=$(security find-identity -v -p codesigning | sed -n 's/.*"Developer ID Application: .*(\([A-Z0-9]\{10\}\))"$/\1/p' | head -n 1)
 COMMIT12=$(git rev-parse --short=12 HEAD)
 HOLDER_ID=de.c-it-work.procession.pledge.holder
-HOLDER_PROFILE=$(grep -la "$TEAM.$HOLDER_ID" $HOME/Downloads/*.provisionprofile | head -n 1)
+HOLDER_PROFILE=$(sed -n 's/^holder_profile=//p' $HOME/procession-archives/mac-release.values 2> /dev/null | head -n 1)
+[ -f "$HOLDER_PROFILE" ] || HOLDER_PROFILE=$HOME/procession-archives/profiles/pledge-holder-release.provisionprofile
+[ -f "$HOLDER_PROFILE" ] || HOLDER_PROFILE=$(grep -la "$TEAM.$HOLDER_ID" $HOME/Downloads/*.provisionprofile | head -n 1)
 SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge

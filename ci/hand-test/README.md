@@ -14,7 +14,8 @@ What only a person at a Mac can show is gathered into one command, run on the
 Mac, in Terminal of the logged-in session, from the root of the checkout on the
 candidate, once the candidate's package is made. That is two commands before it,
 from the same directory, which find their values themselves
-(`doc/mvp-install.md`, section 2):
+(`doc/mvp-install.md`, section 2). The session finds its own values too; the key
+holder's profile it takes where the build scripts' values name it:
 
 ```
 sh ci/package/build-mac.sh
@@ -78,7 +79,9 @@ backup of an earlier run, so the first session leaves it owed.
 ## The flow tests in the sweep
 
 A hand script's flow test, in the directory `tests` beside it, runs against
-stand-ins and needs nobody. `ci/sweep/sweep.sh` runs them, one step
+stand-ins and needs nobody. A time limit in one is `time_limit` of
+`ci/hand-test/tests/time-limit.sh`: stock macOS has no `timeout`.
+`ci/sweep/sweep.sh` runs them, one step
 `flow-<owner>-<name>` each, `<owner>` being `ci` or the crate:
 
 - the full sweep: every one, in `ci/hand-test/tests/` and

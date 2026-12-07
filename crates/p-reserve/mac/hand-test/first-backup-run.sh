@@ -630,7 +630,7 @@ p_asks() {
   keep "$WORK/first.out" "$WORK/second.out"
   expect "no_front_end_approves: the waiting request ends refused" "$([ "$(code_of "$WORK/first.out" 1)" = refused ] && echo 0 || echo 1)" "$(first_lines "$WORK/reply")"
   expect "no_front_end_approves: nothing the second program sent was served or said yes" \
-    "$([ "$(code_of "$WORK/second.out" own)" = refused ] && [ -n "$(code_of "$WORK/second.out" yes)" ] && ! grep -q '"entries"\|"closed":"approved"' "$WORK/second.out" && echo 0 || echo 1)" "$(first_lines "$WORK/reply")"
+    "$([ "$(code_of "$WORK/second.out" own)" = refused ] && [ -n "$(code_of "$WORK/second.out" yes)" ] && ! grep -q -e '"entries"' -e '"closed":"approved"' "$WORK/second.out" && echo 0 || echo 1)" "$(first_lines "$WORK/reply")"
   confirm "no_front_end_approves: the prompt left the screen" "Did every prompt leave the screen without your doing anything?"
 
   dest=$WORK/restored-socket
@@ -981,7 +981,7 @@ p_form() {
     RC=$?
     note "ulimit -n $n: exit $RC: $(first_lines "$WORK/low.err")"
     case $RC in 0) succeeded=$((succeeded + 1)) ;; 3) ;; *) differed="$differed $n(exit $RC)" ;; esac
-    if grep -q "it asks for the backup target on pledge's control.sock\|it logs in through pledge's agent.sock" "$WORK/low.err"; then
+    if grep -q -e "it asks for the backup target on pledge's control.sock" -e "it logs in through pledge's agent.sock" "$WORK/low.err"; then
       development="$development $n"
     fi
   done

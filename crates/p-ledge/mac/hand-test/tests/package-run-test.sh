@@ -188,6 +188,22 @@ check "a whole run without a value: tag, package, team and profile are found, ev
   'test "$rc" -eq 0 && test "$(steps)" = "$ALL" && grep -q "release holder.provisionprofile" "$T/out"'
 check "it leaves nothing, so that the next run starts" nothing_left
 
+# The build scripts' value comes before the kept path, and both before the file in Downloads.
+ARCHIVES=$T/home/procession-archives
+mkdir -p "$ARCHIVES/profiles"
+cp "$T/home/Downloads/release holder.provisionprofile" "$ARCHIVES/profiles/pledge-holder-release.provisionprofile"
+cp "$T/home/Downloads/release holder.provisionprofile" "$T/home/named.provisionprofile"
+took() { grep -qxF "HOLDER_PROFILE='$1'" "$STATE"; }
+printf 'holder_profile=%s\n' "$T/home/named.provisionprofile" > "$ARCHIVES/mac-release.values"
+go --phase install; rc=$?
+check "the profile is the one the build scripts' values name" 'test "$rc" -eq 0 && took "$T/home/named.provisionprofile"'
+go --undo
+rm "$ARCHIVES/mac-release.values"
+go --phase install; rc=$?
+check "without that, the one at the kept path" 'test "$rc" -eq 0 && took "$ARCHIVES/profiles/pledge-holder-release.provisionprofile"'
+go --undo
+rm -r "${ARCHIVES:?}/profiles"
+
 go --phase checks
 check "checks before install: refused" 'grep -q "\-\-phase install first" "$T/out"'
 go --phase both

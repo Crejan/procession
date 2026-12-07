@@ -10,8 +10,7 @@
 # what is here (the team only in the list to choose from, where the keychain has more than one).
 . "$TOP/crates/p-ledge/mac/hand-test/found.sh" || stop "cannot read $TOP/crates/p-ledge/mac/hand-test/found.sh"
 
-VALUES=$HOME/procession-archives/mac-release.values
-KEPT_PROFILE=$HOME/procession-archives/profiles/pledge-holder-release.provisionprofile
+# VALUES, KEPT_PROFILE and kept_value are found.sh's: the hand scripts read the same.
 
 # away DIR: the command that moves DIR to the first free name beside it.
 away() {
@@ -83,9 +82,6 @@ values_file() {
     *) stop "$VALUES is not of mode 0600: chmod 600 '$VALUES', then start again" ;;
   esac
 }
-
-# kept_value KEY: what VALUES says of KEY; nothing where there is no file or no such line.
-kept_value() { if [ -f "$VALUES" ]; then sed -n "s/^$1=//p" "$VALUES" | head -n 1; fi; }
 
 # keep KEY VALUE: VALUES says it from now on; its other lines stay.
 keep() {

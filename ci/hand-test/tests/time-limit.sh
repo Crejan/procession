@@ -1,0 +1,30 @@
+# Sourced by the flow tests of the hand scripts: a time limit with what macOS and Linux both have (sh and perl). Stock
+# macOS has no `timeout`.
+
+# time_limit SECONDS COMMAND...: runs COMMAND in a process group of its own. After SECONDS the group gets TERM, and KILL
+# 5 seconds later; then the status is 124. Otherwise it is COMMAND's own, 128 and the signal's number where a signal ended
+# it. INT, TERM and HUP are passed on to the group. COMMAND cannot read from the terminal.
+time_limit() {
+  perl -e '
+    use POSIX ();
+    my $seconds = shift @ARGV;
+    my $pid = fork;
+    defined $pid or die "time_limit: fork: $!\n";
+    if (!$pid) {
+      setpgrp(0, 0);
+      exec { $ARGV[0] } @ARGV;
+      print STDERR "time_limit: $ARGV[0]: $!\n";
+      POSIX::_exit(127);
+    }
+    setpgrp($pid, $pid);
+    my $over = 0;
+    $SIG{ALRM} = sub { kill($over ? "KILL" : "TERM", -$pid); $over = 1; alarm 5 };
+    for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { kill($name, -$pid) } }
+    alarm $seconds;
+    waitpid($pid, 0) == $pid or die "time_limit: wait: $!\n";
+    my $status = $?;
+    alarm 0;
+    if ($over) { kill("KILL", -$pid); exit 124 }
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' "$@"
+}

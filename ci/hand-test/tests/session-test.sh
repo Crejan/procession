@@ -181,6 +181,21 @@ check "the record is the last line, and has the parts' results" \
   '[ -f "$(record)" ] && grep -q "the setup: as expected" "$(record)" && grep -q "nothing of a part is left" "$(record)" && grep -q "the VPN profiles" "$(record)"'
 check "the record names neither the team nor the identity" '! grep -qE "ABCDE12345|0123456789012345678901234567890123456789" "$(record)"'
 check "nothing is left in the temporary directory" '[ -z "$(ls "$T/tmp")" ]'
+check "with no value of the build scripts and no kept file, the profile is the one in Downloads" \
+  'called "--holder-profile $HOME_DIR/Downloads/holder.provisionprofile"'
+
+# The build scripts' value comes before the kept path, and both before the file in Downloads.
+fresh
+KEPT=$HOME_DIR/procession-archives/profiles/pledge-holder-release.provisionprofile
+mkdir -p "${KEPT%/*}" && echo profile > "$KEPT" && echo profile > "$HOME_DIR/named.provisionprofile"
+printf 'holder_profile=%s\n' "$HOME_DIR/named.provisionprofile" > "$HOME_DIR/procession-archives/mac-release.values"
+session "$T/yes"
+check "the session takes the profile the build scripts' values name" \
+  'called "--holder-profile $HOME_DIR/named.provisionprofile" || { cat "$T/out" "$CALLS"; false; }'
+fresh
+mkdir -p "${KEPT%/*}" && echo profile > "$KEPT"
+session "$T/yes"
+check "without that, the one at the kept path" 'called "--holder-profile $KEPT" || { cat "$T/out" "$CALLS"; false; }'
 
 # -- the same commit again: nothing is owed but what this session does not run -----------------------------------------------------
 session "$T/yes"

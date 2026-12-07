@@ -12,8 +12,11 @@
 #   sh ci/hand-test/session.sh --undo      every part's undo
 # SESSION_TTY and SESSION_ROOT are for its test (tests/session-test.sh) alone.
 # It takes no value: the commit is the checkout's own, the release the tag release-* on it, the package the one sign-mac.sh
-# made of that tag, the identity and the team those of the keychain's Developer ID Application identity, the key holder's
-# profile and the site bundle the ones in Downloads. Where there are several of one, one question asks for its number.
+# made of that tag, the identity and the team those of the keychain's Developer ID Application identity, the site bundle
+# the one in Downloads. The key holder's profile is the one the build scripts' values name
+# (~/procession-archives/mac-release.values, holder_profile=), else the one doc/mvp-install.md, section 2, keeps, else the
+# one in Downloads; it is asked for only where none of them has it. Where there are several of one, one question asks for
+# its number.
 # Exit code: 0 every part this session runs for what is owed went as expected, or nothing is owed, or the undo or the list is
 # done (the list and the record name what is owed and no part of this session shows); 1 a part differed or was not run, or
 # something is left; 2 it could not start.
@@ -463,16 +466,20 @@ if [ "$NEED_PKG$SIGNS" != 00 ]; then
   [ -n "$TEAM" ] || refuse "the identity's name ends in no team of ten characters"
 fi
 if [ "$NEED_PKG" = 1 ]; then
-  echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
-  downloaded_profiles | awk -v want="$TEAM.$HOLDER_ID" '$1 == want' | cut -d ' ' -f 2- > "$WORK/profiles"
-  if [ -s "$WORK/profiles" ]; then
-    pick "$WORK/profiles" "profiles of the key holder in Downloads" || refuse "no profile was chosen"
+  if kept_holder_profile; then
     PROFILE=$PICKED
   else
-    printf 'No profile of the key holder is in Downloads: the file build-mac.sh and sign-mac.sh were given.\nType its full path, or drag the file here, then return: ' >&2
-    read -r PROFILE || PROFILE=''
-    PROFILE=$(printf '%s' "$PROFILE" | sed -e 's/\\\(.\)/\1/g' -e 's/ *$//')
-    [ -f "$PROFILE" ] || refuse "no profile of the key holder"
+    echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
+    downloaded_profiles | awk -v want="$TEAM.$HOLDER_ID" '$1 == want' | cut -d ' ' -f 2- > "$WORK/profiles"
+    if [ -s "$WORK/profiles" ]; then
+      pick "$WORK/profiles" "profiles of the key holder in Downloads" || refuse "no profile was chosen"
+      PROFILE=$PICKED
+    else
+      printf 'No profile of the key holder is at %s or in Downloads: the file build-mac.sh and sign-mac.sh were given.\nType its full path, or drag the file here, then return: ' "$KEPT_PROFILE" >&2
+      read -r PROFILE || PROFILE=''
+      PROFILE=$(printf '%s' "$PROFILE" | sed -e 's/\\\(.\)/\1/g' -e 's/ *$//')
+      [ -f "$PROFILE" ] || refuse "no profile of the key holder"
+    fi
   fi
 fi
 

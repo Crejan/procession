@@ -17,6 +17,7 @@ unset CDPATH SSH_CONNECTION SSH_TTY
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
 SHELL_UNDER_TEST=${FIRST_TEST_SH:-sh}
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
 T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
 trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; rm -rf "${T:?}"' EXIT
@@ -80,7 +81,7 @@ case "$1" in
     cp -Rp "$T/snaps/$id$rel" "$6" ;;
   prune)
     n=$(wc -l < "$T/snapshots")
-    ids=$(head -n $((n - 1)) "$T/snapshots" | awk '{ printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }')
+    ids=$(awk -v n=$((n)) 'NR < n { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }' "$T/snapshots")
     tail -n 1 "$T/snapshots" > "$T/snapshots.new" && mv "$T/snapshots.new" "$T/snapshots"
     printf '{"type":"prune","forgotten":[%s]}\n' "$ids" ;;
 esac
@@ -191,7 +192,7 @@ seed() {
 script() {
   ( ulimit -t 120; ulimit -f 40000
     PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 \
-      timeout -k 5 300 $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
+      time_limit 300 $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
 }
 of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }
 record() { ls "$RECORDS"/first-backup-*.log | tail -n 1; }
@@ -258,7 +259,7 @@ of_mine --only account
 RC=$?
 rm "$T/sign-fails"
 check "$NAME: a stop" '[ "$RC" = 1 ] && grep -q "STOP: codesign did not sign probe-preserve" "$T/out" && was_there && no_copy_left'
-# `timeout` runs the script in a group of its own: the signals come from the copy, the script's child.
+# `time_limit` runs the script in a group of its own: the signals come from the copy, the script's child.
 for signal in INT TERM HUP; do
   seed
   rm -f "$T/copies-then"

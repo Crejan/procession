@@ -715,7 +715,8 @@ serve_start() {
 serve_show() {
   # By bytes: what pledge asks ends in no new line.
   size=$(wc -c < "$WORK/serve.out" | tr -d ' ')
-  tail -c "+$((SHOWN + 1))" "$WORK/serve.out" | head -c "$((size - SHOWN))" > "$WORK/serve.new"
+  : > "$WORK/serve.new"
+  [ "$size" -le "$SHOWN" ] || tail -c "+$((SHOWN + 1))" "$WORK/serve.out" | head -c "$((size - SHOWN))" > "$WORK/serve.new"
   if [ -s "$WORK/serve.new" ]; then
     say "-- from pledge serve:"
     quote "$WORK/serve.new"

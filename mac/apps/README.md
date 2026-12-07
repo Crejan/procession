@@ -57,7 +57,7 @@ machine with no installed compiler gets one.
 - Every string from outside is shown in the escaped form of `p-ermit`'s rule.
 - It does not check who answers on `control.sock`, as the command line does not
   (the draft `pledges-front-ends-trust-whoever-answers-on-control-sock` in
-  `doc/adr/`, proposed). What it shows is as good as that answer, a public key
+  `crates/p-ledge/adr/`, proposed). What it shows is as good as that answer, a public key
   copied from it to a server too.
 
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing

@@ -9,9 +9,11 @@
 #   sh hand-test/package-run.sh --undo
 #   sh hand-test/package-run.sh --check-pages     (on any machine; runs nothing of the test)
 # It takes no value: the release is the tag release-* on the checkout's commit, the package the one sign-mac.sh made of it,
-# the team that of the keychain's Developer ID Application identity, and the key holder's profile the downloaded one for
-# that team's holder. Where there are several of one, one question asks for its number. --package, --holder-profile, --team
-# and --tag name them for a test.
+# the team that of the keychain's Developer ID Application identity. The key holder's profile is the one the build
+# scripts' values name (~/procession-archives/mac-release.values, holder_profile=), else the one doc/mvp-install.md,
+# section 2, keeps, else the downloaded one for that team's holder; it is asked for only where none of them has it. Where
+# there are several of one, one question asks for its number. --package, --holder-profile, --team and --tag name them for a
+# test.
 #
 # In parts, so that other checks run while the package is installed:
 #   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
@@ -271,12 +273,13 @@ find_values() {
       || { rm -rf "$found"; refuse "no Developer ID Application identity was found or chosen: security find-identity -v -p codesigning"; }
     TEAM=$(team_of "${PICKED#* }")
   fi
+  if [ -z "$HOLDER_PROFILE" ] && kept_holder_profile; then HOLDER_PROFILE=$PICKED; fi
   if [ -z "$HOLDER_PROFILE" ]; then
     echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
     downloaded_profiles | awk -v want="$TEAM.$HOLDER_ID" '$1 == want' | cut -d ' ' -f 2- > "$found/profiles"
     if pick "$found/profiles" "profiles of the key holder in Downloads"; then HOLDER_PROFILE=$PICKED
     elif [ ! -s "$found/profiles" ]; then
-      echo "No profile of the key holder is in Downloads: the file build-mac.sh and sign-mac.sh were given." >&2
+      echo "No profile of the key holder is at $KEPT_PROFILE or in Downloads: the file build-mac.sh and sign-mac.sh were given." >&2
       printf 'Type its full path, then return: ' >&2
       read -r HOLDER_PROFILE || HOLDER_PROFILE=''
     fi
