@@ -59,11 +59,15 @@ pub trait Runner: Send + Sync {
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure>;
     /// Open the repository of `target` to read it: connect and load its index.
     fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure>;
+    /// Whether the daemon's process may read what the platform withholds from a program without the person's grant,
+    /// asked now: the check a backup makes before it starts. `None` where the platform has no such grant.
+    fn file_access(&self) -> Option<Access>;
 }
 
 /// The real runner: the commands' own functions.
 pub struct Engine {
-    /// The machine, asked anew for each backup: the daemon runs for weeks, and Full Disk Access can change under it.
+    /// The machine, asked anew for each backup and each `status`: the daemon runs for weeks, and Full Disk Access can
+    /// change under it.
     pub machine: fn() -> SnapshotMachine,
 }
 
@@ -88,6 +92,10 @@ impl Runner for Engine {
     fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure> {
         let (_, at, password) = crate::maintain::target_of(config, target)?;
         Ok(Arc::from(crate::repo::engine(&at, &password)?))
+    }
+
+    fn file_access(&self) -> Option<Access> {
+        (self.machine)().access
     }
 }
 
@@ -791,6 +799,8 @@ impl Daemon {
     fn status(&self, conn: u64, id: &str) {
         // Asked before the lock: pledge may take its time.
         let site = self.config.from.limits();
+        // Asked before the lock is taken: it looks at the machine, not at the daemon's state.
+        let access = self.runner.file_access();
         // The ledger is read while the lock is held: whatever event the answer's `seq` covers has its entry in it.
         let mut state = self.lock();
         let Ok(health) = self.health(&self.books.load(), site) else {
@@ -813,6 +823,9 @@ impl Daemon {
         }
         if self.can.contains(&"questions") {
             result["questions"] = json!(state.open_questions());
+        }
+        if let Some(access) = access {
+            result["file_access"] = json!(access.name());
         }
         state.send(conn, answer_bytes(id, result));
     }
@@ -1170,6 +1183,10 @@ mod tests {
         fn open(&self, _config: &Config, _target: &str) -> Result<Arc<OpenedEngine>, Failure> {
             self.reads.opens.fetch_add(1, Ordering::SeqCst);
             Ok(Arc::clone(&self.reads) as Arc<OpenedEngine>)
+        }
+
+        fn file_access(&self) -> Option<Access> {
+            None
         }
     }
 
@@ -1612,7 +1629,7 @@ mod tests {
         let job = accepted(&client.backup("1", "a"));
         assert_eq!(client.wait_finished(&job)["outcome"], "failed");
         let entry = *w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).unwrap();
-        assert_eq!(entry.last_cause, Some(p_reserve_core::Cause::NoFullDiskAccess));
+        assert_eq!(entry.last_cause, Some(p_reserve_core::Cause::NoFileAccess));
     }
 
     #[test]
@@ -1926,6 +1943,33 @@ mod tests {
         assert_eq!((status["seq"].clone(), status["jobs"].clone()), (0.into(), json!([])));
         let health = client.ask(r#"{"schema_version":1,"type":"health","id":"2"}"#)["result"].clone();
         assert_eq!(health, status["health"]);
+    }
+
+    /// A Mac whose person gives the grant after the first look.
+    fn granted_after_the_first_look() -> SnapshotMachine {
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        let access = if LOOKS.fetch_add(1, Ordering::SeqCst) == 0 { Access::Missing } else { Access::Granted };
+        SnapshotMachine { access: Some(access), ..SnapshotMachine::system() }
+    }
+
+    fn without_such_a_grant() -> SnapshotMachine {
+        SnapshotMachine { access: None, ..SnapshotMachine::system() }
+    }
+
+    #[test]
+    fn status_asks_for_file_access_each_time_and_leaves_it_out_where_there_is_no_such_grant() {
+        let mut w = world();
+        Arc::get_mut(&mut w.daemon).unwrap().runner = Arc::new(Engine { machine: granted_after_the_first_look });
+        let mut client = Client::new(&w.daemon);
+        assert_eq!(client.request_of("status")["result"]["file_access"], "missing");
+        assert_eq!(client.request_of("status")["result"]["file_access"], "granted");
+        assert_eq!(client.request_of("health")["result"].get("file_access"), None);
+
+        let mut w = world();
+        Arc::get_mut(&mut w.daemon).unwrap().runner = Arc::new(Engine { machine: without_such_a_grant });
+        let status = Client::new(&w.daemon).request_of("status");
+        assert!(status["result"]["can"].is_array(), "{status}");
+        assert_eq!(status["result"].get("file_access"), None);
     }
 
     #[test]

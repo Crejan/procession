@@ -114,8 +114,7 @@ approves. A declined or timed-out question ends the waiting request with
   or `unknown`, checked anew for each `status` by the same check that runs
   before a backup (record
   [`mac-snapshots-through-a-root-helper`](../adr/mac-snapshots-through-a-root-helper.md),
-  point 11 and its correction; not built yet, and until then the built causes
-  are `no-full-disk-access` and `helper-needs-full-disk-access`). Where the platform has no such grant (Linux)
+  point 11 and its correction). Where the platform has no such grant (Linux)
   the member is absent and a front end shows nothing for it. No event carries
   it: the daemon does not watch the grant, so a front end asks `status` again
   when it wants the answer current (the app after the person opened the

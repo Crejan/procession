@@ -21,10 +21,14 @@
 # --undo       ends what the run started, removes the snapshot, the file and the directory the run made, and WORK. A stopped
 #              run (Ctrl-C, a failed step) leaves such things; run --undo before the next try.
 #
+# H8 also starts the daemon of the test's own copy, with no schedule and no job, and reads `file_access` from its status. A
+# Unix socket's path is at most 103 bytes on a Mac and WORK is too long for it, so the socket is in a short directory
+# /tmp/preserve-helper-sock-*, which the run removes after H8.
+#
 # What a run leaves behind when it ends well: WORK (removed by --undo), and one entry in System Settings, Privacy and
 # Security, Full Disk Access for $WORK/bin/preserve, which you remove by hand there (the script cannot). Everything it makes
 # outside WORK is named in the log and removed again by the run or by --undo: a snapshot of its own, /private/var/tmp/
-# preserve-helper-hand-test-*. It removes no snapshot but the two it made, by exact name.
+# preserve-helper-hand-test-* and the socket's directory. It removes no snapshot but the two it made, by exact name.
 # Exit code: 0 every check as expected, or the undo is done; 1 a check differed or something is left; 2 it could not start.
 set -u
 umask 022
@@ -73,9 +77,21 @@ is_date() { # a local snapshot's date as tmutil names it, and nothing else
   esac
 }
 
+# Removes the socket's directory that WORK records. Only a name this script makes, a directory of this user, counts.
+remove_short_dir() {
+  [ -f "$WORK/short.dir" ] || return 0
+  d=$(cat "$WORK/short.dir")
+  case $d in
+    /tmp/preserve-helper-sock-??????) case ${d#/tmp/preserve-helper-sock-} in *[!A-Za-z0-9]*) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  if [ -d "$d" ] && [ ! -h "$d" ] && [ -O "$d" ]; then rm -rf "$d"; fi
+  [ ! -e "$d" ]
+}
+
 if [ "$UNDO" = 1 ]; then
   left=0
-  # What runs from under WORK: the drive tool's holds and the build.
+  # What runs from under WORK: the drive tool's holds, the daemon of H8 and the build.
   pkill -f "$WORK/" 2>/dev/null
   sleep 1
   pkill -9 -f "$WORK/" 2>/dev/null
@@ -103,6 +119,7 @@ if [ "$UNDO" = 1 ]; then
     esac
     if [ -e "$d" ]; then echo "$d is still there" >&2; left=1; fi
   fi
+  if ! remove_short_dir; then echo "$(cat "$WORK/short.dir") is still there" >&2; left=1; fi
   rm -rf "$WORK"
   if [ -e "$WORK" ] || pgrep -f "$WORK/" >/dev/null 2>&1; then
     echo "something is left under $WORK" >&2
@@ -325,9 +342,40 @@ now=$(snapshots)
 check "H7 helper_removes_only_its_own: the snapshot it did not make is still there" "$(printf '%s\n' "$now" | grep -q "^com.apple.TimeMachine.$THEIRS.local\$" && echo 0 || echo 1)" "tmutil lists: $(printf '%s' "$now" | tr '\n' ' ')"
 check "H7 the helper's own snapshot is gone" "$(same_as_before && echo 0 || echo 1)" "tmutil lists: $(printf '%s' "$now" | tr '\n' ' ')"
 
+# The daemon of the test's copy: it keeps no schedule here and is asked nothing but its status.
+daemon_start() {
+  rm -f "$SHORT/s/p-reserve.sock"
+  "$PRES" serve --config "$WORK/p-reserve.toml" --ledger "$WORK/state/ledger.prom" --socket-dir "$SHORT/s" >>"$WORK/serve.out" 2>&1 &
+  DAEMON=$!
+  n=0
+  while [ ! -S "$SHORT/s/p-reserve.sock" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+}
+daemon_stop() { kill "$DAEMON" 2>/dev/null; wait "$DAEMON" 2>/dev/null; }
+# `file_access` of the daemon's status: its value, `absent` for a status without it, `no-answer` where there is no status.
+file_access() {
+  # On a Mac a status asks pledge for the freshness limits first, which may take its time: a minute, then give up.
+  if ! perl -MIO::Socket::UNIX -e '
+    alarm 60;
+    my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "connect: $!\n";
+    print $s qq({"schema_version":1,"type":"hello","client":"hand-test"}\n);
+    defined(<$s>) or die "no hello\n";
+    print $s qq({"schema_version":1,"type":"status","id":"1"}\n);
+    my $line = <$s>;
+    defined $line && $line =~ /"can":/ or die "no status\n";
+    print $line;
+  ' "$SHORT/s/p-reserve.sock" >"$WORK/status.json" 2>>"$LOG"; then
+    echo no-answer
+    return
+  fi
+  cat "$WORK/status.json" >>"$LOG"
+  v=$(sed -n 's/.*"file_access":"\([a-z]*\)".*/\1/p' "$WORK/status.json")
+  echo "${v:-absent}"
+}
+
 # H8 preflight_names_missing_full_disk_access. A Mac's preserve has one target, the site's, which comes from pledge: this
 # run has none of its own to store into. What it shows is the preflight: without the grant the run ends at it, with the grant
 # it goes past it and ends at the site's target. A run that stores a tree read from a snapshot is the first backup's script.
+# The daemon's status says the same of the grant as `file_access`.
 SRC=$WORK/data
 mkdir -p "$SRC" "$WORK/state" || stop "cannot make the source"
 printf 'hand test %s\n' "$$" >"$SRC/file.txt"
@@ -348,20 +396,31 @@ PRES="$WORK/bin/preserve"
 OWN_PASSWORD="$HOME/Library/Application Support/p-reserve/repository-password"
 out=$("$PRES" run --format json --config "$WORK/p-reserve.toml" 2>"$WORK/run1.err"); r=$?
 note "H8 run 1: exit $r: $out"; cat "$WORK/run1.err" >>"$LOG"
-if printf '%s' "$out" | grep -q 'no-full-disk-access'; then
-  check "H8 preflight_names_missing_full_disk_access: without the grant the run is failed with no-full-disk-access, exit 3" "$([ "$r" = 3 ] && echo 0 || echo 1)" "exit $r"
+SHORT=$(mktemp -d /tmp/preserve-helper-sock-XXXXXX) || stop "cannot make the socket's directory"
+printf '%s\n' "$SHORT" >"$WORK/short.dir" || stop "cannot record $SHORT"
+daemon_start
+a=$(file_access)
+note "H8 status of the daemon: file_access $a"
+if printf '%s' "$out" | grep -q 'no-file-access'; then
+  check "H8 preflight_names_missing_full_disk_access: without the grant the run is failed with no-file-access, exit 3" "$([ "$r" = 3 ] && echo 0 || echo 1)" "exit $r"
   check "H8 the words on standard error say how to grant it" "$(grep -q 'Full Disk Access' "$WORK/run1.err" && echo 0 || echo 1)" "$(head -n 2 "$WORK/run1.err" | tr '\n' ' ')"
   check "H8 no snapshot was taken by the refused run" "$(same_as_before && echo 0 || echo 1)" "tmutil lists: $(snapshots | tr '\n' ' ')"
+  check "H8 without the grant the daemon's status says file_access missing" "$([ "$a" = missing ] && echo 0 || echo 1)" "it says $a; the log has the daemon's answer, $WORK/serve.out its words"
+  say "Grant it: System Settings, Privacy and Security, Full Disk Access, + , add $PRES (Cmd-Shift-G to type the path), switch it on."
+  say "Then press Return here."
+  read -r _ </dev/tty || stop "no terminal to wait on"
+  see "H8 a daemon that was running when the grant was given" "its status now says file_access $(file_access)"
+  daemon_stop
+  daemon_start
+  a=$(file_access)
+  check "H8 a daemon started after the grant says file_access granted" "$([ "$a" = granted ] && echo 0 || echo 1)" "it says $a; the log has the daemon's answer, $WORK/serve.out its words"
   if [ -e "$OWN_PASSWORD" ]; then
     say "H8 the run after the grant: not made, $OWN_PASSWORD exists and the run could reach your own backup"
   else
-    say "Grant it: System Settings, Privacy and Security, Full Disk Access, + , add $PRES (Cmd-Shift-G to type the path), switch it on."
-    say "Then press Return here."
-    read -r _ </dev/tty || stop "no terminal to wait on"
     out=$("$PRES" run --format json --config "$WORK/p-reserve.toml" 2>"$WORK/run2.err"); r=$?
     note "H8 run 2: exit $r: $out"; cat "$WORK/run2.err" >>"$LOG"
     past=1
-    if [ "$r" = 3 ] && ! printf '%s' "$out" | grep -q 'full-disk-access'; then
+    if [ "$r" = 3 ] && ! printf '%s' "$out" | grep -q 'file-access'; then
       if printf '%s' "$out" | grep -Eq '"cause":"(no-backup|unavailable|refused|pledge-unreachable)"|"outcome":"not-run"'; then past=0; fi
     fi
     check "H8 after the grant the run goes past the preflight and ends at the site's target, exit 3" "$past" "exit $r, said: $out; standard error: $(head -n 3 "$WORK/run2.err" 2>/dev/null | tr '\n' ' ')"
@@ -369,6 +428,9 @@ if printf '%s' "$out" | grep -q 'no-full-disk-access'; then
 else
   check "H8 preflight_names_missing_full_disk_access: the run was refused without the grant" 1 "exit $r, said: $out; $PRES has the grant already (or the terminal does: ${TERM_PROGRAM:-unknown}); remove it in System Settings and run again"
 fi
+daemon_stop
+cat "$WORK/serve.out" >>"$LOG"
+check "the socket's directory of H8 is removed" "$(remove_short_dir && echo 0 || echo 1)" "$SHORT is there"
 check "no snapshot of a run is left: only the snapshot of H7 is there, and nothing is mounted under the user's directory" \
   "$(same_as_before && [ -z "$(ls -A "$RUN_DIR/$(id -u)" 2>/dev/null)" ] && echo 0 || echo 1)" \
   "tmutil lists: $(snapshots | tr '\n' ' '); mounts: $(ls -A "$RUN_DIR/$(id -u)" 2>&1 | tr '\n' ' ')"
@@ -395,7 +457,7 @@ sudo rm -rf "$OTHER" >>"$LOG" 2>&1
 check "the snapshot of this run is removed" "$(snapshots | grep -q "^com.apple.TimeMachine.$THEIRS.local\$" && echo 1 || echo 0)" "tmutil deletelocalsnapshots $THEIRS failed"
 check "$OTHER is removed" "$([ -e "$OTHER" ] && echo 1 || echo 0)" "it is there"
 if pgrep -f "$WORK/bin/" >/dev/null 2>&1; then r=1; else r=0; fi
-check "no drive tool of the run is still running" "$r" "run --undo"
+check "no drive tool and no daemon of the run is still running" "$r" "run --undo"
 
 if [ "$FAILED" = 0 ]; then
   say "all checks as expected, for commit $HEAD_COMMIT on macOS $(sw_vers -productVersion); the lines 'to see' are what the record needs; the log is $LOG; now: sh $0 --undo, and remove $PRES from Full Disk Access in System Settings"

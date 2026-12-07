@@ -829,12 +829,13 @@ fails and stops nothing.
 not choose, so `preserve run`, and `preserve serve` before each backup, check
 first (they open one file that macOS shields, and close it unread) and, where
 the grant is missing, back up nothing and record the pair as `failed` with the
-cause `no-full-disk-access`.
+cause `no-file-access`; the daemon's `status` says `file_access` (`granted`,
+`missing` or `unknown`).
 The person grants it once: System Settings, Privacy and Security, Full Disk
 Access, add `/usr/local/bin/preserve`. The grant follows the team and the
 identifier, so it outlives a release. Whether the helper needs it too is
 measured on a Mac (hand check H3 of the record); if it does, the run says
-`helper-needs-full-disk-access` and the helper
+`helper-needs-file-access` and the helper
 (`/usr/local/libexec/preserve/preserve-helper`) is added the same way.
 
 **A new release** installs over the old one with the same two names, and the

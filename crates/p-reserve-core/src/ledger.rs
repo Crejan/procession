@@ -48,11 +48,12 @@ pub enum Cause {
     Interrupted,
     /// On a Mac, preserve does not hold Full Disk Access: the run did not start, so that no source is backed up with
     /// gaps the person did not choose.
-    NoFullDiskAccess,
+    NoFileAccess,
     /// The snapshot helper is not there or did not answer (not installed, not signed as preserve expects, ended).
     HelperUnreachable,
-    /// The helper answered that it needs Full Disk Access itself (`helper-needs-full-disk-access`).
-    HelperNeedsFullDiskAccess,
+    /// The helper answered that it needs Full Disk Access itself (its code `helper-needs-full-disk-access`; a cause
+    /// names no platform's thing, since it reaches the daemon's socket).
+    HelperNeedsFileAccess,
     /// The helper refused or failed with any other code (`busy`, `snapshot-failed`, `mount-failed`, ...).
     HelperRefused,
     /// On a Mac, pledge keeps no backup target from the site (pledge's code `no-backup`).
@@ -69,9 +70,9 @@ impl Cause {
     /// Every cause, as the ledger knows them.
     pub const ALL: [Cause; 9] = [
         Cause::Interrupted,
-        Cause::NoFullDiskAccess,
+        Cause::NoFileAccess,
         Cause::HelperUnreachable,
-        Cause::HelperNeedsFullDiskAccess,
+        Cause::HelperNeedsFileAccess,
         Cause::HelperRefused,
         Cause::NoBackup,
         Cause::Unavailable,
@@ -82,9 +83,9 @@ impl Cause {
     pub fn name(self) -> &'static str {
         match self {
             Cause::Interrupted => "interrupted",
-            Cause::NoFullDiskAccess => "no-full-disk-access",
+            Cause::NoFileAccess => "no-file-access",
             Cause::HelperUnreachable => "helper-unreachable",
-            Cause::HelperNeedsFullDiskAccess => "helper-needs-full-disk-access",
+            Cause::HelperNeedsFileAccess => "helper-needs-file-access",
             Cause::HelperRefused => "helper-refused",
             Cause::NoBackup => "no-backup",
             Cause::Unavailable => "unavailable",
@@ -258,6 +259,18 @@ mod tests {
 
     fn t(hours: u32) -> SystemTime {
         SystemTime::UNIX_EPOCH + hours * HOUR
+    }
+
+    #[test]
+    fn every_cause_reads_back_by_its_name_and_a_want_of_file_access_names_no_platforms_thing() {
+        for cause in Cause::ALL {
+            assert_eq!(Cause::from_name(cause.name()), Some(cause));
+            assert_eq!(serde_json::to_value(cause).ok(), Some(cause.name().into()), "{cause:?}");
+        }
+        assert_eq!(
+            [Cause::NoFileAccess, Cause::HelperNeedsFileAccess].map(Cause::name),
+            ["no-file-access", "helper-needs-file-access"]
+        );
     }
 
     #[test]

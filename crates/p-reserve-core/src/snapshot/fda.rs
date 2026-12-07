@@ -2,8 +2,8 @@
 //!
 //! macOS shields Mail, Messages, Safari and the protected folders from every program the person has not granted Full
 //! Disk Access (System Settings, Privacy and Security). A backup without it has gaps the person did not choose, so the
-//! daemon checks before a run by opening one shielded file read-only and closing it unread, and the front ends say what
-//! the answer means. The check tests the process as it runs: macOS judges the responsible process, so preserve started
+//! daemon checks before a run, and anew for each `status`, by opening one shielded file read-only and closing it
+//! unread, and the front ends say what the answer means. The check tests the process as it runs: macOS judges the responsible process, so preserve started
 //! by its launch agent is judged itself and preserve started in Terminal is judged as Terminal.
 
 use std::fs::File;
@@ -60,12 +60,12 @@ pub fn check(probe: &Path) -> Access {
 #[must_use]
 pub fn explain(cause: Cause) -> Option<&'static str> {
     match cause {
-        Cause::NoFullDiskAccess => Some(
+        Cause::NoFileAccess => Some(
             "preserve has no Full Disk Access, so a backup would leave out what macOS shields (Mail, Messages, \
              Safari, protected folders). Grant it: System Settings, Privacy and Security, Full Disk Access, add \
              /usr/local/bin/preserve",
         ),
-        Cause::HelperNeedsFullDiskAccess => Some(
+        Cause::HelperNeedsFileAccess => Some(
             "the snapshot helper needs Full Disk Access too. Grant it: System Settings, Privacy and Security, Full \
              Disk Access, add /usr/local/libexec/preserve/preserve-helper",
         ),
@@ -105,6 +105,6 @@ mod tests {
     fn the_codes_are_the_three_the_record_names() {
         let names = [Access::Granted, Access::Missing, Access::Unknown].map(Access::name);
         assert_eq!(names, ["granted", "missing", "unknown"]);
-        assert!(explain(Cause::NoFullDiskAccess).is_some_and(|words| words.contains("Full Disk Access")));
+        assert!(explain(Cause::NoFileAccess).is_some_and(|words| words.contains("Full Disk Access")));
     }
 }

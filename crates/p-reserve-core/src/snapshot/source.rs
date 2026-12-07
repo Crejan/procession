@@ -24,7 +24,7 @@ impl HelperError {
     pub fn cause(&self) -> Cause {
         match self {
             HelperError::Unreachable(_) => Cause::HelperUnreachable,
-            HelperError::Refused(Code::HelperNeedsFullDiskAccess) => Cause::HelperNeedsFullDiskAccess,
+            HelperError::Refused(Code::HelperNeedsFullDiskAccess) => Cause::HelperNeedsFileAccess,
             HelperError::Refused(_) => Cause::HelperRefused,
         }
     }
@@ -255,7 +255,7 @@ mod tests {
         for (error, cause) in [
             (HelperError::Unreachable("down".to_owned()), Cause::HelperUnreachable),
             (HelperError::Refused(Code::Busy), Cause::HelperRefused),
-            (HelperError::Refused(Code::HelperNeedsFullDiskAccess), Cause::HelperNeedsFullDiskAccess),
+            (HelperError::Refused(Code::HelperNeedsFullDiskAccess), Cause::HelperNeedsFileAccess),
         ] {
             let helper = model(&mounts.join("1"), Some(error.clone()));
             let refused = plan(dir.path(), Mode::Required, dir.path(), &mounts, &helper).expect_err("fails");

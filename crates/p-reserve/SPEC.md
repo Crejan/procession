@@ -424,7 +424,8 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
   of a hold and recorded under its own path (`Engine::backup_as`), so that its snapshots keep one path and the
   latest of it is the parent; a source off the volume is read live. A mount the helper names outside its own
   directory is not read. With `required`, a helper that cannot be reached or refuses fails the pair, with the
-  cause `helper-unreachable`, `helper-needs-full-disk-access` or `helper-refused`; with `preferred` the tree is read
+  cause `helper-unreachable`, `helper-needs-file-access` (the helper's code `helper-needs-full-disk-access`) or
+  `helper-refused`; with `preferred` the tree is read
   live and the run says so on standard error. The hold is released when the backup of the pair has ended, whatever
   its outcome. The run's JSON record gives `read` (`snapshot` or `live`) per pair that stored a snapshot and `cause`
   per pair that failed for one. A backup job of the daemon, requested or scheduled, goes the same way; its job record
@@ -434,9 +435,10 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 - **Full Disk Access**: a run on a Mac, before its first pair, and the daemon, before each backup job, open one file
   macOS shields (`/Library/Application Support/com.apple.TCC/TCC.db`), read-only, and close it unread: `granted`,
   `missing` or `unknown`. `missing` starts no backup: each pair is a ledger entry `failed` with the cause
-  `no-full-disk-access`, a warning in `health` until its age makes it critical (the existing rule), and the words say
-  how to grant it. `unknown` goes on and says so. The daemon's `status` does not carry the check's answer, which the
-  record asks for: not built.
+  `no-file-access`, a warning in `health` until its age makes it critical (the existing rule), and the words of the
+  command line say how to grant it. `unknown` goes on and says so. The daemon's `status` carries the answer as
+  `file_access`, from the same check made anew for each `status`; where there is no such grant (Linux) the member is
+  absent. `health` does not carry it and no topic reports it.
 - **Not built, not known**: the package places the helper and its launch daemon (`ci/package`), but none of it has run
   on a Mac; which file is the right probe on each macOS version, whether `mount_apfs` needs the helper to hold Full
   Disk Access, whether the name read from `tmutil` mounts, what a thinned snapshot does to a run: the hand
@@ -451,8 +453,8 @@ Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `
 `cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built, answered
 `unsupported` and absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify` and a request that
 changes the schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
-`target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. The configuration
-is read once at start.
+`target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. On a Mac `status`
+carries `file_access` ("Snapshots as the source on a Mac"). The configuration is read once at start.
 
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is

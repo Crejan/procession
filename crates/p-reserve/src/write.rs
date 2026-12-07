@@ -122,7 +122,7 @@ struct PairRecord<'a> {
     /// Where the tree was read from: `snapshot` of the helper, or `live`. Only for a pair that stored a snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     read: Option<&'static str>,
-    /// Why the pair failed, where the outcome alone does not say (`no-full-disk-access`, `helper-refused`, ...).
+    /// Why the pair failed, where the outcome alone does not say (`no-file-access`, `helper-refused`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'static str>,
 }
@@ -252,12 +252,12 @@ fn back_up_dump(
 /// what its own backup stored, so a second pair through it would store its blobs again. On a Mac a source on the
 /// Data volume is read from a snapshot the root helper mounts and recorded under its own path, and the hold is
 /// released when the backup has ended, whatever it was. A Mac's backup without Full Disk Access has gaps the person
-/// did not choose: it does not start (a ledger entry `failed`, cause `no-full-disk-access`). A check that cannot tell
+/// did not choose: it does not start (a ledger entry `failed`, cause `no-file-access`). A check that cannot tell
 /// does not stop it; the caller says so. `run` and the daemon's jobs both come through here.
 pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result<Backed, Stopped> {
     if machine.access == Some(Access::Missing) {
         let detail = "the backup did not start".to_owned();
-        return Err(Stopped { run: Run::failed_because(Cause::NoFullDiskAccess), detail });
+        return Err(Stopped { run: Run::failed_because(Cause::NoFileAccess), detail });
     }
     let source = config
         .source(&pair.source)
@@ -685,16 +685,13 @@ mod snapshot_tests {
         let (code, j) = w.run(&machine);
         assert_eq!((code, j["outcome"].as_str()), (3, Some("failed")), "{j}");
         for pair in j["pairs"].as_array().unwrap() {
-            assert_eq!(
-                (pair["outcome"].as_str(), pair["cause"].as_str()),
-                (Some("failed"), Some("no-full-disk-access"))
-            );
+            assert_eq!((pair["outcome"].as_str(), pair["cause"].as_str()), (Some("failed"), Some("no-file-access")));
         }
         assert!(w.calls().is_empty(), "no snapshot was taken");
         assert!(w.engine().snapshots().unwrap().is_empty(), "nothing was stored");
         let store = Textfile::new(w.root.join("state/ledger.prom"), p_reserve_core::textfile::DEFAULT_PREFIX).unwrap();
         let entry = *store.load().unwrap().entry(&Pair::new("a", "good")).unwrap();
-        assert_eq!((entry.last_outcome, entry.last_cause), (Some(Outcome::Failed), Some(Cause::NoFullDiskAccess)));
+        assert_eq!((entry.last_outcome, entry.last_cause), (Some(Outcome::Failed), Some(Cause::NoFileAccess)));
     }
 
     #[test]
