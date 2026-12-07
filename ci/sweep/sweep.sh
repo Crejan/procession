@@ -12,7 +12,8 @@
 # The p-reserve engine tests (the step reserve-engine) need `restic` on the PATH, and their SFTP tests an `sshd` at
 # /usr/sbin/sshd or /usr/bin/sshd (the PATH is not searched for it), `ssh`, `ssh-keygen`, `ssh-agent` and a local TCP
 # port. A missing `restic` fails the step; so does a missing `sshd` on Linux, and the step's log says why. On a Mac the
-# SFTP tests that cannot start an `sshd` say SKIPPED and pass.
+# SFTP tests that cannot start an `sshd` say SKIPPED and pass. p-ledge's login test, in the step test, needs the same
+# `sshd`, `ssh`, `ssh-keygen`, a local TCP port and $USER: on Linux it fails without an `sshd`, on a Mac it says SKIPPED.
 #
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
@@ -80,12 +81,13 @@ p-layer|--features service-tests
 p-reserve-core|--features engine-rustic
 p-reserve|--features engine-rustic"
 
-# Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY, PLEDGE_REQUIRE_SSHD (no TCP bind, pty or sshd in a Mac sandbox),
+# Left out: PACT_REQUIRE_TCP, P_ERMIT_REQUIRE_PTY (no TCP bind or pty in a Mac sandbox),
 # PUSHER_TESTS_STRICT (Linux only, needs CAP_SYS_NICE). P_ERMIT_REQUIRE_PYTHON is set on Linux only: the Mac's own
 # python3 may be older than 3.12. PORTER_TESTS_STRICT too: p-orter's check needs gc, bd and dolt, and reads /proc.
-# PRESERVE_REQUIRE_SSHD too: with it, p-reserve's and p-reserve-core's SFTP tests fail where they would say SKIPPED.
+# PRESERVE_REQUIRE_SSHD and PLEDGE_REQUIRE_SSHD are set on Linux only (no TCP bind or sshd in a Mac sandbox): with them,
+# p-reserve's and p-reserve-core's SFTP tests and p-ledge's login test fail where they would say SKIPPED.
 strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
-[ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1 PORTER_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1"
+[ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1 PORTER_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 PLEDGE_REQUIRE_SSHD=1"
 umask 022
 
 # p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.

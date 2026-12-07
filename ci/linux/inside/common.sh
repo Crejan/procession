@@ -20,7 +20,7 @@ OUT=/ci/out                # what goes back to the Mac
 SYSLOG_FILES="/var/log/auth.log /var/log/syslog /var/log/messages /var/log/secure"
 
 # The strict switches: with each set, a test that would say SKIPPED fails instead. What each guards is in README.md.
-STRICT_ENV="PACT_REQUIRE_TCP=1 P_ERMIT_REQUIRE_PTY=1 P_ERMIT_REQUIRE_PYTHON=1 PLEDGE_REQUIRE_SSHD=1 PRESERVE_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PLAYER_TESTS_STRICT=1"
+STRICT_ENV="PACT_REQUIRE_TCP=1 P_ERMIT_REQUIRE_PTY=1 P_ERMIT_REQUIRE_PYTHON=1 PLEDGE_REQUIRE_SSHD=1 PRESERVE_REQUIRE_SSHD=1 PRESERVE_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PLAYER_TESTS_STRICT=1"
 
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILED=1; }
