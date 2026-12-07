@@ -38,6 +38,41 @@ the apps or `pledge`'s side of `control.sock` changed. Without a Swift compiler 
 says `SKIPPED`. The head of `ci/sweep/sweep.sh` names the paths and says how a
 machine with no installed compiler gets one.
 
+## What the Mac needs
+
+- `swift` with SwiftPM, Swift 5.9 or later (`swift --version`).
+- A macOS SDK of 13 or later that has SwiftUI and AppKit.
+
+The release build takes both from Xcode, which `ci/package/build-mac.sh` needs
+anyway. The hand check takes the `swift` that is selected on the Mac. Whether the
+Command Line Tools alone compile the two SwiftUI targets is not known; where they
+do not, Xcode has to be selected. The package has no dependency, so the build
+fetches nothing.
+
+## The bundle and the package
+
+[`bundle.sh`](bundle.sh) makes `pledge.app` from the built program and
+[`bundle/pledge.plist`](bundle/pledge.plist): identifier
+`de.c-it-work.procession.pledge.app`, `LSMinimumSystemVersion` 13.0, nothing
+else in it. The views and the frame are in the program only, so a change of their
+source changes neither the bundle nor the package. `ci/package/package.sh` builds
+it from the commit's files for a release on a Mac, `ci/package/sign-mac.sh` signs
+it and puts it into the package, which installs it as `/Applications/pledge.app`
+(`doc/mvp-install.md`, section 2).
+
+preserve's app joins with its name in the lists of apps of `package.sh`,
+`build-mac.sh`, `sign-mac.sh` and `crates/p-ledge/mac/package/uninstall.sh`, a
+`bundle/preserve.plist`, a product `preserve-app`, and its own looks and
+properties in the hand session.
+
+## The hand check
+
+`crates/p-ledge/mac/hand-test/app-run.sh`, from the root of the checkout on a
+Mac, builds, runs `front-checks`, shows the app against a `pledge` of the
+checkout and asks the person only what needs eyes. At a release candidate it is a
+part of the one session (`ci/hand-test/session.sh`, whose `--list` names its two
+properties and minutes).
+
 ## pledge's app
 
 `swift run pledge-app [--socket-dir D]` on a Mac, macOS 13 or later. It finds
@@ -61,5 +96,5 @@ machine with no installed compiler gets one.
   copied from it to a server too.
 
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing
-of the package has run on a Mac. The app has no bundle, no signature and no place
-in the package yet.
+of this has run on a Mac: not the app, not its bundle, signature or place in the
+package, not the hand check.

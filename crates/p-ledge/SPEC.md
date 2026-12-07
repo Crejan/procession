@@ -1011,8 +1011,10 @@ one program of its own, `mac/hand-test/chain-pem.pl`, reads a file and opens no 
 delegations and the record. It can make a shared key, retire a key, admit, block or forget a program
 and withdraw a delegation; what widens keeps pledge's own check. *As built*: its socket client and
 what it makes of the answers are checked on Linux against a real `pledge serve` of the development
-form; its SwiftUI views have never been compiled and nothing of it has run on a Mac. It has no
-bundle, signature or place in the package yet. Like the command line it does not check who answers
+form; its SwiftUI views have never been compiled and nothing of it has run on a Mac. The Mac
+package has it as `/Applications/pledge.app`, signed under `de.c-it-work.procession.pledge.app`
+with the hardened runtime and no entitlement ([`doc/mvp-install.md`](../../doc/mvp-install.md),
+section 2): built against stand-ins, never made on a Mac. Like the command line it does not check who answers
 on `control.sock`.
 
 **`backup.target`**, no arguments: where this person's Mac backs up, as the last setup from a

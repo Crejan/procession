@@ -48,6 +48,17 @@ work directory of a hand script is left on the Mac, a line for each follows it,
 parts' own records stay beside it, since the next session measures against them.
 The VPN profiles are not part of it: they are shown at a site's first dial.
 
+pledge's app is a part of it (`crates/p-ledge/mac/hand-test/app-run.sh`), with two
+properties: that it compiles on a Mac and the front ends' checks pass there,
+which needs nobody, and what a person sees and does with it, about 6 minutes (an
+estimate). The part builds the app from the checkout and runs it against a
+`pledge` of the checkout with directories of its own, so it shows nothing of the
+signed app in the package. A change to `pledge`'s side of `control.sock` asks for
+no new run: the sweep's step `mac-apps` checks that the two understand each
+other. Its flow test starts a real `pledge` of the checkout, which has to be
+built (`cargo build -p p-ledge --bin pledge`; the sweep's workspace build has
+it).
+
 A part that fails does not end the session where another can still run. Keys
 that a part could not retire keep the package installed, and the record says
 `STILL THERE`; `--undo` runs every part's undo. `ci/hand-test/tests/session-test.sh`
