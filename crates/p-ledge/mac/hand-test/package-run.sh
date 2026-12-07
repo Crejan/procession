@@ -5,9 +5,20 @@
 # one record of it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
 # commands and the expected words are listed below, and --check-pages holds each to the row of its step. It makes no key and
 # removes none. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from crates/p-ledge/mac:
-#   sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
+#   sh hand-test/package-run.sh
 #   sh hand-test/package-run.sh --undo
 #   sh hand-test/package-run.sh --check-pages     (on any machine; runs nothing of the test)
+# It takes no value: the release is the tag release-* on the checkout's commit, the package the one sign-mac.sh made of it,
+# the team that of the keychain's Developer ID Application identity, and the key holder's profile the downloaded one for
+# that team's holder. Where there are several of one, one question asks for its number. --package, --holder-profile, --team
+# and --tag name them for a test.
+#
+# In parts, so that other checks run while the package is installed:
+#   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
+#   sh hand-test/package-run.sh --phase checks     steps 6 to 30 and 37; asks nothing; the package stays installed, its
+#                                                  services loaded
+#   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
+# Each part writes its own record. A part that stops takes the package away, as a whole run does.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
 # something is left, or the page and this script differ; 2 it could not start.
 set -u
@@ -19,11 +30,16 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 MAC=$(cd "$HERE/.." && pwd -P) || exit 2
 ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE=$MAC/../doc/package-on-a-mac.md
+. "$HERE/found.sh" || exit 2
 
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 SERVE_ID=de.c-it-work.procession.pledge.serve
 LIB=/usr/local/libexec/pledge
 PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+# The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
+PLAN_INSTALL="1 2 3 4 5"
+PLAN_CHECKS="6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
+PLAN_REMOVE="31 32 33 34 35 36"
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
@@ -184,13 +200,15 @@ check_page() {
 usage() {
   cat <<'USAGE'
 usage, from crates/p-ledge/mac:
-  sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
-      installs the package of the release TAG (the path sign-mac.sh printed), looks at it, starts pledge against it, takes
-      it away. It makes no key and removes none
+  sh hand-test/package-run.sh [--phase install|checks|remove]
+      installs the package of the release on this commit, looks at it, starts pledge against it, takes it away. It makes
+      no key and removes none. With --phase, one of the three parts
   sh hand-test/package-run.sh --undo
       takes away what an earlier run left, and says what is still there
   sh hand-test/package-run.sh --check-pages
       compares the script with its page and runs nothing else
+  For a test; without them they are found:
+  --package PKG           the package sign-mac.sh made
   --holder-profile PATH   the file build-mac.sh and sign-mac.sh were given as --holder-profile
   --team TEAM             the team's ten characters; --tag TAG: the release, a tag of this checkout
 USAGE
@@ -198,19 +216,27 @@ USAGE
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run PKG='' HOLDER_PROFILE='' TEAM='' TAG=''
+MODE=run PKG='' HOLDER_PROFILE='' TEAM='' TAG='' PHASE=all GIVEN=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --package) [ "$#" -ge 2 ] || refuse "--package needs the package's path"; PKG=$2; shift 2 ;;
-    --holder-profile) [ "$#" -ge 2 ] || refuse "--holder-profile needs a path"; HOLDER_PROFILE=$2; shift 2 ;;
-    --team) [ "$#" -ge 2 ] || refuse "--team needs the team's id"; TEAM=$2; shift 2 ;;
-    --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; shift 2 ;;
+    --package) [ "$#" -ge 2 ] || refuse "--package needs the package's path"; PKG=$2; GIVEN=--package; shift 2 ;;
+    --holder-profile) [ "$#" -ge 2 ] || refuse "--holder-profile needs a path"; HOLDER_PROFILE=$2; GIVEN=--holder-profile; shift 2 ;;
+    --team) [ "$#" -ge 2 ] || refuse "--team needs the team's id"; TEAM=$2; GIVEN=--team; shift 2 ;;
+    --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; GIVEN=--tag; shift 2 ;;
+    --phase) [ "$#" -ge 2 ] || refuse "--phase needs install, checks or remove"; PHASE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
     -h|--help) usage; exit 0 ;;
     *) refuse "an argument this script does not have: $1" ;;
   esac
 done
+case "$PHASE" in
+  all) STEPS=$PLAN ;;
+  install) STEPS=$PLAN_INSTALL ;;
+  checks) STEPS=$PLAN_CHECKS ;;
+  remove) STEPS=$PLAN_REMOVE ;;
+  *) refuse "--phase is install, checks or remove" ;;
+esac
 
 [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
 [ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
@@ -218,19 +244,64 @@ RECORDS=$HOME/procession-archives/hand-checks
 STATE=$RECORDS/package.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 
+# kept NAME: what the state file of an earlier part says of NAME.
+kept() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$STATE"; }
+
+# find_values: what the run is about, where it was not given.
+find_values() {
+  found=$(mktemp -d "${TMPDIR:-/tmp}/hand-found.XXXXXX") || refuse "cannot make a temporary directory"
+  if [ -z "$TAG" ]; then
+    git -C "$ROOT" tag --points-at HEAD --list 'release-*' > "$found/tags" 2> /dev/null
+    pick "$found/tags" "release tags on this commit" \
+      || { rm -rf "$found"; refuse "no tag release-* is on this commit, or none was chosen: check out the release the package was made of"; }
+    TAG=$PICKED
+  fi
+  [ -n "$PKG" ] || PKG=$HOME/procession-archives/$TAG/mac/release/procession-$TAG-arm64.pkg
+  if [ -z "$TEAM" ]; then
+    security find-identity -v -p codesigning > "$found/keychain" 2>&1
+    developer_identities "$found/keychain" > "$found/developer"
+    pick "$found/developer" "Developer ID Application identities" \
+      || { rm -rf "$found"; refuse "no Developer ID Application identity was found or chosen: security find-identity -v -p codesigning"; }
+    TEAM=$(team_of "${PICKED#* }")
+  fi
+  if [ -z "$HOLDER_PROFILE" ]; then
+    echo "macOS may ask now whether Terminal may access the Downloads folder." >&2
+    downloaded_profiles | awk -v want="$TEAM.$HOLDER_ID" '$1 == want' | cut -d ' ' -f 2- > "$found/profiles"
+    if pick "$found/profiles" "profiles of the key holder in Downloads"; then HOLDER_PROFILE=$PICKED
+    elif [ ! -s "$found/profiles" ]; then
+      echo "No profile of the key holder is in Downloads: the file build-mac.sh and sign-mac.sh were given." >&2
+      printf 'Type its full path, then return: ' >&2
+      read -r HOLDER_PROFILE || HOLDER_PROFILE=''
+    fi
+  fi
+  rm -rf "$found"
+}
+
+R='' SERVE_PID='' INSTALLED=0 COMMIT12=''
 if [ "$MODE" = run ]; then
-  case "$PKG" in /*.pkg) ;; *) refuse "--package takes the absolute path of a .pkg" ;; esac
-  [ -f "$PKG" ] && [ ! -L "$PKG" ] || refuse "$PKG is no file"
-  case "$HOLDER_PROFILE" in /*) ;; *) refuse "--holder-profile takes an absolute path" ;; esac
-  [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] || refuse "$HOLDER_PROFILE is no file"
-  printf '%s\n' "$TEAM" | grep -qx '[A-Z0-9]\{10\}' || refuse "--team is ten capital letters or digits"
-  case "$TAG" in release-?*) ;; *) refuse "--tag is a tag release-*" ;; esac
-  case "$TAG" in *[!A-Za-z0-9._-]*) refuse "--tag may hold letters, digits and . _ - only" ;; esac
-  COMMIT12=$(git -C "$ROOT" rev-parse --verify --short=12 "refs/tags/$TAG^{commit}" 2> /dev/null) || refuse "this checkout has no tag $TAG"
-  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh hand-test/package-run.sh --undo"
-  for tool in pkgutil spctl installer codesign launchctl pgrep cmp sudo mktemp; do
+  for tool in git pkgutil spctl installer codesign security launchctl pgrep cmp cksum sudo mktemp; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
+  git -C "$ROOT" diff --quiet HEAD 2> /dev/null || refuse "tracked files of the checkout are changed (git status): the run is for a commit"
+  case "$PHASE" in
+    all|install)
+      [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh hand-test/package-run.sh --undo"
+      find_values
+      case "$TAG" in release-?*) ;; *) refuse "--tag is a tag release-*" ;; esac
+      case "$TAG" in *[!A-Za-z0-9._-]*) refuse "--tag may hold letters, digits and . _ - only" ;; esac
+      COMMIT12=$(git -C "$ROOT" rev-parse --verify --short=12 "refs/tags/$TAG^{commit}" 2> /dev/null) || refuse "this checkout has no tag $TAG"
+      case "$PKG" in *"'"*) refuse "the package's path holds a quote: $PKG" ;; /*.pkg) ;; *) refuse "--package takes the absolute path of a .pkg" ;; esac
+      [ -f "$PKG" ] && [ ! -L "$PKG" ] || refuse "$PKG is no file: the package of $TAG is made by ci/package/build-mac.sh and sign-mac.sh"
+      case "$HOLDER_PROFILE" in *"'"*) refuse "the profile's path holds a quote: $HOLDER_PROFILE" ;; /*) ;; *) refuse "--holder-profile takes an absolute path" ;; esac
+      [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] || refuse "$HOLDER_PROFILE is no file"
+      printf '%s\n' "$TEAM" | grep -qx '[A-Z0-9]\{10\}' || refuse "--team is ten capital letters or digits" ;;
+    checks|remove)
+      [ -z "$GIVEN" ] || refuse "--phase $PHASE takes what --phase install wrote down, not $GIVEN"
+      { [ -f "$STATE" ] && [ "$(kept INSTALLED)" = 1 ]; } || refuse "no package that this script installed: sh hand-test/package-run.sh --phase install first"
+      PKG=$(kept PKG) HOLDER_PROFILE=$(kept HOLDER_PROFILE) TEAM=$(kept TEAM) TAG=$(kept TAG) COMMIT12=$(kept COMMIT12)
+      INSTALLED=1
+      [ -z "$(kept R)$(kept SERVE_PID)" ] || refuse "an earlier part left something: sh hand-test/package-run.sh --undo" ;;
+  esac
 fi
 
 RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
@@ -239,7 +310,7 @@ RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/package-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
 
-STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 R='' SERVE_PID='' INSTALLED=0 JOB_PID='' OLD_PID=''
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 JOB_PID='' OLD_PID=''
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
@@ -253,7 +324,12 @@ leave() {
   exit "$1"
 }
 
-save() { { printf "R='%s'\nINSTALLED='%s'\nSERVE_PID='%s'\n" "$R" "$INSTALLED" "$SERVE_PID"; } > "$STATE"; }
+save() {
+  for name in R INSTALLED SERVE_PID PKG HOLDER_PROFILE TEAM TAG COMMIT12; do
+    eval "value=\${$name:-}"
+    printf "%s='%s'\n" "$name" "$value"
+  done > "$STATE"
+}
 
 # run LINE: shows it as the page has it and runs it as the shell reads it; RC its status, what it printed in $WORK/out.
 run() {
@@ -438,7 +514,13 @@ s_11() {
 }
 s_12() {
   begin 12
+  # The page's line takes the path unquoted: a copy under a name without blanks.
+  given=$HOLDER_PROFILE
+  cp "$given" "$WORK/holder.provisionprofile" || stop "the profile cannot be copied: $given"
+  HOLDER_PROFILE=$WORK/holder.provisionprofile
+  say "\$HOLDER_PROFILE is a copy of $given"
   run "$(w 12.run)"
+  HOLDER_PROFILE=$given
   expect_silent
   finish
 }
@@ -448,12 +530,12 @@ service_state() {
   if has "$(w 13.missing)"; then
     see "the service $2 is not loaded in this session: $(said)"
   else
-    expect "$(w 13.program)$LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"
+    expect "$(w 13.program) $LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"
     has "$(w 13.idle)" || see "the service $2 is not idle: $(grep -E 'state = ' "$WORK/out" | head -n 1)"
   fi
 }
 s_13() { begin 13; service_state 13 asking; finish; }
-s_14() { begin 14; run "$(w 14.run)"; has "$(w 13.missing)" && see "the service automatic is not loaded in this session: $(said)" || { expect "$(w 13.program)$LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; has "$(w 13.idle)" || see "the service automatic is not idle"; }; finish; }
+s_14() { begin 14; run "$(w 14.run)"; has "$(w 13.missing)" && see "the service automatic is not loaded in this session: $(said)" || { expect "$(w 13.program) $LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; has "$(w 13.idle)" || see "the service automatic is not idle"; }; finish; }
 s_15() {
   begin 15
   job_wait 40 ''
@@ -625,6 +707,7 @@ s_37() {
 summary() {
   say ""
   say "== result"
+  say "part: $PHASE"
   say "package: $PKG"
   say "release: $TAG, commit $COMMIT12, team $TEAM"
   say "macOS: $(sw_vers -productVersion 2> /dev/null) ($(sw_vers -buildVersion 2> /dev/null))"
@@ -637,10 +720,13 @@ summary() {
 undo() {
   STEP=undo
   [ -z "$SERVE_PID" ] || serve_stop
-  if [ "$INSTALLED" = 1 ] || [ -e "$LIB/uninstall.sh" ]; then
+  # Only what this script installed: a package that was there before is the person's.
+  if [ "$INSTALLED" = 1 ] && [ -e "$LIB/uninstall.sh" ]; then
     say "the package is installed: taking it away (sudo)"
     run_tty "sudo sh $LIB/uninstall.sh"
     [ "$RC" = 0 ] && INSTALLED=0 || say "it did not go: in Terminal, sudo sh $LIB/uninstall.sh"
+  elif [ ! -e "$LIB" ]; then
+    INSTALLED=0
   fi
   if [ -n "$R" ] && [ -d "$R" ]; then rm -rf "$R" && R=''; fi
   if [ "$INSTALLED" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; fi
@@ -651,7 +737,7 @@ abandon() {
   trap '' HUP INT TERM
   STARTED=0
   rest=''
-  for step in $PLAN; do
+  for step in $STEPS; do
     case "$RAN" in *" $step "*) ;; *) rest="$rest $step" ;; esac
   done
   undo
@@ -669,7 +755,7 @@ if [ "$MODE" = undo ]; then
   if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
   undo
   if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ]; then
-    say "still there: $LIB or the property lists; in Terminal: sudo sh $LIB/uninstall.sh"
+    say "still there: $LIB or the property lists. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
     leave 1
   fi
   say "nothing of the package is left"
@@ -680,20 +766,32 @@ trap at_exit EXIT
 trap interrupted HUP INT TERM
 {
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "part: $PHASE"
   echo "commit of this checkout: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
   echo "release tag $TAG: $(git -C "$ROOT" rev-parse "refs/tags/$TAG^{commit}" 2> /dev/null)"
+  echo "package: $PKG"
+  echo "team: $TEAM; the key holder's profile: $HOLDER_PROFILE"
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
 } | while IFS= read -r line; do say "$line"; done
-R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
-mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"
+case "$PHASE" in
+  all|checks)
+    R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
+    mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run" ;;
+esac
 export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID LIB R
 STARTED=1
 save
-for n in $PLAN; do
+for n in $STEPS; do
   # A step that ends the run through stop never comes back.
   "s_$n"
 done
 STARTED=0
+# Nothing left to take away: the next run starts anew.
+if [ "$INSTALLED" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; fi
 summary
+case "$PHASE" in
+  install) say "the package stays installed; next: sh hand-test/package-run.sh --phase checks" ;;
+  checks) say "the package stays installed; to take it away: sh hand-test/package-run.sh --phase remove" ;;
+esac
 if [ "$DIFFS" = 0 ]; then say "every step as expected, or to see"; leave 0; fi
 leave 1

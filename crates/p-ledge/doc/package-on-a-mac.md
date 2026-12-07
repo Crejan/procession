@@ -27,19 +27,43 @@ installation. What it leaves is an uninstalled Mac.
 One script runs the page and writes the record,
 [`../mac/hand-test/package-run.sh`](../mac/hand-test/package-run.sh); this page
 says what each step runs and shows. Run it from `crates/p-ledge/mac`, on the
-commit the package was made for:
+checkout of the release's commit:
 
 ```
-sh hand-test/package-run.sh --package PKG --holder-profile PATH --team TEAM --tag TAG
+sh hand-test/package-run.sh
 sh hand-test/package-run.sh --undo
 sh hand-test/package-run.sh --check-pages
 ```
 
-`PKG` is the path `sign-mac.sh` printed in its step 8, `PATH` the file it and
-`build-mac.sh` were given as `--holder-profile`, `TAG` the release, `TEAM` the
-team. The record goes to `~/procession-archives/hand-checks/`; the last line
-the script prints is its path, to send back. The steps ask for the password of
-`sudo` (the installation, its log and the removal), and name each use.
+**It takes no value.** The release is the tag `release-*` on the checkout's
+commit, the package the one `sign-mac.sh` made of it under
+`$HOME/procession-archives/`, the team that of the keychain's `Developer ID
+Application` identity, and the key holder's profile the downloaded one for that
+team's holder (macOS may ask whether Terminal may access the Downloads folder).
+Where there are several of one, one question asks for its number; where no
+profile is found, it asks for its path. It stops where tracked files of the
+checkout are changed.
+
+**In three parts,** so that other checks run while the package is installed
+([`setup-on-a-mac.md`](setup-on-a-mac.md), and steps 24, 28 and 29 of
+[`first-approval-on-a-mac.md`](first-approval-on-a-mac.md)):
+
+```
+sh hand-test/package-run.sh --phase install
+sh hand-test/package-run.sh --phase checks
+sh hand-test/package-run.sh --phase remove
+```
+
+`install` is steps 1 to 5 and asks for the password of `sudo`. `checks` is steps
+6 to 30 and 37, asks nothing and leaves the package installed with its services
+loaded. `remove` is steps 31 to 36. What `install` found the two others take
+from `$HOME/procession-archives/hand-checks/package.state`. A part that stops
+takes the package away, as a whole run does.
+
+The record goes to `~/procession-archives/hand-checks/`, one for each part; the
+last line the script prints is its path, to send back. The steps ask for the
+password of `sudo` (the installation, its log and the removal), and name each
+use.
 
 It is valid for the commit the package was made for: the record has the date,
 `sw_vers` and what each step showed. Where a step shows something else than it
@@ -48,13 +72,16 @@ stop. A step marked **to see** has no known answer.
 
 ## The values and the state directory
 
+By hand, from the root of the checkout; look at each value before it is used,
+since where there are several the first is taken:
+
 ```sh
-PKG=...
-HOLDER_PROFILE=...
-TEAM=...
-TAG=...
-COMMIT12=...
+TAG=$(git tag --points-at HEAD --list 'release-*' | head -n 1)
+PKG=$HOME/procession-archives/$TAG/mac/release/procession-$TAG-arm64.pkg
+TEAM=$(security find-identity -v -p codesigning | sed -n 's/.*"Developer ID Application: .*(\([A-Z0-9]\{10\}\))"$/\1/p' | head -n 1)
+COMMIT12=$(git rev-parse --short=12 HEAD)
 HOLDER_ID=de.c-it-work.procession.pledge.holder
+HOLDER_PROFILE=$(grep -la "$TEAM.$HOLDER_ID" $HOME/Downloads/*.provisionprofile | head -n 1)
 SERVE_ID=de.c-it-work.procession.pledge.serve
 LIB=/usr/local/libexec/pledge
 R=$(mktemp -d /tmp/pledge-package.XXXXXX)
@@ -62,8 +89,7 @@ mkdir -p $R/state $R/run
 chmod 700 $R $R/state $R/run
 ```
 
-`COMMIT12` is the first twelve characters of the release's commit: the script
-takes them from the tag in its checkout. `$R` is the state
+`COMMIT12` is the first twelve characters of the release's commit. `$R` is the state
 directory and the socket directory of this run, for the `pledge serve` that
 steps 22 to 29 start. **The launch agent's `pledge serve` (steps 15 to 20 and 30 to 35)
 is the package's own and has no options: it uses the person's own state directory
@@ -118,13 +144,16 @@ run.
 
 ## What it leaves
 
-An uninstalled Mac, and a record. The keychain has nothing of this run. The
+An uninstalled Mac, and a record; after `--phase install` and `--phase checks`
+the package stays until `--phase remove` or `--undo`. The keychain has nothing of this run. The
 launch agent's `pledge serve` opened the person's own state directory (steps 15
 to 20 and the start in step 30) and left it as it found it, with the lines its
 start put in the record, and `uninstall.sh` removes no state. A run
 that stops after step 4 uninstalls the package itself (step 31's command), ends
 its `pledge serve` and removes `$R`; `--undo` does the same for a run that
-could not, and says what is still there.
+could not, and says what is still there. Only a package that this script
+installed is taken away: one that was there before stays, and the script says
+how to remove it.
 
 ## What this page does not show
 

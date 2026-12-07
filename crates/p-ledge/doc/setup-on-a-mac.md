@@ -5,9 +5,9 @@
 A hand check for the owner, on a Mac, in a Terminal window of the logged-in
 session (not over `ssh`, where the GUI session's services are not reached), with
 the signed package of a release installed
-([`package-on-a-mac.md`](package-on-a-mac.md); its script takes the package away
-again, so install it first). It is what a person does on their first Mac of a
-site, as one run: the site bundle and its one-time code, `pledge setup` against
+([`package-on-a-mac.md`](package-on-a-mac.md): its script's parts `--phase
+install` and `--phase checks` before this run, `--phase remove` after it). It is
+what a person does on their first Mac of a site, as one run: the site bundle and its one-time code, `pledge setup` against
 the key holder the package built into `pledge`, the four approval keys made in
 the holder, the VPN key made in pledge's own file, `pledge status` and `pledge
 keys list`, and then what retires all of it. It is **built, not run**: nothing of

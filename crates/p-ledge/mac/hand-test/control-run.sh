@@ -6,9 +6,18 @@
 # is tested in the Linux guest against a model of what a Mac says of a process; this shows that a Mac says it. One record of it.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), in the checkout that is on the commit to
 # check, with a Developer ID Application identity in the login keychain, from the root of the checkout:
-#   sh crates/p-ledge/mac/hand-test/control-run.sh --commit COMMIT --identity HASH
+#   sh crates/p-ledge/mac/hand-test/control-run.sh
 #   sh crates/p-ledge/mac/hand-test/control-run.sh --undo
-# HASH is the 40 hex digits before the name of the identity in: security find-identity -v -p codesigning
+# It takes no value: the commit is the checkout's own (shown in step 1; the run stops where tracked files differ), and the
+# identity is the one Developer ID Application identity of the keychain (with several, one question asks for its number).
+# --commit and --identity name them for a test.
+#
+# In parts, so that every signature falls into the time a person is there and the rest runs unattended:
+#   sh crates/p-ledge/mac/hand-test/control-run.sh --phase build    steps 1 and 2; asks nothing
+#   sh crates/p-ledge/mac/hand-test/control-run.sh --phase sign     steps 1 and 3: every signature, so every prompt of the keychain
+#   sh crates/p-ledge/mac/hand-test/control-run.sh --phase check    steps 1 and from 4 on; signs nothing, asks nothing
+# build and sign keep the run's directory for the next part, each with its own record. A part that stops, and check at its
+# end, takes it away.
 # Exit code: 0 every step as expected or to see, or the undo is done; 1 a step differed, the run stopped or something is left;
 # 2 it could not start.
 #
@@ -63,35 +72,39 @@ export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../../.." && pwd -P) || exit 2
+. "$HERE/found.sh" || exit 2
 ID=de.c-it-work.procession
 BASE=${CONTROL_RUN_BASE:-/tmp}
 
 usage() {
   cat <<'USAGE'
 usage, from the root of the checkout:
-  sh crates/p-ledge/mac/hand-test/control-run.sh --commit COMMIT --identity HASH
+  sh crates/p-ledge/mac/hand-test/control-run.sh [--phase build|sign|check]
       builds pledge and the example control-peer, signs eight copies, serves control.sock with a pledge signed as a release's
       and looks at who is let in and what each may say. It makes no key, installs nothing and keeps nothing but its record
   sh crates/p-ledge/mac/hand-test/control-run.sh --undo
       ends what an earlier run left that this script made, removes its directory, and says what is still there
-  --commit COMMIT   the commit this checkout must be on (any form git resolves to a commit)
-  --identity HASH   the Developer ID Application identity to sign with: 40 hex digits
+  --phase PART      one part of the run: build, then sign (every signature), then check; without it, all three
+  --commit COMMIT   for a test: the commit this checkout must be on; without it, the checkout's own
+  --identity HASH   for a test: the identity to sign with, 40 hex digits; without it, found in the keychain
 USAGE
 }
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run COMMIT='' IDENTITY='' ANY_OS=0
+MODE=run COMMIT='' IDENTITY='' ANY_OS=0 PHASE=all
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --commit) [ "$#" -ge 2 ] || refuse "--commit needs a commit"; COMMIT=$2; shift 2 ;;
     --identity) [ "$#" -ge 2 ] || refuse "--identity needs the 40 hex digits"; IDENTITY=$2; shift 2 ;;
+    --phase) [ "$#" -ge 2 ] || refuse "--phase needs build, sign or check"; PHASE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --any-os) ANY_OS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) refuse "an argument this script does not have: $1" ;;
   esac
 done
+case "$PHASE" in all|build|sign|check) ;; *) refuse "--phase is build, sign or check" ;; esac
 
 if [ "$ANY_OS" = 0 ]; then [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"; fi
 [ "$(id -u)" != 0 ] || refuse "run this in your own account, not as root"
@@ -100,25 +113,65 @@ RECORDS=$HOME/procession-archives/hand-checks
 STATE=$RECORDS/control.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 
+# ours DIR: whether DIR is a directory this script makes.
+ours() {
+  real=$(cd "$BASE" 2> /dev/null && pwd -P)
+  case "$1" in */../*|*/..) return 1 ;; esac
+  case "$1" in "$BASE"/control-run.*|"${real%/}"/control-run.*|/tmp/control-run.*|/private/tmp/control-run.*) return 0 ;; esac
+  return 1
+}
+# kept NAME: what the state file of an earlier part says of NAME.
+kept() { sed -n "s/^$1=//p" "$STATE"; }
+# in_phase PART: whether this run does that part.
+in_phase() { [ "$PHASE" = all ] || [ "$PHASE" = "$1" ]; }
+
+R='' MADE='' TEAM='' DONE='' KEEP=0 NEXT=''
 if [ "$MODE" = run ]; then
-  [ -n "$COMMIT" ] || refuse "--commit is needed: the commit this check is for"
-  printf '%s\n' "$IDENTITY" | grep -qx '[0-9A-Fa-f]\{40\}' || refuse "--identity is 40 hex digits: security find-identity -v -p codesigning"
-  [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/control-run.sh --undo"
-  for tool in git cargo codesign security pgrep awk grep sed sleep date mktemp cp; do
+  for tool in git cargo codesign security pgrep awk grep sed sleep date mktemp cp cksum; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
+  HEAD_NOW=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || refuse "$ROOT is no git checkout"
+  case "$PHASE" in
+    all|build)
+      [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/control-run.sh --undo"
+      MADE=$HEAD_NOW ;;
+    sign|check)
+      before=build; [ "$PHASE" = sign ] || before=sign
+      [ -f "$STATE" ] || refuse "nothing is kept of an earlier part: sh crates/p-ledge/mac/hand-test/control-run.sh --phase build first"
+      [ "$(kept DONE)" = "$before" ] || refuse "--phase $PHASE follows --phase $before, which has not ended well here; sh crates/p-ledge/mac/hand-test/control-run.sh --undo, then --phase build"
+      R=$(kept R) MADE=$(kept COMMIT) TEAM=$(kept TEAM)
+      { ours "$R" && [ -d "$R" ]; } || refuse "the directory of the earlier part is not there: sh crates/p-ledge/mac/hand-test/control-run.sh --undo"
+      # Refused, not stopped: what was built and signed stays until the checkout is that commit again.
+      [ "$HEAD_NOW" = "$MADE" ] || refuse "what is kept was made of $MADE and this checkout is on $HEAD_NOW: check that commit out, or sh crates/p-ledge/mac/hand-test/control-run.sh --undo"
+      git -C "$ROOT" diff --quiet HEAD || refuse "tracked files of the checkout are changed" ;;
+  esac
+  [ -n "$COMMIT" ] || COMMIT=$MADE
+  if in_phase sign; then
+    if [ -z "$IDENTITY" ]; then
+      found=$(mktemp -d "${TMPDIR:-/tmp}/hand-found.XXXXXX") || refuse "cannot make a temporary directory"
+      security find-identity -v -p codesigning > "$found/keychain" 2>&1
+      developer_identities "$found/keychain" > "$found/developer"
+      pick "$found/developer" "Developer ID Application identities"
+      rm -rf "$found"
+      [ -n "$PICKED" ] || refuse "no Developer ID Application identity was found or chosen: security find-identity -v -p codesigning"
+      IDENTITY=${PICKED%% *}
+    fi
+    printf '%s\n' "$IDENTITY" | grep -qx '[0-9A-Fa-f]\{40\}' || refuse "--identity is 40 hex digits: security find-identity -v -p codesigning"
+  fi
 fi
 
 RECORD=$RECORDS/control-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
 [ ! -e "$RECORD" ] || refuse "$RECORD is there already: start again"
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 # Short, for a socket's path has at most 103 bytes on a Mac and pledge's longest is 33 beyond the directory.
-WORK=$(mktemp -d "$BASE/control-run.XXXXXX") || refuse "cannot make a temporary directory under $BASE"
-R=$(cd "$WORK" && pwd -P) || refuse "cannot read the temporary directory's path"
+if [ -z "$R" ]; then
+  WORK=$(mktemp -d "$BASE/control-run.XXXXXX") || refuse "cannot make a temporary directory under $BASE"
+  R=$(cd "$WORK" && pwd -P) || refuse "cannot read the temporary directory's path"
+fi
 WORK=$R
 : > "$WORK/verdicts"
 
-STARTED=0 STEP='' DIFF=0 DIFFS=0 RC=0 TEAM='' SERVER=''
+STARTED=0 STEP='' DIFF=0 DIFFS=0 RC=0 SERVER=''
 SOCK=$R/run/control.sock
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
@@ -128,8 +181,14 @@ leave() {
   trap - EXIT
   end_server
   kill_children
-  rm -rf "$WORK"
-  if [ -z "$(pgrep -f "$R/" 2> /dev/null | grep -vx "$$" || true)" ]; then rm -f "$STATE"; else say "STILL THERE: a process under $R; sh crates/p-ledge/mac/hand-test/control-run.sh --undo"; fi
+  if [ "$KEEP" = 1 ]; then
+    save
+    say "kept for the next part: $R"
+    say "next: sh crates/p-ledge/mac/hand-test/control-run.sh --phase $NEXT"
+  else
+    rm -rf "$WORK"
+    if [ -z "$(pgrep -f "$R/" 2> /dev/null | grep -vx "$$" || true)" ]; then rm -f "$STATE"; else say "STILL THERE: a process under $R; sh crates/p-ledge/mac/hand-test/control-run.sh --undo"; fi
+  fi
   say "the record, to send back:"
   say "$RECORD"
   exit "$1"
@@ -145,13 +204,13 @@ kill_children() {
   [ -z "$pids" ] || { say "ending left processes: $(echo $pids)"; kill $pids 2> /dev/null; sleep 1; }
 }
 
-save() { printf 'R=%s\n' "$R" > "$STATE"; }
+save() { printf 'R=%s\nDONE=%s\nCOMMIT=%s\nTEAM=%s\n' "$R" "$DONE" "$MADE" "$TEAM" > "$STATE"; }
 
 # undo: ends a process of an earlier run and removes its directory, and says what is still there.
 undo() {
   [ -f "$STATE" ] || { say "no earlier run left a state file"; return 0; }
   old=$(sed -n 's/^R=//p' "$STATE")
-  case "$old" in "$BASE"/control-run.*|/tmp/control-run.*|/private/tmp/control-run.*) ;; *) say "the state file names a directory this script did not make: $old"; return 1 ;; esac
+  ours "$old" || { say "the state file names a directory this script did not make: $old"; return 1; }
   pids=$(pgrep -f "$old/" 2> /dev/null || true)
   [ -z "$pids" ] || { say "ending: $(echo $pids)"; kill $pids 2> /dev/null; sleep 1; }
   rm -rf "$old"
@@ -229,6 +288,8 @@ ok() { expect '"result":"ok"'; }
 refused() { expect '"error":"refused"'; }
 
 # -- 1 the checkout ----------------------------------------------------------------------------------------------------
+PLEDGE=$R/target/debug/pledge
+PEER=$R/target/debug/examples/control-peer
 STARTED=1
 save
 begin 1 "the checkout is on $COMMIT, tracked files unchanged"
@@ -241,17 +302,18 @@ run "git -C $ROOT diff --quiet HEAD"
 finish
 [ "$DIFFS" = 0 ] || stop "the checkout is not the commit to check"
 
+if in_phase build; then
 # -- 2 the build -------------------------------------------------------------------------------------------------------------
 begin 2 "the build"
 run "cd $ROOT && cargo build -p p-ledge --bin pledge --example control-peer --target-dir $R/target"; must
 mkdir -p "$R/bin" "$R/state" "$R/run" || stop "cannot make the directories of the run"
 chmod 700 "$R/state" "$R/run"
-PLEDGE=$R/target/debug/pledge
-PEER=$R/target/debug/examples/control-peer
 [ -x "$PLEDGE" ] || stop "the build made no $PLEDGE"
 [ -x "$PEER" ] || stop "the build made no $PEER"
 finish
+fi
 
+if in_phase sign; then
 # -- 3 the signatures -----------------------------------------------------------------------------------------------------
 begin 3 "the signatures"
 run "security find-identity -v -p codesigning"
@@ -274,7 +336,9 @@ TEAM=$(sed -n 's/^TeamIdentifier=//p' "$WORK/out" | head -n 1)
 expect "flags=0x10000(runtime)"
 finish
 [ "$DIFFS" = 0 ] || stop "the signatures are not what the check needs"
+fi
 
+if in_phase check; then
 # -- 4 pledge serve ------------------------------------------------------------------------------------------------------------
 begin 4 "pledge serve, as a release's, with a state directory and a socket directory of this run"
 say "+ $R/bin/pledge serve --state-dir $R/state --socket-dir $R/run   (in the background, standard error in $R/serve.log)"
@@ -370,6 +434,12 @@ sleep 1
 LEFT=$(pgrep -f "$R/" 2> /dev/null | grep -vx "$$" || true)
 [ -z "$LEFT" ] || differ "processes of the run are still there: $(echo $LEFT)"
 finish
+fi
 
 summary
-if [ "$DIFFS" = 0 ]; then leave 0; else leave 1; fi
+if [ "$DIFFS" != 0 ]; then leave 1; fi
+case "$PHASE" in
+  build) DONE=build NEXT=sign KEEP=1 ;;
+  sign) DONE=sign NEXT=check KEEP=1 ;;
+esac
+leave 0

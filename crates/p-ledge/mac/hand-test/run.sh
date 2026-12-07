@@ -4,9 +4,14 @@
 # pages say what each step runs and shows. The commands and the expected words are listed below, and --check-pages
 # holds each to the row of its step. The operator's, on a Mac, in a terminal of the logged-in session, from
 # crates/p-ledge/mac:
-#   sh hand-test/run.sh --commit COMMIT [--team TEAM] [--identity HASH] [--caller-id ID] [--profile PATH]
+#   sh hand-test/run.sh
+#   sh hand-test/run.sh --installed       steps 24, 28 and 29 of the first approval alone, against the installed package
 #   sh hand-test/run.sh --undo
 #   sh hand-test/run.sh --check-pages     (on any machine; runs nothing of the test)
+# Neither takes a value: the commit is the checkout's own, and what else the whole run needs it finds or asks. With the
+# package of the release installed, --installed needs no identity, signs nothing, builds only ask-pledge, installs
+# nothing, and uses pledge, its key holder and its dialog as the package put them. The keys it makes there lie in the
+# person's own group of the keychain: it retires those and no other.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
 # something is left, or the pages and this script differ; 2 it could not start.
 set -u
@@ -19,16 +24,23 @@ MAC=$(cd "$HERE/.." && pwd -P) || exit 2
 ROOT=$(cd "$MAC/../../.." && pwd -P) || exit 2
 PAGE_H=$MAC/../doc/holder-for-a-mac.md
 PAGE_P=$MAC/../doc/first-approval-on-a-mac.md
+. "$HERE/found.sh" || exit 2
 
 PLAN_H="0 0a 1 1a 2 3 4 5 6 7 8 A B C D E F G H I J K 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 44 45 46"
 PLAN_P="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+# The steps of the first approval that --installed runs, and the headings of its two blocks.
+PLAN_INSTALLED="24 28 29"
+HEADING_VALUES='### The values against the installed package'
+HEADING_SERVICE='### The stand-in service against the installed package'
 # The sh blocks of the pages that the run reads, each under its heading.
 BLOCKS="H:### The values, the tool and the agent's property list
 H:### The prompt
 H:### A planted key
 P:## The values, the builds and the signatures
 P:## The stand-in service and \`config.json\`
-P:## Approvals"
+P:## Approvals
+P:### The values against the installed package
+P:### The stand-in service against the installed package"
 
 # What a step runs and what it expects: H is the first signed run, P the first approval; then the step, a dot and a
 # name. Each stands in backquotes in the row of that step on its page.
@@ -186,6 +198,7 @@ H45.pgrep pgrep -fl pledge-key-holder
 H46.run make clean; rm -r $T
 P1.run cargo build --release -p p-ledge --bins --examples
 P1.says Finished
+P1.installed cargo build --release -p p-ledge --example ask-pledge
 P2.run make -C $M clean && make -C $M program TEAM_ID=$TEAM CALLER_ID=$CALLER_ID PROFILE=$PROFILE && make -C $M dialog agent HOLDER_ID=$HOLDER_ID
 P2.says wrote build/pledge-key-holder.app and build/pledge-key-holder.entitlements
 P3.run codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP
@@ -214,6 +227,7 @@ P12.run $P serve --state-dir $R/state --socket-dir $R/run
 P12.directories pledge: use these directories with every command:
 P12.notice pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.
 P12.serving pledge: serving. SSH agent socket:
+P12.installed pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
 P13.run pgrep -fl pledge-key-holder
 P13.log tail -n 2 $LOG
 P13.passed serving a caller that passed as pledge
@@ -259,7 +273,8 @@ P22.gave unavailable
 P23.run ask_pledge --rating harmless
 P23.submitted submitted: hand check of probe on mac.example, rated harmless
 P23.says approved: an automatic approval, verified with ssh-keygen
-P24.run ask_pledge --rating internal --param first=touch
+P24.run ask_pledge --rating internal --param first=touch --deadline 600
+P24.submitted submitted:
 P24.window pledge
 P24.title an agent asks for this to be carried out
 P24.prompt pledge (approval): approve hand check of probe on mac.example
@@ -274,6 +289,7 @@ P28.run ask_pledge --rating internal --deadline 20
 P28.says expired
 P29.run ask_pledge --rating internal --deadline 60
 P29.kill pkill -f pledge-first-approval/pledge-dialog
+P29.installed pkill -f libexec/pledge/pledge-dialog
 P29.says refused: unavailable
 P29.ended pledge: the dialog program ended without an answer
 P30.run sleep 5; ask_pledge --rating internal --deadline 60
@@ -376,16 +392,21 @@ check_pages() {
 usage() {
   cat <<'USAGE'
 usage, from crates/p-ledge/mac:
-  sh hand-test/run.sh --commit COMMIT [--team TEAM] [--identity HASH] [--caller-id ID] [--profile PATH]
+  sh hand-test/run.sh
       the first signed run, then the first approval on a Mac
+  sh hand-test/run.sh --installed
+      steps 24, 28 and 29 of the first approval alone, against the installed package's pledge, key holder and dialog
   sh hand-test/run.sh --undo
       removes what an earlier run left, and says what is still there
   sh hand-test/run.sh --check-pages
       compares the script with its two pages and runs nothing else
-  --commit COMMIT   HEAD must be that commit, or descend from it with crates/ and the workspace files unchanged
+  For a test; without them they are found, and what cannot be found is asked:
+  --commit COMMIT   HEAD must be that commit, or descend from it with crates/ and the workspace files unchanged;
+                    without it, the checkout's own commit
   --team, --identity, --caller-id, --profile
                     also taken from TEAM, IDENTITY, CALLER_ID and PROFILE in the environment. Team and identity are
-                    found in the keychain where it has one Developer ID Application identity; the two others are asked for
+                    those of the keychain's Developer ID Application identity; CALLER_ID and the profile are read
+                    from the downloaded profile for hand checks
 USAGE
 }
 
@@ -406,17 +427,15 @@ while [ "$#" -gt 0 ]; do
     --identity) [ "$#" -ge 2 ] || refuse "--identity needs the identity's hash"; IDENTITY=$2; shift 2 ;;
     --caller-id) [ "$#" -ge 2 ] || refuse "--caller-id needs an identifier"; CALLER_ID=$2; shift 2 ;;
     --profile) [ "$#" -ge 2 ] || refuse "--profile needs a path"; PROFILE=$2; shift 2 ;;
+    --installed) MODE=installed; shift ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_pages ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; refuse "an argument this script does not have: $1" ;;
   esac
 done
-if [ "$MODE" = run ]; then
-  case "$COMMIT" in
-    '') usage >&2; refuse "--commit is required" ;;
-    *[!0-9a-f]*) refuse "--commit takes a commit's hash: $COMMIT" ;;
-  esac
+if [ -n "$COMMIT" ]; then
+  case "$COMMIT" in *[!0-9a-f]*) refuse "--commit takes a commit's hash: $COMMIT" ;; esac
   [ "${#COMMIT}" -ge 7 ] || refuse "--commit takes at least seven digits of the hash"
 fi
 
@@ -437,8 +456,13 @@ cd "$MAC" || refuse "cannot enter $MAC"
 
 RECORDS=$HOME/procession-archives/hand-checks
 STATE=$RECORDS/first-approval.state
+STATE_I=$RECORDS/installed-approval.state
 mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
-RECORD=$RECORDS/first-approval-$(date -u +%Y%m%dT%H%M%SZ).log
+KIND=full
+if [ "$MODE" = installed ] || { [ "$MODE" = undo ] && [ -e "$STATE_I" ]; }; then KIND=installed; fi
+if [ "$KIND" = installed ]; then RECORD=$RECORDS/installed-approval-$(date -u +%Y%m%dT%H%M%SZ).log
+else RECORD=$RECORDS/first-approval-$(date -u +%Y%m%dT%H%M%SZ).log
+fi
 [ ! -e "$RECORD" ] || refuse "$RECORD is there already: start again"
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hand-test.XXXXXX") || refuse "cannot make a temporary directory"
@@ -450,6 +474,7 @@ exec 3< "$TTY"
 
 STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 ANSWER='' MARK=0 SHOWN=0 SERVING=0 HEAD_NOW='' NAMED=''
 KEYS_H=0 KEYS_P=0 PLANT_ACCOUNT=0 PLANT_KEY=0 LIB_MADE=0 LIBEXEC_WAS=1 PART='' R='' T='' ACCOUNT='' PLANTED='' LEFT=''
+MADE='' VERSION_SAID=''
 
 # -- what is printed: on the terminal and in the record ------------------------------------------------------------------
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
@@ -466,6 +491,10 @@ leave() {
 
 # What --undo needs after this process is gone. Every value was held to a form without quotes.
 save() {
+  if [ "$KIND" = installed ]; then
+    printf "R='%s'\nMADE='%s'\nKEYS_P='%s'\n" "$R" "$MADE" "$KEYS_P" > "$STATE_I"
+    return
+  fi
   {
     for name in CALLER_ID TEAM IDENTITY R T ACCOUNT PLANTED KEYS_H KEYS_P PLANT_ACCOUNT PLANT_KEY LIB_MADE LIBEXEC_WAS PART; do
       eval "value=\${$name}"
@@ -596,7 +625,10 @@ took() {
 must() { [ "$RC" = 0 ] || stop "step ${STEP#?} failed (exit $RC): $(said)"; }
 
 # -- the person --------------------------------------------------------------------------------------------------------------
+# drop_typed: takes away what was typed and not yet read, so that it is not taken for the next answer.
+drop_typed() { perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' <&3 2> /dev/null || true; }
 put() {
+  drop_typed
   say "$1"
   ANSWER=''
   read -r ANSWER <&3 || stop "no answer can be read from the terminal"
@@ -1209,13 +1241,32 @@ s_P23() {
   expect "$(w P23.says)"
   was "no window and no prompt came."
 }
+# The window of step 24 is held up while it is asked about: the request waits ten minutes, and the touch comes last.
 s_P24() {
-  ready "Step 24, the first approval with a touch: a window and the system's prompt come. Look at both, then touch."
-  request "$(w P24.run)"
-  expect "$(w P24.says)"
-  was "a window named $(w P24.window) came up with the title \"$(w P24.title)\", the lines the page names with their values, and one button, Decline; after the touch window and prompt were gone."
+  say "Step 24, the first approval with a touch: a window named $(w P24.window) opens, and the system's prompt comes with it."
+  say "Do not touch yet: the questions come here first, then you are told to touch. Look at:"
+  say "  1. the window's title: $(w P24.title)"
+  say "  2. its line parameter, with first=touch"
+  say "  3. its one button: Decline"
+  say "  4. the words of the system's prompt"
+  ready "If the prompt does not let you type here, touch, and answer after."
+  beside "$(w P24.run)"
+  await "$WORK/beside.out" "$(w P24.submitted)" 30 "$WORK/beside.rc" || see "the tool did not say $(w P24.submitted) within 30 s"
+  sleep 2
+  was "a window named $(w P24.window) is up with the title \"$(w P24.title)\"."
+  was "the window has the line parameter with first=touch."
+  was "the window's one button is Decline."
   prompt_text "$(w P24.prompt)"
-  tell "which of the two was in front, did the prompt cover the window's lines, and did the prompt come before the window was up?"
+  tell "does the prompt cover any line of the window?"
+  tell "was the window up before the prompt came?"
+  if [ ! -s "$WORK/beside.rc" ]; then say "Now touch."
+  elif grep -qF "$(w P24.says)" "$WORK/beside.out"; then see "the request was approved before the questions were all answered"
+  else differ "the request ended before the questions were answered"
+  fi
+  ended 600
+  serve_show
+  expect "$(w P24.says)"
+  was "after the touch nothing of the question is left on the screen."
 }
 s_P25() { ready "Step 25: at the prompt press Use Password and type the login password."; request "$(w P25.run)"; expect "$(w P25.says)"; }
 s_P26() {
@@ -1231,16 +1282,20 @@ s_P27() {
   was "the window went away with the prompt."
 }
 s_P28() {
-  ready "Step 28: touch nothing for 20 seconds."
+  say "Step 28: a window and the system's prompt come. Watch whether each goes away by itself after 20 seconds."
+  ready "Touch nothing."
   request "$(w P28.run)"
   expect "$(w P28.says)"
-  was "after 20 seconds the window and the prompt went away by themselves."
+  was "after 20 seconds the window went away by itself."
+  was "after 20 seconds the prompt went away by itself."
 }
 s_P29() {
-  ready "Step 29: touch nothing and click nothing. 10 seconds after the request the script ends the dialog program."
+  say "Step 29: a window and the system's prompt come. 10 seconds after the request the script ends the window's program."
+  say "Watch whether the prompt goes with the window."
+  ready "Touch nothing and click nothing."
   beside "$(w P29.run)"
   sleep 10
-  run "$(w P29.kill)"
+  if [ "$KIND" = installed ]; then run "$(w P29.installed)"; else run "$(w P29.kill)"; fi
   expect_silent
   ended 90
   expect "$(w P29.says)"
@@ -1249,7 +1304,8 @@ s_P29() {
   cp "$WORK/serve.out" "$WORK/out"
   serve_show
   expect "$(w P29.ended)"
-  put "Were window and prompt both up, and did both go at once without a touch? Type y, n if the prompt stayed, or what you saw:"
+  was "the prompt was up together with the window."
+  put "Did the prompt go at once, without a touch? Type y, n if the prompt stayed, or what you saw:"
   case "$ANSWER" in
     y) ;;
     n) stop "the prompt stayed after the window was gone: a touch could approve what no window shows" ;;
@@ -1460,12 +1516,181 @@ undo() {
   fi
 }
 
+# -- against the installed package --------------------------------------------------------------------------------------------
+# installed_values: the page's values, all but the run's directory, which the run makes.
+installed_values() {
+  cd "$ROOT" || stop "cannot enter $ROOT"
+  block "$PAGE_P" "$HEADING_VALUES" | grep -v '^R=' > "$WORK/values"
+  [ -s "$WORK/values" ] || stop "no block under \"$HEADING_VALUES\""
+  . "$WORK/values"
+}
+
+# own_fingerprints: of what pledge keys list printed in $WORK/out, the keys that are pledge's own in the run's state
+# directory. The key holder lists every key of its group, the person's among them, and those are marked not-own.
+own_fingerprints() {
+  awk '/^(shared|bound|confirmed|automatic|delegation|connection) / { fp = $2; next }
+       /^        / && fp != "" { if ($0 !~ /not-own/) print fp; fp = "" }' "$WORK/out"
+}
+# mine: of that list, the keys this run made: its own, and those it wrote down when it made them. No other key is ever
+# retired here.
+mine() {
+  { own_fingerprints; for fp in $MADE; do grep -qF -- " $fp " "$WORK/out" && echo "$fp"; done; } | sort -u
+}
+# note_made: writes down the keys the run has made so far.
+note_made() {
+  run "$(w P32.list)"
+  [ "$RC" = 0 ] || return 0
+  for fp in $(own_fingerprints); do
+    case " $MADE " in *" $fp "*) ;; *) MADE="$MADE $fp" ;; esac
+  done
+  save
+}
+
+# What steps 24, 28 and 29 need, made as steps 16 to 18, 21 and 22 make it. None of those is owed: a failure stops the
+# run, and nothing is asked about them.
+prepare() {
+  say ""
+  say "== $PART: three keys and a delegation for the run, as steps 16 to 18, 21 and 22 make them"
+  KEYS_P=1
+  save
+  for line in "$(w P16.run)" "$(w P17.run)" "$(w P18.run)"; do
+    ready "A key of this run is made in the package's key holder: one prompt of the system comes; touch."
+    run "$line"
+    made_rc=$RC
+    note_made
+    [ "$made_rc" = 0 ] || stop "a key was not made (above)"
+  done
+  run "$(w P21.run)"
+  [ "$RC" = 0 ] || stop "the keys cannot be listed: $(said)"
+  ready "A window named pledge opens: press $(w P22.button), then touch. Nothing is asked about it."
+  beside "$(w P22.run)"
+  ended 150
+  serve_show
+  has "$(w P22.issued)" || stop "no delegation was issued: $(said)"
+}
+
+installed_run() {
+  PART="the first approval against the installed package"
+  tools codesign ssh-keygen cargo perl
+  { [ ! -e "$STATE_I" ] && [ ! -e "$STATE" ]; } || stop "an earlier run left something: sh hand-test/run.sh --undo"
+  installed_values
+  { [ -x "$P" ] && [ -x "$LIB/pledge-dialog" ]; } || stop "the package of the release is not installed: sh hand-test/package-run.sh --phase install"
+  for role in asking automatic; do
+    loaded "$role" || stop "the package's service $HOLDER_ID.$role is not loaded: log out and in again"
+  done
+  "$P" --version > "$WORK/version" 2>&1
+  VERSION_SAID=$(head -n 1 "$WORK/version")
+  say "the installed pledge: $VERSION_SAID"
+  commit12=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+  grep -qF "built from $commit12)" "$WORK/version" \
+    || stop "the installed pledge is not built from this checkout's commit $commit12: check out the release's commit, or install its package"
+  ! pgrep -f "libexec/pledge/pledge-dialog" > /dev/null 2>&1 \
+    || stop "a window of pledge is open: answer it first; step 29 ends the window's program"
+  say ""
+  say "building ask-pledge, the stand-in for a service, before any step that asks for you; nothing is signed"
+  run "$(w P1.installed)"
+  { [ "$RC" = 0 ] && [ -x "$A" ]; } || stop "ask-pledge does not build"
+  R=$(mktemp -d) || stop "cannot make the run's directory"
+  STARTED=1
+  save
+  page_block P "$HEADING_SERVICE"
+  if ! serving; then
+    sleep 1
+    serve_show
+    stop "pledge serve ended or does not say that it serves"
+  fi
+  sleep 1
+  serve_show
+  grep -qF -- "$(w P12.installed)" "$WORK/serve.out" \
+    || stop "pledge does not say that the key holder built into the release holds the keys: no key is made"
+  prepare
+  page_block P "## Approvals"
+  for id in $PLAN_INSTALLED; do
+    begin "P$id"
+    "s_P$id"
+    finish
+  done
+  STARTED=0
+  trap '' HUP INT TERM
+  undo_installed
+  trap interrupted HUP INT TERM
+  summary
+  if [ "$DIFFS" = 0 ] && [ -z "$LEFT" ]; then leave 0; fi
+  leave 1
+}
+
+# end_old_serve: a pledge serve of this run's directory that an earlier script left running.
+end_old_serve() {
+  [ -n "$R" ] || return 0
+  pattern="serve --state-dir $(printf '%s' "$R" | sed 's/[.+]/\\&/g')/state "
+  pgrep -f "$pattern" > /dev/null 2>&1 || return 0
+  run "pkill -f '$pattern'"
+  sleep 2
+}
+
+retire_made_keys() {
+  say "-- the keys this run made in the package's key holder"
+  if [ -z "$R" ] || [ ! -f "$R/state/config.json" ]; then
+    if [ -z "$MADE" ]; then
+      say "no key of this run is written down and its directory is gone: no key is touched"
+      KEYS_P=0
+      return
+    fi
+    say "the run's directory is gone: a new one, by the page's block"
+    R=$(mktemp -d)
+    save
+    page_block P "$HEADING_SERVICE"
+  fi
+  if [ "$SERVING" = 0 ] || [ -s "$WORK/serve.rc" ]; then
+    serve_stop
+    end_old_serve
+    serving || { serve_show; say "pledge serve does not start: the keys stay"; return; }
+  fi
+  run "$(w P32.list)"
+  [ "$RC" = 0 ] || return
+  mine > "$WORK/keys"
+  while read -r fingerprint <&6; do
+    ready "Retiring a key of this run: one prompt of the system comes; touch."
+    run "$(w P32.retire | sed "s|SHA256:\.\.\.|$fingerprint|")"
+  done 6< "$WORK/keys"
+  run "$(w P32.list)"
+  [ "$RC" = 0 ] || return
+  if [ -z "$(mine)" ]; then KEYS_P=0; save; fi
+}
+
+# The package, its services and what runs of them stay as they were found.
+undo_installed() {
+  say ""
+  say "== undo"
+  STEP=undo
+  [ "$KEYS_P" = 0 ] || retire_made_keys
+  serve_stop
+  end_old_serve
+  LEFT=''
+  if [ "$KEYS_P" = 0 ]; then
+    [ -z "$R" ] || [ ! -e "$R" ] || run "rm -r $R"
+    [ -z "$R" ] || [ ! -e "$R" ] || LEFT="$LEFT $R;"
+  else
+    LEFT="$LEFT keys that the run made in the package's key holder:$MADE (the run's directory is kept: $R);"
+  fi
+  STEP=''
+  if [ -z "$LEFT" ]; then
+    rm -f "$STATE_I"
+    say "nothing of the run is left"
+  else
+    save
+    say "STILL THERE:$LEFT"
+    say "then, in $MAC: sh hand-test/run.sh --undo"
+  fi
+}
+
 # -- the end ------------------------------------------------------------------------------------------------------------------
 summary() {
   say ""
   say "== result"
   say "commit of the run (HEAD): $HEAD_NOW"
   say "commit named (--commit): $NAMED"
+  [ -z "$VERSION_SAID" ] || say "the installed pledge: $VERSION_SAID"
   quote "$WORK/verdicts"
   say "differences: $DIFFS"
   say "A dialog or prompt this script did not announce is not in the record: say so when you send it."
@@ -1483,10 +1708,13 @@ abandon() {
   trap '' HUP INT TERM
   STARTED=0
   rest=''
-  for step in $(for s in $PLAN_H; do echo "H$s"; done) $(for s in $PLAN_P; do echo "P$s"; done); do
+  if [ "$KIND" = installed ]; then plan=$(for s in $PLAN_INSTALLED; do echo "P$s"; done)
+  else plan="$(for s in $PLAN_H; do echo "H$s"; done) $(for s in $PLAN_P; do echo "P$s"; done)"
+  fi
+  for step in $plan; do
     case "$RAN" in *" $step "*) ;; *) rest="$rest $step" ;; esac
   done
-  undo
+  if [ "$KIND" = installed ]; then undo_installed; else undo; fi
   summary
   say "STOPPED: $1"
   say "NOT DONE (H: the first signed run, P: the first approval):${rest:- nothing}"
@@ -1520,23 +1748,36 @@ tools() {
 
 find_identity() {
   security find-identity -v -p codesigning > "$WORK/identities" 2>&1 || { quote "$WORK/identities"; stop "security cannot list the identities"; }
-  awk '!match($0, /"Developer ID Application: [^"]*"$/) { next }
-    length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ { print $2 " " substr($0, RSTART + 1, RLENGTH - 2) }' "$WORK/identities" \
-    | sort -u > "$WORK/developer"
+  developer_identities "$WORK/identities" > "$WORK/developer"
   [ -z "$IDENTITY" ] || { grep -i "^$IDENTITY " "$WORK/developer" > "$WORK/one"; mv "$WORK/one" "$WORK/developer"; }
   [ -z "$TEAM" ] || { grep "($TEAM)\$" "$WORK/developer" > "$WORK/one"; mv "$WORK/one" "$WORK/developer"; }
-  found=$(grep -c . "$WORK/developer")
-  if [ "$found" != 1 ]; then
-    quote "$WORK/identities"
-    stop "$found identities \"Developer ID Application\" fit what was given; this takes exactly one: give --identity and --team"
-  fi
-  IDENTITY=$(cut -d ' ' -f 1 "$WORK/developer")
-  IDENTITY_NAME=$(cut -d ' ' -f 2- "$WORK/developer")
-  TEAM=$(sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p' "$WORK/developer")
+  pick "$WORK/developer" "Developer ID Application identities" <&3 \
+    || { quote "$WORK/identities"; stop "no identity \"Developer ID Application\" fits what was given, or none was chosen"; }
+  IDENTITY=${PICKED%% *}
+  IDENTITY_NAME=${PICKED#* }
+  TEAM=$(team_of "$IDENTITY_NAME")
   [ -n "$TEAM" ] || stop "the identity's name ends in no team of ten characters: $IDENTITY_NAME"
 }
 
 ask_values() {
+  if [ -z "$PROFILE" ]; then
+    say ""
+    say "macOS may ask now whether Terminal may access the Downloads folder."
+    # The profile for hand checks: this team's, for a holder that is not the release's, and CALLER_ID's if it is given.
+    downloaded_profiles | awk -v team="$TEAM." -v release="$TEAM.de.c-it-work.procession.pledge.holder" \
+      -v want="${CALLER_ID:+$TEAM.$CALLER_ID.holder}" \
+      'index($1, team) == 1 && $1 ~ /\.holder$/ && $1 != release && (want == "" || $1 == want)' > "$WORK/profiles"
+    if pick "$WORK/profiles" "profiles for hand checks in Downloads" <&3; then
+      PROFILE=${PICKED#* }
+      if [ -z "$CALLER_ID" ]; then
+        CALLER_ID=${PICKED%% *}
+        CALLER_ID=${CALLER_ID#"$TEAM."}
+        CALLER_ID=${CALLER_ID%.holder}
+      fi
+    elif [ -s "$WORK/profiles" ]; then
+      stop "no profile was chosen"
+    fi
+  fi
   if [ -z "$CALLER_ID" ]; then
     say ""
     say "CALLER_ID: the identifier chosen once for hand checks, in reverse-DNS form: the Bundle ID of the App ID"
@@ -1547,15 +1788,8 @@ ask_values() {
   is_identifier "$CALLER_ID" || stop "CALLER_ID takes letters, digits, dots and hyphens, with a dot: $CALLER_ID"
   if [ -z "$PROFILE" ]; then
     say ""
-    say "macOS may ask now whether Terminal may access the Downloads folder."
-    newest=$(ls -t "$HOME"/Downloads/*.provisionprofile 2> /dev/null | head -n 1)
     say "PROFILE: the Developer ID profile for the App ID $CALLER_ID.holder, downloaded from developer.apple.com."
-    if [ -n "$newest" ]; then
-      put "Type y for $newest, or the full path of another one:"
-      [ "$ANSWER" != y ] || ANSWER=$newest
-    else
-      put "Type its full path:"
-    fi
+    put "Type its full path:"
     PROFILE=$ANSWER
   fi
   case "$PROFILE" in
@@ -1567,6 +1801,7 @@ ask_values() {
 }
 
 nothing_left() {
+  [ ! -e "$STATE_I" ] || stop "an earlier run left something: sh hand-test/run.sh --undo ($STATE_I)"
   [ ! -e "$STATE" ] || stop "an earlier run left something: sh hand-test/run.sh --undo ($STATE)"
   for role in asking automatic; do
     ! loaded "$role" || stop "the agent $HOLDER_ID.$role is loaded: launchctl bootout gui/$(id -u)/$HOLDER_ID.$role"
@@ -1604,7 +1839,9 @@ names() {
 trap interrupted HUP INT TERM
 trap at_exit EXIT
 
-say "pledge on a Mac: the first signed run of the key holder and the first approval ($MODE)"
+if [ "$KIND" = installed ]; then say "pledge on a Mac: steps 24, 28 and 29 of the first approval against the installed package ($MODE)"
+else say "pledge on a Mac: the first signed run of the key holder and the first approval ($MODE)"
+fi
 say "date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 tools git
 HEAD_NOW=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || stop "$ROOT is no git checkout"
@@ -1616,6 +1853,14 @@ session
 tools make launchctl security pgrep pkill tee awk sed grep mkfifo
 
 if [ "$MODE" = undo ]; then
+  if [ "$KIND" = installed ]; then
+    . "$STATE_I"
+    installed_values
+    trap '' HUP INT TERM
+    undo_installed
+    [ -z "$LEFT" ] || leave 1
+    leave 0
+  fi
   if [ ! -e "$STATE" ]; then
     say "nothing to undo: no run left $STATE"
     leave 0
@@ -1630,6 +1875,7 @@ if [ "$MODE" = undo ]; then
   leave 0
 fi
 
+[ -n "$COMMIT" ] || COMMIT=$HEAD_NOW
 NAMED=$(git -C "$ROOT" rev-parse --verify -q "$COMMIT^{commit}") || stop "this checkout has no commit $COMMIT: fetch it"
 say "commit named (--commit): $NAMED"
 git -C "$ROOT" merge-base --is-ancestor "$NAMED" "$HEAD_NOW" > "$WORK/ancestor" 2>&1 \
@@ -1640,6 +1886,8 @@ git -C "$ROOT" diff-tree -r --name-only "$NAMED" "$HEAD_NOW" -- crates Cargo.tom
 git -C "$ROOT" status --porcelain > "$WORK/status" 2>&1 || { quote "$WORK/status"; stop "git status failed"; }
 [ ! -s "$WORK/status" ] || { quote "$WORK/status"; stop "the checkout is not clean (above): commit, move or remove those files, then start again"; }
 (check_pages) > "$WORK/pages" 2>&1 || { quote "$WORK/pages"; stop "the pages and this script differ"; }
+# A run that ends there.
+[ "$MODE" != installed ] || installed_run
 
 tools xcrun swiftc codesign sudo curl ssh-keygen cargo
 xcrun --find swiftc > /dev/null 2>&1 || stop "xcrun finds no swiftc: install Xcode or its Command Line Tools"

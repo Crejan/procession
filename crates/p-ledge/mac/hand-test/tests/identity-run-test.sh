@@ -20,7 +20,8 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 # A checkout the script can look at: a git repository with the script in its place.
 mkdir -p "$T/repo/crates/p-ledge/mac/hand-test" "$T/home" "$T/stubs"
-cp "$SCRIPT" "$T/repo/crates/p-ledge/mac/hand-test/identity-run.sh"
+cp "$SCRIPT" "$HERE/../found.sh" "$T/repo/crates/p-ledge/mac/hand-test/"
+echo one > "$T/repo/tracked"
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one
@@ -87,8 +88,8 @@ go() { HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>
 
 go --commit "$COMMIT" --identity "$IDENTITY"
 check "this is no Mac: refused, nothing run" 'grep -q "this is no Mac" "$T/out"'
-go --any-os --identity "$IDENTITY"
-check "no commit: refused" 'grep -q "\-\-commit is needed" "$T/out"'
+go --any-os --phase both
+check "a part it does not have: refused" 'grep -q "\-\-phase is build, sign or check" "$T/out"'
 go --any-os --commit "$COMMIT" --identity 123
 check "a short identity: refused" 'grep -q "40 hex digits" "$T/out"'
 go --any-os --commit "$COMMIT" --bogus
@@ -103,6 +104,61 @@ STUB_BAD=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
 check "a program that says another word than expected: the step differs, exit 1" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"who reach=generally lower=- name=signed:TESTTEAM00" "$T/out" && grep -q "steps differed" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/identity.state" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
+
+# No value typed: the commit is the checkout's, the identity the keychain's one.
+go --any-os; rc=$?
+check "without an option: the checkout's commit and the keychain's identity, every step as expected" \
+  'test "$rc" -eq 0 && grep -q "the checkout is on $COMMIT" "$T/out" && grep -q -- "--sign $IDENTITY " "$T/out"'
+
+# In parts. codesign here writes down what it signed, to show which part signs.
+cp "$T/stubs/codesign" "$T/stubs/codesign.plain"
+cat > "$T/stubs/codesign" <<CODESIGN
+#!/bin/sh
+case "\$1" in --force) echo signed >> "$T/signatures" ;; esac
+exec sh "$T/stubs/codesign.plain" "\$@"
+CODESIGN
+STATE=$T/home/procession-archives/hand-checks/identity.state
+signatures() { cat "$T/signatures" 2> /dev/null | wc -l | tr -d ' '; }
+
+go --any-os --phase sign
+check "sign before build: refused" 'grep -q "\-\-phase build first" "$T/out"'
+go --any-os --phase build; rc=$?
+check "build: steps 1 and 2, nothing signed, the directory kept" \
+  'test "$rc" -eq 0 && grep -q "== step 2" "$T/out" && ! grep -q "== step 3" "$T/out" && test "$(signatures)" = 0 && ls -d "$T"/identity-run.* > /dev/null && test -f "$STATE"'
+go --any-os --phase check
+check "check before sign: refused, and what was built stays" 'grep -q "has not ended well here" "$T/out" && ls -d "$T"/identity-run.* > /dev/null'
+go --any-os --phase sign; rc=$?
+check "sign: every signature, no check, the signed copies kept" \
+  'test "$rc" -eq 0 && test "$(signatures)" = 5 && ! grep -q "== step 4" "$T/out" && ! grep -q "== step 2" "$T/out" && ls "$T"/identity-run.*/bin/dev > /dev/null'
+rm "$T/signatures"
+echo changed >> "$T/repo/tracked"
+go --any-os --phase check
+check "tracked files changed between the parts: refused, the signed copies stay" 'grep -q "tracked files" "$T/out" && ls "$T"/identity-run.*/bin/dev > /dev/null'
+git -C "$T/repo" checkout -q -- .
+go --any-os --phase check; rc=$?
+check "check: steps 4 to 7 on the signed copies, no signature, nothing left" \
+  'test "$rc" -eq 0 && grep -q "== step 7" "$T/out" && ! grep -q "== step 3" "$T/out" && test "$(signatures)" = 0 && ! test -e "$STATE" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
+
+# Two identities: one question, answered with a number.
+OTHER=FEDCBA9876543210FEDCBA9876543210FEDCBA98
+cp "$T/stubs/security" "$T/stubs/security.one"
+cat > "$T/stubs/security" <<SECURITY
+#!/bin/sh
+echo '  1) $IDENTITY "Developer ID Application: Test (TESTTEAM00)"'
+echo '  2) $OTHER "Developer ID Application: Other (TESTTEAM01)"'
+SECURITY
+echo 2 | go --any-os; rc=$?
+check "two identities: asked once for a number, and the one chosen signs" \
+  'grep -q "Type the number" "$T/out" && grep -q -- "--sign $OTHER " "$T/out" && ! grep -q -- "--sign $IDENTITY " "$T/out"'
+go --any-os < /dev/null
+check "two identities and no answer: refused, nothing run" 'grep -q "no Developer ID Application identity was found or chosen" "$T/out"'
+mv "$T/stubs/security.one" "$T/stubs/security"
+
+# A temporary directory reached through a link, as a Mac's is: undo still takes the kept directory away.
+mkdir "$T/real-tmp" && ln -s "$T/real-tmp" "$T/linked-tmp"
+HOME=$T/home TMPDIR=$T/linked-tmp/ PATH="$T/stubs:$PATH" sh "$RUN" --any-os --phase build > "$T/out" 2>&1
+HOME=$T/home TMPDIR=$T/linked-tmp/ PATH="$T/stubs:$PATH" sh "$RUN" --any-os --undo > "$T/out" 2>&1; rc=$?
+check "undo removes a kept directory under a linked temporary directory" 'test "$rc" -eq 0 && ! test -e "$STATE" && ! ls -d "$T"/real-tmp/identity-run.* > /dev/null 2>&1'
 
 # Another commit than the checkout's.
 echo two > "$T/repo/crates/p-ledge/mac/hand-test/x"

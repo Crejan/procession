@@ -19,7 +19,7 @@ bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 30 "$T/out" 2> /dev/null | sed 's/^/    | /'; fi; }
 
 mkdir -p "$T/repo/crates/p-ledge/mac/hand-test" "$T/home" "$T/stubs" "$T/base"
-cp "$SCRIPT" "$T/repo/crates/p-ledge/mac/hand-test/control-run.sh"
+cp "$SCRIPT" "$HERE/../found.sh" "$T/repo/crates/p-ledge/mac/hand-test/"
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one
@@ -95,8 +95,8 @@ left() { ls -d "$T"/base/control-run.* > /dev/null 2>&1 || pgrep -f "$T/base/con
 
 go --commit "$COMMIT" --identity "$IDENTITY"
 check "this is no Mac: refused, nothing run" 'grep -q "this is no Mac" "$T/out"'
-go --any-os --identity "$IDENTITY"
-check "no commit: refused" 'grep -q "\-\-commit is needed" "$T/out"'
+go --any-os --phase both
+check "a part it does not have: refused" 'grep -q "\-\-phase is build, sign or check" "$T/out"'
 go --any-os --commit "$COMMIT" --identity 123
 check "a short identity: refused" 'grep -q "40 hex digits" "$T/out"'
 
@@ -119,6 +119,25 @@ STUB_NO_ENGINE=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
 check "preserve's engine is not let in for backup.target: the step differs, exit 1" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"\\\"error\\\":\\\"no-backup\\\"\"" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
+
+# In parts, with no value typed. codesign writes down what it signed, to show which part signs.
+cp "$T/stubs/codesign" "$T/stubs/codesign.plain"
+cat > "$T/stubs/codesign" <<CODESIGN
+#!/bin/sh
+case "\$1" in --force) echo signed >> "$T/signatures" ;; esac
+exec sh "$T/stubs/codesign.plain" "\$@"
+CODESIGN
+signatures() { cat "$T/signatures" 2> /dev/null | wc -l | tr -d ' '; }
+go --any-os --phase build; rc=$?
+check "build: nothing signed, no pledge started, the directory kept" \
+  'test "$rc" -eq 0 && test "$(signatures)" = 0 && ! grep -q "== step 3" "$T/out" && left'
+go --any-os --phase sign; rc=$?
+check "sign: every signature with the keychain's one identity, nothing served" \
+  'test "$rc" -eq 0 && test "$(signatures)" = 8 && grep -q -- "--sign $IDENTITY " "$T/out" && ! grep -q "== step 4" "$T/out"'
+rm "$T/signatures"
+go --any-os --phase check; rc=$?
+check "check: serves and asks the signed copies, signs nothing, leaves nothing" \
+  'test "$rc" -eq 0 && grep -q "== step 8" "$T/out" && test "$(signatures)" = 0 && ! test -e "$T/home/procession-archives/hand-checks/control.state" && ! left'
 
 # An earlier run left a state file: refused until undone; undo ends the process under the directory and removes it.
 mkdir -p "$T/base/control-run.OLD"
