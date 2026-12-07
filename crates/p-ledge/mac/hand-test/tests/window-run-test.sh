@@ -1,9 +1,11 @@
 #!/bin/sh
 # The flow of window-run.sh, against stand-ins for make, cargo, swiftc and the three programs it starts. It runs on any
 # system. It shows nothing of a window or of macOS: what the window shows and what a button does is what the script is for. It
-# shows that the script compares what the programs print with the words it expects, says where they differ, takes what a
-# person answers at the terminal as a difference unless it is y, leaves the checkout's own build/ alone, refuses what it must
-# refuse and takes away what it made.
+# shows that the script compares what the programs print with the words it expects, says where they differ, asks about a
+# window while it is up and counts an answer that comes after it ended as a difference, takes what a person answers at the
+# terminal as a difference unless it is y, runs only the steps it is told to, leaves the checkout's own build/ alone, refuses
+# what it must refuse and takes away what it made. The answers come from a file: that typed-ahead letters are dropped at a
+# terminal is not shown here.
 #   sh crates/p-ledge/mac/hand-test/tests/window-run-test.sh
 set -u
 LC_ALL=C
@@ -57,11 +59,23 @@ ASK
 chmod +x "$dir/debug/examples/dialog-ask"
 STUB
 printf '#!/bin/sh\nexit 0\n' > "$T/stubs/swiftc"
-# pop NAME: the first line of the queue of that program, printed with its \n as line breaks.
+# pop NAME: the first line of the queue of that program, printed with its \n as line breaks. A line that starts with HOLD is
+# a window that stays up: it ends only when the script, after starting it, has said what to press, as a person would end it.
+# If that never comes it ends by itself, as at its deadline.
 cat > "$T/stubs/pop" <<'STUB'
 #!/bin/sh
 f=$STUBS/$1.out
 line=$(sed -n 1p "$f"); sed 1d "$f" > "$f.new"; mv "$f.new" "$f"
+case "$line" in
+  "HOLD "*)
+    line=${line#HOLD }
+    i=0
+    until awk '/^\+ /{ told = 0 } /^NOW: /{ told = 1 } END { exit !told }' "$HOME"/procession-archives/hand-checks/window-*.log; do
+      i=$((i + 1))
+      [ "$i" -lt 20 ] || { echo "after 20.0 s: closed at the deadline"; exit 0; }
+      sleep 1
+    done ;;
+esac
 printf '%b\n' "$line"
 STUB
 chmod +x "$T/stubs/make" "$T/stubs/cargo" "$T/stubs/swiftc" "$T/stubs/pop"
@@ -69,10 +83,10 @@ chmod +x "$T/stubs/make" "$T/stubs/cargo" "$T/stubs/swiftc" "$T/stubs/pop"
 # What the programs print, in the order the script starts them (V the drive, A pledge's tool), when every press is the one asked for.
 queues() {
   cat > "$T/stubs/v.out" <<'V'
-1 lines, 1 buttons besides Decline\nafter 0.1 s: showing, version 2\nafter 3.0 s: chose button 1: Go on to the touch
+HOLD 6 lines, 1 buttons besides Decline\nafter 0.1 s: showing, version 2\nafter 3.0 s: chose button 1: Go on to the touch
 after 2.0 s: declined
 after 2.0 s: closed by the person
-after 2.0 s: chose button 2: Admit generally
+HOLD after 2.0 s: chose button 2: Admit generally
 after 2.0 s: chose button 3: Block this program
 after 5.0 s: closed at the deadline
 V
@@ -83,13 +97,14 @@ admission: admit once
 admission: admit generally
 admission: block
 admission: decline once
-admission: block
+HOLD admission: block
 admission: admit once
-request: declined
+HOLD request: declined
 after 3.0 s: the question was no longer wanted
 A
 }
-answers() { printf 'y\ny\ny\ny\n' > "$T/answers"; }
+# The lines typed at the terminal in a whole run: an empty one is the return that opens a held window (steps 3, 6, 10, 11).
+answers() { printf '%s\n' '' y y y y y y y '' y y y y '' y '' y y > "$T/answers"; }
 
 # run_script ARGS: the script, in the checkout's place, with the stand-ins first on the path and the answers from a file.
 run_script() {
@@ -105,39 +120,58 @@ clear_records() { rm -f "$T"/home/procession-archives/hand-checks/window-*.log; 
 
 # -- every press as asked: exit 0 ---------------------------------------------------------------------------------------
 queues; answers
-run_script --commit "$COMMIT"
-check "every press as asked ends with exit 0" '[ "$RC" = 0 ]'
+run_script
+check "every press as asked ends with exit 0, without a commit named" '[ "$RC" = 0 ]'
 check "and says so" 'grep -qF "every step as expected or to see" "$T/out"'
+check "the record names the commit the checkout is on" 'record | grep -qF "this record is for the commit $COMMIT"'
 check "the question of a setup is asked in the window and its answer read" 'grep -qF "chose button 1: Go on to the touch" "$T/out"'
+check "every question is asked before the script says what to press" '[ "$(record | sed -n "/^== step 3:/,/^NOW: /p" | grep -c "^answered: y")" = 7 ]'
 check "the checkout's own build/ is as it was" '[ "$(cat "$T/repo/crates/p-ledge/mac/build/keep")" = mine ] && [ ! -e "$T/repo/crates/p-ledge/mac/build/pledge-dialog" ]'
 check "nothing of the run is left" '[ -z "$(ls "$T/tmp")" ] && [ ! -e "$T/home/procession-archives/hand-checks/window.state" ]'
 check "the record holds every step" '[ "$(record | grep -c "^== step ")" = 13 ]'
 
 # -- a button other than the one asked for: a step differs ---------------------------------------------------------------
 clear_records; queues; answers
-sed -i 's/^after 2.0 s: declined$/after 2.0 s: chose button 1: Go on to the touch/' "$T/stubs/v.out"
-run_script --commit "$COMMIT"
+sed -i.bak 's/^after 2.0 s: declined$/after 2.0 s: chose button 1: Go on to the touch/' "$T/stubs/v.out"
+run_script
 check "a window that went on where Decline was pressed makes the run differ" '[ "$RC" = 1 ]'
 check "and the summary names the step" 'grep -q "^4: differs: expected \"declined\"" "$T/out"'
 
 clear_records; queues; answers
-sed -i 's/^admission: admit generally$/admission: admit once/' "$T/stubs/a.out"
-run_script --commit "$COMMIT"
+sed -i.bak 's/^admission: admit generally$/admission: admit once/' "$T/stubs/a.out"
+run_script
 check "a button that pledge reads as another answer makes the run differ" '[ "$RC" = 1 ] && grep -q "^9: differs: expected \"admission: admit generally\"" "$T/out"'
 
+# -- only named steps ------------------------------------------------------------------------------------------------------------
+clear_records; queues
+grep -v "closed by the person\|after 2.0 s: declined" "$T/stubs/v.out" > "$T/v.named"; cp "$T/v.named" "$T/stubs/v.out"
+printf '%s\n' '' y y y y y y y '' y y y y > "$T/answers"
+run_script --steps 6,3 --commit "$COMMIT"
+check "--steps runs the named steps with the checkout, the builds and the leftovers, and nothing else" \
+  '[ "$RC" = 0 ] && [ "$(record | sed -n "s/^== step \([0-9]*\):.*/\1/p" | tr "\n" " ")" = "1 2 3 6 13 " ]'
+check "and the record says what was not run" 'record | grep -qF "NOT RUN, this record says nothing of them: steps 4 5 7 8 9 10 11 12"'
+run_script --steps 3,14
+check "a step there is not: refused, nothing run" '[ "$RC" = 2 ] && grep -q "there is no step 14" "$T/out"'
+
 # -- what the person saw ---------------------------------------------------------------------------------------------------------
-clear_records; queues; printf 'y\nthe button was cut\ny\ny\n' > "$T/answers"
-run_script --commit "$COMMIT"
-check "an answer that is not y is a difference, written as it was typed" '[ "$RC" = 1 ] && grep -q "^6: differs: .*answered: the button was cut" "$T/out"'
+clear_records; queues; printf '%s\n' '' y y y y y y y '' y y y 'the button was cut' > "$T/answers"
+cp "$T/v.named" "$T/stubs/v.out"
+run_script --steps 3,6
+check "an answer that is not y is a difference, written as it was typed" '[ "$RC" = 1 ] && grep -q "^6: differs: .*none cut? -- answered: the button was cut" "$T/out"'
+
+# A window that is gone when the first answer arrives: this one ends at once.
+clear_records; queues; printf '%s\n' '' y y y y y y y > "$T/answers"
+sed -i.bak '1s/^HOLD //' "$T/stubs/v.out"
+run_script --steps 3
+check "an answer that arrives after the window ended is a difference" '[ "$RC" = 1 ] && grep -q "^3: differs: the window took the keyboard, or ended by itself" "$T/out"'
+check "and nothing more is asked about a window that is gone" '[ "$(record | grep -c "^answered: ")" = 1 ]'
 
 # -- what it refuses ---------------------------------------------------------------------------------------------------------------
 clear_records; queues; answers
-run_script
-check "no commit named: refused, nothing run" '[ "$RC" = 2 ] && grep -q "NOT DONE: nothing was run" "$T/out"'
 run_script --commit 0000000000000000000000000000000000000000
 check "a commit the checkout does not have: stopped" '[ "$RC" = 1 ] && grep -q "has no commit" "$T/out"'
 echo changed >> "$T/repo/crates/p-ledge/mac/Makefile"
-run_script --commit "$COMMIT"
+run_script
 check "a changed tracked file: the result would not be for the commit" '[ "$RC" = 1 ] && grep -q "tracked files of the checkout are changed" "$T/out"'
 git -C "$T/repo" checkout -q -- crates/p-ledge/mac/Makefile
 

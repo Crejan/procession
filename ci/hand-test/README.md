@@ -8,6 +8,43 @@ by the operator on a Mac. The record lands in
 top of the script itself. The checks of `p-ledge` that have a page of their own
 are in `crates/p-ledge/mac/hand-test/`.
 
+## How a script asks the person
+
+A hand run costs a person's time and attention. A script checks itself whatever
+needs no person and asks only what does. A new script follows these rules.
+
+**No value to fill in.** The command a page gives has no angle bracket and no
+capital-letter stand-in. What a script can find it finds: the commit is the
+checkout's own, shown, and the run stops where tracked files differ; the signing
+identity is the keychain's one identity of the kind needed, asked about only
+where there are several, and the team is read from it, never written into the
+repository. An option for such a value is for a test's stand-ins and for a
+script that calls this one.
+
+**A window or a prompt to look at:**
+
+1. **Before it comes**, name what to look at, numbered, at most four things, in
+   the words the window or prompt uses (the title as it reads, the labels in
+   their order, the buttons), and say how it will end.
+2. **Hold it up while asking.** Where the script starts the window and the window
+   waits for a press, start it in the background, ask while it is up and only
+   then say what to press. Give it 10 minutes; a window that ends before the
+   questions are answered is a difference. Where the script cannot hold it (a
+   system prompt that ends with the touch, a keychain prompt, one that comes and
+   goes by itself), keep rule 1 and ask afterwards.
+3. **One thing at a time.** Each question names one item and is answered `y` or
+   with what was seen instead.
+4. **Drop what was typed ahead** before each question, so that it is not read as
+   the answer.
+5. **That a window leaves the keyboard alone** is checked by the answer itself:
+   the first question asks for `y` without a click anywhere, and the script
+   checks that the window was still up when the line arrived.
+6. **No screenshot.**
+
+`crates/p-ledge/mac/hand-test/window-run.sh` is the example.
+
+## The checks
+
 - `pty-check.sh`: the tests of `p-ermit` and `p-ledge` that need a pseudo-terminal,
   built and run in a person's session with the session's own `TMPDIR`. They must
   end by themselves and leave nothing behind.

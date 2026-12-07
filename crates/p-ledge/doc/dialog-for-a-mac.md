@@ -129,40 +129,57 @@ is the run of the questions that are asked in the window, on the operator's own
 Mac, in a terminal of the logged-in session. It builds the window from a copy of
 the sources in a directory of its own (the checkout's `mac/build/` stays as it
 is), builds pledge's tool `dialog-ask` ([`../examples/dialog-ask.rs`](../examples/dialog-ask.rs)),
-which asks one question through the dialog program as `pledge serve` does, says
-what to press for each step, starts the window and reads what comes back. It
-makes no key, starts no `pledge serve` and asks nothing of a key holder: the touch
-that follows a button is the key holder's and is in
+which asks one question through the dialog program as `pledge serve` does,
+starts the window, reads what comes back and asks the person only what a look
+alone shows. It makes no key, starts no `pledge serve` and asks nothing of a key
+holder: the touch that follows a button is the key holder's and is in
 [the first approval](first-approval-on-a-mac.md), step 22.
 
-From the root of the checkout, in zsh, with `COMMIT` the commit to check (it
-must be the one the checkout is on, and tracked files unchanged):
+On the Mac, in Terminal, from anywhere in the checkout that is on the commit to
+check:
 
 ```sh
 cd "$(git rev-parse --show-toplevel)"
-sh crates/p-ledge/mac/hand-test/window-run.sh --commit "$(git rev-parse HEAD)"
+sh crates/p-ledge/mac/hand-test/window-run.sh
 ```
 
-It needs the Command Line Tools and cargo, no identity and no profile, and it
-asks for nothing but presses in the window and answers at the terminal. Each
-step says first what to press; a window nobody answers goes away by itself
-after 2 minutes, and the step then reports a difference. Where a step is marked
-**to see**, the script asks what the window showed and takes `y` for what the
-step names. It ends with the path of its record, to send back. If the run is
-stopped, or something is left, run
+The script finds the commit itself, prints it as
+`this record is for the commit` followed by its hash, and stops where tracked
+files differ from it. Steps 3 and 6 alone, the two whose looks are not shown
+yet:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+sh crates/p-ledge/mac/hand-test/window-run.sh --steps 3,6
+```
+
+Those two take about 2 minutes at the windows, after a build of a few minutes
+that needs nobody (both are estimates). The record of such a run names the
+steps that were not run.
+
+It needs the Command Line Tools, cargo and perl, no identity and no profile, and
+it asks for nothing but returns and answers at the terminal and presses in the
+window. Where a window is to be looked at (steps 3, 6, 10 and 11), the script
+names what to look at, waits for return, opens the window and keeps it up, for
+up to 10 minutes, while it asks one thing at a time; `y` says it was so, and
+anything else is written down as typed. Only then does it say what to press
+([the rule](../../../ci/hand-test/README.md)). In the other steps it says what to
+press before the window opens; a window nobody answers goes away by itself after
+2 minutes, and the step then reports a difference. It ends with the path of its
+record, to send back. If the run is stopped, or something is left, run
 `sh crates/p-ledge/mac/hand-test/window-run.sh --undo`; it ends what ran under
 the run's directory, removes it, and says what is still there.
 
-| | What is asked | What the run checks |
+| | What is shown | What the run checks, and what it asks the person |
 |---|---|---|
-| 3 | the question of a setup, by the window alone: `Go on to the touch` | `showing, version 2` and `chose button 1: Go on to the touch`; the person says what the window showed: title, six lines, the sentence about the touch, two buttons, keyboard left where it was |
+| 3 | the question of a setup, by the window alone, held up: `Go on to the touch` | `showing, version 2` and `chose button 1: Go on to the touch`. Asked: the terminal keeps the keyboard (the answer arrives while the window is up), the title, the six labels with their values, the sentence about the touch, the two buttons, no new icon in the Dock, the menu bar still names the terminal app |
 | 4, 5 | the same: `Decline`, then the window closed with the red button | `declined`, `closed by the person` |
-| 6 | the question about an unknown program, by the window alone | `chose button 2: Admit generally` and `chose button 3: Block this program`; the person says what the window showed: four buttons, none cut |
+| 6 | the question about an unknown program, by the window alone, the first window held up | `chose button 2: Admit generally` and `chose button 3: Block this program`. Asked: the title, the three labels, the four buttons in their order, none cut |
 | 7 | nobody answers | the window goes away after 5 seconds: `closed at the deadline` |
 | 8 | pledge's own code, the question of a setup | `go on: the person went on to the touch (this is no yes)` for the button, `go on: no` for `Decline` |
 | 9 | pledge's own code, an unknown program that may be admitted generally | `admit once`, `admit generally`, `block`, `decline once` for the four buttons |
-| 10 | the same for a program that may not be admitted generally | no `Admit generally` button (the person says so); `block` and `admit once` |
-| 11 | a request | one button, `Decline`: `request: declined` |
+| 10 | the same for a program that may not be admitted generally, the first window held up | `block` and `admit once`. Asked: the buttons are `Admit once`, `Block this program` and `Decline`, no `Admit generally` |
+| 11 | a request, held up | `request: declined`. Asked: `Decline` is the only button, the sentence that the window can only decline |
 | 12 | the question is no longer wanted after 3 seconds | the window goes away by itself; `the question was no longer wanted` |
 | 13 | nothing of the run is left | no process under the run's directory |
 
