@@ -299,3 +299,47 @@ none has run.
   the operator's would change is point 4: Apple's snapshot entitlement, asked
   for under the operator's Apple account, would replace `tmutil` with names
   of our own.
+
+## Corrections
+
+- 2026-12-07: point 13 and point 14 name the ledger causes
+  `no-full-disk-access` and `helper-needs-full-disk-access`, and point 11
+  puts the check's answer in `status` without a name. A cause reaches
+  preserve's socket (a pair's health in `status`, `health` and the `health`
+  event), and point 12 says it works out
+  [`mac-apps-from-atticus-behind-the-sockets`](../../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md),
+  whose requirement 4 is "No nouns of one platform in the messages"
+  (`:46`); the socket page states the same rule
+  (`doc/socket-protocol.md`, "Codes per meaning, no nouns of one
+  platform"). The names are therefore wrong, not the decision. The causes
+  are `no-file-access` (point 13) and `helper-needs-file-access` (point 14),
+  and the answer of point 11 is the member `file_access` of `status`, with
+  the values `granted`, `missing`, `unknown`, as the socket page says. The
+  helper's own protocol (`doc/helper-protocol.md`), which only Mac programs
+  speak, keeps its code `helper-needs-full-disk-access`; preserve records it
+  as `helper-needs-file-access`. The front ends' words (point 12) still name
+  Full Disk Access and the settings pane. H8 reads: `status` gives
+  `file_access` `missing`, a run is `failed` with `no-file-access`. Nothing
+  else of the decision changes.
+- 2026-12-07: "The XPC code is not copied: the Rust client of
+  `holder_xpc.rs` and the Swift listener of `XpcService.swift` move to where
+  both pledge and preserve use them", and piece 1, "The XPC client and
+  listener in a place both pledge and preserve use (moved, not copied)". The
+  helper of point 2 is a Rust program, tested on Linux with its commands
+  faked, so a Swift listener could serve it only as a Swift library linked
+  into it; the statement assumed one listener both could share, and there is
+  none in Swift. What both use is the Rust module `p_ermit::xpc`
+  (`crates/p-ermit/src/xpc.rs`): `connect` for pledge's client of its key
+  holder and for preserve's client of the helper, and `serve`, the listener
+  that sets the peer's code signing requirement on each connection before it
+  delivers anything and cancels a connection that does not take it
+  (`crates/p-ermit/src/xpc/mac.rs`), for the helper; beside it the model of
+  libxpc that tests a caller on Linux. `XpcService.swift`, `XpcFrame.swift`
+  and `Xpc.h` stay with pledge's key holder, a Swift program and their only
+  user. So the peer check of points 7 and 8 has two implementations, one per
+  language, each one call of libxpc's
+  `xpc_connection_set_peer_code_signing_requirement`; H1 and H2 test the
+  Rust one on the helper, the key holder's own hand checks the Swift one.
+  Piece 1 is done in that form. The decision, XPC with a code signing
+  requirement on each side and no copy of the libxpc calls within a
+  language, is unchanged.

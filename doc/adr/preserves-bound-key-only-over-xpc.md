@@ -169,3 +169,16 @@ commit, macOS version and result.
 - Not a question to the operator: B works out requirement 8 with the
   operator's own choice for the same finding. Option A would be a risk only
   the operator can accept.
+
+## Corrections
+
+- 2026-12-07: the context says the helper record moves the XPC code "to a
+  place pledge and preserve both use", and piece 1 waits on "the XPC code in
+  the shared place". That place is the Rust module `p_ermit::xpc`
+  (`crates/p-ermit/src/xpc.rs`), with `connect`, `serve` and a model of
+  libxpc for tests on Linux; the Swift listener of pledge's key holder did
+  not move and stays the holder's own (the helper record's correction of
+  the same date). pledge's Mach service of point 1 runs in `pledge serve`,
+  which is Rust, so its listener is `p_ermit::xpc::serve` with preserve's
+  requirement, and it is tested against that model. What piece 1 waited on
+  is there. The decision is unchanged.

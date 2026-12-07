@@ -58,11 +58,22 @@ a path in an answer is the escaped form of its bytes
 (`p_ermit::text::escape_bytes`), and a record that holds one says
 `"escaped": true`.
 
-**Codes per meaning, no nouns of one platform.** A message says
-`permission-missing` with a code, or `snapshot-source-unavailable`, never Full
-Disk Access, Keychain, APFS or launchd. Where a front end must name the thing
-to the user, the code is per meaning (`source-unreadable-by-policy`) and the
-front end words it for its platform.
+**Codes per meaning, no nouns of one platform** (requirement 4 of
+[`mac-apps-from-atticus-behind-the-sockets`](../../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
+Every member name and every code on this socket, and every value that reaches
+it from elsewhere (a ledger cause, a health reason, an outcome), says what is
+the case for the backup in words that would be right on any platform where
+the same thing happened. None names a product, service, file system, tool or
+settings place of one platform: not Full Disk Access, TCC, Keychain, APFS,
+`tmutil`, launchd or XPC. The names of procession's own parts (helper,
+snapshot, source, target, key) are not such nouns. The front end words a code
+for its platform and says there how to fix it; those words never travel on the
+socket. So preserve's grant to read what the platform withholds from a program
+is `file_access` (below, `status`), a backup that does not start for want of it
+has the cause `no-file-access`, and a helper that wants the same grant gives
+the cause `helper-needs-file-access`. The helper's own protocol
+(`doc/helper-protocol.md`), which only Mac programs speak, is outside the rule;
+preserve maps its codes to causes.
 
 **Strictness.** The daemon refuses with `bad-request` a request with an
 unknown member, an unknown type, a wrong version, or a second object on a
@@ -97,8 +108,23 @@ approves. A declined or timed-out question ends the waiting request with
   targets (name, reachable, open or not), the declared pairs with their
   health (`p_reserve_core::health`: level, freshness per pair, last outcome,
   unreadable count, reasons as codes), running and recent jobs, the schedule,
-  and `seq`, the number of the last event reflected in it.
-- `health`: the same health as `preserve health`, its exit code included.
+  and `seq`, the number of the last event reflected in it. On a Mac also
+  `file_access`: whether the daemon's process may read the files the platform
+  withholds from a program the person has not granted it, `granted`, `missing`
+  or `unknown`, checked anew for each `status` by the same check that runs
+  before a backup (record
+  [`mac-snapshots-through-a-root-helper`](../adr/mac-snapshots-through-a-root-helper.md),
+  point 11 and its correction; not built yet, and until then the built causes
+  are `no-full-disk-access` and `helper-needs-full-disk-access`). Where the platform has no such grant (Linux)
+  the member is absent and a front end shows nothing for it. No event carries
+  it: the daemon does not watch the grant, so a front end asks `status` again
+  when it wants the answer current (the app after the person opened the
+  settings pane, or when it comes to the front). A backup the check stops is
+  the pair's ledger entry `failed` with the cause `no-file-access`; that shows
+  in the pair's health, and so through the `health` topic.
+- `health`: the same health as `preserve health`, its exit code included. It
+  carries no `file_access`: health judges the ledger, and the exit code stays
+  what it is.
 - `targets`, `sources`, `jobs`, `job {job}`: one list per noun. `targets`
   only lists; no request adds a target or changes a target's values. On
   macOS (since 2026-12-07,
