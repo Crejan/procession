@@ -11,7 +11,8 @@
 //! pledge's to decide.
 //!
 //! **Not settled:** nothing here proves that what answers on pledge's socket is pledge. The socket's directory comes
-//! from the system, never from the environment or an argument, and that is all.
+//! from the system, never from the environment or an argument, and that is all. [`Pledge`] is the seam where a
+//! question over XPC takes the socket's place (the proposed record `preserve-asks-pledge-for-its-target-over-xpc`).
 
 // A build for another system than a Mac constructs none of the site's side; the tests give it as a parameter.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]

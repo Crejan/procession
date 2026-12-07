@@ -318,7 +318,10 @@ order"); `[site]` is refused elsewhere.
 - **Not settled:** nothing proves to preserve that what answers on
   `control.sock` is pledge. A program of the person that took pledge's place
   there could name a server of its own, and a backup would then store there
-  what preserve reads, Full Disk Access included.
+  what preserve reads, Full Disk Access included. The record that closes this
+  (`preserve-asks-pledge-for-its-target-over-xpc` in `doc/adr/`, proposed)
+  has the question asked over XPC with pledge's code signing requirement; not
+  built.
 
 Built and tested on Linux against a model of pledge's answer and a local
 `sshd`, type-checked for macOS, never run on a Mac. The site's freshness limits
