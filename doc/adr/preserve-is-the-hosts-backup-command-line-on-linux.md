@@ -362,3 +362,20 @@ start from this record's keys before P1 to P5 land.
 - Entered on acceptance in `crates/p-reserve/SPEC.md`: the `[target.sftp]`,
   lock, dump, register and metrics keys; the host's contract of this record;
   fundament's kit as replaced for restic targets on Linux.
+
+## Corrections
+
+- 2026-12-07: the example file of section 2 is not the file a host needs. It
+  names no `ledger`, and only `run` gets `--ledger` (section 2,
+  `crates/p-reserve/SPEC.md:551-555`): `prune`, `check`, `verify` and
+  `reprovision` take start markers like `run` (`crates/p-reserve/SPEC.md:301-302`,
+  `:470`, `:477`) and would close the books of an interrupted job in
+  preserve's default ledger (`crates/p-reserve/src/config.rs:29`), which no
+  collector reads, instead of the entry's textfile. And its dump source has
+  `verify` without `scratch`, which makes the verify of `chat` `skipped`
+  (`crates/p-reserve/SPEC.md:658`). The file gains, at its top,
+  `ledger = "<textfile dir>/fundament_backup_chat.prom"`, the file `run` is
+  given, and in `[source.dump]`
+  `scratch = "/var/lib/fundament/restore/chat.verify"`, as fundament renders
+  them (fundament `python/model/src/fundament_model/backup_plan.py:372`,
+  `:419-422`). The decision is unchanged.
