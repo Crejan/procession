@@ -28,7 +28,7 @@ use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
 use p_reserve_core::{Cause, Ledger, Pair};
 use serde_json::{Value, json};
 
-use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
+use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Restore, Topic};
 use crate::config::Config;
 use crate::health::assess_declared;
 use crate::owner::{DEADLINE, Reading, Yes};
@@ -38,6 +38,7 @@ use crate::write::Stopped;
 
 mod browse;
 mod question;
+mod restore;
 
 /// The jobs kept in memory once they are finished.
 pub const RECENT_JOBS: usize = 100;
@@ -118,9 +119,17 @@ impl JobState {
     }
 }
 
+/// What a job is. `prune`, `check` and `verify` are not the daemon's yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Backup,
+    Reprovision,
+    Restore,
+}
+
 struct JobRecord {
     id: String,
-    kind: JobKind,
+    kind: Kind,
     target: String,
     source: Option<String>,
     state: JobState,
@@ -147,10 +156,9 @@ impl JobRecord {
         let mut job = json!({
             "job": self.id,
             "kind": match self.kind {
-                JobKind::Backup => "backup",
-                JobKind::Prune => "prune",
-                JobKind::Check => "check",
-                JobKind::Reprovision => "reprovision",
+                Kind::Backup => "backup",
+                Kind::Reprovision => "reprovision",
+                Kind::Restore => "restore",
             },
             "target": self.target,
             "state": self.state.name(),
@@ -295,7 +303,7 @@ impl State {
         if let Some(stream) = gone.kill.filter(|_| kill) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
-        self.release(conn);
+        self.release(&browse::Reader::Conn(conn));
         self.withdraw(conn);
     }
 
@@ -357,7 +365,7 @@ impl State {
     fn job_of(&self, pair: &Pair) -> Option<&JobRecord> {
         self.jobs.iter().find(|job| {
             job.state != JobState::Finished
-                && job.kind == JobKind::Backup
+                && job.kind == Kind::Backup
                 && job.target == pair.target
                 && job.source.as_deref() == Some(pair.source.as_str())
         })
@@ -377,6 +385,8 @@ pub struct Session {
 pub enum Plan {
     Backup(Pair),
     Reprovision(String),
+    /// What a `restore` asked; it writes to no repository and holds none.
+    Restore(Restore),
 }
 
 /// Why a job was not accepted.
@@ -385,6 +395,8 @@ pub enum Refused {
     ShuttingDown,
     Unsupported,
     Busy(String),
+    /// The connection that asked under its yes is gone: nothing is started for it.
+    Gone,
 }
 
 enum Finish {
@@ -457,7 +469,7 @@ impl Daemon {
             can.extend(["backup", "reprovision"]);
         }
         if engine && !matches!(reading, Reading::Never) {
-            can.push("browse");
+            can.extend(["browse", "restore"]);
         }
         if engine && matches!(reading, Reading::Asks(_)) {
             can.push("questions");
@@ -572,7 +584,7 @@ impl Daemon {
                 Ok(_) => return Some(Stand::Running),
                 Err(Refused::Busy(_)) if self.lock().job_of(pair).is_some() => return Some(Stand::Running),
                 Err(Refused::Busy(_)) => holds.push(Hold::Busy),
-                Err(Refused::ShuttingDown | Refused::Unsupported) => return None,
+                Err(Refused::ShuttingDown | Refused::Unsupported | Refused::Gone) => return None,
             }
         }
         self.put_off(pair, now);
@@ -742,7 +754,7 @@ impl Daemon {
                 self.start_reply(conn, &id, plan);
             }
             Request::Decline { question } => self.decline(conn, &id, &question),
-            Request::Browse(_) => self.queue_read(conn, &id, request),
+            Request::Browse(_) | Request::Restore(_) => self.queue_read(conn, &id, request),
             // pledge may take its time, so this too is not done beside the reader of the socket.
             Request::FromSite if self.can.contains(&"target-from-site") => self.queue_read(conn, &id, request),
             Request::FromSite => self.refuse(conn, Some(&id), Code::Unsupported, None),
@@ -765,6 +777,8 @@ impl Daemon {
             }
             Err(Refused::ShuttingDown) => self.refuse(conn, Some(id), Code::ShuttingDown, None),
             Err(Refused::Unsupported) => self.refuse(conn, Some(id), Code::Unsupported, None),
+            // nobody to tell
+            Err(Refused::Gone) => {}
         }
     }
 
@@ -890,22 +904,36 @@ impl Daemon {
         Ok(id)
     }
 
-    /// The first half of [`Daemon::start_job`]: the job is on the list, `queued`, and holds its repository. A cancel that
-    /// comes now is a cancel before anything started.
+    /// The first half of [`Daemon::start_job`]: the job is on the list, `queued`, and a writing one holds its repository.
+    /// A cancel that comes now is a cancel before anything started.
     fn accept_job(&self, plan: &Plan, asked_by: Option<(u64, &str)>) -> Result<String, Refused> {
         if self.stopping() {
             return Err(Refused::ShuttingDown);
         }
-        if !self.can.contains(&"backup") {
+        let (kind, target, source) = match plan {
+            Plan::Backup(pair) => (Kind::Backup, pair.target.clone(), Some(pair.source.clone())),
+            Plan::Reprovision(target) => (Kind::Reprovision, target.clone(), None),
+            Plan::Restore(asked) => (Kind::Restore, asked.target.clone(), None),
+        };
+        let writes = kind != Kind::Restore;
+        if !self.can.contains(&if writes { "backup" } else { "restore" }) {
             return Err(Refused::Unsupported);
         }
-        let (kind, target, source) = match plan {
-            Plan::Backup(pair) => (JobKind::Backup, pair.target.clone(), Some(pair.source.clone())),
-            Plan::Reprovision(target) => (JobKind::Reprovision, target.clone(), None),
-        };
         let mut state = self.lock();
-        if let Some(holder) = state.holders.get(&target) {
-            return Err(Refused::Busy(holder.clone()));
+        if writes {
+            if let Some(holder) = state.holders.get(&target) {
+                return Err(Refused::Busy(holder.clone()));
+            }
+        } else {
+            if asked_by.is_some_and(|(conn, _)| !state.conns.contains_key(&conn)) {
+                return Err(Refused::Gone);
+            }
+            let mut unended = state.jobs.iter().filter(|j| j.kind == Kind::Restore && j.state != JobState::Finished);
+            if let Some(first) = unended.next()
+                && unended.count() + 1 >= restore::MAX_RESTORES
+            {
+                return Err(Refused::Busy(first.id.clone()));
+            }
         }
         state.next_job += 1;
         let id = format!("j-{:08x}-{}", self.boot as u32, state.next_job);
@@ -928,7 +956,9 @@ impl Daemon {
             engine_started: false,
             cancel_late: false,
         });
-        state.holders.insert(target, id.clone());
+        if writes {
+            state.holders.insert(target, id.clone());
+        }
         if let Some((conn, request)) = asked_by {
             state.send(conn, answer_bytes(request, json!({"accepted": true, "job": id})));
         }
@@ -956,8 +986,9 @@ impl Daemon {
     }
 
     fn work(&self, id: &str, plan: &Plan) {
-        self.set_running(id);
         let (kind, pairs) = match plan {
+            // It waits its turn before it runs, and writes no marker.
+            Plan::Restore(asked) => return self.restore_job(id, asked),
             Plan::Backup(pair) => (JobKind::Backup, vec![pair.clone()]),
             Plan::Reprovision(target) => (
                 JobKind::Reprovision,
@@ -969,6 +1000,7 @@ impl Daemon {
                     .collect(),
             ),
         };
+        self.set_running(id);
         let marker = match self.books.begin(&Job { id: id.to_owned(), kind, pairs, started: SystemTime::now() }) {
             Ok(marker) => marker,
             Err(e) => {
@@ -982,6 +1014,7 @@ impl Daemon {
             return self.finish(id, Finish::Cancelled);
         }
         match plan {
+            Plan::Restore(_) => unreachable!("returned above"),
             Plan::Backup(pair) => {
                 let (run, summary) = match self.runner.backup(&self.config, pair) {
                     Ok(summary) => (summary.run(), Some(summary)),
@@ -1099,9 +1132,8 @@ impl Daemon {
         job.state = JobState::Finished;
         job.finished = Some(unix(SystemTime::now()));
         let target = job.target.clone();
-        let backup_of = (job.kind == JobKind::Backup)
-            .then(|| job.source.as_ref().map(|source| Pair::new(source, &target)))
-            .flatten();
+        let backup_of =
+            (job.kind == Kind::Backup).then(|| job.source.as_ref().map(|source| Pair::new(source, &target))).flatten();
         let stored = matches!(job.outcome, Some("ok" | "incomplete"));
         if let Some(pair) = backup_of {
             if stored {
@@ -1115,6 +1147,8 @@ impl Daemon {
             state.holders.remove(&target);
         }
         state.emit_job(i);
+        // A restore read from the open repository as one of its readers.
+        state.release(&browse::Reader::Job(id.to_owned()));
         let finished = state.jobs.iter().filter(|j| j.state == JobState::Finished).count();
         for _ in RECENT_JOBS..finished {
             if let Some(oldest) = state.jobs.iter().position(|j| j.state == JobState::Finished) {
@@ -1147,8 +1181,8 @@ mod tests {
 
     use p_reserve_core::Outcome;
     use p_reserve_core::engine::{
-        BrowseError, CheckSummary, EngineError, Node, NodeKind, PruneSummary, RestoreSummary, Retention, Slice,
-        Snapshot,
+        BrowseError, CheckSummary, EngineError, Node, NodeKind, PruneSummary, RestoreStep, RestoreSummary, Retention,
+        Slice, Snapshot,
     };
     use p_reserve_core::platform::Fixed;
 
@@ -1199,11 +1233,27 @@ mod tests {
         failures: AtomicUsize,
         stale: AtomicBool,
         entries: Mutex<Vec<Node>>,
+        /// Where a test holds a restore: it says it stands and waits to be let go, while it plans and while it writes.
+        restoring: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     }
 
     const SNAPSHOT: &str = "5f3a000000000000000000000000000000000000000000000000000000000001";
 
     impl Reads {
+        fn hold(&self) {
+            if let Some((stands, go)) = self.restoring.lock().unwrap().as_ref() {
+                stands.send(()).unwrap();
+                go.recv().unwrap();
+            }
+        }
+
+        /// Hold the restores from now on: what says one stands, and what lets it go.
+        fn hold_restores(&self) -> (Receiver<()>, Sender<()>) {
+            let ((stands, stood), (go, gone)) = (channel(), channel());
+            *self.restoring.lock().unwrap() = Some((stands, gone));
+            (stood, go)
+        }
+
         fn answer<T>(&self, value: T) -> Result<T, BrowseError> {
             self.asked.fetch_add(1, Ordering::SeqCst);
             if self.failures.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
@@ -1237,7 +1287,21 @@ mod tests {
             unreachable!("not read by the daemon")
         }
         fn restore(&self, _: &str, _: &str, _: &std::path::Path) -> Result<RestoreSummary, EngineError> {
-            unreachable!("not served")
+            unreachable!("the daemon restores by bytes")
+        }
+        fn restore_while(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &std::path::Path,
+            go_on: &dyn Fn(RestoreStep) -> bool,
+        ) -> Result<Option<RestoreSummary>, EngineError> {
+            self.hold();
+            if !go_on(RestoreStep::Planning) || !go_on(RestoreStep::Writing) {
+                return Ok(None);
+            }
+            self.hold();
+            Ok(Some(RestoreSummary { files: 1, bytes: 2 }))
         }
         fn backup(&self, _: &std::path::Path, _: &[String]) -> Result<BackupSummary, EngineError> {
             unreachable!("a backup opens its own")
@@ -1692,13 +1756,14 @@ mod tests {
             let reply = client.ask(&contents(kind));
             assert!(matches!(reply["code"].as_str(), Some("refused" | "unsupported")), "{kind}: {reply}");
         }
-        assert_eq!(person.prompts(), 2, "ls and read ask; what is not built asks nothing");
+        assert_eq!(person.prompts(), 3, "ls, read and restore ask; what is not built asks nothing");
+        assert_eq!(client.request_of("jobs")["result"]["jobs"], json!([]), "a job was made without a yes");
         assert_eq!(client.request_of("target.from-site")["code"], "unsupported");
         assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0, "a repository was opened for contents");
         // the list of snapshots is the configuration's own and is served without a question
         let listed = client.ask(r#"{"schema_version":1,"type":"snapshots","id":"2","target":"a"}"#);
         assert_eq!(listed["result"]["snapshots"], json!([]), "{listed}");
-        assert_eq!(person.prompts(), 2);
+        assert_eq!(person.prompts(), 3);
 
         // a system nobody has judged: there is no question to ask, so nothing that would need one is served
         let w = world_with(true, Reading::Never);
@@ -1708,6 +1773,103 @@ mod tests {
         }
         assert!(!w.daemon.can.contains(&"browse") && !w.daemon.can.contains(&"restore"));
         assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0);
+    }
+
+    /// A restore of `/f` of the latest snapshot of target `a` into `destination`.
+    fn restore_to(destination: &std::path::Path) -> String {
+        json!({"schema_version": 1, "type": "restore", "id": "r", "target": "a", "snapshot": "latest",
+            "paths": ["/f"], "destination": destination.to_str().unwrap()})
+        .to_string()
+    }
+
+    #[test]
+    fn a_restore_is_a_job_under_the_yes_and_is_told_nothing_about_the_disk_before_it() {
+        let (w, person) = world_asking(DEADLINE);
+        person.say(Some(false));
+        let mut client = Client::new(&w.daemon);
+        // a destination that is there and one that is not get the same no: the disk is looked at after the yes only
+        let taken = w.root.join("taken");
+        std::fs::write(&taken, "mine").unwrap();
+        for destination in [taken.clone(), w.root.join("free")] {
+            let refused = client.ask(&restore_to(&destination));
+            assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("refused".into(), "declined".into()));
+        }
+        assert_eq!(w.reads.opens.load(Ordering::SeqCst), 0);
+        assert_eq!(client.request_of("jobs")["result"]["jobs"], json!([]));
+        person.say(Some(true));
+        let refused = client.ask(&restore_to(&taken));
+        assert_eq!(refused["reason"], "destination-exists", "{refused}");
+        let job = accepted(&client.ask(&restore_to(&w.root.join("free"))));
+        let done = client.wait_finished(&job);
+        assert_eq!((done["kind"].clone(), done["outcome"].clone()), ("restore".into(), "ok".into()), "{done}");
+        assert_eq!((done["files"].clone(), done["bytes"].clone()), (1.into(), 2.into()));
+        // what every client sees of the job names no path of the snapshot or of the disk
+        let shown = done.to_string();
+        assert!(!shown.contains("free") && !shown.contains("/f"), "{shown}");
+        assert_eq!(markers(&w), 0);
+    }
+
+    #[test]
+    fn restores_write_one_at_a_time_from_the_open_repository_and_go_on_without_their_connection() {
+        let w = world();
+        let (stands, go) = w.reads.hold_restores();
+        let mut client = Client::new(&w.daemon);
+        assert_eq!(client.ask(&ls("1", "latest", None, 500))["type"], "answer");
+        let first = accepted(&client.ask(&restore_to(&w.root.join("one"))));
+        stands.recv_timeout(WAIT).unwrap();
+        let second = accepted(&client.ask(&restore_to(&w.root.join("one"))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(client.job(&second)["state"], "queued", "two restores write at once");
+        // a read is served beside them, from the one open repository; a backup of the target is not held off
+        assert_eq!(client.ask(&ls("2", "latest", None, 500))["type"], "answer");
+        let backup = accepted(&client.backup("b", "a"));
+        w.entered.recv_timeout(WAIT).unwrap();
+        w.go.send(Ok(summary())).unwrap();
+        client.wait_finished(&backup);
+        assert_eq!(w.reads.opens.load(Ordering::SeqCst), 1);
+        // the connection that asked closes: both jobs go on, and the repository stays open for the one that writes
+        w.daemon.unregister(client.conn);
+        let mut other = Client::new(&w.daemon);
+        assert_eq!(open_of(&mut other)["open"], true);
+        go.send(()).unwrap();
+        stands.recv_timeout(WAIT).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(other.wait_finished(&first)["outcome"], "ok");
+        for _ in 0..2 {
+            stands.recv_timeout(WAIT).unwrap();
+            go.send(()).unwrap();
+        }
+        assert_eq!(other.wait_finished(&second)["outcome"], "ok");
+        // nobody reads any more
+        assert_eq!(open_of(&mut other)["open"], false);
+    }
+
+    #[test]
+    fn a_cancelled_restore_writes_no_file_unless_the_writing_has_begun() {
+        let w = world();
+        let (stands, go) = w.reads.hold_restores();
+        let mut client = Client::new(&w.daemon);
+        // while the engine works out what to write: honoured
+        let planning = accepted(&client.ask(&restore_to(&w.root.join("one"))));
+        stands.recv_timeout(WAIT).unwrap();
+        // one that waits its turn ends at once, without the engine
+        let waiting = accepted(&client.ask(&restore_to(&w.root.join("two"))));
+        assert_eq!(client.cancel(&waiting)["result"]["job"]["state"], "cancelling");
+        assert_eq!(client.wait_finished(&waiting)["outcome"], "cancelled");
+        client.cancel(&planning);
+        go.send(()).unwrap();
+        let done = client.wait_finished(&planning);
+        assert_eq!(done["outcome"], "cancelled", "{done}");
+        assert!(done.get("cancel_late").is_none() && stands.try_recv().is_err(), "{done}");
+        // once the writing has begun: the real outcome, and the job says the cancel was late
+        let writing = accepted(&client.ask(&restore_to(&w.root.join("three"))));
+        stands.recv_timeout(WAIT).unwrap();
+        go.send(()).unwrap();
+        stands.recv_timeout(WAIT).unwrap();
+        client.cancel(&writing);
+        go.send(()).unwrap();
+        let done = client.wait_finished(&writing);
+        assert_eq!((done["outcome"].clone(), done["cancel_late"].clone()), ("ok".into(), true.into()), "{done}");
     }
 
     /// A request of the protocol page of each kind that hands out contents.
@@ -1932,7 +2094,7 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let status = client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"].clone();
-        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision", "browse"]));
+        assert_eq!(status["can"], json!(["jobs", "backup", "reprovision", "browse", "restore"]));
         assert_eq!(status["health"]["pairs"].as_array().unwrap().len(), 2);
         assert_eq!(
             (status["health"]["level"].clone(), status["health"]["exit_code"].clone()),

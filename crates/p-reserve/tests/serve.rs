@@ -232,10 +232,12 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
     let can: Vec<&str> = hello["can"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
     assert_eq!(can.contains(&"backup"), cfg!(feature = "engine-tests"));
-    assert!(can.contains(&"jobs") && !can.contains(&"restore"));
+    assert!(can.contains(&"jobs"));
     // contents are handed out freely on Linux and behind the person's yes, with its questions, on a Mac
     let engine = cfg!(feature = "engine-tests");
-    assert_eq!(can.contains(&"browse"), engine && cfg!(any(target_os = "linux", target_os = "macos")));
+    for served in ["browse", "restore"] {
+        assert_eq!(can.contains(&served), engine && cfg!(any(target_os = "linux", target_os = "macos")), "{served}");
+    }
     assert_eq!(can.contains(&"questions"), engine && cfg!(target_os = "macos"));
     // what the protocol forbids is a bad-request with the request's id, and the connection stays
     for (line, reason) in [
@@ -256,7 +258,7 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert_eq!(status["type"], "answer", "{status}");
     assert_eq!(status["result"]["health"]["pairs"][0]["source"], "home");
     // requests that are not built, or would name a target, are not served
-    for kind in ["stat", "restore"] {
+    for kind in ["stat", "find"] {
         assert_eq!(client.request(kind, json!({}))["code"], "unsupported", "{kind}");
     }
     // `target.from-site` is a Mac's, where asking it here would ask the person's own pledge
@@ -474,6 +476,102 @@ mod with_the_engine {
     /// The members of a `snapshots` request among those of an `ls`.
     fn members_of(ls: Value) -> Value {
         if cfg!(target_os = "linux") { ls } else { json!({"target": ls["target"]}) }
+    }
+
+    /// Every file under `root` with its contents, by its path below it.
+    fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.insert(path.strip_prefix(root).unwrap().to_path_buf(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_restore_asked_over_the_socket_gives_the_files_back_and_never_writes_over_one_that_is_there() {
+        let w = World::new();
+        // a name that is not UTF-8, handed back in the escape form of the listings
+        let odd = std::os::unix::ffi::OsStrExt::from_bytes(b"d/odd\xff");
+        let odd: &std::ffi::OsStr = odd;
+        let has_odd = fs::write(w.root.join("home").join(odd), "odd\n").is_ok();
+        stored(&w);
+        if !cfg!(target_os = "linux") {
+            // a restore needs the person's yes there: a hand check
+            return;
+        }
+        let daemon = w.serve();
+        let mut client = Client::hello(&daemon.socket);
+        let restore = |client: &mut Client, path: String, to: &Path| {
+            let members = json!({"target": "good", "snapshot": "latest", "paths": [path],
+                "destination": to.to_str().unwrap()});
+            client.request("restore", members)
+        };
+        let done = |client: &mut Client, reply: Value| {
+            assert_eq!(reply["result"]["accepted"], true, "{reply}");
+            client.wait_finished(reply["result"]["job"].as_str().unwrap())
+        };
+        // a directory as the contents of a destination that is not there, a file as the destination itself
+        let out = w.root.join("out");
+        let reply = restore(&mut client, tree(&w), &out);
+        let job = done(&mut client, reply);
+        assert_eq!((job["kind"].clone(), job["outcome"].clone()), ("restore".into(), "ok".into()), "{job}");
+        assert_eq!(files(&out), files(&w.root.join("home")));
+        assert_eq!(job["files"].as_u64(), Some(files(&out).len() as u64), "{job}");
+        if has_odd {
+            let one = w.root.join("one");
+            let reply = restore(&mut client, format!("{}/d/odd\\x{{ff}}", tree(&w)), &one);
+            assert_eq!(done(&mut client, reply)["outcome"], "ok");
+            assert_eq!(fs::read(&one).unwrap(), b"odd\n");
+        }
+        // what is there is refused and stays as it was: a file, a directory with something in it, a link to nowhere
+        write_mode(&w.root.join("mine.txt"), "mine\n", 0o644);
+        std::os::unix::fs::symlink(w.root.join("nowhere"), w.root.join("link")).unwrap();
+        for (path, to) in [("/a.txt", "mine.txt"), ("", "out"), ("/a.txt", "link")] {
+            let reply = restore(&mut client, format!("{}{path}", tree(&w)), &w.root.join(to));
+            assert_eq!(
+                (reply["code"].clone(), reply["reason"].clone()),
+                ("refused".into(), "destination-exists".into()),
+                "{to}: {reply}"
+            );
+        }
+        assert_eq!(fs::read(w.root.join("mine.txt")).unwrap(), b"mine\n");
+        assert!(!w.root.join("nowhere").exists());
+        // a snapshot stored while the daemon holds the repository open for a reader is restored all the same
+        let held = client.request("ls", json!({"target": "good", "snapshot": "latest", "path": tree(&w)}));
+        assert_eq!(held["type"], "answer", "{held}");
+        write_mode(&w.root.join("home/new.txt"), "later\n", 0o644);
+        let ran = run_command(&w, &["run"]);
+        assert!(ran.status.success(), "{ran:?}");
+        let later = w.root.join("later");
+        let reply = restore(&mut client, format!("{}/new.txt", tree(&w)), &later);
+        assert_eq!(done(&mut client, reply)["outcome"], "ok");
+        assert_eq!(fs::read(&later).unwrap(), b"later\n");
+        // two jobs for one place: the second looks when the first has ended and writes nothing
+        let twice = w.root.join("twice");
+        let first = restore(&mut client, format!("{}/a.txt", tree(&w)), &twice);
+        let second = restore(&mut client, format!("{}/d", tree(&w)), &twice);
+        assert_eq!(done(&mut client, first)["outcome"], "ok");
+        if second["type"] == "answer" {
+            assert_eq!(done(&mut client, second)["outcome"], "failed");
+        } else {
+            assert_eq!(second["reason"], "destination-exists", "{second}");
+        }
+        assert_eq!(fs::read(&twice).unwrap(), b"hello\n");
+        // what the snapshot does not have makes a job that fails, and no target of that name is none
+        let reply = restore(&mut client, format!("{}/none", tree(&w)), &w.root.join("none"));
+        assert_eq!(done(&mut client, reply)["outcome"], "failed");
+        assert!(!w.root.join("none").exists());
+        let members = json!({"target": "nope", "snapshot": "latest", "paths": ["/"], "destination": "/tmp/x"});
+        assert_eq!(client.request("restore", members)["code"], "not-found");
+        assert_eq!(w.markers(), 0);
     }
 
     #[test]

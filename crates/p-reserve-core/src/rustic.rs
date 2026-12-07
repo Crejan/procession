@@ -27,8 +27,8 @@ use rustic_core::{
 };
 
 use crate::engine::{
-    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreSummary,
-    Retention, Slice, Snapshot,
+    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreStep,
+    RestoreSummary, Retention, Slice, Snapshot, check_destination,
 };
 use crate::outcome::Outcome;
 use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
@@ -168,6 +168,40 @@ impl RusticEngine {
 
     fn node(&self, snapshot: &str, path: &str) -> Result<RepoNode, EngineError> {
         self.repo.node_from_snapshot_path(&Self::spec(snapshot, path)?, |_| true).map_err(|e| named(&e))
+    }
+
+    /// Write `node` to `destination`, which the caller has checked. `None` where `go_on` gave it up.
+    fn write_out(
+        &self,
+        node: &RepoNode,
+        destination: &Path,
+        go_on: &dyn Fn(RestoreStep) -> bool,
+    ) -> Result<Option<RestoreSummary>, EngineError> {
+        let dest = destination.to_str().ok_or_else(|| fail(Outcome::Failed, "the destination is not UTF-8"))?;
+        if !go_on(RestoreStep::Planning) {
+            return Ok(None);
+        }
+        let ls = self.repo.ls(node, &LsOptions::default()).map_err(|e| named(&e))?;
+        let local = LocalDestination::new(dest, true, !node.is_dir()).map_err(|e| named(&e))?;
+        let options = RestoreOptions::default();
+        // A plan cut short is never written: the same no is heard again below.
+        let planned = ls.clone().take_while(|_| go_on(RestoreStep::Planning));
+        let plan = self.repo.prepare_restore(&options, planned, &local, false).map_err(|e| named(&e))?;
+        if !go_on(RestoreStep::Writing) {
+            return Ok(None);
+        }
+        let summary = RestoreSummary { files: plan.stats.files.restore, bytes: plan.restore_size };
+        // rustic_core unwraps in the threads that read the data and write the files: a damaged pack, a connection that
+        // broke or a full disk is a panic there, re-raised here once they have all ended. It is an error like any other.
+        std::panic::catch_unwind(AssertUnwindSafe(|| self.repo.restore(plan, &options, ls, &local)))
+            .map_err(|_| {
+                fail(
+                    Outcome::Failed,
+                    "the restore broke off: data could not be read from the repository or written to the destination",
+                )
+            })?
+            .map_err(|e| named(&e))?;
+        Ok(Some(summary))
     }
 }
 
@@ -352,25 +386,30 @@ impl Engine for RusticEngine {
     }
 
     fn restore(&self, snapshot: &str, path: &str, destination: &Path) -> Result<RestoreSummary, EngineError> {
-        check_destination(destination)?;
+        check_destination(destination).map_err(|e| fail(Outcome::Failed, e.to_string()))?;
         let node = self.node(snapshot, path)?;
-        let dest = destination.to_str().ok_or_else(|| fail(Outcome::Failed, "the destination is not UTF-8"))?;
-        let ls = self.repo.ls(&node, &LsOptions::default()).map_err(|e| named(&e))?;
-        let local = LocalDestination::new(dest, true, !node.is_dir()).map_err(|e| named(&e))?;
-        let options = RestoreOptions::default();
-        let plan = self.repo.prepare_restore(&options, ls.clone(), &local, false).map_err(|e| named(&e))?;
-        let summary = RestoreSummary { files: plan.stats.files.restore, bytes: plan.restore_size };
-        // rustic_core unwraps in the threads that read the data and write the files: a damaged pack, a connection that
-        // broke or a full disk is a panic there, re-raised here once they have all ended. It is an error like any other.
-        std::panic::catch_unwind(AssertUnwindSafe(|| self.repo.restore(plan, &options, ls, &local)))
-            .map_err(|_| {
-                fail(
-                    Outcome::Failed,
-                    "the restore broke off: data could not be read from the repository or written to the destination",
-                )
-            })?
-            .map_err(|e| named(&e))?;
-        Ok(summary)
+        // nothing gives it up
+        self.write_out(&node, destination, &|_| true)?.ok_or_else(|| fail(Outcome::Failed, "the restore was given up"))
+    }
+
+    fn restore_while(
+        &self,
+        id: &str,
+        path: &[u8],
+        destination: &Path,
+        go_on: &dyn Fn(RestoreStep) -> bool,
+    ) -> Result<Option<RestoreSummary>, EngineError> {
+        check_destination(destination).map_err(|e| fail(Outcome::Failed, e.to_string()))?;
+        let node = match self.walk(id, path) {
+            Ok((_, Some(node))) => node,
+            // the root has no node of its own in the walk
+            Ok((_, None)) => self.node(id, "")?,
+            Err(BrowseError::NotFound) => {
+                return Err(fail(Outcome::Failed, "the snapshot has nothing at that path"));
+            }
+            Err(BrowseError::Failed(e)) => return Err(e),
+        };
+        self.write_out(&node, destination, go_on)
     }
 
     fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
@@ -585,23 +624,6 @@ fn reprovision_backends(
     Ok(Reprovisioned::Initialised)
 }
 
-/// A destination is absolute, and either does not exist or is an empty
-/// directory: a restore never overwrites or deletes anything.
-fn check_destination(destination: &Path) -> Result<(), EngineError> {
-    if !destination.is_absolute() || destination.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(fail(Outcome::Failed, "the destination must be an absolute path without `..`"));
-    }
-    match std::fs::symlink_metadata(destination) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(fail(Outcome::Failed, format!("cannot look at the destination: {e}"))),
-        Ok(meta) if meta.is_dir() => {
-            let empty = std::fs::read_dir(destination).is_ok_and(|mut entries| entries.next().is_none());
-            if empty { Ok(()) } else { Err(fail(Outcome::Failed, "the destination directory is not empty")) }
-        }
-        Ok(_) => Err(fail(Outcome::Failed, "the destination exists")),
-    }
-}
-
 struct Counting<'a> {
     inner: &'a mut dyn Write,
     bytes: u64,
@@ -812,6 +834,30 @@ mod tests {
         mkdir(&empty).unwrap();
         engine.restore("latest", &inside(f, ""), &empty).unwrap();
         assert!(empty.join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_restore_given_up_before_the_writing_leaves_no_file_and_the_root_of_a_snapshot_is_a_path_too() {
+        let f = fixture();
+        let scratch = f.scratch("a_restore_given_up_before_the_writing_le");
+        let engine = &f.engine;
+        let id = engine.resolve("latest").unwrap();
+        let tree = inside(f, "");
+        for (name, no_at) in [("planning", RestoreStep::Planning), ("writing", RestoreStep::Writing)] {
+            let dest = scratch.join(name);
+            let given_up = engine.restore_while(&id, tree.as_bytes(), &dest, &|step| step != no_at).unwrap();
+            assert_eq!(given_up, None, "{name}");
+            for file in ["a.txt", "d/b.txt", "d/e/big.bin"] {
+                assert!(!dest.join(file).exists(), "{name}: {file}");
+            }
+        }
+        let whole = scratch.join("whole");
+        let summary = engine.restore_while(&id, b"", &whole, &|_| true).unwrap().unwrap();
+        assert_eq!(summary.files, 3);
+        assert_eq!(fs::read(whole.join(tree.trim_start_matches('/')).join("a.txt")).unwrap(), b"hello\n");
+        // what is there stays
+        let err = engine.restore_while(&id, b"", &whole, &|_| true).unwrap_err();
+        assert_eq!(err.outcome, Outcome::Failed, "{err}");
     }
 
     #[test]

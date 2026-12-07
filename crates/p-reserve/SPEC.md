@@ -29,7 +29,7 @@ writing job, the engine trait and the engine on `rustic_core`
 `engine-rustic`), with tests. `preserve health` works from the ledger file;
 `preserve snapshots`, `ls`, `restore`, `run` and `reprovision` work in a build with the engine, and
 `preserve serve` runs the daemon with the state, jobs and events of its socket, reads snapshots from
-repositories it holds open and, where one is configured, keeps a schedule (below); on a Mac reading contents asks
+repositories it holds open, restores from them as a job and, where one is configured, keeps a schedule (below); on a Mac reading contents asks
 for the person's yes (below; not run on a Mac); `preserve catalog` lists
 the verbs. No other verb does anything, the desktop app has no window.
 
@@ -449,9 +449,9 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
-`attach`, `cancel`, the jobs `backup` and `reprovision`, `snapshots`, `ls` and `read`, and `decline` (all after
-`cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built, answered
-`unsupported` and absent from `can`: `stat`, `find`, `restore`, `prune`, `check`, `verify` and a request that
+`attach`, `cancel`, the jobs `backup`, `reprovision` and `restore`, `snapshots`, `ls` and `read`, and `decline` (all
+after `cancel` only in a build with the engine; `can` says which, and `decline` exists on a Mac only). Not built,
+answered `unsupported` and absent from `can`: `stat`, `find`, `prune`, `check`, `verify` and a request that
 changes the schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
 `target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. On a Mac `status`
 carries `file_access` ("Snapshots as the source on a Mac"). The configuration is read once at start.
@@ -464,11 +464,11 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   rests on a program's path or code signature, and no request names a target's values. On Linux a peer of that
   user can read what the daemon reads, and nothing is asked. On a Mac `ls`, `stat`, `find`, `read` and `restore`
   hand a peer what it could not read itself and wait for the person's yes (below). On any other system there is no
-  way to ask, so they answer `unsupported` and `browse` is left out of `can`. `snapshots`, which gives the
+  way to ask, so they answer `unsupported` and `browse` and `restore` are left out of `can`. `snapshots`, which gives the
   configuration's paths and no file, is served everywhere.
 - **The question** (macOS; the record `what-widens-on-preserves-socket`, point 3; `doc/socket-protocol.md`,
   "Questions"). One gate stands before every request that hands out or restores a repository's contents; it names
-  `stat`, `find` and `restore` too, which are not built, so that building one cannot serve it without the question.
+  `stat` and `find` too, which are not built, so that building one cannot serve it without the question.
   The first such request of a connection waits while macOS asks for the device owner's authentication, with words
   that name what is asked, every declared target (the yes is the connection's, whichever it reads) and the peer's
   program as far as it could be read. The yes holds for that connection until it closes and at most 30 minutes, by
@@ -493,6 +493,26 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   ones loaded opens the repository again, once, and asks again ("Reading a repository"). After the first try
   to open it a target in `status` says `reachable`; the topic `targets` reports a target that was opened, closed
   or could not be reached.
+- **Restore.** `restore {target, snapshot, paths, destination}` writes one path of a snapshot to this machine, as
+  `preserve restore` does: a directory as the contents of `destination`, a file as the file `destination`. `paths`
+  holds one path; more are `unsupported` with the reason `one-path` (how several would lie under one destination is
+  not set), none is `bad-request`. Path and destination are written as a listing writes names, so that every name is
+  reached; the destination is absolute, without `..`, and UTF-8. There is no way to ask for `overwrite`.
+  - The order: the person's yes where one is needed, then the destination is looked at, then the job is accepted.
+    Before the yes the daemon says nothing about what is there. A destination that is a file, a link or a directory
+    that is not empty is `refused` with the reason `destination-exists`, and no job is made.
+  - One restore writes at a time; the others wait as `queued` in the order they came, at most 8 unfinished, and one
+    more is `busy` with the oldest. The engine looks at the destination again when the job's turn comes, so that two
+    jobs for one place cannot both find it empty: the second fails. Another program that writes into a destination
+    while a restore runs is not held off, as with the command line.
+  - The job reads from the repository the daemon holds open for its readers, as one of them while it runs, and holds
+    no repository against a writing job. It writes no marker and no ledger entry, and goes on without its connection.
+    A repository whose index has changed is opened anew before anything is written; a restore that fails is not
+    tried a second time.
+  - The job has `kind` `restore`, its `target`, its outcome and, once `ok`, `files` and `bytes` of what was written;
+    none while it runs. It names no path of the snapshot or of the disk: every client sees the jobs, with or without
+    a yes. A path the snapshot has not, an unknown snapshot, or a restore that breaks off is the outcome `failed`
+    (the words in the daemon's log), and what was written stays.
 - **Jobs.** A `backup` names a declared `source` and `target` and is one job for that pair; a `reprovision` names
   a declared `target`. The answer says `accepted` and carries the job, and comes before the first event about it.
   The job writes its start marker, runs, records the pair in the ledger (a backup; a reprovision records none),
@@ -506,12 +526,15 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   the outcome is `cancelled`. The engine has no point to stop at inside a backup, so a cancel after it started
   leaves the job `cancelling` until the engine returns, then it ends with its real outcome, the ledger is
   updated and the job says `cancel_late`. Progress events are the job's changes of state; the engine reports no
-  bytes while it runs.
+  bytes while it runs. A restore honours a cancel while it waits and while the engine works out what to write, and
+  is then `cancelled` with no file written (directories it had made stay). From the first byte of a file on the
+  engine has no point to stop at: the restore ends with its real outcome and says `cancel_late`.
 - **Events.** `seq` is one counter of the daemon, so a subscriber of fewer topics than the daemon has sees
   numbers that are not losses. An event carries the whole job, or the whole health of the pair (`pair`) after its
   ledger entry is saved. `status` reads the ledger while the daemon's one lock is held, so the `seq` in it
   never covers an event whose entry it lacks.
-- **Limits.** One question at a time; 64 connections; 32 reads waiting per connection; 8 subscriptions per connection; the last 100
+- **Limits.** One question at a time; one restore writing and 8 unfinished; 64 connections; 32 reads waiting per
+  connection; 8 subscriptions per connection; the last 100
   finished jobs; 256 messages queued
   per connection, after which the client is dropped (it is right again at its next `status`); a line left
   unfinished for 30 s, or an answer not read for 10 s, drops the client; a request over 64 KiB ends the
@@ -1009,7 +1032,8 @@ single core and loses the open index.
    the listings, `subscribe`, `jobs`, `attach`, `cancel`, `backup` and `reprovision`. Browsing from an open
    repository was built after them: `snapshots`, `ls`, `read`, the reopen rule, and open time and memory measured
    on Linux ("Risks", index held open). The question of the person's yes on a Mac, for these and for `preserve ls` and
-   `restore`, is built, tested on Linux with the person faked, and not compiled or run on a Mac.)
+   `restore`, is built, tested on Linux with the person faked, and not compiled or run on a Mac. The job `restore`
+   was built after it, tested on Linux against a real repository.)
 5. **Ledger persistence and `preserve health`**; fundament's metrics from
    p-reserve's ledger. (Done, in `p-reserve-core` and `preserve health`.)
 6. **Backup of a tree**, then of a snapshot source on each platform; forget

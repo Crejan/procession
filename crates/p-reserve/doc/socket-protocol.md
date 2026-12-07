@@ -310,3 +310,19 @@ daemon does not list them in `can`, and no front end reads a file instead.
 - 2026-12-07: the health of a Mac's pairs is judged by the site's two limits (`SPEC.md`, "Health"). Where pledge gives
   none, every pair carries the reason `limits-unknown` and is at least a warning. `status` and `health` ask pledge each
   time.
+- 2026-12-07: `restore`, which this daemon now serves where it serves `ls` and `read` (behind the question on a Mac),
+  so that the corrections above that call it not built no longer hold; `can` lists `restore` there. What the page
+  left open, and where it says less than the daemon does. Nothing of a decision changes.
+  - **One path.** `paths` holds exactly one path, restored as `preserve restore` does it. How several would lie under
+    one destination is not set: more than one is `unsupported` with the reason `one-path`.
+  - **Writing of paths.** `destination` is written as every path of a request is, and is absolute, without `..` and
+    UTF-8; otherwise `bad-request`.
+  - **The destination** is looked at after the yes, never before. One that is a file, a link or a directory that is
+    not empty is `refused` with the reason `destination-exists`; one that cannot be looked at is `failed`.
+  - **Turns.** One restore writes at a time; the others are `queued`. With 8 unfinished, another is `busy` and names
+    the oldest.
+  - **The job** has no `source` and no `snapshot`, and names no path: every client sees the jobs. `bytes` and `files`
+    are set when it ends; progress events are its changes of state.
+  - **Cancel.** Honoured while the job waits and while the engine works out what to write: `cancelled`, no file
+    written, directories already made stay. After that the engine has no point to stop at, and the job ends with its
+    real outcome and `cancel_late: true`.

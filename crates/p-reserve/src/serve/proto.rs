@@ -1,6 +1,8 @@
 //! The messages of the daemon's socket (`doc/socket-protocol.md`): one JSON object per line, read strictly, and the
 //! answers, errors and events built from fixed words. Nothing here touches a socket or the daemon's state.
 
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -101,6 +103,8 @@ pub enum Request {
     },
     /// A request that reads a repository; it is answered when it has been read.
     Browse(Browse),
+    /// A job that writes a part of a snapshot out; it is answered when it is accepted.
+    Restore(Restore),
     /// A request of the protocol that this daemon does not do (it is not in its `can`): the name, for the log.
     Unserved(&'static str),
 }
@@ -121,9 +125,19 @@ impl Browse {
     }
 }
 
+/// What a `restore` asks: `path` of `snapshot` (the bytes the request's escape form stands for), written to
+/// `destination`, an absolute path on the daemon's machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restore {
+    pub target: String,
+    pub snapshot: String,
+    pub path: Vec<u8>,
+    pub destination: PathBuf,
+}
+
 /// The requests whose answer holds a repository's contents, or that write them out. Where handing those out needs the
-/// person's yes, the daemon serves none of them without it (`daemon::question`). `stat`, `find` and `restore` are not
-/// built; they are named here so that what builds one cannot serve it without the question.
+/// person's yes, the daemon serves none of them without it (`daemon::question`). `stat` and `find` are not built; they
+/// are named here so that what builds one cannot serve it without the question.
 pub const CONTENTS: [&str; 5] = ["ls", "stat", "find", "read", "restore"];
 
 impl Request {
@@ -149,6 +163,7 @@ impl Request {
             Request::Browse(Browse::Snapshots { .. }) => "snapshots",
             Request::Browse(Browse::Ls { .. }) => "ls",
             Request::Browse(Browse::Read { .. }) => "read",
+            Request::Restore(_) => "restore",
             Request::Unserved(name) => name,
         }
     }
@@ -179,7 +194,7 @@ impl Topic {
 }
 
 /// The requests of the protocol page that this daemon does not serve yet.
-const UNSERVED: &[&str] = &["stat", "find", "restore", "prune", "check", "verify"];
+const UNSERVED: &[&str] = &["stat", "find", "prune", "check", "verify"];
 
 /// Why a line was refused: the code, a fixed word for the reason, and the request's id where it could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +244,7 @@ shape!(QuestionArg { question: String });
 shape!(SnapshotsArgs { target: String, cursor: Option<String>, limit: Option<u64> });
 shape!(LsArgs { target: String, snapshot: String, path: String, cursor: Option<String>, limit: Option<u64> });
 shape!(ReadArgs { target: String, snapshot: String, path: String, offset: u64, length: u64 });
+shape!(RestoreArgs { target: String, snapshot: String, paths: Vec<String>, destination: String });
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value, id: &Option<String>) -> Result<T, Refusal> {
     serde_json::from_value(value).map_err(|_| bad(id, "bad-member"))
@@ -337,6 +353,7 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
             let (offset, length) = (args.offset, args.length);
             Request::Browse(Browse::Read { target: args.target, snapshot: args.snapshot, path, offset, length })
         }
+        "restore" => Request::Restore(restore(typed(value, &id)?, &id)?),
         other => match UNSERVED.iter().find(|name| **name == other) {
             Some(name) => Request::Unserved(name),
             None => return Err(bad(&id, "unknown-type")),
@@ -362,6 +379,26 @@ fn inside(path: &str, id: &Option<String>) -> Result<Vec<u8>, Refusal> {
         return Err(bad(id, "bad-member"));
     }
     Ok(bytes)
+}
+
+/// One path of a snapshot to one destination, as `preserve restore` does it. The page gives `paths` as a list; how
+/// several would lie under one destination is not set, so more than one is `unsupported`.
+fn restore(args: RestoreArgs, id: &Option<String>) -> Result<Restore, Refusal> {
+    if !short(&args.target) || !short(&args.snapshot) {
+        return Err(bad(id, "bad-member"));
+    }
+    let path = match args.paths.as_slice() {
+        [] => return Err(bad(id, "bad-member")),
+        [path] => inside(path, id)?,
+        _ => return Err(Refusal { id: id.clone(), code: Code::Unsupported, reason: "one-path" }),
+    };
+    // The escape form, as every path of a request; the engine writes only to a path that is UTF-8.
+    let destination = p_ermit::text::unescape_bytes(&args.destination)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute() && !d.components().any(|c| c == std::path::Component::ParentDir))
+        .ok_or_else(|| bad(id, "bad-member"))?;
+    Ok(Restore { target: args.target, snapshot: args.snapshot, path, destination })
 }
 
 fn bare(value: Value, id: &Option<String>, request: Request) -> Result<Request, Refusal> {
@@ -522,6 +559,33 @@ mod tests {
         for bad in [r"/a\b", "/a/../b", "..", r"/\u{2e}\u{2e}/x"] {
             assert_eq!(ls(bad).unwrap_err().reason, "bad-member", "{bad}");
         }
+    }
+
+    #[test]
+    fn a_restore_names_one_path_of_a_snapshot_and_an_absolute_destination() {
+        let restore = |paths: Value, destination: &str| {
+            let line = json!({"schema_version": 1, "type": "restore", "id": "1", "target": "a", "snapshot": "latest",
+                "paths": paths, "destination": destination});
+            read(&line.to_string()).map(|line| line.request)
+        };
+        let Ok(Request::Restore(asked)) = restore(json!([r"/h/\x{ff}"]), r"/tmp/a\\b") else { panic!() };
+        assert_eq!((asked.path.as_slice(), asked.destination.to_str()), (b"/h/\xff".as_slice(), Some(r"/tmp/a\b")));
+        for (paths, destination) in [
+            (json!([]), "/tmp/out"),
+            (json!(["/h/../x"]), "/tmp/out"),
+            (json!(["/h"]), "out"),
+            (json!(["/h"]), ""),
+            (json!(["/h"]), "/tmp/../etc/out"),
+            (json!(["/h"]), r"/tmp/\x{ff}"),
+            (json!("/h"), "/tmp/out"),
+        ] {
+            assert_eq!(restore(paths.clone(), destination).unwrap_err().reason, "bad-member", "{paths} {destination}");
+        }
+        let two = restore(json!(["/h", "/i"]), "/tmp/out").unwrap_err();
+        assert_eq!((two.code, two.reason), (Code::Unsupported, "one-path"));
+        // no way to ask for an existing file to be replaced
+        let line = r#"{"schema_version":1,"type":"restore","id":"1","target":"a","snapshot":"latest","paths":["/h"],"destination":"/tmp/out","overwrite":true}"#;
+        assert_eq!(read(line).unwrap_err().reason, "bad-member");
     }
 
     #[test]

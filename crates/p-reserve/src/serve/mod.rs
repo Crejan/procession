@@ -2,15 +2,15 @@
 //!
 //! What it does in this build: `hello` with `can`, `status`, `health`, the listings, `subscribe`, `jobs`, `attach` and
 //! `cancel`; the jobs `backup` and `reprovision` that the commands `run` and `reprovision` also do, kept by one
-//! rule (`p_reserve_core::books`); `snapshots`, `ls` and `read` from repositories it holds open; and the question for
-//! the person's yes with `decline`. With a
-//! `[schedule]` it starts the backups that are due itself (`p_reserve_core::schedule`). It does not restore, prune,
-//! check or verify; those requests answer `unsupported` and are not in `can`.
+//! rule (`p_reserve_core::books`); `snapshots`, `ls` and `read` from repositories it holds open; the job `restore`,
+//! which writes from them; and the question for the person's yes with `decline`. With a
+//! `[schedule]` it starts the backups that are due itself (`p_reserve_core::schedule`). It does not prune, check or
+//! verify; those requests answer `unsupported` and are not in `can`.
 //!
 //! **Who may connect.** A peer of the daemon's own user and no other (`p_ermit::peer::Policy::OwnUser`), read at
 //! accept from the kernel. Nothing rests on a program's code signature. On a Mac the daemon holds what the peer does
-//! not, so there `ls` and `read`, which hand out a repository's contents, wait for the person's yes, which macOS asks
-//! for and nothing on the socket can give (the record `what-widens-on-preserves-socket`, `crate::owner`). No request
+//! not, so there `ls`, `read` and `restore`, which hand out a repository's contents, wait for the person's yes, which
+//! macOS asks for and nothing on the socket can give (the record `what-widens-on-preserves-socket`, `crate::owner`). No request
 //! names a target's values.
 //!
 //! Exit codes: 0 stopped by a signal, 3 could not start, 4 usage error. A signal ends the daemon at once: the jobs

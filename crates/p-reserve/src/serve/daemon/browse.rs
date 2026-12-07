@@ -1,10 +1,11 @@
-//! Reading a repository for a connection: `snapshots`, `ls`, `read`.
+//! Reading a repository for a connection: `snapshots`, `ls`, `read`, and the way in to `restore`.
 //!
 //! **Behind the question.** What hands out a repository's contents waits here for the person's yes where this machine
 //! needs one (`question`), before the repository is looked at.
 //!
 //! **Held open.** Opening a repository (connecting, loading its index) is paid once: the daemon keeps it while a
-//! connection that has read it is there, shares it between them, and closes it with the last.
+//! connection that has read it is there or a restore job reads from it, shares it between them, and closes it with the
+//! last.
 //!
 //! **Bound to the connection.** Each connection that reads has a thread of its own for it, so that a slow repository
 //! holds up neither the connection's other requests nor anybody else's. What is still queued when the connection
@@ -44,10 +45,28 @@ pub(super) struct Held {
     engine: Option<Arc<OpenedEngine>>,
     /// Whether the last try to open it reached it; `None` before there was one.
     reachable: Option<bool>,
-    /// The connections that have read it and are still there.
-    readers: HashSet<u64>,
+    /// The connections that have read it and are still there, and the restore jobs that read from it now.
+    readers: HashSet<Reader>,
     /// `open` and `reachable` as subscribers were told them last.
     told: (bool, Option<bool>),
+}
+
+/// Who keeps a repository open.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Reader {
+    Conn(u64),
+    /// A restore job, by its identifier.
+    Job(String),
+}
+
+impl Reader {
+    /// A job is there until it ends and releases; a connection may have closed meanwhile.
+    fn is_there(&self, state: &State) -> bool {
+        match self {
+            Reader::Conn(conn) => state.conns.contains_key(conn),
+            Reader::Job(_) => true,
+        }
+    }
 }
 
 /// Why a read has no answer: the code and, where it has one, the fixed word.
@@ -77,11 +96,11 @@ impl State {
         }
     }
 
-    /// `conn` is gone: a repository that no other connection has read is closed.
-    pub(super) fn release(&mut self, conn: u64) {
+    /// `reader` is gone: a repository that nobody else reads is closed.
+    pub(super) fn release(&mut self, reader: &Reader) {
         let mut closed = Vec::new();
         for (name, held) in &mut self.targets {
-            if held.readers.remove(&conn) && held.readers.is_empty() {
+            if held.readers.remove(reader) && held.readers.is_empty() {
                 held.engine = None;
                 closed.push(name.clone());
             }
@@ -100,9 +119,12 @@ impl Daemon {
         if !self.engine || (contents && !self.can.contains(&"browse")) {
             return self.refuse(conn, Some(id), Code::Unsupported, None);
         }
-        if let Request::Browse(asked) = &request
-            && self.config.target(asked.target()).is_none()
-        {
+        let target = match &request {
+            Request::Browse(asked) => Some(asked.target()),
+            Request::Restore(asked) => Some(asked.target.as_str()),
+            _ => None,
+        };
+        if target.is_some_and(|target| self.config.target(target).is_none()) {
             return self.refuse(conn, Some(id), Code::NotFound, None);
         }
         let mut state = self.lock();
@@ -132,13 +154,15 @@ impl Daemon {
     }
 
     /// The reading thread of `conn`: one request after another, until the connection is gone.
-    fn read_for(&self, conn: u64, reads: &Receiver<Queued>) {
+    fn read_for(self: &Arc<Self>, conn: u64, reads: &Receiver<Queued>) {
         while let Ok((arrival, id, request)) = reads.recv() {
             if !self.lock().conns.contains_key(&conn) {
                 break;
             }
-            let bytes = match catch_unwind(AssertUnwindSafe(|| self.serve_read(conn, arrival, &request))) {
-                Ok(Ok(result)) => answer_bytes(&id, result),
+            let bytes = match catch_unwind(AssertUnwindSafe(|| self.serve_read(conn, arrival, &id, &request))) {
+                Ok(Ok(Some(result))) => answer_bytes(&id, result),
+                // answered already
+                Ok(Ok(None)) => continue,
                 Ok(Err((code, reason))) => proto::error(Some(&id), code, reason, None),
                 Err(_) => {
                     log("a read stopped on a fault of the program");
@@ -149,14 +173,22 @@ impl Daemon {
         }
     }
 
-    /// One request of the queue: the person's yes first where it hands out contents, then the repository.
-    fn serve_read(&self, conn: u64, arrival: u64, request: &Request) -> Result<Value, Refusal> {
+    /// One request of the queue: the person's yes first where it hands out contents, then the repository. The result to
+    /// answer with, or `None` where the request has been answered (a job answers as it is accepted).
+    fn serve_read(
+        self: &Arc<Self>,
+        conn: u64,
+        arrival: u64,
+        id: &str,
+        request: &Request,
+    ) -> Result<Option<Value>, Refusal> {
         if CONTENTS.contains(&request.name()) {
             self.persons_yes(conn, arrival)?;
         }
         match request {
-            Request::Browse(asked) => self.answer_read(conn, asked),
-            Request::FromSite => self.take_from_site(),
+            Request::Browse(asked) => self.answer_read(conn, asked).map(Some),
+            Request::Restore(asked) => self.accept_restore(conn, id, asked).map(|()| None),
+            Request::FromSite => self.take_from_site().map(Some),
             _ => Err((Code::Unsupported, None)),
         }
     }
@@ -226,7 +258,8 @@ impl Daemon {
             log(&format!("reading {target}: {}", failure.detail));
             (code_of(&failure), None)
         };
-        let engine = self.held(conn, target).map_err(refused)?;
+        let reader = Reader::Conn(conn);
+        let engine = self.held(&reader, target).map_err(refused)?;
         let mut answered = ask(&*engine);
         if let Err(BrowseError::Failed(first)) = &answered
             && engine.stale()
@@ -234,7 +267,7 @@ impl Daemon {
             log(&format!("reading {target}: {}; its index has changed, so it is opened again", first.detail));
             self.forget(target, &engine);
             drop(engine);
-            let engine = self.held(conn, target).map_err(refused)?;
+            let engine = self.held(&reader, target).map_err(refused)?;
             answered = ask(&*engine);
         }
         answered.map_err(|e| match e {
@@ -245,16 +278,16 @@ impl Daemon {
 
     /// The open repository of `target`, opened here if nobody holds it. The daemon's lock is not held while it is
     /// opened; a second request for the same target waits for the first and shares what it opened.
-    fn held(&self, conn: u64, target: &str) -> Result<Arc<OpenedEngine>, Failure> {
+    pub(super) fn held(&self, reader: &Reader, target: &str) -> Result<Arc<OpenedEngine>, Failure> {
         let opening = self.opening.get(target).ok_or_else(|| crate::repo::plain("no such target"))?;
         let _one = opening.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut state = self.lock();
-            let there = state.conns.contains_key(&conn);
+            let there = reader.is_there(&state);
             let held = state.targets.entry(target.to_owned()).or_default();
             if let Some(engine) = held.engine.clone() {
                 if there {
-                    held.readers.insert(conn);
+                    held.readers.insert(reader.clone());
                 }
                 return Ok(engine);
             }
@@ -262,14 +295,14 @@ impl Daemon {
         let opened = self.runner.open(&self.config, target);
         let mut state = self.lock();
         // A connection that closed while the repository was opened must not leave it held.
-        let there = state.conns.contains_key(&conn);
+        let there = reader.is_there(&state);
         let held = state.targets.entry(target.to_owned()).or_default();
         match &opened {
             Ok(engine) => {
                 held.reachable = Some(true);
                 if there {
                     held.engine = Some(Arc::clone(engine));
-                    held.readers.insert(conn);
+                    held.readers.insert(reader.clone());
                 }
             }
             Err(failure) => match failure.outcome {
@@ -286,7 +319,7 @@ impl Daemon {
     }
 
     /// Stop holding `which`, unless another request has put a newer one in its place.
-    fn forget(&self, target: &str, which: &Arc<OpenedEngine>) {
+    pub(super) fn forget(&self, target: &str, which: &Arc<OpenedEngine>) {
         if let Some(held) = self.lock().targets.get_mut(target)
             && held.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(engine, which))
         {

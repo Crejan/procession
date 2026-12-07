@@ -10,7 +10,7 @@
 //! `crates/p-reserve/SPEC.md`.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,46 @@ pub struct RestoreSummary {
     pub files: u64,
     /// Bytes of those files.
     pub bytes: u64,
+}
+
+/// Why a restore may not write to a destination.
+#[derive(Debug, thiserror::Error)]
+pub enum DestinationError {
+    #[error("the destination must be an absolute path without `..`")]
+    NotAbsolute,
+    #[error("the destination exists")]
+    Exists,
+    #[error("the destination directory is not empty")]
+    NotEmpty,
+    #[error("cannot look at the destination: {0}")]
+    Unseen(std::io::Error),
+}
+
+/// A destination is absolute, and either does not exist or is an empty directory: a restore never overwrites or
+/// deletes anything. The one check of every restore, the command line's and the daemon's.
+pub fn check_destination(destination: &Path) -> Result<(), DestinationError> {
+    if !destination.is_absolute() || destination.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(DestinationError::NotAbsolute);
+    }
+    match std::fs::symlink_metadata(destination) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(DestinationError::Unseen(e)),
+        Ok(meta) if meta.is_dir() => match std::fs::read_dir(destination).map(|mut entries| entries.next()) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(DestinationError::NotEmpty),
+            Err(e) => Err(DestinationError::Unseen(e)),
+        },
+        Ok(_) => Err(DestinationError::Exists),
+    }
+}
+
+/// Where a restore that can still be given up stands when it asks whether to go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreStep {
+    /// It is working out what to write; asked again and again. Directories may have been made by now.
+    Planning,
+    /// Asked once, before the first byte of a file is written: after a yes it runs to its end.
+    Writing,
 }
 
 /// What a backup stored.
@@ -226,6 +266,18 @@ pub trait Engine {
     /// `destination` (which must not exist). `destination` must be absolute.
     /// Nothing existing is overwritten or deleted.
     fn restore(&self, snapshot: &str, path: &str, destination: &Path) -> Result<RestoreSummary, EngineError>;
+
+    /// As [`Engine::restore`], of the snapshot with the full id `id` and a `path` that is the names' bytes (as in
+    /// [`Engine::directory`]), so that every name a listing gives is reached. `go_on` gives it up by saying no (see
+    /// [`RestoreStep`]), and once it has said no says no from then on; the answer is then `None`, and what was made
+    /// so far stays.
+    fn restore_while(
+        &self,
+        id: &str,
+        path: &[u8],
+        destination: &Path,
+        go_on: &dyn Fn(RestoreStep) -> bool,
+    ) -> Result<Option<RestoreSummary>, EngineError>;
 
     /// Store a snapshot of the directory `tree` (absolute, on this machine) and tag it with `tags`. A later
     /// backup of the same tree reads the latest snapshot of the same host and path as its parent, so only
