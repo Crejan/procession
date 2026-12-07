@@ -21,6 +21,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
+use p_reserve_core::Cause;
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::{BrowseError, EngineError, Node, Snapshot};
 use serde_json::{Value, json};
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use super::{Daemon, State, answer_bytes, log};
 use crate::repo::{Failure, OpenedEngine};
 use crate::serve::proto::{self, Browse, CONTENTS, Code, Request, Topic};
+use crate::site::{self, NotTaken, Targets, Without};
 
 /// The reads of one connection that wait for the one that runs.
 pub(super) const QUEUED_READS: usize = 32;
@@ -154,7 +156,26 @@ impl Daemon {
         }
         match request {
             Request::Browse(asked) => self.answer_read(conn, asked),
+            Request::FromSite => self.take_from_site(),
             _ => Err((Code::Unsupported, None)),
+        }
+    }
+
+    /// `target.from-site`. The password just made is in this one answer and nowhere else of the daemon's: not in a
+    /// log, an event or a job.
+    fn take_from_site(&self) -> Result<Value, Refusal> {
+        let Targets::Site(site) = &self.config.from else { return Err((Code::Unsupported, None)) };
+        match site.take_from_site() {
+            Ok(Some(password)) => Ok(json!({"target": site::NAME, "password": password})),
+            Ok(None) => Ok(json!({"target": site::NAME})),
+            Err(NotTaken::Without(without)) => {
+                log(&format!("target.from-site: {}", without.cause().name()));
+                Err((code_without(without), None))
+            }
+            Err(NotTaken::Own(words)) => {
+                log(&format!("target.from-site: {}", p_reserve_core::text::for_log(&words)));
+                Err((Code::Failed, None))
+            }
         }
     }
 
@@ -203,7 +224,7 @@ impl Daemon {
     ) -> Result<T, Refusal> {
         let refused = |failure: Failure| {
             log(&format!("reading {target}: {}", failure.detail));
-            (code_of(failure.outcome), None)
+            (code_of(&failure), None)
         };
         let engine = self.held(conn, target).map_err(refused)?;
         let mut answered = ask(&*engine);
@@ -218,7 +239,7 @@ impl Daemon {
         }
         answered.map_err(|e| match e {
             BrowseError::NotFound => (Code::NotFound, None),
-            BrowseError::Failed(EngineError { outcome, detail }) => refused(Failure { outcome, detail }),
+            BrowseError::Failed(EngineError { outcome, detail }) => refused(Failure { outcome, detail, cause: None }),
         })
     }
 
@@ -252,6 +273,8 @@ impl Daemon {
                 }
             }
             Err(failure) => match failure.outcome {
+                // pledge gave no target: the repository was not looked for.
+                _ if failure.cause.is_some() => {}
                 // This machine refused before it looked (a password file, a build without an engine).
                 Outcome::NotRun => {}
                 Outcome::NoRepository | Outcome::WrongPassword => held.reachable = Some(true),
@@ -272,9 +295,25 @@ impl Daemon {
     }
 }
 
-/// An outcome as the code of an `error`; the closed list has no `not-run`, which is `failed` here.
-fn code_of(outcome: Outcome) -> Code {
-    match outcome {
+/// Why there is no target of the site, as the code of an `error`: `unsupported` while pledge does not admit the daemon.
+fn code_without(without: Without) -> Code {
+    code_of_cause(without.cause()).unwrap_or(Code::Failed)
+}
+
+fn code_of_cause(cause: Cause) -> Option<Code> {
+    match cause {
+        Cause::NoBackup => Some(Code::NoBackup),
+        Cause::Refused => Some(Code::Unsupported),
+        _ => None,
+    }
+}
+
+/// A failure as the code of an `error`; the closed list has no `not-run`, which is `failed` here.
+fn code_of(failure: &Failure) -> Code {
+    if let Some(code) = failure.cause.and_then(code_of_cause) {
+        return code;
+    }
+    match failure.outcome {
         Outcome::NoRepository => Code::NoRepository,
         Outcome::Locked => Code::Locked,
         Outcome::WrongPassword => Code::WrongPassword,

@@ -30,6 +30,8 @@ pub enum Code {
     TooLarge,
     Refused,
     ShuttingDown,
+    /// pledge keeps no target from the site.
+    NoBackup,
     NoRepository,
     Locked,
     WrongPassword,
@@ -48,6 +50,7 @@ impl Code {
             Code::TooLarge => "too-large",
             Code::Refused => "refused",
             Code::ShuttingDown => "shutting-down",
+            Code::NoBackup => "no-backup",
             Code::NoRepository => "no-repository",
             Code::Locked => "locked",
             Code::WrongPassword => "wrong-password",
@@ -90,6 +93,8 @@ pub enum Request {
     Reprovision {
         target: String,
     },
+    /// `target.from-site`: take the site's target. It carries no value of a target.
+    FromSite,
     /// A front end's no to an open question. There is no request that says yes.
     Decline {
         question: String,
@@ -139,6 +144,7 @@ impl Request {
             Request::Cancel { .. } => "cancel",
             Request::Backup { .. } => "backup",
             Request::Reprovision { .. } => "reprovision",
+            Request::FromSite => "target.from-site",
             Request::Decline { .. } => "decline",
             Request::Browse(Browse::Snapshots { .. }) => "snapshots",
             Request::Browse(Browse::Ls { .. }) => "ls",
@@ -173,7 +179,7 @@ impl Topic {
 }
 
 /// The requests of the protocol page that this daemon does not serve yet.
-const UNSERVED: &[&str] = &["stat", "find", "restore", "prune", "check", "verify", "target.from-site"];
+const UNSERVED: &[&str] = &["stat", "find", "restore", "prune", "check", "verify"];
 
 /// Why a line was refused: the code, a fixed word for the reason, and the request's id where it could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +275,7 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
         "targets" => bare(value, &id, Request::Targets)?,
         "sources" => bare(value, &id, Request::Sources)?,
         "jobs" => bare(value, &id, Request::Jobs)?,
+        "target.from-site" => bare(value, &id, Request::FromSite)?,
         "job" => Request::Job { job: job_arg(value, &id)? },
         "attach" => Request::Attach { job: job_arg(value, &id)? },
         "cancel" => Request::Cancel { job: job_arg(value, &id)? },

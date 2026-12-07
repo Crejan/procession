@@ -1,0 +1,691 @@
+//! Where a system's targets come from. On a Mac preserve has one target, `site` (the records
+//! `on-a-mac-preserve-backs-up-only-to-the-sites-target` and `a-mac-gets-its-backup-target-from-the-site-bundle`):
+//! its values are pledge's answer to `backup.target`, asked just before each use of the repository and kept
+//! nowhere; nothing of it comes from a configuration. Elsewhere a target is a `[[target]]` of the configuration.
+//!
+//! preserve's own, at fixed places in its state directory (the home is the user database's, not `HOME`): the
+//! repository password, made once ([`Site::make_password`]), and the `known_hosts` that holds the answer's host key,
+//! written anew before each use for the `ssh` that reads it.
+//!
+//! The login's key is pledge's. preserve names no identity file: its `ssh` takes what the agent offers, and pledge
+//! offers preserve only the keys made for it.
+//!
+//! **Not settled:** nothing here proves that what answers on pledge's socket is pledge. The socket's directory comes
+//! from the system, never from the environment or an argument, and that is all.
+
+// A build for another system than a Mac constructs none of the site's side; the tests give it as a parameter.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use p_reserve_core::platform::server_reachable;
+use p_reserve_core::{Cause, Outcome};
+use serde_json::Value;
+
+use crate::config::{TargetConfig, read_secret};
+use crate::health::{EXIT_FAILED, EXIT_USAGE};
+use crate::repo::{Failure, plain};
+
+/// The one target of a Mac.
+pub(crate) const NAME: &str = "site";
+const PASSWORD_FILE: &str = "repository-password";
+const KNOWN_HOSTS: &str = "known_hosts";
+/// The random bytes of a repository password.
+const PASSWORD_BYTES: usize = 32;
+/// The longest answer of pledge that is read.
+const ANSWER_BYTES: u64 = 64 * 1024;
+/// How long pledge may take.
+const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+
+/// What preserve uses of pledge's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
+    /// The repository's path in the account.
+    pub(crate) path: String,
+    /// The server's host key, one key line.
+    pub(crate) host_key: String,
+}
+
+impl Answer {
+    /// Whether each value can only be what it is called: none is an option of `ssh`, none adds a word, a pattern or a
+    /// line to the `known_hosts`.
+    fn usable(&self) -> bool {
+        let word = |text: &str, also: &[u8]| {
+            (1..=253).contains(&text.len())
+                && !text.starts_with(['-', '.'])
+                && text.bytes().all(|b| b.is_ascii_alphanumeric() || also.contains(&b))
+        };
+        let key = self.host_key.split_once(' ').is_some_and(|(kind, blob)| {
+            matches!(kind, "ssh-ed25519" | "ecdsa-sha2-nistp256")
+                && !blob.is_empty()
+                && blob.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        });
+        let path = self.path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+            && !self.path.chars().any(char::is_control);
+        word(&self.host, b".-") && self.port != 0 && word(&self.user, b"._-") && path && key
+    }
+
+    /// The line that pins the host key, as `ssh` looks it up.
+    fn known_hosts(&self) -> String {
+        if self.port == 22 {
+            format!("{} {}\n", self.host, self.host_key)
+        } else {
+            format!("[{}]:{} {}\n", self.host, self.port, self.host_key)
+        }
+    }
+}
+
+/// Why there is no answer to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Without {
+    /// pledge keeps no target from the site.
+    NoBackup,
+    /// pledge cannot give what it keeps, or gave what cannot be used.
+    Unavailable,
+    /// pledge said no to the command.
+    Refused,
+    /// pledge closed the connection without an answer: it does not admit this program.
+    NotAdmitted,
+    /// Nothing answered as pledge does.
+    Unreachable,
+}
+
+impl Without {
+    pub(crate) fn cause(self) -> Cause {
+        match self {
+            Without::NoBackup => Cause::NoBackup,
+            Without::Unavailable => Cause::Unavailable,
+            Without::Refused | Without::NotAdmitted => Cause::Refused,
+            Without::Unreachable => Cause::PledgeUnreachable,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Without::NoBackup => "pledge keeps no backup target from the site",
+            Without::Unavailable => "pledge gave no target that can be used; its own terminal or log says why",
+            Without::Refused => "pledge does not give its backup target to this program",
+            Without::NotAdmitted => "pledge closed the connection: it does not admit this program",
+            Without::Unreachable => "pledge does not answer: it is not running",
+        }
+    }
+
+    /// The end of a verb that needed the answer: `failed`, with pledge's code as the cause.
+    fn failure(self) -> Failure {
+        let cause = self.cause();
+        Failure { outcome: Outcome::Failed, detail: format!("{}: {}", cause.name(), self.words()), cause: Some(cause) }
+    }
+}
+
+/// Whoever answers `backup.target`.
+pub(crate) trait Pledge: Send + Sync {
+    fn backup_target(&self) -> Result<Answer, Without>;
+}
+
+/// pledge's `control.sock`: one command, one line of reply.
+pub(crate) struct ControlSocket(pub(crate) PathBuf);
+
+impl Pledge for ControlSocket {
+    fn backup_target(&self) -> Result<Answer, Without> {
+        let mut stream = UnixStream::connect(&self.0).map_err(|_| Without::Unreachable)?;
+        let gone = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset => Without::NotAdmitted,
+            _ => Without::Unreachable,
+        };
+        stream.set_read_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
+        stream.set_write_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
+        let command =
+            b"{\"schema_version\":1,\"type\":\"command\",\"ref\":\"1\",\"name\":\"backup.target\",\"args\":{}}\n";
+        stream.write_all(command).map_err(gone)?;
+        let mut line = Vec::new();
+        BufReader::new(stream.take(ANSWER_BYTES)).read_until(b'\n', &mut line).map_err(gone)?;
+        if line.is_empty() {
+            return Err(Without::NotAdmitted);
+        }
+        if line.pop() != Some(b'\n') {
+            return Err(Without::Unreachable);
+        }
+        read_reply(&line)
+    }
+}
+
+fn read_reply(line: &[u8]) -> Result<Answer, Without> {
+    let reply = p_ermit::json::parse_slice(line).map_err(|_| Without::Unreachable)?;
+    if reply["schema_version"] != 1 || reply["type"] != "reply" || reply["ref"] != "1" {
+        return Err(Without::Unreachable);
+    }
+    match reply["result"].as_str() {
+        Some("ok") => {}
+        Some("error") => {
+            return Err(match reply["error"].as_str() {
+                Some("no-backup") => Without::NoBackup,
+                Some("unavailable") => Without::Unavailable,
+                // a pledge that does not know the command gives its target to nobody
+                Some("refused" | "unknown-command") => Without::Refused,
+                _ => Without::Unreachable,
+            });
+        }
+        _ => return Err(Without::Unreachable),
+    }
+    let data = &reply["data"];
+    let text = |name: &str| data[name].as_str().map(str::to_owned).ok_or(Without::Unavailable);
+    Ok(Answer {
+        host: text("host")?,
+        port: data["port"].as_u64().and_then(|port: u64| u16::try_from(port).ok()).ok_or(Without::Unavailable)?,
+        user: text("user")?,
+        path: text("path")?,
+        host_key: data.get("host_key").and_then(Value::as_str).ok_or(Without::Unavailable)?.to_owned(),
+    })
+}
+
+/// A Mac's side: who answers, and preserve's own places.
+pub(crate) struct Site {
+    pub(crate) pledge: Box<dyn Pledge>,
+    /// preserve's state directory; `None` where the user database names no home.
+    pub(crate) state: Option<PathBuf>,
+    /// The SSH agent that holds the login's key.
+    pub(crate) agent_socket: PathBuf,
+}
+
+/// The site's target for one use of its repository: where it is and how to log in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
+    pub(crate) path: String,
+    pub(crate) known_hosts: PathBuf,
+    pub(crate) agent_socket: PathBuf,
+}
+
+/// A target as it can be opened. Only [`Targets::locate`] makes one, so that no repository is opened without it.
+#[cfg_attr(not(feature = "engine-rustic"), allow(dead_code))]
+pub(crate) enum Located<'a> {
+    Configured(&'a TargetConfig),
+    Site(Link),
+}
+
+/// Why `target.from-site` did not end.
+#[derive(Debug)]
+pub(crate) enum NotTaken {
+    Without(Without),
+    /// preserve could not keep its password; the words are for a log.
+    Own(String),
+}
+
+static TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+impl Site {
+    pub(crate) fn password_file(&self) -> PathBuf {
+        self.state.as_ref().map_or_else(PathBuf::new, |state| state.join(PASSWORD_FILE))
+    }
+
+    fn answer(&self) -> Result<Answer, Without> {
+        let answer = self.pledge.backup_target()?;
+        if answer.usable() { Ok(answer) } else { Err(Without::Unavailable) }
+    }
+
+    /// The state directory, made where it is not there: this user's and nobody else's.
+    fn prepared(&self) -> Result<&Path, String> {
+        let state = self.state.as_deref().ok_or("the user database names no home for this user")?;
+        crate::serve::prepare_dir(state)?;
+        Ok(state)
+    }
+
+    /// A new file of mode 0600 beside `name` in `state` that holds `bytes`, on the disk.
+    fn temporary(state: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
+        let path = state.join(format!(".{name}.{}.{number}", std::process::id()));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        let written = file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .and_then(|()| file.write_all(bytes))
+            .and_then(|()| file.sync_all());
+        if let Err(e) = written {
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
+        Ok(path)
+    }
+
+    /// Ask pledge now, and pin the answer's host key.
+    fn link(&self) -> Result<Link, Failure> {
+        let answer = self.answer().map_err(Without::failure)?;
+        let state = self.prepared().map_err(plain)?;
+        if fs::symlink_metadata(self.password_file()).is_err() {
+            return Err(plain(
+                "the site's target has no repository password on this machine yet: `preserve target-from-site` makes it",
+            ));
+        }
+        let known_hosts = state.join(KNOWN_HOSTS);
+        Self::temporary(state, KNOWN_HOSTS, answer.known_hosts().as_bytes())
+            .and_then(|new| fs::rename(new, &known_hosts))
+            .map_err(|e| plain(format!("cannot write {}: {e}", known_hosts.display())))?;
+        let Answer { host, port, user, path, .. } = answer;
+        Ok(Link { host, port, user, path, known_hosts, agent_socket: self.agent_socket.clone() })
+    }
+
+    /// `target.from-site`: where pledge keeps a target, make the repository password if there is none.
+    /// `Some` is the password just made, to be shown this once; `None` that one was there already.
+    pub(crate) fn take_from_site(&self) -> Result<Option<String>, NotTaken> {
+        self.answer().map_err(NotTaken::Without)?;
+        self.make_password().map_err(NotTaken::Own)
+    }
+
+    /// Setup step 6 of the backup target record. A password that is there is never replaced: what the repository was
+    /// made with would be lost with it.
+    fn make_password(&self) -> Result<Option<String>, String> {
+        let state = self.prepared()?;
+        let path = self.password_file();
+        let cannot = |e: std::io::Error| format!("cannot keep the repository password in {}: {e}", path.display());
+        let there = || read_secret(&path).map(|_| None).map_err(|e| e.to_string());
+        if fs::symlink_metadata(&path).is_ok() {
+            return there();
+        }
+        let mut random = [0_u8; PASSWORD_BYTES];
+        fs::File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut random)).map_err(cannot)?;
+        let password = URL_SAFE_NO_PAD.encode(random);
+        let new = Self::temporary(state, PASSWORD_FILE, format!("{password}\n").as_bytes()).map_err(cannot)?;
+        // A link, not a rename: it never takes the place of a password another program of this one made meanwhile.
+        let linked = fs::hard_link(&new, &path);
+        let _ = fs::remove_file(&new);
+        match linked {
+            Ok(()) => {
+                fs::File::open(state).and_then(|dir| dir.sync_all()).map_err(cannot)?;
+                Ok(Some(password))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => there(),
+            Err(e) => Err(cannot(e)),
+        }
+    }
+}
+
+/// Where this system's targets come from.
+#[derive(Clone, Default)]
+pub(crate) enum Targets {
+    /// The `[[target]]` of the configuration.
+    #[default]
+    Configured,
+    /// The site's one target, on a Mac.
+    Site(Arc<Site>),
+}
+
+// For the configuration's comparisons: which of the two it is.
+impl PartialEq for Targets {
+    fn eq(&self, other: &Targets) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+impl Eq for Targets {}
+
+impl std::fmt::Debug for Targets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Targets::Configured => "Configured",
+            Targets::Site(_) => "Site",
+        })
+    }
+}
+
+impl Targets {
+    pub(crate) fn of_this_system() -> Targets {
+        #[cfg(target_os = "macos")]
+        return Targets::Site(Arc::new(mac::site()));
+        #[cfg(not(target_os = "macos"))]
+        Targets::Configured
+    }
+
+    /// `target` as it can be opened now; for the site's, pledge is asked.
+    pub(crate) fn locate<'a>(&self, target: &'a TargetConfig) -> Result<Located<'a>, Failure> {
+        match self {
+            Targets::Configured => Ok(Located::Configured(target)),
+            Targets::Site(site) => site.link().map(Located::Site),
+        }
+    }
+
+    /// Whether `target`'s server or directory answers; `None` where it cannot be told, which for the site's target is
+    /// also where pledge gives no answer.
+    pub(crate) fn reachable(&self, target: &TargetConfig) -> Option<bool> {
+        match self {
+            Targets::Configured => target.reachable(),
+            Targets::Site(site) => {
+                let answer = site.answer().ok()?;
+                server_reachable(&answer.host, answer.port)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    use super::{ControlSocket, Site};
+
+    /// The user's temporary directory as the system gives it, which is what `launchd` puts into `TMPDIR` and so where
+    /// `pledge serve` makes its sockets.
+    fn temporary_directory() -> Option<PathBuf> {
+        let mut buffer = [0_u8; 1024];
+        // SAFETY: `buffer` is writable for the length given.
+        let length = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if length == 0 || length > buffer.len() {
+            return None;
+        }
+        let text = CStr::from_bytes_until_nul(&buffer).ok()?;
+        Some(PathBuf::from(OsStr::from_bytes(text.to_bytes())))
+    }
+
+    pub(super) fn site() -> Site {
+        let sockets = temporary_directory().map_or_else(PathBuf::new, |dir| dir.join("pledge"));
+        Site {
+            pledge: Box::new(ControlSocket(sockets.join("control.sock"))),
+            state: super::home().map(|home| home.join("Library/Application Support/p-reserve")),
+            agent_socket: sockets.join("agent.sock"),
+        }
+    }
+}
+
+const USAGE: &str = "usage: preserve target-from-site [--format json]\n";
+
+/// The verb `target-from-site`, setup step 6 on the command line: ask pledge, make the repository password if there is
+/// none, and show it that once, on `out`. Returns the process exit code.
+pub(crate) fn run(args: &[&str], from: &Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let json = match args {
+        [] => false,
+        ["--format", "json"] => true,
+        _ => {
+            let _ = write!(err, "{USAGE}");
+            return EXIT_USAGE;
+        }
+    };
+    let Targets::Site(site) = from else {
+        let _ = writeln!(err, "preserve target-from-site: only on a Mac does a target come from the site");
+        return EXIT_USAGE;
+    };
+    let (words, cause) = match site.take_from_site() {
+        Ok(password) => {
+            let written = if json {
+                let mut record = serde_json::json!({"schema_version": 1, "type": "target", "target": NAME});
+                if let Some(password) = &password {
+                    record["password"] = Value::from(password.as_str());
+                }
+                writeln!(out, "{record}")
+            } else if let Some(password) = &password {
+                writeln!(
+                    out,
+                    "The repository password of this Mac's backup, shown this once:\n\n    {password}\n\n\
+                     Put it into your password manager now. Without it, and without this Mac, the backup cannot be read."
+                )
+            } else {
+                writeln!(
+                    out,
+                    "The site's target is there. Its repository password was made before and is not shown again; it \
+                     lies in {}.",
+                    p_reserve_core::text::shown(&site.password_file().to_string_lossy())
+                )
+            };
+            return match written.and_then(|()| out.flush()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    // The password is in its file, so it is not lost with the output.
+                    let file = site.password_file();
+                    let _ = writeln!(err, "preserve target-from-site: cannot write ({e}); see {}", file.display());
+                    EXIT_FAILED
+                }
+            };
+        }
+        Err(NotTaken::Without(without)) => (without.words().to_owned(), Some(without.cause())),
+        Err(NotTaken::Own(words)) => (p_reserve_core::text::for_log(&words), None),
+    };
+    let _ = writeln!(err, "preserve target-from-site: {words}");
+    if json {
+        let mut record = serde_json::json!({"schema_version": 1, "type": "error", "outcome": Outcome::Failed.name()});
+        if let Some(cause) = cause {
+            record["cause"] = Value::from(cause.name());
+        }
+        let _ = writeln!(out, "{record}");
+    }
+    EXIT_FAILED
+}
+
+/// The home directory of this process's user by the user database, whatever `HOME` says.
+#[cfg(any(target_os = "macos", test))]
+fn home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = vec![0_u8; 16 * 1024];
+    // SAFETY: `passwd` is plain data for which all-zero is valid; it is read only after `getpwuid_r` filled it.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `entry`, `buffer` and `found` are valid for the call and `buffer.len()` is its size; `geteuid` has no
+    // preconditions.
+    let status = unsafe {
+        libc::getpwuid_r(libc::geteuid(), &raw mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &raw mut found)
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: `pw_dir` points into `buffer`, ended by NUL.
+    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    let home = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
+    home.is_absolute().then_some(home)
+}
+
+#[cfg(test)]
+pub(crate) mod model {
+    //! A model of pledge's answer, for the tests: what `answer` holds at the time, and how often it was asked.
+
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::{Answer, Pledge, Site, Targets, Without};
+
+    #[derive(Clone)]
+    pub(crate) struct Model {
+        pub(crate) answer: Arc<Mutex<Result<Answer, Without>>>,
+        pub(crate) asked: Arc<AtomicUsize>,
+    }
+
+    impl Model {
+        pub(crate) fn new(answer: Result<Answer, Without>) -> Model {
+            Model { answer: Arc::new(Mutex::new(answer)), asked: Arc::default() }
+        }
+
+        pub(crate) fn says(&self, answer: Result<Answer, Without>) {
+            *self.answer.lock().unwrap() = answer;
+        }
+
+        pub(crate) fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+
+        /// A Mac whose pledge this is, with preserve's state in `state`.
+        pub(crate) fn mac(&self, state: &Path, agent_socket: &Path) -> Targets {
+            Targets::Site(Arc::new(Site {
+                pledge: Box::new(self.clone()),
+                state: Some(state.to_owned()),
+                agent_socket: agent_socket.to_owned(),
+            }))
+        }
+    }
+
+    impl Pledge for Model {
+        fn backup_target(&self) -> Result<Answer, Without> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.answer.lock().unwrap().clone()
+        }
+    }
+
+    /// An answer that names a server nobody listens on.
+    pub(crate) fn answer() -> Answer {
+        Answer {
+            host: "127.0.0.1".to_owned(),
+            port: 1,
+            user: "kim".to_owned(),
+            path: "restic/kim".to_owned(),
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFRlc3QvK2tleQ==".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::model::{Model, answer};
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn site(state: &Path, pledge: &Model) -> Arc<Site> {
+        let Targets::Site(site) = pledge.mac(state, Path::new("/run/agent.sock")) else { unreachable!() };
+        site
+    }
+
+    #[test]
+    fn the_password_is_made_where_pledge_keeps_a_target_written_0600_given_once_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let pledge = Model::new(Err(Without::NoBackup));
+        let site = site(&state, &pledge);
+        assert!(matches!(site.take_from_site(), Err(NotTaken::Without(Without::NoBackup))));
+        assert!(!state.exists(), "without a target nothing is made");
+
+        pledge.says(Ok(answer()));
+        let shown = site.take_from_site().unwrap().expect("made now");
+        let file = state.join("repository-password");
+        assert_eq!(read_secret(&file).unwrap(), shown);
+        assert_eq!((mode(&file), mode(&state), shown.len()), (0o600, 0o700, 43));
+        assert_eq!(site.take_from_site().unwrap(), None, "shown once");
+        assert_eq!(read_secret(&file).unwrap(), shown);
+        let names: Vec<_> = fs::read_dir(&state).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["repository-password"], "no other copy");
+
+        // a file that others can read is not taken for the password, and is not replaced
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(site.take_from_site(), Err(NotTaken::Own(_))));
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{shown}\n"));
+    }
+
+    #[test]
+    fn each_use_asks_pledge_anew_and_pins_the_host_key_of_that_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let pledge = Model::new(Ok(answer()));
+        let site = site(&state, &pledge);
+        assert!(site.link().err().unwrap().detail.contains("target-from-site"), "no password yet");
+        site.take_from_site().unwrap();
+        let link = site.link().ok().unwrap();
+        assert_eq!((link.host.as_str(), link.port, link.user.as_str()), ("127.0.0.1", 1, "kim"));
+        let pinned = || fs::read_to_string(state.join("known_hosts")).unwrap();
+        assert_eq!(pinned(), format!("[127.0.0.1]:1 {}\n", answer().host_key));
+        // whatever was written into the file in between is not what the next use trusts
+        fs::write(state.join("known_hosts"), "someone else's line\n").unwrap();
+        pledge.says(Ok(Answer { host: "backup.example".to_owned(), port: 22, ..answer() }));
+        assert_eq!(site.link().ok().unwrap().host, "backup.example");
+        assert_eq!(pinned(), format!("backup.example {}\n", answer().host_key));
+
+        for (without, cause) in [
+            (Without::NoBackup, Cause::NoBackup),
+            (Without::Unavailable, Cause::Unavailable),
+            (Without::NotAdmitted, Cause::Refused),
+            (Without::Unreachable, Cause::PledgeUnreachable),
+        ] {
+            pledge.says(Err(without));
+            let failure = site.link().err().unwrap();
+            assert_eq!((failure.outcome, failure.cause), (Outcome::Failed, Some(cause)));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_could_say_more_than_its_values_is_not_used() {
+        assert!(answer().usable());
+        let key = answer().host_key;
+        for bad in [
+            Answer { host: "-oProxyCommand=x".to_owned(), ..answer() },
+            Answer { host: "*".to_owned(), ..answer() },
+            Answer { host: "a,b".to_owned(), ..answer() },
+            Answer { port: 0, ..answer() },
+            Answer { user: "-l".to_owned(), ..answer() },
+            Answer { user: "a@b".to_owned(), ..answer() },
+            Answer { path: "/etc".to_owned(), ..answer() },
+            Answer { path: "a/../b".to_owned(), ..answer() },
+            Answer { host_key: format!("{key}\n* {key}"), ..answer() },
+            Answer { host_key: format!("{key} comment"), ..answer() },
+            Answer { host_key: "ssh-rsa AAAA".to_owned(), ..answer() },
+        ] {
+            assert!(!bad.usable(), "{bad:?}");
+        }
+    }
+
+    /// What a pledge on `control.sock` sends back for one connection, and the command it was sent.
+    fn served(reply: Option<&str>) -> (Result<Answer, Without>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let reply = reply.map(str::to_owned);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut command = String::new();
+            BufReader::new(&stream).read_line(&mut command).unwrap();
+            if let Some(reply) = reply {
+                writeln!(stream, "{reply}").unwrap();
+            }
+            command
+        });
+        let answer = ControlSocket(socket).backup_target();
+        (answer, server.join().unwrap())
+    }
+
+    #[test]
+    fn the_control_socket_is_asked_backup_target_as_pledge_reads_it_and_its_codes_are_told_apart() {
+        let reply = |rest: &str| format!(r#"{{"schema_version":1,"type":"reply","ref":"1",{rest}}}"#);
+        let data = reply(
+            r#""result":"ok","data":{"site":"harbor","person":"kim","host":"backup.example","port":22,"user":"kim","path":"restic/kim","host_key":"ssh-ed25519 AAAA","fresh_within_hours":26,"stale_after_hours":72,"host_key_fingerprint":"SHA256:x"}"#,
+        );
+        let (got, command) = served(Some(&data));
+        let got = got.unwrap();
+        assert_eq!((got.host.as_str(), got.port, got.path.as_str()), ("backup.example", 22, "restic/kim"));
+        let command: Value = serde_json::from_str(&command).unwrap();
+        assert_eq!(
+            command,
+            serde_json::json!({"schema_version":1,"type":"command","ref":"1","name":"backup.target","args":{}})
+        );
+        for (code, without) in [
+            ("no-backup", Without::NoBackup),
+            ("unavailable", Without::Unavailable),
+            ("refused", Without::Refused),
+            ("unknown-command", Without::Refused),
+        ] {
+            let error = reply(&format!(r#""result":"error","error":"{code}""#));
+            assert_eq!(served(Some(&error)).0, Err(without), "{code}");
+        }
+        // a release's pledge drops a program it does not admit and tells it nothing
+        assert_eq!(served(None).0, Err(Without::NotAdmitted));
+        assert_eq!(served(Some("hello")).0, Err(Without::Unreachable));
+        let nobody = ControlSocket(PathBuf::from("/nonexistent/control.sock"));
+        assert_eq!(nobody.backup_target(), Err(Without::Unreachable));
+    }
+
+    #[test]
+    fn the_home_is_the_user_databases() {
+        assert!(home().is_some_and(|home| home.is_absolute()));
+    }
+}

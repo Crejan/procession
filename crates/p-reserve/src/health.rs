@@ -104,7 +104,8 @@ pub fn run(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
 
 fn health(options: &Options) -> Result<Health, String> {
     let explicit = options.config.as_path() != std::path::Path::new(DEFAULT_CONFIG);
-    let config = match Config::load(&options.config).map_err(|e| e.to_string())? {
+    let from = crate::site::Targets::of_this_system();
+    let config = match Config::load(&options.config, &from).map_err(|e| e.to_string())? {
         Some(config) => config,
         None if explicit => return Err(format!("{} does not exist", options.config.display())),
         None => Config::default(),

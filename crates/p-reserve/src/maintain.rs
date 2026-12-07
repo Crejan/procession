@@ -30,12 +30,13 @@ use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::JobKind;
 use p_reserve_core::register;
 use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source};
-use p_reserve_core::{Outcome, Pair};
+use p_reserve_core::{Cause, Outcome, Pair};
 use serde::Serialize;
 
-use crate::config::{Config, DEFAULT_CONFIG, read_secret};
+use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
-use crate::repo::{Failure, HAS_ENGINE, lock, lock_wait, plain};
+use crate::repo::{ErrorBody, Failure, HAS_ENGINE, lock, lock_wait, plain};
+use crate::site::{self, Located, Targets};
 use crate::write::Session;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -144,6 +145,11 @@ fn unix_now() -> u64 {
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    run_on(verb, args, &Targets::of_this_system(), out, err)
+}
+
+/// [`run`] on a system whose targets come from `from`.
+pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
     let options = match parse(verb, args) {
         Ok(options) => options,
         Err(message) => {
@@ -155,21 +161,17 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
         Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
     } else {
         match verb {
-            Verb::Prune => prune(&options, out),
-            Verb::Check => check(&options, out, err),
-            Verb::Verify => verify(&options, out, err),
+            Verb::Prune => prune(&options, from, out),
+            Verb::Check => check(&options, from, out, err),
+            Verb::Verify => verify(&options, from, out, err),
         }
     };
     match result {
         Ok(code) => code,
         Err(failure) => {
             if options.json {
-                #[derive(Serialize)]
-                struct Body {
-                    outcome: &'static str,
-                }
-                // the engine's own words are not forwarded to a machine reader: the outcome is the code
-                let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
+                // the engine's own words are not forwarded to a machine reader: the outcome and the cause are codes
+                let _ = emit(out, "error", ErrorBody::of(&failure));
             }
             // a lock's holder is named on stderr in either format
             if !options.json || failure.outcome == Outcome::Locked {
@@ -180,13 +182,17 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     }
 }
 
-/// The target `name` of the configuration, and its password.
-fn target_of<'a>(config: &'a Config, name: &str) -> Result<(&'a crate::config::TargetConfig, String), Failure> {
+/// The target `name` of the configuration, located, and its password.
+pub(crate) fn target_of<'a>(
+    config: &'a Config,
+    name: &str,
+) -> Result<(&'a TargetConfig, Located<'a>, String), Failure> {
     let target = config.target(name).ok_or_else(|| {
         plain(format!("no target called {:?} in the configuration", p_reserve_core::text::shown(name)))
     })?;
+    let at = config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
-    Ok((target, password))
+    Ok((target, at, password))
 }
 
 /// The pairs of `target` that the configuration declares: what a job on it that dies half-way leaves unknown.
@@ -198,19 +204,20 @@ fn io(e: std::io::Error) -> Failure {
     plain(format!("cannot write the result: {e}"))
 }
 
-fn prune(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
+fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, Failure> {
     let name = options.target.as_deref().unwrap_or_default();
-    let session = Session::open(&options.config, options.ledger.as_deref())?;
-    let (target, password) = target_of(&session.config, name)?;
+    let session = Session::open(&options.config, from, options.ledger.as_deref())?;
+    let (target, at, password) = target_of(&session.config, name)?;
     let policy = target
         .retention
         .ok_or_else(|| {
-            plain(format!("target {} declares no [target.retention]: nothing is forgotten without one", target.name))
+            let table = if *from == Targets::Configured { "target.retention" } else { "site.retention" };
+            plain(format!("target {} declares no [{table}]: nothing is forgotten without one", target.name))
         })?
         .policy();
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "prune")?;
-    let engine = crate::repo::engine(target, &password)?;
+    let engine = crate::repo::engine(&at, &password)?;
     // a dry run writes nothing, so it has no job to begin
     let marker = if options.dry_run {
         None
@@ -261,14 +268,14 @@ fn prune(options: &Options, out: &mut impl Write) -> Result<u8, Failure> {
     Ok(0)
 }
 
-fn check(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn check(options: &Options, from: &Targets, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     let name = options.target.as_deref().unwrap_or_default();
-    let session = Session::open(&options.config, options.ledger.as_deref())?;
-    let (target, password) = target_of(&session.config, name)?;
+    let session = Session::open(&options.config, from, options.ledger.as_deref())?;
+    let (target, at, password) = target_of(&session.config, name)?;
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "check")?;
     let part = check_part(target.check.and_then(|c| c.read_groups).unwrap_or(0), unix_now());
-    let engine = crate::repo::engine(target, &password)?;
+    let engine = crate::repo::engine(&at, &password)?;
     let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name));
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let result = engine.check(part);
@@ -316,7 +323,7 @@ fn check(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resul
 enum Tested {
     Verified { snapshot: String, path: String, bytes: u64 },
     Skipped(&'static str),
-    Failed(String),
+    Failed(String, Option<Cause>),
 }
 
 fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) -> Tested {
@@ -325,8 +332,8 @@ fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) ->
             .source(&pair.source)
             .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
         let open = || {
-            let (target, password) = target_of(config, &pair.target)?;
-            crate::repo::engine(target, &password)
+            let (_, at, password) = target_of(config, &pair.target)?;
+            crate::repo::engine(&at, &password)
         };
         // A dump is gone once it is stored: there is nothing live to compare with, so its own command reads it.
         let Some(dump) = &source.dump else {
@@ -344,8 +351,8 @@ fn verify_pair(config: &Config, pair: &Pair, seed: u64, err: &mut impl Write) ->
     match attempt() {
         Ok(Verdict::Verified { snapshot, path, bytes }) => Tested::Verified { snapshot, path, bytes },
         Ok(Verdict::Skipped(reason)) => Tested::Skipped(reason),
-        Ok(Verdict::Failed(reason)) => Tested::Failed(reason),
-        Err(failure) => Tested::Failed(format!("{}: {}", failure.outcome.name(), failure.detail)),
+        Ok(Verdict::Failed(reason)) => Tested::Failed(reason, None),
+        Err(failure) => Tested::Failed(format!("{}: {}", failure.outcome.name(), failure.detail), failure.cause),
     }
 }
 
@@ -363,16 +370,16 @@ fn record(file: &Path, config: &Config, done: &[(Pair, Tested)], took: Duration)
         match tested {
             Tested::Verified { .. } => run.verified += 1,
             Tested::Skipped(_) => run.skipped += 1,
-            Tested::Failed(reason) => run.failed.push((&pair.source, reason)),
+            Tested::Failed(reason, _) => run.failed.push((&pair.source, reason)),
         }
     }
     let date = register::local_date(unix_now()).ok_or("the local date cannot be told")?;
     register::append(file, &run.line(&date)).map_err(|e| e.to_string())
 }
 
-fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn verify(options: &Options, from: &Targets, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     let began = Instant::now();
-    let config = Config::load(&options.config)
+    let config = Config::load(&options.config, from)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     if config.pair.is_empty() {
@@ -385,6 +392,12 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
     for target in targets {
         lock(&mut locks, target, options.lock_wait, "verify")?;
     }
+    // A site without an answer ends the verb with pledge's code, before any pair.
+    if *from != Targets::Configured
+        && let Some(target) = config.target(site::NAME)
+    {
+        config.locate(target)?;
+    }
     // a seed that changes by the day: the next test samples another file
     let seed = unix_now() / 86_400;
     let done: Vec<(Pair, Tested)> = config
@@ -396,7 +409,7 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
             (pair, result)
         })
         .collect();
-    let failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(_)));
+    let failed = done.iter().any(|(_, r)| matches!(r, Tested::Failed(..)));
     let unproved = done.iter().any(|(_, r)| matches!(r, Tested::Skipped(_)));
     // before the report: a reader of the report that goes away does not lose the line
     let unrecorded = options.register.as_deref().and_then(|file| record(file, &config, &done, began.elapsed()).err());
@@ -424,6 +437,8 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
             bytes: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             reason: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cause: Option<&'static str>,
         }
         #[derive(Serialize)]
         struct Body<'a> {
@@ -441,6 +456,7 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
                     path: None,
                     bytes: None,
                     reason: None,
+                    cause: None,
                 };
                 match r {
                     Tested::Verified { snapshot, path, bytes } => {
@@ -454,7 +470,7 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
                         record.reason = Some(reason);
                     }
                     // the engine's own words are not forwarded to a machine reader
-                    Tested::Failed(_) => {}
+                    Tested::Failed(_, cause) => record.cause = cause.map(Cause::name),
                 }
                 record
             })
@@ -478,7 +494,7 @@ fn verify(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Resu
                     &snapshot[..snapshot.len().min(8)]
                 ),
                 Tested::Skipped(reason) => writeln!(out, "{head}: skipped ({reason})"),
-                Tested::Failed(reason) => {
+                Tested::Failed(reason, _) => {
                     let _ = writeln!(err, "preserve verify: {head}: {reason}");
                     writeln!(out, "{head}: failed")
                 }

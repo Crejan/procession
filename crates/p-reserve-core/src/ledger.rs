@@ -55,16 +55,28 @@ pub enum Cause {
     HelperNeedsFullDiskAccess,
     /// The helper refused or failed with any other code (`busy`, `snapshot-failed`, `mount-failed`, ...).
     HelperRefused,
+    /// On a Mac, pledge keeps no backup target from the site (pledge's code `no-backup`).
+    NoBackup,
+    /// pledge has a target and cannot give it (pledge's code `unavailable`), or gave one that cannot be used.
+    Unavailable,
+    /// pledge does not give preserve its target (pledge's code `refused`, or it does not admit this program).
+    Refused,
+    /// Nothing that answers as pledge is there.
+    PledgeUnreachable,
 }
 
 impl Cause {
     /// Every cause, as the ledger knows them.
-    pub const ALL: [Cause; 5] = [
+    pub const ALL: [Cause; 9] = [
         Cause::Interrupted,
         Cause::NoFullDiskAccess,
         Cause::HelperUnreachable,
         Cause::HelperNeedsFullDiskAccess,
         Cause::HelperRefused,
+        Cause::NoBackup,
+        Cause::Unavailable,
+        Cause::Refused,
+        Cause::PledgeUnreachable,
     ];
 
     pub fn name(self) -> &'static str {
@@ -74,6 +86,10 @@ impl Cause {
             Cause::HelperUnreachable => "helper-unreachable",
             Cause::HelperNeedsFullDiskAccess => "helper-needs-full-disk-access",
             Cause::HelperRefused => "helper-refused",
+            Cause::NoBackup => "no-backup",
+            Cause::Unavailable => "unavailable",
+            Cause::Refused => "refused",
+            Cause::PledgeUnreachable => "pledge-unreachable",
         }
     }
 

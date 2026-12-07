@@ -34,6 +34,7 @@ use crate::config::{Config, DEFAULT_CONFIG};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::Reading;
 use crate::repo::HAS_ENGINE;
+use crate::site::Targets;
 use daemon::{Daemon, Engine, log};
 
 const USAGE: &str = "usage: preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]\n";
@@ -79,7 +80,7 @@ fn default_socket_dir() -> Result<PathBuf, String> {
 
 /// The socket's directory: made 0700 if it is not there; if it is, it must be a directory (not a link) of this user
 /// that no one else can enter or write.
-fn prepare_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn prepare_dir(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             // SAFETY: `geteuid` has no preconditions.
@@ -155,7 +156,7 @@ pub fn run(args: &[&str]) -> u8 {
 }
 
 fn serve(options: &Options) -> Result<(), String> {
-    let config = Config::load(&options.config)
+    let config = Config::load(&options.config, &Targets::of_this_system())
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("{} does not exist", options.config.display()))?;
     config.declared()?;

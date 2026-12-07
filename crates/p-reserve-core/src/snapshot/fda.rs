@@ -73,6 +73,10 @@ pub fn explain(cause: Cause) -> Option<&'static str> {
             "the snapshot helper does not answer: it comes with the package and is started by launchd; reinstall the \
              package if it is missing",
         ),
+        Cause::NoBackup => Some("pledge keeps no backup target from the site: the site has stated no backup for you"),
+        Cause::Unavailable => Some("pledge has no backup target it can give: ask pledge, whose log says why"),
+        Cause::Refused => Some("pledge does not give preserve its backup target"),
+        Cause::PledgeUnreachable => Some("pledge does not answer: it is not running"),
         Cause::HelperRefused | Cause::Interrupted => None,
     }
 }

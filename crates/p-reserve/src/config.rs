@@ -13,6 +13,9 @@
 //! Provisional: the keys below are what `preserve health`, `snapshots`, `ls`, `restore`, `run` and `reprovision`
 //! need; `[schedule]` is what `preserve serve` keeps a schedule by. A target names its repository by `repository`,
 //! or, on an SFTP server with a pinned host key, by `[target.sftp]`.
+//!
+//! Where targets come from the site ([`Targets::Site`], a Mac), a `[[target]]` is refused: the one target is `site`,
+//! and `[site]` holds what the file may say of it, its retention and its check.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,6 +27,9 @@ use p_reserve_core::snapshot::source::Mode;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
 use p_reserve_core::{Pair, Thresholds};
 use serde::Deserialize;
+
+use crate::repo::Failure;
+use crate::site::{self, Located, Targets};
 
 pub const DEFAULT_CONFIG: &str = "/etc/p-reserve.toml";
 pub const DEFAULT_LEDGER: &str = "/var/lib/p-reserve/ledger.prom";
@@ -59,6 +65,20 @@ pub struct Config {
     pub marker_dir: Option<PathBuf>,
     /// The schedule `preserve serve` keeps for the declared pairs. Without this table it keeps none.
     pub schedule: Option<ScheduleConfig>,
+    /// `[site]`, on a Mac only.
+    pub site: Option<SiteConfig>,
+    /// Where the targets come from: not a key of the file, but the system it was loaded on.
+    #[serde(skip)]
+    pub from: Targets,
+}
+
+/// `[site]`: what the configuration says of the site's target. Where its repository is, and everything that reaches it,
+/// is pledge's answer and preserve's own.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SiteConfig {
+    pub retention: Option<RetentionConfig>,
+    pub check: Option<CheckConfig>,
 }
 
 /// The schedule and its gates. A gate that is not named is not asked.
@@ -283,6 +303,20 @@ impl RetentionConfig {
     }
 }
 
+/// The rules of a retention and a check, wherever they are written.
+fn check_keeping(retention: Option<&RetentionConfig>, check: Option<&CheckConfig>) -> Result<(), String> {
+    if let Some(retention) = retention {
+        let policy = retention.policy();
+        if policy.is_empty() || policy.has_zero() {
+            return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
+        }
+    }
+    if check.is_some_and(|check| check.read_groups == Some(0)) {
+        return Err("check.read_groups is at least 1".to_owned());
+    }
+    Ok(())
+}
+
 /// How a check of a target reads data back: `read_groups = N` splits the data into N parts and each check reads one,
 /// the next part 30 days after the last, so N checks 30 days apart read all of it.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -382,11 +416,59 @@ fn limits(own: &FreshnessConfig, base: &FreshnessConfig) -> Result<Thresholds, S
 }
 
 impl Config {
-    /// The file at `path`, checked (see the module); `None` if there is none.
-    pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
-        let Some(config) = p_ermit::settings::read_toml_optional::<Config>(path)? else { return Ok(None) };
-        config.check().map_err(|problem| ConfigError::Invalid(path.display().to_string(), problem))?;
+    /// The file at `path`, checked (see the module) for a system whose targets come from `from`; `None` if there is
+    /// none.
+    pub(crate) fn load(path: &Path, from: &Targets) -> Result<Option<Config>, ConfigError> {
+        let Some(mut config) = p_ermit::settings::read_toml_optional::<Config>(path)? else { return Ok(None) };
+        let invalid = |problem| ConfigError::Invalid(path.display().to_string(), problem);
+        config.from = from.clone();
+        config.check_origin().map_err(invalid)?;
+        config.check().map_err(invalid)?;
+        if let Targets::Site(site) = from {
+            let kept = config.site.take().unwrap_or_default();
+            config.target.push(TargetConfig {
+                name: site::NAME.to_owned(),
+                repository: None,
+                password_file: site.password_file(),
+                lock_file: None,
+                options: Default::default(),
+                sftp: None,
+                retention: kept.retention,
+                check: kept.check,
+            });
+        }
         Ok(Some(config))
+    }
+
+    /// What the file may say about targets on this system.
+    fn check_origin(&self) -> Result<(), String> {
+        match &self.from {
+            Targets::Configured if self.site.is_some() => {
+                Err("`[site]` is for a Mac, where the target comes from the site".to_owned())
+            }
+            Targets::Configured => Ok(()),
+            Targets::Site(_) if !self.target.is_empty() => {
+                Err("`[[target]]` is refused on a Mac: here a target comes from the site (its name is `site`)"
+                    .to_owned())
+            }
+            Targets::Site(_) if self.pair.iter().any(|pair| pair.target != site::NAME) => {
+                Err("a pair's target on a Mac is `site`, the site's".to_owned())
+            }
+            Targets::Site(_) => {
+                let kept = self.site.as_ref();
+                check_keeping(kept.and_then(|s| s.retention.as_ref()), kept.and_then(|s| s.check.as_ref()))
+            }
+        }
+    }
+
+    /// `target`, one of this configuration's, as it can be opened now. For the site's target pledge is asked.
+    pub(crate) fn locate<'a>(&self, target: &'a TargetConfig) -> Result<Located<'a>, Failure> {
+        self.from.locate(target)
+    }
+
+    /// Whether the target called `name` answers, for the schedule's gate; `None` where it cannot be told.
+    pub(crate) fn reachable(&self, name: &str) -> Option<bool> {
+        self.from.reachable(self.target(name)?)
     }
 
     /// Everything that can be checked without the ledger.
@@ -412,15 +494,7 @@ impl Config {
             if target.lock_file.as_ref().is_some_and(|file| !file.is_absolute()) {
                 return Err("a target's lock_file is an absolute path".to_owned());
             }
-            if let Some(retention) = &target.retention {
-                let policy = retention.policy();
-                if policy.is_empty() || policy.has_zero() {
-                    return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
-                }
-            }
-            if target.check.is_some_and(|check| check.read_groups == Some(0)) {
-                return Err("check.read_groups is at least 1".to_owned());
-            }
+            check_keeping(target.retention.as_ref(), target.check.as_ref())?;
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut dumps: Vec<&Path> = Vec::new();
@@ -495,7 +569,7 @@ impl Config {
         if idle_for.is_some_and(|d| d.is_zero()) {
             return Err("schedule.idle_for is longer than nothing; leave it out to wait for no quiet moment".to_owned());
         }
-        if schedule.reachable {
+        if schedule.reachable && self.from == Targets::Configured {
             // A gate that could never get an answer would hold every run for good.
             for pair in &self.pair {
                 if let Some(target) = self.target(&pair.target)
@@ -567,6 +641,8 @@ mod tests {
     use p_ermit::settings::SettingsError;
 
     use super::*;
+    use crate::site::model::{Model, answer};
+    use crate::site::{Answer, Without};
 
     fn write(dir: &Path, text: &str, mode: u32) -> PathBuf {
         let path = dir.join("p-reserve.toml");
@@ -579,7 +655,7 @@ mod tests {
     fn every_key_is_optional_and_a_missing_file_is_none() {
         assert_eq!(toml::from_str::<Config>("").unwrap(), Config::default());
         assert_eq!(Config::default().default_limits().unwrap(), DEFAULT_LIMITS);
-        assert!(Config::load(Path::new("/nonexistent/p-reserve.toml")).unwrap().is_none());
+        assert!(Config::load(Path::new("/nonexistent/p-reserve.toml"), &Targets::Configured).unwrap().is_none());
     }
 
     #[test]
@@ -592,7 +668,7 @@ mod tests {
              [[pair]]\nsource = \"w\"\ntarget = \"b\"\n[pair.freshness]\nfresh_within = \"8days\"\nstale_after = \"14days\"\n",
             0o644,
         );
-        let config = Config::load(&path).unwrap().unwrap();
+        let config = Config::load(&path, &Targets::Configured).unwrap().unwrap();
         let declared = config.declared().unwrap();
         assert_eq!(declared[0].0, Pair::new("a", "b"));
         assert_eq!(declared[0].1.fresh_within, Duration::from_secs(5400));
@@ -607,14 +683,17 @@ mod tests {
         for mode in [0o664, 0o646, 0o666, 0o620, 0o602] {
             let path = write(dir.path(), "x = [", mode);
             assert!(
-                matches!(Config::load(&path), Err(ConfigError::File(SettingsError::WritableByOthers { .. }))),
+                matches!(
+                    Config::load(&path, &Targets::Configured),
+                    Err(ConfigError::File(SettingsError::WritableByOthers { .. }))
+                ),
                 "{mode:o}"
             );
         }
         // the owner check is p-ermit's; a file of this user's passes it
         for mode in [0o600, 0o644, 0o400] {
             let path = write(dir.path(), "", mode);
-            assert!(Config::load(&path).unwrap().is_some(), "{mode:o}");
+            assert!(Config::load(&path, &Targets::Configured).unwrap().is_some(), "{mode:o}");
         }
     }
 
@@ -628,11 +707,17 @@ mod tests {
             "[[pair]]\nsource = \"a\"\ntarget = \"b\"\nx = 1",
         ] {
             let path = write(dir.path(), text, 0o600);
-            assert!(matches!(Config::load(&path), Err(ConfigError::File(SettingsError::Invalid(_)))), "{text}");
+            assert!(
+                matches!(Config::load(&path, &Targets::Configured), Err(ConfigError::File(SettingsError::Invalid(_)))),
+                "{text}"
+            );
         }
-        assert!(matches!(Config::load(dir.path()), Err(ConfigError::File(SettingsError::NotARegularFile(_)))));
+        assert!(matches!(
+            Config::load(dir.path(), &Targets::Configured),
+            Err(ConfigError::File(SettingsError::NotARegularFile(_)))
+        ));
         let big = write(dir.path(), &"#".repeat(p_ermit::settings::DEFAULT_MAX_BYTES as usize + 1), 0o600);
-        assert!(matches!(Config::load(&big), Err(ConfigError::File(SettingsError::TooLarge(_)))));
+        assert!(matches!(Config::load(&big, &Targets::Configured), Err(ConfigError::File(SettingsError::TooLarge(_)))));
     }
 
     #[test]
@@ -647,22 +732,22 @@ mod tests {
             format!("[[target]]\nname = \"a\"\nrepository = \"{secret}\"\npassword_file = 5"),
         ] {
             let path = write(dir.path(), &text, 0o600);
-            let err = Config::load(&path).unwrap_err().to_string();
+            let err = Config::load(&path, &Targets::Configured).unwrap_err().to_string();
             assert!(!err.contains(secret), "{err}");
         }
         // a key's name may appear (it tells a person which to remove); a value never does
         let path = write(dir.path(), &format!("ledger = \"{secret}\"\nmetric_prefix = 3"), 0o600);
-        assert!(!Config::load(&path).unwrap_err().to_string().contains(secret));
+        assert!(!Config::load(&path, &Targets::Configured).unwrap_err().to_string().contains(secret));
         // the one exception, by the designer's rule: a refused name is shown, with the rule
         let path = write(dir.path(), "[[pair]]\nsource = \"Home\"\ntarget = \"b\"\n", 0o600);
-        let err = Config::load(&path).unwrap_err().to_string();
+        let err = Config::load(&path, &Targets::Configured).unwrap_err().to_string();
         assert!(err.contains("\"Home\"") && err.contains(NAME_RULE), "{err}");
     }
 
     #[test]
     fn sources_are_named_by_the_rule_and_are_absolute_directories_and_the_marker_directory_defaults_to_the_ledgers() {
         let dir = tempfile::tempdir().unwrap();
-        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
         let ok = load("ledger = \"/x/l.prom\"\n[[source]]\nname = \"home\"\npath = \"/Users/a\"\n").unwrap().unwrap();
         assert_eq!(ok.source("home").unwrap().root(), Path::new("/Users/a"));
         assert_eq!(ok.marker_dir(), Path::new("/x/markers"));
@@ -685,7 +770,7 @@ mod tests {
     #[test]
     fn a_hosts_file_with_a_whole_dump_table_loads_and_a_source_is_a_tree_or_a_dump_that_can_be_run() {
         let dir = tempfile::tempdir().unwrap();
-        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
         // the keys fundament renders, as the SPEC shows them
         let dump = "[[source]]\nname = \"chat\"\n[source.dump]\ncommand = [\"fundament-zulip-dump\"]\ndirectory = true\n\
                     path = \"/var/lib/fundament/dumps/chat.dump\"\n\
@@ -725,7 +810,7 @@ mod tests {
     #[test]
     fn a_schedule_has_defaults_every_gate_off_and_refuses_what_could_never_run() {
         let dir = tempfile::tempdir().unwrap();
-        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
         assert_eq!(load("").unwrap().unwrap().policy().unwrap(), None);
         let plain = load("[schedule]\n").unwrap().unwrap().policy().unwrap().unwrap();
         assert_eq!((plain.every, plain.max_age), (DEFAULT_EVERY, 2 * DEFAULT_EVERY));
@@ -752,7 +837,7 @@ mod tests {
     #[test]
     fn a_target_names_its_repository_one_way_and_the_target_gate_asks_an_sftp_server_at_its_port() {
         let dir = tempfile::tempdir().unwrap();
-        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600));
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
         let target = "[[target]]\nname = \"t\"\npassword_file = \"/p\"\n";
         let sftp = |port: u16| {
             format!(
@@ -781,6 +866,57 @@ mod tests {
         assert_eq!(config.target("t").unwrap().reachable(), Some(true));
         drop(listener);
         assert_eq!(config.target("t").unwrap().reachable(), Some(false));
+    }
+
+    #[test]
+    fn mac_configuration_names_no_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let mac = Model::new(Ok(answer())).mac(&state, Path::new("/run/agent.sock"));
+        let load = |text: &str, from: &Targets| Config::load(&write(dir.path(), text, 0o600), from);
+        let source = "[[source]]\nname = \"home\"\npath = \"/Users/a\"\n";
+        let pair = "[[pair]]\nsource = \"home\"\ntarget = \"site\"\n";
+        let local = "[[target]]\nname = \"site\"\nrepository = \"/Volumes/x\"\npassword_file = \"/p\"\n";
+        let sftp = "[[target]]\nname = \"t\"\npassword_file = \"/p\"\n[target.sftp]\nhost = \"h\"\nuser = \"u\"\n\
+                    path = \"r\"\nknown_hosts = \"/k\"\nidentity = \"/i\"\n";
+        for bad in [local, sftp] {
+            let refused = load(&format!("{source}{pair}{bad}"), &mac).unwrap_err().to_string();
+            assert!(refused.contains("comes from the site"), "{refused}");
+        }
+        for bad in ["[[pair]]\nsource = \"home\"\ntarget = \"disk\"\n", "[site]\nrepository = \"/x\"\n"] {
+            assert!(load(&format!("{source}{bad}"), &mac).is_err(), "{bad}");
+        }
+        assert!(load("[site.retention]\nkeep_daily = 0\n", &mac).is_err());
+
+        // the one target is the site's: nothing of where it is, its password at preserve's own place
+        let kept = "[schedule]\nreachable = true\n[site.retention]\nkeep_daily = 7\n[site.check]\nread_groups = 4\n";
+        let config = load(&format!("{source}{pair}{kept}"), &mac).unwrap().unwrap();
+        assert!(config.policy().unwrap().unwrap().reachable);
+        let [site] = config.target.as_slice() else { panic!("{:?}", config.target) };
+        assert_eq!((site.name.as_str(), &site.password_file), ("site", &state.join("repository-password")));
+        assert!(site.repository.is_none() && site.sftp.is_none() && site.options.is_empty());
+        assert_eq!(site.retention.unwrap().keep_daily, Some(7));
+        assert_eq!(site.check.unwrap().read_groups, Some(4));
+
+        // Linux is as it was
+        assert!(load(&format!("{source}{local}"), &Targets::Configured).is_ok());
+        assert!(load("[site]\n", &Targets::Configured).is_err());
+    }
+
+    #[test]
+    fn on_a_mac_the_target_gate_asks_the_server_that_pledge_names_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pledge = Model::new(Ok(Answer { port, ..answer() }));
+        let mac = pledge.mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
+        let config = Config::load(&write(dir.path(), "", 0o600), &mac).unwrap().unwrap();
+        assert_eq!(config.reachable("site"), Some(true));
+        drop(listener);
+        assert_eq!(config.reachable("site"), Some(false));
+        pledge.says(Err(Without::NoBackup));
+        assert_eq!(config.reachable("site"), None, "without an answer it cannot be told, and the gate waits");
+        assert_eq!(pledge.asked(), 3, "no value is kept");
     }
 
     #[test]

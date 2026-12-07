@@ -41,7 +41,8 @@ struct Instance<'a> {
 }
 
 fn failed(source: &str, why: &InstanceError) -> Failure {
-    Failure { outcome: why.outcome(), detail: p_reserve_core::text::for_log(&format!("{source}: {why}")) }
+    let detail = p_reserve_core::text::for_log(&format!("{source}: {why}"));
+    Failure { outcome: why.outcome(), detail, cause: None }
 }
 
 /// The declared pairs of `target` that nothing on this host shows to have backed up, each with what is missing: a dump
@@ -111,7 +112,7 @@ pub(crate) fn provision<'a>(
     // A target without a declared pair has nothing that shows this host ever used it.
     let established = missing.is_empty() && config.pair.iter().any(|p| p.target == target.name);
 
-    let repository = match crate::write::look(target, password) {
+    let repository = match crate::write::look(&config.locate(target)?, password) {
         Ok(repository) => repository,
         Err((failure, true)) if established => {
             warn(err, &failure);
@@ -126,7 +127,8 @@ pub(crate) fn provision<'a>(
     let mut opened: Option<Box<OpenedEngine>> = None;
     let mut snapshots: Vec<Snapshot> = Vec::new();
     if repository == "exists" && !instances.is_empty() {
-        let listed = engine(target, password).and_then(|engine| {
+        let at = config.locate(target)?;
+        let listed = engine(&at, password).and_then(|engine| {
             let snapshots = engine.snapshots()?;
             Ok((engine, snapshots))
         });
@@ -167,7 +169,7 @@ pub(crate) fn provision<'a>(
                 // A load may outlast a connection, so each restore has one of its own.
                 let engine = match opened.take() {
                     Some(engine) => engine,
-                    None => engine(target, password)?,
+                    None => engine(&config.locate(target)?, password)?,
                 };
                 let how = Restore { staging, stop: i.dump.stop.as_deref(), load, guard: &i.dump.guard };
                 let note = instance::restore(engine, snapshot, &how).map_err(|why| failed(name, &why))?;
@@ -177,7 +179,9 @@ pub(crate) fn provision<'a>(
                 "restored"
             }
             // refused above
-            (true, Some(_), ..) => return Err(Failure { outcome: Outcome::NotRun, detail: name.to_owned() }),
+            (true, Some(_), ..) => {
+                return Err(Failure { outcome: Outcome::NotRun, detail: name.to_owned(), cause: None });
+            }
         };
         dumps.push(DumpRecord { source: name, state, seed: !i.fresh && latest.is_none() });
     }

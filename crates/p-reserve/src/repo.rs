@@ -16,14 +16,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use p_reserve_core::Outcome;
 use p_reserve_core::engine::{Engine, EngineError, Node, NodeKind, RestoreSummary, Snapshot};
 use p_reserve_core::lock::{LockError, Locks};
+use p_reserve_core::{Cause, Outcome};
 use serde::Serialize;
 
 use crate::config::{Config, DEFAULT_CONFIG, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::owner::{self, Reading};
+#[cfg(feature = "engine-rustic")]
+use crate::site::Link;
+use crate::site::{Located, Targets};
 
 const SCHEMA_VERSION: u32 = 1;
 /// The exit code of a verb that did not get a target's lock (`EX_TEMPFAIL`, which fundament's units read).
@@ -197,20 +200,21 @@ fn emit<T: Serialize>(out: &mut impl Write, kind: &'static str, body: T) -> std:
     writeln!(out)
 }
 
-/// Why a verb did not finish: the outcome, in words for a log.
+/// Why a verb did not finish: the outcome, in words for a log, and the cause where the outcome does not say it.
 pub(crate) struct Failure {
     pub(crate) outcome: Outcome,
     pub(crate) detail: String,
+    pub(crate) cause: Option<Cause>,
 }
 
 impl From<EngineError> for Failure {
     fn from(e: EngineError) -> Failure {
-        Failure { outcome: e.outcome, detail: e.detail }
+        Failure { outcome: e.outcome, detail: e.detail, cause: None }
     }
 }
 
 pub(crate) fn plain(detail: impl Into<String>) -> Failure {
-    Failure { outcome: Outcome::NotRun, detail: p_reserve_core::text::for_log(&detail.into()) }
+    Failure { outcome: Outcome::NotRun, detail: p_reserve_core::text::for_log(&detail.into()), cause: None }
 }
 
 impl Failure {
@@ -224,7 +228,21 @@ impl From<LockError> for Failure {
     fn from(e: LockError) -> Failure {
         let outcome = if matches!(e, LockError::Busy { .. }) { Outcome::Locked } else { Outcome::NotRun };
         // what comes from outside is escaped in the error already
-        Failure { outcome, detail: e.to_string() }
+        Failure { outcome, detail: e.to_string(), cause: None }
+    }
+}
+
+/// The body of the `error` record of a verb.
+#[derive(Serialize)]
+pub(crate) struct ErrorBody {
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
+}
+
+impl ErrorBody {
+    pub(crate) fn of(failure: &Failure) -> ErrorBody {
+        ErrorBody { outcome: failure.outcome.name(), cause: failure.cause.map(Cause::name) }
     }
 }
 
@@ -248,13 +266,30 @@ pub(crate) type OpenedEngine = dyn Engine + Send + Sync;
 /// Whether this build can read a repository at all.
 pub const HAS_ENGINE: bool = cfg!(feature = "engine-rustic");
 
+/// The repository of a target, located just before ([`Config::locate`]), opened.
 #[cfg(feature = "engine-rustic")]
-pub(crate) fn engine(target: &crate::config::TargetConfig, password: &str) -> Result<Box<OpenedEngine>, Failure> {
+pub(crate) fn engine(at: &Located<'_>, password: &str) -> Result<Box<OpenedEngine>, Failure> {
     use p_reserve_core::rustic::RusticEngine;
-    Ok(Box::new(match &target.sftp {
-        Some(sftp) => RusticEngine::open_sftp(&sftp_options(sftp), password)?,
-        None => RusticEngine::open(&location(target), password)?,
+    Ok(Box::new(match at {
+        Located::Site(link) => RusticEngine::open_sftp(&link_options(link), password)?,
+        Located::Configured(target) => match &target.sftp {
+            Some(sftp) => RusticEngine::open_sftp(&sftp_options(sftp), password)?,
+            None => RusticEngine::open(&location(target), password)?,
+        },
     }))
+}
+
+/// The connection of the site's target: the host key pledge named, the login by the agent's key.
+#[cfg(feature = "engine-rustic")]
+pub(crate) fn link_options(link: &Link) -> p_reserve_core::sftp::SftpOptions {
+    p_reserve_core::sftp::SftpOptions::through_agent(
+        &link.host,
+        link.port,
+        &link.user,
+        &link.path,
+        &link.known_hosts,
+        &link.agent_socket,
+    )
 }
 
 /// Where the backend of a target that is not `[target.sftp]` is.
@@ -277,7 +312,7 @@ pub(crate) fn sftp_options(sftp: &crate::config::SftpConfig) -> p_reserve_core::
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-pub(crate) fn engine(_target: &crate::config::TargetConfig, _password: &str) -> Result<Box<OpenedEngine>, Failure> {
+pub(crate) fn engine(_at: &Located<'_>, _password: &str) -> Result<Box<OpenedEngine>, Failure> {
     Err(plain("this build has no repository engine (built without the engine-rustic feature)"))
 }
 
@@ -311,24 +346,38 @@ fn consent(verb: Verb, target: &str, reading: &Reading, engine: bool) -> Result<
 fn open(
     verb: Verb,
     options: &Options,
+    from: &Targets,
     reading: &Reading,
     built: bool,
 ) -> Result<(String, Locks, Box<OpenedEngine>), Failure> {
-    let config = Config::load(&options.config)
+    let config = Config::load(&options.config, from)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     let name = &options.positional[0];
     let target = config.target(name).ok_or_else(|| plain(format!("no target called {name:?} in the configuration")))?;
     // Before the password is read and before the lock is taken, so that a person who is slow holds up no backup.
     consent(verb, name, reading, built)?;
+    let at = config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, verb.name())?;
-    Ok((name.clone(), locks, engine(target, &password)?))
+    Ok((name.clone(), locks, engine(&at, &password)?))
 }
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    run_on(verb, args, &Targets::of_this_system(), &Reading::of_this_system(), out, err)
+}
+
+/// [`run`] on a system whose targets come from `from` and where `reading` is what handing out contents takes.
+pub(crate) fn run_on(
+    verb: Verb,
+    args: &[&str],
+    from: &Targets,
+    reading: &Reading,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     let options = match parse(verb, args) {
         Ok(options) => options,
         Err(message) => {
@@ -336,16 +385,12 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
             return EXIT_USAGE;
         }
     };
-    match execute(verb, &options, &Reading::of_this_system(), HAS_ENGINE, out) {
+    match execute(verb, &options, from, reading, HAS_ENGINE, out) {
         Ok(()) => 0,
         Err(failure) => {
             if options.json {
-                #[derive(Serialize)]
-                struct Body {
-                    outcome: &'static str,
-                }
-                // the engine's own words are not forwarded to a machine reader: the outcome is the code
-                let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
+                // the engine's own words are not forwarded to a machine reader: the outcome and the cause are codes
+                let _ = emit(out, "error", ErrorBody::of(&failure));
             }
             // a lock's holder is named on stderr in either format
             if !options.json || failure.outcome == Outcome::Locked {
@@ -356,10 +401,18 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     }
 }
 
-/// `reading` is what this system takes to hand out contents, `built` whether this build has an engine at all.
-fn execute(verb: Verb, options: &Options, reading: &Reading, built: bool, out: &mut impl Write) -> Result<(), Failure> {
+/// `from` is where this system's targets come from, `reading` what it takes to hand out contents, `built` whether
+/// this build has an engine at all.
+fn execute(
+    verb: Verb,
+    options: &Options,
+    from: &Targets,
+    reading: &Reading,
+    built: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
     let io = |e: std::io::Error| plain(format!("cannot write the result: {e}"));
-    let (target, _locks, engine) = open(verb, options, reading, built)?;
+    let (target, _locks, engine) = open(verb, options, from, reading, built)?;
     match verb {
         Verb::Snapshots => {
             let snapshots = engine.snapshots()?;
@@ -507,7 +560,7 @@ mod tests {
             let args = [args, &["--config", config.to_str().unwrap()]].concat();
             let options = parse(verb, &args).unwrap();
             let mut out = Vec::new();
-            let failure = execute(verb, &options, reading, true, &mut out).unwrap_err();
+            let failure = execute(verb, &options, &Targets::Configured, reading, true, &mut out).unwrap_err();
             assert!(out.is_empty());
             failure.detail
         };

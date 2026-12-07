@@ -25,7 +25,7 @@ use p_reserve_core::platform::Platform;
 use p_reserve_core::schedule::{Due, Hold, Policy};
 use p_reserve_core::snapshot::fda::Access;
 use p_reserve_core::snapshot::machine::Machine as SnapshotMachine;
-use p_reserve_core::{Ledger, Pair};
+use p_reserve_core::{Cause, Ledger, Pair};
 use serde_json::{Value, json};
 
 use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Topic};
@@ -33,6 +33,7 @@ use crate::config::Config;
 use crate::health::assess_declared;
 use crate::owner::{DEADLINE, Reading, Yes};
 use crate::repo::{Failure, OpenedEngine};
+use crate::site::Targets;
 use crate::write::Stopped;
 
 mod browse;
@@ -60,15 +61,6 @@ pub trait Runner: Send + Sync {
     fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure>;
 }
 
-/// The target `name` of the configuration and its password.
-fn secret_of<'a>(config: &'a Config, name: &str) -> Result<(&'a crate::config::TargetConfig, String), Failure> {
-    let target = config
-        .target(name)
-        .ok_or_else(|| crate::repo::plain(format!("no target called {name:?} in the configuration")))?;
-    let password = crate::config::read_secret(&target.password_file).map_err(|e| crate::repo::plain(e.to_string()))?;
-    Ok((target, password))
-}
-
 /// The real runner: the commands' own functions.
 pub struct Engine {
     /// The machine, asked anew for each backup: the daemon runs for weeks, and Full Disk Access can change under it.
@@ -89,13 +81,13 @@ impl Runner for Engine {
     }
 
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure> {
-        let (target, password) = secret_of(config, target)?;
-        crate::write::initialise(target, &password)
+        let (_, at, password) = crate::maintain::target_of(config, target)?;
+        crate::write::initialise(&at, &password)
     }
 
     fn open(&self, config: &Config, target: &str) -> Result<Arc<OpenedEngine>, Failure> {
-        let (target, password) = secret_of(config, target)?;
-        Ok(Arc::from(crate::repo::engine(target, &password)?))
+        let (_, at, password) = crate::maintain::target_of(config, target)?;
+        Ok(Arc::from(crate::repo::engine(&at, &password)?))
     }
 }
 
@@ -134,6 +126,8 @@ struct JobRecord {
     snapshot: Option<String>,
     /// For a reprovision: `initialised` or `exists`.
     repository: Option<&'static str>,
+    /// Why a job that stored or made nothing failed, where its outcome does not say it.
+    cause: Option<&'static str>,
     cancel_requested: bool,
     /// The engine has been started: a cancel after that cannot stop it.
     engine_started: bool,
@@ -173,6 +167,9 @@ impl JobRecord {
         }
         if let Some(repository) = self.repository {
             put("repository", json!(repository));
+        }
+        if let Some(cause) = self.cause {
+            put("cause", json!(cause));
         }
         if self.cancel_late {
             put("cancel_late", json!(true));
@@ -391,12 +388,21 @@ enum Finish {
         unreadable: u64,
         snapshot: Option<String>,
         repository: Option<&'static str>,
+        cause: Option<&'static str>,
     },
 }
 
 impl Finish {
     fn failed() -> Finish {
-        Finish::Ended { outcome: "failed", bytes: 0, files: 0, unreadable: 0, snapshot: None, repository: None }
+        Finish::Ended {
+            outcome: "failed",
+            bytes: 0,
+            files: 0,
+            unreadable: 0,
+            snapshot: None,
+            repository: None,
+            cause: None,
+        }
     }
 }
 
@@ -447,6 +453,9 @@ impl Daemon {
         }
         if engine && matches!(reading, Reading::Asks(_)) {
             can.push("questions");
+        }
+        if engine && matches!(config.from, Targets::Site(_)) {
+            can.push("target-from-site");
         }
         let opening = config.target.iter().map(|t| (t.name.clone(), Mutex::new(()))).collect();
         Daemon {
@@ -549,7 +558,7 @@ impl Daemon {
             Due::Now { forced } => forced,
         };
         let mut holds =
-            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config.target(&pair.target)?.reachable());
+            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config.reachable(&pair.target));
         if holds.is_empty() {
             match self.start_job(Plan::Backup(pair.clone()), None) {
                 Ok(_) => return Some(Stand::Running),
@@ -726,6 +735,9 @@ impl Daemon {
             }
             Request::Decline { question } => self.decline(conn, &id, &question),
             Request::Browse(_) => self.queue_read(conn, &id, request),
+            // pledge may take its time, so this too is not done beside the reader of the socket.
+            Request::FromSite if self.can.contains(&"target-from-site") => self.queue_read(conn, &id, request),
+            Request::FromSite => self.refuse(conn, Some(&id), Code::Unsupported, None),
             Request::Unserved(_) => self.refuse(conn, Some(&id), Code::Unsupported, None),
         }
     }
@@ -892,6 +904,7 @@ impl Daemon {
             unreadable: 0,
             snapshot: None,
             repository: None,
+            cause: None,
             cancel_requested: false,
             engine_started: false,
             cancel_late: false,
@@ -990,6 +1003,7 @@ impl Daemon {
                         unreadable: run.unreadable,
                         snapshot,
                         repository: None,
+                        cause: run.cause.map(Cause::name),
                     },
                 );
             }
@@ -999,16 +1013,16 @@ impl Daemon {
                 if let Err(e) = marker.end() {
                     log(&format!("a marker could not be removed: {}", p_reserve_core::text::for_log(&e.to_string())));
                 }
-                let (outcome, repository) = match result {
-                    Ok(state) => ("ok", Some(state)),
+                let (outcome, repository, cause) = match result {
+                    Ok(state) => ("ok", Some(state), None),
                     Err(failure) => {
                         log(&format!("reprovision {target}: {}", failure.detail));
-                        (failure.outcome.name(), None)
+                        (failure.outcome.name(), None, failure.cause.map(Cause::name))
                     }
                 };
                 self.finish(
                     id,
-                    Finish::Ended { outcome, bytes: 0, files: 0, unreadable: 0, snapshot: None, repository },
+                    Finish::Ended { outcome, bytes: 0, files: 0, unreadable: 0, snapshot: None, repository, cause },
                 );
             }
         }
@@ -1051,7 +1065,8 @@ impl Daemon {
         let job = &mut state.jobs[i];
         match how {
             Finish::Cancelled => job.outcome = Some("cancelled"),
-            Finish::Ended { outcome, bytes, files, unreadable, snapshot, repository } => {
+            Finish::Ended { outcome, bytes, files, unreadable, snapshot, repository, cause } => {
+                job.cause = cause;
                 job.outcome = Some(outcome);
                 job.bytes = bytes;
                 job.files = files;
@@ -1397,6 +1412,64 @@ mod tests {
     fn accepted(reply: &Value) -> String {
         assert_eq!(reply["result"]["accepted"], true, "{reply}");
         reply["result"]["job"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn on_a_mac_the_daemon_takes_the_target_from_pledge_and_gives_the_new_password_in_one_answer() {
+        use crate::site::model::{Model, answer};
+        use crate::site::{Targets, Without};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pledge = Model::new(Err(Without::NoBackup));
+        let mac: Targets = pledge.mac(&root.join("support"), &root.join("agent.sock"));
+        let file = root.join("p-reserve.toml");
+        let text = format!(
+            "ledger = \"{}\"\n[[source]]\nname = \"home\"\npath = \"{}\"\n[[pair]]\nsource = \"home\"\n\
+             target = \"site\"\n",
+            root.join("state/ledger.prom").display(),
+            root.display(),
+        );
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let config = Config::load(&file, &mac).unwrap().unwrap();
+        let books = crate::write::open_books(&config, None).ok().unwrap();
+        // the real runner, so that a job and a read go the way they go in `preserve serve`
+        let runner = Engine { machine: SnapshotMachine::system };
+        let daemon = Arc::new(Daemon::new(config, books, Arc::new(runner), true, Reading::Free));
+        let mut client = Client::new(&daemon);
+        let status = client.request_of("status")["result"].clone();
+        assert!(status["can"].as_array().unwrap().contains(&json!("target-from-site")), "{status}");
+        assert_eq!(status["targets"], json!([{"name": "site", "open": false}]));
+
+        for (without, code) in
+            [(Without::NoBackup, "no-backup"), (Without::NotAdmitted, "unsupported"), (Without::Unreachable, "failed")]
+        {
+            pledge.says(Err(without));
+            assert_eq!(client.request_of("target.from-site")["code"], code);
+            let listed = client.ask(r#"{"schema_version":1,"type":"snapshots","id":"2","target":"site"}"#);
+            assert_eq!(listed["code"], code, "{listed}");
+        }
+        // pledge's no says nothing about the server
+        assert_eq!(client.request_of("targets")["result"]["targets"], json!([{"name": "site", "open": false}]));
+        pledge.says(Err(Without::NoBackup));
+        let backup =
+            accepted(&client.ask(r#"{"schema_version":1,"type":"backup","id":"3","source":"home","target":"site"}"#));
+        let backup = client.wait_finished(&backup);
+        assert_eq!((&backup["outcome"], &backup["cause"]), (&json!("failed"), &json!("no-backup")));
+        let made = accepted(&client.ask(r#"{"schema_version":1,"type":"reprovision","id":"4","target":"site"}"#));
+        let made = client.wait_finished(&made);
+        assert_eq!((&made["outcome"], &made["cause"]), (&json!("failed"), &json!("no-backup")));
+        assert!(!root.join("support/repository-password").exists());
+
+        pledge.says(Ok(answer()));
+        let first = client.request_of("target.from-site")["result"].clone();
+        let password = std::fs::read_to_string(root.join("support/repository-password")).unwrap();
+        assert_eq!(first, json!({"target": "site", "password": password.trim_end()}));
+        assert_eq!(client.request_of("target.from-site")["result"], json!({"target": "site"}));
+        // a request that tries to carry a value of a target is no request of this protocol
+        let carried = client.ask(r#"{"schema_version":1,"type":"target.from-site","id":"5","host":"h"}"#);
+        assert_eq!(carried["code"], "bad-request");
     }
 
     #[test]

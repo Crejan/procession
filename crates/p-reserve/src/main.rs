@@ -10,6 +10,9 @@ mod maintain;
 mod owner;
 mod repo;
 mod serve;
+mod site;
+#[cfg(all(test, feature = "engine-tests"))]
+mod site_tests;
 mod write;
 
 use std::process::ExitCode;
@@ -45,6 +48,11 @@ const VERBS: &[Verb] = &[
         summary: "make a repository only when it is proven absent, and restore or bootstrap a fresh dump source",
         implemented: repo::HAS_ENGINE,
     },
+    Verb {
+        name: "target-from-site",
+        summary: "on a Mac: take the site's backup target; its repository password is made and shown once",
+        implemented: true,
+    },
 ];
 
 const SCHEMA_VERSION: u32 = 1;
@@ -52,7 +60,7 @@ const SCHEMA_VERSION: u32 = 1;
 fn usage() -> String {
     let mut text = String::from("usage: preserve <verb> [args]\n       preserve catalog [--format json]\n\nverbs:\n");
     for verb in VERBS {
-        text.push_str(&format!("  {:<10} {}\n", verb.name, verb.summary));
+        text.push_str(&format!("  {:<16} {}\n", verb.name, verb.summary));
     }
     text
 }
@@ -116,6 +124,12 @@ fn main() -> ExitCode {
         ["check", rest @ ..] => run_maintain(maintain::Verb::Check, rest),
         ["verify", rest @ ..] => run_maintain(maintain::Verb::Verify, rest),
         ["serve", rest @ ..] => ExitCode::from(serve::run(rest)),
+        ["target-from-site", rest @ ..] => ExitCode::from(site::run(
+            rest,
+            &site::Targets::of_this_system(),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        )),
         [verb, ..] if VERBS.iter().any(|known| known.name == *verb) => {
             eprintln!("preserve {verb}: not implemented yet");
             ExitCode::from(health::EXIT_USAGE)

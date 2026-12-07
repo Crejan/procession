@@ -32,7 +32,8 @@ use serde::Serialize;
 use crate::config::{Config, DEFAULT_CONFIG, DumpConfig, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::instances::{DumpRecord, Provisioned};
-use crate::repo::{EXIT_LOCKED, Failure, HAS_ENGINE, lock, lock_wait, plain};
+use crate::repo::{EXIT_LOCKED, ErrorBody, Failure, HAS_ENGINE, lock, lock_wait, plain};
+use crate::site::{Located, Targets};
 
 const SCHEMA_VERSION: u32 = 1;
 /// The exit code of a run whose worst pair stored a snapshot with files it could not read.
@@ -154,8 +155,12 @@ pub(crate) struct Session {
 impl Session {
     /// Load the configuration, make sure the ledger can be written before anything is backed up, and turn the
     /// markers of jobs that never ended into `interrupted` entries.
-    pub(crate) fn open(config: &std::path::Path, ledger: Option<&std::path::Path>) -> Result<Session, Failure> {
-        let config = Config::load(config)
+    pub(crate) fn open(
+        config: &std::path::Path,
+        from: &Targets,
+        ledger: Option<&std::path::Path>,
+    ) -> Result<Session, Failure> {
+        let config = Config::load(config, from)
             .map_err(|e| plain(e.to_string()))?
             .ok_or_else(|| plain(format!("{} does not exist", config.display())))?;
         let books = open_books(&config, ledger)?;
@@ -212,24 +217,30 @@ pub(crate) struct Stopped {
 
 impl From<Failure> for Stopped {
     fn from(failure: Failure) -> Stopped {
-        Stopped { run: Run::ended(failure.outcome), detail: failure.detail }
+        Stopped { run: Run { cause: failure.cause, ..Run::ended(failure.outcome) }, detail: failure.detail }
     }
 }
 
 /// Dump a source and store the dump, tagged with the source's name, under its own path; once it is stored it is
 /// removed. A dump that could not be stored stays until the next run removes it.
-fn back_up_dump(name: &str, dump: &DumpConfig, target: &TargetConfig, password: &str) -> Result<Backed, Stopped> {
+fn back_up_dump(
+    config: &Config,
+    name: &str,
+    dump: &DumpConfig,
+    target: &TargetConfig,
+    password: &str,
+) -> Result<Backed, Stopped> {
     // Nothing is dumped for a repository that cannot be opened. The engine of this look is dropped: a dump may take
     // long, and what stores it opens the repository again, with a fresh connection and index.
-    drop(crate::repo::engine(target, password)?);
-    let dumped = dump::take(&Dump {
-        command: &dump.command,
-        directory: dump.directory,
-        path: &dump.path,
-        guard: &dump.guard,
-    })
-    .map_err(|why| Failure { outcome: Outcome::Failed, detail: p_reserve_core::text::for_log(&why.to_string()) })?;
-    let engine = crate::repo::engine(target, password)?;
+    drop(crate::repo::engine(&config.locate(target)?, password)?);
+    let dumped =
+        dump::take(&Dump { command: &dump.command, directory: dump.directory, path: &dump.path, guard: &dump.guard })
+            .map_err(|why| Failure {
+            outcome: Outcome::Failed,
+            detail: p_reserve_core::text::for_log(&why.to_string()),
+            cause: None,
+        })?;
+    let engine = crate::repo::engine(&config.locate(target)?, password)?;
     let tags = [name.to_owned()];
     let summary = if dump.directory { engine.backup(&dump.path, &tags) } else { engine.backup_file(&dump.path, &tags) }
         .map_err(Failure::from)?;
@@ -254,11 +265,13 @@ pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result
     let target = config
         .target(&pair.target)
         .ok_or_else(|| plain(format!("no target called {:?} in the configuration", pair.target)))?;
+    // Located first: where pledge gives no target, that is why the pair fails.
+    let at = config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     if let Some(dump) = &source.dump {
-        return back_up_dump(&source.name, dump, target, &password);
+        return back_up_dump(config, &source.name, dump, target, &password);
     }
-    let engine = crate::repo::engine(target, &password)?;
+    let engine = crate::repo::engine(&at, &password)?;
     // After the repository is open, so that the snapshot is as fresh as the backup that reads it.
     let (reading, fallback) =
         source::plan(source.root(), source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
@@ -285,6 +298,11 @@ pub(crate) fn run_words(stopped: &Stopped) -> String {
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    run_on(verb, args, &Targets::of_this_system(), out, err)
+}
+
+/// [`run`] on a system whose targets come from `from`.
+pub(crate) fn run_on(verb: Verb, args: &[&str], from: &Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
     let options = match parse(verb, args) {
         Ok(options) => options,
         Err(message) => {
@@ -293,19 +311,15 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
         }
     };
     let result = match verb {
-        Verb::Run => backups(&options, &Machine::system(), out, err),
-        Verb::Reprovision => reprovision(&options, out, err),
+        Verb::Run => backups(&options, from, &Machine::system(), out, err),
+        Verb::Reprovision => reprovision(&options, from, out, err),
     };
     match result {
         Ok(code) => code,
         Err(failure) => {
             if options.json {
-                #[derive(Serialize)]
-                struct Body {
-                    outcome: &'static str,
-                }
-                // the engine's own words are not forwarded to a machine reader: the outcome is the code
-                let _ = emit(out, "error", Body { outcome: failure.outcome.name() });
+                // the engine's own words are not forwarded to a machine reader: the outcome and the cause are codes
+                let _ = emit(out, "error", ErrorBody::of(&failure));
             }
             // A lock's holder is named on stderr in either format, and so is why a reprovision failed: a converge
             // runs it with JSON and stops on it.
@@ -317,11 +331,17 @@ pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write
     }
 }
 
-fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn backups(
+    options: &Options,
+    from: &Targets,
+    machine: &Machine,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<u8, Failure> {
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
-    let session = Session::open(&options.config, options.ledger.as_deref())?;
+    let session = Session::open(&options.config, from, options.ledger.as_deref())?;
     if session.config.pair.is_empty() {
         return Err(plain("the configuration declares no [[pair]]: there is nothing to back up"));
     }
@@ -424,40 +444,45 @@ fn backups(options: &Options, machine: &Machine, out: &mut impl Write, err: &mut
 /// Make the repository of `target` where it is proven absent: `initialised` or `exists`. A failure says with `true`
 /// that the location could not be looked at, so that nothing is known of what it holds.
 #[cfg(feature = "engine-rustic")]
-pub(crate) fn look(target: &TargetConfig, password: &str) -> Result<&'static str, (Failure, bool)> {
+pub(crate) fn look(at: &Located<'_>, password: &str) -> Result<&'static str, (Failure, bool)> {
     use p_reserve_core::rustic::{Reprovisioned, reprovision, reprovision_sftp};
-    let found = match &target.sftp {
-        Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password),
-        None => reprovision(&crate::repo::location(target), password),
+    let found = match at {
+        Located::Site(link) => reprovision_sftp(&crate::repo::link_options(link), password),
+        Located::Configured(target) => match &target.sftp {
+            Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password),
+            None => reprovision(&crate::repo::location(target), password),
+        },
     };
     match found {
         Ok(Reprovisioned::Initialised) => Ok("initialised"),
         Ok(Reprovisioned::Exists) => Ok("exists"),
-        Err(e) => Err((Failure { outcome: e.outcome, detail: e.detail }, e.unseen)),
+        Err(e) => Err((Failure { outcome: e.outcome, detail: e.detail, cause: None }, e.unseen)),
     }
 }
 
 #[cfg(not(feature = "engine-rustic"))]
-pub(crate) fn look(_target: &TargetConfig, _password: &str) -> Result<&'static str, (Failure, bool)> {
+pub(crate) fn look(_at: &Located<'_>, _password: &str) -> Result<&'static str, (Failure, bool)> {
     Err((plain("this build has no repository engine (built without the engine-rustic feature)"), false))
 }
 
 /// The repository alone, for the daemon's job: no dump source is restored over a socket.
-pub(crate) fn initialise(target: &TargetConfig, password: &str) -> Result<&'static str, Failure> {
-    look(target, password).map_err(|(failure, _)| failure)
+pub(crate) fn initialise(at: &Located<'_>, password: &str) -> Result<&'static str, Failure> {
+    look(at, password).map_err(|(failure, _)| failure)
 }
 
-fn reprovision(options: &Options, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
+fn reprovision(options: &Options, from: &Targets, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     if !HAS_ENGINE {
         return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
     }
     let name = options.target.as_deref().unwrap_or_default();
-    let session = Session::open(&options.config, options.ledger.as_deref())?;
+    let session = Session::open(&options.config, from, options.ledger.as_deref())?;
     let target = session.config.target(name).ok_or_else(|| {
         plain(format!("no target called {:?} in the configuration", p_reserve_core::text::shown(name)))
     })?;
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "reprovision")?;
+    // Asked here so that a pledge without an answer ends the verb with its code, before the password is looked for.
+    session.config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     // What shows that a tree has backed up, read before the job's marker so that a failure here leaves none.
     let ledger = session.books.load().map_err(|e| plain(e.to_string()))?;
@@ -613,7 +638,7 @@ mod snapshot_tests {
 
         fn run(&self, machine: &Machine) -> (u8, serde_json::Value) {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = match backups(&self.options, machine, &mut out, &mut err) {
+            let code = match backups(&self.options, &Targets::Configured, machine, &mut out, &mut err) {
                 Ok(code) => code,
                 Err(failure) => panic!("{}: {}", failure.outcome.name(), failure.detail),
             };

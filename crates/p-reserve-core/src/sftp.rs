@@ -15,8 +15,10 @@
 //! - no `ssh_config` is read (`-F /dev/null`), no password or keyboard
 //!   prompt can happen (`BatchMode`), nothing is forwarded;
 //! - the one identity is named (`-i`, with `IdentitiesOnly`): a key file, or
-//!   the public half of a key an agent holds, reached on `agent_socket`.
-//!   Another key of the person's `~/.ssh` is never offered.
+//!   the public half of a key an agent holds, reached on `agent_socket`; or no
+//!   file is named and the keys are those the agent on `agent_socket` offers,
+//!   for an agent that offers this program only the keys made for it. Either
+//!   way another key of the person's `~/.ssh` is never offered.
 //!
 //! The protocol is `openssh-sftp-client` over the child's pipes. The
 //! repository layout is restic's (`config`, `keys/`, `snapshots/`, `index/`,
@@ -56,8 +58,9 @@ pub struct SftpOptions {
     /// The pinned `known_hosts`: the only host keys that are trusted.
     pub known_hosts: PathBuf,
     /// The identity: a private key file, or the public half of a key the
-    /// agent on `agent_socket` holds. Never defaulted.
-    pub identity: PathBuf,
+    /// agent on `agent_socket` holds. `None`: whatever that agent offers, and
+    /// no file; then there must be an `agent_socket`. Never defaulted.
+    pub identity: Option<PathBuf>,
     /// The agent that signs. `None` is no agent at all, never the
     /// environment's `SSH_AUTH_SOCK`.
     pub agent_socket: Option<PathBuf>,
@@ -82,7 +85,7 @@ impl SftpOptions {
             user: user.into(),
             root: root.into(),
             known_hosts: known_hosts.into(),
-            identity: identity.into(),
+            identity: Some(identity.into()),
             agent_socket: None,
             ssh_program: PathBuf::from("/usr/bin/ssh"),
             connect_timeout: 20,
@@ -92,6 +95,20 @@ impl SftpOptions {
     pub fn agent_socket(mut self, socket: impl Into<PathBuf>) -> SftpOptions {
         self.agent_socket = Some(socket.into());
         self
+    }
+
+    /// A connection that names no identity file: it logs in with what the agent on `socket` offers.
+    pub fn through_agent(
+        host: impl Into<String>,
+        port: u16,
+        user: impl Into<String>,
+        root: impl Into<String>,
+        known_hosts: impl Into<PathBuf>,
+        socket: impl Into<PathBuf>,
+    ) -> SftpOptions {
+        let mut options = SftpOptions::new(host, port, user, root, known_hosts, PathBuf::new()).agent_socket(socket);
+        options.identity = None;
+        options
     }
 }
 
@@ -170,7 +187,12 @@ pub fn ssh_arguments(options: &SftpOptions) -> Result<Vec<OsString>, SftpError> 
         return Err(refuse("connect_timeout is 0"));
     }
     let known_hosts = option_path("known_hosts", &options.known_hosts)?;
-    let identity = option_path("identity", &options.identity)?;
+    let (only, identity) = match &options.identity {
+        Some(file) => ("yes", format!("IdentityFile=\"{}\"", option_path("identity", file)?)),
+        // `none` also keeps ssh from the person's default key files.
+        None if options.agent_socket.is_some() => ("no", "IdentityFile=none".to_owned()),
+        None => return Err(refuse("neither an identity nor an agent_socket")),
+    };
     let agent = match &options.agent_socket {
         Some(socket) => format!("IdentityAgent=\"{}\"", option_path("agent_socket", socket)?),
         None => "IdentityAgent=none".to_owned(),
@@ -183,9 +205,9 @@ pub fn ssh_arguments(options: &SftpOptions) -> Result<Vec<OsString>, SftpError> 
         "GlobalKnownHostsFile=/dev/null".to_owned(),
         "UpdateHostKeys=no".to_owned(),
         "VerifyHostKeyDNS=no".to_owned(),
-        "IdentitiesOnly=yes".to_owned(),
+        format!("IdentitiesOnly={only}"),
         // Not `-i`: ssh drops a `-i` file that is not there and then offers the person's default keys instead.
-        format!("IdentityFile=\"{identity}\""),
+        identity,
         agent,
         "PasswordAuthentication=no".to_owned(),
         "KbdInteractiveAuthentication=no".to_owned(),
@@ -283,7 +305,8 @@ impl SftpBackend {
     /// identity is an error here, not at the first operation.
     pub fn connect(options: &SftpOptions) -> Result<SftpBackend, SftpError> {
         let args = ssh_arguments(options)?;
-        for (what, path) in [("known_hosts", &options.known_hosts), ("identity", &options.identity)] {
+        let identity = options.identity.as_ref().map(|path| ("identity", path));
+        for (what, path) in std::iter::once(("known_hosts", &options.known_hosts)).chain(identity) {
             if !path.is_file() {
                 return Err(refuse(format!(
                     "{what} {} is not a file",
@@ -761,7 +784,7 @@ mod tests {
         refuse(&|o| o.user = "a@b".into());
         refuse(&|o| o.known_hosts = "relative/known_hosts".into());
         refuse(&|o| o.known_hosts = "/state/\"x".into());
-        refuse(&|o| o.identity = "/state/key\npub".into());
+        refuse(&|o| o.identity = Some("/state/key\npub".into()));
         refuse(&|o| o.agent_socket = Some("/run/a b\\c".into()));
         refuse(&|o| o.port = 0);
         // A path with a space is fine: it is quoted.
@@ -779,9 +802,9 @@ mod tests {
         let mut o = options();
         o.ssh_program = "/nonexistent/ssh".into();
         o.known_hosts = there.clone();
-        o.identity = dir.path().join("missing.pub");
+        o.identity = Some(dir.path().join("missing.pub"));
         assert_eq!(SftpBackend::connect(&o).expect_err("no identity").failure, SftpFailure::Options);
-        o.identity = there;
+        o.identity = Some(there);
         o.known_hosts = dir.path().join("missing");
         assert_eq!(SftpBackend::connect(&o).expect_err("no pinned file").failure, SftpFailure::Options);
     }

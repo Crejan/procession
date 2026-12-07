@@ -249,12 +249,22 @@ fn an_agent_signs_for_a_key_of_which_only_the_public_half_is_named_and_no_agent_
     fs::remove_file(server.key.with_extension("pub")).expect("remove pub");
     let repo = server.dir.path().join("repo");
     let mut options = server.options(&repo);
-    options.identity = public;
+    options.identity = Some(public);
 
     let none = SftpBackend::connect(&options).expect_err("without the agent the key cannot sign");
     assert_eq!(none.failure, SftpFailure::Auth, "{none}");
     let backend = SftpBackend::connect(&options.clone().agent_socket(&socket)).expect("through the agent");
     assert_eq!(backend.list(FileType::Config).expect("list"), Vec::<Id>::new());
+
+    // No file names the identity: the agent's keys alone log in.
+    let root = repo.to_str().expect("utf-8");
+    let through =
+        SftpOptions::through_agent("127.0.0.1", server.port, &server.user, root, &server.known_hosts, &socket);
+    let backend = SftpBackend::connect(&through).expect("with what the agent offers");
+    assert_eq!(backend.list(FileType::Config).expect("list"), Vec::<Id>::new());
+    run(Command::new("ssh-add").arg("-D").env("SSH_AUTH_SOCK", &socket));
+    let empty = SftpBackend::connect(&through).expect_err("an agent without the key");
+    assert_eq!(empty.failure, SftpFailure::Auth, "{empty}");
 }
 
 /// What the `ssh` of this machine makes of the command line, without connecting: `ssh -G` prints the effective
@@ -302,6 +312,22 @@ fn the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one() {
     assert_eq!(value("user"), ["person"], "{text}");
     assert_eq!(value("hostname"), ["backup.example"], "{text}");
     assert_eq!(value("forwardagent"), ["no"], "{text}");
+
+    let through = SftpOptions::through_agent(
+        "backup.example",
+        22,
+        "person",
+        "repo",
+        spaced.join("known_hosts"),
+        spaced.join("agent.sock"),
+    );
+    let mut args = p_reserve_core::sftp::ssh_arguments(&through).expect("arguments");
+    args.insert(0, "-G".into());
+    let out = run(Command::new("ssh").args(&args));
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let files: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("identityfile ")).collect();
+    assert_eq!(files, ["none"], "no file of the person's is offered: {text}");
+    assert!(text.lines().any(|l| l == "identitiesonly no"), "{text}");
 }
 
 #[test]
