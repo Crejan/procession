@@ -127,3 +127,13 @@ answer, with the platform as a parameter.
 - A program of the person can still break or delete the configuration, so
   that backups stop; `health` reports the pair as it ages. That only takes
   away.
+
+## Corrections
+
+- 2026-12-07: point 4 ("None sends a byte to a place a program chooses") is
+  wrong for a source with `[source.dump]`: its `scratch` and `staging` receive
+  a restored dump in `verify` and `reprovision`, and its commands run as
+  preserve (`crates/p-reserve/SPEC.md:620-679`). What follows on a Mac is the
+  draft
+  [`on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`](on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask.md),
+  proposed. The decision is unchanged.

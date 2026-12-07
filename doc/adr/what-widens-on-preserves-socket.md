@@ -271,3 +271,17 @@ property, date, commit, macOS version and result.
   here" are accepted on 2026-12-07, that one and
   [`preserves-bound-key-only-over-xpc`](preserves-bound-key-only-over-xpc.md).
   The decision is unchanged.
+- 2026-12-07: point 1, the row for `backup`, `check`, `verify` ("nothing
+  comes back but codes and counts") is wrong for two of them. `check` in text
+  output writes the engine's findings to stderr, which name files and
+  directories of a damaged repository
+  (`crates/p-reserve/src/maintain.rs:308-310`); `verify` prints the path of
+  the file of a tree it read back (`crates/p-reserve/src/maintain.rs:446-450`,
+  `:474-478`), and of a dump source restores the dump into the configured
+  `scratch` and runs the configured command on it
+  (`crates/p-reserve/SPEC.md:668-679`). The command line's `reprovision` of a
+  dump source also restores into `staging` and runs `stop` and `load`
+  (`:637-656`); the row for `reprovision` stays right for the daemon, whose job
+  makes the repository only (`:666-667`). What follows on a Mac is the draft
+  [`on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask`](../../crates/p-reserve/adr/on-a-mac-preserve-takes-no-dump-source-and-check-and-verify-ask.md),
+  proposed. The decision is unchanged.
