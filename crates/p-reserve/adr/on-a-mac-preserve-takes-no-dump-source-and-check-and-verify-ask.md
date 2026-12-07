@@ -97,8 +97,12 @@ gives the Mac its engine.
    repository (`doc/adr/what-widens-on-preserves-socket.md:121-150`, its
    point 3, same prompt, same 30 minutes for the daemon's connection; on the
    command line one yes per run). Without the yes they end `refused` and open
-   nothing. Nothing schedules them on a Mac: the schedule runs backups of the
-   declared pairs (`crates/p-reserve/SPEC.md:503-507`). The alternative, to
+   nothing. A check or a restore test the daemon runs by itself, after a
+   scheduled backup, asks nothing: no peer asks for it, and what it gives
+   (its job record, the ledger, `health`, the daemon's log) is the result,
+   counts and a cause from a fixed list of words, never a finding's text, a
+   path or a byte of a file. That condition is what lets it go without the
+   question; *works out* point 3. The alternative, to
    drop the names from their output on macOS, needs a list of the engine's
    finding texts that changes with each engine version, and leaves `check`
    without what it is for on a damaged repository. *New*; works out point 3.
