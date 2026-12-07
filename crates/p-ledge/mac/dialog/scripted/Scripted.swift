@@ -6,8 +6,11 @@ import Foundation
 enum ScriptStep: Equatable {
     /// Nobody answers: the window stays until the deadline or stop.
     case hold
-    /// The person presses the button.
+    /// The person presses the button that declines.
     case decline
+    /// The person presses the button at this place of the show's list. Not checked against the list: a test sends
+    /// a place the show did not name on purpose.
+    case choose(UInt8)
     /// The person closes the window.
     case close
     /// The program dies before the window is up.
@@ -26,6 +29,8 @@ enum ScriptStep: Equatable {
         switch word {
         case "hold": return .hold
         case "decline": return .decline
+        case _ where word.hasPrefix("choose "):
+            return UInt8(word.dropFirst(7)).map(ScriptStep.choose)
         case "close": return .close
         case "die": return .die
         case "die-shown": return .dieShown
@@ -60,6 +65,9 @@ func present(_ show: DialogShow, _ session: DialogSession) -> Never {
     case .decline:
         session.showing()
         session.end(.declined)
+    case .choose(let place):
+        session.showing()
+        session.end(.chose(place))
     case .close:
         session.showing()
         session.end(.closed(.window))

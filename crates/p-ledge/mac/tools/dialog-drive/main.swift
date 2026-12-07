@@ -8,6 +8,8 @@ let usage = """
       short      a request as pledge shows one, a dozen lines
       long       many lines, long words, text in several scripts: more than a window holds
       refused    a value with a line break in it: the program must show nothing
+      go-on      the question of a setup as pledge shows it, with the button that goes on to the touch
+      admission  the question about an unknown program, with its three buttons
     options: --timeout MS  --stop-after MS
     """
 
@@ -68,15 +70,37 @@ while !arguments.isEmpty {
     }
 }
 
+/// The question of a setup, with the lines `pledge setup` shows; the fingerprints are made up.
+let setup = [
+    line("site", "harbor"),
+    line("person", "kim"),
+    line("broker", "broker.harbor.example:8443 (TLS name broker.harbor.example)"),
+    line("TLS root", "6D:41:0C:9A:55:E2:17:BE:03:D8:7A:F1:29:C4:60:8B:A3:5E:D2:91:4F:07:BC:36:E8:1A:72:CD:95:2B:F0:44"),
+    line("approvals CA", "SHA256:Jq3o1Xl0Pz2sVb8mN5eYtRkWdHc7uAaZgFiL4xQvC9E"),
+    line("SSH CA", "SHA256:b7Kd2MwXn0RjT6vYpUe1HsZcLq8AaGfOiN3xVt5CyE4"),
+]
+/// The program's own lines, as `pledge serve` shows them for an unknown program that asks for a signature.
+let admission = [line("namespace", "git")]
+
 let lines: [DialogLine]
+var title = "an agent asks for this to be carried out"
+var choices: [String] = []
 switch sample {
 case "short": lines = short
 case "long": lines = long()
 case "refused": lines = short + [line("parameter", "one line\nand what looks like another")]
+case "go-on":
+    lines = setup
+    title = "set up pledge for kim at the site harbor: make the keys confirmed, automatic, delegation and connection"
+    choices = ["Go on to the touch"]
+case "admission":
+    lines = [line("program", "/usr/bin/git"), line("what", "create an SSH signature")] + admission
+    title = "an unknown program asks to use your SSH key"
+    choices = ["Admit once", "Admit generally", "Block this program"]
 default: fail(usage)
 }
 let show = DialogShow(
-    version: DialogProtocol.version, timeout: timeout, title: "an agent asks for this to be carried out", lines: lines)
+    version: DialogProtocol.version, timeout: timeout, title: title, lines: lines, choices: choices)
 
 let process = Process()
 let input = Pipe()
@@ -104,7 +128,7 @@ func take(_ count: Int) -> Data? {
     return bytes
 }
 
-print("\(lines.count) lines, timeout \(timeout) ms")
+print("\(lines.count) lines, \(choices.count) buttons besides Decline, timeout \(timeout) ms")
 send(.show(show))
 if let stopAfter {
     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(stopAfter)) {
@@ -127,6 +151,10 @@ while true {
         print("\(after()) showing, version \(version)")
     case .declined:
         print("\(after()) declined")
+        exit(0)
+    case .chose(let place):
+        guard Int(place) < choices.count else { fail("\(after()) chose a button that the show did not name: \(place)") }
+        print("\(after()) chose button \(Int(place) + 1): \(choices[Int(place)])")
         exit(0)
     case .closed(let cause):
         switch cause {

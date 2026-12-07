@@ -26,7 +26,8 @@ use crate::agent::text::is_showable;
 use crate::config::{DEFAULT_DEADLINE_SECONDS, ServiceEntry, is_group_name, is_service_name};
 use crate::control::Code;
 use crate::delegations::{DelegatedService, Delegation, RatingWords, services_words};
-use crate::dialog::{Outcome, Wait};
+use crate::dialog::{Description, Outcome, Wait};
+use crate::holder::Protection;
 use crate::issue::{Issuing, issue};
 use crate::known_services::{NotOffered, Unplaced};
 use crate::narrowing::{self, Asked, Narrowing, Unfit};
@@ -227,23 +228,43 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
     let reached = if reached.is_empty() { String::new() } else { format!("; reached: {}", reached.join(", ")) };
     // One line each, the value at its end: no value can pass for another part of the question.
     let narrowed: String = narrowings.iter().map(|n| format!("\n  narrowed: {}", n.words())).collect();
+    let (automatic_words, ask_words) = (RatingWords::of(automatic), RatingWords::of(ask));
+    let groups_words = if groups.is_empty() { "(none)".to_owned() } else { groups.join(",") };
+    let ceilings = |words: &RatingWords| format!("{}/{}/{}", words.exposure, words.damage, words.disruption);
     let question = format!(
-        "start an agent for {person}: groups {}; automatic up to {}/{}/{}, ask up to {}/{}/{}; valid {valid} seconds; for {}{reached}{narrowed}",
-        if groups.is_empty() { "(none)".to_owned() } else { groups.join(",") },
-        RatingWords::of(automatic).exposure,
-        RatingWords::of(automatic).damage,
-        RatingWords::of(automatic).disruption,
-        RatingWords::of(ask).exposure,
-        RatingWords::of(ask).damage,
-        RatingWords::of(ask).disruption,
+        "start an agent for {person}: groups {groups_words}; automatic up to {}, ask up to {}; valid {valid} seconds; for {}{reached}{narrowed}",
+        ceilings(&automatic_words),
+        ceilings(&ask_words),
         services_words(&services),
     );
-    match shared.dialogs.confirm(&question, &Wait::up_to(crate::control::PRESENCE_TIMEOUT)) {
+    // The same, as the window shows it: one line each.
+    let mut fields = vec![
+        ("groups", groups_words),
+        ("automatic up to", ceilings(&automatic_words)),
+        ("ask up to", ceilings(&ask_words)),
+        ("valid", format!("{valid} seconds")),
+        ("for", services_words(&services)),
+    ];
+    if !reached.is_empty() {
+        fields.push(("reached", reached.trim_start_matches("; reached: ").to_owned()));
+    }
+    fields.extend(narrowings.iter().map(|n| ("narrowed", n.words())));
+    let what = Description { title: format!("start an agent for {person}"), fields };
+    let wait = Wait::up_to(crate::control::PRESENCE_TIMEOUT);
+    let issuer = shared.key_with_purpose("delegation").ok_or(Code::Unavailable)?;
+    // Two steps (`adr/a-plan-keeps-two-steps-as-a-delegation-does.md`): the question, then the delegation key's
+    // presence check. Where that key asks, the question is the step before its touch; where it does not, the
+    // question is the check.
+    let asked = if issuer.protection == Protection::Presence {
+        shared.dialogs.go_on(&question, &what, &wait)
+    } else {
+        shared.dialogs.confirm(&question, &wait)
+    };
+    match asked {
         Outcome::Answer(true) => {}
         Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
         Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),
     }
-    let issuer = shared.key_with_purpose("delegation").ok_or(Code::Unavailable)?;
     let now = shared.now();
     // The grant just confirmed, fixed in the certificate the delegation key signs.
     let (automatic, ask) = (RatingWords::of(automatic), RatingWords::of(ask));

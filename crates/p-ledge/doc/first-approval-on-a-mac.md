@@ -132,10 +132,11 @@ cd crates/p-ledge/mac && sh hand-test/run.sh --commit $COMMIT
   program and the keychain it names. It asks for the
   password of `sudo` through `sudo` itself. It waits for no prompt of
   `codesign`, and asks once at the end at which steps one came.
-- **It runs `pledge serve` itself**: where pledge asks `Allow? [y/N]`, the
-  script shows the question and passes the answer on. Where a step names
-  another terminal, the script runs that command itself; in step 29 it ends the
-  dialog program 10 seconds after the request is submitted.
+- **It runs `pledge serve` itself**: its questions are asked in its window,
+  where the script cannot press a button, so the step says what to press and
+  the script asks what the window showed. Where a step names another terminal,
+  the script runs that command itself; in step 29 it ends the dialog program 10
+  seconds after the request is submitted.
 - **It stops** where a step says stop, and on Ctrl-C. After a stop and after
   the last step it undoes what the run made: it retires the run's keys (a touch
   for each key that asks), deletes what the steps planted, boots the agents out
@@ -244,7 +245,7 @@ by the key holder that ends in no signature. Touch at each.
 
 | | Command | What to see |
 |---|---|---|
-| 22 | `$P agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output $R/bundle --state-dir $R/state --socket-dir $R/run`; in the first terminal type `y` and Enter; then touch | the first terminal asks `start an agent for tester: groups admins; automatic up to open/none/none, ask up to secret/lasting/outage; valid 28800 seconds; for probe on mac.example` and `Allow? [y/N]`. After the `y` the system's prompt says `pledge (delegation): issue a delegation for tester: 1 groups, valid 28800 seconds`. After the touch the second terminal says `pledge: delegation SHA256:` with the fingerprint and `valid until`. **To see:** one prompt, not two; and if `ssh-keygen` gives up before the touch, the command ends with `unavailable`: write down after how many seconds |
+| 22 | `$P agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output $R/bundle --state-dir $R/state --socket-dir $R/run`; in the window that opens press `Go on to the touch`; then touch | a window named `pledge` opens with the title `start an agent for tester` and the lines `groups` `admins`, `automatic up to` `open/none/none`, `ask up to` `secret/lasting/outage`, `valid` `28800 seconds` and `for` `probe on mac.example`, and two buttons, `Go on to the touch` and `Decline`; nothing is asked on the terminal of `pledge serve`. After the button the system's prompt says `pledge (delegation): issue a delegation for tester: 1 groups, valid 28800 seconds`. After the touch the second terminal says `pledge: delegation SHA256:` with the fingerprint and `valid until`. **To see:** one prompt, not two; and if `ssh-keygen` gives up before the touch, the command ends with `unavailable`: write down after how many seconds |
 
 ## Approvals
 

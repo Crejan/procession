@@ -250,8 +250,8 @@ P21.purpose purpose
 P21.protection protection
 P21.made made
 P22.run $P agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output $R/bundle --state-dir $R/state --socket-dir $R/run
-P22.question start an agent for tester: groups admins; automatic up to open/none/none, ask up to secret/lasting/outage; valid 28800 seconds; for probe on mac.example
-P22.allow Allow? [y/N]
+P22.title start an agent for tester
+P22.button Go on to the touch
 P22.prompt pledge (delegation): issue a delegation for tester: 1 groups, valid 28800 seconds
 P22.issued pledge: delegation SHA256:
 P22.until valid until
@@ -1184,26 +1184,18 @@ s_P21() {
   done
 }
 s_P22() {
-  ready "Step 22: pledge asks on the terminal first (type y here), then the system's prompt comes: read its whole text, then touch."
+  ready "Step 22: a window named pledge opens with the question. Read it, press $(w P22.button), then the system's prompt comes: read its whole text, then touch."
   from=$(date +%s)
   beside "$(w P22.run)"
-  if await "$WORK/serve.out" "$(w P22.allow)" 30 "$WORK/beside.rc"; then
-    cp "$WORK/serve.out" "$WORK/out"
-    serve_show
-    expect "$(w P22.question)"
-    put "pledge asks: $(w P22.allow) Type y and return to allow, then touch at the system's prompt:"
-    if [ ! -s "$WORK/serve.rc" ]; then printf '%s\n' "$ANSWER" >&4; else differ "pledge serve ended while it asked"; fi
-  else
-    serve_show
-    differ "pledge serve did not ask \"$(w P22.allow)\""
-  fi
   ended 150
   serve_show
   if has "$(w P22.gave)"; then see "the command ended with $(w P22.gave) after $(($(date +%s) - from)) s"; fi
   expect "$(w P22.issued)"
   expect "$(w P22.until)"
   prompt_text "$(w P22.prompt)"
-  was "one prompt of the system came, not two."
+  put "Did the window have the title $(w P22.title) and the lines groups admins, automatic up to open/none/none, ask up to secret/lasting/outage, valid 28800 seconds and for probe on mac.example, and two buttons, $(w P22.button) and Decline? Type y, or what it showed:"
+  [ "$ANSWER" = y ] || differ "the window of step 22: $ANSWER"
+  was "one prompt of the system came after the button, not two, and nothing was asked on the terminal of pledge serve."
 }
 # request LINE: ask-pledge while pledge serve runs.
 request() {

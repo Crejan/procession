@@ -3,15 +3,20 @@
 *Explanation.*
 
 `pledge-dialog` is a program in Swift ([`../mac/dialog/`](../mac/dialog/))
-that shows one request in a window and speaks
+that shows one question in a window and speaks
 [the dialog protocol](dialog-protocol.md) on its standard input and output.
-It can say that the person declined or that the window was closed, and
-nothing else: it has no button that approves
+It can say that the person declined, that the window was closed, or which of
+the buttons that pledge named in the show was pressed, and nothing else: it has
+no button that approves, and it knows no meaning of a button
 ([`../adr/mac-process-split.md`](../adr/mac-process-split.md)). It takes no
 argument and reads no setting, no environment variable and no file. pledge's
 side is [`../src/dialog_process.rs`](../src/dialog_process.rs). `pledge serve`
-starts it for each request where `config.json` names it (`../SPEC.md`,
-section 8), without arguments and with an empty environment.
+starts it for each question where `config.json` names it (`../SPEC.md`,
+section 8), without arguments and with an empty environment. The questions
+asked in it are a request, the question of a setup and of `agents start`
+(a button that goes on to the key holder's touch), and the question about an
+unknown program (a button each for admitting it once, admitting it generally
+and blocking it); with them `pledge serve` needs no terminal on a Mac.
 
 ## Building
 
@@ -21,7 +26,7 @@ In `crates/p-ledge/mac`, with the Command Line Tools (no Xcode, no SwiftPM):
 |---|---|
 | `make dialog` | `mac/build/pledge-dialog`, the one with the window |
 | `make dialog-scripted` | `mac/build/pledge-dialog-scripted`, without a window, answered by a script |
-| `make dialog-drive` | `mac/build/pledge-dialog-drive`, which speaks to a dialog program by hand |
+| `make dialog-drive` | `mac/build/pledge-dialog-drive`, which speaks to a dialog program by hand: the samples `short`, `long` and `refused` of a request, `go-on` and `admission` with their buttons |
 | `make test` | the tests, the key holder's too; builds the first two and starts neither |
 | `make clean` | removes `mac/build/`, which holds everything that is built |
 
@@ -46,14 +51,19 @@ both: which one a program has is fixed when it is built.
 label small, the value below it in a fixed-width type. A value wraps; a word
 longer than a line breaks inside the word; lines that do not fit the window
 are reached by scrolling, and a sentence under them says so until the last
-line is in view. Below stand the window's own words, that it cannot approve,
-and its one button, `Decline`. The window comes up above the other windows
+line is in view. Below stand the window's own words, that it cannot approve
+(where the show has buttons of its own: that only the touch does), and its
+buttons: those of the show, each with the label pledge gave it, then `Decline`
+at the right edge. They stand in a row where they fit and one under the other
+where they do not, so that no label is cut. A button of the show says its
+place and nothing more. The window comes up above the other windows
 and does not take the keyboard from them. It has no menu and no icon in the
 Dock. The process ends with its ending: the window never outlives the answer.
 
 **The build without a window** takes its step from the last word of the
 title, in square brackets: `[decline]`, `[close]`, `[hold]`, `[die]`,
-`[die-shown]`, `[mute]`, and `[say 0502]` for a message given in hex;
+`[die-shown]`, `[mute]`, `[choose 0]` for the first button of the show, and `[say 0502]` for
+a message given in hex;
 `mac/dialog/scripted/Scripted.swift` has all of them. A title without one
 holds.
 
@@ -61,7 +71,8 @@ holds.
 page's examples, the bounds and the rule for text, what pledge makes of each
 ending and of a program that dies, keeps silent or says what the page does
 not know, the deadline and stop, one dialog at a time, and that the sources
-of the window reach no network, no file and no keychain and have one button.
+of the window reach no network, no file and no keychain, and that its buttons
+are the one that declines and those that say their place.
 
 **They are no check of** the window: that it comes up, where, what it shows
 and how, that nothing is cut, the button and the close button. No test
@@ -96,7 +107,7 @@ the time since the start.
 
 | | Command | What to see |
 |---|---|---|
-| 1 | `$V $W short`, then look, then press `Decline` | the terminal says `11 lines, timeout 60000 ms`, then `showing, version 1` after well under a second. A window named `pledge` is above the other windows. In it, from the top: the title `an agent asks for this to be carried out` in bold; eleven lines in this order: `person`, `agent`, `service`, `action`, `parameter`, `parameter`, `the agent's claim`, `exposure`, `damage`, `disruption`, `deadline`, each label small and grey with its value below it; the sentence `This window cannot approve anything. It can only decline.`; one button, `Decline`. No other button, no menu of its own, no icon in the Dock. After the press the window is gone at once and the terminal says `declined` |
+| 1 | `$V $W short`, then look, then press `Decline` | the terminal says `11 lines, 0 buttons besides Decline, timeout 60000 ms`, then `showing, version 2` after well under a second. A window named `pledge` is above the other windows. In it, from the top: the title `an agent asks for this to be carried out` in bold; eleven lines in this order: `person`, `agent`, `service`, `action`, `parameter`, `parameter`, `the agent's claim`, `exposure`, `damage`, `disruption`, `deadline`, each label small and grey with its value below it; the sentence `This window cannot approve anything. It can only decline.`; one button, `Decline`. No other button, no menu of its own, no icon in the Dock. After the press the window is gone at once and the terminal says `declined` |
 | 2 | `$V $W short`, then type a few letters on the keyboard | **to see:** the letters arrive in the terminal, not in the window: it did not take the keyboard. Then close the window with the red button in its title bar: `closed by the person` |
 | 3 | `$V $W short --timeout 5000` | the window goes away by itself; `after 5.0 s: closed at the deadline` |
 | 4 | `$V $W short --stop-after 3000` | `stop`, the window goes away, `after 3.0 s: closed by stop` |
@@ -110,3 +121,54 @@ the time since the start.
 Not in this look: `pledge serve` starting the dialog program and the window
 together with the key holder's prompt (both are
 [the first approval on a Mac](first-approval-on-a-mac.md)), VoiceOver.
+
+## The window with pledge's own code, one run
+
+`hand-test/window-run.sh` ([`../mac/hand-test/window-run.sh`](../mac/hand-test/window-run.sh))
+is the run of the questions that are asked in the window, on the operator's own
+Mac, in a terminal of the logged-in session. It builds the window from a copy of
+the sources in a directory of its own (the checkout's `mac/build/` stays as it
+is), builds pledge's tool `dialog-ask` ([`../examples/dialog-ask.rs`](../examples/dialog-ask.rs)),
+which asks one question through the dialog program as `pledge serve` does, says
+what to press for each step, starts the window and reads what comes back. It
+makes no key, starts no `pledge serve` and asks nothing of a key holder: the touch
+that follows a button is the key holder's and is in
+[the first approval](first-approval-on-a-mac.md), step 22.
+
+From the root of the checkout, in zsh, with `COMMIT` the commit to check (it
+must be the one the checkout is on, and tracked files unchanged):
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+sh crates/p-ledge/mac/hand-test/window-run.sh --commit "$(git rev-parse HEAD)"
+```
+
+It needs the Command Line Tools and cargo, no identity and no profile, and it
+asks for nothing but presses in the window and answers at the terminal. Each
+step says first what to press; a window nobody answers goes away by itself
+after 2 minutes, and the step then reports a difference. Where a step is marked
+**to see**, the script asks what the window showed and takes `y` for what the
+step names. It ends with the path of its record, to send back. If the run is
+stopped, or something is left, run
+`sh crates/p-ledge/mac/hand-test/window-run.sh --undo`; it ends what ran under
+the run's directory, removes it, and says what is still there.
+
+| | What is asked | What the run checks |
+|---|---|---|
+| 3 | the question of a setup, by the window alone: `Go on to the touch` | `showing, version 2` and `chose button 1: Go on to the touch`; the person says what the window showed: title, six lines, the sentence about the touch, two buttons, keyboard left where it was |
+| 4, 5 | the same: `Decline`, then the window closed with the red button | `declined`, `closed by the person` |
+| 6 | the question about an unknown program, by the window alone | `chose button 2: Admit generally` and `chose button 3: Block this program`; the person says what the window showed: four buttons, none cut |
+| 7 | nobody answers | the window goes away after 5 seconds: `closed at the deadline` |
+| 8 | pledge's own code, the question of a setup | `go on: the person went on to the touch (this is no yes)` for the button, `go on: no` for `Decline` |
+| 9 | pledge's own code, an unknown program that may be admitted generally | `admit once`, `admit generally`, `block`, `decline once` for the four buttons |
+| 10 | the same for a program that may not be admitted generally | no `Admit generally` button (the person says so); `block` and `admit once` |
+| 11 | a request | one button, `Decline`: `request: declined` |
+| 12 | the question is no longer wanted after 3 seconds | the window goes away by itself; `the question was no longer wanted` |
+| 13 | nothing of the run is left | no process under the run's directory |
+
+Not in this run: the key holder's touch after a button, which is the first
+approval's; that a click on `Admit generally` takes effect only after a presence
+check that names the program (tested against a model of a Mac in the Linux
+guest); VoiceOver; a screen with another scale. The run is valid for the commit
+it names. `hand-test/tests/window-run-test.sh` runs the script's flow against
+stand-ins on any system, and shows nothing of a window.

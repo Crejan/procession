@@ -710,13 +710,20 @@ command line sends names.
 ## 5. Dialogs
 
 - One at a time.
-- Where `config.json` names a dialog program (section 8), a request is shown
-  by it, in a window that can only decline
-  ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)). Every other question
-  has a yes among its answers and is not asked through that program: the
-  question of a setup, of `agents start` and about an unknown program stay
-  on the terminal of `pledge serve`, each followed by a presence check of
-  the key holder, and without a terminal they cannot be asked
+- Where `config.json` names a dialog program (section 8), the questions are
+  asked in its window ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)),
+  and `pledge serve` needs no terminal for them. The window cannot approve:
+  a request is shown with one button, which declines. The question of a
+  setup and of `agents start` is shown with a second button that goes on to
+  the key holder's check, and the touch is the yes; a button is only the step
+  before it, and a delegation and a setup keep their two steps. The question
+  about an unknown program has a button each for admitting it once, for
+  admitting it generally (only where section 3 allows it, and only where the
+  key holder asks, since a click can be sent by a program as well as by a
+  person: the answer takes effect only after a presence check of the key
+  holder's that names the program) and for blocking it, and the one that
+  declines. A question the window cannot ask, for lack of a key holder that
+  asks, stays on the terminal; without a terminal it cannot be asked
   (`unavailable`). One at a time holds across the window and the terminal.
 - Text comes only from what was checked: for a login, the parsed bytes and
   the verified host; for a request, its fields and the host that signed it.
@@ -1294,7 +1301,7 @@ Without `key_holder` and `key_holder_service` the keys are in files, held by
 |---|---|
 | `key_holder` | that program, started twice (section 7), speaking [`doc/holder-protocol.md`](doc/holder-protocol.md) over a socket to a child and saying that it asks |
 | `key_holder_service` | a Mac only: the identifier of the Mac holder, whose two services pledge connects to (below); no program is started for a holder |
-| `dialog` | a request is shown by that program ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)) and not asked on the terminal; it needs `key_holder` or `key_holder_service`, since the window can only decline |
+| `dialog` | the questions are asked in that program's window ([`doc/dialog-protocol.md`](doc/dialog-protocol.md)) and not on the terminal; it needs `key_holder` or `key_holder_service`, since the window cannot approve and a touch of the holder's is the yes |
 
 - `key_holder_service` is a code signing identifier: letters, digits, dots and
   hyphens. With `key_holder` as well, or on Linux, the start stops.

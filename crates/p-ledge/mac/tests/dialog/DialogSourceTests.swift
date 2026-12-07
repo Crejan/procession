@@ -43,21 +43,26 @@ func dialogSourceTests() {
         expectEqual(occurrences("import AppKit", all), [window: 1], "the window in one place")
     }
 
-    Harness.test("the_window_has_one_button_and_nothing_in_it_approves") {
-        expectEqual(occurrences("NSButton(", shipped), [window: 1], "one button")
-        expectEqual(occurrences("#selector(decline(_:))", shipped), [window: 1], "and it declines")
-        expectEqual(occurrences("session.end(", shipped), [window: 2], "the button and the closed window")
+    Harness.test("the_window_has_the_button_that_declines_and_those_the_show_names_and_nothing_in_it_approves") {
+        // One place makes the button that declines and one the buttons of the show, whose labels it takes as given.
+        expectEqual(occurrences("NSButton(", shipped), [window: 2], "two places that make a button")
+        expectEqual(occurrences("#selector(decline(_:))", shipped), [window: 1], "one declines")
+        expectEqual(occurrences("#selector(choose(_:))", shipped), [window: 1], "the others say their place")
+        expectEqual(occurrences("session.end(", shipped), [window: 3], "the buttons and the closed window")
         expectEqual(occurrences("session.end(.declined)", shipped), [window: 1])
+        expectEqual(occurrences("session.end(.chose(", shipped), [window: 1])
         expectEqual(occurrences("session.end(.closed(.window))", shipped), [window: 1])
         for word in ["keyEquivalent", "NSAlert", "NSMenu", "NSTextView", "isEditable = true", "isSelectable = true", "http"] {
             expectEqual(occurrences(word, shipped), [:], word)
         }
-        // What can be said at all: three messages, none of which agrees.
+        // What can be said at all: four messages, none of which agrees.
         let messages = all["dialog/DialogMessages.swift"] ?? ""
         let said = messages.components(separatedBy: "enum DialogAnswer").last ?? ""
         let cases = said.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("case ") && !$0.contains(":") }
-        expectEqual(cases, ["case showing(UInt32)", "case declined", "case closed(DialogCause)"], "what a dialog says")
+        expectEqual(
+            cases, ["case showing(UInt32)", "case declined", "case closed(DialogCause)", "case chose(UInt8)"],
+            "what a dialog says")
     }
 
     Harness.test("nothing_at_run_time_chooses_the_window_or_the_script") {

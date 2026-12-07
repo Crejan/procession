@@ -110,15 +110,27 @@ pub fn describe(content: &SignContent, verified: Option<&SessionBinding>, name: 
 
 /// Asking the person. Implementations show one dialog at a time.
 pub trait Dialogs: Send + Sync {
-    /// An unknown program asks to use a key: block, decline once, admit
-    /// once, or admit generally.
-    fn ask_admission(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<Admission>;
+    /// An unknown program asks to use a key: block, decline once, admit once, or admit generally, which is offered
+    /// where `general` (a program that cannot be admitted generally is only ever admitted once).
+    fn ask_admission(&self, program: &str, what: &Description, general: bool, wait: &Wait<'_>) -> Outcome<Admission>;
     /// The presence check for one signature. In the development form it is
     /// a question; in the hardware form it is a touch.
     fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool>;
     /// A yes or no to `question`, for what the person asked pledge to do
     /// itself, or the presence check of an approval.
     fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool>;
+    /// The step before a touch of the key holder's: `true` is only that the person goes on to it, never the yes.
+    /// `question` is the terminal's words, `what` the same as a window shows it. Where the dialogs are the
+    /// terminal's, it is the question on the terminal.
+    fn go_on(&self, question: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        let _ = what;
+        self.confirm(question, wait)
+    }
+    /// Whether the answers about a program are given with clicks in a window, which a program can send as well as
+    /// a person, so that "admit generally" is followed by a touch of the key holder's and is not typed on a terminal.
+    fn answers_by_click(&self) -> bool {
+        false
+    }
     /// A request from an agent: show it as it is and ask whether to approve.
     fn ask_request(&self, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
         self.show_request(what, wait, &|| {})
@@ -234,7 +246,7 @@ fn yes(answer: &str) -> Outcome<bool> {
 }
 
 impl Dialogs for Terminal {
-    fn ask_admission(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<Admission> {
+    fn ask_admission(&self, program: &str, what: &Description, _general: bool, wait: &Wait<'_>) -> Outcome<Admission> {
         let prompt = format!(
             "\npledge: an unknown program asks to use your SSH key\n  program: {program}\n{}\
              [b]lock, [d]ecline once (default), admit [o]nce, admit [g]enerally? ",
@@ -382,7 +394,7 @@ impl Scripted {
 
 #[cfg(test)]
 impl Dialogs for Scripted {
-    fn ask_admission(&self, program: &str, what: &Description, _: &Wait<'_>) -> Outcome<Admission> {
+    fn ask_admission(&self, program: &str, what: &Description, _: bool, _: &Wait<'_>) -> Outcome<Admission> {
         self.next(format!("admission {program}\n{}", what.render())).and_then(|a| match a {
             Answer::Admission(a) => Outcome::Answer(a),
             Answer::Yes(_) | Answer::Hold | Answer::LateNo => Outcome::Unavailable,
@@ -458,7 +470,7 @@ mod tests {
         ] {
             let (terminal, _) = terminal(typed);
             assert_eq!(
-                terminal.ask_admission("/usr/bin/git", &what(), &second()),
+                terminal.ask_admission("/usr/bin/git", &what(), true, &second()),
                 Outcome::Answer(expected),
                 "{typed:?}"
             );

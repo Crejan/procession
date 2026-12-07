@@ -250,11 +250,24 @@ fn decide(
         Verdict::Refuse(Reason::Blocked) => Some(End::Refused("blocked")),
         Verdict::Sign => None,
         Verdict::CheckPresence => presence(shared),
-        Verdict::AskAdmission => match shared.dialogs.ask_admission(program, description, &wait) {
-            Outcome::Timeout => Some(End::Expired),
-            Outcome::Unavailable | Outcome::Cancelled => Some(End::Refused("unavailable")),
-            Outcome::Answer(answer) => admission(shared, program, reach, answer).or_else(|| presence(shared)),
-        },
+        Verdict::AskAdmission => {
+            // In a window "generally" is a click, which a program can send as well as a person: it is offered where
+            // a touch can follow, and taken only after one (`adr/presence-for-acts-without-a-signature.md`).
+            let by_click = shared.dialogs.answers_by_click();
+            let general = matches!(reach, Reach::Generally) && (!by_click || shared.holders.asks());
+            match shared.dialogs.ask_admission(program, description, general, &wait) {
+                Outcome::Timeout => Some(End::Expired),
+                Outcome::Unavailable | Outcome::Cancelled => Some(End::Refused("unavailable")),
+                Outcome::Answer(answer) => {
+                    let answer = if by_click && answer == Admission::AdmitGenerally {
+                        touched_for_general(shared, program, answer)
+                    } else {
+                        answer
+                    };
+                    admission(shared, program, reach, answer).or_else(|| presence(shared))
+                }
+            }
+        }
     };
     if let Some(end) = proceed {
         return end;
@@ -266,6 +279,16 @@ fn decide(
         Ending::Declined => declined(shared, program),
         Ending::Closed(Closed::Deadline) => End::Expired,
         _ => End::Refused("unavailable"),
+    }
+}
+
+/// "Admit generally", clicked in a window, takes effect only with the key holder's presence check, which names the
+/// program; without it, or where the words do not fit, the person has declined this once.
+fn touched_for_general(shared: &Shared, program: &str, answer: Admission) -> Admission {
+    let words = format!("admit {program} to use your SSH key from now on");
+    match crate::control::presence_within(shared, &words, &Wait::up_to(shared.dialog_timeout)) {
+        Ok(()) => answer,
+        Err(_) => Admission::DeclineOnce,
     }
 }
 
@@ -518,6 +541,109 @@ mod tests {
         assert!(!rig.record().iter().any(|e| e["event"] == "program-admitted"));
         // Nothing was kept: the file of decisions is not even written.
         assert!(!rig.dir.path().join("programs.json").exists());
+    }
+
+    /// Dialogs whose answers are clicks in a window, over the scripted ones; what was offered is kept.
+    struct Clicking {
+        scripted: Arc<crate::dialog::Scripted>,
+        offered_generally: Arc<std::sync::Mutex<Vec<bool>>>,
+    }
+
+    impl crate::dialog::Dialogs for Clicking {
+        fn ask_admission(
+            &self,
+            program: &str,
+            what: &Description,
+            general: bool,
+            wait: &Wait<'_>,
+        ) -> Outcome<Admission> {
+            self.offered_generally.lock().expect("lock").push(general);
+            self.scripted.ask_admission(program, what, general, wait)
+        }
+        fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+            self.scripted.presence(program, what, wait)
+        }
+        fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
+            self.scripted.confirm(question, wait)
+        }
+        fn answers_by_click(&self) -> bool {
+            true
+        }
+        fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+            self.scripted.show_request(what, wait, shown)
+        }
+        fn tell(&self, text: &str) {
+            self.scripted.tell(text);
+        }
+    }
+
+    /// A rig on `holders` whose questions are answered in a window: `Scripted` answers, as clicks.
+    fn windowed(holders: crate::holders::Holders) -> (Rig, Arc<std::sync::Mutex<Vec<bool>>>) {
+        let offered = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = Arc::clone(&offered);
+        let rig = Rig::with_holders(
+            holders,
+            move |scripted| Arc::new(Clicking { scripted, offered_generally: kept }),
+            false,
+            |_| {},
+        );
+        (rig, offered)
+    }
+
+    fn shared_p256(rig: &Rig) -> Vec<u8> {
+        let meta = KeyMeta {
+            purpose: "shared".into(),
+            program: None,
+            use_: None,
+            comment: "shared".into(),
+            key_type: String::new(),
+            created: String::new(),
+        };
+        rig.shared.create_key(crate::holder::KeyType::EcdsaP256, meta).expect("key").blob
+    }
+
+    #[test]
+    fn a_click_on_admit_generally_in_a_window_holds_only_with_the_touch_that_names_the_program() {
+        use crate::holder_double::{ScriptedHolder, Step};
+        use crate::holders::Holders;
+        let (data, program) = (sshsig("git"), "/usr/bin/git");
+        // The touch comes: admitted generally, and the signature's own touch follows.
+        let (asking, touches) = ScriptedHolder::new();
+        let (quiet, _) = ScriptedHolder::new();
+        let (rig, offered) = windowed(Holders::two(Box::new(asking), Box::new(quiet)));
+        let key = shared_p256(&rig);
+        rig.dialogs.push(admit(Admission::AdmitGenerally));
+        touches.push(Step::Yes);
+        touches.push(Step::Yes);
+        assert_eq!(exchange(&mut rig.connect(program), &sign_message(&key, &data)).0, SIGN_RESPONSE);
+        assert_eq!(*offered.lock().expect("lock"), [true], "offered where a touch can follow");
+        let prompts = touches.prompts();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(prompts[0].contains("admit /usr/bin/git to use your SSH key from now on"), "{prompts:?}");
+        assert!(rig.record().iter().any(|e| e["event"] == "program-admitted"));
+        // The touch is cancelled: the click alone admits nothing, and the request is declined.
+        let (asking, touches) = ScriptedHolder::new();
+        let (quiet, _) = ScriptedHolder::new();
+        let (rig, _) = windowed(Holders::two(Box::new(asking), Box::new(quiet)));
+        let key = shared_p256(&rig);
+        rig.dialogs.push(admit(Admission::AdmitGenerally));
+        touches.push(Step::Cancel);
+        assert_eq!(exchange(&mut rig.connect(program), &sign_message(&key, &data)).0, message::FAILURE);
+        assert_eq!(touches.prompts().len(), 1, "no signature was asked for");
+        assert!(!rig.record().iter().any(|e| e["event"] == "program-admitted"), "nothing lasts");
+        assert!(!rig.dir.path().join("programs.json").exists());
+    }
+
+    #[test]
+    fn a_window_does_not_offer_admit_generally_where_no_touch_can_follow() {
+        let dir = crate::testing::TestDir::new("windowed-files");
+        let files = crate::holders::Holders::one(Box::new(crate::testing::holder_in_thread(dir.path()).0));
+        let (rig, offered) = windowed(files);
+        let key = rig.shared_key();
+        rig.dialogs.push(admit(Admission::AdmitOnce));
+        rig.dialogs.push(yes());
+        assert_eq!(exchange(&mut rig.connect("/usr/bin/git"), &sign_message(&key, &sshsig("git"))).0, SIGN_RESPONSE);
+        assert_eq!(*offered.lock().expect("lock"), [false]);
     }
 
     #[test]

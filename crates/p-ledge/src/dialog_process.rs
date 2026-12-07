@@ -2,11 +2,11 @@
 //! program as a child, one process for one request, and speaks `doc/dialog-protocol.md` to it, whose examples are
 //! checked against this code.
 //!
-//! The dialog program can say only that the person declined or that the window was closed. Nothing it writes is
-//! read as a yes, and every way it can fail is a question that could not be asked ([`Outcome::Unavailable`]). The
-//! questions that have a yes among their answers (admitting a program, a presence check, a confirmation) cannot be
-//! asked through it at all: they go to the dialogs beside it ([`ProcessDialogs::beside`], pledge's terminal), or
-//! cannot be asked.
+//! The dialog program can say that the person declined, that the window was closed, or which of the buttons pledge
+//! named in the show the person pressed. Nothing it writes is read as a yes: a button is a step before a touch of the
+//! key holder, or an answer that only narrows, and every way the program can fail is a question that could not be
+//! asked ([`Outcome::Unavailable`]). What cannot be asked through it, a presence check that is itself the yes, goes
+//! to the dialogs beside it ([`ProcessDialogs::beside`], pledge's terminal), or cannot be asked.
 //!
 //! `pledge serve` uses these dialogs where `config.json` names the program (`serve::choose`).
 
@@ -23,7 +23,7 @@ use crate::dialog::{Description, Dialogs, Outcome, Wait};
 use crate::policy::Admission;
 
 /// The version of the protocol this code speaks.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The longest message pledge sends, without its length.
 pub const MAX_MESSAGE: usize = 65_536;
 /// The longest title, in bytes.
@@ -34,6 +34,10 @@ pub const MAX_LINES: usize = 128;
 pub const MAX_LABEL_BYTES: usize = 64;
 /// The longest value, in bytes.
 pub const MAX_VALUE_BYTES: usize = 4096;
+/// The most buttons a show names besides the one that declines.
+pub const MAX_CHOICES: usize = 3;
+/// The longest label of a button, in bytes.
+pub const MAX_CHOICE_BYTES: usize = 64;
 /// How long the dialog program has to say that the window is up, and to end after a stop.
 pub const GRACE: Duration = Duration::from_secs(5);
 
@@ -45,6 +49,7 @@ const STOP: u8 = 2;
 const SHOWING: u8 = 3;
 const DECLINED: u8 = 4;
 const CLOSED: u8 = 5;
+const CHOSE: u8 = 6;
 
 /// Why the dialog program closed the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +67,8 @@ pub(crate) enum Said {
     Showing(u32),
     Declined,
     Closed(Cause),
+    /// The person pressed the button at this place in the show's list of choices. Never a yes.
+    Chose(u8),
 }
 
 /// Whether `text` may be shown in a window: pledge's rule for text from outside.
@@ -71,7 +78,14 @@ fn showable(text: &str) -> bool {
 
 /// The show for `what`, as it crosses the pipe. `None` if a length or count is outside its bound or a text cannot be
 /// shown (protocol sections 3 and 5): such a dialog is not shown at all, never shortened.
+#[cfg(test)]
 pub(crate) fn show_frame(what: &Description, timeout_ms: u32) -> Option<Vec<u8>> {
+    show_frame_with(what, &[], timeout_ms)
+}
+
+/// [`show_frame`] with `choices`: the labels of the buttons that stand beside the one that declines, at most
+/// [`MAX_CHOICES`], each of 1 to [`MAX_CHOICE_BYTES`] bytes of showable text.
+pub(crate) fn show_frame_with(what: &Description, choices: &[&str], timeout_ms: u32) -> Option<Vec<u8>> {
     let fits = |text: &str, least: usize, most: usize| (least..=most).contains(&text.len()) && showable(text);
     if timeout_ms == 0 || !fits(&what.title, 1, MAX_TITLE_BYTES) || !(1..=MAX_LINES).contains(&what.fields.len()) {
         return None;
@@ -87,6 +101,16 @@ pub(crate) fn show_frame(what: &Description, timeout_ms: u32) -> Option<Vec<u8>>
         }
         put_string(&mut message, label.as_bytes());
         put_string(&mut message, value.as_bytes());
+    }
+    if choices.len() > MAX_CHOICES {
+        return None;
+    }
+    put_u32(&mut message, u32::try_from(choices.len()).ok()?);
+    for choice in choices {
+        if !fits(choice, 1, MAX_CHOICE_BYTES) {
+            return None;
+        }
+        put_string(&mut message, choice.as_bytes());
     }
     if message.len() > MAX_MESSAGE {
         return None;
@@ -107,6 +131,7 @@ pub(crate) fn said(message: &[u8]) -> Option<Said> {
     let said = match reader.u8()? {
         SHOWING => Said::Showing(reader.u32()?),
         DECLINED => Said::Declined,
+        CHOSE => Said::Chose(reader.u8()?),
         CLOSED => Said::Closed(match reader.u8()? {
             1 => Cause::Deadline,
             2 => Cause::Stop,
@@ -131,24 +156,33 @@ fn read_reply(input: &mut impl Read) -> Option<Vec<u8>> {
     Some(message)
 }
 
+/// What the person did in the window: `None` is the no (the button that declines, or the window closed), `Some(i)`
+/// the button at place `i` of the show's choices.
+pub(crate) type Pick = Option<u8>;
+
 /// Where one question stands, by what its dialog program has said (protocol sections 6 and 7).
 #[derive(Default)]
 struct Course {
     showing: bool,
+    /// How many buttons the show named besides the one that declines.
+    choices: u8,
     /// What pledge stopped the dialog for, once it has: no longer wanted, or its own deadline.
-    stopped: Option<Outcome<bool>>,
+    stopped: Option<Outcome<Pick>>,
 }
 
 impl Course {
     /// Takes one message of the dialog program; `Some` once the question is over. There is no message for which
-    /// this is a yes: the most a dialog program reaches is the person's no.
-    fn take(&mut self, message: &[u8]) -> Option<Outcome<bool>> {
+    /// this is a yes. A button of the show is the most it reaches, and not one pledge sent stop before.
+    fn take(&mut self, message: &[u8]) -> Option<Outcome<Pick>> {
         match said(message) {
             Some(Said::Showing(VERSION)) if !self.showing => {
                 self.showing = true;
                 None
             }
-            Some(Said::Declined | Said::Closed(Cause::Window)) if self.showing => Some(Outcome::Answer(false)),
+            Some(Said::Declined | Said::Closed(Cause::Window)) if self.showing => Some(Outcome::Answer(None)),
+            Some(Said::Chose(place)) if self.showing && place < self.choices => {
+                Some(self.stopped.unwrap_or(Outcome::Answer(Some(place))))
+            }
             Some(Said::Closed(Cause::Deadline)) => Some(Outcome::Timeout),
             Some(Said::Closed(Cause::Stop)) if self.stopped.is_some() => self.stopped,
             _ => Some(Outcome::Unavailable),
@@ -224,7 +258,14 @@ impl ProcessDialogs {
     /// Starts one dialog program, sends it `show` and follows it to its ending: stop when the question is cancelled
     /// or at `until`, and the program taken as broken when it keeps silent past [`GRACE`]. `shown` is called when
     /// the program says that the window is up. The program is ended before this returns, whatever it did.
-    fn ask(&self, show: Vec<u8>, wait: &Wait<'_>, until: Instant, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+    fn ask(
+        &self,
+        show: Vec<u8>,
+        choices: u8,
+        wait: &Wait<'_>,
+        until: Instant,
+        shown: &(dyn Fn() + Sync),
+    ) -> Outcome<Pick> {
         const SLICE: Duration = Duration::from_millis(10);
         let mut command = Command::new(&self.program);
         // Nothing of pledge's own start reaches it: no argument, no variable.
@@ -263,7 +304,7 @@ impl ProcessDialogs {
         }
         let _ = to_child.send(show);
         let show_by = Instant::now() + self.grace;
-        let mut course = Course::default();
+        let mut course = Course { choices, ..Course::default() };
         let mut give_up: Option<Instant> = None;
         let outcome = loop {
             match replies.recv_timeout(SLICE) {
@@ -317,24 +358,17 @@ impl ProcessDialogs {
     }
 }
 
-impl Dialogs for ProcessDialogs {
-    /// Cannot be asked by the dialog program: admitting is among the answers.
-    fn ask_admission(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<Admission> {
-        self.elsewhere(wait, |rest, wait| rest.ask_admission(program, what, wait))
-    }
+/// The button of a question that a touch follows, in the window's words.
+pub(crate) const GO_ON: &str = "Go on to the touch";
+/// The buttons of the question about an unknown program.
+pub(crate) const ADMIT_ONCE: &str = "Admit once";
+pub(crate) const ADMIT_GENERALLY: &str = "Admit generally";
+pub(crate) const BLOCK: &str = "Block this program";
 
-    /// Cannot be asked by the dialog program: the answer wanted is a yes.
-    fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
-        self.elsewhere(wait, |rest, wait| rest.presence(program, what, wait))
-    }
-
-    /// Cannot be asked by the dialog program: the answer wanted is a yes.
-    fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
-        self.elsewhere(wait, |rest, wait| rest.confirm(question, wait))
-    }
-
-    /// Shows the request. `Answer(false)` is the person's no; there is no `Answer(true)`.
-    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+impl ProcessDialogs {
+    /// Shows `what` with the buttons `choices` beside the one that declines, in its turn, and gives what the person
+    /// did. Never a yes: the button is a step before a touch, or an answer that only narrows.
+    fn pick(&self, what: &Description, choices: &[&str], wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<Pick> {
         let until = Instant::now() + wait.timeout;
         let _turn = match self.turn(wait, until) {
             Ok(turn) => turn,
@@ -348,14 +382,65 @@ impl Dialogs for ProcessDialogs {
             return Outcome::Timeout;
         }
         let timeout_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
-        let Some(show) = show_frame(what, timeout_ms) else {
-            eprintln!("pledge: a request cannot be shown: it breaks a bound or holds text the dialog cannot show");
+        let Some(show) = show_frame_with(what, choices, timeout_ms) else {
+            eprintln!("pledge: a question cannot be shown: it breaks a bound or holds text the dialog cannot show");
             return Outcome::Unavailable;
         };
-        self.ask(show, wait, until, shown)
+        let Ok(count) = u8::try_from(choices.len()) else { return Outcome::Unavailable };
+        self.ask(show, count, wait, until, shown)
+    }
+}
+
+impl Dialogs for ProcessDialogs {
+    /// Asked in the window: block, decline once, admit once, admit generally where `general`. The window's yes is
+    /// a click, so that the caller asks for a touch before it takes "generally" (`answers_by_click`).
+    fn ask_admission(&self, program: &str, what: &Description, general: bool, wait: &Wait<'_>) -> Outcome<Admission> {
+        let mut shows = Description {
+            title: "an unknown program asks to use your SSH key".into(),
+            fields: vec![("program", program.to_owned())],
+        };
+        shows.fields.extend(what.fields.iter().cloned());
+        shows.fields.insert(1, ("what", what.title.clone()));
+        let mut answers = vec![(ADMIT_ONCE, Admission::AdmitOnce)];
+        if general {
+            answers.push((ADMIT_GENERALLY, Admission::AdmitGenerally));
+        }
+        answers.push((BLOCK, Admission::Block));
+        let labels: Vec<&str> = answers.iter().map(|(label, _)| *label).collect();
+        self.pick(&shows, &labels, wait, &|| {}).and_then(|pick| {
+            Outcome::Answer(match pick {
+                None => Admission::DeclineOnce,
+                Some(place) => answers.get(usize::from(place)).map_or(Admission::DeclineOnce, |(_, answer)| *answer),
+            })
+        })
     }
 
-    /// The dialog program shows requests only: told beside it, or on pledge's standard error.
+    /// Cannot be asked by the dialog program: the answer wanted is a yes.
+    fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.elsewhere(wait, |rest, wait| rest.presence(program, what, wait))
+    }
+
+    /// Cannot be asked by the dialog program: the answer wanted is a yes.
+    fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
+        self.elsewhere(wait, |rest, wait| rest.confirm(question, wait))
+    }
+
+    /// Asked in the window, with one button that goes on to the key holder's prompt. `true` is that button and no
+    /// more: the touch that follows is the yes.
+    fn go_on(&self, _question: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.pick(what, &[GO_ON], wait, &|| {}).and_then(|pick| Outcome::Answer(pick.is_some()))
+    }
+
+    fn answers_by_click(&self) -> bool {
+        true
+    }
+
+    /// Shows the request. `Answer(false)` is the person's no; there is no `Answer(true)`.
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+        self.pick(what, &[], wait, shown).and_then(|_| Outcome::Answer(false))
+    }
+
+    /// The dialog program shows questions only: told beside it, or on pledge's standard error.
     fn tell(&self, text: &str) {
         match &self.rest {
             Some(rest) => rest.tell(text),
@@ -417,12 +502,14 @@ pub(crate) mod tests {
             assert_eq!(found.len(), 1, "the example {name}");
             found[0].1.clone()
         };
-        assert_eq!(page.len(), 7, "examples on the page");
+        assert_eq!(page.len(), 9, "examples on the page");
         assert_eq!(show_frame(&description("a request"), 60_000), Some(example("show")));
+        assert_eq!(show_frame_with(&description("a request"), &[GO_ON], 60_000), Some(example("show with a button")));
         assert_eq!(stop_frame(), example("stop"));
         for (name, wanted) in [
-            ("showing", Said::Showing(1)),
+            ("showing", Said::Showing(2)),
             ("declined", Said::Declined),
+            ("chose the first button", Said::Chose(0)),
             ("closed at the deadline", Said::Closed(Cause::Deadline)),
             ("closed by stop", Said::Closed(Cause::Stop)),
             ("closed by the person", Said::Closed(Cause::Window)),
@@ -441,32 +528,45 @@ pub(crate) mod tests {
         for payload in [[0, 0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 2], [1, 1, 1, 1], [0xff; 4]] {
             messages.extend((0..=u8::MAX).map(|a| [&[a][..], &payload[..]].concat()));
         }
-        messages.push(vec![SHOWING, 0, 0, 0, 1, 0]);
+        messages.push(vec![SHOWING, 0, 0, 0, 2, 0]);
         for showing in [false, true] {
-            for stopped in [None, Some(Outcome::Cancelled), Some(Outcome::Timeout)] {
-                for message in &messages {
-                    let mut course = Course { showing, stopped };
-                    let outcome = course.take(message);
-                    assert_ne!(outcome, Some(Outcome::Answer(true)), "{message:02x?}");
-                    // What the page does not know ends the question as one that could not be asked.
-                    if said(message).is_none() {
-                        assert_eq!(outcome, Some(Outcome::Unavailable), "{message:02x?}");
+            for choices in [0, 1, 3] {
+                for stopped in [None, Some(Outcome::Cancelled), Some(Outcome::Timeout)] {
+                    for message in &messages {
+                        let mut course = Course { showing, choices, stopped };
+                        let outcome = course.take(message);
+                        // The most it reaches is a button of the show, and only one that is there, from a window
+                        // that is up, and not after a stop.
+                        if let Some(Outcome::Answer(Some(place))) = outcome {
+                            assert!(showing && place < choices && stopped.is_none(), "{message:02x?}");
+                        }
+                        // What the page does not know ends the question as one that could not be asked.
+                        if said(message).is_none() {
+                            assert_eq!(outcome, Some(Outcome::Unavailable), "{message:02x?}");
+                        }
                     }
                 }
             }
         }
         // The person's no counts only from a window that was up; a stop only if pledge sent one.
-        let take = |showing, stopped, message: &[u8]| Course { showing, stopped }.take(message);
-        assert_eq!(take(true, None, &[DECLINED]), Some(Outcome::Answer(false)));
-        assert_eq!(take(true, None, &[CLOSED, 3]), Some(Outcome::Answer(false)));
-        assert_eq!(take(false, None, &[DECLINED]), Some(Outcome::Unavailable));
-        assert_eq!(take(false, None, &[CLOSED, 3]), Some(Outcome::Unavailable));
-        assert_eq!(take(true, None, &[CLOSED, 2]), Some(Outcome::Unavailable));
-        assert_eq!(take(false, Some(Outcome::Cancelled), &[CLOSED, 2]), Some(Outcome::Cancelled));
-        assert_eq!(take(false, None, &[CLOSED, 1]), Some(Outcome::Timeout));
-        assert_eq!(take(true, None, &[SHOWING, 0, 0, 0, 1]), Some(Outcome::Unavailable), "showing twice");
-        assert_eq!(take(false, None, &[SHOWING, 0, 0, 0, 2]), Some(Outcome::Unavailable), "another version");
-        assert_eq!(take(false, None, &[SHOWING, 0, 0, 0, 1]), None);
+        let take = |showing, choices, stopped, message: &[u8]| Course { showing, choices, stopped }.take(message);
+        assert_eq!(take(true, 0, None, &[DECLINED]), Some(Outcome::Answer(None)));
+        assert_eq!(take(true, 0, None, &[CLOSED, 3]), Some(Outcome::Answer(None)));
+        assert_eq!(take(false, 0, None, &[DECLINED]), Some(Outcome::Unavailable));
+        assert_eq!(take(false, 0, None, &[CLOSED, 3]), Some(Outcome::Unavailable));
+        assert_eq!(take(true, 0, None, &[CLOSED, 2]), Some(Outcome::Unavailable));
+        assert_eq!(take(false, 0, Some(Outcome::Cancelled), &[CLOSED, 2]), Some(Outcome::Cancelled));
+        assert_eq!(take(false, 0, None, &[CLOSED, 1]), Some(Outcome::Timeout));
+        assert_eq!(take(true, 0, None, &[SHOWING, 0, 0, 0, 2]), Some(Outcome::Unavailable), "showing twice");
+        assert_eq!(take(false, 0, None, &[SHOWING, 0, 0, 0, 1]), Some(Outcome::Unavailable), "another version");
+        assert_eq!(take(false, 0, None, &[SHOWING, 0, 0, 0, 2]), None);
+        // A button: the one that was named, from a window that was up; a show without buttons has none to press.
+        assert_eq!(take(true, 2, None, &[CHOSE, 1]), Some(Outcome::Answer(Some(1))));
+        assert_eq!(take(true, 2, None, &[CHOSE, 2]), Some(Outcome::Unavailable), "a button that was not named");
+        assert_eq!(take(true, 0, None, &[CHOSE, 0]), Some(Outcome::Unavailable), "no buttons in the show");
+        assert_eq!(take(false, 1, None, &[CHOSE, 0]), Some(Outcome::Unavailable), "before showing");
+        assert_eq!(take(true, 1, Some(Outcome::Cancelled), &[CHOSE, 0]), Some(Outcome::Cancelled), "after stop");
+        assert_eq!(take(true, 1, Some(Outcome::Cancelled), &[DECLINED]), Some(Outcome::Answer(None)), "a no stands");
     }
 
     #[test]
@@ -504,16 +604,87 @@ pub(crate) mod tests {
         }
         assert_eq!(show_frame(&with("t", "l", "v"), 0), None, "a timeout of 0");
         assert_eq!(none.ask_request(&most, &second), Outcome::Unavailable, "a program that cannot be started");
-        // The questions with a yes among their answers are not asked at all.
+        // The buttons are bounded too: at most three, each of 1 to 64 bytes of text that can be shown.
+        let one = description("t");
+        let long = "b".repeat(MAX_CHOICE_BYTES);
+        assert!(show_frame_with(&one, &["a", "b", &long], 1).is_some(), "the most buttons");
+        for (what, choices) in [
+            ("too many buttons", vec!["a", "b", "c", "d"]),
+            ("a button with no label", vec![""]),
+            ("a line break in a label", vec!["a\nb"]),
+            ("a bidirectional mark in a label", vec!["a\u{202e}b"]),
+        ] {
+            assert_eq!(show_frame_with(&one, &choices, 1), None, "{what}");
+        }
+        assert_eq!(show_frame_with(&one, &[&format!("{long}b")], 1), None, "a label of 65 bytes");
+        // What is asked in a window and cannot be shown is not asked; the touch itself is not asked in it at all.
         assert_eq!(none.presence("p", &most, &second), Outcome::Unavailable);
         assert_eq!(none.confirm("q", &second), Outcome::Unavailable);
-        assert_eq!(none.ask_admission("p", &most, &second), Outcome::Unavailable);
+        assert_eq!(none.ask_admission("p", &most, true, &second), Outcome::Unavailable);
+        assert_eq!(none.go_on("q", &most, &second), Outcome::Unavailable);
+    }
+
+    /// A shell that says the window is up (version 2) and then writes `then`, which is octal escapes for `printf`,
+    /// and waits: it stands in for the dialog program.
+    fn saying(then: &'static str) -> Vec<&'static str> {
+        let script: &'static str = Box::leak(
+            format!(r"printf '\000\000\000\005\003\000\000\000\002'; printf '{then}'; exec /bin/sleep 10")
+                .into_boxed_str(),
+        );
+        vec!["-c", script]
+    }
+
+    const CHOSE_FIRST: &str = r"\000\000\000\002\006\000";
+    const CHOSE_SECOND: &str = r"\000\000\000\002\006\001";
+    const CHOSE_THIRD: &str = r"\000\000\000\002\006\002";
+    const CHOSE_FOURTH: &str = r"\000\000\000\002\006\003";
+    const DECLINED_FRAME: &str = r"\000\000\000\001\004";
+
+    #[test]
+    fn a_button_that_goes_on_is_not_a_yes_and_the_other_ways_out_are_a_no_or_no_answer() {
+        let minute = Wait::up_to(Duration::from_secs(60));
+        let ask = |then: &'static str| {
+            let arguments = saying(then);
+            dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2)).go_on("q", &description("t"), &minute)
+        };
+        assert_eq!(ask(CHOSE_FIRST), Outcome::Answer(true), "the one button");
+        assert_eq!(ask(DECLINED_FRAME), Outcome::Answer(false));
+        assert_eq!(ask(CHOSE_SECOND), Outcome::Unavailable, "a button that is not there");
+        assert_eq!(ask(r"\000\000\000\002\005\003"), Outcome::Answer(false), "the window closed");
+        // A request has no button to press.
+        let arguments = saying(CHOSE_FIRST);
+        let dialogs = dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2));
+        assert_eq!(dialogs.ask_request(&description("t"), &minute), Outcome::Unavailable);
+    }
+
+    #[test]
+    fn each_button_of_the_question_about_an_unknown_program_is_one_answer_and_decline_is_no_admission() {
+        let minute = Wait::up_to(Duration::from_secs(60));
+        let ask = |then: &'static str, general: bool| {
+            let arguments = saying(then);
+            dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2)).ask_admission(
+                "/usr/bin/git",
+                &description("sign in over SSH"),
+                general,
+                &minute,
+            )
+        };
+        // With "generally": once, generally, block.
+        assert_eq!(ask(CHOSE_FIRST, true), Outcome::Answer(Admission::AdmitOnce));
+        assert_eq!(ask(CHOSE_SECOND, true), Outcome::Answer(Admission::AdmitGenerally));
+        assert_eq!(ask(CHOSE_THIRD, true), Outcome::Answer(Admission::Block));
+        assert_eq!(ask(CHOSE_FOURTH, true), Outcome::Unavailable);
+        assert_eq!(ask(DECLINED_FRAME, true), Outcome::Answer(Admission::DeclineOnce));
+        // Without it, "generally" is not a button: the second is block, and there is no third.
+        assert_eq!(ask(CHOSE_FIRST, false), Outcome::Answer(Admission::AdmitOnce));
+        assert_eq!(ask(CHOSE_SECOND, false), Outcome::Answer(Admission::Block));
+        assert_eq!(ask(CHOSE_THIRD, false), Outcome::Unavailable);
     }
 
     /// A program that says the window is up and then neither answers nor closes: a shell stands in for it.
     #[test]
     fn a_dialog_program_that_does_not_close_is_ended_and_the_question_could_not_be_asked() {
-        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\001'; exec /bin/sleep 10"];
+        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\002'; exec /bin/sleep 10"];
         let dialogs = dialogs(Path::new("/bin/sh"), &deaf, Duration::from_millis(300));
         let begun = Instant::now();
         let outcome = dialogs.ask_request(&description("t"), &Wait::up_to(Duration::from_millis(200)));
@@ -580,6 +751,17 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_button_reaches_pledge_as_its_place_and_one_the_show_did_not_name_is_no_answer() {
+            let Some(program) = scripted() else { return };
+            let dialogs = ProcessDialogs::new(program);
+            assert_eq!(dialogs.go_on("q", &description("set up [choose 0]"), &minute()), Outcome::Answer(true));
+            assert_eq!(dialogs.go_on("q", &description("set up [decline]"), &minute()), Outcome::Answer(false));
+            assert_eq!(dialogs.go_on("q", &description("set up [choose 1]"), &minute()), Outcome::Unavailable);
+            // A request names no button.
+            assert_eq!(dialogs.ask_request(&description("a request [choose 0]"), &minute()), Outcome::Unavailable);
+        }
+
+        #[test]
         fn the_dialog_closes_at_the_deadline_and_on_stop() {
             let Some(program) = scripted() else { return };
             let dialogs = ProcessDialogs::new(program);
@@ -587,7 +769,7 @@ pub(crate) mod tests {
             // The dialog's own timeout, long before pledge's.
             let begun = Instant::now();
             let show = show_frame(&held, 200).expect("a show");
-            let outcome = dialogs.ask(show, &minute(), Instant::now() + Duration::from_secs(60), &|| {});
+            let outcome = dialogs.ask(show, 0, &minute(), Instant::now() + Duration::from_secs(60), &|| {});
             assert_eq!(outcome, Outcome::Timeout, "closed at its deadline");
             assert!(begun.elapsed() >= Duration::from_millis(200), "before its time");
             assert!(begun.elapsed() < GRACE, "long after its time");
@@ -618,7 +800,8 @@ pub(crate) mod tests {
                 "say 06",
                 "say 0401",
                 "say 0504",
-                "say 0300000001",
+                "say 0600",
+                "say 0300000002",
                 "say 0502",
                 "no such step",
             ] {

@@ -467,11 +467,13 @@ fn ask(
         let labels = ["confirmed key", "automatic key", "delegation key", "connection key"];
         fields.extend(labels.into_iter().zip(keys.iter().map(|key| key.fingerprint.clone())));
     }
-    let question = Description { title: words.clone(), fields }.render();
+    let what = Description { title: words.clone(), fields };
+    let question = what.render();
     let question = question.trim();
     let wait = Wait { timeout: crate::control::PRESENCE_TIMEOUT, cancelled: gone };
     if shared.holders.asks() {
-        match shared.dialogs.confirm(question, &wait) {
+        // In a window this is the step before the touch; on the terminal it is the question.
+        match shared.dialogs.go_on(question, &what, &wait) {
             Outcome::Answer(true) => {}
             Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
             Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),

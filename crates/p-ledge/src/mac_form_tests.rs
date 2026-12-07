@@ -42,14 +42,20 @@ impl Switch {
 }
 
 impl Dialogs for Switch {
-    fn ask_admission(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<Admission> {
-        self.now().ask_admission(program, what, wait)
+    fn ask_admission(&self, program: &str, what: &Description, general: bool, wait: &Wait<'_>) -> Outcome<Admission> {
+        self.now().ask_admission(program, what, general, wait)
     }
     fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
         self.now().presence(program, what, wait)
     }
     fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
         self.now().confirm(question, wait)
+    }
+    fn go_on(&self, question: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.now().go_on(question, what, wait)
+    }
+    fn answers_by_click(&self) -> bool {
+        self.now().answers_by_click()
     }
     fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
         self.now().show_request(what, wait, shown)
@@ -228,7 +234,7 @@ fn what(title: &str) -> Description {
 }
 
 /// What a dialog program writes when its window is up.
-const SHOWING: &str = r"printf '\000\000\000\005\003\000\000\000\001'";
+const SHOWING: &str = r"printf '\000\000\000\005\003\000\000\000\002'";
 
 #[test]
 fn no_touch_approves_a_request_whose_dialog_died_or_never_said_that_it_shows() {
@@ -259,6 +265,61 @@ fn no_touch_approves_a_request_whose_dialog_died_or_never_said_that_it_shows() {
     let (ended, prompts, _) = trap.run(shown_by(stays), &what("a request"), Step::Yes);
     assert!(matches!(ended, OneStep::Signed(_)), "{ended:?}");
     assert_eq!(prompts, 1);
+}
+
+/// Dialogs that note which of the two ways a question was asked in, over the scripted ones.
+struct Noting {
+    scripted: Arc<crate::dialog::Scripted>,
+    asked: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Dialogs for Noting {
+    fn ask_admission(&self, program: &str, what: &Description, general: bool, wait: &Wait<'_>) -> Outcome<Admission> {
+        self.scripted.ask_admission(program, what, general, wait)
+    }
+    fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.scripted.presence(program, what, wait)
+    }
+    fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
+        self.asked.lock().expect("lock").push("confirm");
+        self.scripted.confirm(question, wait)
+    }
+    fn go_on(&self, question: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+        self.asked.lock().expect("lock").push("go on");
+        assert!(what.fields.iter().any(|(label, _)| *label == "groups"), "the window's lines: {what:?}");
+        assert!(question.starts_with("start an agent for "), "{question}");
+        self.scripted.confirm(question, wait)
+    }
+    fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+        self.scripted.show_request(what, wait, shown)
+    }
+    fn tell(&self, text: &str) {
+        self.scripted.tell(text);
+    }
+}
+
+#[test]
+fn a_delegation_is_asked_as_the_step_before_a_touch_only_where_its_key_asks_for_one() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noting = |asked: &Arc<Mutex<Vec<&'static str>>>| {
+        let asked = Arc::clone(asked);
+        move |scripted| -> Arc<dyn Dialogs> { Arc::new(Noting { scripted, asked }) }
+    };
+    // The delegation key asks: the question is the step before its touch, which then follows.
+    let (asking, touches) = ScriptedHolder::new();
+    let (quiet, _) = ScriptedHolder::new();
+    let mut lab = lab_on(Holders::two(Box::new(asking), Box::new(quiet)), noting(&asked));
+    touches.push(Step::Yes);
+    lab.default_agent();
+    assert_eq!(*asked.lock().expect("lock"), ["go on"]);
+    assert_eq!(touches.prompts().len(), 1, "then the delegation key's own prompt");
+    // Keys in files: nothing is a touch, and the question is the check.
+    asked.lock().expect("lock").clear();
+    let dir = TestDir::new("files-form");
+    let files = Holders::one(Box::new(crate::testing::holder_in_thread(dir.path()).0));
+    let mut lab = lab_on(files, noting(&asked));
+    lab.default_agent();
+    assert_eq!(*asked.lock().expect("lock"), ["confirm"]);
 }
 
 #[test]

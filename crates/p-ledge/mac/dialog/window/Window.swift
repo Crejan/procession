@@ -1,6 +1,7 @@
 // The window: ../../../doc/dialog-protocol.md, section 5. It shows the title and every line as they were handed in,
-// in their order, and has one button, which declines. Nothing here approves. The Makefile compiles this directory or
-// scripted/, never both.
+// in their order, and has the button that declines and, beside it, the buttons the show named, each with the label
+// pledge gave it. The window knows no meaning of a button: it says which place was pressed. Nothing here approves. The
+// Makefile compiles this directory or scripted/, never both.
 
 import AppKit
 
@@ -9,6 +10,9 @@ private enum Words {
     static let name = "pledge"
     static let decline = "Decline"
     static let cannotApprove = "This window cannot approve anything. It can only decline."
+    /// Where the show has buttons of its own: what they release is a step, never the yes.
+    static let cannotApproveBeside =
+        "This window cannot approve anything. Where the Mac asks for your touch, only the touch does."
     static let more = "There is more below. Scroll to read every line."
 }
 
@@ -55,9 +59,11 @@ private final class RequestWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let lines = NSScrollView()
     private let more: NSTextField
+    private let choices: Int
 
     init(_ show: DialogShow, _ session: DialogSession, screenHeight: CGFloat) {
         self.session = session
+        choices = show.choices.count
         let inner = Measure.width - 2 * Measure.margin
         let text = inner - Measure.scroller
         more = textLabel(Words.more, .systemFont(ofSize: 11), width: inner)
@@ -99,18 +105,38 @@ private final class RequestWindow: NSObject, NSWindowDelegate {
             y = place(more, in: content, x: Measure.margin, y: y, gap: Measure.gap)
         }
 
-        let button = NSButton(title: Words.decline, target: self, action: #selector(decline(_:)))
-        button.sizeToFit()
+        // What the window says about itself, then the buttons: the ones the show named, then the one that declines, at
+        // the right edge. A row where they fit, one under the other where they do not: no label is cut.
         let note = textLabel(
-            Words.cannotApprove, .systemFont(ofSize: 11), width: inner - button.frame.width - Measure.gap)
+            show.choices.isEmpty ? Words.cannotApprove : Words.cannotApproveBeside, .systemFont(ofSize: 11), width: inner)
         note.textColor = .secondaryLabelColor
-        let row = max(note.frame.height, button.frame.height)
-        note.setFrameOrigin(NSPoint(x: Measure.margin, y: y + (row - note.frame.height) / 2))
-        button.setFrameOrigin(
-            NSPoint(x: Measure.width - Measure.margin - button.frame.width, y: y + (row - button.frame.height) / 2))
-        content.addSubview(note)
-        content.addSubview(button)
-        y += row + Measure.margin
+        y = place(note, in: content, x: Measure.margin, y: y, gap: Measure.gap)
+        var buttons: [NSButton] = []
+        for (position, label) in show.choices.enumerated() {
+            let button = NSButton(title: label, target: self, action: #selector(choose(_:)))
+            button.tag = position
+            buttons.append(button)
+        }
+        buttons.append(NSButton(title: Words.decline, target: self, action: #selector(decline(_:))))
+        for button in buttons { button.sizeToFit() }
+        let across = buttons.reduce(0) { $0 + $1.frame.width } + CGFloat(buttons.count - 1) * Measure.gap
+        if across <= inner {
+            var x = Measure.width - Measure.margin - across
+            for button in buttons {
+                button.setFrameOrigin(NSPoint(x: x, y: y))
+                content.addSubview(button)
+                x += button.frame.width + Measure.gap
+            }
+            y += buttons.map { $0.frame.height }.max() ?? 0
+        } else {
+            for button in buttons {
+                button.setFrameOrigin(NSPoint(x: Measure.width - Measure.margin - button.frame.width, y: y))
+                content.addSubview(button)
+                y += button.frame.height + Measure.gap
+            }
+            y -= Measure.gap
+        }
+        y += Measure.margin
 
         content.setFrameSize(NSSize(width: Measure.width, height: y))
         window.setContentSize(content.frame.size)
@@ -134,6 +160,12 @@ private final class RequestWindow: NSObject, NSWindowDelegate {
 
     @objc private func decline(_ sender: Any?) {
         session.end(.declined)
+    }
+
+    /// One of the buttons the show named: which place, and nothing more.
+    @objc private func choose(_ sender: Any?) {
+        guard let button = sender as? NSButton, (0..<choices).contains(button.tag) else { return }
+        session.end(.chose(UInt8(button.tag)))
     }
 
     /// The person closes the window: that is an answer.
