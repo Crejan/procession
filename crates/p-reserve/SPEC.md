@@ -329,15 +329,18 @@ below):
   stderr in text output and never into the JSON.
 
 `preserve reprovision <target>` makes the repository of a target when it is **proven absent**, and
-otherwise writes nothing. Proven absent is all of: the repository's `config` is not there; no key, snapshot,
+otherwise writes nothing to it (what it does for the dump sources paired with the target is "On a host"
+below). Proven absent is all of: the repository's `config` is not there; no key, snapshot,
 index or pack file is there; the repository's directory holds nothing at all or is not there. A location
 that cannot be looked at is not proven absent: an unreachable server, a refused host key or key, a
 directory that cannot be read, a path that is no directory are `failed`, and nothing is made ("could not
 tell" is never "empty", as in fundament). A config lost beside surviving files, or a directory with
 other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
-opening it or trying the password. Restoring a dump source into a fresh instance is not built ("On a host" below). The job's marker covers the
-declared pairs of the target and no ledger entry is written. Exit 0 for `initialised` and `exists`, 3 for a
-failure, 4 usage, 75 locked. For a `[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
+opening it or trying the password, unless a dump source needs its snapshots listed. The job's marker covers the
+declared pairs of the target and no ledger entry is written. Exit 0 done, 3 for a failure, 4 usage, 75 locked.
+`--format json` gives one `reprovision` record: `target`, `repository` (`initialised`, `exists`, or `unknown`:
+"On a host" below) and `dumps`, empty without a dump source. Why it failed goes to stderr in both formats. For a
+`[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
 
 ### Snapshots as the source on a Mac
 
@@ -542,9 +545,9 @@ Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-comm
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
 `zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`,
-`--lock-wait` and `[source.dump]` in `run` are built (tested on Linux, not on a host) and nothing else; the other
-keys below are fixed so that fundament can render them before they are. The whole `[source.dump]` table loads;
-`stop`, `load`, `staging`, `verify` and `scratch` are checked for their form and read by no verb yet.
+`--lock-wait` and `[source.dump]` in `run` and `reprovision` are built (tested on Linux, not on a host) and nothing
+else; the other keys below are fixed so that fundament can render them before they are. The whole `[source.dump]`
+table loads; `verify` and `scratch` are checked for their form and read by no verb yet.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
@@ -620,7 +623,8 @@ identity = "/etc/fundament/backup/chat.key"
   Commands are argument lists and never a shell line; they run as the user preserve runs as, which is why the
   configuration's owner rule above holds them. A dump source takes no `snapshot` key. Refused at load: a command
   that does not begin with a program, a path that is not absolute or has `..`, a `path` directly in `/`, a `guard`
-  at or inside `path`, and two dump sources whose paths are equal or one inside the other.
+  at or inside `path`, two dump sources whose paths are equal or one inside the other, a `staging` directly in `/`,
+  and a `guard` of any dump source at or inside a `staging`.
 - **`reprovision` of a dump source** (P4), for each dump source paired with the target, as fundament's kit does
   it today: the instance is fresh when its `guard` is absent. A fresh instance on a repository that holds a
   snapshot of the source gets `latest` of it restored into `staging` (removed first, made 0700), then `stop`
@@ -631,6 +635,23 @@ identity = "/etc/fundament/backup/chat.key"
   is a seed: the role backs it up at once. The JSON record keeps `repository` (`initialised` or `exists`) and
   gains `dumps`, one entry per dump source with `source`, `state` (`restored`, `bootstrapped` or `kept`) and
   `seed` (true or false).
+  An instance whose guard is there, on a repository that cannot be looked at, passes with exit 0 and nothing
+  changed (the mayor, 2026-12-07, as the kit does): nothing is decided on an unknown state, and an unreachable
+  provider does not stop the converge of a running service.
+  Built so (`p_reserve_core::instance`): a snapshot of a source is one tagged with its name, whatever host made it,
+  and `latest` is the newest of those. A dump that is a directory is restored as the contents of `staging`, one that
+  is a file as a file of its name in `staging`. `stop` may be left out; a restore that is due without `load` and
+  `staging` is refused before anything is done, as `not-run`. `stop` and `load` run in preserve's environment and
+  umask, their standard output going to its standard error, and neither has a deadline. The guard is made 0600, and
+  a directory made for it or above `staging` 0700. A restore, `stop` or `load` that fails leaves the instance fresh
+  and `staging` as it is until the next try removes it.
+  "Cannot be looked at" is: the server or the repository's directory gave no answer, and for a repository whose
+  config is there, it could not be opened (a wrong password included) or its snapshots not listed. `repository` is
+  then `unknown` in the first case and `exists` in the second, every instance `kept` with `seed` false, and stderr
+  says why. It passes only where the target has a dump source and every one of them has its guard; a target of
+  trees alone fails as before. A config lost beside surviving files, a directory that holds something else, a
+  refused option or password file and an initialisation that failed fail whatever the guards say. A guard path that
+  holds no regular file fails. The daemon's reprovision job makes the repository only.
 - **`verify` of a dump source** (P5): the newest snapshot of the source is restored into `scratch` (removed
   first, made 0700, removed afterwards), `{path}` in each argument of `verify` becomes the restored dump's path,
   and the command's exit 0 makes the pair `verified`, anything else `failed`; no snapshot of the source is
@@ -648,10 +669,6 @@ identity = "/etc/fundament/backup/chat.key"
   the dataset group lock shared with `zfs_send` and the ZFS verify by quarter; `.backup_excludes`, the upload
   window and `writer`. Until P8 to P11 hold, no existing repository switches from the kit to preserve (the rule
   of one program that prunes, below).
-
-Not decided by the ADR and left to the mayor: whether `reprovision` of an instance whose guard is there fails
-when its repository cannot be looked at (preserve's rule for a target today) or passes and changes nothing, as
-the kit does.
 
 ## What the two predecessors require
 

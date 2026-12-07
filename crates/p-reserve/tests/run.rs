@@ -443,7 +443,7 @@ impl Service {
         let log = service.log.display();
         let stop = serde_json::json!(["/bin/sh", "-c", format!("echo stop >> {log}")]);
         let load = format!(
-            "echo \"load $1 $(stat -c %a \"$1\")\" >> {log}; echo from-the-load; rm -rf {loaded}; cp -r \"$1\" {loaded}",
+            "echo \"load $1 $(ls -ld \"$1\" | cut -c1-10)\" >> {log}; echo from-the-load; rm -rf {loaded}; cp -r \"$1\" {loaded}",
             loaded = service.loaded.display()
         );
         service.declare(w, &format!("stop = {stop}\nload = {}\n", serde_json::json!(["/bin/sh", "-c", load, "load"])));
@@ -502,7 +502,7 @@ fn a_fresh_instance_gets_the_latest_dump_into_staging_stopped_then_loaded_and_on
         fs::write(service.staging.join("half"), "of another try").unwrap();
 
         assert_eq!(provisioned(&w), answer("exists", "restored", false));
-        assert_eq!(service.log(), format!("stop\nload {} 700\n", service.staging.display()));
+        assert_eq!(service.log(), format!("stop\nload {} drwx------\n", service.staging.display()));
         assert_eq!(fs::read_to_string(service.loaded.join(file)).unwrap(), "today");
         assert!(!service.loaded.join("half").exists(), "two tries are mixed");
         assert!(service.guard.is_file());

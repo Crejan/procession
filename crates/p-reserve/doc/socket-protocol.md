@@ -236,7 +236,8 @@ daemon does not list them in `can`, and no front end reads a file instead.
     missing or of the wrong kind), `hello-first`, `hello-again`, `topic`, `too-many-subscriptions`,
     `too-many-connections`.
   - **Requests.** `backup {source, target}` is one job for a declared pair; `reprovision {target}` is one job for a
-    declared target; a name that is not declared is `not-found`. `cancel {job}`, `job {job}` and `attach {job}`
+    declared target; a name that is not declared is `not-found`. A reprovision job makes the repository only: it
+    restores no dump source and makes no guard. `cancel {job}`, `job {job}` and `attach {job}`
     name a job; `subscribe {topics}` takes one to four of `jobs` and `health` (`targets` and `schedule` are
     `unsupported` until something reports them) and answers `{subscription, seq}`; `unsubscribe
     {subscription}`. `status` is `{daemon, can, targets, sources, health, jobs, seq}`, `health` the same `health`

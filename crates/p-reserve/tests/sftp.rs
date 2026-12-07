@@ -140,7 +140,7 @@ fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty(
     let guard = w.root.join("db.initialized");
     write_mode(&guard, "", 0o600);
     let dump = format!(
-        "{}\n[[source]]\nname = \"db\"\n[source.dump]\ncommand = [\"/bin/true\"]\npath = \"{}\"\nguard = \"{}\"\n\
+        "{}\n[[source]]\nname = \"db\"\n[source.dump]\ncommand = [\"true\"]\npath = \"{}\"\nguard = \"{}\"\n\
          [[pair]]\nsource = \"db\"\ntarget = \"off\"\n",
         fs::read_to_string(&config).unwrap(),
         w.root.join("dumps/db.dump").display(),
