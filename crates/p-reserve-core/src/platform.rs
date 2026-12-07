@@ -286,6 +286,11 @@ mod tests {
         let url = format!("rest:http://127.0.0.1:{port}/repo");
         assert_eq!(reachable(&url, None), Some(true));
         drop(listener);
-        assert_eq!(reachable(&url, None), Some(false));
+        // not at once: a command another test is starting holds a copy of the socket until its exec
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while reachable(&url, None) != Some(false) {
+            assert!(Instant::now() < deadline, "the closed port still answers");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

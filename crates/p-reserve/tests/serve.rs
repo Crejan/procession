@@ -258,19 +258,6 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert!(old.next().is_none());
 }
 
-/// A process another test starts holds a copy of every descriptor of this one until it has executed its program, the
-/// lock of a marker dropped meanwhile included, and the daemon would take that marker for a running job's.
-fn wait_until_nobody_holds(marker: &Path) {
-    let file = fs::File::open(marker).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while file.try_lock().is_err() {
-        assert!(Instant::now() < deadline, "the marker stays locked");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    // by name, not by closing: a process started right now holds a copy of this descriptor too
-    file.unlock().unwrap();
-}
-
 #[test]
 fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon_serves() {
     let w = World::new();
@@ -283,7 +270,6 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
     };
     drop(MarkerDir::new(w.root.join("state/markers")).begin(&job).unwrap());
     assert_eq!(w.markers(), 1);
-    wait_until_nobody_holds(&w.root.join("state/markers/killed-1.marker"));
     let daemon = w.serve();
     assert_eq!(w.markers(), 0);
     let health = Client::hello(&daemon.socket).request("health", json!({}))["result"].clone();

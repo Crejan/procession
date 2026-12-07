@@ -43,6 +43,19 @@ impl Drop for Held {
     }
 }
 
+/// A file with a `flock` on it that is given up when this is dropped, not only when the last descriptor of the file is
+/// closed. A command that another thread is starting holds a copy of every descriptor from its fork to its exec: a lock
+/// that is only closed stays held that long.
+#[derive(Debug)]
+pub(crate) struct Locked(pub(crate) File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Nothing to be done about a failure: the lock goes with the descriptor in any case.
+        let _ = self.0.unlock();
+    }
+}
+
 /// The lock files one program holds, each once however often and under whatever name it is asked for: a `flock`
 /// belongs to the open file, so a second opening of the same file would wait for the first.
 #[derive(Debug, Default)]
@@ -120,8 +133,19 @@ fn read_holder(file: &File) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::thread::JoinHandle;
+    use std::time::SystemTime;
 
     use super::*;
+    use crate::books::Books;
+    use crate::dump::{self, Dump};
+    use crate::ledger::Pair;
+    use crate::marker::{Job, JobKind};
 
     fn take(path: &Path, wait: Duration, holder: &str) -> Result<Locks, LockError> {
         let mut locks = Locks::default();
@@ -169,6 +193,84 @@ mod tests {
         fs::write(&path, b"evil\x1b[2J \xff\n").unwrap();
         let lost = take(&path, Duration::ZERO, "x").unwrap_err().to_string();
         assert!(!lost.contains('\x1b') && lost.contains("evil\\u{1b}[2J \\x{ff}"), "{lost}");
+    }
+
+    /// Two pipes by which a command says that it has been forked and is then told to go on to its exec. It goes on
+    /// when this is dropped, and by itself after a while, so that no failed assertion leaves it waiting.
+    struct Between {
+        forked: io::PipeReader,
+        go: io::PipeWriter,
+    }
+
+    impl Drop for Between {
+        fn drop(&mut self) {
+            let _ = self.go.write_all(b"g");
+        }
+    }
+
+    /// Start `command` on a thread of its own and hold it between its fork and its exec.
+    fn held_before_exec(mut command: Command) -> (Between, JoinHandle<io::Result<Child>>) {
+        let (forked, says) = io::pipe().unwrap();
+        let (hears, go) = io::pipe().unwrap();
+        // SAFETY: between fork and exec only `write` and `poll` are called, both async-signal-safe, on descriptors
+        // that the closure owns.
+        unsafe {
+            command.pre_exec(move || {
+                let mut wait = libc::pollfd { fd: hears.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                libc::write(says.as_raw_fd(), b"f".as_ptr().cast(), 1);
+                libc::poll(&mut wait, 1, 30_000);
+                Ok(())
+            });
+        }
+        // `spawn` returns only after the exec.
+        let spawn = std::thread::spawn(move || command.spawn());
+        let mut between = Between { forked, go };
+        between.forked.read_exact(&mut [0]).unwrap();
+        (between, spawn)
+    }
+
+    #[test]
+    fn a_started_command_inherits_no_lock_or_listener_of_another_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let books = Books::new(&dir.path().join("ledger.prom"), "preserve_", dir.path().join("markers")).unwrap();
+        books.prepare().unwrap();
+        let pairs = vec![Pair::new("home", "offsite")];
+        let job = Job { id: "j-1".to_owned(), kind: JobKind::Backup, pairs, started: SystemTime::now() };
+        let marker = books.begin(&job).unwrap();
+        let guard = dir.path().join("initialized");
+        fs::write(&guard, "").unwrap();
+        let echo = ["/bin/echo".to_owned(), "data".to_owned()];
+        let path = dir.path().join("dumps/chat.dump");
+        let dumped = dump::take(&Dump { command: &echo, directory: false, path: &path, guard: &guard }).unwrap();
+        let socket = dir.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+
+        let mut sleep = Command::new("/bin/sleep");
+        sleep.arg("60");
+        let (between, spawn) = held_before_exec(sleep);
+        // The command has a copy of every descriptor now. What another job lets go of is free all the same.
+        drop(marker);
+        drop(dumped);
+        let interrupted = books.recover().unwrap().len();
+        let guard_free = File::open(&guard).unwrap().try_lock().is_ok();
+
+        // Once it runs its program it has no listener either: a closed one is gone while the command goes on.
+        drop(between);
+        let mut child = spawn.join().unwrap().unwrap();
+        drop(listener);
+        // not at once: a command another test is starting holds a copy of the socket until its exec
+        let started = Instant::now();
+        while UnixStream::connect(&socket).is_ok() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let answers = UnixStream::connect(&socket).is_ok();
+        let running = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // asserted once the command is gone, so that a failure leaves nothing running
+        assert_eq!(interrupted, 1, "the dropped marker passes for a running job's");
+        assert!(guard_free, "the guard of a dump that is over is still locked");
+        assert!(running && !answers, "running {running}, the closed listener answers {answers}");
     }
 
     #[test]

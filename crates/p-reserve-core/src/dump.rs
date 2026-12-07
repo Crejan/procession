@@ -15,6 +15,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
+use crate::lock::Locked;
+
 /// What is dumped, and where to.
 #[derive(Debug, Clone, Copy)]
 pub struct Dump<'a> {
@@ -56,7 +58,7 @@ pub enum DumpError {
 pub struct Dumped {
     path: PathBuf,
     /// Holds the lock on the guard file.
-    _guard: File,
+    _guard: Locked,
 }
 
 impl Dumped {
@@ -83,7 +85,7 @@ pub fn take(dump: &Dump<'_>) -> Result<Dumped, DumpError> {
 }
 
 /// The guard file, open and locked.
-fn hold(guard: &Path) -> Result<File, DumpError> {
+fn hold(guard: &Path) -> Result<Locked, DumpError> {
     let absent = |e: io::Error| match e.kind() {
         ErrorKind::NotFound => DumpError::NoGuard,
         _ => DumpError::Guard(e),
@@ -94,7 +96,7 @@ fn hold(guard: &Path) -> Result<File, DumpError> {
     }
     let file = File::open(guard).map_err(absent)?;
     file.lock().map_err(DumpError::Guard)?;
-    Ok(file)
+    Ok(Locked(file))
 }
 
 /// A directory that is there keeps its mode; one that is made gets 0700, and so does every level made above it.
@@ -259,7 +261,7 @@ mod tests {
         let other = File::open(&w.guard).unwrap();
         assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)), "a second job would not wait");
         drop(held);
-        // waited for, not tried: a command another test is starting holds a copy of the descriptor until its exec
-        other.lock().unwrap();
+        // tried, not waited for: the lock is given up, whoever still holds a copy of the descriptor
+        other.try_lock().unwrap();
     }
 }

@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ledger::{Ledger, Pair, Run, is_name};
+use crate::lock::Locked;
 use crate::textfile::{Textfile, TextfileError};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -103,7 +104,7 @@ pub struct MarkerDir {
 #[must_use = "a marker that is dropped looks like an interrupted job"]
 #[derive(Debug)]
 pub struct Marker {
-    file: File,
+    lock: Locked,
     path: PathBuf,
 }
 
@@ -174,7 +175,7 @@ impl MarkerDir {
             let _ = fs::remove_file(&path);
             return Err(MarkerError::Io { what: format!("cannot write {}", path.display()), source: e });
         }
-        Ok(Marker { file, path })
+        Ok(Marker { lock: Locked(file), path })
     }
 
     /// The pairs of the backup jobs that are running now, in this program or another: those named by a marker that
@@ -323,7 +324,7 @@ impl Marker {
     /// ledger entry (a cancelled one, which never touches the ledger).
     pub fn end(self) -> Result<(), MarkerError> {
         fs::remove_file(&self.path).map_err(io_err(format!("cannot remove {}", self.path.display())))?;
-        drop(self.file);
+        drop(self.lock);
         Ok(())
     }
 }
