@@ -359,3 +359,14 @@ first backup and restore.
   says that the backup could not reach the site's server and that the site
   installs a new Mac's key after enrolment; no cause is added to the daemon.
   The decision is unchanged.
+- 2026-12-08: point 1's "Older readers" says that the site project writes
+  `backup` only where the release it pins reads it, and "What the site
+  delivers" 4 that the query for the object refuses where the pinned release
+  does not. Neither is met as written: the pin is a tag, a digest and a url,
+  and a release states no list of the members it reads. What holds: the site
+  project names the pinned release in a finding while a person has
+  `mac_backup`, an administrator answers it from the release's commit, and
+  `person enrol` refuses a request without `backup_key` where the bundle had
+  `backup`:
+  [`a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup`](a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup.md),
+  accepted 2026-12-08. The decision is unchanged.

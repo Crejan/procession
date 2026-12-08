@@ -2,10 +2,14 @@
 id: a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup
 title: A site learns by a finding, not by a statement of the release, whether its pinned pledge reads the bundle's backup member
 date: 2026-12-08
-status: proposed
+status: accepted
 ---
 
 # A site learns by a finding, not by a statement of the release, whether its pinned pledge reads the bundle's backup member
+
+Accepted on 2026-12-08, option B, decided by the mayor on the designer's
+recommendation; works out the record
+[`a-mac-gets-its-backup-target-from-the-site-bundle`](a-mac-gets-its-backup-target-from-the-site-bundle.md).
 
 Sources are `path:line` on procession `agent/main` at `94e1262` and fundament
 `agent/main` at `e681b6e9`; a path of fundament is named with its project
@@ -45,8 +49,10 @@ with `finish` (`crates/p-ledge/src/site_bundle.rs:115-116` at that tag; today
 `:119-120`), which refuses the first member left
 (`crates/p-act/src/object.rs:183-188`, `crates/p-act/src/error.rs:25`). A pledge
 that reads it but sends no `backup_key` is refused at enrolment (above). Each
-way fails closed: nothing is kept, no key is certified, no target reaches a
-Mac.
+way fails closed: no key of the request is certified or written. The first
+keeps nothing on the Mac. In the second, pledge has already kept the bundle's
+target at its setup (`keep_backup` in `crates/p-ledge/src/setup.rs` at
+`3b2686c`), and the request's refusal does not take it back.
 
 The commits: `3b2686c` makes pledge read `backup`, `352ee84` makes it send
 `backup_key`. Both are ancestors of `94e1262`; no tag of the repository
@@ -62,7 +68,7 @@ install and an invite again.
 
 ## Decision
 
-Proposed: option B. The options:
+Option B. The options:
 
 **A. A release states the members it reads.** pledge's package carries a list
 of the site bundle's members its reader accepts (for example a line in

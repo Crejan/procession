@@ -524,8 +524,15 @@ checks the tag first and reads the document only then. The document:
   is the site's. The two freshness limits travel with the target, so that the
   Mac and any check of the site judge by the same values.
 - **A reader that does not know `backup` refuses the whole bundle**, as it does
-  every unknown member. The site project writes it only where the release it
-  pins (`release.tag`) reads it.
+  every unknown member. The site project cannot tell whether the release it pins
+  (`release.tag`) reads it: while a person has `mac_backup`, it names that
+  release in a finding, and an administrator answers it from the release's
+  commit. A site with `mac_backup` may pin the first release whose tag contains
+  `352ee842cd09b27a0e888670932de9d96f645ce0`, or a later one: from that commit
+  on pledge reads `backup` and sends `backup_key`. The site project's
+  `person enrol` refuses a request without `backup_key` where the bundle had
+  `backup` (ADR
+  `a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup`).
 - **Why `vpn.domain` is in the bundle** (2026-12-06): pledge makes a profile
   per segment from the names in the certificate (section 14), and has to tell
   a segment's identity from the person's mail, which stands beside it. The
