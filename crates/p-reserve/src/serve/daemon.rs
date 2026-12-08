@@ -1614,6 +1614,15 @@ mod tests {
         }
     }
 
+    /// Wait for what a thread of the daemon does and tells no client of. The limit only keeps a fault from hanging.
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn accepted(reply: &Value) -> String {
         assert_eq!(reply["result"]["accepted"], true, "{reply}");
         reply["result"]["job"].as_str().unwrap().to_owned()
@@ -2050,6 +2059,9 @@ mod tests {
         let with_a_yes = json!({"schema_version": 1, "type": "decline", "id": "d", "question": id, "yes": true});
         assert_eq!(other.ask(&with_a_yes.to_string())["code"], "bad-request");
         other.say(&ls("3", "latest", None, 500));
+        // the question is told before its prompt is put on the screen
+        wait_until("no prompt came on the screen", || person.prompts() > 0);
+        // nothing says that a request waits: a while in which a wrong answer would show; a slow machine passes it
         std::thread::sleep(Duration::from_millis(300));
         assert!(asker.out.try_recv().is_err() && other.out.try_recv().is_err(), "served without a yes");
         assert_eq!((person.prompts(), w.reads.opens.load(Ordering::SeqCst)), (1, 0), "one question at a time");
@@ -2074,11 +2086,7 @@ mod tests {
         assert!(second.get("closed").is_none(), "{second}");
         w.daemon.unregister(other.conn);
         assert_eq!(watching.next()["question"]["closed"], "connection-closed");
-        let deadline = Instant::now() + WAIT;
-        while person.taken_off.load(Ordering::SeqCst) < 2 {
-            assert!(Instant::now() < deadline, "a prompt stayed on the screen");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("a prompt stayed on the screen", || person.taken_off.load(Ordering::SeqCst) >= 2);
         assert_eq!((person.prompts(), w.reads.opens.load(Ordering::SeqCst)), (2, 0));
 
         // where nothing is asked there is nothing to decline or to follow
@@ -2092,7 +2100,8 @@ mod tests {
 
     #[test]
     fn a_question_nobody_answers_ends_refused_at_its_deadline_and_leaves_the_screen() {
-        let (w, person) = world_asking(Duration::from_millis(300));
+        // The deadline is also what the yes below has to arrive within, on however busy a machine.
+        let (w, person) = world_asking(Duration::from_secs(2));
         let mut client = Client::new(&w.daemon);
         let refused = client.ask(&contents("ls"));
         assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("refused".into(), "timed-out".into()));
@@ -2334,18 +2343,16 @@ mod tests {
         w.daemon.books.load().unwrap().entry(&Pair::new("home", target)).and_then(|e| e.last_outcome)
     }
 
-    /// Let `n` jobs that are in the engine finish, and wait until they have.
+    /// Let `n` backups that are in the engine end, and wait until no job is left: a scheduled one that stored is
+    /// followed by jobs of its own, which hold the repository until they end.
     fn finish_jobs(w: &World, client: &mut Client, n: usize, how: Result<(), ()>) {
         for _ in 0..n {
-            w.entered.recv_timeout(WAIT).unwrap();
+            w.entered.recv_timeout(WAIT).expect("a backup in the engine");
         }
         for _ in 0..n {
             w.go.send(how.map(|()| summary())).unwrap();
         }
-        let jobs = client.ask(r#"{"schema_version":1,"type":"jobs","id":"j"}"#)["result"]["jobs"].clone();
-        for job in jobs.as_array().unwrap() {
-            client.wait_finished(job["job"].as_str().unwrap());
-        }
+        all_ended(client);
     }
 
     /// As [`scheduled`], with one pair, `home -> a`, and a retention on its target.
@@ -2529,6 +2536,8 @@ mod tests {
         assert_eq!((pairs[0]["state"].clone(), pairs[1]["state"].clone()), ("later".into(), "later".into()));
         assert!(w.entered.try_recv().is_err());
         w.daemon.tick(now + 25 * HOUR);
+        let pairs = schedule_of(&mut client);
+        assert_eq!((pairs[0]["state"].clone(), pairs[1]["state"].clone()), ("running".into(), "running".into()));
         finish_jobs(&w, &mut client, 2, Ok(()));
     }
 

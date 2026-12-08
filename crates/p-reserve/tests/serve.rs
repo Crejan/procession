@@ -648,8 +648,11 @@ mod with_the_engine {
         loop {
             let status = client.request("status", json!({}))["result"].clone();
             let jobs = status["jobs"].as_array().unwrap();
-            if jobs.len() == 4 && jobs.iter().all(|job| job["state"] == "finished") {
-                assert_eq!(status["schedule"]["pairs"][0]["state"], "later", "{status}");
+            // The schedule says `later` after a look of its own, which may come after the last job has ended.
+            if jobs.len() == 4
+                && jobs.iter().all(|job| job["state"] == "finished")
+                && status["schedule"]["pairs"][0]["state"] == "later"
+            {
                 assert_eq!(status["health"]["level"], "ok", "{status}");
                 let ends: Vec<_> = jobs.iter().map(|job| (job["kind"].clone(), job["outcome"].clone())).collect();
                 assert_eq!(
