@@ -1175,8 +1175,12 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
 3. `main moves forward to the candidate and is pushed`.
 4. `the dry run`: the workflow `release` by hand on `main`, which publishes
    nothing; the script finds the run itself and says its address and its
-   state. A red or cancelled run stops here with the address and the end of
-   the failing job's log: no tag.
+   state. A red or cancelled run stops here, the `STOP:` line with the failed
+   job and step and the address: no tag. Above it the end of the failing job's
+   log and the path of the file that holds the whole of it, beside the run's
+   log: send that file. Where the log cannot be had within 60 s, one line says
+   so and the commands that fetch it into that file follow, as they are to be
+   pasted.
 5. `your word for the tag`: what happens next and that it cannot be undone.
    Type the tag's name, as shown, and press return. Anything else stops
    without a tag.
@@ -1192,7 +1196,9 @@ It ends with the next command (`sh ci/package/build-mac.sh`, section 2, "Per
 release"), the steps with their times and, as the last line, `log: ` and the
 path of the log of the whole run, in `~/procession-archives/release-logs/`.
 A run that stops says `STOP:` with the cause and `NOT DONE:` with what is and
-is not on GitHub. The same command again goes on where it stopped: what is
+is not on GitHub. No call to GitHub waits without a limit (30 s to 60 s, a
+push 300 s): a read that fails while a run is waited for is asked again, and a
+line says so. The same command again goes on where it stopped: what is
 there already (the compile of that commit, `main` on GitHub, a green dry run,
 the tag, the release) is looked at first and said as `already`. After the tag
 is on GitHub a failed run of the tag is not started again by the script: it
@@ -2468,12 +2474,17 @@ built from (section 4).
   publishing job, the attestation, the draft and its publishing, a fetch by
   url without a credential. The four actions it uses were pinned from their
   release tags without a run.
-- `ci/package/release.sh` (section 4, "From a release") has run only against
-  stand-ins, on Linux (`ci/package/tests/release-test.sh`). Not seen: that
-  GitHub and `gh` take its calls and answer as the stand-in does (the runs of a
-  workflow by commit and event, the branch name a tag's run carries, the
-  release's fields), its compile on a Mac (`build-mac.sh --compile-only`), how
-  long any of its steps takes, and how much the shared build tree spares
+- `ci/package/release.sh` (section 4, "From a release") ran once on a Mac, on
+  2026-12-08 at `6d13e43`: its compile passed (3 min 54 s), it found `main`
+  pushed, started a dry run, found it and waited for its end, which was a
+  failure; the failing job's log could not be had, and the run stopped only
+  after 102 minutes. The limits, the failed job and step and the kept log came
+  after that run and have run only against stand-ins, on Linux
+  (`ci/package/tests/release-test.sh`). Not seen: how `perl` and `ps` end a
+  call on a Mac, a connection to GitHub that stalls, a question of ssh for a
+  passphrase under a limit, whether `gh` answers for a run's jobs as the
+  stand-in does, the push of `main` and of a tag, the branch name a tag's run
+  carries, the release's fields, and how much the shared build tree spares
   `build-mac.sh`.
 - The Mac archive (section 2): `ci/package/build-mac.sh` has not run, only
   its tests against stand-ins that model neither GitHub, Xcode, cargo nor

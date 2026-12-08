@@ -4,13 +4,17 @@
 # What it protects, each check named by its property:
 #   a_release_tag_is_pushed_only_after_a_green_dry_run_of_that_commit_and_the_typed_tag_name
 #   a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag
-# and that a second run goes on where the first stopped, and that the checkout is left ready for build-mac.sh.
+#   no_call_to_github_waits_without_a_limit
+# and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes
+# on where the first stopped, and that the checkout is left ready for build-mac.sh.
 # GitHub is a bare repository that git reaches through a stand-in for ssh, so pushes are git's own; gh is a stand-in that
 # answers from files and puts the script's own --jq through jq. cargo, rustc, package.sh, wheel.sh, xcodebuild, swift, uname,
 # id, date, sleep and mktemp are stand-ins. WHAT THIS DOES NOT TEST: that GitHub and gh take these calls and answer like
 # this (the paths and fields of the Actions API, head_branch of a tag's run, what a run's states are), and anything a Mac
-# does: no compiler here is Apple's.
-# release.sh and build-mac.sh run as copies in which the one line that fixes the PATH puts the stand-ins first. It writes
+# does: no compiler here is Apple's, and perl, ps and the signals are this system's. A stand-in that hangs is a process that
+# sleeps, not a connection that stalls.
+# release.sh and build-mac.sh run as copies in which the one line that fixes the PATH puts the stand-ins first, and in which
+# a case can shorten release.sh's limits. It writes
 # only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
 set -u
 unset CLAUDECODE CDPATH
@@ -57,10 +61,29 @@ fake mktemp <<'FAKE'
 case "$*" in "-d /tmp/pb.XXXXXX") exec /usr/bin/mktemp -d "$FAKE_TMP/pb.XXXXXX" ;; esac
 exec /usr/bin/mktemp "$@"
 FAKE
+# trouble WHAT: where $STATE/hang-WHAT or fail-WHAT counts more than 0, this call of WHAT hangs (a child that sleeps, its
+# pid in $STATE/hung) or fails, and the count goes down.
+fake trouble <<'FAKE'
+#!/bin/sh
+for how in hang fail; do
+  n=$(cat "$STATE/$how-$1" 2> /dev/null || echo 0)
+  [ "$n" -gt 0 ] || continue
+  echo $((n - 1)) > "$STATE/$how-$1"
+  if [ "$how" = hang ]; then
+    /bin/sleep 60 &
+    echo "$!" >> "$STATE/hung"
+    wait
+  else
+    echo 'Get "https://api.github.com/...": read: operation timed out' >&2
+  fi
+  exit 1
+done
+FAKE
 # git's way to GitHub: the command it sends over ssh, served from the bare repository.
 fake ssh <<'FAKE'
 #!/bin/sh
 for last; do :; done
+"$FAKE_BIN/trouble" ssh || exit 1
 case "$last" in
   "git-upload-pack "*) exec git upload-pack "$GITHUB_DIR" ;;
   "git-receive-pack "*) exec git receive-pack "$GITHUB_DIR" ;;
@@ -115,11 +138,18 @@ as_json() {
 }
 jq_of() { while [ "$#" -gt 1 ]; do [ "$1" != --jq ] || { echo "$2"; return; }; shift; done; }
 case "$1 $2" in
+  "api repos/example/things/actions/runs/"*"/jobs?per_page=100")
+    "$FAKE_BIN/trouble" jobs || exit 1
+    jq -n '{jobs: [
+      {name: "build-x86_64-linux", conclusion: "failure", steps: [{name: "Set up job", conclusion: "success"},
+        {name: "Clone, fetch, tests", conclusion: "failure"}, {name: "Post", conclusion: "success"}]},
+      {name: "publish", conclusion: "skipped", steps: []}]}' | jq -r "$(jq_of "$@")" ;;
   "api repos/example/things/actions/workflows/release.yml/runs?"*)
     sha=${2#*head_sha=}; sha=${sha%%&*}
     event=${2#*event=}; event=${event%%&*}
     awk -v s="$sha" -v e="$event" '$2 == e && $3 == s' "$STATE/runs" | as_json | jq '{workflow_runs: .}' | jq -r "$(jq_of "$@")" ;;
   "api repos/example/things/actions/runs/"*)
+    "$FAKE_BIN/trouble" state || exit 1
     id=${2##*/}
     result=$(awk -v i="$id" -v d="$(cat "$STATE/dry-result" 2> /dev/null || echo success)" \
       -v t="$(cat "$STATE/tag-result" 2> /dev/null || echo success)" '$1 == i { print ($2 == "push" ? t : d) }' "$STATE/runs")
@@ -139,7 +169,10 @@ case "$1 $2" in
     sha=$(git -C "$GITHUB_DIR" rev-parse refs/heads/main)
     echo "dispatch $sha" >> "$STATE/events"
     new_run workflow_dispatch "$sha" main ;;
-  "run view") echo "build-x86_64-linux	tests	the last line of the failing job" ;;
+  "run view")
+    "$FAKE_BIN/trouble" log || exit 1
+    printf 'build-x86_64-linux\ttests\tthe first line of the failing job\n'
+    printf 'build-x86_64-linux\ttests\tthe last line of the failing job\n' ;;
   "release view")
     [ -f "$STATE/release-$3" ] || { echo "release not found" >&2; exit 1; }
     read -r _ short < "$STATE/release-$3"
@@ -164,6 +197,10 @@ world() {
   for f in release.sh build-mac.sh; do
     sed 's|^PATH=/usr/bin:/bin:/usr/sbin:/sbin$|PATH=$FAKE_BIN:/usr/bin:/bin:/usr/sbin:/sbin|' "$ROOT/ci/package/$f" > "$CO/ci/package/$f"
     grep -q '^PATH=\$FAKE_BIN:' "$CO/ci/package/$f" || { echo "STOP: $f has no line that fixes its PATH"; exit 2; }
+  done
+  for limit in READ_LIMIT CALL_LIMIT; do
+    sed "s|^$limit=\([0-9]*\)\$|$limit=\${T_$limit:-\1}|" "$CO/ci/package/release.sh" > "$CO/limits" && cat "$CO/limits" > "$CO/ci/package/release.sh" \
+      && rm "$CO/limits" && grep -q "^$limit=\${T_$limit:-" "$CO/ci/package/release.sh" || { echo "STOP: release.sh has no line $limit="; exit 2; }
   done
   cp "$ROOT/ci/package/mac-values.sh" "$CO/ci/package/" && cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$CO/crates/p-ledge/mac/hand-test/" || exit 2
   echo 'RUST=1.97.0' > "$CO/ci/linux/run.sh"
@@ -197,13 +234,23 @@ run() {
   answer=$1; shift
   : > "$STATE/events"
   : > "$STATE/calls"
-  printf '%s\n' "$answer" | ( cd "$CO" && env HOME="$W/home" PATH="$BIN:$PATH" FAKE_BIN="$BIN" FAKE_TMP="$W/tmp" STATE="$STATE" \
+  # The kernel's limits end a run that spins or writes without end.
+  printf '%s\n' "$answer" | ( cd "$CO" && ulimit -t 300 && ulimit -f 200000 && env HOME="$W/home" PATH="$BIN:$PATH" FAKE_BIN="$BIN" FAKE_TMP="$W/tmp" STATE="$STATE" \
     GITHUB_DIR="$GITHUB_DIR" GIT_SSH_COMMAND="$BIN/ssh" GIT_SSH_VARIANT=simple GIT_CONFIG_NOSYSTEM=1 "$@" sh ci/package/release.sh ) > "$T/out" 2>&1
   RC=$?
 }
 there() { git -C "$GITHUB_DIR" rev-parse --verify --quiet "$1" || echo none; }
 there_tags() { git -C "$GITHUB_DIR" tag --list | tr '\n' ' '; }
 here_tags() { git -C "$CO" tag --list | tr '\n' ' '; }
+# still_there: how many of the processes a stand-in left sleeping are alive, of how many there were.
+still_there() {
+  alive=0 all=0
+  for pid in $(cat "$STATE/hung" 2> /dev/null); do
+    all=$((all + 1))
+    ! kill -0 "$pid" 2> /dev/null || alive=$((alive + 1))
+  done
+  echo "$alive of $all"
+}
 
 # -- a fault the compiler shows ------------------------------------------------------------------------------------------------
 P=a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag
@@ -285,6 +332,50 @@ run ""
 same "a run after the release asks nothing and succeeds" "$RC" 0
 has "it says already for the release" "the release: already published"
 same "it pushes and starts nothing" "$(grep -c . "$STATE/events")" 0
+
+# -- no call without a limit ------------------------------------------------------------------------------------------------------
+P=no_call_to_github_waits_without_a_limit
+calls=$(grep -E '^[^#]*("\$GH" [a-z]+ |git .* (ls-remote|push|fetch|pull|clone) )' "$ROOT/ci/package/release.sh" | grep -v 'case "\$GH" in')
+[ -n "$calls" ] && ok "$P: the calls of release.sh are found" || bad "$P: the calls of release.sh are found"
+same "$P: every call of gh and of git to the remote goes through limited" \
+  "$(printf '%s\n' "$calls" | grep -v 'limited "\$[A-Z]*_LIMIT" ')" ""
+
+world
+echo 1 > "$STATE/hang-ssh"
+run "$TODAY" T_CALL_LIMIT=5
+same "$P: git's read that hangs ends the run" "$RC $(there refs/heads/main)" "1 $OLD"
+has "$P: and says that it ended it" "no answer within 5 s: git was ended"
+same "$P: nothing git started is left" "$(still_there)" "0 of 1"
+
+world
+echo failure > "$STATE/dry-result"
+echo 1 > "$STATE/hang-state"
+echo 1 > "$STATE/hang-log"
+run "$TODAY" T_READ_LIMIT=5 T_CALL_LIMIT=10
+has "$P: a read of the run that hangs is asked again, and says so" \
+  "GitHub did not say how the run is (no answer within 5 s: gh was ended); asked again"
+has "$P: a log that hangs is given up" \
+  "the failing job's log could not be had (no answer within 10 s: gh was ended). This command fetches it"
+kept=$(ls "$W"/home/procession-archives/release-logs/release-*.log | sed 's/\.log$//')-run-101-failed.log
+has "$P: the command for it, complete" "       gh run view 101 --repo example/things --log-failed > '$kept'"
+has "$P: the STOP names the failed job and step without the log" \
+  'STOP: the dry run ended with failure, job build-x86_64-linux, step "Clone, fetch, tests": https://github.com/example/things/actions/runs/101. No tag'
+same "$P: nothing gh started is left" "$(still_there)" "0 of 2"
+same "$P: and no tag" "$(there_tags)" ""
+
+world
+echo failure > "$STATE/dry-result"
+echo 1 > "$STATE/fail-jobs"
+echo 1 > "$STATE/fail-log"
+run "$TODAY"
+has "a failed read of the jobs is asked again" "the jobs of the run could not be read (Get "
+has "a log that fails: one line says so" "the failing job's log could not be had (Get \"https://api.github.com/...\": read: operation timed out)."
+has "a log that fails: the STOP names job and step" 'ended with failure, job build-x86_64-linux, step "Clone, fetch, tests": '
+same "a log that fails: no file passes for it" "$(ls "$W"/home/procession-archives/release-logs/ | grep -c failed)" 0
+run "$TODAY"
+set -- "$W"/home/procession-archives/release-logs/*-failed.log
+has "a log that can be had is kept beside the run's log and named" "the whole of it, to send to the mayor: $1"
+same "and is the whole of it" "$(grep -c 'line of the failing job' "$1")" 2
 
 # -- what it refuses ----------------------------------------------------------------------------------------------------------------
 world

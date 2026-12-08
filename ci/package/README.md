@@ -396,9 +396,17 @@ git switch --detach agent/main && sh ci/package/release.sh
 
 The operator's steps, what it prints and how a second run goes on:
 `doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
-the head of the script. Two properties hold it: a release tag is pushed only
-after a green dry run of the same commit and the typed tag name, and a fault
-that a Mac's compiler shows stops the run before any tag.
+the head of the script. Three properties hold it: a release tag is pushed only
+after a green dry run of the same commit and the typed tag name, a fault
+that a Mac's compiler shows stops the run before any tag, and no call to GitHub
+waits without a limit.
+
+Each call of `gh`, and each of git to GitHub, ends after its limit with all it
+started: 30 s for `gh`'s reads of a run, its jobs and a release; 60 s for the
+failed log, git's reads, the start of the dry run and the download of
+`SHA256SUMS`; 300 s for a push. macOS has no `timeout`, so the function
+`limited` does it with `perl` and `ps`. What cargo fetches during the compile
+is not under these limits.
 
 The compile before the tag is `build-mac.sh TAG --compile-only COMMIT`, so that
 it runs the commands the build after the tag runs: `cargo test --no-run` of the
@@ -417,7 +425,8 @@ suffix is nothing new to them.
 `sh ci/package/tests/release-test.sh` runs the flow on any system with `git` and
 `jq`, against a bare repository for GitHub and stand-ins for `gh` and the build;
 the sweep runs it as `release-script-test`. It shows nothing of GitHub, `gh` or
-a Mac: `release.sh` has not run against any of them.
+a Mac. What a run on a Mac has shown and what is not seen:
+`doc/mvp-install.md`, section 15, "Not verified".
 
 ## Building the Mac archive
 

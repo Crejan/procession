@@ -12,7 +12,8 @@
 #      ~/procession-archives. A failure shows the compiler's errors with file and line
 #   3. main moves forward to the candidate and is pushed
 #   4. the dry run: .github/workflows/release.yml by hand on main, found and waited for. Red or cancelled: a STOP with the
-#      run's address and the end of the failing job's log
+#      run's address and the failed job and step; before it the end of that log, kept whole beside this run's log, or,
+#      where the log cannot be had, the commands that fetch it
 #   5. one question, answered by typing the tag's name. Only then:
 #   6. the tag is made and pushed, its run waited for, the release's three assets checked; the digest and the address of
 #      the Linux archive are printed for the mayor
@@ -21,10 +22,14 @@
 # that is on the candidate is the release's, whatever its day. Where release-<today> is on another commit, the name is the
 # next free release-<today>-N.
 #
+# No call of gh, and none of git to GitHub, waits without a limit (limited, READ_LIMIT and those beside it). A read that
+# fails or ends at its limit while a run or its release is waited for is asked again, with a line that says so.
+#
 # A tag that is pushed publishes a release and is not taken back. So the tag is pushed only after a green dry run of the
 # same commit and the typed name, and the compile of step 2 comes before anything is pushed.
 #
-# It writes: one log in ~/procession-archives/release-logs, whose path is the last line; ~/procession-archives/before-tag/
+# It writes: one log in ~/procession-archives/release-logs, whose path is the last line; beside it the failed log of a red
+# run, where it can be had; ~/procession-archives/before-tag/
 # <commit> once step 2 passed (a later run does not compile that commit again); what build-mac.sh --compile-only writes
 # (~/procession-archives/<tag>/mac-compile and the build tree ~/procession-archives/<tag>/target, which build-mac.sh then
 # uses); in the checkout main, the tag and, in step 7, the branch checked out. Every step's line carries the time it took.
@@ -46,6 +51,11 @@ RUN_POLLS=360
 # A run that was just started, until GitHub lists it.
 FIND_PAUSE=5
 FIND_POLLS=60
+# How long one call may take, in seconds: gh's reads of a run, its jobs and a release; then the failed log, git's reads
+# (the account's key may ask for a passphrase or a touch), the start of the dry run and the download; then a push.
+READ_LIMIT=30
+CALL_LIMIT=60
+PUSH_LIMIT=300
 
 LEFT="nothing was pushed or tagged"
 RC=2
@@ -89,7 +99,7 @@ case "$GH" in /*) ;; *) stop "$GH is not a program on the PATH" ;; esac
 START_PATH=$PATH
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset GH_HOST GH_REPO GH_DEBUG DEBUG
-for tool in git tee date sed grep awk cut tail head tr cat sort mkdir mktemp mv rm env dirname sleep; do
+for tool in git tee date sed grep awk cut tail head tr cat sort mkdir mktemp mv rm cp env dirname sleep perl ps; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
 done
 case "${HOME:-}" in /*) ;; *) stop "HOME is not set" ;; esac
@@ -130,6 +140,38 @@ at_end() {
   rm -rf "${WORK:?}"
 }
 
+# limited SECONDS COMMAND...: COMMAND; where it has not ended after SECONDS, it and all it started are ended, a line on
+# stderr says so and the exit code is 124. macOS has no timeout command, and gh, a Go program, need not end at an alarm set
+# before an exec: perl stays its parent. COMMAND stays in this script's process group, so that a question of ssh for a
+# passphrase reaches the terminal and Ctrl-C reaches COMMAND.
+limited() {
+  perl -e '
+    my $limit = shift @ARGV;
+    my $pid = fork;
+    defined $pid or die "cannot fork: $!\n";
+    if (!$pid) { exec { $ARGV[0] } @ARGV; print STDERR "cannot run $ARGV[0]: $!\n"; exit 127 }
+    $SIG{ALRM} = sub {
+      my %below;
+      for (`ps -A -o pid= -o ppid=`) { my ($child, $parent) = split; push @{ $below{$parent} }, $child }
+      my @all = ($pid);
+      for (my $i = 0; $i < @all; $i++) { push @all, @{ $below{$all[$i]} || [] } }
+      kill "TERM", @all;
+      sleep 1;
+      kill "KILL", @all;
+      waitpid $pid, 0;
+      (my $name = $ARGV[0]) =~ s{.*/}{};
+      print STDERR "no answer within $limit s: $name was ended\n";
+      exit 124;
+    };
+    alarm $limit;
+    waitpid $pid, 0;
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
+}
+
+# why FILE: the last line a failed call left there.
+why() { grep . "$1" 2> /dev/null | tail -n 1; }
+
 # commit_of REF: sets FOUND to the commit REF names here; returns 1 if it names none.
 commit_of() { FOUND=$(git -C "$TOP" rev-parse --verify --quiet "$1^{commit}" 2> /dev/null); }
 # is_behind A B: whether the commit A is here and B holds it.
@@ -137,7 +179,7 @@ is_behind() { git -C "$TOP" merge-base --is-ancestor "$1" "$2" 2> /dev/null; }
 
 # remote_main: sets GH_MAIN to GitHub's main, empty if it has none.
 remote_main() {
-  git -C "$TOP" ls-remote "$REMOTE" refs/heads/main > "$WORK/main" 2> "$WORK/main.err" < /dev/null \
+  limited "$CALL_LIMIT" git -C "$TOP" ls-remote "$REMOTE" refs/heads/main > "$WORK/main" 2> "$WORK/main.err" < /dev/null \
     || stop_with "$WORK/main.err" "cannot read main of $REPO on GitHub"
   GH_MAIN=$(awk '$2 == "refs/heads/main" { print $1 }' "$WORK/main")
 }
@@ -148,7 +190,7 @@ tags() {
     || stop "git cannot list the tags of $TOP"
   # An annotated tag names a tag object; the third word is then the commit.
   awk '{ print $1 " " (NF > 2 ? $3 : $2) }' "$WORK/refs" > "$WORK/here"
-  git -C "$TOP" ls-remote --tags "$REMOTE" 'refs/tags/release-*' > "$WORK/refs" 2> "$WORK/refs.err" < /dev/null \
+  limited "$CALL_LIMIT" git -C "$TOP" ls-remote --tags "$REMOTE" 'refs/tags/release-*' > "$WORK/refs" 2> "$WORK/refs.err" < /dev/null \
     || stop_with "$WORK/refs.err" "cannot read the tags of $REPO on GitHub"
   awk '{ name = $2; sub(/^refs\/tags\//, "", name); if (sub(/\^\{\}$/, "", name)) peeled[name] = $1; else plain[name] = $1 }
        END { for (n in plain) print n " " ((n in peeled) ? peeled[n] : plain[n]) }' "$WORK/refs" > "$WORK/there"
@@ -182,7 +224,7 @@ find_tag() {
 # runs EVENT: the runs of the workflow for COMMIT that EVENT started, newest first, into $WORK/runs, a line each:
 # id, status, conclusion, branch or tag, address, with tabs between.
 runs() {
-  "$GH" api "repos/$REPO/actions/workflows/release.yml/runs?head_sha=$COMMIT&event=$1&per_page=100" \
+  limited "$READ_LIMIT" "$GH" api "repos/$REPO/actions/workflows/release.yml/runs?head_sha=$COMMIT&event=$1&per_page=100" \
     --jq ".workflow_runs[] | select(.head_sha == \"$COMMIT\") | [.id, .status, (.conclusion // \"-\"), .head_branch, .html_url] | @tsv" \
     > "$WORK/runs" 2> "$WORK/runs.err" < /dev/null
 }
@@ -193,7 +235,7 @@ wait_run() {
   said='' polls=0 unread=0 RUN_URL="https://github.com/$REPO/actions/runs/$1"
   waited=$(date +%s)
   while :; do
-    if "$GH" api "repos/$REPO/actions/runs/$1" --jq '[.status, (.conclusion // "-"), .html_url] | @tsv' \
+    if limited "$READ_LIMIT" "$GH" api "repos/$REPO/actions/runs/$1" --jq '[.status, (.conclusion // "-"), .html_url] | @tsv' \
       > "$WORK/run" 2> "$WORK/run.err" < /dev/null; then
       unread=0
       status=$(cut -f 1 "$WORK/run") RUN_CONCLUSION=$(cut -f 2 "$WORK/run") RUN_URL=$(cut -f 3 "$WORK/run")
@@ -203,6 +245,7 @@ wait_run() {
     else
       unread=$((unread + 1))
       [ "$unread" -lt 20 ] || stop_with "$WORK/run.err" "GitHub did not say $unread times how the run is: $RUN_URL; start this script again"
+      echo "   $(date +%H:%M:%S) GitHub did not say how the run is ($(why "$WORK/run.err")); asked again"
     fi
     polls=$((polls + 1))
     [ "$polls" -lt "$RUN_POLLS" ] || stop "the run has not ended after $(spent "$waited"): $RUN_URL; start this script again, it waits for the same run"
@@ -210,13 +253,47 @@ wait_run() {
   done
 }
 
-# red ID: what a run that did not succeed left: its address and the end of the failing job's log.
+# failed_at ID: sets FAILED_AT, words for a STOP: the jobs of the run that did not succeed, each with its first such step,
+# by the run's own fields.
+failed_at() {
+  tries=1
+  until limited "$READ_LIMIT" "$GH" api "repos/$REPO/actions/runs/$1/jobs?per_page=100" --jq '
+      def red: .conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out";
+      .jobs[] | select(red) | "job " + .name + ([.steps[]? | select(red) | ", step \"" + .name + "\""] | .[0] // "")' \
+    > "$WORK/jobs" 2> "$WORK/jobs.err" < /dev/null; do
+    if [ "$tries" -ge 3 ]; then
+      echo "   which job and step failed could not be read ($(why "$WORK/jobs.err")). This command shows them:"
+      echo "       gh run view $1 --repo $REPO"
+      FAILED_AT=", failed job and step not read"
+      return
+    fi
+    echo "   $(date +%H:%M:%S) the jobs of the run could not be read ($(why "$WORK/jobs.err")); asked again"
+    tries=$((tries + 1))
+    sleep "$RUN_PAUSE"
+  done
+  FAILED_AT=$(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$WORK/jobs")
+  FAILED_AT=", ${FAILED_AT:-no job of the run is marked as failed}"
+}
+
+# red ID: what a run that did not succeed left: its address, the failed job and step (FAILED_AT), and the log of the failed
+# steps, whose end is shown and whose whole is kept beside this run's log. The log is asked for once; where it cannot be
+# had, the commands that fetch it into that file.
 red() {
   echo "   the run: $RUN_URL"
-  "$GH" run view "$1" --repo "$REPO" --log-failed > "$WORK/failed" 2>&1 < /dev/null
-  [ -s "$WORK/failed" ] || "$GH" run view "$1" --repo "$REPO" > "$WORK/failed" 2>&1 < /dev/null
-  echo "   the end of the failing job's log:"
-  tail -n 60 "$WORK/failed" | sed 's/^/    | /'
+  failed_at "$1"
+  kept=${LOG%.log}-run-$1-failed.log
+  if limited "$CALL_LIMIT" "$GH" run view "$1" --repo "$REPO" --log-failed > "$WORK/failed" 2> "$WORK/failed.err" < /dev/null \
+    && [ -s "$WORK/failed" ]; then
+    echo "   the end of the failing job's log:"
+    tail -n 60 "$WORK/failed" | sed 's/^/    | /'
+    if cp "$WORK/failed" "$kept"; then echo "   the whole of it, to send to the mayor: $kept"; fi
+    return
+  fi
+  said=$(why "$WORK/failed.err")
+  echo "   the failing job's log could not be had (${said:-gh printed none}). This command fetches it, into a file for the mayor:"
+  echo "       gh run view $1 --repo $REPO --log-failed > '$kept'"
+  echo "   and where that prints nothing, the log of every step:"
+  echo "       gh run view $1 --repo $REPO --log > '$kept'"
 }
 
 # new_run EVENT NOT-THESE [TAG]: waits until GitHub lists a run of EVENT (for TAG, if given) whose id is none of the file
@@ -228,6 +305,8 @@ new_run() {
       RUN_ID=$(awk -F '\t' -v old="$2" -v tag="${3:-}" \
         'BEGIN { while ((getline id < old) > 0) seen[id] = 1 } !($1 in seen) && (tag == "" || $4 == tag) { print $1; exit }' "$WORK/runs")
       [ -z "$RUN_ID" ] || return 0
+    else
+      echo "   $(date +%H:%M:%S) the runs could not be read ($(why "$WORK/runs.err")); asked again"
     fi
     polls=$((polls + 1))
     sleep "$FIND_PAUSE"
@@ -352,7 +431,8 @@ release() {
     done_step "already: GitHub's main is the candidate$([ "$moved" = 0 ] || echo "; main here moved to it")"
   else
     # Never a tag along with main, whatever the account's git is set to.
-    git -C "$TOP" -c push.followTags=false push --no-follow-tags "$REMOTE" refs/heads/main:refs/heads/main > "$WORK/push" 2>&1 < /dev/null \
+    [ "$TAG_THERE" = 1 ] || LEFT="whether main reached GitHub is not known; no tag was pushed. Start this script again, it looks"
+    limited "$PUSH_LIMIT" git -C "$TOP" -c push.followTags=false push --no-follow-tags "$REMOTE" refs/heads/main:refs/heads/main > "$WORK/push" 2>&1 < /dev/null \
       || stop_with "$WORK/push" "main was not pushed"
     remote_main
     [ "$GH_MAIN" = "$COMMIT" ] || stop "GitHub's main is ${GH_MAIN:-not there} after the push, not the candidate"
@@ -375,8 +455,8 @@ release() {
         echo "   a dry run of this commit is there already"
       else
         cut -f 1 "$WORK/runs" > "$WORK/old-runs"
-        "$GH" workflow run release.yml --repo "$REPO" --ref main > "$WORK/dispatch" 2>&1 < /dev/null \
-          || stop_with "$WORK/dispatch" "the dry run was not started"
+        limited "$CALL_LIMIT" "$GH" workflow run release.yml --repo "$REPO" --ref main > "$WORK/dispatch" 2>&1 < /dev/null \
+          || stop_with "$WORK/dispatch" "gh did not say that the dry run started; start this script again, it takes a run that is there"
         new_run workflow_dispatch "$WORK/old-runs"
         id=$RUN_ID
         [ -n "$id" ] || stop "the dry run was started and GitHub lists no run of it for $COMMIT: https://github.com/$REPO/actions; start this script again"
@@ -385,7 +465,7 @@ release() {
       wait_run "$id"
       if [ "$RUN_CONCLUSION" != success ]; then
         red "$id"
-        stop "the dry run ended with $RUN_CONCLUSION: $RUN_URL. No tag"
+        stop "the dry run ended with $RUN_CONCLUSION$FAILED_AT: $RUN_URL. No tag"
       fi
       done_step "green: $RUN_URL"
     fi
@@ -400,7 +480,7 @@ release() {
     echo "   which publishes the release $TAG with the Linux archive, the wheel and SHA256SUMS."
     echo "   THIS CANNOT BE UNDONE: a pushed tag and its release are not taken back."
     # What was typed while the run was waited for is not the answer. On what is no terminal this does nothing.
-    command -v perl > /dev/null 2>&1 && perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' 2> /dev/null
+    perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' 2> /dev/null
     printf '   To go on, type the tag, %s, and press return (anything else stops): ' "$TAG"
     answer=''
     read -r answer || answer=''
@@ -414,7 +494,7 @@ release() {
   step 6 "the tag $TAG, its run and its release"
   if [ "$TAG_HERE" = 0 ]; then
     if [ "$TAG_THERE" = 1 ]; then
-      git -C "$TOP" fetch --quiet --no-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" > "$WORK/fetch" 2>&1 < /dev/null \
+      limited "$CALL_LIMIT" git -C "$TOP" fetch --quiet --no-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" > "$WORK/fetch" 2>&1 < /dev/null \
         || stop_with "$WORK/fetch" "cannot fetch the tag $TAG"
     else
       git -C "$TOP" -c tag.gpgSign=false tag "$TAG" "$COMMIT" > "$WORK/tag" 2>&1 < /dev/null || stop_with "$WORK/tag" "the tag $TAG was not made"
@@ -425,7 +505,7 @@ release() {
     echo "   the tag: already on GitHub"
   else
     LEFT="whether the tag $TAG reached GitHub is not known; start this script again, it looks"
-    git -C "$TOP" push --no-follow-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" > "$WORK/push" 2>&1 < /dev/null \
+    limited "$PUSH_LIMIT" git -C "$TOP" push --no-follow-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" > "$WORK/push" 2>&1 < /dev/null \
       || stop_with "$WORK/push" "the push of the tag failed; the tag $TAG stays in $TOP"
     echo "   the tag $TAG is pushed"
   fi
@@ -444,9 +524,15 @@ release() {
       echo "       gh release view $TAG --repo $REPO          (a draft left behind: gh release delete $TAG --repo $REPO, which asks)"
       echo "       gh run rerun $RUN_ID --repo $REPO --failed"
       echo "   then start this script again. A fault of the commit needs a new commit and a new tag: tell the mayor."
-      stop "the tag's run ended with $RUN_CONCLUSION: $RUN_URL"
+      stop "the tag's run ended with $RUN_CONCLUSION$FAILED_AT: $RUN_URL"
     fi
-    released || stop_with "$WORK/release.err" "the run is green and $REPO shows no release $TAG"
+    tries=1
+    until released; do
+      [ "$tries" -lt 3 ] || stop_with "$WORK/release.err" "the run is green and $REPO shows no release $TAG"
+      echo "   $(date +%H:%M:%S) the release could not be read ($(why "$WORK/release.err")); asked again"
+      tries=$((tries + 1))
+      sleep "$RUN_PAUSE"
+    done
   fi
   # The wheel's version is the tag's own, so its name is read, not made: it must be the one wheel of that commit.
   wheel=$(printf '%s\n' "$RELEASE_STATE" | awk -v commit="+g$SHORT-cp312-abi3-manylinux_2_41_x86_64.whl" \
@@ -454,7 +540,7 @@ release() {
   [ -n "$wheel" ] && [ "$RELEASE_STATE" = "false SHA256SUMS $wheel $linux" ] \
     || stop "the release $TAG is not published with exactly SHA256SUMS, $linux and the wheel of that commit; it says (draft, then the assets): $RELEASE_STATE"
   mkdir "$WORK/fetched" || stop "cannot make $WORK/fetched"
-  "$GH" release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir "$WORK/fetched" > "$WORK/download" 2>&1 < /dev/null \
+  limited "$CALL_LIMIT" "$GH" release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir "$WORK/fetched" > "$WORK/download" 2>&1 < /dev/null \
     || stop_with "$WORK/download" "cannot fetch SHA256SUMS of the release $TAG"
   sum=$(awk -v want="$linux" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { print }' "$WORK/fetched/SHA256SUMS")
   [ -n "$sum" ] || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG has no line of $linux"
@@ -484,7 +570,7 @@ release() {
 # released: sets RELEASE_STATE to "draft assets..." of the release TAG; returns 1 where gh shows none.
 released() {
   RELEASE_STATE=''
-  "$GH" release view "$TAG" --repo "$REPO" --json isDraft,assets --jq '(.isDraft | tostring) + " " + ([.assets[].name] | sort | join(" "))' \
+  limited "$READ_LIMIT" "$GH" release view "$TAG" --repo "$REPO" --json isDraft,assets --jq '(.isDraft | tostring) + " " + ([.assets[].name] | sort | join(" "))' \
     > "$WORK/release" 2> "$WORK/release.err" < /dev/null || return 1
   RELEASE_STATE=$(cat "$WORK/release")
 }
