@@ -23,7 +23,8 @@ SHELL_UNDER_TEST=${FIRST_TEST_SH:-sh}
 . "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
 T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
-trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; rm -rf "${T:?}"' EXIT
+export SHELL_UNDER_TEST
+trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; pkill -f "${T:?}/sys/Applications/preserve.app" 2> /dev/null; rm -rf "${T:?}"' EXIT
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }
@@ -160,7 +161,8 @@ state="$HOME/Library/Application Support/p-reserve"
 if [ -e "$T/app-restores" ]; then cp "$HOME/preserve-hand-test-source/keep.txt" "$HOME/preserve-app-restored.txt"; fi
 if [ -e "$T/app-signal" ]; then
   sleep 1
-  pkill -"$(cat "$T/app-signal")" -f "$T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
+  # The script's shell alone: a signal to its group would end the app too, and show nothing.
+  pkill -"$(cat "$T/app-signal")" -f "^$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
 fi
 n=0
 while [ "$n" -lt 120 ]; do sleep 1; n=$((n + 1)); done
