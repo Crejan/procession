@@ -1,6 +1,8 @@
 //! `player check`: what `serve` would refuse before it binds, with nothing bound or made. Run through the built
 //! binary; `serve` is run only on settings it refuses before it binds anything.
 
+mod socket_dir;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -14,8 +16,7 @@ fn dir(path: &Path, mode: u32) {
 
 /// A base directory (0700) holding `p-layer.toml` (0644) with `text`; the base and the file's path.
 fn settings(text: &str) -> (tempfile::TempDir, PathBuf) {
-    let base = tempfile::tempdir().unwrap();
-    fs::set_permissions(base.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let base = socket_dir::make("pk");
     let path = base.path().join("p-layer.toml");
     fs::write(&path, text).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();

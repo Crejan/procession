@@ -1,6 +1,8 @@
-//! The daemon on a real Unix socket, reading a p-roc fixture tree. (A Unix socket binds in a short directory of
-//! /tmp/claude, /tmp or the system's temporary directory, whichever exists and is writable. Where none can be made,
-//! or a sandbox refuses the bind with EPERM, a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.)
+//! The daemon on a real Unix socket, reading a p-roc fixture tree. (A Unix socket binds in a short directory the daemon
+//! accepts, `socket_dir/mod.rs`; where none can be made a test fails. Where a sandbox refuses the bind with EPERM a
+//! test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.)
+
+mod socket_dir;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -126,18 +128,6 @@ fn fixture(base: &Path) -> Root {
     Root::new(proc, sys, base.join("dev"))
 }
 
-/// A new directory with a path short enough for a Unix socket, mode 0700 whatever the umask; removed when dropped.
-fn socket_dir() -> Option<tempfile::TempDir> {
-    let dir = [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
-        .into_iter()
-        .filter(|d| d.is_dir())
-        .find_map(|d| {
-            tempfile::Builder::new().prefix("py").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
-        })?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    Some(dir)
-}
-
 /// `EPERM`, 1 on Linux and macOS.
 const EPERM: i32 = 1;
 
@@ -170,7 +160,7 @@ type Ws = tokio_tungstenite::WebSocketStream<UnixStream>;
 
 impl World {
     async fn start() -> Option<World> {
-        let Some(base) = socket_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
+        let base = socket_dir::make("py");
         let root = fixture(base.path());
         let sock = base.path().join("s");
         let listener = bind(&sock)?;
@@ -896,7 +886,7 @@ fn vendored_files_are_the_recorded_ones() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_peer_of_a_real_socket_is_the_calling_user() {
-    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let base = socket_dir::make("py");
     let sock = base.path().join("s");
     let Some(listener) = bind(&sock) else { return };
     assert_eq!(fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o666);
@@ -936,7 +926,7 @@ async fn a_uid_over_its_connection_cap_is_dropped_until_one_of_its_connections_c
 
 #[tokio::test]
 async fn the_socket_directory_is_writable_only_by_the_daemon() {
-    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let base = socket_dir::make("py");
     let refusal = |dir: &Path| bind_unix(&dir.join("s")).err().map(|e| e.to_string()).unwrap_or_default();
     for (name, mode) in [("g", 0o775), ("o", 0o757)] {
         let dir = base.path().join(name);
@@ -962,7 +952,7 @@ async fn the_socket_directory_is_writable_only_by_the_daemon() {
 
 #[tokio::test]
 async fn no_other_account_can_replace_a_directory_on_the_way_to_the_socket() {
-    let Some(base) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let base = socket_dir::make("py");
     let own = p_ermit::peer::own_uid();
     let make = |name: &str, mode: u32| {
         let dir = base.path().join(name);

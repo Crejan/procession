@@ -2,9 +2,11 @@
 //! the sandbox refuses the bind with EPERM a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set.) No test
 //! here spawns a process: on macOS a child spawned while another thread binds inherits the listener.
 
+mod socket_dir;
+
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,17 +23,6 @@ use p_roc::Root;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
-
-fn socket_dir() -> Option<tempfile::TempDir> {
-    let dir = [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
-        .into_iter()
-        .filter(|d| d.is_dir())
-        .find_map(|d| {
-            tempfile::Builder::new().prefix("pc").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
-        })?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    Some(dir)
-}
 
 fn skipped<T>(why: &str) -> Option<T> {
     eprintln!("SKIPPED: {why}");
@@ -76,7 +67,7 @@ fn bound(path: &Path, gid: u32) -> Option<tokio::net::UnixListener> {
 async fn the_change_socket_is_bound_only_when_asked_with_its_group_and_0660_and_removed_on_stop() {
     let gid = own_other_group();
     for access in [None, Some(ChangeAccess { uid: own_uid(), gid })] {
-        let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+        let dir = socket_dir::make("pc");
         let change = access.map(|access| ChangeSocket { access, engine: engine(dir.path()) });
         let sock = dir.path().join("p-layer.sock");
         let change_sock = change_socket_path(&sock);
@@ -106,7 +97,7 @@ async fn the_change_socket_is_bound_only_when_asked_with_its_group_and_0660_and_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_configured_account_is_admitted_and_a_path_other_than_act_is_not_built() {
-    let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let dir = socket_dir::make("pc");
     let path = dir.path().join("change.sock");
     let Some(listener) = bound(&path, own_gid()) else { return };
     let (_stop, rx) = watch::channel(false);
@@ -127,7 +118,7 @@ async fn the_configured_account_is_admitted_and_a_path_other_than_act_is_not_bui
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_account_is_dropped_without_a_word() {
-    let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let dir = socket_dir::make("pc");
     let path = dir.path().join("change.sock");
     let Some(listener) = bound(&path, own_gid()) else { return };
     let (_stop, rx) = watch::channel(false);
@@ -162,7 +153,7 @@ fn post_act(body: &[u8]) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_act_is_answered_with_the_refusals_class_and_an_oversized_body_with_413() {
-    let Some(dir) = socket_dir().or_else(|| skipped("cannot make a directory for a Unix socket")) else { return };
+    let dir = socket_dir::make("pc");
     let path = dir.path().join("change.sock");
     let Some(listener) = bound(&path, own_gid()) else { return };
     let (_stop, rx) = watch::channel(false);

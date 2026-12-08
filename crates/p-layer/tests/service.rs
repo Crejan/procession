@@ -1,8 +1,10 @@
 //! `player service` as `serve` builds it from a settings file, against a scripted broker (`p_act::service::broker_testkit`:
 //! TLS 1.3 on a Unix socket, the site's CA behind every approval and clearance, one frozen clock) and the real daemon code
 //! serving a p-roc fixture tree on a real Unix socket. No TCP: the listener with TLS is p-act's and is not run here.
-//! Needs `ssh-keygen`, and a directory where Unix sockets can be bound (/tmp/claude, else /tmp or the temporary directory;
+//! Needs `ssh-keygen`, and a directory where Unix sockets can be bound that the daemon accepts (`socket_dir/mod.rs`;
 //! where a bind is refused with EPERM a test says SKIPPED, and fails when PLAYER_TESTS_STRICT is set).
+
+mod socket_dir;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -41,18 +43,6 @@ fn skipped<T>(why: &str) -> Option<T> {
     eprintln!("SKIPPED: {why}");
     assert!(std::env::var_os("PLAYER_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
     None
-}
-
-/// A new directory with a path short enough for a Unix socket, mode 0700 whatever the umask; removed when dropped.
-fn short_dir() -> Option<tempfile::TempDir> {
-    let dir = [PathBuf::from("/tmp/claude"), PathBuf::from("/tmp"), std::env::temp_dir()]
-        .into_iter()
-        .filter(|d| d.is_dir())
-        .find_map(|d| {
-            tempfile::Builder::new().prefix("ps").tempdir_in(d).ok().filter(|t| t.path().as_os_str().len() <= 80)
-        })?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    Some(dir)
 }
 
 fn put(path: &Path, content: &str) {
@@ -187,7 +177,7 @@ struct Rig {
 impl Rig {
     /// `None` where no Unix socket can be bound here.
     fn new(script: impl FnOnce(&Site) -> Box<dyn Fn(&mut Conn) + Send + Sync>) -> Option<Rig> {
-        let Some(dir) = short_dir() else { return skipped("cannot make a directory short enough for a Unix socket") };
+        let dir = socket_dir::make("ps");
         let p = dir.path();
         let host_key = key(p, "host");
         p_act::service::setup::run(&host_key, HOST, &p.join("player"), SERVICE_NAME).expect("setup");
