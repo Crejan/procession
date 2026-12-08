@@ -1,5 +1,5 @@
 //! Long work on `control.sock` has an identifier, progress as events and a cancel (ADR
-//! `mac-apps-from-atticus-behind-the-sockets`, point 6). Today that is `setup`.
+//! `mac-apps-written-new-without-atticus`, point 6). Today that is `setup`.
 //!
 //! A job is asked for as bound to the connection (the reply comes when it ends, and closing the connection cancels
 //! it, as it always did) or not (the reply is the identifier at once; the job goes on whoever is connected, and

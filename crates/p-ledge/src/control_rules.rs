@@ -1,4 +1,4 @@
-//! Who may say what on `control.sock`: the rule per command and peer (ADR `mac-apps-from-atticus-behind-the-sockets`).
+//! Who may say what on `control.sock`: the rule per command and peer (ADR `mac-apps-written-new-without-atticus`).
 //!
 //! A release's pledge (the one signed under its own identifier with a Developer ID) admits on `control.sock` only
 //! programs of its own team: pledge's command line and pledge's app for every command, preserve's app for exactly

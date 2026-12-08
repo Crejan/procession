@@ -1,7 +1,7 @@
 //! What `events.subscribe` on `control.sock` delivers: every entry of the record as it is written, and the state of
 //! jobs as it changes.
 //!
-//! No event is the only carrier of a fact (ADR `mac-apps-from-atticus-behind-the-sockets`, point 2): an entry of the
+//! No event is the only carrier of a fact (ADR `mac-apps-written-new-without-atticus`, point 2): an entry of the
 //! record is also read by the command `record`, with the `seq` the event carries, and a job's state by `jobs.list`. A
 //! subscriber that does not keep up is dropped with the event `lost`, never waited for: it reads the state again and
 //! subscribes again.

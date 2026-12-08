@@ -59,7 +59,7 @@ a path in an answer is the escaped form of its bytes
 `"escaped": true`.
 
 **Codes per meaning, no nouns of one platform** (requirement 4 of
-[`mac-apps-from-atticus-behind-the-sockets`](../../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
+[`mac-apps-written-new-without-atticus`](../../../doc/adr/mac-apps-written-new-without-atticus.md)).
 Every member name and every code on this socket, and every value that reaches
 it from elsewhere (a ledger cause, a health reason, an outcome), says what is
 the case for the backup in words that would be right on any platform where

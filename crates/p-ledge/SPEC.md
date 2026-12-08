@@ -922,7 +922,7 @@ limit, the directory and `--socket-dir`.
   `keys.list`, `status` and `backup.target`;
   the p-reserve daemon calls no command there and asks for its target over an
   XPC service of its own (ADRs
-  `mac-apps-from-atticus-behind-the-sockets` with its correction,
+  `mac-apps-written-new-without-atticus`,
   `a-mac-gets-its-backup-target-from-the-site-bundle`,
   `preserve-asks-pledge-for-its-target-over-xpc`; below). `service.sock`
   takes requests from services on the same machine, in the broker's place;
@@ -1022,7 +1022,7 @@ path from the answer; it stays on the machine, where such a program can write
 `~/.ssh/config` itself (point 1).
 
 **What `control.sock` gives an app**, against the ten requirements of the ADR
-`mac-apps-from-atticus-behind-the-sockets`:
+`mac-apps-written-new-without-atticus`:
 
 - **`status`** gains `protocol`: `schema_version`, the `commands` this peer may call, whether it may
   subscribe to `events`, the `jobs` it may start (`setup`) and the `record_page` limit. A front end
@@ -1695,9 +1695,9 @@ involved.
   answers (who a program is, from its code signature, is built and not shown on a
   Mac: section 3, "As built"); the release's identifiers and package for the two
   programs.
-- Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
-  from one Swift code base
-  ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
+- Decided on 2026-11-18: two Mac apps, one for pledge and one for p-reserve,
+  from one Swift code base; on 2026-12-08 that they are written new
+  ([the ADR](../../doc/adr/mac-apps-written-new-without-atticus.md)).
 - **The interfaces**: the three sockets, the record's format. After the
   call, request and approval of `doc/approvals.md`.
 
