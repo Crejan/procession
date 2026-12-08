@@ -979,9 +979,8 @@ impl Desk {
     fn claude(&self, exit: u8) {
         let path = self.dir.path().join("bin/claude");
         let args = self.dir.path().join("args");
-        fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {exit}\n", args.display()))
-            .expect("write");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let text = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {exit}\n", args.display());
+        p_ermit::spawn::stand_in::write(&path, &text, 0o700);
     }
 
     fn claude_args(&self) -> Option<Vec<String>> {

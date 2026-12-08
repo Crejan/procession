@@ -326,8 +326,7 @@ mod tests {
         let report = dir.path().join("report");
         let leak = Leak::new();
         let claude = dir.path().join("claude");
-        fs::write(&claude, format!("#!/bin/sh\n{}", leak.script(&report))).expect("write");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).expect("chmod");
+        p_ermit::spawn::stand_in::write(&claude, &format!("#!/bin/sh\n{}", leak.script(&report)), 0o700);
         let around = Surroundings { home: Some(dir.path().into()), path: Some(dir.path().into()) };
         register_mcp(&around, &mut |_| ());
         assert_free(&report, "claude");

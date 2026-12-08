@@ -44,9 +44,9 @@ fn setup(name: &str) -> (scratch::Scratch, PathBuf) {
     std::fs::copy(host.join("config.toml"), &config).unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
     let wrapper = dir.join("prover");
-    std::fs::write(
+    p_ermit::spawn::stand_in::write(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\nexec '{}' --proc-root '{}' --sys-root '{}' --boot-root '{}' --config '{}' \"$@\"\n",
             prover_binary().display(),
             host.join("proc").display(),
@@ -54,9 +54,8 @@ fn setup(name: &str) -> (scratch::Scratch, PathBuf) {
             host.join("boot").display(),
             config.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     (dir, wrapper)
 }
 

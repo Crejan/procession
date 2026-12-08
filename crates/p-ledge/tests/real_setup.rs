@@ -55,9 +55,8 @@ impl Desk {
         let args = server._dir.join("args");
         for program in ["claude", "pact"] {
             let path = server._dir.join("bin").join(program);
-            fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' {program} \"$@\" > '{}'\n", args.display()))
-                .expect("write");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+            let text = format!("#!/bin/sh\nprintf '%s\\n' {program} \"$@\" > '{}'\n", args.display());
+            p_ermit::spawn::stand_in::write(&path, &text, 0o700);
         }
         Self { server, bundle: bundle_file }
     }

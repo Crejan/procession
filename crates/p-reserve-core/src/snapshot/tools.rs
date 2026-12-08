@@ -147,9 +147,8 @@ impl Commands for Tools {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use p_ermit::spawn::leak::{Leak, assert_free};
+    use p_ermit::spawn::stand_in;
 
     use super::*;
 
@@ -158,16 +157,15 @@ mod tests {
     fn fake(dir: &Path, name: &str, says: &str, code: i32) -> PathBuf {
         let path = dir.join(name);
         let log = dir.join("log");
-        std::fs::write(
+        stand_in::write(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"{name} $*\" >> '{}'\nenv | sort >> '{}'\necho '{says}'\necho 'Operation not permitted' >&2\nexit {code}\n",
                 log.display(),
                 log.display()
             ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            0o755,
+        );
         path
     }
 
@@ -225,8 +223,7 @@ mod tests {
     fn a_command_that_does_not_end_in_its_time_is_killed_and_is_a_failure() {
         let dir = tempfile::tempdir().expect("dir");
         let slow = dir.path().join("slow");
-        std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").expect("script");
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        stand_in::write(&slow, "#!/bin/sh\nexec sleep 30\n", 0o755);
         let started = Instant::now();
         let ended = run(&slow, &[], Duration::from_millis(200));
         assert!(ended.is_err() && started.elapsed() < Duration::from_secs(10));

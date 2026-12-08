@@ -116,7 +116,7 @@ impl City {
         });
         put(&at("porter.json"), &settings.to_string(), 0o600);
         // Only the rule's command line passes. It also sets a variable of gc, which the runner must not hand on.
-        put(
+        p_ermit::spawn::stand_in::write(
             &at("sudo"),
             &format!(
                 "#!/bin/sh\n[ \"$1 $2 $3 $4 $6 $7\" = \"-n -u {account} -- run mail\" ] || exit 1\n\

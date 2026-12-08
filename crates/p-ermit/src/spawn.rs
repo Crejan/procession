@@ -92,6 +92,41 @@ pub mod leak {
     }
 }
 
+/// For the tests that write a program and start it: a stand-in for `sudo`, `ssh` and the like.
+#[cfg(any(test, feature = "test-support"))]
+pub mod stand_in {
+    use std::fs::Permissions;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// Writes `text` to the program `path` with `mode`, so that it can be started at once.
+    ///
+    /// A child process writes the file; this process never has it open for writing. Linux refuses to start a file
+    /// that anyone has open for writing ("Text file busy"). Tests run on parallel threads, and a child that another
+    /// thread starts holds a copy of every descriptor of this process until its own `exec`, close-on-exec or not.
+    /// A file this process wrote itself can so still be open for writing after it was closed here.
+    ///
+    /// # Panics
+    /// The file cannot be written or its mode not set.
+    #[track_caller]
+    pub fn write(path: &Path, text: &str, mode: u32) {
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "exec /bin/cat > \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("the writer of a stand-in program");
+        let mut input = writer.stdin.take().expect("a pipe to the writer");
+        input.write_all(text.as_bytes()).expect("the text of a stand-in program");
+        drop(input);
+        let ended = writer.wait().expect("the writer of a stand-in program");
+        assert!(ended.success(), "{}: not written: {ended}", path.display());
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).expect("the mode of a stand-in program");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::leak::{Leak, assert_free};

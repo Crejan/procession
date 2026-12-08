@@ -828,11 +828,9 @@ mod tests {
     /// A dispatcher whose `prover` is the shell script `body`.
     #[cfg(feature = "test-verbs")]
     fn with_prover(body: &str, argv: &[&str]) -> Outcome {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::testdir::new("prover");
         let path = dir.join("prover");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p_ermit::spawn::stand_in::write(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
         let (sink, locks) = (Memory::default(), crate::testdir::new("locks"));
         let mut dispatcher = Dispatcher::new(&sink, locks.to_path_buf());
         dispatcher.prover = Some(path);

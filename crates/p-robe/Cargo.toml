@@ -31,6 +31,8 @@ base64 = "0.23"
 
 [dev-dependencies]
 tempfile = "3"
+# The writer of the stand-in programs the tests start.
+p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "test-support"] }
 # A certificate for the tests of the broker form's files (the same crate and features as p-act's tests).
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # In-memory streams for the HTTP tests.

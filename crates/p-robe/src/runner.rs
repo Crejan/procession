@@ -223,14 +223,11 @@ mod tests {
     use super::*;
     use p_act::rating::{Damage, Disruption, Exposure, Rating};
 
-    use std::os::unix::fs::PermissionsExt;
-
     /// A `sudo` that is the shell script `body` (it is given the whole argument vector, as sudo is).
     fn fake_sudo(name: &str, body: &str) -> crate::testdir::Kept<SudoRunner> {
         let dir = crate::testdir::new(name);
         let path = dir.join("sudo");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p_ermit::spawn::stand_in::write(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
         let runner =
             SudoRunner { sudo: path, probe: "/usr/local/bin/probe".into(), limit: std::time::Duration::from_secs(20) };
         crate::testdir::Kept(runner, dir)

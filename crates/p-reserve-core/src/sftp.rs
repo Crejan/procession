@@ -884,13 +884,11 @@ mod tests {
 
     #[test]
     fn a_started_program_holds_no_descriptor_of_its_parent_beyond_0_to_2() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("report");
         let leak = Leak::new();
         let ssh = dir.path().join("ssh");
-        std::fs::write(&ssh, format!("#!/bin/sh\n{}", leak.script(&report))).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p_ermit::spawn::stand_in::write(&ssh, &format!("#!/bin/sh\n{}", leak.script(&report)), 0o700);
         let (hosts, key) = (dir.path().join("known_hosts"), dir.path().join("key.pub"));
         std::fs::write(&hosts, "").unwrap();
         std::fs::write(&key, "").unwrap();

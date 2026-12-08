@@ -313,8 +313,7 @@ mod tests {
     fn what_the_program_is_given_is_cleared_and_explicit() {
         let dir = dir_0755();
         let tool = dir.path().join("env");
-        std::fs::write(&tool, "#!/bin/sh\nexec /usr/bin/env\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p_ermit::spawn::stand_in::write(&tool, "#!/bin/sh\nexec /usr/bin/env\n", 0o755);
         let keygen = Keygen::at(&tool, Owner::RootOr(own())).unwrap();
         let seen = |mut c: Command| -> Vec<String> {
             let out = c.stdin(Stdio::null()).output().unwrap();

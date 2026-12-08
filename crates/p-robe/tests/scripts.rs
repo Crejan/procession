@@ -636,12 +636,11 @@ fn the_renewal_unit_may_say_29_or_30_days_and_the_journal_wait_returns_at_once_w
     // journal_has with a stand-in journalctl: found at once; found after a wait; never found, after the limit.
     let dir = scratch::new("jh");
     let fake = dir.join("journalctl");
-    std::fs::write(
+    p_ermit::spawn::stand_in::write(
         &fake,
         "#!/bin/sh\ncase \"$*\" in *--since*) ;; esac\nif [ -f \"$FLAG\" ]; then echo 'call id=abc outcome=done'; fi\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let flag = dir.join("flag");
     let run = |setup: &str| {
         let started = std::time::Instant::now();

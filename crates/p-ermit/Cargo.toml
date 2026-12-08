@@ -20,7 +20,7 @@ toml = ["dep:toml", "dep:serde"]
 json = ["dep:serde_json", "dep:serde"]
 
 # Probe strings (control characters, a bidirectional mark) and `assert_clean`, for other crates' tests: a dev-dependency
-# with this feature.
+# with this feature. Also the writer of the stand-in programs a test starts (`spawn::stand_in`).
 test-support = []
 
 [dependencies]

@@ -852,8 +852,7 @@ mod tests {
     fn script(name: &str, body: &str) -> crate::testdir::Kept<Program> {
         let dir = crate::testdir::new(name);
         let path = dir.join("prover");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p_ermit::spawn::stand_in::write(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
         crate::testdir::Kept(Program { path, trusted: None }, dir)
     }
 
