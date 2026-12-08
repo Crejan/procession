@@ -1,20 +1,20 @@
 # The Mac front ends
 
-Two Mac apps from one Swift code base
-([`mac-apps-from-atticus-behind-the-sockets`](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)):
-pledge's app is here, preserve's is not built. An app holds no rule and approves
-nothing; it shows what a daemon says over its socket and asks it to change
-things. Licence: `MIT OR Apache-2.0`, as the rest of procession
-([`atticus-code-under-procession-licence`](../../doc/adr/atticus-code-under-procession-licence.md)).
-Nothing of Atticus is in here, and no updater: a new release comes by the
-package.
+Two Mac apps from one Swift code base, written new
+([`mac-apps-written-new-without-atticus`](../../doc/adr/mac-apps-written-new-without-atticus.md)):
+pledge's and preserve's. An app holds no rule and approves nothing; it shows what
+a daemon says over its socket and asks it to change things. Licence:
+`MIT OR Apache-2.0`, as the rest of procession. Nothing of Atticus is in here,
+and no updater: a new release comes by the package.
 
 | Target | What | Needs |
 |---|---|---|
-| `SocketClient` | for both apps: the line transport of a Unix socket, JSON values, text from outside | Foundation |
+| `SocketClient` | for both apps: the line transport of a Unix socket, JSON values, text from outside, text a daemon has escaped | Foundation |
 | `AppFrame` | for both apps: components, the window with its side bar, the menu bar item | SwiftUI, a Mac |
 | `PledgeModel` | pledge's side of `control.sock`: commands, events, the record, the session that keeps the state current | Foundation |
 | `PledgeApp` (`pledge-app`) | pledge's app: keys, programs, delegations, the record | SwiftUI, a Mac |
+| `PreserveModel` | preserve's side of its socket: state and events, jobs, reading and restore, and what the setup asks of pledge | Foundation |
+| `PreserveApp` (`preserve-app`) | preserve's app: backup, snapshots, jobs, repository, setup | SwiftUI, a Mac |
 | `FrontChecks` (`front-checks`) | the checks of what needs no Apple framework | Foundation |
 
 ## Build and check
@@ -24,19 +24,22 @@ In `mac/apps`, with a Swift 5.9 compiler or later:
 ```
 swift build
 cargo build -p p-ledge --bin pledge
-swift run front-checks --pledge ../../target/debug/pledge
+cargo build -p p-reserve --features engine-rustic --bin preserve
+swift run front-checks --pledge ../../target/debug/pledge --preserve ../../target/debug/preserve
 ```
 
-On Linux the two SwiftUI targets are not part of the package. The checks start a
-`pledge serve` of the development form with directories of their own under
-`TMPDIR`, whose path has to be short enough for a socket; without `--pledge`
-those checks are skipped and the run says so.
+On Linux the SwiftUI targets are not part of the package. The checks start a
+`pledge serve` of the development form and a `preserve serve` over a repository of
+their own, with directories under `TMPDIR`, whose path has to be short enough for
+a socket; without `--pledge` or `--preserve` those checks are skipped and the run
+says so. On a Mac the checks against `preserve` are skipped in any case: a Mac's
+preserve takes no local target.
 
 The sweep's step `mac-apps` builds `front-checks` and what it needs and runs it
-against the `pledge` of the checkout: in the full sweep, and with `--since` where
-the apps or `pledge`'s side of `control.sock` changed. Without a Swift compiler it
-says `SKIPPED`. The head of `ci/sweep/sweep.sh` names the paths and says how a
-machine with no installed compiler gets one.
+against the programs of the checkout: in the full sweep, and with `--since` where
+the apps, `pledge`'s side of `control.sock` or `preserve`'s socket changed.
+Without a Swift compiler it says `SKIPPED`. The head of `ci/sweep/sweep.sh` names
+the paths and says how a machine with no installed compiler gets one.
 
 ## What the Mac needs
 
@@ -45,7 +48,7 @@ machine with no installed compiler gets one.
 
 The release build takes both from Xcode, which `ci/package/build-mac.sh` needs
 anyway. The hand check takes the `swift` that is selected on the Mac. Whether the
-Command Line Tools alone compile the two SwiftUI targets is not known; where they
+Command Line Tools alone compile the SwiftUI targets is not known; where they
 do not, Xcode has to be selected. The package has no dependency, so the build
 fetches nothing.
 
@@ -60,10 +63,10 @@ it from the commit's files for a release on a Mac, `ci/package/sign-mac.sh` sign
 it and puts it into the package, which installs it as `/Applications/pledge.app`
 (`doc/mvp-install.md`, section 2).
 
-preserve's app joins with its name in the lists of apps of `package.sh`,
-`build-mac.sh`, `sign-mac.sh` and `crates/p-ledge/mac/package/uninstall.sh`, a
-`bundle/preserve.plist`, a product `preserve-app`, and its own looks and
-properties in the hand session.
+preserve's app is not in the package yet. It joins with its name in the lists of
+apps of `package.sh`, `build-mac.sh`, `sign-mac.sh` and
+`crates/p-ledge/mac/package/uninstall.sh`, a `bundle/preserve.plist`, and its own
+looks and properties in the hand session; the product `preserve-app` is there.
 
 ## The hand check
 
@@ -143,6 +146,42 @@ person's mail). The `IdentityAgent` line `pledge setup` prints also takes its
 path from the answer; it stays on the machine, where such a program can write
 `~/.ssh/config` itself (point 1).
 
+## preserve's app
+
+`swift run preserve-app [--socket-dir D] [--pledge-socket-dir D]` on a Mac, macOS
+13 or later. `--socket-dir` is the directory of preserve's `p-reserve.sock`, by
+default `~/Library/Application Support/p-reserve`; the other is pledge's, found as
+pledge's app finds it. Everything it shows comes from preserve's socket
+([`socket-protocol.md`](../../crates/p-reserve/doc/socket-protocol.md)); what the
+daemon does not list in `can` is not offered. It says "preserve is not running"
+and shows nothing old where it is not connected.
+
+- **Menu bar**: the overall level, "Back up now" for every declared pair, one
+  after the other.
+- **Backup**: each pair with its level, age, last run and reasons, its schedule,
+  its running job; "Back up now" and "Cancel". Full Disk Access that is missing is
+  a notice with a button to its pane of System Settings.
+- **Snapshots**: the snapshots of a target, their folders, a preview of the first
+  64 KiB of a file as text, and the restore of one entry to a new place. It
+  remembers, while it runs, where its own restores write: the job names no path.
+- **Jobs**: the running jobs and the last ones, with "Cancel".
+- **Repository**: how each target's last prune, check and restore test ended, and
+  asking for one.
+- **Setup**: asks pledge for the site's target and whether it holds preserve's
+  key, has preserve take the target, shows the repository password once, then file
+  access, what is backed up and the first backup. It makes no key and shows none.
+  The password is kept nowhere; "Copy" puts it on the pasteboard for this Mac only,
+  marked as concealed, and it is taken off when the step is left. Closing the
+  window keeps the password until the person says it is stored; leaving the pane or
+  quitting asks once more.
+
+Where macOS asks the person (reading or restoring, check, restore test), the app
+shows the question in every pane and offers only to decline it. The app declares
+nothing to back up, edits no schedule or retention, and sends no notification.
+Names and paths from preserve are shown and sent back as preserve wrote them;
+pledge's strings and a file's own bytes are shown in the escaped form of
+`p-ermit`'s rule, a preview's line breaks kept.
+
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing
-of this has run on a Mac: not the app, not its bundle, signature or place in the
-package, not the hand check.
+of this has run on a Mac: not the apps, not pledge's bundle, signature or place in
+the package, not the hand check.

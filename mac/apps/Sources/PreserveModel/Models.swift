@@ -1,0 +1,366 @@
+import SocketClient
+
+// What preserve says, as values. Codes stay the words preserve sent (`Words` gives the app's own sentences for them);
+// names and paths are `Escaped`: preserve has escaped them.
+
+func escaped(_ value: JSONValue) -> Escaped? { value.string.map(Escaped.init) }
+
+func required(_ value: JSONValue, _ what: String) throws -> Escaped {
+    guard let text = escaped(value) else { throw PreserveError.badAnswer("no \(what)") }
+    return text
+}
+
+func items<T>(_ value: JSONValue, _ what: String, _ each: (JSONValue) throws -> T) throws -> [T] {
+    guard let all = value.array else { throw PreserveError.badAnswer("no \(what)") }
+    return try all.map(each)
+}
+
+/// A declared pair: one source backed up to one target.
+public struct PreservePair: Hashable, Sendable, Identifiable {
+    public let source: Escaped
+    public let target: Escaped
+
+    public init(source: Escaped, target: Escaped) {
+        self.source = source
+        self.target = target
+    }
+
+    public var id: String { source.raw + " " + target.raw }
+}
+
+public struct PreserveTarget: Equatable, Sendable, Identifiable {
+    public let name: Escaped
+    /// Whether the daemon holds its repository open.
+    public let open: Bool
+    /// `nil` before the daemon has tried to open it.
+    public let reachable: Bool?
+
+    public var id: String { name.raw }
+
+    init(_ value: JSONValue) throws {
+        name = try required(value["name"], "target name")
+        open = value["open"].bool ?? false
+        reachable = value["reachable"].bool
+    }
+}
+
+public struct PreserveSource: Equatable, Sendable, Identifiable {
+    public let name: Escaped
+    public let path: Escaped
+
+    public var id: String { name.raw }
+
+    init(_ value: JSONValue) throws {
+        name = try required(value["name"], "source name")
+        path = escaped(value["path"]) ?? Escaped("")
+    }
+}
+
+/// Why a pair is above `ok`: a word, or a word with what it is about (`{"last-run":"failed"}`).
+public struct PreserveReason: Equatable, Sendable {
+    public let word: String
+    public let detail: String?
+
+    init(_ value: JSONValue) {
+        if let word = value.string {
+            self.word = word
+            detail = nil
+        } else if let member = value.object?.first {
+            word = member.key
+            detail = member.value.string ?? member.value.int.map(String.init)
+        } else {
+            word = "?"
+            detail = nil
+        }
+    }
+}
+
+public struct PreservePairHealth: Equatable, Sendable, Identifiable {
+    public let pair: PreservePair
+    public let level: String
+    public let freshness: String
+    public let lastOutcome: String?
+    /// Seconds of the Unix epoch.
+    public let lastSuccess: Int64?
+    public let unreadable: Int64
+    public let reasons: [PreserveReason]
+
+    public var id: String { pair.id }
+
+    init(_ value: JSONValue) throws {
+        pair = PreservePair(
+            source: try required(value["source"], "pair source"), target: try required(value["target"], "pair target"))
+        level = value["level"].string ?? "?"
+        freshness = value["freshness"].string ?? "?"
+        lastOutcome = value["last_outcome"].string
+        lastSuccess = value["last_success"].int
+        unreadable = value["unreadable"].int ?? 0
+        reasons = (value["reasons"].array ?? []).map(PreserveReason.init)
+    }
+}
+
+/// How the last prune, check or restore test of a target ended.
+public struct PreserveTaskHealth: Equatable, Sendable {
+    public let at: Int64
+    public let result: String
+    public let lastSuccess: Int64?
+    public let cause: String?
+
+    init?(_ value: JSONValue) {
+        guard let at = value["at"].int else { return nil }
+        self.at = at
+        result = value["result"].string ?? "?"
+        lastSuccess = value["last_success"].int
+        cause = value["cause"].string
+    }
+}
+
+public struct PreserveTargetHealth: Equatable, Sendable, Identifiable {
+    public let target: Escaped
+    public let level: String
+    public let reasons: [String]
+    public let prune: PreserveTaskHealth?
+    public let check: PreserveTaskHealth?
+    public let verify: PreserveTaskHealth?
+
+    public var id: String { target.raw }
+
+    init(_ value: JSONValue) throws {
+        target = try required(value["target"], "target of a health")
+        level = value["level"].string ?? "?"
+        reasons = (value["reasons"].array ?? []).compactMap { $0.string }
+        prune = PreserveTaskHealth(value["prune"])
+        check = PreserveTaskHealth(value["check"])
+        verify = PreserveTaskHealth(value["verify"])
+    }
+}
+
+public struct PreserveJob: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let target: Escaped
+    public let source: Escaped?
+    public let state: String
+    public let started: Int64?
+    public let finished: Int64?
+    public let outcome: String?
+    public let cause: String?
+    public let bytes: Int64
+    public let files: Int64
+    public let unreadable: Int64
+    public let snapshot: Escaped?
+    public let repository: String?
+    public let forgotten: Int64?
+    public let kept: Int64?
+    public let errors: Int64?
+    public let warnings: Int64?
+    public let result: String?
+    public let cancelLate: Bool
+
+    public var isFinished: Bool { state == "finished" }
+
+    init(_ value: JSONValue) throws {
+        guard let id = value["job"].string else { throw PreserveError.badAnswer("a job without a name") }
+        self.id = id
+        kind = value["kind"].string ?? "?"
+        target = try required(value["target"], "target of a job")
+        source = escaped(value["source"])
+        state = value["state"].string ?? "?"
+        started = value["started"].int
+        finished = value["finished"].int
+        outcome = value["outcome"].string
+        cause = value["cause"].string
+        bytes = value["bytes"].int ?? 0
+        files = value["files"].int ?? 0
+        unreadable = value["unreadable"].int ?? 0
+        snapshot = escaped(value["snapshot"])
+        repository = value["repository"].string
+        forgotten = value["forgotten"].int
+        kept = value["kept"].int
+        errors = value["errors"].int
+        warnings = value["warnings"].int
+        result = value["result"].string
+        cancelLate = value["cancel_late"].bool ?? false
+    }
+}
+
+public struct PreserveSchedule: Equatable, Sendable {
+    public struct Entry: Equatable, Sendable {
+        public let pair: PreservePair
+        public let state: String
+        /// Where `later`.
+        public let next: Int64?
+        /// Where `deferred`.
+        public let holds: [String]
+    }
+
+    public let every: Int64
+    public let maxAge: Int64
+    public let pairs: [Entry]
+
+    public func entry(_ pair: PreservePair) -> Entry? { pairs.first { $0.pair == pair } }
+
+    init(_ value: JSONValue) throws {
+        every = value["every"].int ?? 0
+        maxAge = value["max_age"].int ?? 0
+        pairs = try items(value["pairs"], "pairs of the schedule") { one in
+            Entry(
+                pair: PreservePair(
+                    source: try required(one["source"], "source"), target: try required(one["target"], "target")),
+                state: one["state"].string ?? "?", next: one["next"].int,
+                holds: (one["holds"].array ?? []).compactMap { $0.string })
+        }
+    }
+}
+
+/// The question preserve has the system ask the person. The app can only decline it.
+public struct PreserveQuestion: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let asks: String
+    public let targets: [Escaped]
+    /// Seconds of the Unix epoch.
+    public let deadline: Int64
+    public let closed: String?
+
+    init(_ value: JSONValue) throws {
+        guard let id = value["question"].string else { throw PreserveError.badAnswer("a question without a name") }
+        self.id = id
+        asks = value["asks"].string ?? "?"
+        targets = (value["targets"].array ?? []).compactMap(escaped)
+        deadline = value["deadline"].int ?? 0
+        closed = value["closed"].string
+    }
+}
+
+/// The whole present state, as `status` gives it and the events keep it.
+public struct PreserveStatus: Equatable, Sendable {
+    public var can: [String]
+    public var targets: [PreserveTarget]
+    public var sources: [PreserveSource]
+    /// preserve's own judgment of the whole.
+    public var level: String
+    /// 0 ok, 1 warning, 2 critical, 3 unknown.
+    public var exitCode: Int64
+    public var pairs: [PreservePairHealth]
+    public var targetHealth: [PreserveTargetHealth]
+    public var jobs: [PreserveJob]
+    public var schedule: PreserveSchedule?
+    public var questions: [PreserveQuestion]
+    /// `granted`, `missing` or `unknown`; `nil` where the platform has no such grant.
+    public var fileAccess: String?
+
+    /// Whether this daemon does `word`: a front end hides what is not listed.
+    public func can(_ word: String) -> Bool { can.contains(word) }
+
+    public func job(_ id: String) -> PreserveJob? { jobs.first { $0.id == id } }
+
+    init(_ value: JSONValue) throws {
+        can = (value["can"].array ?? []).compactMap { $0.string }
+        targets = try items(value["targets"], "targets", PreserveTarget.init)
+        sources = try items(value["sources"], "sources", PreserveSource.init)
+        let health = value["health"]
+        level = health["level"].string ?? "?"
+        exitCode = health["exit_code"].int ?? 3
+        pairs = try items(health["pairs"], "pairs", PreservePairHealth.init)
+        targetHealth = try (health["targets"].array ?? []).map(PreserveTargetHealth.init)
+        jobs = try items(value["jobs"], "jobs", PreserveJob.init)
+        schedule = value["schedule"].isNull ? nil : try PreserveSchedule(value["schedule"])
+        questions = try (value["questions"].array ?? []).map(PreserveQuestion.init)
+        fileAccess = value["file_access"].string
+    }
+}
+
+/// A record of `snapshots`.
+public struct PreserveSnapshotRecord: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let time: Int64?
+    public let host: Escaped
+    public let paths: [Escaped]
+    public let tags: [Escaped]
+    /// Only where preserve knows it: its absence does not mean none.
+    public let unreadable: Int64?
+    /// Some name of this record was cut: it cannot be handed back.
+    public let clipped: Bool
+
+    init(_ value: JSONValue) throws {
+        guard let id = value["id"].string else { throw PreserveError.badAnswer("a snapshot without an id") }
+        self.id = id
+        time = value["time"].int
+        host = escaped(value["host"]) ?? Escaped("")
+        paths = (value["paths"].array ?? []).compactMap(escaped)
+        tags = (value["tags"].array ?? []).compactMap(escaped)
+        unreadable = value["unreadable"].int
+        clipped = value["clipped"].bool ?? false
+    }
+
+    /// Where a look into the snapshot starts: the directory that was backed up, or the root.
+    public var start: String {
+        paths.count == 1 && !clipped && paths[0].raw.hasPrefix("/") ? paths[0].raw : "/"
+    }
+}
+
+/// An entry of a directory of a snapshot.
+public struct PreserveEntry: Equatable, Sendable, Identifiable {
+    public let name: Escaped
+    public let kind: String
+    public let size: Int64
+    public let mtime: Int64?
+    /// The name was cut: the entry cannot be named in a request.
+    public let clipped: Bool
+    /// Its path, as a request takes it: the directory's, `/` and the name as given.
+    public let path: Escaped
+
+    public var id: String { path.raw }
+    public var isDirectory: Bool { kind == "dir" }
+
+    init(_ value: JSONValue, in directory: String) throws {
+        name = try required(value["name"], "entry name")
+        kind = value["kind"].string ?? "?"
+        size = value["size"].int ?? 0
+        mtime = value["mtime"].int
+        clipped = value["clipped"].bool ?? false
+        path = Escaped((directory.hasSuffix("/") ? directory : directory + "/") + name.raw)
+    }
+}
+
+/// A page of a directory; `next` asks for the following one.
+public struct PreserveListing: Equatable, Sendable {
+    /// The full id of the snapshot that was read.
+    public let snapshot: String
+    public let entries: [PreserveEntry]
+    public let next: String?
+}
+
+/// The start of a file of a snapshot.
+public struct PreservePreview: Equatable, Sendable {
+    /// The most bytes one `read` gives.
+    static let most: Int64 = 64 * 1024
+
+    /// The size of the whole file.
+    public let size: Int64
+    /// The text, escaped line by line; `nil` where the bytes are no UTF-8 text.
+    public let text: String?
+    /// There is more of the file than was read.
+    public let cut: Bool
+
+    /// `bytes` are a file's own and not escaped by the daemon: each line is shown in the form of `Outside`, and the
+    /// line breaks stay line breaks.
+    init(bytes: [UInt8], size: Int64) {
+        self.size = size
+        cut = size > Int64(bytes.count)
+        var whole = bytes[...]
+        var decoded = String(bytes: whole, encoding: .utf8)
+        // A part may end in the middle of a character.
+        var dropped = 0
+        while cut && decoded == nil && dropped < 3 && !whole.isEmpty {
+            whole = whole.dropLast()
+            dropped += 1
+            decoded = String(bytes: whole, encoding: .utf8)
+        }
+        text = decoded.map { text in
+            text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { Outside.escape(String($0)) }
+                .joined(separator: "\n")
+        }
+    }
+}

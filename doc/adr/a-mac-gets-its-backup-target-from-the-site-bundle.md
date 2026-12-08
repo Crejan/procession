@@ -352,3 +352,10 @@ first backup and restore.
   call no command of `control.sock`:
   [`preserve-asks-pledge-for-its-target-over-xpc`](preserve-asks-pledge-for-its-target-over-xpc.md),
   accepted 2026-12-07. The decision is unchanged.
+- 2026-12-08: setup step 8 says that until the key is installed the app says
+  it waits for the administrator. preserve's socket gives a refused login key
+  only as `failed`, as an unreachable server does
+  (`crates/p-reserve/SPEC.md`), so the app cannot know that this is why. It
+  says that the backup could not reach the site's server and that the site
+  installs a new Mac's key after enrolment; no cause is added to the daemon.
+  The decision is unchanged.

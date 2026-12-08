@@ -1016,17 +1016,22 @@ from the daemon, the toolkit decides only how it is drawn. The candidates:
   this project exists to end. Tolerable only because the app holds no logic.
 
 **Superseded for macOS.** The recommendation of the first candidate (web views) is
-withdrawn there: Atticus's SwiftUI front end becomes preserve's Mac front end, a
-client of the socket, and only after two conditions hold: the logic still in its
-views and view models has moved into the daemon (first: the snapshot browser,
-which drove the engine class directly; the exclude store and the rules of the
-backup pane; the prune marker a view model wrote), and the protocol offers the
-ten points of the ADR `mac-apps-from-atticus-behind-the-sockets` (met or answered
-in `doc/socket-protocol.md`). Nothing is copied from Atticus
-yet; what is taken is under this project's licence (ADR
-`atticus-code-under-procession-licence`).
-`p-reserve-gui` gets no code. The Linux desktop stays open, and the web-view
-candidate stays the one that also serves a headless host.
+withdrawn there: preserve's Mac app is written new, in SwiftUI, in the code base it
+shares with pledge's app, and is a client of the socket (ADR
+`mac-apps-written-new-without-atticus`, whose ten requirements the protocol meets or
+answers in `doc/socket-protocol.md`). `p-reserve-gui` gets no code. The Linux desktop
+stays open, and the web-view candidate stays the one that also serves a headless host.
+
+**The Mac app** (`mac/apps/`, product `preserve-app`; its `README.md` says what each
+pane shows). Built: the menu bar item with the overall level and "Back up now"; the
+panes Backup, Snapshots (browse, a text preview of the first 64 KiB, restore of one
+entry to a new place), Jobs, Repository and Setup; the question as a notice that can
+only be declined. It shows what the socket carries and nothing else, and declares
+nothing: no request declares a source, a pair, a schedule or a retention. Where
+several pairs are to be backed up it asks for one after the other, since a repository
+takes one writing job. Its model is checked on Linux against a `preserve serve` of
+the checkout. The views were never compiled against SwiftUI, the app is not in the
+package, and nothing of it has run on a Mac.
 
 ## Repositories and restic
 
@@ -1135,8 +1140,8 @@ Steps 1 and 2 are days, not weeks, and either can end the plan as written.
 
 ## Open decisions
 
-- The desktop app's toolkit (above). Provisionally, on macOS, the SwiftUI
-  front end of Atticus as a client of the socket; no Rust toolkit is chosen;
+- The desktop app's toolkit (above). On macOS a SwiftUI app written new
+  (ADR `mac-apps-written-new-without-atticus`); no Rust toolkit is chosen;
   the Linux desktop is decided later; `p-reserve-gui` has no code.
 - Decided: a host runs one-shot verbs from systemd timers; the daemon is for
   where something stays open. The CLI works fully without a daemon.
@@ -1151,9 +1156,9 @@ Steps 1 and 2 are days, not weeks, and either can end the plan as written.
   the units, sanoid, `zfs_send`, the quota probe and the collectors; one
   binary with the same verbs; the register line written by preserve
   ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-command-line-on-linux.md)).
-- Decided on 2026-11-26: two Mac apps, one for pledge and one for p-reserve,
-  from one Swift code base
-  ([the ADR](../../doc/adr/mac-apps-from-atticus-behind-the-sockets.md)).
+- Decided on 2026-11-18: two Mac apps, one for pledge and one for p-reserve,
+  from one Swift code base; on 2026-12-08 that they are written new
+  ([the ADR](../../doc/adr/mac-apps-written-new-without-atticus.md)).
 - The profile format: `.attic` as it is, or a new one that reads `.attic`.
   For a site's Mac it is answered: the target comes from the site bundle
   through pledge ([the ADR](../../doc/adr/a-mac-gets-its-backup-target-from-the-site-bundle.md)).

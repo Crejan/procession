@@ -32,7 +32,9 @@
 #                        a name another test or session could carry.
 #
 # The checks of mac/apps (the step mac-apps) build its targets that need no Apple framework and run front-checks against
-# the `pledge` built from this checkout. With --since they run where one of these changed (a `.md` file runs nothing):
+# the `pledge` built from this checkout and, elsewhere than on a Mac, against its `preserve` built with the engine (a Mac's
+# preserve takes no local target, so there front-checks says SKIPPED for those). With --since they run where one of these
+# changed (a `.md` file runs nothing):
 #   mac/apps/                        the apps themselves
 #   crates/p-ledge/src/control.rs    control.sock: its framing, its commands, the replies for keys, programs, the record
 #   crates/p-ledge/src/control_rules.rs  who may say which command there
@@ -40,7 +42,9 @@
 #   crates/p-ledge/src/record.rs     the record's entries
 #   crates/p-ledge/src/agents.rs     the replies for delegations
 #   crates/p-ledge/src/status.rs     the reply to status
-# A change elsewhere that alters what the app is told runs them in the full set only. The text check holds the apps' own
+#   crates/p-reserve/src/serve/      preserve's socket: its messages, status, events, jobs, reading, restore
+#   crates/p-reserve/src/repo.rs     the records of snapshots and entries
+# A change elsewhere that alters what an app is told runs them in the full set only. The text check holds the apps' own
 # copy of the escape rule against fixed strings: a change of the rule in p-ermit or p-ledge does not turn it red.
 #
 # mac-apps and the flow tests each work in a directory under /tmp (sw.*). It is removed, and every process that names a
@@ -217,8 +221,8 @@ linux_check() {
   fi
 }
 
-# apps_checks [pledge]: front-checks of mac/apps against the pledge of this checkout; with `pledge`, that is built first
-# (a run with a workspace build has it already).
+# apps_checks [pledge]: front-checks of mac/apps against the programs of this checkout; with `pledge`, pledge is built
+# first (a run with a workspace build has it already). preserve is built here, with the engine, which that build lacks.
 apps_checks() {
   if [ -n "$SWEEP_SWIFT" ]; then
     swift="$SWEEP_SWIFT/usr/libexec/swift/bin/swift"
@@ -241,6 +245,7 @@ apps_run() {
   target_dir=${CARGO_TARGET_DIR:-target}
   case "$target_dir" in /*) ;; *) target_dir="$PWD/$target_dir" ;; esac
   [ "$1" != pledge ] || cargo build -p p-ledge --bin pledge --offline || return
+  [ "$(uname -s)" = Darwin ] || cargo build -p p-reserve --features engine-rustic --bin preserve --offline || return
   (
     # An unpacked copy has libraries of its own, and writes nothing into the person's home or beside the step's directory
     # under /tmp. SwiftPM takes its configuration directory from the account, not from HOME: XDG_CONFIG_HOME names it.
@@ -250,7 +255,8 @@ apps_run() {
       mkdir -p "$HOME" || exit
     fi
     "$swift" build --package-path mac/apps --scratch-path "$target_dir/swift" --product front-checks &&
-      TMPDIR="$short" "$target_dir/swift/debug/front-checks" --pledge "$target_dir/debug/pledge"
+      TMPDIR="$short" "$target_dir/swift/debug/front-checks" --pledge "$target_dir/debug/pledge" \
+        --preserve "$target_dir/debug/preserve"
   )
 }
 
@@ -354,6 +360,7 @@ else
       mac/apps/*) apps=1 ;;
       crates/p-ledge/src/control.rs|crates/p-ledge/src/control_rules.rs|crates/p-ledge/src/events.rs) apps=1 ;;
       crates/p-ledge/src/record.rs|crates/p-ledge/src/agents.rs|crates/p-ledge/src/status.rs) apps=1 ;;
+      crates/p-reserve/src/serve/*|crates/p-reserve/src/repo.rs) apps=1 ;;
     esac
     case "$f" in
       *.md) ;;

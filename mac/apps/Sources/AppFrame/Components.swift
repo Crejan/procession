@@ -14,14 +14,32 @@ public struct OutsideText: View {
     }
 }
 
+/// Text a daemon has already escaped: shown as it came, never escaped a second time.
+public struct EscapedText: View {
+    private let value: Escaped
+
+    public init(_ value: Escaped) { self.value = value }
+
+    public var body: some View {
+        Text(verbatim: value.shown)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// A label and what it names.
 public struct FieldRow: View {
     private let label: String
-    private let value: Outside
+    private let shown: String
 
     public init(_ label: String, _ value: Outside) {
         self.label = label
-        self.value = value
+        shown = value.shown
+    }
+
+    public init(_ label: String, _ value: Escaped) {
+        self.label = label
+        shown = value.shown
     }
 
     public var body: some View {
@@ -29,8 +47,21 @@ public struct FieldRow: View {
             Text(verbatim: label)
                 .foregroundColor(.secondary)
                 .frame(width: 110, alignment: .trailing)
-            OutsideText(value)
+            Text(verbatim: shown)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// What a notice offers to do.
+public struct NoticeAction {
+    public let label: String
+    public let run: () -> Void
+
+    public init(_ label: String, run: @escaping () -> Void) {
+        self.label = label
+        self.run = run
     }
 }
 
@@ -40,11 +71,16 @@ public struct Notice: Identifiable {
     public let text: String
     public let symbol: String
     public let dismiss: (() -> Void)?
+    public let action: NoticeAction?
 
-    public init(_ text: String, symbol: String = "exclamationmark.triangle", dismiss: (() -> Void)? = nil) {
+    public init(
+        _ text: String, symbol: String = "exclamationmark.triangle", action: NoticeAction? = nil,
+        dismiss: (() -> Void)? = nil
+    ) {
         id = text
         self.text = text
         self.symbol = symbol
+        self.action = action
         self.dismiss = dismiss
     }
 }
@@ -59,6 +95,9 @@ struct NoticeBar: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
+            if let action = notice.action {
+                Button(action.label, action: action.run)
+            }
             if let dismiss = notice.dismiss {
                 Button("Close", action: dismiss)
             }

@@ -19,17 +19,23 @@ public struct PaneWindow<Detail: View>: View {
     private let panes: [Pane]
     private let notices: [Notice]
     private let detail: (String) -> Detail
-    @State private var selected: String?
+    private let selection: Binding<String?>?
+    @State private var own: String?
 
-    public init(panes: [Pane], notices: [Notice], @ViewBuilder detail: @escaping (String) -> Detail) {
+    /// With `selection` the app holds which pane is shown, and can set it; without, the window does.
+    public init(
+        panes: [Pane], notices: [Notice], selection: Binding<String?>? = nil,
+        @ViewBuilder detail: @escaping (String) -> Detail
+    ) {
         self.panes = panes
         self.notices = notices
+        self.selection = selection
         self.detail = detail
     }
 
     public var body: some View {
         NavigationSplitView {
-            List(panes, selection: $selected) { pane in
+            List(panes, selection: selection ?? $own) { pane in
                 Label(pane.title, systemImage: pane.symbol)
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170)
@@ -38,7 +44,7 @@ public struct PaneWindow<Detail: View>: View {
                 ForEach(notices) { notice in
                     NoticeBar(notice: notice)
                 }
-                detail(selected ?? panes.first?.id ?? "")
+                detail(selection?.wrappedValue ?? own ?? panes.first?.id ?? "")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
