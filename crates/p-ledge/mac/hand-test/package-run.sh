@@ -1,9 +1,10 @@
 #!/bin/sh
 # The operator's hand test of the package of a release on a Mac as one run: the signed and notarized package that
 # ci/package/sign-mac.sh makes is installed, looked at, pledge serve as the launch agent the package loads is looked at and
-# ended, pledge is started against the key holder and the dialog built into it, the installed pledge.app is let in by that
-# release's pledge and a copy of its program signed ad hoc is not, and the package is taken away again, with one record of
-# it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
+# ended, pledge is started against the key holder and the dialog built into it, the installed pledge.app and preserve.app
+# are each let in by that release's pledge and a copy of each app's program signed ad hoc is not, and the package is taken
+# away again, with one record of it. A pledge serve running in a Terminal holds the same sockets as the launch agent's: end
+# it first. ../../doc/package-on-a-mac.md says what each step runs and shows. The
 # commands and the expected words are listed below, and --check-pages holds each to the row of its step. It makes no key and
 # removes none. The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from crates/p-ledge/mac:
 #   sh hand-test/package-run.sh
@@ -18,10 +19,14 @@
 #
 # In parts, so that other checks run while the package is installed:
 #   sh hand-test/package-run.sh --phase install    steps 1 to 5; asks for the password of sudo
-#   sh hand-test/package-run.sh --phase checks     steps 6 to 30 and 37 to 40; asks nothing; the package stays installed, its
-#                                                  services loaded
+#   sh hand-test/package-run.sh --phase checks     steps 6 to 30, 37 to 40, 44 and 45; asks nothing; the package stays
+#                                                  installed, its services loaded
 #   sh hand-test/package-run.sh --phase app        steps 41 to 43 and 37; a person presses one button in pledge's app and
 #                                                  confirms the system's prompt (about 2 minutes, an estimate); the
+#                                                  package stays installed
+#   sh hand-test/package-run.sh --phase preserve-app
+#                                                  steps 46, 47 and 37; a person opens the Setup pane of preserve's app
+#                                                  twice and says what it shows (about 2 minutes, an estimate); the
 #                                                  package stays installed
 #   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
 # Each part writes its own record. A part that stops takes the package away, as a whole run does.
@@ -43,13 +48,15 @@ SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
 APP=/Applications/pledge.app
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 31 32 33 34 35 36 37"
+PAPP=/Applications/preserve.app
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 46 47 31 32 33 34 35 36 37"
 # The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
 PLAN_INSTALL="1 2 3 4 5"
-PLAN_CHECKS="6 7 8 9 10 11 12 39 40 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
+PLAN_CHECKS="6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
 PLAN_APP="41 42 43 37"
+PLAN_PRESERVE_APP="46 47 37"
 PLAN_REMOVE="31 32 33 34 35 36"
-# How long step 42 waits for what the person's press does (PACKAGE_RUN_PATIENCE: for the test of this script).
+# How long steps 42 and 47 wait for what the person's press does (PACKAGE_RUN_PATIENCE: for the test of this script).
 PATIENCE=${PACKAGE_RUN_PATIENCE:-120}
 BLOCK_HEADING='## The values and the state directory'
 
@@ -64,7 +71,7 @@ words() {
 2.run spctl --assess --type install --verbose $PKG
 2.accepted accepted
 2.source source=Notarized Developer ID
-3.run ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP
+3.run ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP $PAPP
 3.none No such file or directory
 4.run sudo installer -pkg $PKG -target /
 4.done installer: The install was successful.
@@ -110,6 +117,9 @@ words() {
 40.run codesign --display --entitlements - $APP
 40.key [Key]
 40.xml <key>
+44.run ls -ld $PAPP $PAPP/Contents/Info.plist $PAPP/Contents/MacOS/preserve-app; codesign --verify --strict --verbose=2 $PAPP; codesign --display --verbose=4 $PAPP
+44.identifier Identifier=de.c-it-work.procession.preserve.app
+45.run codesign --display --entitlements - $PAPP
 13.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
 13.idle state = not running
 13.program program =
@@ -159,7 +169,7 @@ words() {
 30.run launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.asking.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$HOLDER_ID.automatic.plist; launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/$SERVE_ID.plist
 31.run sudo sh $LIB/uninstall.sh
 31.removed pledge package: removed.
-32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP
+32.run ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP $PAPP
 32.none No such file or directory
 33.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
 33.gone Could not find service
@@ -182,6 +192,12 @@ words() {
 43.start $R/copy/pledge-app --socket-dir $R/run
 43.dropped control socket: a connection was dropped: it is not code that holds a Developer ID signature
 43.remove rm -r $R/copy
+46.run open -n $PAPP --args --pledge-socket-dir $R/run --socket-dir $R/none
+46.answers pledge answers.
+46.nobackup The site states no backup for you.
+47.run mkdir $R/copy && cp $PAPP/Contents/MacOS/preserve-app $R/copy/preserve-app && codesign --force --sign - --identifier de.c-it-work.procession.preserve.app $R/copy/preserve-app && codesign --display --verbose=4 $R/copy/preserve-app
+47.identifier Identifier=de.c-it-work.procession.preserve.app
+47.start $R/copy/preserve-app --pledge-socket-dir $R/run --socket-dir $R/none
 WORDS
 }
 
@@ -242,10 +258,10 @@ check_page() {
 usage() {
   cat <<'USAGE'
 usage, from crates/p-ledge/mac:
-  sh hand-test/package-run.sh [--phase install|checks|app|remove]
-      installs the package of the release on this commit, looks at it, starts pledge against it, has the installed app
-      let in by it (a person presses one button there), takes it away. It makes no key and removes none. With --phase,
-      one of the four parts
+  sh hand-test/package-run.sh [--phase install|checks|app|preserve-app|remove]
+      installs the package of the release on this commit, looks at it, starts pledge against it, has the two installed
+      apps let in by it (a person acts in each), takes it away. It makes no key and removes none. With --phase, one of
+      the five parts
   sh hand-test/package-run.sh --undo
       takes away what an earlier run left, and says what is still there
   sh hand-test/package-run.sh --check-pages
@@ -266,7 +282,7 @@ while [ "$#" -gt 0 ]; do
     --holder-profile) [ "$#" -ge 2 ] || refuse "--holder-profile needs a path"; HOLDER_PROFILE=$2; GIVEN=--holder-profile; shift 2 ;;
     --team) [ "$#" -ge 2 ] || refuse "--team needs the team's id"; TEAM=$2; GIVEN=--team; shift 2 ;;
     --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; GIVEN=--tag; shift 2 ;;
-    --phase) [ "$#" -ge 2 ] || refuse "--phase needs install, checks, app or remove"; PHASE=$2; shift 2 ;;
+    --phase) [ "$#" -ge 2 ] || refuse "--phase needs install, checks, app, preserve-app or remove"; PHASE=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
     -h|--help) usage; exit 0 ;;
@@ -278,8 +294,9 @@ case "$PHASE" in
   install) STEPS=$PLAN_INSTALL ;;
   checks) STEPS=$PLAN_CHECKS ;;
   app) STEPS=$PLAN_APP ;;
+  preserve-app) STEPS=$PLAN_PRESERVE_APP ;;
   remove) STEPS=$PLAN_REMOVE ;;
-  *) refuse "--phase is install, checks, app or remove" ;;
+  *) refuse "--phase is install, checks, app, preserve-app or remove" ;;
 esac
 
 [ "$(uname -s)" = Darwin ] || refuse "this is no Mac"
@@ -327,7 +344,7 @@ if [ "$MODE" = run ]; then
   for tool in git pkgutil spctl installer codesign security launchctl pgrep cmp cksum sudo mktemp; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
-  case "$PHASE" in all|app) command -v open > /dev/null 2>&1 || refuse "open is not installed" ;; esac
+  case "$PHASE" in all|app|preserve-app) command -v open > /dev/null 2>&1 || refuse "open is not installed" ;; esac
   git -C "$ROOT" diff --quiet HEAD 2> /dev/null || refuse "tracked files of the checkout are changed (git status): the run is for a commit"
   case "$PHASE" in
     all|install)
@@ -341,7 +358,7 @@ if [ "$MODE" = run ]; then
       case "$HOLDER_PROFILE" in *"'"*) refuse "the profile's path holds a quote: $HOLDER_PROFILE" ;; /*) ;; *) refuse "--holder-profile takes an absolute path" ;; esac
       [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] || refuse "$HOLDER_PROFILE is no file"
       printf '%s\n' "$TEAM" | grep -qx '[A-Z0-9]\{10\}' || refuse "--team is ten capital letters or digits" ;;
-    checks|app|remove)
+    checks|app|preserve-app|remove)
       [ -z "$GIVEN" ] || refuse "--phase $PHASE takes what --phase install wrote down, not $GIVEN"
       { [ -f "$STATE" ] && [ "$(kept INSTALLED)" = 1 ]; } || refuse "no package that this script installed: sh hand-test/package-run.sh --phase install first"
       PKG=$(kept PKG) HOLDER_PROFILE=$(kept HOLDER_PROFILE) TEAM=$(kept TEAM) TAG=$(kept TAG) COMMIT12=$(kept COMMIT12)
@@ -349,6 +366,9 @@ if [ "$MODE" = run ]; then
       [ -z "$(kept R)$(kept SERVE_PID)" ] || refuse "an earlier part left something: sh hand-test/package-run.sh --undo"
       if [ "$PHASE" = app ] && pgrep -f "$APP/Contents/MacOS/pledge-app" > /dev/null 2>&1; then
         refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
+      fi
+      if [ "$PHASE" = preserve-app ] && pgrep -f "$PAPP/Contents/MacOS/preserve-app" > /dev/null 2>&1; then
+        refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
       fi ;;
   esac
 fi
@@ -359,7 +379,7 @@ RECORD=$RECORDS/package-$(date -u +%Y%m%dT%H%M%SZ).log
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/package-run.XXXXXX") || refuse "cannot make a temporary directory"
 : > "$WORK/verdicts"
 
-STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 JOB_PID='' OLD_PID='' APP_READY=0
+STARTED=0 STEP='' RAN=' ' RC=0 DIFF=0 DIFFS=0 JOB_PID='' OLD_PID='' APP_READY=0 PAPP_READY=0
 
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 quote() { sed 's/^/  | /' "$1" | tee -a "$RECORD"; }
@@ -468,7 +488,7 @@ serve_stop() {
   save
 }
 
-# -- pledge's app ---------------------------------------------------------------------------------------------------------------
+# -- the two apps ---------------------------------------------------------------------------------------------------------------
 # wait_for SECONDS COMMAND: whether COMMAND succeeds within that time. In a subshell: a signal taken meanwhile would
 # otherwise run its trap with the output still turned away.
 wait_for() {
@@ -478,13 +498,14 @@ wait_for() {
     sleep 1; n=$((n + 1))
   done
 }
-# end_apps: ends the installed app and the copy that this run started: those given this run's socket directory.
+# end_apps: ends the installed apps and the copies that this run started: those given this run's socket directory.
 end_apps() {
   [ -n "$R" ] || return 0
-  pids=$(pgrep -f "pledge-app --socket-dir $R/run" 2> /dev/null)
+  ours="(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $R/run"
+  pids=$(pgrep -f "$ours" 2> /dev/null)
   [ -n "$pids" ] || return 0
   kill $pids 2> /dev/null
-  wait_for 5 '! pgrep -f "pledge-app --socket-dir $R/run"' || kill -9 $pids 2> /dev/null
+  wait_for 5 '! pgrep -f "$ours"' || kill -9 $pids 2> /dev/null
 }
 # dropped: how many lines of the serving pledge say that it dropped a connection to control.sock.
 dropped() { grep -cF -- "$(w 42.dropped)" "$WORK/serve.out"; }
@@ -524,7 +545,7 @@ s_2() {
 s_3() {
   begin 3
   run "$(w 3.run)"
-  expect_count 4 "$(w 3.none)"
+  expect_count 5 "$(w 3.none)"
   [ "$DIFF" = 0 ] || stop "something of an earlier installation is there: sudo sh $LIB/uninstall.sh first, or use another Mac"
   finish
 }
@@ -600,24 +621,26 @@ s_12() {
   expect_silent
   finish
 }
-s_39() {
-  begin 39
-  run "$(w 39.run)"
-  [ "$(grep -c '^[-d]' "$WORK/out")" = 3 ] || differ "expected the app at $APP with its list and its program; it said: $(said)"
+# app_signature BUNDLE RUN IDENTIFIER: the installed app is root's alone and signed as a release's under IDENTIFIER.
+app_signature() {
+  run "$2"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 3 ] || differ "expected the app at $1 with its list and its program; it said: $(said)"
   awk -v owner="$(w 39.owner)" '/^[-d]/ && ($3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
   [ ! -s "$WORK/bad" ] || differ "$(head -n 1 "$WORK/bad")"
   expect "$(w 39.valid)"; expect "$(w 39.satisfies)"
-  grep -qxF "$(w 39.identifier)" "$WORK/out" || differ "expected \"$(w 39.identifier)\"; it said: $(said)"
+  grep -qxF "$3" "$WORK/out" || differ "expected \"$3\"; it said: $(said)"
   expect "TeamIdentifier=$TEAM"; expect "$(w 39.flags)"; expect "$(w 39.authority)"; expect "$(w 39.timestamp)"
-  finish
 }
-s_40() {
-  begin 40
-  run "$(w 40.run)"
+# no_entitlement RUN: the installed app carries none.
+no_entitlement() {
+  run "$1"
   [ "$RC" = 0 ] || differ "codesign cannot show the app's entitlements: $(said)"
   refuse_words "$(w 40.key)"; refuse_words "$(w 40.xml)"
-  finish
 }
+s_39() { begin 39; app_signature "$APP" "$(w 39.run)" "$(w 39.identifier)"; finish; }
+s_40() { begin 40; no_entitlement "$(w 40.run)"; finish; }
+s_44() { begin 44; app_signature "$PAPP" "$(w 44.run)" "$(w 44.identifier)"; finish; }
+s_45() { begin 45; no_entitlement "$(w 45.run)"; finish; }
 service_state() {
   # $1 the step's number, $2 the role
   run "$(w 13.run | sed "s/asking/$2/")"
@@ -769,7 +792,7 @@ s_31() {
 s_32() {
   begin 32
   run "$(w 32.run)"
-  expect_count 9 "$(w 32.none)"
+  expect_count 10 "$(w 32.none)"
   finish
 }
 s_33() {
@@ -866,6 +889,68 @@ s_43() {
   finish
 }
 
+# preserve's app asks pledge only on its Setup pane, and only reads there: pledge writes down nothing of it. So the person
+# says what the pane shows, and the script reads what pledge dropped.
+s_46() {
+  begin 46
+  PAPP_READY=0
+  serve_start
+  if ! has "$(w 22.serving)"; then differ "pledge did not serve: $(said)"; serve_stop; finish; return; fi
+  wait_for 10 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
+  cp "$WORK/serve.out" "$WORK/out"
+  expect "$(w 41.rule) $TEAM may use it"
+  if [ "$DIFF" != 0 ]; then finish; return; fi
+  PAPP_READY=1
+  printf '\a'
+  say "You are needed now: the installed preserve.app opens against the pledge of this run, and against no preserve."
+  printf 'Press return when you are at the Mac: '
+  if ! read -r _; then differ "nobody answered at the terminal"; PAPP_READY=0; finish; return; fi
+  run "$(w 46.run)"
+  if [ "$RC" != 0 ] || ! wait_for 20 'pgrep -f "$PAPP/Contents/MacOS/preserve-app --pledge-socket-dir $R/run"'; then
+    differ "$PAPP does not run: $(said)"; PAPP_READY=0; end_apps; finish; return
+  fi
+  say "NOW: in preserve's app (no window: the drive symbol in the menu bar, Open window) choose Setup."
+  say "Does it say at 1 \"$(w 46.answers)\" and at 2 \"$(w 46.nobackup)\"?"
+  printf 'Type y if so, otherwise what you see, then return: '
+  answer=''
+  read -r answer || answer='(no answer)'
+  printf 'answered: %s\n' "$answer" >> "$RECORD"
+  [ "$answer" = y ] || differ "the Setup pane does not show that pledge answered: $answer"
+  # A moment for pledge's line, where the answer came before it.
+  wait_for 3 '[ "$(dropped)" -gt 0 ]'
+  [ "$(dropped)" = 0 ] || differ "pledge dropped a connection: $(grep -F -- "$(w 42.dropped)" "$WORK/serve.out" | head -n 1)"
+  end_apps
+  finish
+}
+s_47() {
+  begin 47
+  if [ "$PAPP_READY" = 0 ]; then differ "not run: step 46 gave no release's pledge and no installed app"; serve_stop; finish; return; fi
+  run "$(w 47.run)"
+  expect "$(w 43.adhoc)"; expect "$(w 47.identifier)"
+  if [ "$DIFF" = 0 ]; then
+    before=$(dropped)
+    say "+ $(w 47.start) &"
+    # exec: the background process is the copy itself.
+    ( eval "exec $(w 47.start)" ) < /dev/null > "$WORK/copy.out" 2>&1 &
+    copy=$!
+    say "NOW: a second preserve app has started, the copy. Choose Setup in its window (no window: the drive symbol in"
+    say "the menu bar, Open window). The script waits $PATIENCE seconds."
+    if wait_for "$PATIENCE" '[ "$(dropped)" -gt "$before" ]'; then
+      grep -F -- "$(w 42.dropped)" "$WORK/serve.out" | tail -n 1 > "$WORK/out"
+      quote "$WORK/out"
+      expect "$(w 43.dropped)"
+    else
+      differ "pledge did not say within $PATIENCE seconds that it dropped the copy; the copy said: $(tail -n 3 "$WORK/copy.out" | tr '\n' ' ')"
+    fi
+    end_apps
+    wait "$copy" 2> /dev/null
+  fi
+  [ ! -e "$R/copy" ] || run "$(w 43.remove)"
+  [ ! -e "$R/copy" ] || differ "the copy is still there: $R/copy"
+  serve_stop
+  finish
+}
+
 # -- the end ---------------------------------------------------------------------------------------------------------------------
 summary() {
   say ""
@@ -920,8 +1005,8 @@ if [ "$MODE" = undo ]; then
   if [ -f "$STATE" ]; then . "$STATE"; else say "no earlier run left a state file"; fi
   undo
   if [ -e "$LIB" ] || [ -e "/Library/LaunchAgents/$HOLDER_ID.asking.plist" ] || [ -e "/Library/LaunchAgents/$SERVE_ID.plist" ] \
-    || [ -e "/Library/LaunchAgents/$PRESERVE_SERVE_ID.plist" ] || [ -e "$APP" ]; then
-    say "still there: $LIB, the property lists or $APP. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
+    || [ -e "/Library/LaunchAgents/$PRESERVE_SERVE_ID.plist" ] || [ -e "$APP" ] || [ -e "$PAPP" ]; then
+    say "still there: $LIB, the property lists, $APP or $PAPP. This script takes away only what it installed; in Terminal: sudo sh $LIB/uninstall.sh"
     leave 1
   fi
   say "nothing of the package is left"
@@ -940,11 +1025,11 @@ trap interrupted HUP INT TERM
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
 } | while IFS= read -r line; do say "$line"; done
 case "$PHASE" in
-  all|checks|app)
+  all|checks|app|preserve-app)
     R=$(mktemp -d /tmp/pledge-package.XXXXXX) || stop "cannot make the state directory"
     mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run" ;;
 esac
-export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID PRESERVE_SERVE_ID LIB APP R
+export PKG HOLDER_PROFILE TEAM TAG COMMIT12 HOLDER_ID SERVE_ID PRESERVE_SERVE_ID LIB APP PAPP R
 STARTED=1
 save
 for n in $STEPS; do
@@ -957,7 +1042,7 @@ if [ "$INSTALLED" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; fi
 summary
 case "$PHASE" in
   install) say "the package stays installed; next: sh hand-test/package-run.sh --phase checks" ;;
-  checks|app) say "the package stays installed; to take it away: sh hand-test/package-run.sh --phase remove" ;;
+  checks|app|preserve-app) say "the package stays installed; to take it away: sh hand-test/package-run.sh --phase remove" ;;
 esac
 if [ "$DIFFS" = 0 ]; then say "every step as expected, or to see"; leave 0; fi
 leave 1

@@ -48,7 +48,7 @@ there are several of one, one question asks for its number; where no profile is
 found, it asks for its path. It stops where tracked files of the checkout are
 changed.
 
-**In four parts,** so that other checks run while the package is installed
+**In five parts,** so that other checks run while the package is installed
 ([`setup-on-a-mac.md`](setup-on-a-mac.md), and steps 24, 28 and 29 of
 [`first-approval-on-a-mac.md`](first-approval-on-a-mac.md)):
 
@@ -56,17 +56,20 @@ changed.
 sh hand-test/package-run.sh --phase install
 sh hand-test/package-run.sh --phase checks
 sh hand-test/package-run.sh --phase app
+sh hand-test/package-run.sh --phase preserve-app
 sh hand-test/package-run.sh --phase remove
 ```
 
 `install` is steps 1 to 5 and asks for the password of `sudo`. `checks` is steps
-6 to 30, 38 (which stands after 14) and 37, asks nothing and leaves the package installed with its services
+6 to 30, 39, 40, 44, 45 (after 12), 38 (which stands after 14) and 37, asks nothing and leaves the package installed with its services
 loaded. `app` is steps 41 to 43 and 37: that the release's `pledge` lets in the
-installed `pledge.app` and drops a copy of its program that is signed ad hoc. It
-is the one part that needs the person for more than a password: one button in the
-app and the system's prompt, about 2 minutes (an estimate, not measured). It
-refuses to start while the installed app runs. `remove` is steps 31 to 36. What
-`install` found the three others take
+installed `pledge.app` and drops a copy of its program that is signed ad hoc: one
+button in the app and the system's prompt. `preserve-app` is steps 46, 47 and 37,
+the same of `preserve.app`, whose commands only read: the person says what its
+Setup pane shows. These two need the person for more than a password, about 2
+minutes each (estimates, not measured), and each refuses to start while its
+installed app runs. `remove` is steps 31 to 36. What
+`install` found the four others take
 from `$HOME/procession-archives/hand-checks/package.state`. A part that stops
 takes the package away, as a whole run does.
 
@@ -98,6 +101,7 @@ SERVE_ID=de.c-it-work.procession.pledge.serve
 PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
 APP=/Applications/pledge.app
+PAPP=/Applications/preserve.app
 R=$(mktemp -d /tmp/pledge-package.XXXXXX)
 mkdir -p $R/state $R/run
 chmod 700 $R $R/state $R/run
@@ -120,7 +124,7 @@ run.
 |---|---|---|
 | 1 | `pkgutil --check-signature $PKG` | `Status: signed by a developer certificate issued by Apple for distribution`, `Developer ID Installer:` and `Signed with a trusted timestamp on:`. **To see**: the line about the notarization, as the Mac words it. **Stop** if the status is another |
 | 2 | `spctl --assess --type install --verbose $PKG` | `accepted` and `source=Notarized Developer ID`. **Stop** if it says rejected |
-| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP` | four times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
+| 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP $PAPP` | five times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
 | 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there. Before and after it, `ls -ld /Applications`: the same mode, owner and group, since that directory is the system's |
 | 5 | `sudo grep 'pledge package:' /var/log/install.log` | the scripts' lines of this installation (older ones of earlier installations may stand above), among them `pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user` `pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user` `pledge package: loaded de.c-it-work.procession.pledge.serve for the user` and `pledge package: loaded de.c-it-work.procession.preserve.serve for the user`. **To see**: whether the installer logs a script's output at all; where the lines are not there, steps 13 and 14 show whether the services are loaded |
 | 6 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist /usr/local/bin/pledge` | eleven lines, each owned by `root` and with no `w` for group or others. **Stop** if the account owns `/usr/local` or `/usr/local/libexec`: `pledge serve` refuses the dialog there; say which |
@@ -132,6 +136,8 @@ run.
 | 12 | `cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile` | nothing, exit 0: the bundle carries the profile that was given |
 | 39 | `ls -ld $APP $APP/Contents/Info.plist $APP/Contents/MacOS/pledge-app; codesign --verify --strict --verbose=2 $APP; codesign --display --verbose=4 $APP` | pledge's app is where the package puts it, `root`'s alone; `valid on disk`, `satisfies its Designated Requirement`, `Identifier=de.c-it-work.procession.pledge.app`, the team's `TeamIdentifier`, `flags=0x10000(runtime)`, `Authority=Developer ID Application:`, `Timestamp=` |
 | 40 | `codesign --display --entitlements - $APP` | no entitlement: nothing that names one, neither `[Key]` nor `<key>` |
+| 44 | `ls -ld $PAPP $PAPP/Contents/Info.plist $PAPP/Contents/MacOS/preserve-app; codesign --verify --strict --verbose=2 $PAPP; codesign --display --verbose=4 $PAPP` | preserve's app, as step 39 shows pledge's: `root`'s alone, valid, `Identifier=de.c-it-work.procession.preserve.app`, the team, the hardened runtime and a timestamp |
+| 45 | `codesign --display --entitlements - $PAPP` | no entitlement, as in step 40 |
 | 13 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `state = not running` and `program = ` with the path of the program inside the bundle in `/usr/local/libexec/pledge`. **To see**: whether the service is loaded here at all: the installer loads it only for the person logged in at the console. If `Could not find service`: the next login loads it; log out and in again, then go on with step 13 |
 | 14 | `launchctl print gui/$(id -u)/$HOLDER_ID.automatic` | as step 13 |
 | 38 | `launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID; ls "$HOME/Library/Application Support/p-reserve"` | `preserve serve` runs as its launch agent, with or without a configuration of the person's: `state = running`, `program = /usr/local/bin/preserve`, under `arguments` the one argument `serve`, and its socket `p-reserve.sock` in the state directory. Where it does not run, the person's `p-reserve.toml` there may be one that is refused |
@@ -154,8 +160,10 @@ run.
 | 41 | `/usr/local/bin/pledge programs block /usr/bin/example-one --state-dir $R/state --socket-dir $R/run; /usr/local/bin/pledge programs list --state-dir $R/state --socket-dir $R/run` | the script starts step 22's `pledge serve` again, in the background. It says `pledge: control socket: only programs signed by team` the team `may use it`: the release's rule. Then the line `blocked  /usr/bin/example-one`: a rule for the app to show. Neither asks anything |
 | 42 | `open -n $APP --args --socket-dir $R/run` | after a return of yours, the installed `pledge.app` opens as it does for a person, pointed at this run's `pledge`. **You**: choose Programs, press Forget on `/usr/bin/example-one`, confirm the system's prompt, which names that (`pledge` asks, since a lifted block widens). The script reads `/usr/local/bin/pledge history --state-dir $R/state --socket-dir $R/run` until it holds `event program-forgotten program=/usr/bin/example-one`: only the app sent that command, so `pledge` let it in. `pledge serve` has no line `control socket: a connection was dropped`. The script ends the app. What the app shows is not looked at here |
 | 43 | `mkdir $R/copy && cp $APP/Contents/MacOS/pledge-app $R/copy/pledge-app && codesign --force --sign - --identifier de.c-it-work.procession.pledge.app $R/copy/pledge-app && codesign --display --verbose=4 $R/copy/pledge-app` | the app's own program, copied and signed ad hoc under its own identifier: `Signature=adhoc`, `Identifier=de.c-it-work.procession.pledge.app`. The script runs `$R/copy/pledge-app --socket-dir $R/run`, and `pledge serve` says `control socket: a connection was dropped: it is not code that holds a Developer ID signature` (and more). Nobody is needed; a window of the copy may open. The script ends the copy, runs `rm -r $R/copy` and ends `pledge serve` |
+| 46 | `open -n $PAPP --args --pledge-socket-dir $R/run --socket-dir $R/none` | the script starts step 22's `pledge serve` again and looks for the release's rule as in step 41. After a return of yours the installed `preserve.app` opens, pointed at this run's `pledge` and at no `preserve`. **You**: choose Setup, and say whether it shows at its first step `pledge answers.` and at its second `The site states no backup for you.`: this `pledge` was set up from no bundle, so that is the answer to `backup.target`, which a program that is not let in never gets. No line of `pledge` says it dropped a connection. The script ends the app |
+| 47 | `mkdir $R/copy && cp $PAPP/Contents/MacOS/preserve-app $R/copy/preserve-app && codesign --force --sign - --identifier de.c-it-work.procession.preserve.app $R/copy/preserve-app && codesign --display --verbose=4 $R/copy/preserve-app` | as step 43, of preserve's app: `Signature=adhoc`, `Identifier=de.c-it-work.procession.preserve.app`. The script runs `$R/copy/preserve-app --pledge-socket-dir $R/run --socket-dir $R/none`. **You**: choose Setup in the copy's window, since the app asks `pledge` only there. `pledge` says `control socket: a connection was dropped: it is not code that holds a Developer ID signature`. Then the script ends the copy and removes it (`rm -r $R/copy`), and ends the serving `pledge` |
 | 31 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.` |
-| 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP` | nine times `No such file or directory` |
+| 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP $PAPP` | ten times `No such file or directory` |
 | 33 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `Could not find service` |
 | 34 | `launchctl print gui/$(id -u)/$SERVE_ID; launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID` | twice `Could not find service`: the removal ended the jobs of `pledge serve` and of `preserve serve` too |
 | 35 | `pgrep -fl 'pledge serve'` | no output: no `pledge serve` is running |
@@ -164,14 +172,14 @@ run.
 
 ## What it leaves
 
-An uninstalled Mac, and a record; after `--phase install`, `--phase checks` and `--phase app`
+An uninstalled Mac, and a record; after `--phase install`, `--phase checks`, `--phase app` and `--phase preserve-app`
 the package stays until `--phase remove` or `--undo`. The keychain has nothing of this run. The
 launch agent's `pledge serve` opened the person's own state directory (steps 15
 to 20 and the start in step 30) and left it as it found it, with the lines its
 start put in the record, and `uninstall.sh` removes no state. A run
 that stops after step 4 uninstalls the package itself (step 31's command), ends
-its `pledge serve`, the app and the copy of step 43 and removes `$R`, in which
-that copy lies, so that no end of the script leaves it (a power loss or `kill -9`
+its `pledge serve`, the apps and the copies of steps 43 and 47 and removes `$R`, in which
+a copy lies, so that no end of the script leaves it (a power loss or `kill -9`
 does, until `--undo`); `--undo` does the same for a run that
 could not, and says what is still there. Only a package that this script
 installed is taken away: one that was there before stays, and the script says
@@ -190,9 +198,16 @@ that names no run, and that stays: `uninstall.sh` removes no state.
   state), and a copy signed with a Developer ID of another team or without the
   hardened runtime (the rule for those is tested against a model,
   `src/control_rules.rs`).
+- **preserve's app in use**: steps 46 and 47 show only that the release's `pledge`
+  answers the installed app's `status` and `backup.target` and drops the same
+  program signed ad hoc. `keys.list` is not asked by this `pledge`'s answers, and
+  that every other command is refused to a program under the app's identifier is
+  [`../mac/hand-test/control-run.sh`](../mac/hand-test/control-run.sh)'s. What a
+  person sees of the app with a backup is in
+  [`../../p-reserve/mac/hand-test/first-backup-run.sh`](../../p-reserve/mac/hand-test/first-backup-run.sh).
 - **A backup by the installed `preserve`**: step 38 shows only that its
   daemon runs. Its first backup and restore have a hand check of their own,
-  which is not written yet.
+  [`first-backup-run.sh`](../../p-reserve/mac/hand-test/first-backup-run.sh).
 - **A person's setup with the package's holder**: that is
   [`setup-on-a-mac.md`](setup-on-a-mac.md), after this page.
 - **An approval with the package's holder**: the dialog, the prompt and a
