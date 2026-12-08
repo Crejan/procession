@@ -1,8 +1,11 @@
 #!/bin/sh
 # first-backup-run.sh against stand-ins for preserve, pledge and the tools of macOS. It runs on Linux and shows nothing of
 # a Mac: the stand-ins do not model preserve or pledge, so what the script judges here means nothing. It shows that the
-# script runs through every property without a shell error, and four things it must hold whatever happens:
-#   - the repository password it has preserve show reaches the terminal and no file;
+# script runs through every property without a shell error, and five things it must hold whatever happens:
+#   - the repository password it has preserve show reaches the terminal and no file, and where preserve's app shows it,
+#     what the app put on the clipboard reaches none either;
+#   - preserve's app it opened is ended, and the file restored with it is gone, however the run ends; a password made
+#     before is not said to have been shown;
 #   - what it moved aside is back after a run, and after --undo of a killed run;
 #   - it prunes nothing where the repository holds a backup that is not its own;
 #   - the copy it signed under preserve's identifier is gone however the run ends
@@ -147,6 +150,37 @@ elif [ -e "$T/sign-fails" ]; then
 fi
 STUB
 for tool in security tmutil sw_vers nc ssh; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/$tool"; done
+# preserve's app as installed. It makes the password where there is none, as the person's press would, and with
+# "$T/app-restores" writes the file a restore would. With "$T/app-signal" it sends that signal to the script and stays.
+mkdir -p "$SYS/Applications/preserve.app/Contents/MacOS"
+stub "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" <<'STUB'
+#!/bin/sh
+state="$HOME/Library/Application Support/p-reserve"
+[ -e "$state/repository-password" ] || : > "$state/repository-password"
+if [ -e "$T/app-restores" ]; then cp "$HOME/preserve-hand-test-source/keep.txt" "$HOME/preserve-app-restored.txt"; fi
+if [ -e "$T/app-signal" ]; then
+  sleep 1
+  pkill -"$(cat "$T/app-signal")" -f "$T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
+fi
+n=0
+while [ "$n" -lt 120 ]; do sleep 1; n=$((n + 1)); done
+STUB
+stub "$STUBS/open" <<'STUB'
+#!/bin/sh
+echo "open $*" >> "$CALLS"
+"$2/Contents/MacOS/preserve-app" < /dev/null > /dev/null 2>&1 &
+STUB
+# The clipboard: after the script's marker, the first look finds what the app copied, the next finds it taken off.
+stub "$STUBS/pbcopy" <<'STUB'
+#!/bin/sh
+cat > /dev/null
+echo 0 > "$T/looks"
+STUB
+stub "$STUBS/pbpaste" <<'STUB'
+#!/bin/sh
+n=$(($(cat "$T/looks" 2> /dev/null || echo 0) + 1)); echo "$n" > "$T/looks"
+[ "$n" != 1 ] || printf '%-43.43s' "$SECRET"
+STUB
 printf '#!/bin/sh\necho "$T/darwin/"\n' > "$STUBS/getconf"
 printf '#!/bin/sh\necho "Now drawing from AC Power"; echo " -InternalBattery-0 100%%"\n' > "$STUBS/pmset"
 printf '#!/bin/sh\necho "Network information"\n' > "$STUBS/scutil"
@@ -191,7 +225,7 @@ seed() {
 # script ARGUMENTS...: the script under test, with limits so that a broken variant cannot run on.
 script() {
   ( ulimit -t 120; ulimit -f 40000
-    PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 \
+    PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 \
       time_limit 300 $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
 }
 of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }
@@ -208,14 +242,57 @@ of_mine
 RC=$?
 check "the run ends by itself, with a verdict (exit 0 or 1)" '[ "$RC" = 0 ] || [ "$RC" = 1 ]'
 check "no shell error and no break-off" '! grep -Eq "parameter not set|unbound variable|[Ss]yntax error|: not found|command not found|bad substitution|broke off|STOP:" "$T/out"'
-for p in first asks schedule account pruned refusals relay xpctarget form; do
+for p in appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form; do
   check "the record has a verdict for $p" 'grep -Eq "^$p: (as expected|differs|not shown)$" "$(record)"'
 done
 check "the record names the commit as the session reads it" 'grep -q "^HEAD: $(git -C "$REPO" rev-parse HEAD)$" "$(record)"'
-check "preserve showed the password on the terminal" 'grep -q "$SECRET" "$T/shown"'
-check "the password is in no file of the run, nor in its output" \
-  '[ ! -e "$T/leaked" ] && ! grep -rq "$SECRET" "$HOME" "$TMPDIR" "$T/out" "$T/target" "$T/darwin" "$CALLS"'
+no_password_written() { [ ! -e "$T/leaked" ] && ! grep -rq "$SECRET" "$HOME" "$TMPDIR" "$T/out" "$T/target" "$T/darwin" "$CALLS"; }
+no_app() { ! pgrep -f "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" > /dev/null 2>&1; }
+check "with preserve's app wanted, the app makes the password and preserve is not asked to show it" \
+  'grep -q "^ok        setup_shows_no_key_line_and_the_password_once: preserve made the password" "$(record)" && ! grep -q "^preserve target-from-site" "$CALLS"'
+check "the password is in no file of the run, nor in its output" 'no_password_written'
 check "what the run moved aside is back" 'as_before'
+check "preserve's app is ended" 'no_app'
+
+echo "-- without preserve's app"
+seed
+of_mine --only first
+check "preserve showed the password on the terminal" 'grep -q "$SECRET" "$T/shown"'
+check "the password is in no file of the run, nor in its output" 'no_password_written'
+
+echo "-- preserve's app"
+seed
+: > "$PSTATE/repository-password"
+of_mine --only appsetup
+check "a password made before: appsetup is not shown, and not said to have been" \
+  'grep -q "^appsetup: not shown$" "$(record)" && ! grep -q "the password once: preserve made\|Copy put the password" "$(record)"'
+seed
+: > "$T/app-restores"
+of_mine --only app
+rm "$T/app-restores"
+check "the restore from the app is compared and the file removed" \
+  'grep -q "^ok        and it is equal to the source" "$(record)" && [ ! -e "$HOME/preserve-app-restored.txt" ] && no_app && as_before'
+seed
+echo mine > "$HOME/preserve-app-restored.txt"
+of_mine --only app
+check "a file of that name that was there is refused and stays" \
+  'grep -q "preserve-app-restored.txt is there" "$T/out" && [ "$(cat "$HOME/preserve-app-restored.txt")" = mine ]'
+rm "$HOME/preserve-app-restored.txt"
+# The signal comes while the script waits for what the person's press does, with the app open.
+seed
+echo TERM > "$T/app-signal"
+of_mine --only app
+rm "$T/app-signal"
+check "interrupted with the app open: the app is ended and everything is back" \
+  'grep -q "^INTERRUPTED$" "$T/out" && no_app && as_before'
+seed
+mkdir -p "$RECORDS/first-backup.state"
+: > "$RECORDS/first-backup.state/access-off"
+: > "$RECORDS/first-backup.state/app-restore"
+echo restored > "$HOME/preserve-app-restored.txt"
+script --undo
+check "--undo after a kill removes the restored file and says that Full Disk Access may be off" \
+  '[ ! -e "$HOME/preserve-app-restored.txt" ] && grep -q "Full Disk Access of /usr/local/bin/preserve may still be off" "$T/out" && as_before'
 
 echo "-- a run that is killed"
 seed

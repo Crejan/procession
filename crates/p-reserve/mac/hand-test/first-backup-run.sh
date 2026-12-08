@@ -1,8 +1,8 @@
 #!/bin/sh
 # The operator's hand test of preserve's first backup and restore on a Mac, as one run with one record: preserve's bound
 # key as pledge made it at setup, the first backup to the site's target, a restore, the question before contents are
-# read, the schedule with its gates, the provider's account, and what preserve and pledge refuse. Nothing of it has run
-# on a Mac before.
+# read, the schedule with its gates, the provider's account, what preserve and pledge refuse, and preserve's app as the
+# package installs it. Nothing of it has run on a Mac before.
 #
 # It runs against YOUR OWN pledge and preserve, not against directories of its own: preserve's key and the site's target
 # are only there for the pledge that launchd serves, and preserve's state directory on a Mac is fixed. Before it can run:
@@ -15,7 +15,9 @@
 #
 # What it changes and puts back, also when it fails or is interrupted: preserve's configuration and ledger (moved aside
 # and restored), pledge's copy of the site's target (backup/site.json: changed for three checks, restored after each),
-# the two launch agents (restarted). What it leaves, on purpose: the repository password of this Mac (made once; you are
+# the two launch agents (restarted). preserve's app, where this run opened it, is ended, and the one file you restore with
+# it is removed; where the run breaks off while you have preserve's Full Disk Access switched off, it says so: switch it on
+# again yourself. For the app it overwrites the clipboard. What it leaves, on purpose: the repository password of this Mac (made once; you are
 # told to put it into your password manager), the repository at the provider with the test's snapshots of one small
 # directory and one file of 64 MiB, and, between two runs, the note of one snapshot for the check of the provider's
 # snapshots. It never writes the password into the record or any file of its own.
@@ -26,7 +28,7 @@
 #   sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo           puts back what a killed run left
 # It takes no value: the commit is the checkout's, the identity and team those of the keychain's Developer ID Application
 # identity (one question where there are several). --team, --identity and --target-dir are for a script that calls this
-# one; --any-os, FIRST_ROOT, FIRST_TTY and FIRST_SHOWN are for its test (tests/first-backup-run-test.sh).
+# one; --any-os, FIRST_ROOT, FIRST_TTY, FIRST_SHOWN and APP_WAIT are for its test (tests/first-backup-run-test.sh).
 #
 # The properties, each with the hand checks it holds by the names of the records:
 #   first      mac_backup_key_is_the_enrolled_bound_key; the repository made and the first backup, read from a snapshot,
@@ -45,7 +47,13 @@
 #              service itself are not here: crates/p-ledge/mac/hand-test/bound-run.sh and setup-run.sh hold them.
 #   xpctarget  backup_target_only_from_pledge, target_service_serves_only_preserve
 #   form       release_never_takes_the_development_form, checkout_build_reads_as_no_team
-# A person is needed for first, asks, schedule, account and pruned; those run first, and a bell says when you can go.
+#   appsetup   setup_shows_no_key_line_and_the_password_once, in preserve's app, before the first backup. The password is
+#              shown once in a Mac's life: where it was made before, only the rest is looked at and this is "not shown".
+#   app        preserve's app as a person sees and uses it (menu bar, each pane, a backup, a preview, a restore), and
+#              browse_waits_for_macos_and_the_app_can_only_decline
+#   appaccess  file_access_missing_is_shown_and_cleared_after_granting
+# A person is needed for first, asks, schedule, account, pruned, appsetup, app and appaccess; those run first, and a bell
+# says when you can go.
 #
 # How some checks differ from the records' words:
 #   - mac_backup_logs_in_only_to_the_pinned_host changes the host key in pledge's copy of the target: a bundle is tagged
@@ -54,7 +62,8 @@
 #     preserve's login. It only reads names, it is signed with the hardened runtime (read back, or the run stops), and it
 #     is removed right after the listing.
 # What it does not show: the prompt leaving the screen after 60 seconds or after Ctrl-C; a repository path of several
-# parts, where the site's path has one; the apps.
+# parts, where the site's path has one; pledge's app; that a release's pledge lets preserve's app in is package-run.sh's
+# (--phase preserve-app) too.
 #
 # Exit code: 0 every property that ran is as expected (or pruned only waits for the provider's next snapshot), or the undo
 # is done; 1 a property differed or was not shown, or something is left; 2 it could not start.
@@ -75,8 +84,8 @@ PRESERVE_AGENT=de.c-it-work.procession.preserve.serve
 TARGET_SERVICE=de.c-it-work.procession.pledge.target
 IMPOSTOR=de.c-it-work.procession.preserve.hand-test.impostor
 HELPER_RUN=/private/var/run/de.c-it-work.procession.preserve.helper
-EVERY="first asks schedule account pruned refusals relay xpctarget form"
-ATTENDED="first asks schedule account pruned"
+EVERY="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
+ATTENDED="appsetup first asks schedule account pruned app appaccess"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
@@ -112,6 +121,11 @@ CONFIG=$PSTATE/p-reserve.toml
 LEDGER=$PSTATE/ledger.prom
 SOCKET=$PSTATE/p-reserve.sock
 SITE_JSON="$HOME/Library/Application Support/pledge/backup/site.json"
+APPB=$SYS/Applications/preserve.app
+APP_PROGRAM=$APPB/Contents/MacOS/preserve-app
+# The one file the person restores with the app.
+APPOUT=$HOME/preserve-app-restored.txt
+APP_WAIT=${APP_WAIT:-180}
 
 # -- what is put back ------------------------------------------------------------------------------------------------------------
 # save NAME FILE: keeps FILE as it is now, once, so that restore can put it back or take away what was not there.
@@ -159,6 +173,11 @@ put_back() {
     fi
     if [ -e "$STATE/config.path" ] && [ -e "$AGENTS/$PRESERVE_AGENT.plist" ]; then
       agent_up "$PRESERVE_AGENT" > /dev/null 2>&1 || { echo "preserve's launch agent did not start" >&2; left=1; }
+    fi
+    # Only where this run asked for that restore: the name was free then.
+    if [ -e "$STATE/app-restore" ]; then rm -f "$APPOUT"; fi
+    if [ -e "$STATE/access-off" ]; then
+      echo "Full Disk Access of /usr/local/bin/preserve may still be off: System Settings, Privacy and Security, Full Disk Access: switch it on." >&2
     fi
     if [ -f "$STATE/short" ]; then
       short=$(cat "$STATE/short")
@@ -209,6 +228,12 @@ run this again once the administrator has enrolled you (person enrol --in-person
 [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$WORK" ] || refuse "$WORK is there: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$SRC" ] || refuse "$SRC is there and this script did not just make it: look at it and move it away"
+if wants appsetup app appaccess; then
+  for tool in open pbcopy pbpaste pgrep; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not there"; done
+  [ -x "$APP_PROGRAM" ] || refuse "$APPB is not there: install the signed package of this commit first"
+  ! pgrep -f "$APP_PROGRAM" > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
+  [ ! -e "$APPOUT" ] && [ ! -L "$APPOUT" ] || refuse "$APPOUT is there: move it away, the run restores a file under that name"
+fi
 
 if [ -z "$IDENTITY" ] || [ -z "$TEAM" ]; then
   found=$(mktemp "${tmp%/}/preserve-first-found.XXXXXX") || refuse "cannot make a temporary file"
@@ -497,6 +522,139 @@ if wants xpctarget; then
   sign probe-other "$OTHER_ID"
 fi
 
+# -- preserve's app ----------------------------------------------------------------------------------------------------------------
+# The installed app against your own preserve and pledge. What it shows, you say; what a button did, the script reads from
+# preserve and from this Mac. The clipboard's content is never kept or written down: only its length is taken.
+APP_PID=''
+app_runs() { [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2> /dev/null; }
+app_close() {
+  ! app_runs || kill "$APP_PID" 2> /dev/null
+  APP_PID=''
+}
+app_open() {
+  app_close
+  note "+ open -n $APPB"
+  open -n "$APPB" < /dev/null > "$WORK/open.out" 2>&1 || { keep "$WORK/open.out"; return 1; }
+  n=0
+  until APP_PID=$(pgrep -f "$APP_PROGRAM" 2> /dev/null | head -n 1) && [ -n "$APP_PID" ]; do
+    [ "$n" -lt 20 ] || return 1
+    sleep 1; n=$((n + 1))
+  done
+  background "$APP_PROGRAM" "$APP_PID"
+}
+# app_start: preserve's daemon with the test's configuration, and the app. Where either does not come, the property differs.
+app_start() {
+  daemon_up || { bad "preserve serve by its launch agent" "it does not answer on $SOCKET"; return 1; }
+  app_open || { bad "preserve's app" "$APPB does not run"; return 1; }
+  say "preserve's app is open: the drive symbol in the menu bar. Where no window shows, choose Open window there."
+}
+clipboard_bytes() { pbpaste 2> /dev/null | wc -c | tr -d ' '; }
+# waited COMMAND...: whether the command succeeds within APP_WAIT seconds.
+waited() {
+  n=0
+  until "$@" > /dev/null 2>&1; do
+    [ "$n" -lt "$APP_WAIT" ] || return 1
+    sleep 2; n=$((n + 2))
+  done
+}
+password_there() { [ -f "$PSTATE/repository-password" ]; }
+app_gone() { ! app_runs; }
+
+p_appsetup() {
+  begin appsetup "preserve's app at setup: no line of the key, and the repository password once"
+  key=setup_shows_no_key_line_and_the_password_once
+  made_before=0
+  ! password_there || made_before=1
+  app_start || return
+  confirm "$key: no line of the key" "Choose Setup. Are steps 1 to 3 done, step 3 saying that pledge holds preserve's key for this login, with no line of a key anywhere and nothing to copy or send for it?"
+  if [ "$made_before" = 1 ]; then
+    miss "$key: the password once" "this Mac's repository password was made before; it is shown once in a Mac's life"
+    confirm "$key: it is not shown again" "Press \"Take the site's target\". Does step 4 say that preserve made the password at an earlier setup and cannot show it again?"
+  else
+    printf 'first-backup-run marker' | pbcopy || { bad "the clipboard" "pbcopy failed"; return; }
+    say "Have your password manager open. The app now shows this Mac's repository password ONCE. Never type or paste it into this terminal."
+    say "Should the run break off before you have stored it, it is in $PSTATE/repository-password."
+    wait_return "Press \"Take the site's target\", then press Copy beside the password. Do not press \"I have stored it\" yet."
+    password_there && ok "$key: preserve made the password" || bad "$key: preserve made the password" "$PSTATE/repository-password is not there"
+    bytes=$(clipboard_bytes)
+    expect "$key: Copy put the password on the clipboard (43 characters)" "$([ "$bytes" = 43 ] && echo 0 || echo 1)" "the clipboard holds $bytes bytes"
+    wait_return "Now paste it into your password manager and save it there; copy nothing else meanwhile. Then press \"I have stored it\" in the app."
+    bytes=$(clipboard_bytes)
+    expect "$key: leaving the step takes the password off the clipboard" "$([ "$bytes" = 0 ] && echo 0 || echo 1)" "the clipboard holds $bytes bytes: if the password is among them, copy something else now"
+    confirm "$key: shown once" "Is the password gone from the window, step 4 saying that you have stored it?"
+    confirm "$key: not again" "Choose Backup, then Setup again, and press \"Take the site's target\". Does step 4 say that preserve made the password at an earlier setup, and show none?"
+  fi
+  app_close
+}
+
+# snapshots_count: how many snapshots preserve lists at the site.
+snapshots_count() { limit 120 "$PRES" snapshots site --format json < /dev/null 2> /dev/null | grep -o '"id"' | wc -l | tr -d ' '; }
+more_snapshots() { [ "$(snapshots_count)" -gt "$1" ]; }
+
+p_app() {
+  begin app "preserve's app as a person sees and uses it"
+  configure base_config || { bad "preserve's configuration" "cannot write it"; return; }
+  app_start || return
+  confirm "the menu bar" "Is there a drive symbol in the menu bar and no icon of preserve in the Dock, and does its menu show a line on how the backups stand, Back up now, Open window and Quit?"
+  before=$(snapshots_count)
+  wait_return "In that menu choose Back up now."
+  say "waiting for the backup (up to $APP_WAIT seconds)"
+  expect "Back up now in the menu makes a snapshot" "$(is waited more_snapshots "$before")" "preserve lists $(snapshots_count) snapshots, as before"
+  confirm "the Backup pane" "Choose Backup in the window: the pair hand-test to site, how it stands, a last success today, and a button Back up now?"
+  confirm "the Jobs pane" "Choose Jobs: the backup you just asked for, finished and done?"
+  confirm "the Repository pane" "Choose Repository: the target site, how its last prune, check and restore test ended or that none ran, and buttons for the three?"
+  ask=browse_waits_for_macos_and_the_app_can_only_decline
+  confirm "$ask: the question" "Choose Snapshots and press Open on the newest. macOS asks for you: do NOT authenticate. Does the window show that macOS is asking you, with the seconds left and a button Decline, and no button that allows?"
+  confirm "$ask: Decline" "Press Decline in the app, within the minute. Is macOS's prompt gone, and does the app say that the question was declined?"
+  confirm "a folder of a snapshot" "Press Open on the newest snapshot again and now AUTHENTICATE. Do you see keep.txt and a folder sub?"
+  confirm "the preview" "Select keep.txt and press Preview. Does it show a line that begins \"kept by the hand test of\"?"
+  : > "$STATE/app-restore"
+  wait_return "With keep.txt selected press Restore..., choose your home folder, name the file preserve-app-restored.txt and press Restore. Authenticate if macOS asks."
+  expect "the restore from the app wrote the file" "$(is waited test -f "$APPOUT")" "$APPOUT is not there after $APP_WAIT seconds"
+  if [ -f "$APPOUT" ]; then
+    expect "and it is equal to the source" "$(is cmp "$SRC/keep.txt" "$APPOUT")" "$APPOUT differs from $SRC/keep.txt"
+    confirm "the app says where it restored" "Does the app say that the restore is done, and where, with Show in Finder?"
+    rm -f "$APPOUT"
+  fi
+  confirm "closing the window keeps the app" "Close the window. Is the drive symbol still there, and does Open window bring the window back?"
+  wait_return "Now choose Quit in the menu."
+  expect "Quit ends the app" "$(is waited app_gone)" "it still runs"
+  app_close
+}
+
+# access_look NAME QUESTION: as confirm. Where it is not so, preserve is started anew and it is asked once more, so that
+# the record says whether that is what it takes; the property differs all the same.
+access_look() {
+  drop_typed
+  say "$2"
+  printf 'Type y, or what you see instead, then return: '
+  answer
+  if [ "$ANSWER" = y ]; then ok "$1"; return; fi
+  bad "$1" "the person saw: $ANSWER"
+  daemon_up || return
+  drop_typed
+  say "preserve has been started anew. Click into another window and back into preserve's. $2"
+  printf 'Type y, or what you see instead, then return: '
+  answer
+  see "$1, after preserve was started anew" "$ANSWER"
+}
+
+p_appaccess() {
+  begin appaccess "missing Full Disk Access is shown, and cleared after granting"
+  access=file_access_missing_is_shown_and_cleared_after_granting
+  configure base_config || { bad "preserve's configuration" "cannot write it"; return; }
+  app_start || return
+  : > "$STATE/access-off"
+  wait_return "System Settings, Privacy and Security, Full Disk Access: switch /usr/local/bin/preserve OFF. Then click into the window of preserve's app."
+  access_look "$access: the notice" "Does the window show that preserve may not read all of your files, with a button Open settings?"
+  confirm "$access: Open settings" "Press Open settings. Is System Settings at Full Disk Access?"
+  wait_return "Switch /usr/local/bin/preserve ON again there, then click into the window of preserve's app."
+  access_look "$access: cleared" "Is the notice about your files gone?"
+  confirm "Full Disk Access is on again" "Is /usr/local/bin/preserve switched on again under Full Disk Access?"
+  [ "$ANSWER" != y ] || rm -f "$STATE/access-off"
+  app_close
+}
+
 # -- your pledge and preserve, and the first backup ------------------------------------------------------------------------------
 say ""
 say "== your pledge, and a backup the other checks stand on"
@@ -519,6 +677,9 @@ mkdir "$SRC/sub" && printf '#!/bin/sh\n' > "$SRC/sub/run.sh" && printf 'private\
   && printf 'name\n' > "$SRC/sub/Ünïcode name" || stop "cannot make the files to back up"
 chmod 755 "$SRC/sub/run.sh" && chmod 600 "$SRC/sub/private" && touch -t 202001020304.05 "$SRC/sub/private" || stop "cannot set modes"
 configure base_config || stop "cannot write $CONFIG"
+
+# Before the password is made: the app's setup is what makes it, where that is looked at.
+if wants appsetup; then NOW=appsetup; p_appsetup; NOW=''; fi
 
 PASSWORD_MADE=0
 if [ ! -e "$PSTATE/repository-password" ]; then
@@ -578,7 +739,7 @@ p_first() {
     "The administrator's \`person enrol --in-person\` wrote your row's mac_backup.key and showed its fingerprint with your four other keys'. Ask for that one: is it the one just printed?"
   ok "mac_backup_key_is_the_enrolled_bound_key: preserve's backup logged in with it"
   if [ "$PASSWORD_MADE" = 1 ]; then ok "target-from-site made the password and showed it once"
-  else see "target-from-site" "the password was made by an earlier run; it was not shown or made again"
+  else see "target-from-site" "the password was made before this step (by an earlier run, or by the app above); it was not shown or made again"
   fi
   expect "reprovision: the repository is there ($REPOSITORY)" "$([ "$REPOSITORY" = initialised ] || [ "$REPOSITORY" = exists ] && echo 0 || echo 1)" "it said $REPOSITORY"
   see "the repository's path" "$(site path | awk -F / '{ print NF }') part(s); a path of several parts is shown only where this is above 1 and reprovision said initialised ($REPOSITORY)"
@@ -1027,6 +1188,8 @@ p_form() {
 
 # -- the run -----------------------------------------------------------------------------------------------------------------------
 for p in $EVERY; do
+  # appsetup ran above, before the repository was there.
+  [ "$p" != appsetup ] || continue
   case " $ATTENDED " in *" $p "*) ;; *) continue ;; esac
   wants "$p" || continue
   NOW=$p
