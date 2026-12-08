@@ -16,7 +16,7 @@ What is here:
 - `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
   operator runs it on their Mac ("Building the Mac archive").
 - `sign-mac.sh` signs the Mac programs of that archive (and the key holder, the
-  dialog program and pledge's app in it) and makes their notarized package; the operator
+  dialog program and the apps of pledge and preserve in it) and makes their notarized package; the operator
   runs it on their Mac ("Signing the Mac programs").
 - `mac-values.sh` is what the two find themselves, so that no value is typed
   ("The values the Mac scripts find").
@@ -192,9 +192,10 @@ libexec/agents/<pledge>.serve.plist       the property list of the launch agent 
 package/preinstall, postinstall           the package's scripts (crates/p-ledge/mac/package)
 package/uninstall.sh                      what a person runs to take the package away
 apps/pledge.app/                          pledge's app: Contents/Info.plist and Contents/MacOS/pledge-app
+apps/preserve.app/                        preserve's app: Contents/Info.plist and Contents/MacOS/preserve-app
 ```
 
-The app is built with `swift`, which must be there, from `mac/apps` of the commit
+The apps are built with `swift`, which must be there, from `mac/apps` of the commit
 in a copy, and laid out by `mac/apps/bundle.sh`
 ([`mac/apps/README.md`](../../mac/apps/README.md)). A compile that fails stops
 the script, which names the app and shows the compiler's `error:` lines with
@@ -393,7 +394,7 @@ It needs no value ("The values the Mac scripts find", below). `TAG` is a tag
 `release-*` of the checkout the script lies in. The team and the profile go
 to `package.sh`, which builds the key holder with them ("The pledge of a Mac
 release"); step 7 checks that `BUILD-INFO` has the line `package form: ...`,
-that the holder's bundle, entitlements, dialog program and pledge's app are in
+that the holder's bundle, entitlements, dialog program and the two apps are in
 the archive and its `SHA256SUMS`, and that the profile in the bundle is the file it took. It runs on the operator's Mac (arm64), in their
 own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
@@ -525,7 +526,7 @@ It stops, with a STOP line and a NOT DONE line, at:
   one `keychain-access-groups` entry `TEAMID.<holder identifier>`, and
   `com.apple.developer.team-identifier` `TEAMID`); a property list that does
   not name its label, the program in the bundle where the package puts it and
-  its argument; an app (`apps/pledge.app`) that is not there, that holds more
+  its argument; an app (`apps/pledge.app`, `apps/preserve.app`) that is not there, that holds more
   than its `Info.plist` and its program, or whose `Info.plist` does not name its
   identifier, its program and the minimum system 13.0;
 - not exactly one `Developer ID Application: ... (TEAMID)` or not exactly one
@@ -536,8 +537,9 @@ It stops, with a STOP line and a NOT DONE line, at:
   authority, flags or timestamp, read back, are not the ones asked for; a
   signed bundle whose entitlements, shown by `codesign --display
   --entitlements :-`, are not the release's three, or whose profile is not the
-  file given; pledge's app, signed as a bundle under
-  `de.c-it-work.procession.pledge.app`, read back the same way, and refused
+  file given; each app, signed as a bundle under
+  `de.c-it-work.procession.pledge.app` or
+  `de.c-it-work.procession.preserve.app`, read back the same way, and refused
   where its signature carries any entitlement;
 - an archive whose `BUILD-INFO` does not say that `preserve` was built with
   `engine-rustic` and in the form of the release `TAG`;
@@ -546,7 +548,7 @@ It stops, with a STOP line and a NOT DONE line, at:
 - a package that is not signed by that Installer identity with a timestamp.
   The package holds the three programs in `/usr/local/bin`, the key holder,
   the dialog program and `uninstall.sh` in `/usr/local/libexec/pledge`,
-  preserve's snapshot helper in `/usr/local/libexec/preserve`, pledge's app in
+  preserve's snapshot helper in `/usr/local/libexec/preserve`, the two apps in
   `/Applications` (whose directory is in the payload with a Mac's own mode,
   0775), the four
   property lists in `/Library/LaunchAgents` (the holder's two, the one of
@@ -656,11 +658,11 @@ and `codesign --display --entitlements :-` are what the script reads, that
 effect the page says, and that the installer leaves `/Library` and
 `/Library/LaunchAgents` as they are.
 
-pledge's app in the archive and the package has run nowhere on a Mac: its
+The apps in the archive and the package have run nowhere on a Mac: their
 SwiftUI targets were never compiled, no bundle was signed, packed or installed.
 What ran: the tests of both scripts and of the package's scripts against
 stand-ins in the same trial on Linux. Not shown: that `swift build` makes the
-product where `--show-bin-path` says, that `pkgbuild` takes the component list,
+products where `--show-bin-path` says, that `pkgbuild` takes the component list,
 that `codesign --display --entitlements :-` prints nothing for a signature
 without entitlements, and that the installer leaves `/Applications` as it was.
 

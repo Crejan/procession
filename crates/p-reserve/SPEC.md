@@ -1030,8 +1030,12 @@ only be declined. It shows what the socket carries and nothing else, and declare
 nothing: no request declares a source, a pair, a schedule or a retention. Where
 several pairs are to be backed up it asks for one after the other, since a repository
 takes one writing job. Its model is checked on Linux against a `preserve serve` of
-the checkout. The views were never compiled against SwiftUI, the app is not in the
-package, and nothing of it has run on a Mac.
+the checkout. The Mac package has it as `/Applications/preserve.app`, signed under
+`de.c-it-work.procession.preserve.app` with the hardened runtime and no entitlement
+(`doc/mvp-install.md`, section 2): built against stand-ins. The views were never
+compiled against SwiftUI, and nothing of it has run on a Mac; what a person's run is
+to show of it is in `mac/hand-test/first-backup-run.sh` (`appsetup`, `app`,
+`appaccess`).
 
 ## Repositories and restic
 

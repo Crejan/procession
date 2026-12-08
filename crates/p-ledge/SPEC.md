@@ -1063,7 +1063,8 @@ what it makes of the answers are checked on Linux against a real `pledge serve` 
 form; its SwiftUI views have never been compiled and nothing of it has run on a Mac. The Mac
 package has it as `/Applications/pledge.app`, signed under `de.c-it-work.procession.pledge.app`
 with the hardened runtime and no entitlement ([`doc/mvp-install.md`](../../doc/mvp-install.md),
-section 2): built against stand-ins, never made on a Mac. Like the command line it does not check who answers
+section 2): built against stand-ins, never made on a Mac. The package has preserve's app too, as
+`/Applications/preserve.app` under `de.c-it-work.procession.preserve.app`, made the same way. Like the command line it does not check who answers
 on `control.sock` (above, "Who answers on `control.sock`").
 
 **`backup.target`**, no arguments: where this person's Mac backs up, as the last setup from a

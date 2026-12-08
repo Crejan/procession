@@ -10,11 +10,11 @@
 #      run's own; nothing outside the two is written by this script, but the file of the operator's values (mac-values.sh)
 #   2. the tag: TAG in the checkout this script lies in, the same commit on GitHub, and the published release TAG with the
 #      Linux archive and wheel of that commit
-#   3. Xcode answers xcodebuild -version, and its swift answers (pledge's app is built with it)
+#   3. Xcode answers xcodebuild -version, and its swift answers (the apps are built with it)
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
 #   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
 #   6. in the clone: ci/package/package.sh --offline --release TAG --team TEAMID --holder-profile PATH, into out (the archive then
-#      also holds the key holder with that profile in it, the dialog program, the launch agents' property lists and pledge's app,
+#      also holds the key holder with that profile in it, the dialog program, the launch agents' property lists and the apps of pledge and preserve,
 #      unsigned; the first compile of the app's views is this one, and a failure shows the compiler's errors); then
 #      ci/package/wheel.sh, into wheel, with
 #      its maturin from PyPI by digest
@@ -275,9 +275,9 @@ if ! tools xcodebuild -version > "$LOG/xcode" 2>&1 < /dev/null; then
   stop "Xcode does not answer xcodebuild -version (DEVELOPER_DIR: ${XCODE:-not set, so what xcode-select -p names})"
 fi
 echo "   $(sed -n 1p "$LOG/xcode"), DEVELOPER_DIR: ${XCODE:-not set}"
-# Before the tests, which take long: package.sh builds pledge's app with this swift.
+# Before the tests, which take long: package.sh builds the apps with this swift.
 tools swift --version > "$LOG/swift" 2>&1 < /dev/null \
-  || stop_with "$LOG/swift" "swift does not answer --version: pledge's app is built with it (mac/apps/README.md, what the Mac needs)"
+  || stop_with "$LOG/swift" "swift does not answer --version: the apps are built with it (mac/apps/README.md, what the Mac needs)"
 echo "   $(sed -n 1p "$LOG/swift")"
 
 # -- 4. the clone ------------------------------------------------------------------------------------------------------------

@@ -350,14 +350,14 @@ ad-hoc signature only: no certificate and no Apple credential goes into
 GitHub. What a person's Mac takes is one of two:
 
 - **The signed package.** The operator signs copies of the three, the key
-  holder, the dialog program and pledge's app, with their Developer ID and the hardened
+  holder, the dialog program and the apps of pledge and preserve, with their Developer ID and the hardened
   runtime, and makes one signed and notarized package of them with
   `ci/package/sign-mac.sh` (below), published as the release `mac-<tag>`. A
   person opens the package, and it installs the three into `/usr/local/bin`,
   the key holder and the dialog program into `/usr/local/libexec/pledge` and
   the property lists of the launch agents (the key holder's two, `pledge
   serve` and `preserve serve`) into `/Library/LaunchAgents`, with preserve's
-  snapshot helper and its launch daemon, and pledge's app into `/Applications`
+  snapshot helper and its launch daemon, and the two apps into `/Applications`
   ("What the package installs", below).
 - **The unsigned archive**, as `build-mac.sh` made it, published as the
   release `mac-unsigned-<tag>`, which has the Mac wheel of the Python package
@@ -426,11 +426,13 @@ service; it never changes either, because the helper answers only a program
 signed as preserve, and preserve answers only a helper signed as that
 identifier, both under the same team
 ([`mac-snapshots-through-a-root-helper`](../crates/p-reserve/adr/mac-snapshots-through-a-root-helper.md)).
-pledge's app is signed as a bundle under
-`de.c-it-work.procession.pledge.app`, with the hardened runtime and no
-entitlement: a release's `pledge` lets it in on `control.sock` by that
-identifier and the team ([`crates/p-ledge/SPEC.md`](../crates/p-ledge/SPEC.md),
-section 7). It needs macOS 13 or later.
+The apps of pledge and preserve are signed as bundles under
+`de.c-it-work.procession.pledge.app` and
+`de.c-it-work.procession.preserve.app`, with the hardened runtime and no
+entitlement: a release's `pledge` lets each in on `control.sock` by its
+identifier and the team, preserve's app for three commands that only read
+([`crates/p-ledge/SPEC.md`](../crates/p-ledge/SPEC.md), section 7). They need
+macOS 13 or later.
 
 **The digests.** Signing writes the signature into the file, so a signed
 binary's sha256 is not the one in the archive's `SHA256SUMS`. The
@@ -510,7 +512,7 @@ this one.
 
    Nothing is selected with `xcode-select -s`: `build-mac.sh` gives that
    directory to its build, or the one `DEVELOPER_DIR` names when it is set.
-   Its `swift` builds pledge's app; what that needs is in
+   Its `swift` builds the two apps; what that needs is in
    [`mac/apps/README.md`](../mac/apps/README.md), "What the Mac needs".
    If `rustc` is another version, install the one named, in the same
    directory:
@@ -607,9 +609,10 @@ It publishes nothing, and builds nothing in the checkout: it clones the
 tag into `~/procession-archives/<tag>/mac-build/src` and builds there. The
 team and the profile go into the key holder it builds and the archive holds
 (`pledge-key-holder.app` with the profile in it, unsigned), beside the dialog
-program, the property lists of the launch agents and pledge's app
-(`apps/pledge.app`, unsigned). The build of the app is the first compile of its
-views: where it fails, the run stops in step 6, names the app and shows the
+program, the property lists of the launch agents and the apps of pledge and
+preserve (`apps/pledge.app`, `apps/preserve.app`, unsigned). The build of an app
+is the first compile of its views: where it fails, the run stops in step 6, names
+the app and shows the
 compiler's errors, each with its file and line, and there is no archive. The
 workspace tests and the three release builds take a while; how long is not
 measured. Expect, in this order (the two `written to` lines in the first run
@@ -635,7 +638,7 @@ only):
    rustc <x.y.z> (...)
    <what cargo fetch prints, then the tests>
 == 6. in the clone: package.sh, then wheel.sh
-   <what package.sh prints: each build, then the build of the key holder and the dialog program ("== make program dialog release-agents ..."), then of the app ("== swift build -c release --product pledge-app ..."), then "packaged the commit <commit>" and the archive's entries>
+   <what package.sh prints: each build, then the build of the key holder and the dialog program ("== make program dialog release-agents ..."), then of each app ("== swift build -c release --product pledge-app ...", then preserve-app), then "packaged the commit <commit>" and the archive's entries>
    <maturin fetched from PyPI, its build, then the wheel's path; "SKIPPED: ... was not loaded" where the Mac's python3 is older than 3.12>
 == 7. what came out
    procession-<commit12>-arm64-darwin.tar.gz, both digests checked
@@ -643,6 +646,7 @@ only):
    BUILD-INFO: commit <commit>, release <tag>, package form: the key holder and the dialog built in
    the key holder's bundle holds the profile <holder profile>
    pledge's app: apps/pledge.app, unsigned
+   preserve's app: apps/preserve.app, unsigned
    pledge 0.0.0 (release <tag>, built from <commit12>)
 == 8. the unsigned archive of <tag>
    <home>/procession-archives/<tag>/mac-build/out/procession-<commit12>-arm64-darwin.tar.gz
@@ -743,6 +747,8 @@ The name of the notary profile in the keychain (the name given to xcrun notaryto
    pledge-key-holder: the release's three entitlements, the profile <holder profile> embedded
    pledge.app: de.c-it-work.procession.pledge.app, team <team>, hardened runtime, timestamp <time>
    pledge.app: no entitlement
+   preserve.app: de.c-it-work.procession.preserve.app, team <team>, hardened runtime, timestamp <time>
+   preserve.app: no entitlement
 == 5. what the signed pledge says it is
    pledge 0.0.0 (release <tag>, built from <commit12>)
 == 6. the package (pkgbuild asks for the key of the second identity: Allow, never Always Allow)
@@ -772,7 +778,7 @@ and Always Allow takes it away for good.
 
 | Who asks | When | For what |
 |---|---|---|
-| `codesign` | step 4, for each of the seven (pledge, pact, preserve, preserve's snapshot helper, the dialog program, the key holder, pledge's app) | the private key of the Developer ID Application identity, to sign the program |
+| `codesign` | step 4, for each of the eight (pledge, pact, preserve, preserve's snapshot helper, the dialog program, the key holder, pledge's app, preserve's app) | the private key of the Developer ID Application identity, to sign the program |
 | `pkgbuild` | step 6 | the private key of the Developer ID Installer identity, to sign the package |
 | `notarytool` | step 7, if at all | the notary profile, which it stored itself |
 | `gh` | steps 2 and 9, if at all | its own login on GitHub |
@@ -867,6 +873,7 @@ with the sweep in it.
 | `/usr/local/libexec/pledge/pledge-dialog` | the dialog program, signed under `de.c-it-work.procession.dialog` | root:wheel, 0755 |
 | `/usr/local/libexec/pledge/uninstall.sh` | takes the package away (below) | root:wheel, 0755 |
 | `/Applications/pledge.app` | pledge's app, signed under `de.c-it-work.procession.pledge.app`, hardened runtime, no entitlement; nothing starts it: a person opens it | root:wheel, 0755 |
+| `/Applications/preserve.app` | preserve's app, signed under `de.c-it-work.procession.preserve.app`, hardened runtime, no entitlement; nothing starts it: a person opens it | root:wheel, 0755 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.holder.asking.plist` and `...automatic.plist` | the property lists of the two launch agents: the program in the bundle, with the argument `asking` or `automatic` | root:wheel, 0644 |
 | `/Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist` | the property list of the launch agent of `pledge serve`: `/usr/local/bin/pledge serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit; its two Mach services `de.c-it-work.procession.pledge.bound`, over which pledge serves preserve its bound key, and `de.c-it-work.procession.pledge.target`, over which it gives preserve the site's backup target | root:wheel, 0644 |
 | `/Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist` | the property list of the launch agent of `preserve serve`: `/usr/local/bin/preserve serve` with no options, started at the load, in the person's graphical session only, and started again by `launchd` (after 10 seconds) when it ends by anything but a successful exit | root:wheel, 0644 |
@@ -927,8 +934,9 @@ sudo sh /usr/local/libexec/pledge/uninstall.sh
 
 It ends `preserve serve`, `pledge serve` and the two services of the person logged in, removes the
 four property lists, the key holder, the dialog program, the three programs and
-`/Applications/pledge.app` (only where its identifier says it is pledge's app; one
-that is running is not ended: quit it before), and makes
+`/Applications/pledge.app` and `/Applications/preserve.app` (each only where its
+identifier says it is that app; one that is running is not ended: quit it before),
+and makes
 the system forget the package, and says `pledge package: removed.` It removes
 no key and no state: the person's keys stay in the keychain, where only a
 holder of this identifier reaches them, and the state directories of pledge and
@@ -2475,13 +2483,13 @@ built from (section 4).
   no release holds a wheel. Not seen: GitHub keeping the `+` of its name, a
   fetch of it by url, an install of it on a host, and the Mac's wheel
   loading from a downloaded file.
-- pledge's app in the package (section 2): never compiled with SwiftUI,
-  bundled by the real build, signed, installed or removed. Not seen: that
-  `pkgbuild` takes the component list as written, that `codesign` shows no
-  entitlement of the app, that the installer leaves `/Applications` as it was,
-  and that a release's `pledge` lets the signed app in and drops its program
-  signed ad hoc (the hand step is built, `package-run.sh --phase app`, and has
-  run only against stand-ins).
+- The apps of pledge and preserve in the package (section 2): never compiled
+  with SwiftUI, bundled by the real build, signed, installed or removed. Not seen:
+  that `pkgbuild` takes the component list as written, that `codesign` shows no
+  entitlement of an app, that the installer leaves `/Applications` as it was,
+  and that a release's `pledge` lets each signed app in and drops its program
+  signed ad hoc (the hand steps are built, `package-run.sh --phase app` and
+  `--phase preserve-app`, and have run only against stand-ins).
 - The signing on the Mac (section 2): nothing signed under the
   identifiers, no package built, notarized, published or installed.
   `ci/package/sign-mac.sh` ran only against stand-ins, and never on an

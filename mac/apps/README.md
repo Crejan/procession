@@ -54,29 +54,34 @@ fetches nothing.
 
 ## The bundle and the package
 
-[`bundle.sh`](bundle.sh) makes `pledge.app` from the built program and
-[`bundle/pledge.plist`](bundle/pledge.plist): identifier
-`de.c-it-work.procession.pledge.app`, `LSMinimumSystemVersion` 13.0, nothing
-else in it. The views and the frame are in the program only, so a change of their
-source changes neither the bundle nor the package. `ci/package/package.sh` builds
-it from the commit's files for a release on a Mac, `ci/package/sign-mac.sh` signs
-it and puts it into the package, which installs it as `/Applications/pledge.app`
+[`bundle.sh`](bundle.sh) makes `pledge.app` or `preserve.app` from the built
+program and [`bundle/pledge.plist`](bundle/pledge.plist) or
+[`bundle/preserve.plist`](bundle/preserve.plist): identifier
+`de.c-it-work.procession.pledge.app` or `de.c-it-work.procession.preserve.app`,
+`LSMinimumSystemVersion` 13.0, nothing else in it. The views and the frame are in
+the program only, so a change of their source changes neither the bundle nor the
+package. `ci/package/package.sh` builds both from the commit's files for a release
+on a Mac, `ci/package/sign-mac.sh` signs them and puts them into the package,
+which installs them as `/Applications/pledge.app` and `/Applications/preserve.app`
 (`doc/mvp-install.md`, section 2).
-
-preserve's app is not in the package yet. It joins with its name in the lists of
-apps of `package.sh`, `build-mac.sh`, `sign-mac.sh` and
-`crates/p-ledge/mac/package/uninstall.sh`, a `bundle/preserve.plist`, and its own
-looks and properties in the hand session; the product `preserve-app` is there.
 
 ## The hand check
 
-`crates/p-ledge/mac/hand-test/app-run.sh`, from the root of the checkout on a
+For pledge's app, `crates/p-ledge/mac/hand-test/app-run.sh`, from the root of the checkout on a
 Mac, builds, runs `front-checks`, shows the app against a `pledge` of the
 checkout and asks the person only what needs eyes. At a release candidate it is a
 part of the one session (`ci/hand-test/session.sh`, whose `--list` names its two
 properties and minutes). That a release's `pledge` lets the installed app in, and
 not its program signed ad hoc, is a part of the package's hand check instead
 (`crates/p-ledge/mac/hand-test/package-run.sh --phase app`, a third property).
+
+preserve's app has no run against a preserve of the checkout, since a Mac's
+preserve takes no local target. That a release's `pledge` lets the installed app
+in, and not its program signed ad hoc, is `package-run.sh --phase preserve-app`.
+What a person sees and does with it is looked at with `--rc 2` only, against the
+person's own preserve and pledge, in
+`crates/p-reserve/mac/hand-test/first-backup-run.sh`: its properties `appsetup`,
+`app` and `appaccess`.
 
 ## pledge's app
 
@@ -183,5 +188,5 @@ pledge's strings and a file's own bytes are shown in the escaped form of
 `p-ermit`'s rule, a preview's line breaks kept.
 
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing
-of this has run on a Mac: not the apps, not pledge's bundle, signature or place in
-the package, not the hand check.
+of this has run on a Mac: not the apps, not their bundles, signatures or places in
+the package, not the hand checks.

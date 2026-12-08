@@ -22,7 +22,7 @@
 #   package-mac-tests    ci/package/tests/run-tests.sh, on a Mac only: build-mac.sh and sign-mac.sh against stand-ins for
 #                        Apple's tools. Where a file under ci/package changed; elsewhere than on a Mac it says SKIPPED.
 #                        It also reads files outside ci/package (p-ledge's mac/ and some sources of p-ledge and
-#                        p-reserve, mac/apps/bundle/pledge.plist): a change of those alone runs it in the full set only.
+#                        p-reserve, the lists in mac/apps/bundle): a change of those alone runs it in the full set only.
 #   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
 #                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
 #                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.

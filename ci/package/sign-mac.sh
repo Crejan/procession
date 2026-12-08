@@ -18,11 +18,12 @@
 #      the team's and has not expired
 #   4. each program signed under its identifier, hardened runtime, timestamp; verified and read back: pledge, pact, preserve,
 #      preserve's snapshot helper (identifier de.c-it-work.procession.preserve.helper), the dialog program, the key holder's
-#      bundle with its entitlements, whose entitlements and profile are read back, and pledge's app (the bundle, identifier
-#      de.c-it-work.procession.pledge.app, with no entitlement at all, which is read back)
+#      bundle with its entitlements, whose entitlements and profile are read back, and the apps of pledge and preserve (the
+#      bundles, identifiers de.c-it-work.procession.pledge.app and de.c-it-work.procession.preserve.app, with no
+#      entitlement at all, which is read back)
 #   5. pledge --version of the signed copy names TAG
 #   6. the package of them, signed, its signature read back: the programs in /usr/local/bin, the key holder and the dialog
-#      program in /usr/local/libexec/pledge, pledge's app in /Applications, the snapshot helper in
+#      program in /usr/local/libexec/pledge, the two apps in /Applications, the snapshot helper in
 #      /usr/local/libexec/preserve, the property lists of the
 #      holder's two launch agents and of the launch agents of `pledge serve` and `preserve serve` in /Library/LaunchAgents,
 #      the helper's launch
@@ -580,7 +581,7 @@ LEFT="nothing was published; the package of this run is $FILE"
 step 9 "the release $MAC"
 mac_tag_is_free
 {
-  echo "The signed and notarized package of the release $TAG for macOS on arm64: pledge, pact, preserve and pledge's app, of the commit"
+  echo "The signed and notarized package of the release $TAG for macOS on arm64: pledge, pact, preserve and the apps of pledge and preserve, of the commit"
   echo "$COMMIT. pledge --version names $TAG."
   echo
   echo "    sha256:$DIGEST"

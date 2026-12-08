@@ -77,7 +77,7 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
                 with, and the Developer ID provisioning profile for the App ID of the key holder
                 ($MAC_HOLDER_ID). The archive then also holds the key holder (the bundle with that profile in it, its
                 entitlements), the dialog program, the property lists of the holder's two launch agents, the property
-                list of the launch agent of pledge serve and pledge's app (built with swift from mac/apps), which
+                list of the launch agent of pledge serve and the apps of pledge and preserve (built with swift from mac/apps), which
                 sign-mac.sh signs and packs; pledge has the holder and the dialog built in
   --offline     pass --offline to cargo (the crates are fetched already)
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
@@ -283,7 +283,7 @@ if [ -n "$FORM_HOLDER" ]; then
   [ -f "$HOLDER_PROFILE" ] && [ ! -L "$HOLDER_PROFILE" ] && [ -r "$HOLDER_PROFILE" ] \
     || stop "--holder-profile is no readable file (a link is none): $HOLDER_PROFILE"
   for tool in make swiftc; do command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed: the key holder and the dialog program are built with it"; done
-  command -v swift >/dev/null 2>&1 || stop "swift is not installed: pledge's app is built with it (mac/apps/README.md, what the Mac needs)"
+  command -v swift >/dev/null 2>&1 || stop "swift is not installed: the apps are built with it (mac/apps/README.md, what the Mac needs)"
 else
   [ -z "$TEAM$HOLDER_PROFILE" ] || stop "--team and --holder-profile are for the pledge of a release on a Mac, and none is built here"
 fi

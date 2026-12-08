@@ -2,7 +2,7 @@
 # The app bundle of one of the two apps, unsigned, from a built program: package.sh makes the release's with it and the
 # hand script the one a person looks at, so that both are laid out alike.
 #   sh mac/apps/bundle.sh NAME PROGRAM DIR
-# NAME is the app's (pledge), PROGRAM the built product NAME-app, DIR an existing or new directory: DIR/NAME.app is made,
+# NAME is the app's (pledge or preserve), PROGRAM the built product NAME-app, DIR an existing or new directory: DIR/NAME.app is made,
 # with bundle/NAME.plist as its Info.plist and PROGRAM as Contents/MacOS/NAME-app. A DIR/NAME.app that is there is not
 # touched. Nothing in the bundle comes from the apps' sources but the program.
 set -u

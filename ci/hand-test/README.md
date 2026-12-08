@@ -108,6 +108,15 @@ other. Its flow test starts a real `pledge` of the checkout, which has to be
 built (`cargo build -p p-ledge --bin pledge`; the sweep's workspace build has
 it).
 
+preserve's app has a property of its own in either candidate, about 2 minutes (an
+estimate): the release's `pledge` answers the installed `preserve.app` and drops
+its program signed ad hoc (`package-run.sh --phase preserve-app`). What a person
+sees of it needs a backup to show, so it is the second candidate's, three
+properties of `first-backup-run.sh`, about 15 minutes together (estimates):
+`appsetup`, `app` and `appaccess`. The repository password is shown once in a
+Mac's life: where it was made before, the session does not run `appsetup`, says
+so, and the property stays owed.
+
 A part that fails does not end the session where another can still run. Keys
 that a part could not retire keep the package installed, and the record says
 `STILL THERE`; `--undo` runs every part's undo. `ci/hand-test/tests/session-test.sh`
@@ -134,7 +143,9 @@ site's bundle, send the enrolment file, wait until the administrator has run
 a backup target the session lists those properties as not shown. The part puts
 back what it changes; the repository password and the repository at the provider
 stay. Its check of the provider's snapshots needs a snapshot taken after a
-backup of an earlier run, so the first session leaves it owed.
+backup of an earlier run, so the first session leaves it owed. It also opens the
+installed `preserve.app` against that preserve (above), puts a marker of its own
+on the clipboard and takes only the length of what is there.
 
 ## The flow tests in the sweep
 
