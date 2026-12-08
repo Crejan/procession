@@ -325,7 +325,7 @@ request in front of a person that is not from that person's agent.
 | Threat | Goal | What stops it | What remains |
 |---|---|---|---|
 | An agent asks for something harmful (a bug, an injected instruction) | G1 | R2: it can only ask. R3: only inside its delegation. R4: anything at the top of a scale needs the person; by default so does everything but a harmless query. Limits on how much it may ask (section 7) | A harmful action under a ceiling the person raised. A person who approves a plausible request. A service that rated too low |
-| An agent's key is copied (the sandbox's host, a leak) | G2 | The key is short-lived and narrow: pledge approves under it only for the services it was issued for (R8). R1: every use passes the person's machine and is recorded there. The person withdraws the delegation in pledge, which stops signing for it at once | Until someone notices: whatever lies under the automatic ceiling, at the services it was issued for. By default harmless queries. Where the sandbox does not keep the signer apart from what the model runs (R2), the model's own code can be the one that copies it |
+| An agent's key is copied (the sandbox's host, a leak) | G2 | The key is short-lived and narrow: pledge approves under it only for the services it was issued for (R8). R1: every use passes the person's machine and is recorded there. The person withdraws the delegation in pledge, which stops signing for it at once. That it reached pledge, the person has only from the front end; an administrator's withdrawal at the broker does not pass through the person's account (section 5, "Withdrawing") | Until someone notices: whatever lies under the automatic ceiling, at the services it was issued for. By default harmless queries. Where a program of the person's account answers in pledge's place and swallows the withdrawal, the delegation lives to its end, within what it was issued for, unless an administrator stops it at the broker. Where the sandbox does not keep the signer apart from what the model runs (R2), the model's own code can be the one that copies it |
 | A call is captured and sent again | G1, G6 | R5: one request per call, enforced by pledge | Nothing known |
 | A request says something else than the call | G1 | R6 | Nothing known; the service is trusted anyway |
 | The sandbox leaks: the agent gets its person's account | G1 | Nothing in this design (trusted, above) | Everything the person can do on that host. R1 does not apply any more |
@@ -338,7 +338,7 @@ request in front of a person that is not from that person's agent.
 | The broker is taken over and a person's machine is stolen | G4 | The presence check for confirmed approvals | Automatic approvals, until that person's certificates run out |
 | Someone on the network | all | TLS; everything that matters is signed; calls and requests are single-use and end | Delay and loss, which end in "no" |
 | A local user of a host plants text in what an action returns (a process's name, a file) | G2 | R1, R3, the sandbox, the record: a misled agent still needs the person for everything not automatic | Calls in mode automatic that the agent makes because it was misled; what the agent tells its person |
-| Malware in the person's session | G4 | Presence checks; pledge checks which program connects to its sockets | Automatic approvals. A dialog imitated to obtain a touch or the login password. With keys kept as blobs in files (stage 2 on a Mac) such a program can use the keys that have no presence check (the bound key, the automatic approval key, the connection key) itself, without pledge, its rules or its record: observed on a Mac, where another program signed with the key files and with a copy of them, and a copy still signed after the file was deleted. What bounds it is the automatic ceiling, the broker's checks and blocks, and the service's log; pledge's record shows nothing of it. It can also raise a Touch ID prompt for the confirmed key under its own name (`crates/p-ledge/SPEC.md`, section 11) |
+| Malware in the person's session | G4 | Presence checks; pledge checks which program connects to its sockets | Automatic approvals. A dialog imitated to obtain a touch or the login password. With keys kept as blobs in files (stage 2 on a Mac) such a program can use the keys that have no presence check (the bound key, the automatic approval key, the connection key) itself, without pledge, its rules or its record: observed on a Mac, where another program signed with the key files and with a copy of them, and a copy still signed after the file was deleted. What bounds it is the automatic ceiling, the broker's checks and blocks, and the service's log; pledge's record shows nothing of it. It can also raise a Touch ID prompt for the confirmed key under its own name (`crates/p-ledge/SPEC.md`, section 11). It can answer pledge's command line and app in pledge's place: they then show false state, and a block, a withdrawal or a retirement is reported done while pledge never gets it (`crates/p-ledge/SPEC.md`, section 7, "Who answers on `control.sock`") |
 | A service lies about what it will do, or rates dishonestly | G1, G3 | Nothing (trusted) | Stated so that nobody assumes otherwise |
 
 ## 5. By what means
@@ -450,6 +450,22 @@ then told that it is in force but not stored (`crates/p-age/SPEC.md`). A service
 withdrawn: without a clearance it does nothing, and the broker gives none.
 The 90 days of a person's certificate are only what remains if the broker
 itself fails at this.
+
+What a person relies on when they withdraw in pledge is the word of the front
+end they use. pledge's command line and app take whoever answers on
+`control.sock` for pledge, so a program of the person's account can answer in
+its place, report the withdrawal as done and keep it from pledge, which then
+goes on signing under the delegation; what a front end lists over that socket
+afterwards is that program's too (`crates/p-ledge/SPEC.md`, section 7, "Who
+answers on `control.sock`"). pledge's record is no proof against such a
+program either (the same specification, section 6). The other side is the
+broker: its register records each withdrawal with when it was made and by
+whom, the person's own pledge or an administrator (`crates/p-age/SPEC.md`,
+"What it keeps"), but no verb of `page` shows it for one delegation: `page
+status` counts, and `page delegations` is not built. An administrator who has
+to be sure withdraws the delegation (`page withdraw`) or blocks the person's
+delegation key (`page block`) at the broker; neither passes through the
+person's account.
 
 **Checked with OpenSSH 10.2**, with keys in files: a signature by a
 certified key verifies against a single CA line; the same signature is
