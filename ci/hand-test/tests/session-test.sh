@@ -70,7 +70,10 @@ case $me in
     [ "$phase" != app ] || admitted='  | 41: as expected
   | 42: as expected
   | 43: as expected'
-    [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n%s\n' "$phase" "$head" "$admitted" "$good" > "$R/package-$stamp.log" ;;
+    [ "$phase" != preserve-app ] || admitted='  | 46: as expected
+  | 47: as expected'
+    # Two parts of one second keep their records apart.
+    [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n%s\n' "$phase" "$head" "$admitted" "$good" > "$R/package-$stamp-$phase.log" ;;
   setup)
     if [ "$undo" = 1 ]; then [ -e "$HOME/keys-stay" ] || rm -f "$R/setup.state"; exit 0; fi
     if [ -e "$HOME/keys-stay" ]; then echo "R=x" > "$R/setup.state"; exit 1; fi
@@ -156,7 +159,7 @@ tool() { printf '#!/bin/sh\n%s\n' "$2" > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/
 # cargo is also asked for the versions of rustfmt and clippy, before anything runs: no call to write down.
 for name in cargo make; do tool "$name" "[ \"\${2:-}\" = --version ] || echo \"$name \$*\" >> \"\$CALLS\""; done
 tool caffeinate 'echo "caffeinate $1" >> "$CALLS"; shift; exec "$@"'
-for name in swiftc codesign swift pbcopy pbpaste; do tool "$name" 'exit 0'; done
+for name in swiftc codesign swift pbcopy pbpaste open; do tool "$name" 'exit 0'; done
 tool sudo 'echo "sudo $*" >> "$CALLS"'
 tool pgrep 'exit 1'
 tool security 'if [ "$1" = cms ]; then
@@ -311,13 +314,15 @@ check "a changed hand script asks for no new run" '[ "$RC" = 0 ] && grep -q "A p
 echo two > "$REPO/crates/p-ledge/src/control_rules.rs"
 commit rules
 session "$T/yes"
-check "a changed rule runs control and the installed app's admission, and of the package no checks: no window, no setup" \
+check "a changed rule runs control and the two installed apps' admission, and of the package no checks: no window, no setup" \
   '[ "$RC" = 0 ] && order "control --phase build" "control --phase sign" "package --phase install" "package --phase app" \
-    "package --phase remove" "control --phase check" && ! called "package --phase checks" && ! ran window setup identity run app \
+    "package --phase preserve-app" "package --phase remove" "control --phase check" && ! called "package --phase checks" && ! ran window setup identity run app \
     || { cat "$T/out" "$CALLS"; false; }'
 session "$T/yes" --list
 check "the app phase's record covers the admission" \
   'grep -q "covered  a release.s pledge lets the installed app in.*: package-" "$T/out" || { cat "$T/out"; false; }'
+check "and the preserve-app phase's record that of preserve's app" \
+  'grep -q "covered  a release.s pledge answers the installed preserve.app.*: package-" "$T/out" || { cat "$T/out"; false; }'
 echo two > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 commit window
 session "$T/yes" --list
@@ -386,7 +391,7 @@ check "the records of both cover the bound key's two properties" \
 
 # -- preserve's first backup --------------------------------------------------------------------------------------------------------
 target_kept() { mkdir -p "$HOME_DIR/Library/Application Support/pledge/backup" && echo '{}' > "$HOME_DIR/Library/Application Support/pledge/backup/site.json"; }
-EVERY=first,asks,schedule,account,pruned,refusals,relay,xpctarget,form
+EVERY=appsetup,first,asks,schedule,account,pruned,app,appaccess,refusals,relay,xpctarget,form
 fresh
 session "$T/yes" --rc 2
 check "without a backup target in the person's own pledge nothing of the first backup runs, and the record says why" \
@@ -408,6 +413,15 @@ commit sftp
 session "$T/yes" --rc 2
 check "a changed file runs the properties that are about it, and no other" \
   'called "first-backup --only first,account,pruned,refusals,relay --team" || { cat "$T/out" "$CALLS"; false; }'
+fresh
+target_kept
+mkdir -p "$HOME_DIR/Library/Application Support/p-reserve" && : > "$HOME_DIR/Library/Application Support/p-reserve/repository-password"
+session "$T/yes" --rc 2
+check "a repository password made before: preserve's app at setup is not run and stays owed, and the session says why" \
+  'called "first-backup --only first," && ! called "appsetup" && grep -q "NOT run by this session: preserve.s app at setup" "$T/out" \
+    && grep -q "repository password was made before" "$(record)" || { cat "$T/out" "$CALLS"; false; }'
+session "$T/yes" --list --rc 2
+check "it is not covered by that" 'grep -q "owed     preserve.s app at setup.*: no clean record of appsetup" "$T/out" || { cat "$T/out"; false; }'
 fresh
 target_kept
 : > "$RECORDS/first-backup.state"

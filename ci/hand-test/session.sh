@@ -42,10 +42,12 @@
 # again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
 # not shown.
 # WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); with --rc 1, that the administrator's `person
-# enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it; preserve's
-# app, which has no hand script; what a person sees of pledge's app as the package installs it (the looks run a build of
-# the checkout against a pledge of the checkout; of the installed app only that the release's pledge lets it in is shown,
-# package-run.sh --phase app); and whatever the record lists as not run. The minutes are estimates, not measured.
+# enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it, and
+# preserve's app with a backup to show (it is looked at with --rc 2, in first-backup-run.sh); what a person sees of
+# pledge's app as the package installs it (the looks run a build of the checkout against a pledge of the checkout; of the
+# installed app only that the release's pledge lets it in is shown, package-run.sh --phase app); the repository password
+# in preserve's app on a Mac where it was made before; and whatever the record lists as not run. The minutes are
+# estimates, not measured.
 set -u
 umask 022
 # The sweep keeps the locale this was started with, as the Mac build does.
@@ -119,9 +121,9 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list
 # of a person's property: a change of theirs asks for no new run of a person. The sweep, which tests the scripts and needs
 # nobody, is owed after a change of any file but a `.md`.
-PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted"
+PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
-FIRST_BACKUP="first asks schedule account pruned refusals relay xpctarget form"
+FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
 
 title_of() {
@@ -141,6 +143,7 @@ title_of() {
     pledgeappbuild) echo "pledge's app compiles on a Mac, and the front ends' checks pass there" ;;
     pledgeapp) echo "pledge's app as a person sees and uses it" ;;
     appadmitted) echo "a release's pledge lets the installed app in, and not its program signed ad hoc" ;;
+    preserveappadmitted) echo "a release's pledge answers the installed preserve.app, and not its program signed ad hoc" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
     service) echo "whom pledge's bound key service serves" ;;
@@ -154,6 +157,9 @@ title_of() {
     relay) echo "preserve's own ssh alone gets preserve's login" ;;
     xpctarget) echo "preserve takes its target from pledge alone" ;;
     form) echo "a release never takes the development form" ;;
+    appsetup) echo "preserve's app at setup: no line of the key, and the password once" ;;
+    app) echo "preserve's app as a person sees and uses it, and only declines macOS's question" ;;
+    appaccess) echo "preserve's app shows a missing Full Disk Access, and no more once granted" ;;
     sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
@@ -166,12 +172,19 @@ paths_of() {
   asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
   # The app's own files. That its front ends and pledge understand each other, the sweep's step mac-apps shows.
   app="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PledgeModel mac/apps/Sources/AppFrame mac/apps/Sources/PledgeApp mac/apps/bundle.sh mac/apps/bundle/pledge.plist"
+  # preserve's app's own files, likewise.
+  papp="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PreserveModel mac/apps/Sources/AppFrame mac/apps/Sources/PreserveApp mac/apps/bundle.sh mac/apps/bundle/preserve.plist"
   case $1 in
     sweep) echo ". :(exclude)*.md" ;;
     pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;
     pledgeapp) echo "$app" ;;
     # Who is let in. The app's signature itself is looked at by the package's checks (steps 39 and 40).
     appadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/pledge.plist" ;;
+    preserveappadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/preserve.plist" ;;
+    # The setup asks pledge by way of its model of control.sock too.
+    appsetup) echo "$papp mac/apps/Sources/PledgeModel $r/site.rs $s/target_service.rs" ;;
+    app) echo "$papp $r/serve $r/owner.rs crates/p-reserve/mac/owner.m" ;;
+    appaccess) echo "$papp $r/serve $c/snapshot/fda.rs" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -217,11 +230,12 @@ needs_of() {
     pledgeappbuild) echo "pledge-app part build" ;;
     pledgeapp) echo "pledge-app part look" ;;
     appadmitted) printf 'package step %s\n' 41 42 43 ;;
+    preserveappadmitted) printf 'package step %s\n' 46 47 ;;
     helper) echo "helper checks -" ;;
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
-    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form) echo "first-backup step $1" ;;
+    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess) echo "first-backup step $1" ;;
     sweep) echo "sweep every -" ;;
   esac
 }
@@ -325,7 +339,7 @@ plan() {
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
   if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
   WINDOW_STEPS=${WINDOW_STEPS#,}
-  if owed package || owed appadmitted || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
+  if owed package || owed appadmitted || owed preserveappadmitted || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
   if owed identity || owed control || owed service; then SIGNS=1; fi
   add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
@@ -337,6 +351,7 @@ plan() {
   ! owed reads || add "the window's buttons" 3
   ! owed pledgeapp || add "pledge's app" 6
   ! owed appadmitted || add "the installed app against the release's pledge" 2
+  ! owed preserveappadmitted || add "the installed preserve.app against the release's pledge" 2
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
   [ -z "$FIRST_OWED" ] || add "preserve's first backup: its start" 2
   ! owed first || add "the first backup and restore" 3
@@ -344,6 +359,9 @@ plan() {
   ! owed schedule || add "preserve's schedule" 8
   ! owed account || add "the provider's account" 3
   ! owed pruned || add "a pruned backup" 1
+  ! owed appsetup || add "preserve's app at setup" 4
+  ! owed app || add "preserve's app" 8
+  ! owed appaccess || add "preserve's app without Full Disk Access" 3
 }
 
 # sweep_time: how long the sweep runs, by the newest of its records that holds it.
@@ -464,13 +482,20 @@ if [ -n "$(left)" ]; then
   refuse "an earlier run left what is listed above: sh ci/hand-test/session.sh --undo"
 fi
 
-TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0
+TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0 PASSWORD_BEFORE=0
 # preserve's first backup runs against the person's own pledge: where that keeps no backup target, none of it can be shown.
 if [ ! -f "$HOME/Library/Application Support/pledge/backup/site.json" ]; then
   kept=''
   for p in $OWED; do
     case " $FIRST_BACKUP " in *" $p "*) NO_TARGET=1 ;; *) kept="$kept $p" ;; esac
   done
+  OWED=$kept
+fi
+# preserve shows its repository password once in a Mac's life: where it was made, the app's setup cannot show that.
+if owed appsetup && [ -e "$HOME/Library/Application Support/p-reserve/repository-password" ]; then
+  PASSWORD_BEFORE=1
+  kept=''
+  for p in $OWED; do [ "$p" = appsetup ] || kept="$kept $p"; done
   OWED=$kept
 fi
 # The bundle first: whether preserve's key can be shown is the bundle's to say, and so what is owed.
@@ -503,9 +528,16 @@ fi
 if owed pledgeappbuild || owed pledgeapp || owed appadmitted; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
+if owed appsetup || owed app || owed appaccess; then
+  for tool in open pbcopy pbpaste; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"; done
+fi
+if owed preserveappadmitted || owed appsetup || owed app || owed appaccess; then
+  ! pgrep -f 'preserve.app/Contents/MacOS/preserve-app' > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
+fi
 if [ "$NEED_PKG" = 1 ]; then
   ! pgrep -f 'pledge serve' > /dev/null 2>&1 || refuse "a pledge serve is running (pgrep -fl 'pledge serve'): end it first"
-  for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge" "${SESSION_ROOT:-}/Applications/pledge.app"; do
+  for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge" "${SESSION_ROOT:-}/Applications/pledge.app" \
+    "${SESSION_ROOT:-}/Applications/preserve.app"; do
     [ ! -e "$there" ] || refuse "$there is there: pledge is installed already; sudo sh /usr/local/libexec/pledge/uninstall.sh first"
   done
   git -C "$ROOT" tag --points-at HEAD --list 'release-*' > "$WORK/tags" 2> /dev/null
@@ -547,6 +579,7 @@ exec 3< "$TTY" || refuse "cannot read $TTY"
 echo
 print_list
 [ "$NO_BACKUP" = 0 ] || echo "The bundle states no backup: preserve's key is not shown by this session."
+[ "$PASSWORD_BEFORE" = 0 ] || echo "NOT run by this session: preserve's app at setup. This Mac's repository password was made before, and it is shown once."
 if [ "$NO_TARGET" = 1 ]; then
   cat <<'WORDS'
 NOT run by this session: preserve's first backup and restore. Your pledge keeps no backup target. To show it, on this Mac:
@@ -738,7 +771,8 @@ finish_record() {
   ! owed holder || say "  the key holder: a run of its own (crates/p-ledge/mac, sh hand-test/run.sh)"
   say "  the VPN profiles: at a site's first dial"
   [ "$RC_NO" = 2 ] || say "  that person enrol --in-person shows the fingerprint of preserve's key, and that preserve's first backup logs in with it"
-  say "  preserve's app: it has no hand script"
+  [ "$RC_NO" = 2 ] || say "  preserve's app with a backup to show: the second candidate's"
+  [ "$PASSWORD_BEFORE" = 0 ] || say "  preserve's app at setup: this Mac's repository password was made before"
   say "  what a person sees of pledge's app as the package installs it (its looks run a build of the checkout)"
   [ "$RC_NO" = 2 ] || say "  preserve on a Mac: the second candidate's"
   [ "$NO_TARGET" = 0 ] || say "  preserve's first backup and restore: your pledge keeps no backup target"
@@ -911,6 +945,14 @@ if [ "$MINUTES" != 0 ]; then
       installed || INSTALLED=0
     else
       not_run "the installed app against the release's pledge" "the package is not installed"
+    fi
+  fi
+  if owed preserveappadmitted; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "preserve's installed app against the release's pledge" package sh "$PLEDGE_HAND/package-run.sh" --phase preserve-app
+      installed || INSTALLED=0
+    else
+      not_run "preserve's installed app against the release's pledge" "the package is not installed"
     fi
   fi
   # Nobody is asked anything by this part but the keychain; it needs the installed package, so it runs here. What it left
