@@ -1032,7 +1032,12 @@ until a release with a new profile is installed. The date is in step 3 of
   `pledge keys list` prints the public halves that go into the site file,
   and under each its protection and how it stands.
   [`a-persons-approval-keys.md`](a-persons-approval-keys.md) gives the
-  steps, what each key is for and the whole `config.json`.
+  steps, what each key is for and the whole `config.json`. What the
+  administrator relies on in entering them: a setup or a passed-on key is as
+  safe as the person's account at that moment, since a program of that account
+  can put keys of its own in their place, and neither the one-time code's tag
+  nor a comparison in person shows it (`crates/p-ledge/SPEC.md`, section 7,
+  "Who answers on `control.sock`").
 - `pledge --version` names the release it was built as and its commit.
 
 ## 3. The example files

@@ -72,7 +72,11 @@ pledge. Where no program `claude` is on the `PATH`, the last line gives the
 command instead. Send the enrolment file back to the administrator; it holds
 public keys and no secret. `pledge serve` goes on running: it connects to the
 broker by itself, about once a minute, and is refused there until the
-administrator has entered the keys.
+administrator has entered the keys. What the administrator relies on in taking
+them: a setup or a passed-on key is as safe as the person's account at that
+moment, since a program of that account can put keys of its own in their
+place, and neither the one-time code's tag nor a comparison in person shows it
+(`crates/p-ledge/SPEC.md`, section 7, "Who answers on `control.sock`").
 
 The line about SSH is for a person who has login keys in pledge, the `shared`
 and `bound` ones of section 3: no others are on that socket, and nothing else on
@@ -371,6 +375,12 @@ contract, and the site's own README is the place that has the steps.
 - The lines are read at a converge of the broker only.
 - The CA's public half must be committed before that converge, because the
   converge refuses a checkout with uncommitted files.
+
+What the administrator relies on in taking the four lines: a setup or a
+passed-on key is as safe as the person's account at that moment, since a
+program of that account can put keys of its own in their place, and neither
+the one-time code's tag nor a comparison in person shows it
+(`crates/p-ledge/SPEC.md`, section 7, "Who answers on `control.sock`").
 
 What procession itself fixes of this:
 

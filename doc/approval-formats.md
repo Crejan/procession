@@ -722,7 +722,10 @@ ssh-keygen -Y verify -f allowed -I <person> -n enrolment-v1@procession -s doc.si
 ```
 
 The signature shows that the sender holds the connection key. That the keys
-are this person's is said by the tag alone. The site project takes the keys
+are this person's is said by the tag alone, and the tag says no more than that
+the sender had the code: a setup is as safe as the person's account at that
+moment (`crates/p-ledge/SPEC.md`, section 7, "Who answers on `control.sock`").
+The site project takes the keys
 only if the tag verifies under the code it stored, the signature verifies,
 `site`, `person`, `invite` and `bundle` are those of the bundle that code was
 made for, `vpn_request` is there exactly when that bundle has `vpn`,

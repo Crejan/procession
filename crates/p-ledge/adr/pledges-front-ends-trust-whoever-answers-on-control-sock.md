@@ -2,7 +2,7 @@
 id: pledges-front-ends-trust-whoever-answers-on-control-sock
 title: pledge's command line and app take whoever answers on control.sock for pledge, and the SPEC says what that leaves open, setup included
 date: 2026-12-07
-status: proposed
+status: accepted
 ---
 
 # pledge's command line and app take whoever answers on control.sock for pledge, and the SPEC says what that leaves open, setup included
@@ -17,7 +17,7 @@ draft; what a Mac does is named as not tried where it is.
 pledge's command line finds `control.sock` in its socket directory:
 `--socket-dir`, else `$XDG_RUNTIME_DIR/pledge`, else `$TMPDIR/pledge`
 (`crates/p-ledge/src/paths.rs:25-26`, `:47-48`; `crates/p-ledge/SPEC.md:1327`).
-pledge's app, being built, finds it the same way. Neither checks who answers.
+pledge's app finds it the same way. Neither checks who answers.
 pledge checks its peers by code signature (`crates/p-ledge/SPEC.md:915-919`,
 `:941-954`); the other direction is checked by no record. The directory is the
 person's: a program of the person's account can start a front end with
@@ -129,8 +129,8 @@ on the socket. For a server it has a third way: the person installs the line
 over a login of their own, and a program that writes the person's
 `~/.ssh/config` can make that login carry sessions of its own (`ControlMaster`,
 "a rule for the setup, not a check", `crates/p-ledge/SPEC.md:343-347`) and add
-its own line there. What is wider than point 2 below says: the setup is one
-instance, and two receivers are not the site (a server, a forge).
+its own line there. So point 2 below is worded wider than the setup: the setup
+is one instance, and two receivers are not the site (a server, a forge).
 
 The `IdentityAgent` line `pledge setup` prints takes its path from `status`
 (`crates/p-ledge/SPEC.md:1186-1189`). From a false answerer it names a socket of its
@@ -192,12 +192,27 @@ What A writes, once decided, in `crates/p-ledge/SPEC.md` section 7 under
   (`crates/p-ledge/adr/control-sock-client-holds-no-decision.md:39-41`), and
   "shown only" for preserve's app
   (`doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md:166-168`).
-- Point 2 accepts a risk at the site that no record accepts: an enrolment of
+- Point 2 accepts a risk at the site that no earlier record
+  accepted: an enrolment of
   keys outside key hardware under the person's name, by a setup or by a block
   of keys without a code, and the same for a public key on a server or a
   forge, whose owner is not the site. That is a risk only the
   operator owns, as option C of the target record was
   (`doc/adr/preserve-asks-pledge-for-its-target-over-xpc.md:215-217`).
+
+### Decided
+
+Option A.
+
+- Points 1 and 3: decided by the mayor, before the operator answered on
+  point 2. False state and a swallowed take-away are possible, never an
+  approval or a signature; a new secret, or another reply that leaves the
+  machine, goes to the designer first.
+- Point 2: accepted by the operator on 2026-12-08, in these words (the
+  reference to a message is left out): "accepted and named as a limit,
+  including the keys passed on from what pledge shows [...]: a setup or a
+  passed-on key is as safe as the person's account at that moment. Accept the
+  designer's record draft and add it to the SPEC and the app's page."
 
 ### Checks
 
@@ -221,7 +236,7 @@ shell, and that a program of the person can rewrite the pasteboard.
 
 - With A, the app's piece builds on as the command line is; the SPEC and the
   app's page get the three points.
-- With A, the operator accepts point 2 or names what setup, a block of keys
-  or a key handed on should be instead; none of B, C or D gives it.
+- The operator accepted point 2 ("Decided" above). None of B, C or D would
+  have closed what it names.
 - The question is asked again if a front end gains a secret or a command whose
   reply leaves the machine (point 3).

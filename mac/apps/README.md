@@ -93,9 +93,55 @@ not its program signed ad hoc, is a part of the package's hand check instead
   of the development form only.
 - Every string from outside is shown in the escaped form of `p-ermit`'s rule.
 - It does not check who answers on `control.sock`, as the command line does not
-  (the draft `pledges-front-ends-trust-whoever-answers-on-control-sock` in
-  `crates/p-ledge/adr/`, proposed). What it shows is as good as that answer, a public key
-  copied from it to a server too.
+  (below).
+
+### Who answers on `control.sock`
+
+A limit, accepted
+([`pledges-front-ends-trust-whoever-answers-on-control-sock`](../../crates/p-ledge/adr/pledges-front-ends-trust-whoever-answers-on-control-sock.md)).
+The app as built sends no one-time code: a setup is the command line's.
+
+1. The command line and the app take whoever answers on `control.sock` for
+   pledge; a program of the person's account can answer in its place. It can
+   show them false state and swallow what only takes away (a block, a
+   withdrawal, a retirement) while saying it was done; it cannot make pledge
+   approve or sign. What pledge's own dialog and the key holder's prompt show
+   is pledge's.
+2. What the person hands on from what a front end shows is as safe as the
+   person's account at that moment: the enrolment request of `pledge setup`
+   and the one-time code it sends, a block of keys for an administrator, a
+   public key line for a server or a forge, a fingerprint compared in person.
+   A program of the account can put keys of its own in their place, by the
+   socket, the terminal, the pasteboard or the file, and the site, the server
+   or the forge takes them as the person's: outside key hardware and every
+   presence check, until an administrator blocks them or the line is removed.
+   Nothing done in pledge ends such a key. A fingerprint compared in person
+   checks the way a request travelled, not the account it came from.
+3. A front end that is to send a secret other than the code at setup, or a
+   command whose reply leaves the machine other than those of point 2, is a
+   question for the designer first.
+
+**What the person hands on from what a front end shows** (point 2), besides the
+enrolment request of a setup:
+
+- **A public key line for a server or a forge**, as `pledge keys list` prints
+  it and the app copies it. A key of the program's own in its place is a login
+  as the person on that server until the line is removed there, and on a forge
+  signatures shown as the person's. pledge never sees that key.
+- **A block of the four lower keys for an administrator**, made with `pledge
+  keys create` and printed by `pledge keys list`. No code and no tag covers
+  it: what the site takes rests on how the administrator received it. A false
+  block gives the program an approval, a delegation and a connection key under
+  the person's name, outside key hardware.
+- **A fingerprint compared in person**, as for preserve's bound key. It gives
+  the program nothing beyond what the setup gives: the program that shows the
+  fingerprint wrote the request too, so the two agree.
+
+No check on the socket closes this: each of these passes through the person's
+account on its way off the machine (the terminal, the pasteboard, a file, the
+person's mail). The `IdentityAgent` line `pledge setup` prints also takes its
+path from the answer; it stays on the machine, where such a program can write
+`~/.ssh/config` itself (point 1).
 
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing
 of this has run on a Mac: not the app, not its bundle, signature or place in the

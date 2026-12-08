@@ -146,7 +146,10 @@ in the namespace `connection-v1@procession`.
   goes to an administrator (section 7). Made one by one with `pledge keys
   create`, they go as one block, as `pledge keys list` prints them. Either way
   the administrator enters them in the site project; nothing else makes them
-  valid. There is one key per purpose, whichever way it is made. A pledge that
+  valid. What the administrator takes is as safe as the person's account at
+  the moment of the setup or the hand-over (section 7, "Who answers on
+  `control.sock`"). There is one key per purpose, whichever way it is made. A
+  pledge that
   is set up answers a later bundle of its site, after an expiry, with the four
   keys it has (section 7, "Setting pledge up again"). A bound or shared
   key's public part goes wherever the person wants to log in with it, as
@@ -972,6 +975,52 @@ every command a person needs has a verb: `vpn.certificate` is `pledge vpn take F
 test of the VPN (`mac/hand-test/vpn-run.sh`) takes its certificates with that verb, as a person does; its
 one program of its own, `mac/hand-test/chain-pem.pl`, reads a file and opens no socket.
 
+**Who answers on `control.sock`: a limit, accepted** (ADR
+`pledges-front-ends-trust-whoever-answers-on-control-sock`). The rule above is
+pledge's check of its callers; no front end checks pledge.
+
+1. The command line and the app take whoever answers on `control.sock` for
+   pledge; a program of the person's account can answer in its place. It can
+   show them false state and swallow what only takes away (a block, a
+   withdrawal, a retirement) while saying it was done; it cannot make pledge
+   approve or sign. What pledge's own dialog and the key holder's prompt show
+   is pledge's.
+2. What the person hands on from what a front end shows is as safe as the
+   person's account at that moment: the enrolment request of `pledge setup`
+   and the one-time code it sends, a block of keys for an administrator, a
+   public key line for a server or a forge, a fingerprint compared in person.
+   A program of the account can put keys of its own in their place, by the
+   socket, the terminal, the pasteboard or the file, and the site, the server
+   or the forge takes them as the person's: outside key hardware and every
+   presence check, until an administrator blocks them or the line is removed.
+   Nothing done in pledge ends such a key. A fingerprint compared in person
+   checks the way a request travelled, not the account it came from.
+3. A front end that is to send a secret other than the code at setup, or a
+   command whose reply leaves the machine other than those of point 2, is a
+   question for the designer first.
+
+**What the person hands on from what a front end shows** (point 2), besides the
+enrolment request of a setup:
+
+- **A public key line for a server or a forge**, as `pledge keys list` prints
+  it and the app copies it. A key of the program's own in its place is a login
+  as the person on that server until the line is removed there, and on a forge
+  signatures shown as the person's. pledge never sees that key.
+- **A block of the four lower keys for an administrator**, made with `pledge
+  keys create` and printed by `pledge keys list`. No code and no tag covers
+  it: what the site takes rests on how the administrator received it. A false
+  block gives the program an approval, a delegation and a connection key under
+  the person's name, outside key hardware.
+- **A fingerprint compared in person**, as for preserve's bound key. It gives
+  the program nothing beyond what the setup gives: the program that shows the
+  fingerprint wrote the request too, so the two agree.
+
+No check on the socket closes this: each of these passes through the person's
+account on its way off the machine (the terminal, the pasteboard, a file, the
+person's mail). The `IdentityAgent` line `pledge setup` prints also takes its
+path from the answer; it stays on the machine, where such a program can write
+`~/.ssh/config` itself (point 1).
+
 **What `control.sock` gives an app**, against the ten requirements of the ADR
 `mac-apps-from-atticus-behind-the-sockets`:
 
@@ -1015,7 +1064,7 @@ form; its SwiftUI views have never been compiled and nothing of it has run on a 
 package has it as `/Applications/pledge.app`, signed under `de.c-it-work.procession.pledge.app`
 with the hardened runtime and no entitlement ([`doc/mvp-install.md`](../../doc/mvp-install.md),
 section 2): built against stand-ins, never made on a Mac. Like the command line it does not check who answers
-on `control.sock`.
+on `control.sock` (above, "Who answers on `control.sock`").
 
 **`backup.target`**, no arguments: where this person's Mac backs up, as the last setup from a
 bundle with `backup` kept it (ADR `a-mac-gets-its-backup-target-from-the-site-bundle`): `site`,

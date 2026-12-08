@@ -356,6 +356,11 @@ where it does not.
 
 **A person's keys**, made in the machine's key hardware. pledge prints their
 public parts as one block; an administrator enters it in the site project.
+What the administrator relies on there: a setup or a passed-on key is as safe
+as the person's account at that moment, since a program of that account can put
+keys of its own in their place, and neither the one-time code's tag nor a
+comparison in person shows it
+(`crates/p-ledge/SPEC.md`, section 7, "Who answers on `control.sock`").
 
 | Key | Presence check | Signs |
 |---|---|---|
