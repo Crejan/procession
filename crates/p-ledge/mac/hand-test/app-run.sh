@@ -20,7 +20,8 @@
 # The steps ($W is this run's directory; the pledge's state and sockets are $W/state and $W/run):
 #    1  the checkout's commit, tracked files unchanged
 #    2  swift build of mac/apps and cargo build of pledge; the app's bundle in $W
-#    3  front-checks against a pledge of its own: no failure, nothing skipped
+#    3  front-checks against a pledge of its own: no failure, nothing skipped but the checks of preserve, which a Mac's
+#       front-checks never runs
 #    4  the pledge of this run, with a shared key, a delegation and two blocked programs
 #    5  the app starts: the key symbol in the menu bar and its menu, the window, no icon in the Dock        (eyes)
 #    6  the four panes show what that pledge holds                                                          (eyes)
@@ -313,7 +314,9 @@ s_3() {
   begin 3 "the checks of the front ends against a pledge of their own"
   run "TMPDIR='$W' '$BIN/front-checks' --pledge '$W/bin/pledge'"
   [ "$RC" = 0 ] && grep -q ' 0 failures$' "$W/out" || differ "front-checks failed (exit $RC): $(grep -E '^FAIL|failures$' "$W/out" | tail -n 3 | tr '\n' ' ')"
-  ! grep -q '^SKIPPED' "$W/out" || differ "front-checks skipped something"
+  # On a Mac front-checks always says that it does not run the checks against preserve; only that line may stand.
+  grep '^SKIPPED' "$W/out" | grep -vxF "SKIPPED the checks against a real preserve serve: a Mac's preserve takes no local target" > "$W/skipped"
+  [ ! -s "$W/skipped" ] || differ "front-checks skipped something: $(head -n 1 "$W/skipped")"
   finish
 }
 s_4() {

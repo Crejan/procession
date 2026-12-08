@@ -46,6 +46,8 @@ stub front-checks <<'S'
 #!/bin/sh
 [ "$1" = --pledge ] && [ -x "$2" ] || exit 2
 if [ -e "$STUBS/skips" ]; then echo "SKIPPED the checks against a real pledge serve"; fi
+# As a Mac's front-checks always says.
+echo "SKIPPED the checks against a real preserve serve: a Mac's preserve takes no local target"
 echo "2 checks, 0 failures"
 S
 stub cargo <<S
