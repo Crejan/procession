@@ -46,6 +46,8 @@ same "the apps are the same in package.sh, build-mac.sh and sign-mac.sh" "$(sed 
 same "and uninstall.sh removes those" "\"$(sed -n 's/^for app in \(.*\); do$/\1/p' "$HERE/../../../crates/p-ledge/mac/package/uninstall.sh")\"" "$(sed -n 's/^APPS=//p' "$SIGN")"
 check "pledge's app's identifier is the one control.sock's rules name" grep -qF 'PLEDGE_APP: &str = "de.c-it-work.procession.pledge.app";' "$HERE/../../../crates/p-ledge/src/control_rules.rs"
 check "and the one its Info.plist names" grep -qF '<string>de.c-it-work.procession.pledge.app</string>' "$HERE/../../../mac/apps/bundle/pledge.plist"
+check "preserve's app's identifier is the one control.sock's rules name" grep -qF 'PRESERVE_APP: &str = "de.c-it-work.procession.preserve.app";' "$HERE/../../../crates/p-ledge/src/control_rules.rs"
+check "and the one its Info.plist names" grep -qF '<string>de.c-it-work.procession.preserve.app</string>' "$HERE/../../../mac/apps/bundle/preserve.plist"
 same "the directory the package fixes" "$(sed -n 's/^MAC_LIBEXEC=//p' "$PKGSH")" "$(sed -n 's/^LIBEXEC=//p' "$SIGN")"
 same "the holder's program in its bundle" "$(sed -n 's/^MAC_HOLDER_PROGRAM=[$]MAC_LIBEXEC//p' "$PKGSH")" "$(sed -n 's/^HOLDER_PROGRAM=[$]LIBEXEC//p' "$SIGN")"
 same "the dialog's place" "$(sed -n 's/^MAC_DIALOG=[$]MAC_LIBEXEC//p' "$PKGSH")" /pledge-dialog
@@ -407,6 +409,7 @@ $PROGRAM
 $PROGRAM
 $BUNDLE
 $BUNDLE
+$BUNDLE
 pledge --version
 pkgbuild
 pkgutil
@@ -428,12 +431,13 @@ has "the scripts of the package are the two that load and end the services" "$S/
 same "and they are the two" "$(tr '\n' ' ' < "$S/scripts")" "postinstall preinstall "
 APP_IN=./usr/local/libexec/pledge/pledge-key-holder.app
 OWN=./Applications/pledge.app
+PRE=./Applications/preserve.app
 PRESERVE_HELPER_ID=de.c-it-work.procession.preserve.helper
-same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the four property lists of the agents and the one of the helper's daemon, pledge's app in /Applications (whose directory keeps the mode a Mac has), and nothing else" \
+same "the payload: the three programs in /usr/local/bin, the key holder, the dialog and the removal in /usr/local/libexec/pledge, the snapshot helper in /usr/local/libexec/preserve, the four property lists of the agents and the one of the helper's daemon, the two apps in /Applications (whose directory keeps the mode a Mac has), and nothing else" \
   "$(tr '\n' ';' < "$S/payload")" \
-  "755 .;775 ./Applications;755 $OWN;755 $OWN/Contents;644 $OWN/Contents/Info.plist;755 $OWN/Contents/MacOS;755 $OWN/Contents/MacOS/pledge-app;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;644 ./Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist;755 ./Library/LaunchDaemons;644 ./Library/LaunchDaemons/$PRESERVE_HELPER_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;755 ./usr/local/libexec/preserve;755 ./usr/local/libexec/preserve/preserve-helper;"
+  "755 .;775 ./Applications;755 $OWN;755 $OWN/Contents;644 $OWN/Contents/Info.plist;755 $OWN/Contents/MacOS;755 $OWN/Contents/MacOS/pledge-app;755 $PRE;755 $PRE/Contents;644 $PRE/Contents/Info.plist;755 $PRE/Contents/MacOS;755 $PRE/Contents/MacOS/preserve-app;755 ./Library;755 ./Library/LaunchAgents;644 ./Library/LaunchAgents/$HOLDER_ID.asking.plist;644 ./Library/LaunchAgents/$HOLDER_ID.automatic.plist;644 ./Library/LaunchAgents/$SERVE_ID.plist;644 ./Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist;755 ./Library/LaunchDaemons;644 ./Library/LaunchDaemons/$PRESERVE_HELPER_ID.plist;755 ./usr;755 ./usr/local;755 ./usr/local/bin;755 ./usr/local/bin/pact;755 ./usr/local/bin/pledge;755 ./usr/local/bin/preserve;755 ./usr/local/libexec;755 ./usr/local/libexec/pledge;755 ./usr/local/libexec/pledge/pledge-dialog;755 $APP_IN;755 $APP_IN/Contents;644 $APP_IN/Contents/Info.plist;755 $APP_IN/Contents/MacOS;755 $APP_IN/Contents/MacOS/pledge-key-holder;644 $APP_IN/Contents/embedded.provisionprofile;755 ./usr/local/libexec/pledge/uninstall.sh;755 ./usr/local/libexec/preserve;755 ./usr/local/libexec/preserve/preserve-helper;"
 same "the programs in the package are the signed copies" "$(tr '\n' ';' < "$S/payload-signed")" \
-  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;# signed as de.c-it-work.procession.preserve.helper;# signed as de.c-it-work.procession.pledge.app;"
+  "# signed as de.c-it-work.procession.pledge;# signed as de.c-it-work.procession.pact;# signed as de.c-it-work.procession.preserve;# signed as de.c-it-work.procession.dialog;# signed as de.c-it-work.procession.preserve.helper;# signed as de.c-it-work.procession.pledge.app;# signed as de.c-it-work.procession.preserve.app;"
 has "the dialog program is signed under its own identifier, hardened runtime, timestamp" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.dialog] [--sign] [$APP_HASH] [$W/signed/pledge-dialog]"
 has "the key holder's bundle is signed under the holder identifier with the entitlements the archive holds" "$S/calls" \
@@ -444,9 +448,14 @@ has "what the signed bundle carries is asked of the signature" "$S/calls" "codes
 has "pledge's app is signed as a bundle under its fixed identifier, hardened runtime, timestamp, and with no entitlements given" "$S/calls" \
   "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.pledge.app] [--sign] [$APP_HASH] [$W/signed/pledge.app]"
 has "what the signed app carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/pledge.app]"
+# mac_package_signs_preserves_app_under_its_fixed_identifier_with_nothing_that_lets_code_in: the next two checks, and below
+# preserve's app that carries an entitlement and preserve's app under another identifier.
+has "preserve's app is signed as a bundle under its fixed identifier, hardened runtime, timestamp, and with no entitlements given" "$S/calls" \
+  "codesign [--force] [--options] [runtime] [--timestamp] [--identifier] [de.c-it-work.procession.preserve.app] [--sign] [$APP_HASH] [$W/signed/preserve.app]"
+has "what preserve's signed app carries is asked of the signature" "$S/calls" "codesign [--display] [--entitlements] [:-] [$W/signed/preserve.app]"
 same "no bundle of the package is relocatable" \
   "$(grep -c '<key>BundleIsRelocatable</key><false/>' "$S/components") $(sed -n 's|^<key>RootRelativeBundlePath</key><string>\(.*\)</string>$|\1|p' "$S/components" | tr '\n' ' ')" \
-  "2 usr/local/libexec/pledge/pledge-key-holder.app Applications/pledge.app "
+  "3 usr/local/libexec/pledge/pledge-key-holder.app Applications/pledge.app Applications/preserve.app "
 has "the profile read is the file given, through security" "$S/calls" "security [cms] [-D] [-i] [$HP]"
 has "the notary: the profile's name as one argument, --wait, JSON" "$S/calls" \
   "xcrun [notarytool] [submit] [$PKG] [--keychain-profile] [$PROFILE] [--wait] [--output-format] [json]"
@@ -569,6 +578,11 @@ stopped "a signed app that carries an entitlement" "the signed pledge.app carrie
 hasnot "a signed app with an entitlement: no package is made" "$S/calls" "pkgbuild "
 signable; built "$B" FAKE_APP=otherid; publish
 stopped "an app under another identifier" "does not name the identifier de.c-it-work.procession.pledge.app"; unsigned "another identifier of the app: nothing is signed"
+signable; publish FAKE_SIGNED_ENT=preserveapp
+stopped "preserve's signed app that carries an entitlement" "the signed preserve.app carries entitlements"
+hasnot "preserve's app with an entitlement: no package is made" "$S/calls" "pkgbuild "
+signable; built "$B" FAKE_APP=otherid-preserve; publish
+stopped "preserve's app under another identifier" "does not name the identifier de.c-it-work.procession.preserve.app"; unsigned "another identifier of preserve's app: nothing is signed"
 signable; built "$B" FAKE_APP=more; publish
 stopped "an app's bundle that holds more than its list and its program" "holds something else"; unsigned "more in the bundle: nothing is signed"
 

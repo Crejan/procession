@@ -71,6 +71,8 @@ prepare() {
   : > "$MODEL/libexec/pledge/uninstall.sh"
   mkdir -p "$MODEL/Applications/pledge.app/Contents" "$MODEL/Applications/other.app" || exit 2
   echo de.c-it-work.procession.pledge.app > "$MODEL/Applications/pledge.app/Contents/Info.plist"
+  mkdir -p "$MODEL/Applications/preserve.app/Contents" || exit 2
+  echo de.c-it-work.procession.preserve.app > "$MODEL/Applications/preserve.app/Contents/Info.plist"
   export MODEL
 }
 # script NAME: a copy of the package's script with the system's paths moved into the model.
@@ -118,10 +120,13 @@ same "removes all four property lists" "$(ls "$MODEL/LaunchAgents" | wc -l | tr 
 same "removes the snapshot helper, its property list and its directory" "$(ls "$MODEL/LaunchDaemons" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/preserve" ] && echo there || echo gone)" "0 gone"
 same "removes the programs and the holder and the dialog, and the directory of pledge" "$(ls "$MODEL/bin" | wc -l | tr -d ' ') $([ -e "$MODEL/libexec/pledge" ] && echo there || echo gone)" "0 gone"
 grep -q "pledge package: removed" "$MODEL/out" && ok "it says that the package is removed" || bad "no line that the package is removed"
-# uninstall_removes_only_pledges_own_app: the next two checks.
-same "removes pledge's app and nothing else of Applications" "$(ls "$MODEL/Applications" | tr '\n' ' ')" "other.app "
+# uninstall_removes_only_pledges_own_app: the next two checks. uninstall_removes_only_preserves_own_app: the first of them
+# and the third.
+same "removes the two apps and nothing else of Applications" "$(ls "$MODEL/Applications" | tr '\n' ' ')" "other.app "
 prepare; echo org.example.other > "$MODEL/Applications/pledge.app/Contents/Info.plist"; run uninstall.sh
 same "a pledge.app that is another's stays, and the removal goes on" "$RC $(ls "$MODEL/Applications" | tr '\n' ' ')" "0 other.app pledge.app "
+prepare; echo org.example.other > "$MODEL/Applications/preserve.app/Contents/Info.plist"; run uninstall.sh
+same "a preserve.app that is another's stays, and the removal goes on" "$RC $(ls "$MODEL/Applications" | tr '\n' ' ')" "0 other.app preserve.app "
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run uninstall.sh
 same "with nobody at the console the property lists still go and nothing of a person is ended" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') [$(calls | tr ';' '\n' | grep 'bootout gui')]" "0 0 []"
 unset CONSOLE_USER

@@ -64,7 +64,7 @@ PRESERVE_SERVE_ID=$IDENTIFIERS.preserve.serve
 PRESERVE_PROGRAM=/usr/local/bin/preserve
 # The apps (ci/package/package.sh: MAC_APPS): the bundle apps/<name>.app of the archive, signed under
 # de.c-it-work.procession.<name>.app (crates/p-ledge/src/control_rules.rs names the two), installed in /Applications.
-APPS="pledge"
+APPS="pledge preserve"
 APP_MINIMUM_MACOS=13.0
 WORKFLOW=.github/workflows/release.yml
 

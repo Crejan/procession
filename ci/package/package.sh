@@ -56,7 +56,7 @@ MAC_PRESERVE_PROGRAM=/usr/local/bin/preserve
 # The Mac apps a release carries, by name (mac/apps): the product <name>-app, the bundle apps/<name>.app in the archive under
 # the identifier de.c-it-work.procession.<name>.app (sign-mac.sh has the same list; ci/package/tests/run-tests.sh checks it).
 # An app joins with its name here and in sign-mac.sh, uninstall.sh and mac/apps/bundle/<name>.plist.
-MAC_APPS="pledge"
+MAC_APPS="pledge preserve"
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 

@@ -36,8 +36,10 @@
 #   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
 #   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
 #   FAKE_SIGNED_ENT=app      codesign shows an entitlement on what it signed without any
-#   FAKE_APP=otherid         the Info.plist of its app names another identifier
-#   FAKE_APP=more            its app's bundle holds one file more
+#   FAKE_SIGNED_ENT=preserveapp  the same, on preserve's app alone
+#   FAKE_APP=otherid         the Info.plist of pledge's app names another identifier
+#   FAKE_APP=otherid-preserve  the same of preserve's app
+#   FAKE_APP=more            the bundle of pledge's app holds one file more
 #   FAKE_AGENT=other         the property list of the asking agent names another program
 #   FAKE_AGENT=serveother    the property list of pledge serve's agent names another program
 #   FAKE_AGENT=serveargs     the property list of pledge serve's agent gives the program one more argument
@@ -98,7 +100,9 @@ case "$TOOL" in
       [ -f "$sig" ] || exit 1
       if [ ! -f "$FAKE_STATE/ent.${file##*/}" ]; then
         # What was signed without entitlements shows none.
-        if [ "${FAKE_SIGNED_ENT:-}" = app ]; then echo '<dict><key>com.apple.security.get-task-allow</key><true/></dict>'; fi
+        if [ "${FAKE_SIGNED_ENT:-}" = app ] || { [ "${FAKE_SIGNED_ENT:-}" = preserveapp ] && [ "${file##*/}" = preserve.app ]; }; then
+          echo '<dict><key>com.apple.security.get-task-allow</key><true/></dict>'
+        fi
         exit 0
       fi
       if [ "${FAKE_SIGNED_ENT:-}" = extra ]; then
@@ -118,7 +122,7 @@ case "$TOOL" in
     root=$(after --root "$@"); out=$(last "$@")
     ( cd "$root" && find . -exec stat -f '%Lp %N' {} + | LC_ALL=C sort -k 2 ) > "$FAKE_STATE/payload"
     cp "$(after --component-plist "$@")" "$FAKE_STATE/components" || exit 1
-    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog usr/local/libexec/preserve/preserve-helper Applications/pledge.app/Contents/MacOS/pledge-app; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
+    for f in usr/local/bin/pledge usr/local/bin/pact usr/local/bin/preserve usr/local/libexec/pledge/pledge-dialog usr/local/libexec/preserve/preserve-helper Applications/pledge.app/Contents/MacOS/pledge-app Applications/preserve.app/Contents/MacOS/preserve-app; do tail -n 1 "$root/$f"; done > "$FAKE_STATE/payload-signed"
     ls "$(after --scripts "$@")" > "$FAKE_STATE/scripts"
     { echo "name=$(after --sign "$@")"; if has --timestamp "$@"; then echo stamp; fi; } > "$FAKE_STATE/pkg"
     { echo "a package"; cat "$root"/usr/local/bin/*; } > "$out" ;;
@@ -298,21 +302,25 @@ AGENT
 </plist>
 DAEMON
       for f in preinstall postinstall uninstall.sh; do printf '#!/bin/sh\necho %s\n' "$f" > "$work/$name/package/$f"; chmod 0755 "$work/$name/package/$f"; done
-      # pledge's app, as bundle.sh lays it out.
-      app_id=de.c-it-work.procession.pledge.app; [ "${FAKE_APP:-}" = otherid ] && app_id=org.example.app
-      mkdir -p "$work/$name/apps/pledge.app/Contents/MacOS" || exit 1
-      cat > "$work/$name/apps/pledge.app/Contents/Info.plist" <<APP
+      # The two apps, as bundle.sh lays them out.
+      for app in pledge preserve; do
+        app_id=de.c-it-work.procession.$app.app
+        if [ "$app" = pledge ] && [ "${FAKE_APP:-}" = otherid ]; then app_id=org.example.app; fi
+        if [ "$app" = preserve ] && [ "${FAKE_APP:-}" = otherid-preserve ]; then app_id=org.example.app; fi
+        mkdir -p "$work/$name/apps/$app.app/Contents/MacOS" || exit 1
+        cat > "$work/$name/apps/$app.app/Contents/Info.plist" <<APP
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 <key>CFBundleIdentifier</key><string>$app_id</string>
-<key>CFBundleExecutable</key><string>pledge-app</string>
+<key>CFBundleExecutable</key><string>$app-app</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict>
 </plist>
 APP
-      printf '#!/bin/sh\necho app\n' > "$work/$name/apps/pledge.app/Contents/MacOS/pledge-app"; chmod 0755 "$work/$name/apps/pledge.app/Contents/MacOS/pledge-app"
+        printf '#!/bin/sh\necho app\n' > "$work/$name/apps/$app.app/Contents/MacOS/$app-app"; chmod 0755 "$work/$name/apps/$app.app/Contents/MacOS/$app-app"
+      done
       [ "${FAKE_APP:-}" != more ] || echo more > "$work/$name/apps/pledge.app/Contents/more"
     fi
     ( cd "$work/$name" && find BUILD-INFO apps bin libexec package -type f 2> /dev/null | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS ) || exit 1

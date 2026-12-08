@@ -54,7 +54,7 @@ done
 rm -rf "$LIBEXEC/pledge-key-holder.app" "$LIBEXEC/pledge-dialog" || { echo "STOP: cannot remove the key holder and the dialog" >&2; exit 1; }
 rm -f /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve || { echo "STOP: cannot remove the programs" >&2; exit 1; }
 # The apps (ci/package/package.sh: MAC_APPS). /Applications is not the package's: only a bundle that says it is the app goes.
-for app in pledge; do
+for app in pledge preserve; do
   bundle=/Applications/$app.app
   [ -e "$bundle" ] || continue
   is=$(plutil -extract CFBundleIdentifier raw -o - "$bundle/Contents/Info.plist" 2> /dev/null)

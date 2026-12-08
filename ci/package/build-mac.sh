@@ -44,7 +44,7 @@ export LC_ALL
 
 PROGRAMS="pledge pact preserve"
 # The apps the archive holds (package.sh: MAC_APPS).
-APPS="pledge"
+APPS="pledge preserve"
 WORKFLOW=.github/workflows/release.yml
 XCODE_APP=/Applications/Xcode.app/Contents/Developer
 
