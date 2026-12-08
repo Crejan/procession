@@ -23,9 +23,18 @@
 #   8. the digests, and the line for a site that pins the unsigned archive
 #   9. only with --publish: the release mac-unsigned-TAG with the archive, the wheel and a SHA256SUMS of their two lines
 # ci/package/sign-mac.sh takes the archive from out. The archive has no attestation: it is the operator's own build.
+#
+# --compile-only COMMIT is for ci/package/release.sh, before a tag exists: whether this Mac's compiler takes what the
+# steps 5 and 6 build. TAG is then the name the release will have. The same steps, but: step 2 is left out (nothing is asked
+# of GitHub); the work directory is ~/procession-archives/TAG/mac-compile, and what an earlier such run left there is removed; the
+# clone is of COMMIT, and TAG is set in the clone only, which pushes nothing; step 5 builds the test programs and runs
+# none (cargo test --no-run); it ends after step 6, publishes nothing and removes the clone and what step 6 made, so that
+# only the logs stay. Its build tree is ~/procession-archives/TAG/target, which stays: a later run for TAG builds there too
+# (it says so), and does not compile the dependencies a second time.
 # The release is not TAG-mac-unsigned: a tag release-* would start .github/workflows/release.yml.
 # Xcode: DEVELOPER_DIR of the environment if it is set; else /Applications/Xcode.app/Contents/Developer if it is there, given
-# to the build only. xcode-select -s is never run. cargo keeps its own caches; the build's target directory is in the clone.
+# to the build only. xcode-select -s is never run. cargo keeps its own caches; the build's target directory is in the clone,
+# or ~/procession-archives/TAG/target where --compile-only left one.
 # The temporary directory (mode 0700) is the TMPDIR of the builds and the tests, which get nothing on standard input: tests
 # bind Unix sockets under TMPDIR, and the one of a person's session on a Mac is too long for that. It is removed when the
 # run ends, at a STOP too. A run that stops before step 4 takes its work directory away again: the next start finds none.
@@ -75,6 +84,7 @@ trap tidy EXIT
 usage() {
   cat <<USAGE
 usage: sh ci/package/build-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--holder-profile PATH] [--skip-test NAME]... [--publish]
+       sh ci/package/build-mac.sh TAG --compile-only COMMIT      (what ci/package/release.sh runs before a tag exists)
 Without an option for it, each value is found:
   TAG                the release to build for: the one tag release-* on the checked-out commit. It is pushed, and its
                      release has the Linux archive
@@ -88,13 +98,16 @@ Without an option for it, each value is found:
   --skip-test NAME   leave the test of that full name out of the workspace tests: one that cannot run on this Mac; may be
                      given more than once
   --publish          publish the archive and the wheel as the release mac-unsigned-TAG; without it nothing is published
+  --compile-only COMMIT
+                     only compile what the build of COMMIT would build as the release TAG; no tag, no release and no
+                     archive is needed or made
   -h, --help         this text
 The environment: DEVELOPER_DIR names Xcode's Developer directory, if it is not /Applications/Xcode.app/Contents/Developer.
 USAGE
 }
 
-# step N WORDS
-step() { echo "== $1. $2"; }
+# step N WORDS. A --compile-only run is a part of a step of release.sh, which numbers its own.
+step() { if [ -z "$COMPILE" ]; then echo "== $1. $2"; else echo "   -- build-mac.sh $1. $2"; fi; }
 
 # ref_of TAG: sets REF_TYPE and REF_SHA to what that tag of the repository points to; both empty if there is no such tag.
 ref_of() {
@@ -139,7 +152,7 @@ build() {
 }
 
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP=''
+TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP='' COMPILE=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
@@ -150,11 +163,21 @@ while [ "$#" -gt 0 ]; do
     --team) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
     --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
+    --compile-only)
+      [ "$#" -ge 2 ] || stop "--compile-only needs a commit"
+      case "$2" in ''|*[!0-9a-f]*) stop "--compile-only takes a commit's 40 characters" ;; esac
+      [ "${#2}" = 40 ] || stop "--compile-only takes a commit's 40 characters"
+      COMPILE=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
     *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
   esac
 done
+if [ -n "$COMPILE" ]; then
+  [ -n "$TAG" ] || stop "--compile-only needs TAG, the name the release will have"
+  [ "$PUBLISH" = 0 ] && [ -z "$SKIP" ] || stop "--compile-only goes with neither --publish nor --skip-test"
+  LEFT="nothing was compiled"
+fi
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || stop "this is no Mac"
 [ "$(uname -m)" = arm64 ] || stop "this Mac is not arm64, and the archive is for arm64"
@@ -193,7 +216,13 @@ UNSIGNED=mac-unsigned-$TAG
 
 # -- 1. the work directory ---------------------------------------------------------------------------------------------------
 WORK=$HOME/procession-archives/$TAG/mac-build
+KEPT_TARGET=$HOME/procession-archives/$TAG/target
 step 1 "the work directory"
+if [ -n "$COMPILE" ]; then
+  WORK=$HOME/procession-archives/$TAG/mac-compile
+  # Only --compile-only makes a directory of this name, and nothing in it is more than a clone and logs.
+  if [ -d "$WORK" ] && [ ! -L "$WORK" ]; then rm -rf "${WORK:?}" || stop "cannot remove $WORK of an earlier run"; fi
+fi
 if [ -L "$WORK" ] || [ -e "$WORK" ]; then
   if [ -L "$WORK" ] || [ ! -d "$WORK" ]; then stop "$WORK is not a directory"; fi
   [ -z "$(ls -A "$WORK")" ] || stop "$WORK is not empty (an earlier run?): move it away, then start again: $(away "$WORK")"
@@ -211,6 +240,13 @@ WHEELS=$WORK/wheel
 chmod 0700 "$WORK" || stop "cannot set the mode of $WORK"
 mkdir "$LOG" "$WORK/fetched" "$OUT" "$WHEELS" "$WORK/unpacked" || stop "cannot write in $WORK"
 CARGO_TARGET_DIR=$SRC/target
+if [ -n "$COMPILE" ]; then
+  mkdir -p "$KEPT_TARGET" || stop "cannot make $KEPT_TARGET"
+  CARGO_TARGET_DIR=$KEPT_TARGET
+elif [ -d "$KEPT_TARGET" ] && [ ! -L "$KEPT_TARGET" ]; then
+  CARGO_TARGET_DIR=$KEPT_TARGET
+  echo "   the build tree that the compile before the tag left: $KEPT_TARGET"
+fi
 export CARGO_TARGET_DIR
 # A short name: the tests bind Unix sockets below it, and a socket's path has about 100 bytes.
 TMP=$(mktemp -d /tmp/pb.XXXXXX 2> "$LOG/mktemp") || { TMP=''; stop_with "$LOG/mktemp" "cannot make a temporary directory under /tmp"; }
@@ -224,6 +260,9 @@ echo "   $WORK"
 echo "   $TMP: the TMPDIR of the builds and the tests, removed when this run ends"
 
 # -- 2. the tag --------------------------------------------------------------------------------------------------------------
+if [ -n "$COMPILE" ]; then
+  COMMIT=$(git -C "$TOP" rev-parse --verify --quiet "$COMPILE^{commit}" 2> /dev/null) || stop "the checkout $TOP has no commit $COMPILE"
+else
 LEFT="the tag and its release are not checked; nothing was built or published"
 step 2 "the tag $TAG: here, on GitHub, and its release with the Linux archive and wheel"
 [ "$PUBLISH" = 0 ] || name_is_free
@@ -261,6 +300,7 @@ awk -v want="$LINUX" -v wheel="$LINUX_WHEEL" \
   "$WORK/fetched/SHA256SUMS" || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG is not the two lines of $LINUX and $LINUX_WHEEL"
 echo "   commit: $COMMIT"
 echo "   release $TAG of $REPO: published, with $LINUX and $LINUX_WHEEL"
+fi
 
 # -- 3. Xcode ----------------------------------------------------------------------------------------------------------------
 LEFT="nothing was built or published"
@@ -282,11 +322,20 @@ echo "   $(sed -n 1p "$LOG/swift")"
 
 # -- 4. the clone ------------------------------------------------------------------------------------------------------------
 LEFT="there is no clone of the tag; nothing was built or published"
-step 4 "a clone of the tag, from $TOP"
+if [ -z "$COMPILE" ]; then step 4 "a clone of the tag, from $TOP"; else step 4 "a clone of the commit, from $TOP"; fi
 # From here on the work directory stays, with its logs.
 NEW=''
-git -c advice.detachedHead=false clone --quiet --no-local --single-branch --branch "$TAG" "$TOP" "$SRC" > "$LOG/clone" 2>&1 < /dev/null \
-  || stop_with "$LOG/clone" "git cannot clone the tag $TAG from $TOP"
+if [ -z "$COMPILE" ]; then
+  git -c advice.detachedHead=false clone --quiet --no-local --single-branch --branch "$TAG" "$TOP" "$SRC" > "$LOG/clone" 2>&1 < /dev/null \
+    || stop_with "$LOG/clone" "git cannot clone the tag $TAG from $TOP"
+else
+  # The tag is the clone's own: package.sh builds a release only of a commit that has its tag. A tag of that name that the
+  # checkout has comes with the clone, and the check below holds it to the commit.
+  { git clone --quiet --no-local --no-checkout "$TOP" "$SRC" \
+      && git -C "$SRC" -c advice.detachedHead=false checkout --quiet --detach "$COMMIT" \
+      && { git -C "$SRC" rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null || git -C "$SRC" -c tag.gpgSign=false tag "$TAG" "$COMMIT"; }
+  } > "$LOG/clone" 2>&1 < /dev/null || stop_with "$LOG/clone" "git cannot clone the commit $COMMIT from $TOP"
+fi
 AT=$(git -C "$SRC" rev-parse --verify --quiet HEAD 2> /dev/null) || stop "the clone has no commit"
 [ "$AT" = "$COMMIT" ] || stop "the clone is at $AT, not at the commit of $TAG ($COMMIT)"
 AT=$(git -C "$SRC" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2> /dev/null) || stop "the clone has no tag $TAG"
@@ -299,7 +348,12 @@ echo "   $SRC: at $COMMIT, no file changed"
 
 # -- 5. the tests ------------------------------------------------------------------------------------------------------------
 LEFT="the workspace tests have not passed; there is no archive, and nothing was published"
-step 5 "in the clone: cargo fetch --locked, then the workspace tests (they take a while)"
+if [ -z "$COMPILE" ]; then
+  step 5 "in the clone: cargo fetch --locked, then the workspace tests (they take a while)"
+else
+  LEFT="the compile did not pass"
+  step 5 "in the clone: cargo fetch --locked, then the test programs are built, none is run"
+fi
 RUST=$(sed -n 's/^RUST=//p' "$SRC/ci/linux/run.sh" 2> /dev/null)
 case "$RUST" in ''|*[!0-9.]*) stop "ci/linux/run.sh of $TAG names no Rust version as RUST=x.y.z" ;; esac
 ( cd "$SRC" && tools rustc --version ) > "$LOG/rustc" 2>&1 < /dev/null || stop_with "$LOG/rustc" "rustc does not say its version"
@@ -318,20 +372,32 @@ if [ -n "$SKIP" ]; then
   set -- -- --exact
   for t in $SKIP; do set -- "$@" --skip "$t"; done
 fi
-build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
-  || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
+if [ -z "$COMPILE" ]; then
+  build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
+    || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
+else
+  build test cargo test --workspace --locked --offline --no-run \
+    || stop "the test programs of the workspace did not compile; what cargo printed: $LOG/test"
+fi
 
 # -- 6. the archive ----------------------------------------------------------------------------------------------------------
-LEFT="there is no archive, and nothing was published"
+[ -n "$COMPILE" ] || LEFT="there is no archive, and nothing was published"
 step 6 "in the clone: package.sh, then wheel.sh"
 build package sh ci/package/package.sh --offline --release "$TAG" --team "$TEAM" --holder-profile "$HOLDER_PROFILE" --out "$OUT" \
   || stop "package.sh did not make the archive; what it printed: $LOG/package"
-LEFT="there is no wheel; the archive in $OUT is not checked: it is not to be used; nothing was published"
+[ -n "$COMPILE" ] || LEFT="there is no wheel; the archive in $OUT is not checked: it is not to be used; nothing was published"
 build maturin sh ci/package/wheel.sh --fetch "$SRC/target/maturin" \
   || stop "wheel.sh could not get maturin; what it printed: $LOG/maturin"
 # Not into out: sign-mac.sh takes the archive from there, with a SHA256SUMS of its one line.
 build wheel sh ci/package/wheel.sh --offline --maturin "$SRC/target/maturin/bin/maturin" --out "$WHEELS" \
   || stop "wheel.sh did not make the wheel; what it printed: $LOG/wheel"
+
+if [ -n "$COMPILE" ]; then
+  rm -rf "${SRC:?}" "${OUT:?}" "${WHEELS:?}" "${WORK:?}/unpacked" "${WORK:?}/fetched" || echo "$WORK holds more than its logs: rm -rf '$WORK'" >&2
+  echo "compiled: what the build of $COMMIT as the release $TAG builds. Nothing was tagged, published or kept but the logs in"
+  echo "   $LOG and the build tree $KEPT_TARGET"
+  exit 0
+fi
 
 # -- 7. what came out --------------------------------------------------------------------------------------------------------
 LEFT="the archive in $OUT is not checked: it is not to be used; nothing was published"

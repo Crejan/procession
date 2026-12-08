@@ -13,6 +13,10 @@ What is here:
   `maturin` that `maturin.txt` pins ("The wheel").
 - `build-in-container.sh` makes the Linux archive and wheel in a fresh
   container ("In the container of `ci/linux`").
+- `release.sh` is the operator's way from the candidate to the published
+  release, on their Mac: it has this Mac compile what only a Mac compiles, then
+  pushes `main`, runs the workflow as a dry run, asks for the tag's name and
+  pushes the tag ("From the candidate to the release").
 - `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
   operator runs it on their Mac ("Building the Mac archive").
 - `sign-mac.sh` signs the Mac programs of that archive (and the key holder, the
@@ -24,6 +28,8 @@ What is here:
   tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
 - `ci/package/tests/scripts-test.sh`: the tests of the scripts the package runs
   as root, against a model of the system's tools.
+- `ci/package/tests/release-test.sh`: the tests of `release.sh`'s flow, against
+  stand-ins.
 
 ```
 sh ci/package/package.sh                  # the default set of this system
@@ -382,6 +388,37 @@ log keeps cargo's lines and the tests' own in order. The release workflow
 runs it with docker on x86_64; the hand recipe on the node runs it too
 (`doc/mvp-install.md`, section 4).
 
+## From the candidate to the release
+
+```
+git switch --detach agent/main && sh ci/package/release.sh
+```
+
+The operator's steps, what it prints and how a second run goes on:
+`doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
+the head of the script. Two properties hold it: a release tag is pushed only
+after a green dry run of the same commit and the typed tag name, and a fault
+that a Mac's compiler shows stops the run before any tag.
+
+The compile before the tag is `build-mac.sh TAG --compile-only COMMIT`, so that
+it runs the commands the build after the tag runs: `cargo test --no-run` of the
+workspace, `package.sh` with the release's name, `wheel.sh`. The name is set as
+a tag in that clone only. `package.sh` builds with
+`--message-format=json-render-diagnostics`: with `json` a compile error of a
+release binary shows neither file nor line. The two builds share the build tree
+`~/procession-archives/TAG/target`, so the dependencies are compiled once; the
+workspace's own crates are compiled again from the tag's clone.
+
+The tag is `release-<date>`, or `release-<date>-N` where that name is taken.
+`mac-values.sh`, `package.sh`, the hand scripts, the workflow's trigger and a
+site's pin take any name `release-*` of letters, digits and `. _ -`, so a
+suffix is nothing new to them.
+
+`sh ci/package/tests/release-test.sh` runs the flow on any system with `git` and
+`jq`, against a bare repository for GitHub and stand-ins for `gh` and the build;
+the sweep runs it as `release-script-test`. It shows nothing of GitHub, `gh` or
+a Mac: `release.sh` has not run against any of them.
+
 ## Building the Mac archive
 
 ```
@@ -404,7 +441,8 @@ builds nothing in the checkout: it clones the tag into
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
 `sh ci/package/wheel.sh --fetch` into the clone's `target/maturin` and
 `sh ci/package/wheel.sh --offline` into `~/procession-archives/TAG/mac-build/wheel`,
-with the build's target directory in the clone. The wheel is not in `out`:
+with the build's target directory in the clone, or `~/procession-archives/TAG/target` where the compile
+before the tag left one (above). The wheel is not in `out`:
 `sign-mac.sh` takes the archive from there, with a `SHA256SUMS` of its one
 line. It writes only in
 `~/procession-archives/TAG/mac-build` and in a temporary directory of its

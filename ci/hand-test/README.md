@@ -12,12 +12,14 @@ are in `crates/p-ledge/mac/hand-test/`.
 
 What only a Mac can show is gathered into one command, run on the
 Mac, in Terminal of the logged-in session, from the root of the checkout on the
-candidate, once the candidate's package is made. That is two commands before it,
-from the same directory, which find their values themselves
-(`doc/mvp-install.md`, section 2). The session finds its own values too; the key
-holder's profile it takes where the build scripts' values name it:
+candidate, once the candidate's release and package are made. That is three
+commands before it, from the same directory, which find their values themselves:
+the release (`doc/mvp-install.md`, section 4, "From a release"), then the Mac
+archive and the signed package (section 2). The session finds its own values
+too; the key holder's profile it takes where the build scripts' values name it:
 
 ```
+git switch --detach agent/main && sh ci/package/release.sh
 sh ci/package/build-mac.sh
 sh ci/package/sign-mac.sh
 ```

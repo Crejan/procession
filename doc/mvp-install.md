@@ -606,7 +606,10 @@ sh ci/package/build-mac.sh
 ```
 
 It publishes nothing, and builds nothing in the checkout: it clones the
-tag into `~/procession-archives/<tag>/mac-build/src` and builds there. The
+tag into `~/procession-archives/<tag>/mac-build/src` and builds there. Where
+`release.sh` made the release on this Mac (section 4), it builds into
+`~/procession-archives/<tag>/target`, which that left, and says so in a line
+under `== 1.`. The
 team and the profile go into the key holder it builds and the archive holds
 (`pledge-key-holder.app` with the profile in it, unsigned), beside the dialog
 program, the property lists of the launch agents and the apps of pledge and
@@ -1135,73 +1138,79 @@ comparing the output of `/usr/local/bin/page --version` with
 
 ### From a release
 
-The operator's steps, in Terminal on the Mac, in the root of the main checkout
-of procession. No value is typed into a command: the commands take the commit,
-the tag and the repository from the checkout and from `gh`. The release is of
-the newest commit of `agent/main`. In what the commands print and in the
-addresses below, `<owner>` is the GitHub owner of procession, `<tag>` is
-`release-<date>` with the day of step 3, `<commit12>` the first 12 characters
-of the commit. A step that needs the tag of an earlier one takes the newest
-release tag of the checkout, so each block also works in a new Terminal.
+The operator's way to a release is one command, in Terminal on the Mac, in the
+operator's own account, in the root of the checkout of procession (in the
+workspace checkout, `projects/procession`), after `gastown/sync --apply`
+brought `agent/main` there:
 
-1. The commit is on `main` on GitHub, the default branch: the operator
-   brings `main` up to it and pushes it.
+```
+git switch --detach agent/main && sh ci/package/release.sh
+```
 
-   ```
-   git rev-parse agent/main
-   git fetch . agent/main:main
-   git push origin main
-   ```
+The first part is there because the sync moves `agent/main` and no working
+tree: it makes the script the candidate's own. No value is typed with the
+command: the candidate is the checkout's `agent/main`, the repository the one
+the checkout's remote names, the tag `release-<date>` of today, or, where that
+name is on another commit, the next free `release-<date>-2`, `-3` and so on.
+In what is printed and below, `<owner>` is the GitHub owner of procession,
+`<tag>` the release's tag, `<commit12>` the first 12 characters of the commit.
+It needs what the build of section 2 needs, and `gh` signed in. It asks one
+question, near the end of the dry run, and on a Mac that has no values file
+yet it first asks what `build-mac.sh` would ask (section 2). How long its
+steps take is not measured; each step's line says what it took.
 
-   Expect the commit to release from the first, `<old>..<new>  agent/main ->
-   main` from the second and `<old>..<new>  main -> main` from the third, with
-   `<new>` the first characters of that commit (the third says `Everything
-   up-to-date` where GitHub has it already). The second moves `main`
-   forward only and refuses anything else; where `main` is there already it
-   prints nothing. Where `main` is the branch checked out, git refuses it
-   (`refusing to fetch into branch`): then `git merge --ff-only agent/main`
-   does the same.
-2. The dry run, which publishes nothing:
+Expect, in this order, each step ending in a line `step N: ... (<time>)`:
 
-   ```
-   gh workflow run release.yml --ref main
-   gh run watch
-   ```
+1. `the candidate`: the commit of `agent/main`, its date and subject, the
+   tag's name. It stops where tracked files are changed, or where `main`, here
+   or on GitHub, cannot move forward to the commit, and says which.
+2. `this Mac compiles what only a Mac compiles`: before anything is pushed,
+   `build-mac.sh --compile-only` builds from a clone in
+   `~/procession-archives/<tag>/mac-compile` the workspace's test programs
+   (none is run), then what the Mac archive holds (`pledge`, `pact`,
+   `preserve` with its engine, `preserve-helper`, the key holder, the dialog
+   program, the apps of pledge and preserve) and the wheel. Where one does not
+   compile, the run stops, names what failed and shows the compiler's errors
+   with file and line: nothing is pushed and no tag exists. Send the log.
+3. `main moves forward to the candidate and is pushed`.
+4. `the dry run`: the workflow `release` by hand on `main`, which publishes
+   nothing; the script finds the run itself and says its address and its
+   state. A red or cancelled run stops here with the address and the end of
+   the failing job's log: no tag.
+5. `your word for the tag`: what happens next and that it cannot be undone.
+   Type the tag's name, as shown, and press return. Anything else stops
+   without a tag.
+6. `the tag, its run and its release`: the tag is pushed, its run waited for,
+   the release's three assets checked. Then, under
+   `send these to the mayor (a site pins them; they are no secret):`, the
+   archive's line of the release's `SHA256SUMS` and the archive's address:
+   send those two lines.
+7. `the checkout, ready for build-mac.sh`: `main` is checked out, at the
+   release.
 
-   The second asks which run: the newest `release`. Expect the job
-   `build-x86_64-linux` green and `publish` skipped. A red or a waiting job:
-   stop, no tag.
-3. The tag of that commit, named by today's date, and its push:
+It ends with the next command (`sh ci/package/build-mac.sh`, section 2, "Per
+release"), the steps with their times and, as the last line, `log: ` and the
+path of the log of the whole run, in `~/procession-archives/release-logs/`.
+A run that stops says `STOP:` with the cause and `NOT DONE:` with what is and
+is not on GitHub. The same command again goes on where it stopped: what is
+there already (the compile of that commit, `main` on GitHub, a green dry run,
+the tag, the release) is looked at first and said as `already`. After the tag
+is on GitHub a failed run of the tag is not started again by the script: it
+prints the commands that do (`gh run rerun`, and for a draft left behind
+`gh release delete`, which asks). A new commit on `agent/main` is a new
+candidate.
 
-   ```
-   TAG=release-$(date +%Y-%m-%d)
-   git tag "$TAG" main && git push origin "$TAG"
-   gh run watch
-   ```
+The compile leaves its build tree in `~/procession-archives/<tag>/target`,
+which `build-mac.sh` of the same release then uses; it is large, and
+`rm -rf ~/procession-archives/release-*/target` takes it away once the
+releases are built.
 
-   Expect `* [new tag]` from the push. `fatal: tag ... already exists` means a
-   release was made of this day already: nothing is pushed; tell the mayor.
-   Then both jobs green, then, from
-
-   ```
-   gh release view "$TAG"
-   ```
-
-   the release `<tag>` with the three assets below.
-4. The Mac archive, and the signed package of it: `build-mac.sh`, then
-   `sign-mac.sh` (section 2, "Per release"), with the release's commit checked
-   out:
-
-   ```
-   git switch --detach "$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)"
-   ```
-
-   `build-mac.sh` starts only once step 3 has published the release. After the
-   two, `git switch -` goes back to the branch of before.
-5. The digests a site pins: for the guests the archive's line of the release's
-   `SHA256SUMS` (below); for a person's Mac what step 8 of `build-mac.sh`
-   prints for the unsigned archive, or step 8 of `sign-mac.sh` for the
-   signed package (section 2, "What a site states").
+After it, the Mac archive and the signed package of it (section 2, "Per
+release"), with no git command between: `sh ci/package/build-mac.sh`, then
+`sh ci/package/sign-mac.sh`. The digests a site pins: for the guests the line
+`release.sh` printed; for a person's Mac what step 8 of `build-mac.sh` prints
+for the unsigned archive, or step 8 of `sign-mac.sh` for the signed package
+(section 2, "What a site states").
 
 The push of the tag starts the workflow `release` (the Actions tab of the
 repository on GitHub), as it is at that commit: a commit without
@@ -1268,8 +1277,8 @@ asks before it deletes):
 gh release delete "$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)"
 ```
 
-Started by hand ("Run workflow" in the Actions tab, or step 2
-above), the workflow builds and tests the Linux archive and wheel and keeps
+Started by hand ("Run workflow" in the Actions tab, or step 4 of
+`release.sh` above), the workflow builds and tests the Linux archive and wheel and keeps
 them as an artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
 by hand only when it is on the default branch.
 
@@ -2459,6 +2468,13 @@ built from (section 4).
   publishing job, the attestation, the draft and its publishing, a fetch by
   url without a credential. The four actions it uses were pinned from their
   release tags without a run.
+- `ci/package/release.sh` (section 4, "From a release") has run only against
+  stand-ins, on Linux (`ci/package/tests/release-test.sh`). Not seen: that
+  GitHub and `gh` take its calls and answer as the stand-in does (the runs of a
+  workflow by commit and event, the branch name a tag's run carries, the
+  release's fields), its compile on a Mac (`build-mac.sh --compile-only`), how
+  long any of its steps takes, and how much the shared build tree spares
+  `build-mac.sh`.
 - The Mac archive (section 2): `ci/package/build-mac.sh` has not run, only
   its tests against stand-ins that model neither GitHub, Xcode, cargo nor
   `package.sh`. `package.sh` has not run on a Mac with a real Xcode, nor

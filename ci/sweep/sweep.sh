@@ -19,6 +19,10 @@
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
 #                        uninstall.sh against a model of the system's tools. Where a file under ci/package or
 #                        crates/p-ledge/mac/package changed.
+#   release-script-test  ci/package/tests/release-test.sh, on any system with jq: release.sh, with build-mac.sh
+#                        --compile-only under it, against a bare repository for GitHub and stand-ins for gh and the build.
+#                        Where a file under ci/package or crates/p-ledge/mac/hand-test/found.sh changed. On a Mac without
+#                        jq it says SKIPPED; elsewhere a missing jq fails it.
 #   package-mac-tests    ci/package/tests/run-tests.sh, on a Mac only: build-mac.sh and sign-mac.sh against stand-ins for
 #                        Apple's tools. Where a file under ci/package changed; elsewhere than on a Mac it says SKIPPED.
 #                        It also reads files outside ci/package (p-ledge's mac/ and some sources of p-ledge and
@@ -263,6 +267,13 @@ apps_run() {
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
 sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
+release_script_test() {
+  if [ "$(uname -s)" = Darwin ] && ! command -v jq > /dev/null 2>&1; then
+    echo "release-script-test SKIPPED: jq is not on the PATH"
+    return 0
+  fi
+  run release-script-test '^(FAIL|STOP)' sh ci/package/tests/release-test.sh
+}
 # The script stops off a Mac. It is not run over stand-ins for the Mac's own tools: such a run is no check.
 package_mac_tests() {
   system=$(uname -s)
@@ -330,6 +341,7 @@ if [ -z "$since" ]; then
   ci_linux_tests
   sweep_tests
   package_scripts_tests
+  release_script_test
   package_mac_tests
   flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
 else
@@ -343,6 +355,7 @@ else
   hand_script=
   apps=
   pkg_scripts=
+  pkg_release=
   pkg_mac=
   # --no-renames: a file moved away counts where it was, too.
   for f in $(git diff --name-only --no-renames "$since"); do
@@ -364,8 +377,9 @@ else
     esac
     case "$f" in
       *.md) ;;
-      ci/package/*) pkg_scripts=1; pkg_mac=1 ;;
+      ci/package/*) pkg_scripts=1; pkg_release=1; pkg_mac=1 ;;
       crates/p-ledge/mac/package/*) pkg_scripts=1 ;;
+      crates/p-ledge/mac/hand-test/found.sh) pkg_release=1 ;;
     esac
     case "$f" in
       *.md) docs="$docs $f" ;;
@@ -400,6 +414,7 @@ else
     [ -z "$linux_ci" ] || ci_linux_tests
     [ -z "$sweep_ci" ] || sweep_tests
     [ -z "$pkg_scripts" ] || package_scripts_tests
+    [ -z "$pkg_release" ] || release_script_test
     [ -z "$pkg_mac" ] || package_mac_tests
     flows=
     for d in $hand_dirs; do

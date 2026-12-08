@@ -324,7 +324,9 @@ INFO=$WORK/$NAME/BUILD-INFO
 for bin in $BINS; do
   spec "$bin"
   MESSAGES=$WORK/$bin.json
-  set -- build --release --locked $OFFLINE -p "$PKG" --bin "$bin" --message-format=json
+  # json-render-diagnostics: the artifacts' messages go to the file, and the compiler's errors, with file and line, to
+  # standard error as cargo always writes them. With --message-format=json they would lie in the file only.
+  set -- build --release --locked $OFFLINE -p "$PKG" --bin "$bin" --message-format=json-render-diagnostics
   [ -z "$FEATURES" ] || set -- "$@" --features "$FEATURES"
   echo "== cargo $*"
   # PROBE_BUILT_FROM: probe, page, player and pledge say which commit they were built from; given here so that it does not depend on git at build time.
