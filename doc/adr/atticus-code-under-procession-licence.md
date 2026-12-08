@@ -28,3 +28,15 @@ nothing else.
 - The licence is no longer what stops copying views; the conditions of
   `mac-apps-from-atticus-behind-the-sockets` still do, and anything that
   touches keys waits on the Mac hand checks.
+
+## Corrections
+
+- 2026-12-08: the context says the Mac front ends are to be built on
+  Atticus's SwiftUI views, and the consequences that the conditions of
+  `mac-apps-from-atticus-behind-the-sockets` are what still stops copying
+  views. Since
+  [`mac-apps-written-new-without-atticus`](mac-apps-written-new-without-atticus.md)
+  (accepted 2026-12-08, the operator's decision) both apps and their frame
+  are written new and no view is taken from Atticus. The decision is
+  unchanged: what is taken from Atticus, today from its SSH agent half into
+  pledge, is under `MIT OR Apache-2.0`.
