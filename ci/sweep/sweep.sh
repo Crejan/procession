@@ -4,7 +4,8 @@
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
-#                                          clippy and the clippy sets below, the Linux check, ci/linux's tests, the
+#                                          clippy and the clippy sets below, the Linux check, the release's test part
+#                                          on an overlay root as a fresh account (overlay-run), ci/linux's tests, the
 #                                          tests of the Mac package's scripts and every flow test of a hand script. On a
 #                                          Mac the hand session at a release candidate runs it, last and with nobody
 #                                          (ci/hand-test/session.sh, which reads the line each step prints here)
@@ -12,6 +13,15 @@
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
+#
+# The step overlay-run (the full set only, Linux only; the landing check does not run it) is ci/linux/overlay-run.sh on 4 CPUs:
+# the release's test part (the workspace tests, then the engine's) in a user and mount namespace, on an overlayfs root, as
+# the container's account builder, from a bundle of HEAD, offline. It builds the workspace from nothing in a directory of its
+# own under ~/.cache/procession-overlay-run (about 20 GB while it runs, removed at its end). One run takes 420 to 440 s on 4
+# CPUs (measured on a guest with other builders running; 630 to 650 s on 2), which fits one foreground call of under 600 s
+# only just: a caller that has to stay under that runs the script by itself, in the background, and waits for it in calls of
+# under 600 s (ci/linux/README.md, "The test part of the release, in the guest"). It needs `restic` on the PATH, like
+# reserve-engine. Elsewhere than on Linux the step says SKIPPED.
 #
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
@@ -264,6 +274,13 @@ apps_run() {
   )
 }
 
+overlay_run() {
+  if [ "$(uname -s)" != Linux ]; then
+    echo "overlay-run SKIPPED: it makes user namespaces, which this system ($(uname -s)) does not have"
+  else
+    run overlay-run '^(RESULT|STOP|RUN |log:)' sh ci/linux/overlay-run.sh --cpus 4
+  fi
+}
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
 sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
@@ -338,6 +355,7 @@ if [ -z "$since" ]; then
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
   clippy_sets
   linux_check $linux_only
+  overlay_run
   ci_linux_tests
   sweep_tests
   package_scripts_tests

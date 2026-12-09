@@ -846,5 +846,93 @@ build_of() (
 same "the_linux_archive_builds_preserve_with_its_engine" "$(build_of linux preserve)" "p-reserve engine-rustic"
 same "the_darwin_archive_builds_preserve_with_its_engine" "$(build_of darwin preserve)" "p-reserve engine-rustic"
 
+# -- overlay-run.sh: the release's test part in the guest ------------------------------------------------------------------
+echo "== overlay-run.sh"
+OVL=$CI/overlay-run.sh
+BIC=$CI/../package/build-in-container.sh
+check "overlay-run.sh --help" sh "$OVL" --help
+refuse "overlay-run.sh refuses an option it does not know" sh "$OVL" --nonsense
+refuse "overlay-run.sh refuses --cpus 0" sh "$OVL" --cpus 0
+refuse "overlay-run.sh refuses --times of a word" sh "$OVL" --times many
+refuse "overlay-run.sh refuses a commit that is none" sh "$OVL" --restic /bin/true --state "$T/ovl-state" no-such-commit-anywhere
+# cargo_tests FILE: the cargo test commands of a script, in order, one line each, without what follows `||`.
+cargo_tests() {
+  awk '
+    /^[[:space:]]*(echo|#)/ { next }
+    /cargo test/ {
+      cmd = $0
+      while (cmd ~ /\\$/) { sub(/\\$/, "", cmd); getline nxt; cmd = cmd nxt }
+      sub(/ *\|\|.*/, "", cmd); gsub(/[[:space:]]+/, " ", cmd); sub(/^ /, "", cmd)
+      print cmd
+    }' "$1"
+}
+cargo_tests "$BIC" > "$T/bic.cmds"
+cargo_tests "$OVL" > "$T/ovl.cmds"
+same "the container's script has the two test commands" "$(wc -l < "$T/bic.cmds" | tr -d ' ')" 2
+same "overlay_run_runs_the_test_commands_of_build_in_container_in_its_order" "$(cat "$T/ovl.cmds")" "$(cat "$T/bic.cmds")"
+# The verdict of a log. A green run, a run with a failed test and a crashed binary, a build error, a run cut short.
+mklog() {  # mklog FILE RUN TOTAL WORKSPACE_RC ENGINE_RC BODY
+  { [ "$2" = 1 ] && echo "overlay-run of x"; echo "==== run $2 of $3"; printf '%s\n' "$6"
+    echo "STEP workspace-tests rc=$4 seconds=61"; echo "STEP engine-tests rc=$5 seconds=7"; } >> "$1"
+}
+GOODBODY='     Running unittests src/lib.rs (target/debug/deps/p_ledge-0123abcd)
+test record::tests::fine ... ok
+test result: ok. 1 passed; 0 failed
+     Running tests/ui.rs (target/debug/deps/ui-4567ef)
+test page::skipped_here ... ok
+SKIPPED: no node
+test result: ok. 1 passed; 0 failed'
+BADBODY='     Running unittests src/lib.rs (target/debug/deps/p_ledge-0123abcd)
+test record::tests::fine ... ok
+test record::tests::a_second_serve ... FAILED
+test result: FAILED. 1 passed; 1 failed
+     Running unittests src/main.rs (target/debug/deps/pledge-89ab)
+test crashes ... ok'
+rm -f "$T/v1" "$T/v2" "$T/v3" "$T/v4"
+mklog "$T/v1" 1 2 0 0 "$GOODBODY"; mklog "$T/v1" 2 2 0 0 "$GOODBODY"
+sh "$OVL" --summarize "$T/v1" > "$T/v1.out"; same "a log of green runs is green (exit code)" "$?" 0
+has "a green run says what it ran" "$T/v1.out" "RUN 1: green: 2 tests passed, 1 SKIPPED lines"
+has "the last line of a green log" "$T/v1.out" "RESULT green: 2 of 2 runs green"
+mklog "$T/v2" 1 2 0 0 "$GOODBODY"; mklog "$T/v2" 2 2 101 0 "$BADBODY"
+sh "$OVL" --summarize "$T/v2" > "$T/v2.out"; same "a log with a failed test is red (exit code)" "$?" 1
+has "the failed test is named with its binary" "$T/v2.out" "RUN 2: red: p_ledge record::tests::a_second_serve"
+has "a binary that ended without a result is named" "$T/v2.out" "pledge (the test binary ended without a result)"
+has "the last line names the test and its rate" "$T/v2.out" "RESULT red: 1 of 2 runs red; failed: p_ledge record::tests::a_second_serve in 1 of 2"
+[ "$(tail -n 1 "$T/v2.out" | cut -c1-10)" = "RESULT red" ] && ok "the last line is the result" || bad "the last line is the result"
+mklog "$T/v3" 1 1 101 0 "error[E0432]: unresolved import"
+sh "$OVL" --summarize "$T/v3" > "$T/v3.out"; same "a build error is red" "$?" 1
+has "a step that failed without a failed test is named" "$T/v3.out" "no failed test line (a build error?): workspace-tests"
+printf 'overlay-run of x\n==== run 1 of 1\n     Running unittests src/lib.rs (target/debug/deps/p_ledge-0123abcd)\ntest a ... ok\ntest result: ok. 1 passed; 0 failed\n' > "$T/v4"
+sh "$OVL" --summarize "$T/v4" > "$T/v4.out"; same "a run cut short is red" "$?" 1
+has "a run cut short says so" "$T/v4.out" "the run did not reach the end of its two test steps"
+# What the namespace makes, on a real kernel: a --no-tests run clones the commit and tests nothing. Skipped where this
+# account cannot make a user namespace; the strict switch OVERLAY_RUN_REQUIRE=1 turns that into a failure.
+# The stand-in uname above says Darwin: this part runs with the real one.
+REALPATH=$PATH
+case "$PATH" in "$BIN":*) REALPATH=${PATH#"$BIN":} ;; esac
+if [ "$(PATH=$REALPATH uname -s)" = Linux ] && [ -n "${HOME:-}" ] && [ -d "$HOME/.cargo/registry" ] && [ -d "$HOME/.rustup/toolchains" ]; then
+  OSTATE=${XDG_CACHE_HOME:-$HOME/.cache}/procession-overlay-run-test.$$
+  if PATH=$REALPATH sh "$OVL" --no-tests --restic /bin/true --state "$OSTATE" HEAD > "$T/ovl.out" 2>&1; then
+    OLOG=$(sed -n 's/^log: //p' "$T/ovl.out")
+    has "the root is an overlay" "$OLOG" "file system of /: overlayfs"
+    has "the work is on an overlay" "$OLOG" "file system of /work/procession: overlayfs"
+    has "the account is builder, uid 1000" "$OLOG" "account: uid=1000(builder)"
+    has "no capability is left" "$OLOG" "capabilities: 0000000000000000 effective, 0000000000000000 bounding"
+    has "the umask is the account's" "$OLOG" "umask 0002"
+    has "the environment holds nothing of the session" "$OLOG" "environment: CARGO_HOME HOME LOGNAME"
+    hasnot "no TMPDIR of the agent" "$OLOG" "TMPDIR"
+    has "the commit is cloned" "$OLOG" "commit: $(git -C "$CI" rev-parse HEAD)"
+    has "the open-file limits are printed" "$OLOG" "open files: soft"
+    gone "a run leaves no directory of its own but the log" "$OSTATE"/run.*
+    present "the log stays" "$OLOG"
+  else
+    if [ "${OVERLAY_RUN_REQUIRE:-}" = 1 ]; then bad "overlay-run.sh --no-tests failed"; else echo "SKIPPED: overlay-run.sh --no-tests could not run here (no user namespace?)"; fi
+    sed 's/^/    | /' "$T/ovl.out"
+  fi
+  [ ! -d "$OSTATE" ] || { chmod -R u+rwX "$OSTATE"; rm -rf "${OSTATE:?}"; }
+else
+  echo "SKIPPED: overlay-run.sh in a namespace: not Linux, or no Rust toolchain under HOME"
+fi
+
 echo
 if [ "$FAILED" = 0 ]; then echo "ALL PASSED ($COUNT checks). None of them ran a container."; else echo "SOME CHECKS FAILED (of $COUNT)"; exit 1; fi

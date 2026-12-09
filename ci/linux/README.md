@@ -11,6 +11,9 @@ sh ci/linux/run.sh --fresh --full  # every step, built from nothing: required be
 sh ci/linux/run.sh --help
 ```
 
+(On the Linux guest, with no container tool, the release's test part has a run of its own: `sh ci/linux/overlay-run.sh`, see
+"The test part of the release, in the guest".)
+
 It needs Apple's `container` tool with its services started (`container system start`), and network (see "Network").
 Exit code 0 only if every step of the run passed; 1 if a step failed or was not run; 2 if it could not start (a `STOP:` line
 says why). The result is `RESULT.txt` in the result directory (default: a new directory under `$TMPDIR`, printed in the first
@@ -507,6 +510,115 @@ as the person. What must be decided with the scripts' author: how the driver kno
   hand, and what tier 2 can still take over is only the person's part: the pty driver, which removes the two terminals from
   the runbook wherever it is run. A full virtual machine by another tool (none is installed) would be the owner's decision.
 
+## The test part of the release, in the guest
+
+`ci/linux/overlay-run.sh` runs what the release's container runs to test a commit, in the Linux guest, without a container
+tool (none can be installed there: it needs root, which no agent has). It exists because tests that were green in the guest
+and red on GitHub cost the operator a run on the Mac each time. Run it, and have it green, before a release candidate is
+offered.
+
+```
+sh ci/linux/overlay-run.sh                       # HEAD of this checkout, once, on 4 CPUs (GitHub's runner has 4)
+sh ci/linux/overlay-run.sh --cpus 2 --times 3    # three runs in a row, on 2 CPUs
+sh ci/linux/overlay-run.sh COMMIT                # any commit of this checkout
+sh ci/linux/overlay-run.sh --summarize LOG       # the verdict of a log again
+sh ci/linux/overlay-run.sh --help
+```
+
+It needs `unshare`, `setpriv`, `taskset`, `pivot_root`, `ip`, `cc`, `git`, a Rust toolchain and a crate registry in the home of
+the account that runs it (`~/.rustup`, `~/.cargo`: the run builds offline from that registry), and a `restic` (on the `PATH`,
+or `--restic FILE`; the image has Debian's). Exit code 0 only if every run was green; 1 if a run was red; 2 if it could not start
+(a `STOP:` line says why). The log is `~/.cache/procession-overlay-run/logs/overlay-run.<commit>.<n>cpu.<time>.log`
+(`--state DIR` moves the whole directory; it must not be a RAM disk). Its last line, and the last line of the output, is
+`RESULT green: ...`, or `RESULT red: ...` with every test that failed, its binary, and in how many of the runs.
+
+### What a run does
+
+For each run, in a new directory under the state directory that is removed when the run ends (or is ended by HUP, INT or TERM;
+after a SIGKILL `rm -rf` the `run.*` directory):
+
+1. The commit is made a git bundle, as the workflow's step makes one (`git bundle create ... HEAD`), from a repository of its own
+   that borrows the checkout's objects: nothing in the checkout changes, and any commit can be named.
+2. A user namespace that maps the account to uid and gid 1000 (`builder`), with mount, pid, net, uts and ipc namespaces. In
+   it: an overlayfs as the root, whose upper layer is on the guest's disk (docker's overlay2 is on the runner's disk), the guest's
+   `/usr` and `/etc` read-only below it, the toolchain at `/opt/rust`, the registry as `/work/cargo-home` (an overlay of the
+   account's `~/.cargo`, written never), `/proc`, `/dev` (null, zero, full, random, urandom, tty, a devpts of its own, `/dev/shm`),
+   `/sys`, the bundle and the script under `/ci`; then `pivot_root`.
+3. Every capability is dropped by the exec of the next program, and the run is pinned with `taskset` to the CPUs it was given
+   (the highest numbered ones this process may use, unless `--cpu-list`): `nproc` and Rust's `available_parallelism` say N.
+4. The builder part runs there with the environment `su - builder` gives (`HOME=/home/builder`, `PATH` of the image, `RUSTUP_HOME`,
+   `CARGO_HOME`) and nothing of the agent's session: no `TMPDIR` (so `/tmp`, a new directory of the overlay), no `/tmp/claude`, no
+   other variable. `umask 002`: `su -` runs `pam_umask`, and Debian gives an account whose own group has its name a
+   group-writable umask. It clones the bundle into `/work/procession` as `build-in-container.sh` does (init, verify, fetch,
+   checkout, the clone must have no changed file), prints the open-file limits as that script prints them, and runs the two test
+   commands of that script, in its order: the workspace tests, then the engine's. Both run, also after a red first one, so
+   that a log shows every failure of a run. Not run: `cargo fetch` and `wheel.sh --fetch` (they need the network), `package.sh`, `wheel.sh`.
+
+The two cargo commands in `overlay-run.sh` are the same text as in `ci/package/build-in-container.sh`; the check
+`overlay_run_runs_the_test_commands_of_build_in_container_in_its_order` in `ci/linux/tests/run-tests.sh` holds them together.
+The full sweep (`ci/sweep/sweep.sh`) has the step `overlay-run`: one run on 4 CPUs. The landing check does not run it.
+
+### What this run shows, and what only GitHub's runner shows
+
+It shows what depends on: the file system being an overlayfs (the root, `/tmp`, the checkout and its `target`, the home); a new
+account that owns nothing of the guest and is no root, with no capability; a home and a temporary directory that are new, with
+the container's paths (`/work/procession`, `/tmp`, `/home/builder`: the length of a socket path is the container's); the umask of
+that account; no environment of the agent's session; the number of CPUs (scheduling, the number of test threads and cargo's jobs);
+no network but the loopback (a test that wants more fails as in the container; no port is shared with another builder's
+tests); a process table of its own (`pgrep -f` and `pkill -f` see the run's processes only); a host name; `/dev/pts` and
+`/dev/shm`; the commands, their order and their switches.
+
+It does **not** show, and only GitHub's runner shows, or a person on the Mac:
+
+- docker's seccomp and AppArmor profiles, its capability bounding set, cgroup limits (memory, processes), the masked paths of
+  `/proc`, a read-only `/sys`, the runner's kernel (Ubuntu 24.04's, not the guest's 6.17), its file system under docker's
+  overlay2 (it has no `userxattr`, and its upper layer is on the runner's disk), the runner's disk and CPU: the number of CPUs
+  is the runner's, their speed and the load of other builders on the guest's are not, so a test that fails only when slow may
+  pass here and fail there.
+- The image's packages. This run takes the guest's own Debian 13 (its `ssh`, `ssh-keygen`, `sshd`, `node`, `python3`, `git`,
+  `gcc`) with a restic copied in; the image is Debian trixie of the day it was built, with `sudo`, `rsyslog` and whatever its
+  `apt-get` took then, and builds the toolchain with rustup at the version of `ci/linux/run.sh`; the guest's is the one in
+  `~/.rustup`. A program the guest has and the image has not (or the other way: `sudo`, `visudo`, `rsyslogd` are not in the
+  guest) can change what a test does; a `SKIPPED` line in the log says where.
+- Accounts other than one. The namespace maps one account, so the guest's system files, which are root's, read as owned by
+  `nobody` there. They cannot be given back as root's without root. `overlay-idshim.c` is loaded into every program of the run
+  by `/etc/ld.so.preload`: it makes what a stat call reports as owner and group 65534 (and the root directory) read as root, and
+  nothing else, so that the tests that want a system program owned by root and not writable by others (p-act's trust of
+  `ssh-keygen`, a program of p-ledge's `key_holder`) run. The consequences: there is no uid 0 and no `su`, `sudo` or `chown`; `/usr` and `/etc` refuse
+  a write with a read-only file system, not "permission denied"; `id` has a group `nogroup` (the guest's group of the account,
+  which the namespace cannot drop); `/etc/passwd` and `/etc/group` are files of the account's, with `builder` added; a setuid
+  program does not gain a privilege. A test that looks for exactly these shows a difference that the container does not have.
+- A network (the container has an interface, and fetches the crates first: here the registry of the account's home is read,
+  offline, so a crate that `Cargo.lock` wants and the registry lacks stops the run before the first test, which the container
+  does not do), `package.sh` and the wheel.
+- The open-file limits of docker on the runner: the log prints the guest's (`open files: soft ..., hard ...`), and the log of
+  the workflow's step prints the runner's; they differ, and a program that reads the limit to close all its descriptors takes
+  the time that number says.
+
+### What it found, and how long it takes
+
+Measured on the guest (x86_64, Debian 13, kernel 6.17, other builders running beside it), the process pinned to 4 or to 2 of
+its 12 CPUs, on agent/main at 922c503:
+
+| CPUs | runs | result | workspace tests, with the build | engine tests | one run, whole |
+|---|---|---|---|---|---|
+| 4 | 5 | 5 green | 320 to 337 s | 101 to 103 s | 422 to 439 s |
+| 2 | 3 | 3 green | 458 to 474 s | 167 to 171 s | 630 to 645 s |
+
+Every run passed 2526 tests and printed 3 `SKIPPED` lines (no ethtool captures for p-rover's `ethtool_captures` test; two tests of
+p-usher that need CAP_SYS_NICE, which the container's `builder` has not either). No test failed in any of the 8 runs, so
+there is no failure to list by name and rate. A run needs about 20 GB of disk while it runs, and none after.
+
+That a green run means something is shown by the other direction. Before the commit that mended the waits of preserve's schedule
+test (922c503), the same script is red with `preserve serve::daemon::tests::the_schedule_starts_what_is_due_and_leaves_a_fresh_pair_alone`
+failing in the workspace step and again in the engine step: at 40df2c1 on 2 CPUs (1 run of 1), and at be5a708 on 4 CPUs (2 runs
+of 2). Exit code 1 each time.
+
+What the first versions of the script found were faults of the model, not of the tests, and are the reason for some of its
+parts: a root directory with the mode 0775 (a user's umask) that p-act's trust of `ssh-keygen` refused, which is why the
+directories are made under umask 022; and, with one account mapped, every system file read as owned by `nobody`, which made
+about 450 tests fail on the same refusal, which is why `overlay-idshim.c` exists.
+
 ## Files
 
 - `run.sh`: the driver on the Mac. `lib.sh`: its helpers (result line, names, the record of steps, the bundle, the cache's
@@ -517,6 +629,8 @@ as the person. What must be decided with the scripts' author: how the driver kno
   `inside/clone-bundle.sh` (a fresh clone), `inside/move-checkout.sh` (the kept checkout moved to the commit),
   `inside/user-step.sh` (fetch, tests, clippy, guard), `inside/root-step.sh` (the two root checks, their undos, syslog,
   `usher-linux-rt`, `admin-root`, package, collect).
+- `overlay-run.sh`, `overlay-idshim.c`: the release's test part in the guest, no container tool ("The test part of the release,
+  in the guest").
 - `ci/linux/tests/run-tests.sh`: what can be tested without the tool; `ci/linux/tests/fake-container.sh`: a stand-in for the tool, for those tests.
   They run on a Mac and on Linux. `ci/sweep/sweep.sh` runs `run-tests.sh` whole (its step `ci-linux-tests`): in the full
   sweep, and with `--since` where a file under `ci/linux` or `ci/package` other than a `.md` changed. On Linux the script
