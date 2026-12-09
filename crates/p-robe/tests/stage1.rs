@@ -374,7 +374,13 @@ fn the_real_parts_against_each_other() {
     expected.push(("refused", Some("not-showable")));
 
     // The record, against what the agent was told. `--verify` checks the chain (it fails the command if broken).
-    std::thread::sleep(Duration::from_millis(300));
+    // pledge may write an entry a moment after it has answered: wait until the record holds one for each.
+    let started = std::time::Instant::now();
+    while pledge.history().iter().filter(|e| e["type"] == "request").count() < expected.len()
+        && started.elapsed() < Duration::from_secs(60)
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let history = pledge.history();
     let results: Vec<(String, Option<String>)> = history
         .iter()

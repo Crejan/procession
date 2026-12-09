@@ -964,12 +964,8 @@ async fn every_ping_is_answered_with_a_pong_on_both_kinds_of_connection() {
 
 #[test]
 fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and_a_pinging_one_is_not_cut() {
-    let quick = Timeouts {
-        line: Duration::from_millis(300),
-        first_line: Duration::from_millis(300),
-        signin: Duration::from_millis(300),
-        silence: Duration::from_millis(1500),
-    };
+    // Only the silence is short, and not so short that signing in and registering on a busy machine run into it.
+    let quick = Timeouts { silence: Duration::from_secs(5), ..Timeouts::default() };
     with_directory_outliving_the_broker(World::with(Settings::default(), quick), async |w| {
         let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
         pledge.connect_as("jan", &w.jan_connection).await;
@@ -987,8 +983,9 @@ fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and
         let mut waiting = open_service_on(&w.broker, quick);
         waiting.send(&submit_line(&submit)).await;
         let pong = serde_json::json!({"schema_version":1,"type":"pong"});
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        // Longer than the silence in all.
+        for _ in 0..7 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
             waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
             assert_eq!(waiting.recv().await, pong);
         }

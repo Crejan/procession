@@ -585,7 +585,18 @@ The verdict has one line `FAILED binary test: in K of N: file:line: message` for
 of its first failure, then the `RESULT` line. With `--candidate` the line before it is
 `the_release_test_set_stays_green_over_twenty_repeats_on_two_busy_cpus: PASS` or `FAIL`.
 
-**The condition of a release candidate.** `--candidate` is green on the commit that is to be tagged: TIMES_CANDIDATE
+**The condition of a release candidate.** `--candidate` is green on the commit that is to be tagged. It takes about
+50 minutes: the build some 2 minutes, then 5 repeats of about 9 minutes in each of the 4 roots (measured on the guest with
+12 CPUs, 8 of them used here, and other builders running). It needs some 30 GB of free disk. It runs longer than one
+foreground call of an agent may: start it in the background and wait for it in calls of under 600 s.
+
+**What a green series does not show.** A test that passed 20 times may still fail in up to about 1 run of 7 (95% confidence),
+and a rarer fault passes most series. The first series run this way was green 20 of 20 on a commit that had just failed on
+GitHub's runner: that fault needed a writer held up for tens of milliseconds between two steps of one write, which this
+load did not do. So the series finds waits that are too short for a slow machine, not a race with a narrow window; for that,
+read the test, or hold up one side of it on purpose. Nor does it show what is listed below under what only GitHub's runner
+shows: docker's limits, the runner's kernel and disk.
+
 The full sweep keeps its one run on 4 CPUs; the repeats are not part of it (they are the step before a candidate, not before
 every rollout), and not part of the landing check. On a red repeat the test is mended by its cause: a wait follows the event
 it waits for, and a longer limit is only for what no event can say.
