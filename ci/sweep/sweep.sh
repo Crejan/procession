@@ -14,6 +14,10 @@
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
 #
+# With --since, the tests and clippy of a changed crate get the features the workspace test round gives that crate, also
+# those only another crate turns on: built alone it would leave out the tests behind them. The step features asks cargo
+# for them (`cargo tree`; its log has one line for each crate of the workspace).
+#
 # The step overlay-run (the full set only, Linux only; the landing check does not run it) is ci/linux/overlay-run.sh on 4 CPUs:
 # the release's test part (the workspace tests, then the engine's) in a user and mount namespace, on an overlayfs root, as
 # the container's account builder, from a bundle of HEAD, offline. It builds the workspace from nothing in a directory of its
@@ -26,6 +30,8 @@
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
 #   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
+#   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
+#                        changed crate, with the real cargo on a small workspace of its own.
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
 #                        uninstall.sh against a model of the system's tools. Where a file under ci/package or
 #                        crates/p-ledge/mac/package changed.
@@ -179,6 +185,7 @@ strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
 umask 022
 
 # p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.
+round_features=p-layer/service-tests
 # p-reserve's engine-rustic turns tests off (tests/noengine.rs), so its engine tests are a step of their own; they need
 # `restic` on the PATH. APFS cannot hold file names that are not UTF-8: on a Mac those tests are left out.
 reserve_skip=
@@ -282,7 +289,10 @@ overlay_run() {
   fi
 }
 ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests.sh; }
-sweep_tests() { run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh; }
+sweep_tests() {
+  run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh
+  run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
+}
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
 release_script_test() {
   if [ "$(uname -s)" = Darwin ] && ! command -v jq > /dev/null 2>&1; then
@@ -343,16 +353,30 @@ flow_tests() {
   leave_nothing
 }
 
+# crate_features CRATE...: the named crates' features in the workspace test round, as cargo's `--features` takes them
+# (`crate/feature,...`), from the log of the step features.
+crate_features() {
+  awk -F'|' -v crates="$*" '
+    BEGIN { n = split(crates, c, " "); for (i = 1; i <= n; i++) named[c[i]] = 1 }
+    { split($1, package, " "); name = package[1] }
+    NF > 1 && named[name] {
+      sub(/ \(\*\)$/, "", $2)
+      m = split($2, f, ",")
+      for (i = 1; i <= m; i++) { list = list comma name "/" f[i]; comma = "," }
+    }
+    END { print list }' "$out/features.log"
+}
+
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 
 if [ -z "$since" ]; then
   format_check
-  run build '^error' cargo build --workspace --offline --all-targets --features p-layer/service-tests
-  run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features p-layer/service-tests
+  run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
+  run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
   reserve_step
   apps_checks
-  run clippy "$lints" cargo clippy --workspace --offline --all-targets --features p-layer/service-tests -- -D warnings
+  run clippy "$lints" cargo clippy --workspace --offline --all-targets --features "$round_features" -- -D warnings
   clippy_sets
   linux_check $linux_only
   overlay_run
@@ -417,12 +441,15 @@ else
     format_check
     run build '^error' cargo build --workspace --offline --all-targets
     if [ -n "$changed" ]; then
-      p= feats= lx=
+      p= lx=
       for c in $changed; do
         p="$p -p $c"
-        case "$c" in p-layer) feats="--features p-layer/service-tests" ;; esac
         case " $linux_only " in *" $c "*) lx="$lx $c" ;; esac
       done
+      run features '^error' cargo tree --workspace --offline --depth 0 --prefix none --format '{p}|{f}' \
+        --features "$round_features"
+      feats=$(crate_features $changed)
+      [ -z "$feats" ] || { echo "features of the changed crates: $feats"; feats="--features $feats"; }
       run test "$tests" env $strict cargo test $p --offline --no-fail-fast $feats
       case "$changed " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
       run clippy "$lints" cargo clippy $p --offline --all-targets $feats -- -D warnings
