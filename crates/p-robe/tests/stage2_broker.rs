@@ -24,10 +24,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
+use p_act::pact::Settings;
+use p_act::pact::mcp::call_once;
+use p_act::sign::{PublicKey, Signer};
 use p_age::testing::{PersonSpec, SiteBuilder, TestPki, write_certificate};
 use p_robe::config::Form;
+use p_robe::pledge::PledgeLink;
 use p_robe::runner::InProcess;
-use p_robe::service::{ProbeActions, Service};
+use p_robe::service::{ProbeActions, Service, Settings as ServiceSettings};
+use p_robe::store::UsedStore;
 use serde_json::{Value, json};
 
 const BROKER_NAME: &str = "broker.test";
@@ -84,11 +89,57 @@ fn broker_entry(log: &Path, hash: &str) -> Value {
     }
 }
 
-#[test]
-fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_declined_one_not_at_all() {
+/// The service's log line that ends the call `id`.
+fn ended(log: &Mutex<Vec<String>>, id: &str) -> String {
+    let lines = log.lock().unwrap();
+    lines
+        .iter()
+        .find(|l| l.starts_with(&format!("call id={id} ")) && l.contains(" outcome="))
+        .cloned()
+        .unwrap_or_else(|| panic!("the service logged no end for {id}:\n{}", lines.join("\n")))
+}
+
+/// pledge's record of the answer to the request `hash`, waited for.
+fn recorded(pledge: &Pledge, hash: &str) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let history = pledge.history();
+        if let Some(entry) = history.iter().find(|e| e["type"] == "request" && e["request_hash"] == hash) {
+            return entry.clone();
+        }
+        assert!(Instant::now() < deadline, "pledge recorded no answer for {hash}: {history:#?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The site of one run: `page`, `pledge serve` signed in to it and the service listening with TLS.
+struct Site {
+    // The programs and the service first: they are ended before their directory is removed.
+    pledge: Pledge,
+    _page: Page,
+    runtime: Option<tokio::runtime::Runtime>,
+    dir: scratch::Scratch,
+    /// The broker's log.
+    page_log: PathBuf,
+    /// The service's log.
+    log: Arc<Mutex<Vec<String>>>,
+    /// The dispatcher's audit log.
+    audit: PathBuf,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(3));
+        }
+    }
+}
+
+/// `None`, with SKIPPED said, where no TCP port can be bound.
+fn site(name: &str) -> Option<Site> {
     check_build();
-    let Some([broker_port, probe_port]) = free_ports() else { return };
-    let dir = dir_for("broker");
+    let [broker_port, probe_port] = free_ports()?;
+    let dir = dir_for(name);
     let path = |name: &str| dir.join(name);
     let quiet_keygen =
         |name: &str| keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path(name).to_str().unwrap()]);
@@ -153,7 +204,7 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
         "site_ca": site_ca, "certificates": certificates,
     });
     write_private(&path("page.json"), page_config.to_string().as_bytes());
-    let _page = Page::start(&path("page.json"));
+    let page = Page::start(&path("page.json"));
 
     // pledge, now with the broker, the service and the service's TLS root; it signs in and takes the standing.
     let probe_url = format!("https://127.0.0.1:{probe_port}/mcp");
@@ -204,38 +255,26 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
         panic!("the service's listener did not start: {:?}", runtime.block_on(server));
     }
 
-    let (bundle, _) = pledge.start_agent(&dir, "bundle");
-    let service_line = |id: &str| {
-        let lines = log.lock().unwrap();
-        lines
-            .iter()
-            .find(|l| l.starts_with(&format!("call id={id} ")) && l.contains(" outcome="))
-            .cloned()
-            .unwrap_or_else(|| panic!("the service logged no end for {id}:\n{}", lines.join("\n")))
-    };
+    Some(Site { pledge, _page: page, runtime: Some(runtime), dir, page_log, log, audit })
+}
+
+#[test]
+fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_declined_one_not_at_all() {
+    let Some(mut site) = site("broker") else { return };
+    let Site { pledge, dir, log, audit, page_log, .. } = &mut site;
+
+    let (bundle, _) = pledge.start_agent(dir, "bundle");
     let ran = |id: &str| -> Vec<String> {
-        let text = fs::read_to_string(&audit).unwrap_or_default();
+        let text = fs::read_to_string(&*audit).unwrap_or_default();
         text.lines().filter(|l| l.contains(&format!("call={id}"))).map(str::to_owned).collect()
     };
-    let recorded = |pledge: &Pledge, hash: &str| {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let history = pledge.history();
-            if let Some(entry) = history.iter().find(|e| e["type"] == "request" && e["request_hash"] == hash) {
-                return entry.clone();
-            }
-            assert!(Instant::now() < deadline, "pledge recorded no answer for {hash}: {history:#?}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    };
-
     // Approved: the person says yes (and yes to the presence check); the verb runs once, with what was approved.
     pledge.answer("y\ny\n");
     let approved = told(&pact_call(&bundle, "test_peak", &json!({"host": HOST, "params": ["via=broker"]})));
     assert!(is(&approved, "done", None), "{approved:?}\n{}", log.lock().unwrap().join("\n"));
     assert!(approved.rest.concat().contains("via=broker"), "{approved:?}");
     let id = approved.id.clone().expect("pact names the call");
-    let line = service_line(&id);
+    let line = ended(log, &id);
     assert!(line.contains(" outcome=done ") && line.contains("approval=confirmed"), "{line}");
     let hash = field(&line, "hash").to_owned();
     let runs = ran(&id);
@@ -243,27 +282,183 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
     assert_eq!(started.len(), 1, "performed once: {runs:#?}");
     assert!(started[0].contains("verb=peak") && started[0].contains("via=broker"), "{runs:#?}");
     assert!(runs.iter().any(|l| l.starts_with("event=done ")), "{runs:#?}");
-    let entry = broker_entry(&page_log, &hash);
+    let entry = broker_entry(page_log, &hash);
     assert_eq!(
         (&entry["result"], &entry["person"], &entry["host"], &entry["service"]),
         (&json!("approval-returned"), &json!("jan"), &json!(HOST), &json!("probe")),
         "{entry}"
     );
-    assert_eq!(recorded(&pledge, &hash)["result"], "approved", "pledge's record for {hash}");
+    assert_eq!(recorded(pledge, &hash)["result"], "approved", "pledge's record for {hash}");
 
     // Declined: nothing is performed, and each part says so under the same request.
     pledge.answer("n\n");
     let declined = told(&pact_call(&bundle, "test_peak", &json!({"host": HOST, "params": ["via=broker-declined"]})));
     assert!(is(&declined, "declined", None), "{declined:?}");
     let declined_id = declined.id.clone().expect("pact names the call");
-    let line = service_line(&declined_id);
+    let line = ended(log, &declined_id);
     assert!(line.contains(" outcome=declined "), "{line}");
     let declined_hash = field(&line, "hash").to_owned();
     assert!(ran(&declined_id).is_empty(), "nothing ran: {:#?}", ran(&declined_id));
-    assert_eq!(broker_entry(&page_log, &declined_hash)["result"], "declined");
-    assert_eq!(recorded(&pledge, &declined_hash)["result"], "declined", "pledge's record for {declined_hash}");
-
-    server.abort();
-    runtime.shutdown_timeout(Duration::from_secs(3));
+    assert_eq!(broker_entry(page_log, &declined_hash)["result"], "declined");
+    assert_eq!(recorded(pledge, &declined_hash)["result"], "declined", "pledge's record for {declined_hash}");
     eprintln!("PASSED: pact, probe's service, page and pledge over TCP and TLS\n{}", log.lock().unwrap().join("\n"));
+}
+
+/// How many standings of the broker pledge has taken.
+fn standings(pledge: &Pledge) -> usize {
+    pledge.history().iter().filter(|e| e["event"] == "standing-accepted").count()
+}
+
+/// `page block` or `page unblock` of one key, as an administrator types it, and pledge has taken the standing it sends.
+fn administrator(pledge: &Pledge, config: &Path, verb: &str, key: &str) {
+    let before = standings(pledge);
+    let out = Command::new(page_binary()).args([verb, "--key", key, "--config"]).arg(config).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.starts_with(&format!("{verb}ed and stored")),
+        "page {verb}: {}\n{said}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let deadline = Instant::now() + WAIT;
+    while standings(pledge) == before {
+        assert!(Instant::now() < deadline, "pledge took no standing after page {verb}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Makes a call, waits until its dialog is on screen, runs `restrict`, waits until pledge has closed the dialog without
+/// anybody answering it, and returns what the agent was told.
+fn restricted_while_it_waits(pledge: &Pledge, call: impl FnOnce() -> Told + Send, restrict: impl FnOnce()) -> Told {
+    pledge.drain();
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(call);
+        pledge.wait_for("action:");
+        restrict();
+        pledge.wait_for("[closed]");
+        asking.join().unwrap()
+    })
+}
+
+/// A request reaches pledge two ways, and each is shown. Passed on by `page`, the broker refuses what it holds by its
+/// own rules and pledge closes the dialog. On `service.sock` the broker never sees the request: the refusal is pledge's
+/// own, also for a block that `page` sends it.
+#[test]
+fn a_withdrawal_or_a_block_while_a_request_waits_closes_the_dialog_and_nothing_is_signed() {
+    let Some(mut site) = site("withdrawn") else { return };
+    let Site { pledge, dir, log, audit, page_log, .. } = &mut site;
+    let page_config = dir.join("page.json");
+    let keys = pledge.document(&["keys", "list", "--format", "json"]);
+    let key = |purpose: &str| {
+        let entry = keys["keys"].as_array().unwrap().iter().find(|k| k["purpose"] == purpose).unwrap();
+        PublicKey::parse(entry["public"].as_str().unwrap()).unwrap()
+    };
+    let delegation_key = key("delegation").fingerprint().to_string();
+
+    // A second service, which asks pledge on `service.sock`, as probe's does where the site has no broker.
+    let local_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&local_log);
+    let local_audit = dir.join("local-dispatcher.log");
+    let runner =
+        InProcess { audit_file: local_audit.clone(), lock_dir: dir.join("locks"), user: "probe".into(), before: None };
+    let used = dir.join("local-used");
+    fs::create_dir(&used).unwrap();
+    let local = Arc::new(Service::new(
+        ServiceSettings {
+            host: HOST.into(),
+            person: "jan".into(),
+            confirmed: key("confirmed"),
+            automatic: key("automatic"),
+            max_waiting: 16,
+        },
+        Signer::certified(dir.join("probe/service-key")).unwrap(),
+        UsedStore::new(used),
+        PledgeLink { socket: pledge.sockets.join("service.sock"), uid: unsafe { libc::geteuid() } },
+        ProbeActions::new(Box::new(runner)),
+        Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
+    ));
+    let local = Arc::new(InProcessMcp { service: local, posted: Mutex::new(Vec::new()), hold_calls: false.into() });
+
+    // `test peak` is at the top of a scale: pledge asks the person.
+    let arguments = json!({"host": HOST, "params": []});
+    let through_broker = |bundle: &[u8]| told(&pact_call(bundle, "test_peak", &arguments));
+    let on_the_socket = |bundle: &[u8]| {
+        let (agent, _) = pact(bundle, &local, Settings::new(120, None));
+        told(&call_once(&agent, "test_peak", &arguments))
+    };
+    // Each is issued before anything is blocked.
+    let agents: Vec<(Vec<u8>, String)> = (1..=4).map(|n| pledge.start_agent(dir, &format!("bundle{n}"))).collect();
+
+    // What the service heard, what ran, and what pledge recorded of the request.
+    let after = |pledge: &Pledge, told: &Told, log: &Mutex<Vec<String>>, audit: &Path, heard: &[&str]| -> Value {
+        assert_eq!(told.outcome, "refused", "{told:?}");
+        let id = told.id.as_deref().expect("pact names the call");
+        let line = ended(log, id);
+        assert!(field(&line, "outcome").starts_with("refused/"), "{line}");
+        assert!(heard.contains(&field(&line, "exact")), "{heard:?}: {line}");
+        eprintln!("the service heard: {line}");
+        let ran = fs::read_to_string(audit).unwrap_or_default();
+        assert!(!ran.contains(&format!("call={id}")), "the verb ran: {ran}");
+        let entry = recorded(pledge, field(&line, "hash"));
+        assert_ne!(entry["result"], "approved", "{entry}");
+        eprintln!("pledge recorded: {} {}", entry["result"], entry["reason"]);
+        entry
+    };
+    let refused_for = |entry: &Value, reason: &str| {
+        assert_eq!((&entry["result"], &entry["reason"]), (&json!("refused"), &json!(reason)), "{entry}");
+    };
+
+    // 1. Passed on by the broker, and the person withdraws. The broker's refusal and pledge's race to the service.
+    let (bundle, id) = &agents[0];
+    let heard = restricted_while_it_waits(
+        pledge,
+        || through_broker(bundle),
+        || {
+            pledge.ok(&["agents", "withdraw", id]);
+        },
+    );
+    let entry = after(pledge, &heard, log, audit, &["pledge:delegation-withdrawn", "broker:delegation"]);
+    refused_for(&entry, "delegation-withdrawn");
+    let hash = entry["request_hash"].as_str().unwrap();
+    assert_ne!(broker_entry(page_log, hash)["result"], "approval-returned");
+
+    // 2. On service.sock, and the person withdraws.
+    let (bundle, id) = &agents[1];
+    let heard = restricted_while_it_waits(
+        pledge,
+        || on_the_socket(bundle),
+        || {
+            pledge.ok(&["agents", "withdraw", id]);
+        },
+    );
+    let entry = after(pledge, &heard, &local_log, &local_audit, &["pledge:delegation-withdrawn"]);
+    refused_for(&entry, "delegation-withdrawn");
+
+    // 3. On service.sock, and an administrator blocks the delegation key at the broker.
+    let (bundle, _) = &agents[2];
+    let heard = restricted_while_it_waits(
+        pledge,
+        || on_the_socket(bundle),
+        || {
+            administrator(pledge, &page_config, "block", &delegation_key);
+        },
+    );
+    let entry = after(pledge, &heard, &local_log, &local_audit, &["pledge:blocked"]);
+    refused_for(&entry, "blocked");
+    administrator(pledge, &page_config, "unblock", &delegation_key);
+
+    // 4. Passed on by the broker, and the block: the broker refuses first and takes the request back from pledge, which
+    // records that, or the block if its standing was there before the dialog closed.
+    let (bundle, _) = &agents[3];
+    let heard = restricted_while_it_waits(
+        pledge,
+        || through_broker(bundle),
+        || {
+            administrator(pledge, &page_config, "block", &delegation_key);
+        },
+    );
+    let entry = after(pledge, &heard, log, audit, &["broker:delegation"]);
+    assert!(entry["result"] == "cancelled" || entry["reason"] == "blocked", "{entry}");
+    let hash = entry["request_hash"].as_str().unwrap();
+    assert_ne!(broker_entry(page_log, hash)["result"], "approval-returned");
 }
