@@ -530,8 +530,6 @@ pub struct Daemon {
     /// Held while the repository of a target is being opened, one per declared target.
     opening: HashMap<String, Mutex<()>>,
     stop: AtomicBool,
-    /// One writer of the ledger at a time (a record is a read, an addition and a save).
-    books_lock: Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -577,7 +575,6 @@ impl Daemon {
             deadline: DEADLINE,
             opening,
             stop: AtomicBool::new(false),
-            books_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
         }
     }
@@ -677,11 +674,7 @@ impl Daemon {
     }
 
     fn put_off(&self, pair: &Pair, now: SystemTime) {
-        let changed = {
-            let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.books.defer(pair.clone(), now)
-        };
-        match changed {
+        match self.books.defer(pair.clone(), now) {
             Ok(Some(ledger)) => self.health_event(&ledger, pair),
             Ok(None) => {}
             Err(e) => log(&format!("the ledger cannot be written: {}", p_reserve_core::text::for_log(&e.to_string()))),
@@ -1111,11 +1104,7 @@ impl Daemon {
                         (stopped.run, None)
                     }
                 };
-                let recorded = {
-                    let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    self.books.record(pair.clone(), run, SystemTime::now())
-                };
-                let ledger = match recorded {
+                let ledger = match self.books.record(pair.clone(), run, SystemTime::now()) {
                     Ok(ledger) => ledger,
                     Err(e) => {
                         // The marker stays: the entry is not in the ledger, so the next start says so.

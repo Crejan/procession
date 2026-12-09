@@ -27,8 +27,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle, accept};
+use p_reserve_core::lock::{LockError, Locks};
 use p_reserve_core::platform::{HAS_PLATFORM, MacOs};
 
 use crate::config::{Config, default_config};
@@ -104,14 +106,28 @@ pub(crate) fn prepare_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Bind the socket at `path`, mode 0600. A socket that nobody answers on is a dead daemon's and is replaced; one that
-/// answers is another daemon, and anything else at that path is left alone.
-fn bind(path: &Path) -> Result<UnixListener, String> {
+/// Bind the socket at `path`, mode 0600, as the one daemon of its directory: the lock `<path>.lock` is taken before
+/// the socket is looked at, and is the daemon's while what comes with the listener lives, so that of two that start at
+/// once the second refuses. A socket that nobody answers on is a dead daemon's and is replaced; one that answers is
+/// another daemon (one that holds no lock), and anything else at that path is left alone.
+fn bind(path: &Path) -> Result<(UnixListener, Locks), String> {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    let mut only = Locks::default();
+    only.take(Path::new(&lock), Duration::ZERO, &format!("preserve serve, pid {}", std::process::id())).map_err(
+        |e| match e {
+            LockError::Busy { holder, .. } => {
+                format!("another daemon answers on {} or is starting there: {holder}", path.display())
+            }
+            LockError::Unusable { .. } => e.to_string(),
+        },
+    )?;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
             if UnixStream::connect(path).is_ok() {
                 return Err(format!("another daemon answers on {}", path.display()));
             }
+            between();
             std::fs::remove_file(path).map_err(|e| format!("cannot remove the dead socket {}: {e}", path.display()))?;
         }
         Ok(_) => return Err(format!("{} exists and is not a socket", path.display())),
@@ -121,7 +137,20 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
     let listener = UnixListener::bind(path).map_err(|e| format!("cannot bind {}: {e}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("cannot set the mode of {}: {e}", path.display()))?;
-    Ok(listener)
+    Ok((listener, only))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does once where another daemon may start: between finding the socket dead and removing it.
+    static BETWEEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn between() {
+    #[cfg(test)]
+    if let Some(meanwhile) = BETWEEN.take() {
+        meanwhile();
+    }
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -176,7 +205,7 @@ fn serve(options: &Options) -> Result<(), String> {
     };
     prepare_dir(&dir)?;
     let path = dir.join(SOCKET_NAME);
-    let listener = bind(&path)?;
+    let (listener, _only) = bind(&path)?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     catch_signals();
     let mut daemon = Daemon::new(
@@ -222,7 +251,7 @@ fn serve(options: &Options) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(e) => {
                 log(&format!("accept failed: {e}"));
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
     }
@@ -230,4 +259,27 @@ fn serve(options: &Options) -> Result<(), String> {
     log("stopping");
     let _ = std::fs::remove_file(&path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_daemon_starting_at_once_refuses_and_the_first_keeps_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SOCKET_NAME);
+        // a dead daemon's socket
+        drop(UnixListener::bind(&path).unwrap());
+        let (told, second) = std::sync::mpsc::channel();
+        let other = path.clone();
+        BETWEEN.set(Some(Box::new(move || told.send(bind(&other)).unwrap())));
+        let (first, _only) = bind(&path).unwrap();
+        let refused = second.recv().unwrap().map(drop).unwrap_err();
+        assert!(refused.contains("another daemon"), "{refused}");
+        // the path still leads to the first
+        let _client = UnixStream::connect(&path).unwrap();
+        first.set_nonblocking(true).unwrap();
+        first.accept().unwrap();
+    }
 }

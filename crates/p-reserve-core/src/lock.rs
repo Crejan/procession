@@ -56,6 +56,38 @@ impl Drop for Locked {
     }
 }
 
+impl Locked {
+    /// Lock the file at `path` for this user alone (made 0600, so that nobody else can hold it), asking again for up
+    /// to `wait`. For a lock that is held for a moment and names no holder.
+    ///
+    /// # Errors
+    /// `WouldBlock` once the wait is over; any other for a file that cannot be opened, is a symlink or is not a
+    /// regular file.
+    pub(crate) fn wait_for(path: &Path, wait: Duration) -> io::Result<Locked> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Locked(file)),
+                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
+            }
+        }
+    }
+}
+
 /// The lock files one program holds, each once however often and under whatever name it is asked for: a `flock`
 /// belongs to the open file, so a second opening of the same file would wait for the first.
 #[derive(Debug, Default)]

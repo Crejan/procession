@@ -389,7 +389,10 @@ themselves (no daemon), through `RusticEngine`, and read the password only from 
 Before either starts, the markers of jobs that began and never ended become `interrupted` ledger entries, and
 a marker of its own is written and locked for the life of the job (`p_reserve_core::marker`); the ledger is
 written once before anything is backed up, so that a ledger that cannot be written stops the run before it
-stores anything.
+stores anything. Every program that changes the ledger (these verbs, `prune`, `check`, `verify` and the daemon)
+reads, changes and saves it under one lock, the file `.<ledger's name>.lock` beside it (0600, left in place; a
+textfile collector reads only `*.prom`), so that none drops what another saved meanwhile, a failed check that holds
+the daemon's prune among it. A lock not had within 60 s fails the write. Reading the ledger takes no lock.
 
 The configuration gains `[[source]]` (`name`, by the same rule as every name, and either `path`, an absolute
 directory without `..`, or the table `[source.dump]` of "On a host" below) and `marker_dir` (an absolute path;
@@ -497,8 +500,9 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
 - **Socket and peer.** `p-reserve.sock`, 0600, in a directory made 0700; an existing directory must be a directory
   of the daemon's user that no one else can enter, or the daemon does not start. Without `--socket-dir` it is
   `$XDG_RUNTIME_DIR/p-reserve` (Linux, a user), `/run/p-reserve` (Linux, root) or `~/Library/Application
-  Support/p-reserve` (macOS). A socket that nobody answers on is replaced; one that answers is another daemon and
-  the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
+  Support/p-reserve` (macOS). One daemon serves a directory: before it looks at the socket it takes the lock
+  `p-reserve.sock.lock` beside it and holds it while it runs, so that of two that start at once the second fails. A
+  socket that nobody answers on is replaced; one that answers is another daemon and the start fails. A peer is admitted by `p_ermit::peer` with `Policy::OwnUser` and by nothing else: no decision
   rests on a program's path or code signature, and no request names a target's values. On Linux a peer of that
   user can read what the daemon reads, and nothing is asked. On a Mac `ls`, `stat`, `find`, `read` and `restore`
   hand a peer what it could not read itself and wait for the person's yes (below), and so do `check` and `verify`,
@@ -559,7 +563,8 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   removes the marker, and goes on if the connection that asked for it closes. At most one writing job holds a
   repository; a second is `busy` and names the holder. The ledger is read from its file at each record
   (`p_reserve_core::books::Books`, the one rule `run` and `reprovision` use too), so a one-shot `preserve run`
-  beside the daemon does not lose its entries, within the one read and save that no lock covers. A job ends with
+  beside the daemon does not lose its entries: whoever changes the ledger reads and saves it under one lock
+  ("`preserve run` and `preserve reprovision`"). A job ends with
   an outcome (an `Outcome` name or `cancelled`), its counts and, for a backup, the snapshot; for a reprovision
   the member `repository` says `initialised` or `exists`.
 - **Cancel.** Honoured while the job has not started the engine: nothing is stored, the ledger is not touched,

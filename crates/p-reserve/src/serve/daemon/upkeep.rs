@@ -77,11 +77,7 @@ impl Daemon {
     /// The ledger, with the jobs that began and never ended recorded first: a check that a command beside the daemon
     /// did not finish holds the prune like any failed one. `None`, with the cause logged, where it cannot be had.
     fn settled(&self) -> Option<Ledger> {
-        let read = {
-            let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.books.recover().and_then(|found| Ok((found, self.books.load()?)))
-        };
-        match read {
+        match self.books.recover().and_then(|found| Ok((found, self.books.load()?))) {
             Ok((found, ledger)) => {
                 for job in &found {
                     for pair in &job.pairs {
@@ -195,11 +191,8 @@ impl Daemon {
         task: Maintenance,
         (result, cause): Judged,
     ) -> Option<Ledger> {
-        let recorded = {
-            let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.books.maintained(target, task, result, cause, SystemTime::now())
-        };
-        recorded
+        self.books
+            .maintained(target, task, result, cause, SystemTime::now())
             .map_err(|e| {
                 log(&format!("the ledger cannot be written: {}", p_reserve_core::text::for_log(&e.to_string())))
             })
