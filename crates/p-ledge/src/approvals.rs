@@ -12,6 +12,10 @@
 //!
 //! A request from the broker is judged after the services' entries that came before it on its connection are verified.
 //!
+//! What a withdrawal, a block or the delegation's end forbids is looked at
+//! again after a request has joined those that wait, before it is signed and
+//! when its approval is recorded: they can arrive at any point in between.
+//!
 //! The checks, in order: the delegation (pledge's own, not withdrawn, not
 //! ended), that its stored grant is the one the call's certificate fixes, that
 //! the call's service is one the delegation was issued with, that its
@@ -42,7 +46,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::text::is_clean;
 use crate::answers::{Answers, Stored};
 use crate::config::{BrokerEntry, Config};
-use crate::delegations::{Delegations, RatingWords};
+use crate::delegations::{Delegation, Delegations, RatingWords};
 use crate::dialog::{Description, Outcome as Dialog, Wait};
 use crate::holder::{Ask, Closed, Ending as HolderEnding, FailReason, Protection};
 use crate::known_services::{HostKey, Unplaced};
@@ -109,8 +113,23 @@ pub struct Approvals {
     /// The store of answers and used identifiers.
     pub answers: Answers,
     inflight: Mutex<HashMap<String, Inflight>>,
+    /// Held while a restriction is put in force and while an approval is looked at and recorded.
+    restrictions: Mutex<()>,
     muter: Mutex<Muter>,
     next_responder: AtomicU64,
+    /// Where a test stops the thread of a request.
+    #[cfg(test)]
+    pub(crate) stops: Stops,
+}
+
+/// Where a test stops the thread of a request, to let a restriction arrive there. Each is open unless closed.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Stops {
+    /// The delegation was checked and the request is not yet among those waiting under it.
+    pub(crate) checked: crate::testing::Gate,
+    /// The approval is signed and not yet recorded.
+    pub(crate) signed: crate::testing::Gate,
 }
 
 impl Approvals {
@@ -122,8 +141,11 @@ impl Approvals {
             delegations,
             answers,
             inflight: Mutex::new(HashMap::new()),
+            restrictions: Mutex::new(()),
             muter: Mutex::new(Muter::default()),
             next_responder: AtomicU64::new(1),
+            #[cfg(test)]
+            stops: Stops::default(),
         }
     }
 
@@ -145,6 +167,12 @@ impl Approvals {
     /// A new responder identifier.
     pub fn responder_id(&self) -> u64 {
         self.next_responder.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Puts a restriction in force: an approval is recorded before it, or it is looked at after it.
+    pub(crate) fn restrict<T>(&self, change: impl FnOnce() -> T) -> T {
+        let _held = self.restrictions.lock().unwrap_or_else(PoisonError::into_inner);
+        change()
     }
 
     /// How many requests of this agent are open.
@@ -660,7 +688,7 @@ pub(crate) fn one_step(
 }
 
 /// Whether the certificate in the call's signature carries the digest of the grant the entry holds.
-fn grant_is_fixed(delegation: &crate::delegations::Delegation, call_sig: &str) -> bool {
+fn grant_is_fixed(delegation: &Delegation, call_sig: &str) -> bool {
     delegation
         .grant_digest()
         .zip(signature_certificate(call_sig).ok())
@@ -686,7 +714,7 @@ fn tell_changed(shared: &Shared, id: &str, now: i64) {
 /// `Some`: the reason it is refused with.
 fn outside_the_narrowing(
     shared: &Shared,
-    delegation: &crate::delegations::Delegation,
+    delegation: &Delegation,
     call: &p_act::Call,
     facts: &mut Facts,
 ) -> Option<PledgeReason> {
@@ -746,7 +774,7 @@ fn tell_narrowing(shared: &Shared, id: &str, unmarked: bool, now: i64) {
 
 /// The first request under a delegation for a service it is not for is told to the person, once. A holder that got its
 /// bundle from pledge never sends one, unless an earlier pledge issued the delegation.
-fn tell_other_service(shared: &Shared, delegation: &crate::delegations::Delegation, now: i64) {
+fn tell_other_service(shared: &Shared, delegation: &Delegation, now: i64) {
     if !shared.approvals.delegations.note_other_service(&delegation.id, now).unwrap_or(false) {
         return;
     }
@@ -773,6 +801,55 @@ fn tell_keys_differ(shared: &Shared, host: &str, own: &PublicKey, site: &PublicK
         own.fingerprint(),
         site.fingerprint(),
     ));
+}
+
+/// Why a request is refused, and pledge's own words for the record where the reason alone does not say it.
+type Stop = (PledgeReason, Option<&'static str>);
+
+/// Whether `delegation` can be signed under now: it is not withdrawn, nobody is blocked, it has not ended, and its
+/// delegation key is pledge's and not blocked. That key.
+fn in_force(shared: &Shared, delegation: &Delegation, now: Timestamp) -> Result<KeyInfo, Stop> {
+    if delegation.withdrawn.is_some() || shared.broker_state.is_withdrawn(&delegation.id) {
+        return Err((PledgeReason::DelegationWithdrawn, None));
+    }
+    if shared.broker_state.is_blocked() {
+        return Err((PledgeReason::Blocked, None)); // a passing condition: not kept
+    }
+    if now.unix() >= delegation.valid_until {
+        return Err((PledgeReason::DelegationEnded, None));
+    }
+    // The certificate counts only under a delegation key, the one that asks: the entry names it, and it is a file.
+    let Some(issuer) = shared
+        .key_by_fingerprint(&delegation.issuer)
+        .filter(|key| key.meta.as_ref().is_some_and(|meta| meta.purpose == "delegation"))
+    else {
+        return Err((PledgeReason::UnknownDelegation, None));
+    };
+    if shared.broker_state.is_key_blocked(&delegation.issuer) {
+        let why = "the delegation key is blocked by the broker: nothing under its delegations is signed";
+        return Err((PledgeReason::Blocked, Some(why)));
+    }
+    Ok(issuer)
+}
+
+/// What stands against an approval under the delegation `id` by the approval key `key`, as things are now: what
+/// [`in_force`] says, or a block of that key. Asked again for a request that has passed the first checks.
+fn stopped(shared: &Shared, id: &str, key: Option<&str>) -> Option<Stop> {
+    let Some(delegation) = shared.approvals.delegations.get(id) else {
+        return Some((PledgeReason::UnknownDelegation, None));
+    };
+    if let Err(stop) = in_force(shared, &delegation, shared.now()) {
+        return Some(stop);
+    }
+    key.is_some_and(|key| shared.broker_state.is_key_blocked(key)).then_some((
+        PledgeReason::Blocked,
+        Some("the approval key is blocked by the broker: nothing is signed with it"),
+    ))
+}
+
+fn refuse_for(facts: &mut Facts, (reason, why): Stop) -> Ending {
+    facts.why = why;
+    refuse(reason)
 }
 
 fn description(facts: &Facts, request: &Request) -> Description {
@@ -834,26 +911,10 @@ fn process(
     if approvals.config().person.as_deref() != Some(agent.person.as_str()) || delegation.person != agent.person {
         return refuse(PledgeReason::UnknownDelegation);
     }
-    if delegation.withdrawn.is_some() || shared.broker_state.is_withdrawn(agent.delegation.as_str()) {
-        return refuse(PledgeReason::DelegationWithdrawn);
-    }
-    if shared.broker_state.is_blocked() {
-        return refuse(PledgeReason::Blocked); // a passing condition: not kept
-    }
-    if now.unix() >= delegation.valid_until {
-        return refuse(PledgeReason::DelegationEnded);
-    }
-    // The certificate counts only under a delegation key, the one that asks: the entry names it, and it is a file.
-    let Some(issuer) = shared
-        .key_by_fingerprint(&delegation.issuer)
-        .filter(|key| key.meta.as_ref().is_some_and(|meta| meta.purpose == "delegation"))
-    else {
-        return refuse(PledgeReason::UnknownDelegation);
+    let issuer = match in_force(shared, &delegation, now) {
+        Ok(issuer) => issuer,
+        Err(stop) => return refuse_for(facts, stop),
     };
-    if shared.broker_state.is_key_blocked(&delegation.issuer) {
-        facts.why = Some("the delegation key is blocked by the broker: nothing under its delegations is signed");
-        return refuse(PledgeReason::Blocked);
-    }
     let Ok(issuer_key) = PublicKey::parse(&issuer.public_line()) else {
         return refuse(PledgeReason::UnknownDelegation);
     };
@@ -886,7 +947,13 @@ fn process(
         );
         return refuse(PledgeReason::Unavailable);
     };
+    #[cfg(test)]
+    approvals.stops.checked.pass();
     approvals.set_agent(hash, agent.delegation.as_str());
+    // From here a restriction finds the request among those that wait. One that came before did not: looked at again.
+    if let Some(stop) = stopped(shared, agent.delegation.as_str(), None) {
+        return refuse_for(facts, stop);
+    }
     let _ = approvals.delegations.touch(agent.delegation.as_str(), now.unix());
 
     // The deadline, by pledge's own clock. The tolerance never extends it.
@@ -972,6 +1039,9 @@ fn process(
                 return refuse(PledgeReason::Unavailable);
             }
             facts.key = Some(("automatic", key.fingerprint.clone()));
+            if let Some(stop) = stopped(shared, agent_id, Some(&key.fingerprint)) {
+                return refuse_for(facts, stop);
+            }
             holder_sign(shared, &key, &carried, request)
                 .map_or_else(|| refuse(PledgeReason::Unavailable), Ending::Approved)
         }
@@ -1043,6 +1113,9 @@ fn process(
                     facts.key = Some(("confirmed", key.fingerprint.clone()));
                     if let Some(armoured) = signed {
                         return Ending::Approved(armoured);
+                    }
+                    if let Some(stop) = stopped(shared, agent_id, Some(&key.fingerprint)) {
+                        return refuse_for(facts, stop);
                     }
                     holder_sign(shared, &key, &carried, request)
                         .map_or_else(|| refuse(PledgeReason::Unavailable), Ending::Approved)
@@ -1181,7 +1254,7 @@ impl Ending {
 /// it kept. An ending that keeps nothing lets the request go first: the same bytes from then on are a new request.
 /// Who submitted the same bytes while the request was closing gets the verdict it keeps; if it keeps none, they are a
 /// new request, put into flight under the lock that lets this one go and returned to be processed.
-fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts) -> Option<Taken> {
+fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, mut facts: Facts) -> Option<Taken> {
     let approvals = &shared.approvals;
     let key = hash.to_string();
     // A responder that gets this ending's answer is not also a late one: answered once.
@@ -1203,13 +1276,26 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, facts: Facts)
     };
     let early = ending.kept().is_none().then(|| let_go(false));
     let now = shared.now().unix();
-    // No record, no approval.
-    if let Err(e) = shared.append(entry(&key, &ending, &facts)) {
-        eprintln!("pledge: the record cannot be written, so nothing is signed: {e}");
-        if matches!(ending, Ending::Approved(_)) {
-            ending = Ending::Refused(PledgeReason::Unavailable);
-        }
+    #[cfg(test)]
+    if matches!(ending, Ending::Approved(_)) {
+        approvals.stops.signed.pass();
     }
+    approvals.restrict(|| {
+        // A signature made while a restriction arrived is thrown away.
+        if matches!(ending, Ending::Approved(_))
+            && let Some(delegation) = &facts.delegation
+            && let Some(stop) = stopped(shared, delegation, facts.key.as_ref().map(|(_, fp)| fp.as_str()))
+        {
+            ending = refuse_for(&mut facts, stop);
+        }
+        // No record, no approval.
+        if let Err(e) = shared.append(entry(&key, &ending, &facts)) {
+            eprintln!("pledge: the record cannot be written, so nothing is signed: {e}");
+            if matches!(ending, Ending::Approved(_)) {
+                ending = Ending::Refused(PledgeReason::Unavailable);
+            }
+        }
+    });
     if let Some(stored) = ending.kept() {
         let expires = expiry(now, facts.deadline);
         if expires > now

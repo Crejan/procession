@@ -604,18 +604,17 @@ impl Session {
             crate::certs::check(&shared, line, &person, &ca, now).ok().map(|good| good.role.to_owned())
         };
         let (blocked_keys, withdrawn) = (strings(&content.blocked_keys), strings(&content.withdrawn));
-        let changes = match self.shared.broker_state.apply(
-            &Applied {
-                blocked: content.blocked,
-                blocked_keys: &blocked_keys,
-                withdrawn: &withdrawn,
-                certificates: &content.certificates,
-                groups: &content.groups,
-                now,
-                at: Some(&content.at.to_string()),
-            },
-            &verify,
-        ) {
+        let at = content.at.to_string();
+        let applied = Applied {
+            blocked: content.blocked,
+            blocked_keys: &blocked_keys,
+            withdrawn: &withdrawn,
+            certificates: &content.certificates,
+            groups: &content.groups,
+            now,
+            at: Some(&at),
+        };
+        let changes = match self.shared.approvals.restrict(|| self.shared.broker_state.apply(&applied, &verify)) {
             Ok(changes) => changes,
             Err(e) => return ignored(&format!("it could not be kept: {e}")),
         };
@@ -638,6 +637,17 @@ impl Session {
         }) {
             self.shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
         }
+        // A blocked delegation key: what waits under the delegations it issued.
+        let issued: Vec<String> = self
+            .shared
+            .approvals
+            .delegations
+            .all()
+            .into_iter()
+            .filter(|d| changes.newly_blocked_keys.contains(&d.issuer))
+            .map(|d| d.id)
+            .collect();
+        self.shared.approvals.refuse_waiting(|agent| issued.iter().any(|id| id == agent), PledgeReason::Blocked);
     }
 
     /// The release the site pins decides nothing: told and recorded, once for each tag that is not this pledge's.
@@ -846,7 +856,11 @@ pub fn start(
                                     eprintln!("pledge: {why}; trying again in about {} seconds", PAUSE_RETRY.as_secs());
                                     if matches!(result, Err(End::Blocked)) {
                                         // Kept like a block in a standing.
-                                        if shared.broker_state.note_blocked().unwrap_or(false) {
+                                        if shared
+                                            .approvals
+                                            .restrict(|| shared.broker_state.note_blocked())
+                                            .unwrap_or(false)
+                                        {
                                             shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
                                         }
                                     }

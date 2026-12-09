@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::Timestamp;
+use p_act::exchange::PledgeReason;
 use p_act::limits::{DEFAULT_DELEGATION_SECONDS, MAX_DELEGATION_SECONDS};
 use p_act::pact::Service;
 use p_act::pact::bundle::{Bundle, Config as BundleConfig};
@@ -31,7 +32,7 @@ use crate::holder::Protection;
 use crate::issue::{Issuing, issue};
 use crate::known_services::{NotOffered, Unplaced};
 use crate::narrowing::{self, Asked, Narrowing, Unfit};
-use crate::shared::Shared;
+use crate::shared::{KeyInfo, Shared};
 
 /// The shortest a delegation may last: a minute.
 pub const MIN_VALID_SECONDS: u64 = 60;
@@ -141,6 +142,16 @@ fn url_host(url: &str) -> &str {
     url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
 }
 
+/// A delegation key the broker blocks issues nothing: said to the person, in the record.
+fn not_blocked(shared: &Shared, issuer: &KeyInfo) -> Result<(), Code> {
+    if !shared.broker_state.is_key_blocked(&issuer.fingerprint) {
+        return Ok(());
+    }
+    eprintln!("pledge: the delegation key is blocked by the broker: nothing issued");
+    shared.event("issuing-refused", json!({"why": "the delegation key is blocked by the broker"}));
+    Err(Code::Refused)
+}
+
 /// Starts a delegation. Returns the reply's data and the delegation, which the
 /// caller holds until it is delivered.
 ///
@@ -157,13 +168,8 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         eprintln!("pledge: the broker cannot be reached (or has not sent its standing yet): nothing issued");
         return Err(Code::BrokerUnavailable);
     }
-    // A delegation key the broker blocks issues nothing: said to the person, in the record.
-    if let Some(key) = shared.key_with_purpose("delegation")
-        && shared.broker_state.is_key_blocked(&key.fingerprint)
-    {
-        eprintln!("pledge: the delegation key is blocked by the broker: nothing issued");
-        shared.event("issuing-refused", json!({"why": "the delegation key is blocked by the broker"}));
-        return Err(Code::Refused);
+    if let Some(key) = shared.key_with_purpose("delegation") {
+        not_blocked(shared, &key)?;
     }
     let mut groups = args.groups;
     if !groups.iter().all(|g| is_group_name(g)) {
@@ -265,6 +271,8 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         Outcome::Answer(false) | Outcome::Timeout => return Err(Code::PresenceDenied),
         Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),
     }
+    // A block that arrived while the question was up.
+    not_blocked(shared, &issuer)?;
     let now = shared.now();
     // The grant just confirmed, fixed in the certificate the delegation key signs.
     let (automatic, ask) = (RatingWords::of(automatic), RatingWords::of(ask));
@@ -386,7 +394,13 @@ pub fn withdraw_at_broker(shared: &Shared, id: &str) -> crate::broker_state::Wit
 ///
 /// [`Code::NotFound`] if there is none, or it was withdrawn already.
 pub fn withdraw(shared: &Shared, id: &str) -> Result<Value, Code> {
-    match shared.approvals.delegations.withdraw(id, shared.now().unix()) {
+    let approvals = &shared.approvals;
+    let withdrawn = approvals.restrict(|| approvals.delegations.withdraw(id, shared.now().unix()));
+    // In force from here, also where it could not be stored: what waits under it is refused, its dialog closed.
+    if !matches!(withdrawn, Ok(false)) {
+        approvals.refuse_waiting(|agent| agent == id, PledgeReason::DelegationWithdrawn);
+    }
+    match withdrawn {
         Ok(true) => {
             let broker = shared.approvals.config().broker.is_some().then(|| withdraw_at_broker(shared, id).words());
             shared.event("delegation-withdrawn", json!({"delegation": id, "by": "person", "broker": broker}));

@@ -235,7 +235,8 @@ impl BrokerState {
         self.get().blocked_keys.iter().any(|k| k == fingerprint)
     }
 
-    /// Whether an administrator withdrew this delegation, or pledge did and it is not forgotten.
+    /// Whether the broker's last standing names this delegation as withdrawn. pledge's own withdrawal is in its
+    /// delegations.
     #[must_use]
     pub fn is_withdrawn(&self, delegation: &str) -> bool {
         let p = self.get();

@@ -459,6 +459,24 @@ fn a_withdrawal_by_an_administrator_refuses_what_waits_and_what_comes() {
 }
 
 #[test]
+fn a_block_of_the_delegation_key_refuses_what_waits_under_its_delegations() {
+    let mut w = W::new();
+    let agent = w.agent();
+    w.ready();
+    w.lab.rig.dialogs.push(hold());
+    let (waiting, waiting_sig) = w.lab.make(&agent, &["w"], crate::approvals_tests::INTERNAL);
+    let mut svc: Svc = w.lab.connect();
+    svc.submit(&waiting, &waiting_sig);
+    crate::approvals_tests::settle(|| crate::approvals_tests::dialogs(&w.lab) == 1);
+    let key = w.lab.rig.shared.key_with_purpose("delegation").expect("key");
+    let mut blocked = w.content();
+    blocked.certificates = vec![w.certificate("confirmed"), w.certificate("automatic")];
+    blocked.blocked_keys = vec![key.fingerprint.parse().expect("fingerprint")];
+    w.send_standing(&blocked);
+    assert_eq!(refusal(&svc.answer()), PledgeReason::Blocked, "the waiting request is refused, its dialog closed");
+}
+
+#[test]
 fn a_request_from_the_broker_is_answered_on_the_connection_and_cancel_closes_its_dialog() {
     let mut w = W::new();
     let agent = w.agent();
@@ -734,6 +752,30 @@ fn a_blocked_delegation_key_issues_nothing_and_signs_nothing_under_what_it_issue
     assert_eq!(w.events("issuing-refused").len(), 1);
     let (request, sig) = w.lab.make(&agent, &["d"], Rating::HARMLESS);
     assert_eq!(refusal(&w.lab.connect().ask(&request, &sig)), PledgeReason::Blocked);
+}
+
+#[test]
+fn a_delegation_key_blocked_while_the_question_is_up_issues_nothing() {
+    let lab = Lab::new();
+    let shared = Arc::clone(&lab.rig.shared);
+    let blocked = [shared.key_with_purpose("delegation").expect("key").fingerprint];
+    let signatures = crate::testing::count_signatures(&shared);
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.meanwhile(move || {
+        let standing = crate::broker_state::Applied {
+            blocked: false,
+            blocked_keys: &blocked,
+            withdrawn: &[],
+            certificates: &[],
+            groups: &[],
+            now: crate::approvals_tests::now(),
+            at: None,
+        };
+        shared.broker_state.apply(&standing, &|_| None).expect("block");
+    });
+    let started = crate::agents::start(&lab.rig.shared, Lab::start_args(&[], None, None, None));
+    assert_eq!(started.err(), Some(Code::Refused));
+    assert_eq!(signatures.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[test]

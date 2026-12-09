@@ -768,6 +768,85 @@ fn an_agent_under_a_p256_delegation_key_is_approved_and_its_call_verifies() {
     assert!(issuer.public_line().starts_with("ecdsa-sha2-nistp256 "));
 }
 
+// ---------------------------------------------------------------------------
+// A withdrawal that arrives while a request is under way
+// ---------------------------------------------------------------------------
+
+/// What `pledge agents withdraw` does, for another thread to run.
+fn withdrawal(lab: &Lab, agent: &Agent) -> impl FnOnce() + Send + use<> {
+    let (shared, id) = (Arc::clone(&lab.rig.shared), agent.id.clone());
+    move || {
+        agents::withdraw(&shared, &id).expect("withdraw");
+    }
+}
+
+fn withdrawn() -> [(String, Option<String>); 1] {
+    [("refused".to_owned(), Some("delegation-withdrawn".to_owned()))]
+}
+
+#[test]
+fn a_persons_withdrawal_closes_the_dialog_of_what_waits() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    lab.rig.dialogs.push(hold());
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    settle(|| dialogs(&lab) == 1);
+    withdrawal(&lab, &agent)();
+    assert_eq!(refusal(&svc.answer()), PledgeReason::DelegationWithdrawn);
+    assert_eq!(lab.results(), withdrawn());
+}
+
+#[test]
+fn a_yes_given_as_the_delegation_is_withdrawn_signs_nothing() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let signatures = crate::testing::count_signatures(&lab.rig.shared);
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.meanwhile(withdrawal(&lab, &agent));
+    assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::DelegationWithdrawn);
+    assert_eq!(signatures.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(lab.results(), withdrawn());
+}
+
+#[test]
+fn a_withdrawal_after_the_check_and_before_the_request_waits_asks_nobody() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let (request, sig) = lab.make(&agent, &[], INTERNAL);
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    let checked = lab.rig.shared.approvals.stops.checked.clone();
+    checked.close();
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    checked.wait_for(1);
+    withdrawal(&lab, &agent)();
+    checked.open();
+    assert_eq!(refusal(&svc.answer()), PledgeReason::DelegationWithdrawn);
+    assert_eq!(dialogs(&lab), 0);
+    assert_eq!(lab.results(), withdrawn());
+}
+
+#[test]
+fn an_approval_signed_as_the_delegation_is_withdrawn_is_not_handed_out() {
+    let mut lab = Lab::new();
+    let agent = lab.default_agent();
+    let (request, sig) = lab.make(&agent, &[], Rating::HARMLESS);
+    let signed = lab.rig.shared.approvals.stops.signed.clone();
+    signed.close();
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    signed.wait_for(1);
+    withdrawal(&lab, &agent)();
+    signed.open();
+    assert_eq!(refusal(&svc.answer()), PledgeReason::DelegationWithdrawn);
+    assert_eq!(lab.results(), withdrawn());
+}
+
 fn tells(lab: &Lab, words: &str) -> usize {
     lab.rig.shown().iter().filter(|s| s.starts_with("tell") && s.contains(words)).count()
 }

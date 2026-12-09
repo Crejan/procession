@@ -602,7 +602,12 @@ pledge runs in. pledge does not start with a `person` that is not such a
 name.
 
 Withdrawing: pledge stops signing for that delegation at once and tells the
-broker. The broker's answer says whether it stored the withdrawal. pledge
+broker. A request that waits under it is refused `delegation-withdrawn` and
+its dialog closes. Once a request has passed the first checks, a withdrawal, a
+block or the delegation's end can still arrive: pledge looks again before it
+asks, before it signs and as it records an approval, and a signature made
+meanwhile is thrown away. An approval recorded before the withdrawal stands.
+The broker's answer says whether it stored the withdrawal. pledge
 writes that into the record with the withdrawal; while it is in force but
 not stored, pledge sends it again at every sign-in and at most once a minute
 on a standing connection, until the broker says stored. The person is asked
