@@ -108,6 +108,9 @@ impl World {
             assert!(Instant::now() < deadline, "the daemon did not come up");
             std::thread::sleep(Duration::from_millis(20));
         }
+        // The socket takes connections before it has its mode and before SIGTERM is caught; an answer comes from the
+        // loop that starts after both.
+        Client::hello(&daemon.socket);
         daemon
     }
 

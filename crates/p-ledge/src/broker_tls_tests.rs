@@ -317,7 +317,9 @@ fn a_broker_whose_certificate_ends_tells_a_connected_pledge_not_ready_once_and_t
     // The broker's own certificate ends (its clock passes the end of it): `not-ready`, once, the connection stays.
     site.clock.0.store(4_200_000_000, Ordering::SeqCst);
     site.rt.block_on(site.broker.sweep());
-    eventually("not ready", || !link.can_issue());
+    // The flag is set before the event is written: wait for the event.
+    eventually("not ready", || lab.rig.record().iter().any(|e| e["event"] == "broker-not-ready"));
+    assert!(!link.can_issue());
     assert!(link.is_ready(), "still signed in on the same connection");
     assert_eq!(lab.rig.record().iter().filter(|e| e["event"] == "broker-not-ready").count(), 1);
     assert_eq!(state.certificate_for("confirmed"), held, "what pledge holds stays");

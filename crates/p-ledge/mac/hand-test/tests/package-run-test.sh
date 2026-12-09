@@ -141,7 +141,7 @@ chmod +x "$T/pledge"
 # nobody does or that pledge drops it. The copy: pledge drops it, unless a case says it lets it in.
 cat > "$T/pledge-app" <<S
 #!/bin/sh
-drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped"; }
+drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped.new" && mv "$F/dropped.new" "$F/dropped"; }
 case "\$0" in
   */copy/pledge-app)
     if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ ! -e "$F/copy-let-in" ]; then drop; fi ;;
@@ -156,7 +156,7 @@ chmod +x "$T/pledge-app"
 # case says otherwise.
 cat > "$T/preserve-app" <<S
 #!/bin/sh
-drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped"; }
+drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped.new" && mv "$F/dropped.new" "$F/dropped"; }
 case "\$0" in
   */copy/preserve-app)
     if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ ! -e "$F/copy-let-in" ]; then drop; fi ;;

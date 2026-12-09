@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -42,8 +43,9 @@ fn agent(socket: &Path, key: &Path) -> Agent {
     quiet(start.arg("-D").arg("-a").arg(socket));
     let agent = Agent(start.spawn().expect("ssh-agent"));
     let began = Instant::now();
-    while !socket.exists() {
-        assert!(began.elapsed() < Duration::from_secs(10), "ssh-agent did not make its socket");
+    // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: wait until it answers.
+    while UnixStream::connect(socket).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(10), "ssh-agent did not listen on its socket");
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut add = Command::new("ssh-add");
