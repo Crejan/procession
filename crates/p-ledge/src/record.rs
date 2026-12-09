@@ -642,13 +642,27 @@ mod tests {
         assert_eq!((&report.entries[1]["count"], &report.entries[1]["through_seq"]), (&json!(2), &json!(2)));
     }
 
-    /// How many descriptors of this process are open on the file `ino`. The device is not compared: macOS gives
-    /// that of `/dev/fd`.
-    fn descriptors_on(ino: u64) -> usize {
+    /// How many descriptors of this process are open on the file `(dev, ino)`, counting only files that still have a
+    /// name (`unlinked` false) or only files that have none (`unlinked` true). Every test of the process has its files
+    /// open here, and the file system gives a number that is free again to the next file made: a file of another test
+    /// can have the number of one that was unlinked. A file with a name is never the unlinked one.
+    ///
+    /// The descriptors are looked at by their number (`fstat`), not through `/dev/fd/<n>`: macOS gives the device of
+    /// `/dev/fd` there.
+    #[allow(clippy::useless_conversion)] // `st_dev` is 32 bits wide on macOS
+    fn descriptors_on((dev, ino): (u64, u64), unlinked: bool) -> usize {
         fs::read_dir("/dev/fd")
             .expect("descriptors")
-            .filter_map(|fd| fs::metadata(fd.ok()?.path()).ok())
-            .filter(|meta| meta.is_file() && meta.ino() == ino)
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<libc::c_int>().ok())
+            .filter(|fd| {
+                let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+                // SAFETY: `fstat` writes the `stat` it is given; a number that is no descriptor (the directory just
+                // read, or one closed since) makes it fail.
+                let seen = unsafe { libc::fstat(*fd, &mut stat) } == 0;
+                seen && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+                    && (u64::try_from(stat.st_dev).ok(), u64::try_from(stat.st_ino).ok()) == (Some(dev), Some(ino))
+                    && (stat.st_nlink == 0) == unlinked
+            })
             .count()
     }
 
@@ -659,12 +673,12 @@ mod tests {
         let path = dir.path().join("record.jsonl");
         let (mut first, _) = Record::open(&path, at(NOW)).expect("open");
         first.append(at(NOW), json!({"type":"event","event":"old"})).expect("append");
-        let at_path = || fs::metadata(&path).expect("the record").ino();
+        let at_path = || fs::metadata(&path).map(|meta| (meta.dev(), meta.ino())).expect("the record");
         let old = at_path();
         std::thread::scope(|scope| {
             let second = scope.spawn(|| Record::open_waiting(&path, at(NOW), WAIT).expect("open after the first").0);
             let until = Instant::now() + WAIT;
-            while descriptors_on(old) < 2 {
+            while descriptors_on(old, false) < 2 {
                 assert!(Instant::now() < until, "the second opens the record as it is before the trim");
                 std::thread::yield_now();
             }
@@ -673,7 +687,11 @@ mod tests {
             first.append(later, json!({"type":"event","event":"first"})).expect("append");
             drop(first);
             let mut second = second.join().expect("the second");
-            assert_eq!((descriptors_on(old), descriptors_on(at_path())), (0, 1), "the file open is at the path");
+            assert_eq!(
+                (descriptors_on(old, true), descriptors_on(at_path(), false)),
+                (0, 1),
+                "the file open is at the path"
+            );
             second.append(later, json!({"type":"event","event":"second"})).expect("append");
         });
         let report = entries(&path);
