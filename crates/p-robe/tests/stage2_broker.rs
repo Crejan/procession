@@ -8,8 +8,9 @@
 //! (`InProcess`) instead of `sudo` (`serve::build` names `/usr/bin/sudo`), and the service's log goes to memory instead of
 //! syslog. Everything between pact and the dispatcher is the code `probe serve` runs.
 //!
-//! Every link is TCP: `page` listens on `host:port` only, `pledge` and the service reach the broker by `host:port` only,
-//! and the service's listener is an IP address and a port. Where no TCP port can be bound this prints SKIPPED and passes;
+//! Every link of the broker's route is TCP: `page` listens on `host:port` only, `pledge` and the service reach the broker
+//! by `host:port` only, and the service's listener is an IP address and a port. The test of a withdrawal and a block also
+//! has a second service, which asks pledge on `service.sock` and whose `pact` runs in this process. Where no TCP port can be bound this prints SKIPPED and passes;
 //! under `PACT_REQUIRE_TCP=1` it fails instead. Needs `ssh-keygen`; builds `pledge`, `page` and `pact` (with `pact-tls`).
 
 mod common;
