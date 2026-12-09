@@ -206,11 +206,9 @@ impl Daemon {
             .ok()
     }
 
-    /// The marker of a job that is starting. Under the books' lock, so that this daemon's own look for markers that
-    /// nobody holds does not meet one that is being written.
+    /// The marker of a job that is starting.
     pub(super) fn begin(&self, id: &str, kind: JobKind, pairs: Vec<Pair>, target: Option<&str>) -> Option<Marker> {
         let job = Job { id: id.to_owned(), kind, pairs, target: target.map(str::to_owned), started: SystemTime::now() };
-        let _writer = self.books_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.books
             .begin(&job)
             .map_err(|e| log(&format!("a job could not begin: {}", p_reserve_core::text::for_log(&e.to_string()))))

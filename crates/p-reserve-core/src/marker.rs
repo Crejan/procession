@@ -5,6 +5,9 @@
 //! reprovision) starts, whoever runs it, the daemon or a one-shot `preserve`,
 //! calls [`MarkerDir::begin`]. That writes a small file naming the job and its
 //! pairs and holds an exclusive lock (`flock`) on it for the life of the job.
+//! The file is made, locked and filled under another name and only then linked
+//! to its own, so a marker is locked and whole from the moment it can be found:
+//! one that nobody holds is never one that is being written.
 //! When the job ends, the ledger is saved and then the marker removed
 //! ([`Marker::complete`]): the marker goes with the ledger entry.
 //!
@@ -138,7 +141,8 @@ impl MarkerDir {
         Ok(())
     }
 
-    /// Record that `job` is starting: write its marker and lock it.
+    /// Record that `job` is starting: write its marker and lock it. A recovery or a reader in another program never
+    /// finds it unlocked while the job lives.
     pub fn begin(&self, job: &Job) -> Result<Marker, MarkerError> {
         if !valid_id(&job.id) {
             return Err(MarkerError::BadId(job.id.clone()));
@@ -150,21 +154,14 @@ impl MarkerDir {
             .map_err(io_err(format!("cannot create {}", self.dir.display())))?;
         self.check_dir()?;
         let path = self.dir.join(format!("{}.{EXTENSION}", job.id));
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                MarkerError::Exists(job.id.clone())
-            } else {
-                MarkerError::Io { what: format!("cannot create {}", path.display()), source: e }
-            }
-        })?;
-        let written = (|| {
+        // not a name a recovery or a reader takes for a marker
+        let new = self.dir.join(format!(".{}.{}.new", job.id, std::process::id()));
+        let cannot = |source| MarkerError::Io { what: format!("cannot write {}", path.display()), source };
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(cannot)?;
+        between();
+        let linked = (|| {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            // Locked before anything is written: a recovery that finds the file empty and unlocked knows
-            // its writer died before it began.
-            file.try_lock().map_err(|e| match e {
-                TryLockError::Error(e) => e,
-                TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "the new marker is locked"),
-            })?;
+            file.lock()?;
             let stored = Stored {
                 schema_version: SCHEMA_VERSION,
                 job: job.id.clone(),
@@ -177,11 +174,17 @@ impl MarkerDir {
             bytes.push(b'\n');
             file.write_all(&bytes)?;
             file.sync_all()?;
-            File::open(&self.dir)?.sync_all()
+            // A link, not a rename: it never takes the place of a marker that is there.
+            fs::hard_link(&new, &path)
         })();
-        if let Err(e) = written {
+        let _ = fs::remove_file(&new);
+        linked.map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => MarkerError::Exists(job.id.clone()),
+            _ => cannot(e),
+        })?;
+        if let Err(e) = File::open(&self.dir).and_then(|dir| dir.sync_all()) {
             let _ = fs::remove_file(&path);
-            return Err(MarkerError::Io { what: format!("cannot write {}", path.display()), source: e });
+            return Err(cannot(e));
         }
         Ok(Marker { lock: Locked(file), path })
     }
@@ -203,9 +206,7 @@ impl MarkerDir {
             }
             // A marker that ends while this looks is a job that is over.
             let Ok(mut file) = File::open(&path) else { continue };
-            // An empty file is not asked for its lock: its writer may be about to take it. One with a job in it
-            // was locked before it was written.
-            if file.metadata().map_or(true, |meta| meta.len() == 0 || meta.uid() != own_uid()) {
+            if file.metadata().map_or(true, |meta| meta.uid() != own_uid()) {
                 continue;
             }
             if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
@@ -284,28 +285,42 @@ impl MarkerDir {
             store.save(ledger)?;
         }
         for path in to_remove {
-            fs::remove_file(&path).map_err(io_err(format!("cannot remove {}", path.display())))?;
+            match fs::remove_file(&path) {
+                // another recovery was first
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                removed => removed.map_err(io_err(format!("cannot remove {}", path.display())))?,
+            }
         }
         Ok(found)
     }
 }
 
-/// Open a marker nobody holds: `None` if its job is still running, otherwise
+/// Open a marker nobody holds: `None` if its job is still running or has ended
+/// since the directory was listed, otherwise
 /// the open (locked) file and what it says, `None` inside if it says nothing
 /// usable.
 type Orphan = Option<(File, Option<Stored>)>;
 
 fn open_orphan(path: &Path) -> Result<Orphan, MarkerError> {
     let what = format!("cannot read {}", path.display());
-    let mut file = File::open(path).map_err(io_err(what.clone()))?;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(MarkerError::Io { what, source: e }),
+    };
     let meta = file.metadata().map_err(io_err(what.clone()))?;
     if !meta.is_file() || meta.uid() != own_uid() {
         return Ok(None);
     }
+    between();
     match file.try_lock_shared() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(MarkerError::Io { what, source: e }),
+    }
+    // Asked under the lock: a job that ended after the opening removed its marker before it let go of it.
+    if file.metadata().map_err(io_err(what.clone()))?.nlink() == 0 {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     (&mut file).take(MAX_MARKER_BYTES + 1).read_to_end(&mut bytes).map_err(io_err(what))?;
@@ -320,6 +335,20 @@ fn open_orphan(path: &Path) -> Result<Orphan, MarkerError> {
         })
     };
     Ok(Some((file, stored)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does once, where another program may run: between `begin`'s making of its file and its lock, or
+    /// between a recovery's opening of a marker and its lock, whichever comes first.
+    static BETWEEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn between() {
+    #[cfg(test)]
+    if let Some(meanwhile) = BETWEEN.take() {
+        meanwhile();
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -504,6 +533,29 @@ mod tests {
         assert_eq!(files(&e.marker_path), vec!["j-5.marker"]);
         assert_eq!(ledger, Ledger::default());
         live.end().unwrap();
+    }
+
+    #[test]
+    fn a_recovery_beside_a_job_leaves_its_marker_and_its_ledger_entry_alone() {
+        let e = env();
+        // a whole recovery while the job begins
+        let (markers, store) = (e.markers.clone(), e.store.clone());
+        BETWEEN.set(Some(Box::new(move || {
+            assert!(markers.recover(&mut Ledger::default(), &store).unwrap().is_empty());
+        })));
+        let marker = e.markers.begin(&job("j-13", &[("home", "off")], 100)).unwrap();
+        assert_eq!(files(&e.marker_path), vec!["j-13.marker"]);
+        assert_eq!(e.markers.running_backups().unwrap(), [Pair::new("home", "off")]);
+
+        // the job ends while a recovery, whose ledger was read before, has its marker open
+        let mut stale = e.store.load().unwrap();
+        let mut done = Ledger::default();
+        done.record(Pair::new("home", "off"), Run::stored(5, 0), t(160));
+        let (store, ended) = (e.store.clone(), done.clone());
+        BETWEEN.set(Some(Box::new(move || marker.complete(&store, &ended).unwrap())));
+        assert!(e.markers.recover(&mut stale, &e.store).unwrap().is_empty());
+        assert_eq!(e.store.load().unwrap(), done);
+        assert!(files(&e.marker_path).is_empty());
     }
 
     #[test]
